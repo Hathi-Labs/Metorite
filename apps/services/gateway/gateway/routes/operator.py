@@ -120,7 +120,8 @@ from acb_common.provisioning import (
     SlugOwnedByAnother,
     provision_local_organization,
 )
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
+from gateway.db import acting_as, bind_actor
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin._common import (
     find_member,
@@ -168,6 +169,12 @@ _MEMBER_MODES = ("remove", "purge")
 #: Who the audit entry names for an operator act. The operator is not a member
 #: of the org, so no member address is the actor.
 _OPERATOR_ACTOR = "operator"
+
+#: LOG-2 (project_management_app.md §3.8a.4): the actor of a database session of
+#: a door that changes a logged Projects table. Its channel is ``automation``.
+#: Two doors do: the member door seals the personal tree and ends the person
+#: roles, and the org purge deletes each project row by a cascade.
+_SESSION_ACTOR = "system:operator"
 
 
 class OrganizationRename(BaseModel):
@@ -226,7 +233,7 @@ _LINK_RE = re.compile(r"(?:\A|/f/)([A-Za-z0-9_-]{43})(?:\Z|[/?#])")
 #: ``purge`` out of the list.
 OPERATOR_ACTS = frozenset(
     {"purge", "rename", "form_find", "form_read", "form_close", "member_add",
-     "member_remove", "member_make_owner", "organization_provision"}
+     "member_remove", "member_make_owner", "organization_provision", "nudge_report"}
 )
 
 #: The acts that only an explicit ``GATEWAY_OPERATOR_ACTS`` entry allows
@@ -234,8 +241,9 @@ OPERATOR_ACTS = frozenset(
 #: gives a person the tenant ``owner`` role, and before this act no operator
 #: door could give a role. So a deployment that did not name it keeps the
 #: doors it had. ``organization_provision`` (SGN-8) makes a company with its
-#: owner, so the same rule holds for it.
-OPT_IN_ACTS = frozenset({"member_make_owner", "organization_provision"})
+#: owner, so the same rule holds for it. ``nudge_report`` (WN-9) is a new read,
+#: so it stays off until a deployment names it.
+OPT_IN_ACTS = frozenset({"member_make_owner", "organization_provision", "nudge_report"})
 
 
 def _operator_act_enabled(act: str) -> bool:
@@ -473,6 +481,8 @@ async def purge_organization(
 
     from acb_auth.offboard import purge_tenant_organization
 
+    # LOG-2: for the rest of this request. The middleware ends it with the scope.
+    bind_actor(_SESSION_ACTOR, via="")
     try:
         receipt = await purge_tenant_organization(
             slug=slug, before_delete=plan_org_teardown)
@@ -631,6 +641,24 @@ async def read_public_form(
     if form is None:
         raise HTTPException(status_code=404, detail="no such form in this organization")
     return {"slug": slug.strip(), **form}
+
+
+@router.get("/organizations/{slug}/nudges")
+async def read_nudge_report(
+    slug: str,
+    days: Annotated[int, Query(ge=1, le=30)] = 14,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """The WhatsApp nudges of one company by day: sent, opened, and the members
+    who came back (WN-9, ``proactive_reach.md`` §13.5). Counts only (D273): the
+    answer names no member. It changes nothing."""
+    _require_operator_token(x_operator_token, "nudge_report")
+    from gateway.reach import report
+
+    org_id = await _form_org(slug)
+    return {"slug": slug.strip(), "days": await report.nudge_days(org_id, days)}
 
 
 @router.post("/organizations/{slug}/forms/{form_id}/close")
@@ -901,7 +929,7 @@ async def remove_organization_member(
     if org_id is None:
         raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
 
-    async with _tenant_session(org_id) as db:
+    async with acting_as(_SESSION_ACTOR), _tenant_session(org_id) as db:
         member = await find_member(db, org_id, email)
         if member is None:
             return {"already_absent": True, "email": email}

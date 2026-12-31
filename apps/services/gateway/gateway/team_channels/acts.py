@@ -309,8 +309,9 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
     and the decision, so no row stays. The error then goes to the caller.
     """
     # Inside the function: `routes/projects` imports the admin routes, and
-    # those import this package. `current_tenant` reads a ContextVar only.
-    from acb_common.db import current_tenant
+    # those import this package. `current_tenant` reads a ContextVar only,
+    # and `session_actor` names the asker on the caller's session (LOG-2).
+    from acb_common.db import current_tenant, session_actor
 
     from gateway.routes.projects.decisions import decisions_allowed
 
@@ -348,7 +349,7 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
     from gateway.routes.projects.decisions import ask_decision
     from gateway.routes.projects.personal import create_personal_task, ensure_personal_project
 
-    async with db.begin_nested():
+    async with session_actor(db, asker, channel="chat"), db.begin_nested():
         project = await ensure_personal_project(db, asker)
         project_id = str(project.id)
         digest = act_digest(channel_id=cid, asker=asker, project_id=project_id,

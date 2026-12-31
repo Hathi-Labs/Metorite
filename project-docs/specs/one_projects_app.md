@@ -305,6 +305,8 @@ more. Every other control opens in a bottom sheet.
 
 D-OP-7 holds this split.
 
+**Plan joins the row (D285, planned).** EM-4 (task 7176) adds one canvas, Plan, beside Overview. `project_management_app.md` §13.10.6 owns it.
+
 **View tabs (D-OP-17, proposed, built in OP-12, owner preview pending).** On
 the desktop and the tablet, the View popover no longer holds the canvas strip
 or the list of saved views. They are one tab row under the title bar:
@@ -370,7 +372,7 @@ authority: the route still checks the member's own access.
 `tests/unit/test_projects_chat_x_pin.py` pins the whole list. It names the 29
 routes that stay class X. OP-11 added `GET /projects/my/summary` to the
 plumbing group, because `my_work` and `list_tasks` read the same tasks. Its
-list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool. Since SF-4d the second list also holds `GET /projects/intake/verdicts` (`software_factory.md` §3.4.1). SF-5b gives it a chat tool. FORGE-10a (2026-12-24) put `GET` and `POST` on `/projects/agent-seats/{connection_id}/lost-jobs` there (`metorite_forge.md` §14.2). FORGE-10b (2026-12-25) gave them the chat tools `stopped_agents` and `restart_agents`. FORGE-4c-1 (2026-12-27) put the two routes of a silent machine there. FORGE-4c-2 (2026-12-28) gave them the chat tools `stopped_agents` and `restart_silent_agent`. In all, 53 routes are class X: 46 stay, and 7 wait for a chat tool.
+list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool. Since SF-4d the second list also holds `GET /projects/intake/verdicts` (`software_factory.md` §3.4.1). SF-5b gives it a chat tool. FORGE-10a (2026-12-24) put `GET` and `POST` on `/projects/agent-seats/{connection_id}/lost-jobs` there (`metorite_forge.md` §14.2). FORGE-10b (2026-12-25) gave them the chat tools `stopped_agents` and `restart_agents`. FORGE-4c-1 (2026-12-27) put the two routes of a silent machine there. FORGE-4c-2 (2026-12-28) gave them the chat tools `stopped_agents` and `restart_silent_agent`. WS-39 EM-2 (2026-12-30) put the two POST routes of `/projects/plan` and `GET /projects/nodes/{project_id}/plan` there. EM-5 (task 7177) gives them to the plan card. In all, 56 routes are class X: 46 stay, and 10 wait for a chat tool.
 
 ---
 

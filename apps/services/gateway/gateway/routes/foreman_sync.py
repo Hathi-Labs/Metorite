@@ -68,6 +68,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
     model_validator,
@@ -120,6 +121,17 @@ class ForemanAgentIn(_Closed):
     # CLI-4a (§20.8): the CLI refused to start because it is too old. The
     # version that it needs, or ``unknown``. Absent (or null) means no mark.
     needs_update: StrictStr | None = Field(default=None, pattern=CLI_NEEDS_UPDATE_PATTERN)
+    # FORGE-READY (§21.3): this CLI can take a Metorite task on this machine.
+    # Absent (or null) means a Foreman that does not know the key.
+    takes_tasks: StrictBool | None = None
+    # FORGE-READY (§21.3): why the CLI cannot start one more job now. Absent
+    # (or null) means that nothing blocks it. The words are
+    # ``agent_place_ready.BLOCKED_WORDS``.
+    blocked: Literal["room", "account", "sign_in"] | None = None
+
+
+#: The keys that came after FORGE-4a (CLI-4a and FORGE-READY).
+_LATER_KEYS: tuple[str, ...] = ("needs_update", "takes_tasks", "blocked")
 
 
 class ForemanFolderIn(_Closed):
@@ -203,9 +215,9 @@ def _job(job: ForemanJobIn) -> dict[str, Any]:
 
 
 def _agent(agent: ForemanAgentIn) -> dict[str, Any]:
-    """A CLI as ``store_report`` stores it. With no ``needs_update`` the key
-    stays out, so the stored row is as before CLI-4a."""
-    return agent.model_dump(exclude={"needs_update"} if agent.needs_update is None else None)
+    """A CLI as ``store_report`` stores it. Each key of :data:`_LATER_KEYS`
+    with no value stays out, so the row of an older Foreman is as before."""
+    return agent.model_dump(exclude={k for k in _LATER_KEYS if getattr(agent, k) is None})
 
 
 def _cli_update(sent: ForemanCliUpdateIn | None) -> dict[str, Any] | None:

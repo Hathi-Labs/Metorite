@@ -1753,10 +1753,12 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                              "set_chat_history", "add_chat_agent",
                                              "remove_chat_agent"}
                                           | set(CHAT_FILES_TOOLS)
-                                          # TC-3b: the reads of the team-chats pack.
+                                          # TC-3b: the tools of the team-chats pack.
                                           | {"list_team_chats", "search_team_chats",
                                              "read_team_chat", "team_chats_day",
-                                             "open_team_chat_file"}
+                                             "open_team_chat_file",
+                                             # FILES-3c: the save of their files to the chat.
+                                             "save_team_chat_files"}
                                           # MAPS-1b-i, MAPS-2 slice B and MAPS-3a: the three tools of the maps pack.
                                           | {"show_map", "map_route", "map_place"}
                                           # TC-WA-3b: the three tools of the whatsapp-groups pack.

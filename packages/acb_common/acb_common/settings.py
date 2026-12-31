@@ -2088,8 +2088,8 @@ class Settings(FlagRegistry):
     # voice-note transcript) into wa_message_embeddings (pgvector) and blend
     # cosine similarity with the full-text rank on the hybrid=true path of
     # /whatsapp/search. OFF by default: lexical FTS is complete on its own and
-    # embedding history costs tokens + a background sweep. Turn on once migration
-    # 111 has run. Reuses email_embedding_model/dim (one embedder for the app).
+    # embedding history costs tokens. ⚠️ Leave it off: nothing writes embeddings since
+    # task 6787 deleted the background job, so each search would pay for no gain. Reuses email_embedding_model/dim (one embedder for the app).
     whatsapp_semantic_search_enabled: bool = False
 
     # ── The WhatsApp assistant channel (WS-47 WAC-1, 2026-10-09) ────────────
@@ -2516,7 +2516,7 @@ RUN_AGENT_HEADER = "X-Run-Agent"
 #: and 64 characters at most. That is the registry rule
 #: (``acb_skills.agent_registry_tools.AGENT_NAME_PATTERN``), so each name that
 #: the registry takes works. The dispatch sink lowers the name of each
-#: ``agent:`` assignee. ``gateway/routes/projects/core.DISPATCH_VIA_PATTERN``
+#: ``agent:`` assignee. ``acb_auth.actor_via.DISPATCH_VIA_PATTERN``
 #: holds ``dispatch:<name>`` for this length. A name outside it is no signal,
 #: and :func:`run_agent_scope` logs a WARNING for it.
 RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")

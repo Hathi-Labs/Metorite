@@ -13,7 +13,7 @@
 import { useEffect, useState } from "react";
 
 import { Command } from "@/app/integrations/components/RunAgentsHere";
-import { type StepLeft, allowCommand } from "@/app/integrations/lib/runAgents";
+import { type StepLeft, WATCH_ON_COMMAND, allowCommand } from "@/app/integrations/lib/runAgents";
 import Button from "@/components/ui/Button";
 import { failureWords } from "@/lib/failureWords";
 
@@ -71,8 +71,10 @@ export function SilentAgentView({
           {left ? <p className="break-words text-warning" data-silent-left={left}>{SILENT_COPY.left(target.name, left)} {left === "folder" ? SILENT_COPY.folderFirst : SILENT_COPY.afterStep}</p> : null}
           {left === "folder" ? (
             <>
-              <Command text={allowCommand(projectId)} label="Copy the folder command" />
+              <Command options text={allowCommand(projectId)} label="Copy the folder command" />
               <p className="break-words">{SILENT_COPY.folderNote}{targets.length > 1 ? ` ${SILENT_COPY.orOther}` : null}</p>
+              <p className="break-words">{SILENT_COPY.folderThere}</p>
+              <Command text={WATCH_ON_COMMAND} label="Copy the command that allows new agents" />
             </>
           ) : null}
           {picking && targets.length > 1 ? (
@@ -173,5 +175,5 @@ export function useSilentAgent({
     onPick: (place) => setChoice({ runId, place, picking: false }),
     onStart: (place) => void start(place),
   };
-  return { silent, view, error: notice.error, reload: notice.reload };
+  return { silent, checking: notice.read.kind === "loading", view, error: notice.error, reload: notice.reload };
 }

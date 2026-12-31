@@ -268,6 +268,13 @@ def told(monkeypatch):
         return got_status[0]
 
     monkeypatch.setattr(requests, "reach_status", reach_status)
+    #: What may_nudge answers: the yes of the member (WN-1).
+    got_yes = [True]
+
+    async def may_nudge(org, member):
+        return got_yes[0]
+
+    monkeypatch.setattr(requests, "may_nudge", may_nudge)
     #: Whether the mailbox is the member's own. Tests may change it.
     got_own = [True]
 
@@ -279,6 +286,7 @@ def told(monkeypatch):
     monkeypatch.setattr(mail_push, "own_mailbox", own_mailbox)
     token = bind_tenant(ORG)
     got.status = got_status  # type: ignore[attr-defined]
+    got.yes = got_yes  # type: ignore[attr-defined]
     got.own = got_own  # type: ignore[attr-defined]
     yield got
     release_tenant(token)
@@ -305,6 +313,13 @@ class TestTheEmailAction:
             "href": "/email?email=msg-1&account=acc-1",
             "entity": {"type": "email", "id": "msg-1"}, "urgency": "normal",
             "requested_by": "owner@org.test", "key": "email:acc-1:msg-1:rule-1"}]
+
+    async def test_with_no_yes_it_records_nothing_and_history_says_why(self, told):
+        # WN-1: a rule message is a nudge.
+        told.yes[0] = False
+        done, errors = await self._run({"type": "NOTIFY_ME", "label": None})
+        assert done == [] and told == []
+        assert "Send START" in str(errors)
 
     async def test_urgent_is_its_one_option(self, told):
         await self._run({"type": "NOTIFY_ME", "label": "urgent"})
@@ -441,7 +456,8 @@ def test_an_approved_execution_reads_the_sender_address(stored, address):
 
 class TestTheWorkflowStep:
     @pytest.mark.parametrize(("status", "reason"), [((False, False), "reach_off"),
-                                                    ((True, False), "no_link")])
+                                                    ((True, False), "no_link"),
+                                                    ((True, True), "no_consent")])
     async def test_a_member_reach_cannot_reach_gets_no_row_and_the_run_goes_on(
             self, monkeypatch, told, status, reason):
         # Fix round 1 review, P1: the step records nothing and never fails.
@@ -452,6 +468,7 @@ class TestTheWorkflowStep:
 
         monkeypatch.setattr(service, "_workflow_owner", owner)
         told.status[0] = status
+        told.yes[0] = False
         run = service.build_node_services("owner@org.test", "wf-1", ORG).run_tool
         got = await run("notify.whatsapp", {"title": "x"}, "owner@org.test")
         assert got == {"recorded": False, "reason": reason}

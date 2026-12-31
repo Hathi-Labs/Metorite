@@ -67,6 +67,7 @@ from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     Visibility,
     mine_clause,
+    on_lists_clause,
     task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
@@ -248,9 +249,11 @@ def live_where(vis: Visibility) -> str:
     the count of the cap both read it. The visibility is
     ``core.task_visibility_clause``, which carries the tenant. The archive
     rules are the defaults of ``build_task_filters``, the task and its
-    project, as ``mine.mine_where`` composes them."""
+    project, as ``mine.mine_where`` composes them. A finished project takes its
+    tasks out too (``core.on_lists_clause``)."""
     live, _ = build_task_filters()
-    return " AND ".join([task_visibility_clause(vis), *live, triage_exclusion_clause(), OPEN_SQL])
+    return " AND ".join([task_visibility_clause(vis), *live,
+                          on_lists_clause("t"), triage_exclusion_clause(), OPEN_SQL])
 
 
 def today_where(vis: Visibility) -> str:

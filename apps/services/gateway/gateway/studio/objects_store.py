@@ -1773,11 +1773,40 @@ async def set_field_options(db: Any, object_id: str, key: str,
         raise OptionGone("An option of a stored field cannot go.")
     if wanted == current.options:
         return True
-    spec = replace(current, options=wanted).stored_spec()
-    parse_field_spec({**spec, "key": key, "type": current.type, "hot": current.hot})
+    changed = replace(current, options=wanted)
+    parse_field_spec({**changed.stored_spec(), "key": key, "type": current.type,
+                      "hot": current.hot})
+    await _write_edit(db, oid, current, changed)
+    return True
+
+
+async def _write_edit(db: Any, oid: str, cur: FieldSpec, spec: FieldSpec) -> None:
+    """The one writer of a change in place (STU-MCP S3h). It takes the label, the options and
+    ``required`` of *spec*, and it keeps each other part of the stored field *cur*, the level
+    too. The caller holds the lock of the object row."""
+    kept = replace(cur, label=spec.label, options=spec.options, required=spec.required)
     await db.execute(text(_SET_SPEC_SQL), {
-        "oid": oid, "key": key, "spec": json.dumps(spec, ensure_ascii=False)})
+        "oid": oid, "key": cur.key, "spec": json.dumps(kept.stored_spec(), ensure_ascii=False)})
     await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
+
+
+async def edit_field(db: Any, object_id: str, spec: FieldSpec) -> bool:
+    """STU-MCP S3h. Change the stored field ``spec.key`` of the object *object_id* in place.
+    It rewrites no record. It compares again under the locks of :func:`set_field_hot`, and a
+    change that is not one of :func:`safe_edit` raises :class:`ObjectStoreError`. Answers False
+    when the bound org holds no such field. ⚠️ Only the sync calls it, with a checked spec."""
+    oid = _uuid(object_id, "object_id")
+    await _lock_org(db)
+    if (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first() is None:
+        return False
+    current = next((f for f in await _fields(db, oid) if f.key == spec.key), None)
+    if current is None:
+        return False
+    if not _changed_attrs(current, spec):
+        return True
+    if not safe_edit(current, spec):
+        raise ObjectStoreError("This change of a published field needs a migration.")
+    await _write_edit(db, oid, current, spec)
     return True
 
 
@@ -2377,11 +2406,15 @@ class SyncResult:
     #: Task 6886. Each sensitive field that a role now reads in the AI chat too: the object, the role and the
     #: key (``studio_sensitivity.chat_opened``).
     chat_readers: tuple[tuple[str, str, str], ...] = ()
+    #: STU-MCP S3h. Each part of a stored field that changed in place: the object, the key and
+    #: the part (``label``, ``options`` or ``required``).
+    fields_edited: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
         return bool(self.objects_created or self.fields_added or self.hot_changed or self.rules_set
-                    or self.access_set or self.options_set or self.levels_set)
+                    or self.access_set or self.options_set or self.levels_set
+                    or self.fields_edited)
 
 
 @dataclass
@@ -2397,6 +2430,8 @@ class _Item:
     row: StudioObject | None = None
     add: list[Mapping[str, Any]] = dc_field(default_factory=list)
     heat: list[tuple[str, bool]] = dc_field(default_factory=list)
+    #: STU-MCP S3h. Each stored field that changes in place, with the parts that change.
+    edit: list[tuple[FieldSpec, list[str]]] = dc_field(default_factory=list)
     set_rules: bool = False
     #: BRAIN-10a. The fields of ``search`` that the search by meaning may read, or None.
     semantic: tuple[str, ...] | None = None
@@ -2809,10 +2844,23 @@ def _changed_attrs(cur: FieldSpec, spec: FieldSpec) -> list[str]:
     return changed
 
 
+def safe_edit(cur: FieldSpec, spec: FieldSpec) -> list[str]:
+    """STU-MCP S3h. The parts of the stored field *cur* that a publish may change in place to
+    *spec*, because no record changes: the label, a longer option list, and required to
+    optional. An empty list means that nothing changed, or that some part needs a migration.
+    The ONE reader of this rule."""
+    changed = _changed_attrs(cur, spec)
+    safe = {"label": True,
+            "options": bool(cur.options and spec.options and set(cur.options) <= set(spec.options)),
+            "required": cur.required and not spec.required}
+    return changed if all(safe.get(part, False) for part in changed) else []
+
+
 async def _plan_fields(db: Any, item: _Item, row: StudioObject,
-                       problems: list[SyncProblem]) -> None:
+                       problems: list[SyncProblem], edits: bool = False) -> None:
     """The field plan of an object that the rows hold: a new field is added,
-    a change of ``hot`` flips, and each other difference is a problem."""
+    a change of ``hot`` flips, and each other difference is a problem. With
+    *edits*, a change of :func:`safe_edit` lands in place (STU-MCP S3h)."""
     old = {f.key: f for f in row.fields}
     has_records: bool | None = None
     for raw, spec in zip(item.raw_fields, item.fields, strict=True):
@@ -2839,6 +2887,9 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
             item.add.append(raw)
             continue
         changed = _changed_attrs(cur, spec)
+        if edits and (parts := safe_edit(cur, spec)):
+            item.edit.append((spec, parts))
+            changed = []
         if changed and set(changed) <= {a for a, _ in _AUTONUMBER_ATTRS}:
             problems.append(SyncProblem(
                 FIELD_CHANGED, item.name, field=spec.key,
@@ -2866,8 +2917,9 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
 async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
                      keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
                      held: Collection[str] = (), exports: object = None,
-                     ) -> tuple[list[_Item], list[SyncProblem]]:
+                     edits: bool = False) -> tuple[list[_Item], list[SyncProblem]]:
     """The whole plan, from reads only. A problem in the list means no write.
+    *edits* is as for :func:`sync_objects`.
     *keep* names stored objects that the plan does not touch. *exports* is the
     ``exports`` list of the manifest (BRAIN-9a)."""
     problems: list[SyncProblem] = []
@@ -2885,7 +2937,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
             item.set_access = item.access is not None
             item.set_options = item.append_only or item.writer is not None
         else:
-            await _plan_fields(db, item, item.row, problems)
+            await _plan_fields(db, item, item.row, problems, edits)
             item.set_rules = _rules_json(item.rules) != _rules_json(item.row.constraints)
             item.set_access = _access_json(item.access) != _access_json(item.row.access)
             _plan_options(item, item.row, problems)
@@ -3039,10 +3091,13 @@ class DataChanges:
     shape: tuple[SyncProblem, ...] = ()
     refused: tuple[SyncProblem, ...] = ()
     labels: dict[str, str] = dc_field(default_factory=dict)
+    #: STU-MCP S3h. The rows of ``SyncResult.fields_edited`` of this change.
+    edited: tuple[tuple[str, str, str], ...] = ()
 
 
 async def data_changes(db: Any, package_id: str, objects: Any, *,
-                       reads: Sequence[FieldRead] = (), exports: object = None) -> DataChanges:
+                       reads: Sequence[FieldRead] = (), exports: object = None,
+                       edits: bool = False) -> DataChanges:
     """Compare *objects* of a draft with the live tables of the package, with the one plan of
     :func:`sync_objects`. It reads only and takes no lock. An app with no live table changes
     none. A new or changed formula, roll-up or lookup over records is in ``shape`` too, although
@@ -3053,7 +3108,8 @@ async def data_changes(db: Any, package_id: str, objects: Any, *,
         return DataChanges()
     if isinstance(objects, str | bytes | Mapping) or not isinstance(objects, Sequence):
         objects = []
-    items, problems = await _plan_sync(db, rows, objects, reads=reads, exports=exports)
+    items, problems = await _plan_sync(db, rows, objects, reads=reads, exports=exports,
+                                       edits=edits)
     ledgers = {r.name for r in rows if r.append_only}
     added: list[tuple[str, str | None]] = []
     computed: list[SyncProblem] = []
@@ -3082,7 +3138,8 @@ async def data_changes(db: Any, package_id: str, objects: Any, *,
                 p.field == key or (p.rule and said.startswith(f"Rule `{p.rule}` of ")))]
     # The label of the live table wins, because the member knows it.
     labels = {**{i.name: i.label or i.name for i in items}, **{r.name: r.label or r.name for r in rows}}
-    return DataChanges(tuple(added), tuple(carried), tuple(refused), labels)
+    return DataChanges(tuple(added), tuple(carried), tuple(refused), labels, tuple(
+        (i.name, spec.key, part) for i in items for spec, parts in i.edit for part in parts))
 
 
 def for_person(message: str) -> str:
@@ -3136,6 +3193,7 @@ class _Done:
     accessed: list[str] = dc_field(default_factory=list)
     optioned: list[str] = dc_field(default_factory=list)
     levelled: list[tuple[str, str, str]] = dc_field(default_factory=list)
+    edited: list[tuple[str, str, str]] = dc_field(default_factory=list)
 
 
 async def _sync_new_objects(db: Any, who: str, pid: str, items: Sequence[_Item],
@@ -3174,6 +3232,17 @@ async def _sync_new_fields(db: Any, items: Sequence[_Item], done: _Done) -> None
             if await add_field(db, done.ids[it.name], raw) is None:
                 raise ObjectStoreError("The object is gone.")
             done.added.append((it.name, str(raw["key"])))
+
+
+async def _sync_edits(db: Any, items: Sequence[_Item], done: _Done) -> None:
+    """STU-MCP S3h. The safe changes of the stored fields. It runs after the rules that go and
+    before the rules that come, so a new rule reads the field as the manifest holds it."""
+    for it in items:
+        for spec, parts in it.edit:
+            done.where, done.field = it.name, spec.key
+            if not await edit_field(db, done.ids[it.name], spec):
+                raise ObjectStoreError("The object is gone.")
+            done.edited += [(it.name, spec.key, part) for part in parts]
 
 
 async def _sync_levels(db: Any, items: Sequence[_Item], done: _Done) -> None:
@@ -3284,7 +3353,7 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
     """Write the plan in one SAVEPOINT, so a refusal leaves no part of it.
 
     The phases run in this order: rules pass 1 (the stored rules that stay),
-    fields that turn cold, new objects, new fields, fields that turn hot, and
+    fields that change in place (S3h), fields that turn cold, new objects, new fields, fields that turn hot, and
     rules pass 2 (the full lists). A rule that goes is gone before its field
     turns cold. A cold field frees its room in the hot budget before a new
     object, a new field or a field that turns hot takes it, so a swap at a
@@ -3298,6 +3367,7 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         async with db.begin_nested():
             await _sync_access_first(db, pid, items, done)
             first = await _sync_rules_first(db, pid, items, done)
+            await _sync_edits(db, items, done)
             await _sync_heat(db, items, done, hot=False)
             await _sync_new_objects(db, who, pid, items, done)
             await _sync_options(db, pid, items, done)
@@ -3327,13 +3397,14 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         tuple(done.accessed), tuple(done.optioned), tuple(done.levelled),
         tuple((it.name, role, key) for it in items for role, key in it.revealed),
         tuple((it.name, *row) for it in items for row in it.lowered),
-        tuple((it.name, role, key) for it in items for role, key in it.chat))
+        tuple((it.name, role, key) for it in items for role, key in it.chat),
+        tuple(done.edited))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
                        keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
                        held: Collection[str] = (), exports: object = None,
-                       ) -> SyncResult | None:
+                       edits: bool = False) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -3349,7 +3420,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     It takes the org lock, reads the rows, and builds the whole plan before a
     write. Each other difference is a problem: an object that the manifest no
     longer holds, a field that is gone, a field that changed (its type, ``many``,
-    ``options``, ``to``, ``required`` or label), a new required field on an
+    ``options``, ``to``, ``required`` or label, less what *edits* allows), a new required field on an
     object with records, a refusal of a store call, rules included, and an
     append-only object that the manifest turns back (``option_changed``,
     OPM-1a), or a level that the package refuses (:func:`_plan_levels`,
@@ -3366,6 +3437,11 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     stores nothing of it. It refuses an export of a field with a level.
     *reads* are the reads of the views of the same manifest, and *held* names the objects
     whose records the caller lifted in this transaction, both for :func:`_plan_levels`.
+
+    *edits* lets a stored field take a change of :func:`safe_edit` in place (STU-MCP S3h).
+    ⚠️ Only the publish of a Studio app sends it. A system package never does: after a roll
+    back of the code, an older release would refuse the longer options, and the CRM would
+    answer 503. Fence: ``test_only_the_publish_path_sends_edits``.
 
     Answers None when the bound org holds no Studio package of the id, and the
     :class:`SyncResult` otherwise. It raises :class:`StoreBusy` when the org
@@ -3385,7 +3461,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects, keep, reads, held, exports)
+    items, problems = await _plan_sync(db, rows, objects, keep, reads, held, exports, edits)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)
@@ -4424,7 +4500,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 CORE_LINK_BUDGET_S = 5.0
 _NO_ROW_BY_ROW_SQL = (
     "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
-_CORE_LINK_TIMEOUT = "The apps hold too many records to move their links in time."
+_CORE_LINK_TIMEOUT = ("The apps hold too many records to move their links in time. Try again in "
+                      "a few minutes.")
 
 
 def _core_link_fields(target: str) -> str:
@@ -4476,6 +4553,7 @@ def _count_core_links_sql(target: str) -> str:
 def _move_core_links_sql(target: str) -> str:
     """The move, in one statement: the records, their hot rows and their history. With
     ``:only`` it changes at most ``n`` items of each named value, the last ones first.
+    ``later`` of these items came with a later merge, and they stay for its Undo.
     A value past the size of a record stays as it is.
 
     ⚠️ No step joins ``hit`` or ``rec`` to another one of these sets. Postgres has no
@@ -4484,7 +4562,7 @@ def _move_core_links_sql(target: str) -> str:
     return (
         f"WITH {_core_link_fields(target)}, "
         "w AS (SELECT * FROM jsonb_to_recordset(CAST(:only AS jsonb)) "
-        "AS w(o uuid, c text, r uuid, n int)), "
+        "AS w(o uuid, c text, r uuid, n int, later int)), "
         "hit AS (SELECT r.object_id, r.id, f.key, f.hot, r.data -> f.key AS was, x.now, x.n "
         f"{_CORE_LINK_ROWS}"
         "LEFT JOIN w ON w.o = r.object_id AND w.c = f.key AND w.r = r.id "
@@ -4493,7 +4571,8 @@ def _move_core_links_sql(target: str) -> str:
         "count(*) FILTER (WHERE z.moves) AS n FROM (SELECT y.i, y.moves, CASE WHEN y.moves "
         "THEN jsonb_build_object('id', CAST(:new AS text)) ELSE y.one END AS now FROM ("
         "SELECT x.one, x.i, x.hit AND (:every OR "
-        "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= w.n) AS moves "
+        "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= "
+        "LEAST(w.n, count(*) FILTER (WHERE x.hit) OVER () - w.later)) AS moves "
         f"FROM {_CORE_LINK_ITEMS} x) y) z) x "
         "WHERE NOT f.append_only AND x.n > 0 "
         "AND (:every OR w.r IS NOT NULL)), "
@@ -4558,20 +4637,24 @@ async def count_core_links(db: Any, target: str, ident: str) -> tuple[int, int]:
 
 async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, *,
                           only: Sequence[Mapping[str, Any]] | None = None,
+                          later: Sequence[Mapping[str, Any]] = (),
                           ) -> list[dict[str, Any]]:
     """BRAIN-12a. Point each link to the CRM record *old* at *new*, in the bound org.
 
     It answers ``{"o": <object>, "c": <field key>, "ids": [<record>, ...]}`` for each
     field. A record is in ``ids`` once for each item that moved. *only* is such a list:
     the Undo gives it, and then no other link moves, and no more items than it names.
+    *later* is such a list too (BRAIN-12d): what the later merges into the same record moved.
+    That number of items stays, because their own Undo gives them back.
 
     A record of an append-only object stays. The history of each other record gets one
     row, with *actor*. It takes the org lock, as each write does, and the caller holds
     its CRM rows already. Raises :class:`StoreBusy`, and ``QueryError`` at
     :data:`CORE_LINK_BUDGET_S`, or at twice that time for an Undo."""
     who, sql = _actor(actor), _move_core_links_sql(_crm_target(target))
+    held = Counter((m["o"], m["c"], rid) for m in later for rid in m["ids"])
     wanted = None if only is None else json.dumps([
-        {"o": m["o"], "c": m["c"], "r": rid, "n": n}
+        {"o": m["o"], "c": m["c"], "r": rid, "n": n, "later": held[(m["o"], m["c"], rid)]}
         for m in only for rid, n in Counter(m["ids"]).items()])
     budget = CORE_LINK_BUDGET_S * (1 if only is None else 2)
     await _lock_org(db)
@@ -6248,6 +6331,8 @@ class _Batch:
         self.now: str | None = None
         #: The sources, the deadline and the count of the lookups (C19).
         self.lookups: _Lookups = _Lookups()
+        #: BRAIN-12d. The CRM record that a merge kept, by ``(target, id)`` of the one that went.
+        self.kept: Mapping[tuple[str, str], str] = {}
         #: STU-FILE Q9. The staged uploads that the batch claimed, and the
         #: uploads that it released, for the audit row of the door.
         self.files_claimed = 0
@@ -6451,6 +6536,99 @@ def _live_mark(batch: _Batch, step: Write) -> _Mark:
     if mark.after is None:
         raise RecordNotFound("An earlier write of this batch deleted this record.")
     return mark
+
+
+# --- a save that follows a CRM merge (BRAIN-12d) ---------------------------------
+#
+# A screen or a card that was open before a merge of two CRM records sends the id of the
+# record that is gone. `_find_kept` asks once for a batch, after the locks, which record
+# stayed. `_follow_merges` then puts it in each field, after the check of the form of the
+# values and before the access rules. The spec is `ai_studio_rows/BRAIN-12.md`.
+#
+# The store imports no route and names no table of the CRM, so `routes/crm/merge.py` gives
+# the read to :func:`set_core_follow` when Python imports it.
+
+
+@dataclass(frozen=True)
+class CoreFollow:
+    """What the CRM gives to the store: the targets that can merge, a test with no statement
+    that some org uses the follow, and the read. The read gets the session, the bound org and
+    ``(target, id)`` pairs. It answers the live record that stayed, for each pair that a
+    merge took away. It takes no lock."""
+
+    targets: frozenset[str]
+    on: Callable[[], bool]
+    read: Callable[[Any, str, Sequence[tuple[str, str]]],
+                   Awaitable[Mapping[tuple[str, str], str]]]
+
+
+_CORE_FOLLOW: CoreFollow | None = None
+
+
+def set_core_follow(follow: CoreFollow | None) -> None:
+    """Register the read of the CRM. ``routes/crm/merge.py`` is the one caller."""
+    global _CORE_FOLLOW
+    _CORE_FOLLOW = follow
+
+
+def _core_fields(held: _Held, targets: Collection[str]) -> list[tuple[FieldSpec, str]]:
+    """Each relation field of *held* that names a CRM kind of *targets*, with that kind."""
+    return [(f, to) for f in held.fields
+            if f.type == "relation" and f.lines is None and isinstance(f.to, str)
+            and (to := CORE_TARGET_ALIASES.get(f.to, f.to)) in targets]
+
+
+def _held_ids(field: FieldSpec, data: Mapping[str, Any] | None) -> set[str]:
+    return {relation_key(i) for i in _relation_ids(field, (data or {}).get(field.key))}
+
+
+async def _find_kept(db: Any, batch: _Batch) -> None:
+    """Step 3b (BRAIN-12d). Ask once for the new CRM ids of the batch. A batch with none,
+    and each batch while no org uses the follow, runs no statement."""
+    follow = _CORE_FOLLOW
+    if follow is None or not follow.on():
+        return
+    times = Counter((s.object_id, s.record_id) for s in batch.steps if s.record_id is not None)
+    wanted: dict[tuple[str, str], int] = {}
+    for index, step in enumerate(batch.steps):
+        if step.op == "delete" or not isinstance(step.data, Mapping):
+            continue
+        ident = (step.object_id, str(step.record_id))
+        # A record that two writes name can change in between, so each of its ids is asked.
+        mark = batch.marks.get(ident) if times[(step.object_id, step.record_id)] == 1 else None
+        for field, target in _core_fields(batch.objects[step.object_id], follow.targets):
+            new = _held_ids(field, step.data) - _held_ids(field, mark.before if mark else None)
+            for ident_ in new:
+                if _plain_id(ident_):
+                    wanted.setdefault((target, ident_), index)
+    if not wanted:
+        return
+    # A timeout names the first write that asked, not the last record that was locked.
+    batch.index = min(wanted.values())
+    deadline = _clock() + studio_query.TIMEOUT_MS / 1000
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        org = (await timed.execute(text(_BOUND_ORG_SQL), {})).scalar_one()
+        batch.kept = await follow.read(timed, str(org), sorted(wanted))
+
+
+def _follow_merges(batch: _Batch, held: _Held, before: Mapping[str, Any] | None,
+                   data: dict[str, Any]) -> dict[str, Any]:
+    """*data* with the kept record in the place of each merged one that the field did not
+    hold in *before*. An id that it holds already stays, so an old link blocks no edit."""
+    if not batch.kept:
+        return data
+    out = dict(data)
+    for field, target in _core_fields(held, {t for t, _ in batch.kept}):
+        value, old = data.get(field.key), _held_ids(field, before)
+
+        def kept(item: Any, target: str = target, old: set[str] = old) -> Any:
+            ident = relation_key(item["id"]) if isinstance(item, Mapping) else ""
+            stays = None if ident in old else batch.kept.get((target, ident))
+            return item if stays is None else {**item, "id": stays}
+
+        if value is not None:
+            out[field.key] = [kept(v) for v in value] if isinstance(value, list) else kept(value)
+    return out
 
 
 # --- the lines (C13) ------------------------------------------------------------
@@ -7370,6 +7548,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         # D22b-1: the author and the time of a note come from the session and the clock.
         data = await _fill_notes(db, batch, held, data)
         checked = one_of_each_file(plain, validate_record(plain, data), None)
+        checked = _follow_merges(batch, held, None, checked)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked,
                      _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
@@ -7424,6 +7603,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
     checked = one_of_each_file(plain, validate_record(plain, merged), mark.after)
+    checked = _follow_merges(batch, held, mark.after, checked)
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
@@ -7830,6 +8010,7 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
     await _lock_objects(db, batch)
     _check_lines_fit(batch)
     await _lock_records(db, batch)
+    await _find_kept(db, batch)
     answers: list[Record | bool] = []
     for i, step in enumerate(batch.steps):
         batch.index = i
@@ -10093,6 +10274,7 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
 
     - A table of *stay* is a ledger. When its old entry does not hold each field of
       now, or has other computed fields, it keeps its entry of *now*.
+    - A field of a table of *stay* takes the label, the options and ``required`` of its row (S3h).
     - A declared level is never lower than the stored one.
     - An open table with a restricted field keeps the ``access`` of *before*, less what
       names a field that is not there.
@@ -10128,6 +10310,8 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
             entry = dict(ledgers.get(row.name, old))
             kept.append(row.name)
         fields = [_fit_field(raw, stored.get(raw["key"])) for raw in entry.get("fields") or []]
+        if row.id in stay:
+            fields = [_fit_edit(f, stored.get(f["key"])) for f in fields]
         entry["fields"] = fields
         if (entry.get("access") is None and grants.get(row.name) is not None
                 and any(f.level == RESTRICTED for f in row.fields)):
@@ -10237,6 +10421,22 @@ def _fit_field(raw: Mapping[str, Any], at: FieldSpec | None) -> dict[str, Any]:
             out["sensitivity"] = at.level
         if at.level == RESTRICTED:
             out.pop("hot", None)
+    return out
+
+
+def _fit_edit(raw: Mapping[str, Any], at: FieldSpec | None) -> dict[str, Any]:
+    """One field entry of a ledger that stays, with the label, the options and ``required`` of
+    its row (STU-MCP S3h). A publish after the backup may have changed them in place, and the
+    sync of a restore takes no such change."""
+    out = dict(raw)
+    if at is None or at.type != out.get("type"):
+        return out
+    for name, value in (("label", at.label), ("options", at.options and list(at.options)),
+                        ("required", at.required or None)):
+        if value is None:
+            out.pop(name, None)
+        else:
+            out[name] = value
     return out
 
 

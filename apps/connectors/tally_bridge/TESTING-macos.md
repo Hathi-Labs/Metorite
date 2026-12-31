@@ -89,7 +89,7 @@ Each number from the connector must equal the number on the Business Central cli
 
 Open the Business Central client for each number.
 
-Ask the connector for the same number, as of the same date. The `main` build has ten read tools for Business Central. Their names start with `bc_`. Use `bc_balance_at_date` for all three numbers.
+Ask the connector for the same number, as of the same date. The `main` build has twelve read tools for Business Central. Their names start with `bc_`. Use `bc_balance_at_date` for all three numbers.
 
 1. For the trial balance, send only the `date`. The answer lists each account with `balance_debit` and `balance_credit`. Add each column. If the answer has `more` true, the list is cut. Report it.
 2. For the bank balance, send the `date` and the `account` number of the bank account.

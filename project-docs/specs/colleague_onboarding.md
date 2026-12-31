@@ -641,6 +641,7 @@ person, it would orphan their apps.
 | **kept** | `apps`, `app_versions`, `app_data`, `app_pins`, `workflows*`, `meeting*`, `notes_glossary`, `people`, `org_group.created_by`, `person` | authored work and org records |
 | **kept** | `gtd_items`, `gtd_projects` **where `account_id IS NULL`** | the LOCAL half — outcomes and actions they wrote here, not a mirror of anybody's provider. ⚠️ **The `account_id` predicate is load-bearing, not decoration:** without it this row counts the SYNCED rows the line above destroys, and reports them as survivors |
 | **kept** | `chat_session` **where `visibility <> 'private'`** | a shared room has other participants and cascades `chat_message`; one person's off-boarding must not take a shared transcript |
+| **kept** | `pm_change_log` (from LOG-3, D288) | the record of who changed a project or a task. Each row goes after one year. `project_management_app.md` §3.8a.11 owns the rule |
 | **anonymised** | *(none)* | see above — the address is the join key, not a display attribute |
 
 #### ⚠️ The cascade map — a naive delete takes far more than it looks like

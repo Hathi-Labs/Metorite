@@ -924,6 +924,7 @@ function Conversation({
               <div className="relative">
                 <button
                   onClick={() => setShowSnooze((v) => !v)}
+                  aria-pressed={showSnooze}
                   className={`flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] ${
                     showSnooze ? "bg-muted text-foreground" : "text-muted-foreground"
                   }`}
@@ -951,6 +952,7 @@ function Conversation({
             )}
             <button
               onClick={() => setShowDetails((v) => !v)}
+              aria-pressed={showDetails}
               className={`flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] ${
                 showDetails ? "bg-muted text-foreground" : "text-muted-foreground"
               }`}

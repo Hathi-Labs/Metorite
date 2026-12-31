@@ -45,6 +45,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import paged
 
 from acb_skills.studio_tools import (
@@ -281,7 +282,8 @@ async def _read_text(method: str, path: str) -> tuple[int, str, Any]:
     headers = _headers()
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.request(method, f"{_gateway_url()}{path}", headers=headers,
+            resp = await client.request(method, f"{_gateway_url()}{gateway_path(path)}",
+                                        headers=headers,
                                         json=None)
     except httpx.HTTPError:
         raise _Refused(_UNREAD) from None

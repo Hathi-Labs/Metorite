@@ -39,7 +39,11 @@ from acb_auth import (
 from acb_common import env_guard, get_logger, get_settings
 from acb_common.brand import branded, product_name
 from acb_common.url_mask import mask_server_url
-from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
+from acb_llm.key_store import (
+    CUSTOM_INTEGRATION_TYPE,
+    INTEGRATION_ENV_MAP,
+    StoredKeyUnreadableError,
+)
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
 from gateway.connections import github as github_connection
@@ -2143,6 +2147,8 @@ async def _org_service_key(service: str) -> str:
     🔒 Task 6668: ``/test`` reads this key and never the settings or the env of
     the deployment, which hold the operator's key. With no bound tenant it asks
     nothing, because the store reads ``None`` as "the sole organization".
+    Task 6805: a saved key that does not decrypt raises
+    ``StoredKeyUnreadableError``, so it never reads as "no key saved".
     """
     org = current_tenant()
     if not org:
@@ -2150,7 +2156,7 @@ async def _org_service_key(service: str) -> str:
     from acb_llm.key_store import get_key_store
 
     return (await get_key_store().get(
-        f"{service}:{_KEY_TESTS[service]}", organization_id=str(org),
+        f"{service}:{_KEY_TESTS[service]}", organization_id=str(org), strict=True,
     )).strip()
 
 
@@ -2201,6 +2207,13 @@ async def test_integration(
     if service in _KEY_TESTS:
         try:
             api_key = await _org_service_key(service)
+        except StoredKeyUnreadableError:
+            return {
+                "service": service,
+                "ok": False,
+                "detail": f"The saved {_service_label(service)} key cannot be read. "
+                          "Save the key again, then test it.",
+            }
         except Exception as exc:  # the class only: a DB message can echo a value
             _log.warning("integrations.test_key_unreadable", service=service,
                          error=type(exc).__name__)

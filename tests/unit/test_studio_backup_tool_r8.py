@@ -13,8 +13,12 @@ Without the database every test here SKIPS, and the run reads green. A skip is n
   ``test_r8_a_save_or_a_publish_behind_the_card_restores_nothing`` goes red.
 * M2. ``backups._restore_opens``: read the reach at the live version, not at 0.
   ``test_r8_the_card_names_the_installs_that_move`` goes red.
+* M4. ``data_backups.next_ends``: answer ``frozenset()``.
+  ``test_r8_the_sixth_backup_asks_before_it_ends_the_oldest`` goes red.
 * M3. ``studio_tools._bkp_card``: send for any decision.
   ``test_r8_a_card_that_is_not_approved_changes_nothing`` goes red.
+* M5. ``deps._bind_request_actor``: drop the stamp.
+  ``test_r8_a_restore_of_mira_names_mira_as_the_author`` goes red.
 """
 from __future__ import annotations
 
@@ -29,13 +33,15 @@ from fastapi.encoders import jsonable_encoder
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth import get_current_user
 from acb_skills import ask_tools, egress
 from acb_skills import studio_tools as st
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from gateway.routes.studio import backups as routes
 from gateway.routes.studio import packages
+from gateway.studio import data_backups
 
 from tests.unit import test_studio_data_backup_r8 as backup
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -69,11 +75,25 @@ pytestmark = _DB_GATE
 GETS = {None: routes.get_backup, "prepared": routes.read_prepared}
 
 
+def _signed_in(fn: Any, headers: dict[str, str]) -> Any:
+    """*fn* after the REAL auth dependency, with the headers that the tool sent."""
+    raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+
+    async def call(**kw: Any) -> Any:
+        found = await get_current_user(
+            headers["X-User-Email"], None, headers["Authorization"],
+            Request({"type": "http", "method": "POST", "path": "/", "query_string": b"",
+                     "headers": raw}))
+        assert found.email == headers["X-User-Email"]
+        return await fn(**kw)
+    return call
+
+
 class _Dispatch:
     """An ``httpx.AsyncClient`` that calls the real handlers as a person."""
 
     def __init__(self, org: str) -> None:
-        self.org, self.writes = org, []
+        self.org, self.writes, self.signs_in = org, [], False
 
     async def __aenter__(self) -> _Dispatch:
         return self
@@ -91,9 +111,12 @@ class _Dispatch:
             fn = packages.get_package if tail is None else GETS[act] if bid else routes.list_backups
         else:
             self.writes.append((method, act))
-            fn = {"restore": routes.restore_backup, None: routes.delete_backup}[act]
+            fn = ({"restore": routes.restore_backup, None: routes.delete_backup}[act] if bid
+                  else routes.start_backup)
             if act:
                 kw["request"] = _Body(json)
+        if self.signs_in:
+            fn = _signed_in(fn, headers)
         got = await backup._call(self.org, headers["X-User-Email"], fn, **kw)
         if isinstance(got, HTTPException):
             status, body = got.status_code, {"detail": got.detail}
@@ -168,6 +191,95 @@ def test_r8_mira_lists_restores_undoes_and_deletes(tool) -> None:
     assert undo["undo_backup_id"] not in [r["backup_id"] for r in _rows(last)]
     assert len(tool.card.shown) == 3 and st._BKP_DRAFT in tool.card.shown[0]
     assert st._BKP_ENDS_UNDO in tool.card.shown[2]
+
+
+def test_r8_a_restore_of_mira_names_mira_as_the_author(tool, monkeypatch) -> None:
+    """LOG-2 (task 7214): the auth dependency binds the stamp for each route, so the
+    draft revision of a restore names Mira, on behalf of the member. The page of the
+    member sends no stamp, and then the member is the author."""
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "log2-token")
+    tool.dispatch.signs_in = True
+
+    async def go() -> None:
+        bid, _before = await _overwrite(tool.w)
+        done = await _call(tool, "restore", bid)
+        assert done["ok"] is True, done
+        monkeypatch.setattr(st, "ACTOR_VIA", "")
+        undo = await _call(tool, "restore", done["undo_backup_id"])
+        assert undo["ok"] is True, undo
+
+    _run(tool.w, go)
+    rows = backup._admin(tool.w, "SELECT author_kind, author, on_behalf_of FROM "
+                         "studio_draft_revisions WHERE app_id = CAST(:p AS uuid) "
+                         "ORDER BY seq DESC LIMIT 2", p=tool.w.pid)
+    assert [tuple(r) for r in rows] == [("member", OWEN, OWEN), ("mira", "mira", OWEN)]
+
+
+def test_r8_mira_makes_a_backup_that_a_restore_can_use(tool) -> None:
+    """S5b. The copy changes no app and no record, and it brings a changed record back."""
+    async def go() -> Any:
+        mark = _state(tool.w)
+        made = await _call(tool, "make")
+        now = _state(tool.w)
+        await _update(tool.w, tool.w.r2, {"title": "Changed since"})
+        changed = _state(tool.w)
+        back = await _call(tool, "restore", made["backup_id"])
+        return mark, made, now, changed, back, _state(tool.w), await _call(tool)
+
+    mark, made, now, changed, back, end, listed = _run(tool.w, go)
+    assert made["ok"] is True and made["state"] == "ready" and "decision" not in made, made
+    assert _parts(now, *_DATA) == _parts(mark, *_DATA)
+    assert made["backup_id"] in [r["backup_id"] for r in _rows(listed)]
+    assert back["ok"] is True, back
+    assert _parts(changed, "records") != _parts(mark, "records") == _parts(end, "records")
+    assert len(tool.card.shown) == 1
+
+
+def test_r8_the_sixth_backup_asks_before_it_ends_the_oldest(tool) -> None:
+    async def go() -> Any:
+        made = [await _call(tool, "make") for _ in range(data_backups.KEEP_UNUSED)]
+        assert tool.card.shown == [] and all("replaced" not in m for m in made), made
+        full = [r["backup_id"] for r in _rows(await _call(tool))]
+        tool.card.answer = False
+        no = await _call(tool, "make")
+        kept = [r["backup_id"] for r in _rows(await _call(tool))]
+        tool.card.answer = True
+        yes = await _call(tool, "make")
+        return made, full, no, kept, yes, [r["backup_id"] for r in _rows(await _call(tool))]
+
+    made, full, no, kept, yes, left = _run(tool.w, go)
+    assert no["ok"] is False and no["decision"] == "stopped" and kept == full
+    assert yes["ok"] is True and yes["decision"] == "approved" and len(yes["replaced"]) == 1, yes
+    assert set(left) == {yes["backup_id"], *full} - {made[0]["backup_id"]}
+    assert len(tool.card.shown) == 2 and st._BKP_WHY_OLD in tool.card.shown[0]
+
+
+def test_r8_a_kept_backup_does_not_count(tool) -> None:
+    """A backup with a prepared version stays, also when a later publish hides that version from the
+    list. Mutation: count the rows of the list in place of ``next_ends`` -> red."""
+    async def go() -> Any:
+        await _install(tool.w, "org")
+        old: dict[str, Any] = {}
+        await _draft(tool.w, old.update)
+        kept, _sha, got = await _prepare(tool.w)
+        assert _ok(got)["state"] == "prepared"
+
+        def again(doc: dict[str, Any]) -> None:
+            """The draft of before the migration, with a new label. Its publish needs no migration."""
+            doc.clear()
+            doc.update(old)
+            _object(doc, "invoice").update(label="Invoices of now")
+
+        sha = await _draft(tool.w, again)
+        _ok(await _publish(tool.w, sha, None, agent=False))
+        for _ in range(data_backups.KEEP_UNUSED):
+            assert (await _call(tool, "make"))["ok"] is True
+        return kept, _rows(await _call(tool))
+
+    kept, rows = _run(tool.w, go)
+    row = next(r for r in rows if r["backup_id"] == kept)
+    assert "prepared_version" not in row and tool.card.shown == []
+    assert len(rows) == data_backups.KEEP_UNUSED + 1
 
 
 @pytest.mark.parametrize("act", ["restore", "delete"])
@@ -291,12 +403,12 @@ def test_r8_another_member_and_another_org_read_the_same_nothing(tool) -> None:
         mark, out = _state(tool.w), []
         for email, org in ((ANA, tool.w.a), (ZED, tool.w.b)):
             tool.me["email"], tool.dispatch.org = email, org
-            out += [await _call(tool, act, "" if act == "list" else bid) for act in st.BACKUP_ACTS]
+            out += [await _call(tool, act, "" if act in ("list", "make") else bid) for act in st.BACKUP_ACTS]
         return mark, out, _state(tool.w)
 
     mark, out, now = _run(tool.w, go)
     assert {o["status"] for o in out} == {404} and tool.card.shown == [] and now == mark
-    assert len({o["errors"][0]["message"] for o in out[:3] + out[4:7]}) == 1
+    assert len({o["errors"][0]["message"] for o in out[:4] + out[5:9]}) == 1
 
 
 def test_the_parts_that_a_restore_makes_equal_are_known() -> None:

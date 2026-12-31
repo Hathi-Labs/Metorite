@@ -15,7 +15,7 @@ describe("the CRM rail (CRM-U1, CRM-Q3)", () => {
     // (`CRM_FORMS_VIEW`, fenced in `lib/forms/forms.test.ts`). Nor has `products`
     // (`CRM_PRODUCTS_VIEW`, fenced in `lib/prices.test.ts`).
     expect(ids).toEqual(
-      [...NON_ENTITY_TABS.filter((t) => t !== "module" && t !== "forms" && t !== "products"), ...ENTITIES].sort()
+      [...NON_ENTITY_TABS.filter((t) => t !== "module" && t !== "forms" && t !== "products" && t !== "sales-map"), ...ENTITIES].sort()
     );
     expect(new Set(ids).size).toBe(ids.length);
   });

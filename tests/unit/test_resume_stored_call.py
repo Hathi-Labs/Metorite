@@ -744,6 +744,7 @@ def test_the_four_browser_reads_and_the_card_hold_no_stored_call(
     ``_COLUMNS`` only, so none holds ``stored_call`` or an argument."""
     import acb_graph
     from acb_auth import UserContext, UserRole, get_current_user
+    from acb_common import get_settings
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from gateway.routes import agent as agent_routes
@@ -776,6 +777,8 @@ def test_the_four_browser_reads_and_the_card_hold_no_stored_call(
 
     active = asyncio.run(chat_routes.list_active_sessions(user=user))
     assert tid in [a["threadId"] for a in active]
+    # WAIT-1a: the chat source of My Day opens for a listed org only.
+    monkeypatch.setattr(get_settings(), "my_day_chat_orgs", _ORG_A)
     found_feed = asyncio.run(feed._chat(user))
     signals = list(found_feed.signals())
     assert len(signals) == 1
