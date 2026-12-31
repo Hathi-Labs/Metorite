@@ -113,6 +113,8 @@ def _client(answers: dict[str, Any] | None = None) -> AsyncMock:
 
     client.post.side_effect = _post
     client.patch.return_value = _resp(200, {})
+    # Task 7315: update_draft reads the files of the draft before it adds one.
+    client.get.return_value = _resp(200, {"value": []})
     client.delete.return_value = _resp(204, {})
     return client
 
@@ -170,6 +172,8 @@ class _Graph:
         path, method = request.url.path, request.method
         if path == "/v1.0/me":
             return httpx.Response(200, json={"id": "me"})
+        if method == "GET" and path.endswith("/attachments"):
+            return httpx.Response(200, json={"value": []})
         if method == "POST" and path.endswith("/createUploadSession"):
             status, body = self.session
             return httpx.Response(status, json=body)

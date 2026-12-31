@@ -1752,7 +1752,9 @@ class OutlookProvider(BaseEmailProvider):
 
         ``attachments`` are POSTed to the draft's attachments collection (the same
         endpoint ``create_draft`` uses). Callers supply them once, at the pre-send
-        save, so this doesn't re-upload on every keystroke auto-save.
+        save, so this doesn't re-upload on every keystroke auto-save. A save
+        that stopped can have left some of them on the draft, so this adds only
+        the files that the draft does not hold (:meth:`_not_on_draft`).
         """
         client = await self._get_client()
         patch: dict[str, Any] = {}
@@ -1772,8 +1774,83 @@ class OutlookProvider(BaseEmailProvider):
         if patch:
             resp = await client.patch(f"/me/messages/{draft_id}", json=patch)
             resp.raise_for_status()
+        if attachments:
+            attachments = await self._not_on_draft(client, draft_id, attachments)
         await self._attach_files(client, draft_id, attachments)
         return draft_id
+
+    @staticmethod
+    async def _not_on_draft(
+        client: httpx.AsyncClient, draft_id: str,
+        attachments: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The files of *attachments* that the draft does not hold (task 7315).
+
+        A save adds its files one at a time. One that stops keeps the files
+        that landed, also one that landed after the time limit, and the
+        composer then sends every file again. So a file is not added when the
+        draft holds a file of the same name with the same bytes. Each file of
+        the draft answers for one file only, so two equal files stay two. An
+        inline picture answers for none. Nothing is deleted.
+
+        A read that fails raises, because a blind add could double a file.
+
+        Known limit: a member who adds, to a draft that holds it, one more
+        file of the same name and bytes gets no second copy."""
+        held: dict[str, list[str]] = {}
+        url: str | None = f"/me/messages/{draft_id}/attachments"
+        params: dict[str, str] | None = {"$select": "id,name,isInline"}
+        while url:
+            body = await OutlookProvider._read_draft_files(
+                client, url, attachments[0], params=params)
+            page = _json_or_none(body)
+            if not isinstance(page, dict):
+                raise ProviderAttachmentFailed(_file_name(attachments[0]))
+            for row in page.get("value") or []:
+                kind = str(row.get("@odata.type") or "")
+                if row.get("isInline") or (kind and not kind.endswith("fileAttachment")):
+                    continue
+                held.setdefault(str(row.get("name")), []).append(str(row.get("id")))
+            # The next link of Graph holds the query already.
+            url, params = page.get("@odata.nextLink"), None
+
+        read: dict[str, bytes] = {}
+        missing: list[dict[str, Any]] = []
+        for att in attachments:
+            ids = held.get(att.get("filename", "attachment")) or []
+            content = att.get("content")
+            for att_id in ids:
+                if att_id not in read:
+                    resp = await OutlookProvider._read_draft_files(
+                        client,
+                        f"/me/messages/{draft_id}/attachments/{att_id}/$value", att)
+                    read[att_id] = resp.content
+                if read[att_id] == content:
+                    ids.remove(att_id)
+                    break
+            else:
+                missing.append(att)
+        return missing
+
+    @staticmethod
+    async def _read_draft_files(
+        client: httpx.AsyncClient, url: str, att: dict[str, Any],
+        *, params: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """One GET of :meth:`_not_on_draft`. A failure names the file *att*."""
+        reason: str | None = None
+        try:
+            resp = await client.get(url, params=params)
+        except Exception as exc:  # each failure is a failed file
+            reason = type(exc).__name__
+        else:
+            status = _answer_status(resp)
+            if not _is_2xx(status):
+                reason = str(status)
+        if reason is not None:
+            _log_attachment_failure("list", reason, 0)
+            raise ProviderAttachmentFailed(_file_name(att))
+        return resp
 
     async def send_draft(self, draft_id: str) -> str | None:
         """Send an existing draft natively (POST /me/messages/{id}/send).
