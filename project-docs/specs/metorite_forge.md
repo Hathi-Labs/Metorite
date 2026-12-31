@@ -2658,7 +2658,9 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 **What the build of SRV-1a settled.**
 - **The options** of `server add` are `--name`, `--user`, `--repo` and `--folder`. A port or a key needs a host name in the SSH settings of the person.
-- **The same person and organization** means the sign-in of the PC. A server that this PC saved for the same target and user needs no second comparison. With no sign-in and no saved server, Foreman refuses a user that exists.
+- **The same person and organization.** When the PC and the server user both have a sign-in, Foreman compares them and refuses a difference. When one side is not known, only a saved server goes on. A user with no Foreman sign-in needs no comparison.
+- **A user that exists** gets a warning in the plan. A `node`, `npm` or `npx` that is not of Foreman in `~/.local/bin` is refused.
+- **Packages of other programs that wait** stop the setup. Foreman names the command and does not run it.
 - **The group `users` is accepted.** Each other extra group refuses the user.
 - **A Node of version 20 or newer** on the server stays. Else Foreman installs its pinned version.
 - **The text of steps 6 and 7 goes direct to the terminal**, because `ssh` owns it then. So the rule on control characters does not reach it.
