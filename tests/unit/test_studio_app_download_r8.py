@@ -26,10 +26,11 @@ The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 * P1. ``T`` ``studio_tree_zip``: leave out each file that ``zip_takes`` refuses.
   ``test_r8_a_full_app_*``.
 * P2. ``D`` ``_serve``: drop the compare of ``tree_sha``. ``test_r8_a_draft_that_moved_*``.
-* P3. ``store.get_draft_tree`` of the gateway: drop the owner from the query.
-  ``test_r8_nobody_else_*``. ``D``: make the caller from the link. Then
-  ``test_r8_a_revoke_*`` stays green, because branch 0 refuses it too, and D10 of
-  the database-free half holds the read of the door.
+* P3. The gateway ``_DRAFT_TREE_SQL``: drop the owner. ``test_r8_nobody_else_*``
+  for the colleague. RLS still stops the other organization.
+* P4. ``agent_tokens._CONNECTION_LIVE_SQL``: drop ``revoked_at``.
+  ``test_r8_a_revoke_*``.
+* P5. ``deps._claim_call``: drop the Studio scope check. ``test_r8_a_revoke_*``.
 """
 from __future__ import annotations
 
