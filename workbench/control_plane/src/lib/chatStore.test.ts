@@ -199,6 +199,28 @@ describe("a stream draws the chat at a pace (tasks 6032 and 7386)", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("the text keeps coming while the pieces never pause", () => {
+    // A timer that starts again at each piece would hide the text until the end.
+    vi.useFakeTimers();
+    try {
+      const drawn: number[] = [];
+      const off = subscribeSession("pace-7", () => drawn.push(Date.now()));
+      const release = paceSession("pace-7");
+      for (let i = 0; i < 100; i += 1) {
+        setSessionState("pace-7", (prev) => ({ ...prev, messages: [...prev.messages] }));
+        vi.advanceTimersByTime(10);
+      }
+      const gaps = drawn.slice(1).map((at, i) => at - drawn[i]);
+      expect(drawn.length).toBeGreaterThanOrEqual(10);
+      expect(drawn.length).toBeLessThanOrEqual(25);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(100);
+      release();
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the one reader of both stream loops holds the pace, and gives it back on each exit", () => {
     const src = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
     const from = src.indexOf("async function* readSSEEvents(");
@@ -207,5 +229,6 @@ describe("a stream draws the chat at a pace (tasks 6032 and 7386)", () => {
     expect(reader).toMatch(/\} finally \{\s+releasePace\(\);\s+\}$/);
     expect(src.match(/for await \(const evt of readSSEEvents\(/g)).toHaveLength(2);
     expect(src.match(/paceSession\(/g)).toHaveLength(1);
+    expect(src.match(/releasePace\(\)/g)).toHaveLength(1);
   });
 });
