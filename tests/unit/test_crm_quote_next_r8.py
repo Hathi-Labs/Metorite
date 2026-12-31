@@ -185,7 +185,12 @@ async def test_r8_a_deleted_next_version_gives_the_old_one_its_place_back(
     third = await _ok(nx, member, "POST", f"/crm/quotes/{made['id']}/next", _body(), 201)
     await _ok(nx, member, "DELETE", f"/crm/quotes/{third['id']}", status=204)
     await _no(nx, member, "DELETE", f"/crm/quotes/{made['id']}", None, 409, "quote_issued")
-    assert (await _quote(nx, nx.org_a, deal))["version"] == 3
+    fourth = [await _quote(nx, nx.org_a, deal) for _ in range(2)]
+    assert [q["version"] for q in fourth] == [3, 4]
+    # The number comes after the highest one, also when a lower draft went away.
+    await _ok(nx, member, "DELETE", f"/crm/quotes/{fourth[0]['id']}", status=204)
+    made = await _ok(nx, member, "POST", f"/crm/quotes/{made['id']}/next", _body(), 201)
+    assert made["version"] == 5
 
 
 async def test_r8_a_replaced_draft_does_not_use_up_the_bound(nx, app_engine, monkeypatch) -> None:
