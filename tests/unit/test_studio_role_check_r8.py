@@ -175,7 +175,7 @@ def test_r8_the_answer_of_one_give(rworld) -> None:
         "role_map": {EDITOR: ["org"], "rep": [ANA_LOW]},
         "asked": [{"position": 1, "result": "one", "subjects": [row], "subjects_more": 0,
                    "message": None}],
-        "people": [{**row, "changes": True, "guest": False, "in_scope": True,
+        "people": [{**row, "changes": True, "guest": False, "in_scope": True, "core": False,
                     "roles": [EDITOR, "rep"], "roles_wide": [EDITOR], "reach": reach}],
         "reveals": {}, "core": False, "changed": [],
         "can": {
@@ -320,6 +320,31 @@ def test_r8_a_name_of_many_people_is_cut_and_counted(rworld) -> None:
     assert got["asked"][0]["subjects_more"] == 3000 - share_check.MAX_MATCHES
 
 
+@asynccontextmanager
+async def _seen() -> Any:
+    """The text of each statement that the sessions of the route run."""
+    seen: list[str] = []
+    real = packages._tenant_session
+
+    @asynccontextmanager
+    async def session() -> Any:
+        async with real() as db:
+            run = db.execute
+
+            async def execute(sql: Any, *a: Any, **k: Any) -> Any:
+                seen.append(str(sql))
+                return await run(sql, *a, **k)
+
+            db.execute = execute
+            yield db
+
+    packages._tenant_session = session
+    try:
+        yield seen
+    finally:
+        packages._tenant_session = real
+
+
 def _ran(w: Any, act: str, asked: tuple[str, ...]) -> tuple[list[bytes], list[list[str]]]:
     """The bytes of the answer for each of *asked*, and the statements it ran."""
     texts: list[list[str]] = []
@@ -327,26 +352,8 @@ def _ran(w: Any, act: str, asked: tuple[str, ...]) -> tuple[list[bytes], list[li
     async def go() -> list[bytes]:
         out = []
         for one in asked:
-            seen: list[str] = []
-            real = packages._tenant_session
-
-            @asynccontextmanager
-            async def session(real: Any = real, seen: list[str] = seen) -> Any:
-                async with real() as db:
-                    run = db.execute
-
-                    async def execute(sql: Any, *a: Any, **k: Any) -> Any:
-                        seen.append(str(sql))
-                        return await run(sql, *a, **k)
-
-                    db.execute = execute
-                    yield db
-
-            packages._tenant_session = session
-            try:
+            async with _seen() as seen:
                 out.append(json.dumps(await _ask(w, one, act=act)).encode())
-            finally:
-                packages._tenant_session = real
             texts.append(seen)
         return out
 
@@ -706,20 +713,24 @@ def test_r8_the_check_takes_no_lock_writes_nothing_and_logs_no_person(rworld, mo
 
 
 def test_r8_200_subjects_in_an_org_of_5000_people(rworld) -> None:
-    """The bounds of the save hold the cost of a check too."""
+    """The statements of a check are the same for a map of four subjects in a small org and
+    for a full map in a large one."""
     w = rworld
-    aud._many(w, 5000, 40)
     people = [f"p{n}.{TAG}@s3a1.test" for n in range(1, 151)]
     teams = [f"group:t{n}{TAG}" for n in range(1, 41)]
 
-    async def go() -> Any:
-        assert (await _put(w, w.pid, {"rep": [*people, *teams]}))[0] == 200
-        clock = asyncio.get_running_loop().time
-        start = clock()
-        more = await _card(w, *(f"p{n}.{TAG}@s3a1.test" for n in range(200, 209)), "org")
-        return more, clock() - start
+    async def ask(held: list[str], *asked: str) -> tuple[list[dict[str, Any]], list[list[str]]]:
+        assert (await _put(w, w.pid, {"rep": held}))[0] == 200
+        cards, ran = [], []
+        for act, some in (("give", asked), ("take", (held[0], held[-1]))):
+            async with _seen() as seen:
+                cards.append(await _card(w, *some, act=act))
+            ran.append(seen)
+        return cards, ran
 
-    got, spent = _run(w, go)
-    print("SHARE-1c-3a time", round(spent, 3))
-    assert len(got["reach"]) == 200 and len(got["people"]) == 10
-    assert spent < 4, spent
+    _cards, few = _run(w, lambda: ask([SALES, ENG, ANA, BEN], CAT, "org"))
+    aud._many(w, 5000, 40)
+    (give, take), many = _run(w, lambda: ask(
+        [*teams, *people], *(f"p{n}.{TAG}@s3a1.test" for n in range(200, 209)), "org"))
+    assert len(give["reach"]) == 200 and len(give["people"]) == 10 and len(take["reach"]) == 188
+    assert many == few and all(few), [len(x) for x in (*few, *many)]

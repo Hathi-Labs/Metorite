@@ -50,8 +50,14 @@ them moves:
 * each row of ``people``, with its ``reach``
 
 It covers no fact of another role or of a subject that the card does not name: the other
-entries of ``can`` and of ``reach``. It is None unless each entry names one subject. It is
-no one-time approval: the same facts give the same hash.
+entries of ``can`` and of ``reach``. It covers the counts of a team and of everyone, and not
+their members, so a member who leaves while another joins can move nothing. It is None unless
+each entry names one subject. It is no one-time approval: the same facts give the same hash.
+
+**What no role changes.** The top ``core`` is the rule for a member who holds no version of
+the other app. ``core`` of a person is ``viewer.core_app``: an older install of the other app
+can close the app for one person only. A team and everyone name no person, so their ``core``
+is None, and one of their members can still be refused.
 
 Fence: ``tests/unit/test_studio_role_check_r8.py``.
 """
@@ -193,8 +199,10 @@ async def _reveals(db: Any, app: viewer.InstalledApp, role: str,
 async def _people(db: Any, subjects: Sequence[str], install: Install, role: str,
                   was: Mapping[str, Sequence[str]], after: Mapping[str, Sequence[str]],
                   reach: Mapping[str, Any], known: Mapping[str, str | None],
-                  teams: Mapping[str, str | None]) -> list[dict[str, Any]]:
-    """One row for each subject that the act names."""
+                  teams: Mapping[str, str | None], app: viewer.InstalledApp | None,
+                  ) -> list[dict[str, Any]]:
+    """One row for each subject that the act names. *app* is the app at the version of the
+    install, or None when no role counts now: a pause."""
     emails = [s for s in subjects if "@" in s]
     await db.execute(text(_AUDIENCE_PLAN_SQL))
     groups = await read_groups_of(db, emails)
@@ -205,6 +213,8 @@ async def _people(db: Any, subjects: Sequence[str], install: Install, role: str,
     shared = {str(r.email) for r in (await db.execute(
         text(share_check._SHARED_SQL), {"install": install.id, "emails": emails})).all()}
     held = {r: list(some) for r, some in after.items()}
+    # One read for all, and then one for each person: at most MAX_ASKED of them.
+    rule = None if app is None or not emails else await viewer.copy_rule(db, app)
     out = []
     for s in subjects:
         person, active = "@" in s, reach[s].get("studio") is not None
@@ -218,6 +228,8 @@ async def _people(db: Any, subjects: Sequence[str], install: Install, role: str,
             "changes": (s in was.get(role, ())) != (s in after.get(role, ())),
             "guest": s in guests if person else None,
             "in_scope": in_scope if person and active else None,
+            "core": (await viewer.core_app(db, app, s, rule)
+                     if app is not None and person and active else None),
             # "@" is no address, so a team and everyone match by their subject alone.
             "roles": sorted(resolve.member_roles(held, s if person else "@", mine)),
             "roles_wide": [] if s == "org" else sorted(
@@ -244,7 +256,9 @@ async def card(db: Any, *, act: str, role: str, people: object, app_id: str, ins
     act, and ``roles_wide`` the part that a team or everyone gives too. ``guest`` is a person
     with the guest role alone. ``in_scope`` is true when the install is for the person: a
     share of the owner, a member of the team, or a member of the company. It is None for a
-    person with no active account. ``reach`` says if the role counts now, and why not, also
+    person with no active account. ``core`` is true when no role changes a record for the
+    person. It is None for a team, for everyone, for a person with no active account and in a
+    pause. ``reach`` says if the role counts now, and why not, also
     for a subject that the act takes out."""
     me = owner.strip().lower()
     try:
@@ -299,7 +313,7 @@ async def card(db: Any, *, act: str, role: str, people: object, app_id: str, ins
         "role_map": {r: list(some) for r, some in after.role_map.items()},
         "reveals": {} if app is None else await _reveals(db, app, role, facts["can"].get(role) or {}),
         "people": await _people(db, sure, install, role, stored.role_map, after.role_map,
-                                facts["reach"], known, teams),
+                                facts["reach"], known, teams, None if paused else app),
     }
     shown = {k: out[k] for k in ("package_id", "act", "role", "scope", "scope_name", "version",
                                  "paused", "map_hash", "dropped", "app_name", "reveals", "people")}

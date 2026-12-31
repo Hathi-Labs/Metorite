@@ -17,6 +17,9 @@ Gate: AGENT-SAFE to build dark. The `TOOL_PACKS` line with `studio-people` and t
 - **The list.** Each install has its own list of roles. With more than one install and no `scope`, the tool lists them and shows no card.
 - **The card** names the app, the version, the list, the role and what the role opens. It names each person and team that the act adds or removes.
 - For each person it says the roles that stay, a guest, no AI Studio, no share, and another install in front. For a team it gives the count.
+- The card of a team or of everyone says that the role goes to each member, also to one who joins later.
+- A person with `core` true gets a line that no role changes records for them. For a team, the check does not know this fact, so the card says that some members can still be refused.
+- A refusal can hold `position` or `place`. `position` is the number of the entry, so the tool shows only that one. `place` counts in the new map, which the member did not send.
 - The card also names the sensitive fields that the role reveals, and each old role that the save drops. It says when no role changes records in the app.
 - **One approval is one save.** After the yes, the tool checks again and compares `roles_hash`. Then it sends one `PUT` with `based_on`. A 409 is never tried again.
 - After a lost answer, the tool reads the roles and compares the map. An equal map is a save. If not, it says that the result is not known.

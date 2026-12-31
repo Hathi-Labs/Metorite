@@ -1374,6 +1374,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ `role_check.card` holds no rule. `share_check` matches a name, `store.checked_role_map` runs the refusals of the save, and `role_facts.facts` says who gets a role. Never add a second rule here.
         - ⚠️ `store._passed_map` holds each refusal of a role map, for the save and for the check. Add a new refusal there. `set_role_map` calls it after the org lock.
         - ⚠️ The check is a read: no lock, no write, no audit row and no log line about a person. An entry with no match has one text and the same statements, whatever the reason.
+        - ⚠️ `core` of a person comes from `viewer.core_app`, because an older install of another app can close the app for one person. It is null for a team and for everyone.
         - ⚠️ `roles_hash` covers each fact that the card shows. The docstring of the module lists them. When a card shows a new fact, add it to the hash.
         - Fences: `test_studio_role_check_r8.py`, `test_studio_run_as_access.py`, `test_studio_route_gate.py`, `test_mcp_edge_coverage.py` (`NEVER_ON_THE_EDGE`).
     - **WS-STU SHARE-1c-1, the ask and the spend of a member** (task 6696, `ai_studio_rows/SHARE-1c-1.md`), dark behind `STUDIO_APP_ROLES_ORGS`. A member whose role writes an object asks in the chat, approves the card, and the door writes the record.
