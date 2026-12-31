@@ -89,6 +89,12 @@ export function allowCommand(projectId: string | null): string {
   return `foreman allow "<folder>" --project ${id} --label "<short name>"`;
 }
 
+/** What a person must know beside `allowCommand`. The setup dialog and the task card show it. */
+export const FOLDER_NOTE =
+  "Put your own folder and a short name in place of the examples. If the machine does not know the command, use the full one that the installer printed. Add --commands at the end if agents may use commands there, such as tests.";
+/** Allows new agents again after `foreman watch --off`. Such a machine reports no folder. */
+export const WATCH_ON_COMMAND = "foreman watch --on";
+
 export const REMOVE_COMMAND = "foreman uninstall";
 /** The screen of the program, and its state on a server with no display. */
 export const OPEN_COMMAND = "foreman open";

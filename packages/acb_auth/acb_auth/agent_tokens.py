@@ -1187,18 +1187,28 @@ async def list_connections(
     tenant and the session's member, never request input (R11). A revoked
     connection and one past ``expires_at`` are not live, so they do not show.
     """
-    from sqlalchemy import text
-
     member = _member_filter(member_email)
     org = _canonical_uuid(str(organization_id))
     if org is None:
         return []
     async with _tenant_session(org) as db:
-        rows = (
-            await db.execute(
-                text(_LIST_CONNECTIONS_SQL), {"org": org, "member": member}
-            )
-        ).all()
+        return await list_connections_in(db, org, member_email=member)
+
+
+async def list_connections_in(
+    db: Any, organization_id: str, *, member_email: str | None = None
+) -> list[ConnectionRow]:
+    """The read of :func:`list_connections` in *db*, a tenant session of the
+    caller. FORGE-READY (``metorite_forge.md`` §21.2): the start of an agent
+    reads the connections of its member inside its own transaction."""
+    from sqlalchemy import text
+
+    rows = (
+        await db.execute(
+            text(_LIST_CONNECTIONS_SQL),
+            {"org": organization_id, "member": _member_filter(member_email)},
+        )
+    ).all()
     return [_connection_row(row) for row in rows]
 
 

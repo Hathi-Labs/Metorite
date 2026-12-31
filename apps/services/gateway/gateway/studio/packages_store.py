@@ -333,6 +333,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     OutsideReads,
     copy_allowed,
+    core_read_problems,
     ever_exported,
     held_targets,
     manifest_hash,
@@ -512,7 +513,7 @@ _UPDATE_SQL = (
 
 #: G8a. The draft files of ONE package of the member. Only this statement and
 #: the lock below read ``draft_files``: ``_PACKAGE_COLUMNS`` does not name it,
-#: so a list read never carries 256 KiB more (fence:
+#: so a list read never carries 5 MiB more (fence:
 #: ``test_the_package_reads_do_not_select_the_draft_files``).
 _DRAFT_FILES_SQL = (
     "SELECT draft_files, draft_files_sha256 FROM apps "
@@ -586,7 +587,7 @@ _VERSION_COPY_SQL = (
 )
 
 #: The paths of the files of a version as a text array, or NULL when the
-#: version holds no files (G8b). The array reads the keys only, never 256 KiB
+#: version holds no files (G8b). The array reads the keys only, never 5 MiB
 #: of text. :func:`is_tool_version` reads the answer.
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
@@ -861,7 +862,7 @@ _REVIEW_APP_LOCK_SQL = (
 )
 
 #: The most pending versions in one read of :func:`list_pending_versions`.
-#: Each row holds a manifest of at most 256 KiB, so the page stays small.
+#: Each row holds a manifest of at most 1 MiB, so the page stays small.
 MAX_PENDING_PAGE = 20
 
 #: The pending versions of the bound org, for a holder of ``studio:publish``
@@ -1255,7 +1256,7 @@ def _manifest_text(doc: dict[str, Any]) -> str:
         raise _refuse("$", "The manifest holds a lone surrogate. Remove it.") from exc
     if size > MAX_MANIFEST_BYTES:
         raise _refuse(
-            "$", f"The manifest is larger than {MAX_MANIFEST_BYTES // 1024} KiB. Shorten it.")
+            "$", f"The manifest is larger than {MAX_MANIFEST_BYTES // 1048576} MiB. Shorten it.")
     return encoded
 
 
@@ -1437,7 +1438,7 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
     if m.startswith(SYSTEM_OWNER_PREFIX):
         raise PackageStoreError(RESERVED_OWNER_TEXT)
     who = _author(author)
-    encoded = check_manifest(manifest)
+    encoded = await asyncio.to_thread(check_manifest, manifest)
     _refuse_new_dark_keys(manifest, None, open_keys)
     await _check_pictures(db, None, manifest, None)  # a new package holds no picture
     params = {"name": manifest["name"], "desc": manifest["purpose"], "m": m,
@@ -1688,7 +1689,7 @@ async def add_org_object(db: Any, actor: str, package: str,
     manifest = _system_manifest(package)
     made = {**entry, "name": f"{ORG_OBJECT_PREFIX}{uuid.uuid4().hex[:12]}"}
     try:
-        check_manifest({**manifest, "objects": [made]})
+        await asyncio.to_thread(check_manifest, {**manifest, "objects": [made]})
     except PackageStoreError as exc:
         raise OrgObjectRefused(str(exc), exc.errors) from None
     # The code objects first, as the system owner makes them.
@@ -1739,7 +1740,7 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
     All of it is in one SAVEPOINT. So a caller that catches a refusal and then
     commits keeps no row, no manifest and no object of a half sync."""
     owner = system_owner(package)
-    encoded = check_manifest(dict(manifest))
+    encoded = await asyncio.to_thread(check_manifest, dict(manifest))
     async with db.begin_nested():
         async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
             await db.execute(text(_SYSTEM_INSERT_SQL), {
@@ -2030,6 +2031,19 @@ async def list_package_actions(db: Any, member: str, *,
 #: holds (``routes/studio/packages.MAX_PACKAGES_PER_MEMBER``).
 MAX_APP_SKILLS = 100
 
+#: The live version of each package of the member that chat may read: the rows of
+#: :data:`_APP_SKILLS_SQL` and :data:`_LIVE_NAMES_SQL`.
+_LIVE_OWN_SQL = (
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
+    "AND a.paused_at IS NULL AND a.live_version IS NOT NULL "
+)
+
+#: SHARE-1c-2b. The id and the live name of each of them, with a skill or with none.
+_LIVE_NAMES_SQL = ("SELECT a.id::text, v.manifest->>'name' " + _LIVE_OWN_SQL
+                   + "ORDER BY a.id LIMIT :lim")
+
 #: The skill of the LIVE version of each package of the member (F10b-1). The
 #: version row is the one at ``apps.live_version``, so the draft never gives a
 #: skill. A paused package, an archived package and a package with no live
@@ -2053,10 +2067,7 @@ _APP_SKILLS_SQL = (
     "ORDER BY x.n), '[]'::jsonb) "
     "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'actions') = 'array' "
     "THEN v.manifest->'actions' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(value, n)) "
-    "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
-    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
-    "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
-    "AND a.paused_at IS NULL AND a.live_version IS NOT NULL "
+    + _LIVE_OWN_SQL +
     "AND jsonb_typeof(v.manifest->'skill') = 'object' "
     "ORDER BY a.id LIMIT :lim"
 )
@@ -2080,6 +2091,10 @@ class AppSkill:
     #: F10b-2b. Each declared action of the live manifest as ``[id, uses,
     #: has_set]``. A viewer row holds none, so its skill maps no bare id.
     actions: Any = ()
+    #: SHARE-1c-2b. Each declared action of a VIEWER row as ``{id, uses, set}``,
+    #: with the keys of its ``set`` and no value. It says which verb runs by the
+    #: id of an action only. An owner row holds none.
+    declared: Any = ()
 
 
 async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
@@ -2098,6 +2113,15 @@ async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
                      content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]),
                      actions=_jsonb(r[6]))
             for r in rows]
+
+
+async def list_live_names(db: Any, member: str) -> list[tuple[str, str]]:
+    """The id and the live name of each package that *member* owns in the bound org
+    and that has a live version, not paused and not archived (SHARE-1c-2b). At most
+    :data:`MAX_APP_SKILLS`. ONE statement. *member* is of the run (R5)."""
+    rows = (await db.execute(text(_LIVE_NAMES_SQL), {
+        "m": _member(member), "lim": MAX_APP_SKILLS})).all()
+    return [(str(r[0]), str(r[1] or "")) for r in rows]
 
 
 def _keep_logo(manifest: dict[str, Any], stored: Mapping[str, Any], *,
@@ -2169,7 +2193,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
     # Before the database, each check but the held targets (REL-R4a): the
     # manifest may keep each dotted target that it names, for now.
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = check_manifest(manifest, held=asked, package_id=pid)
+    encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
@@ -2186,7 +2210,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
         kept = _stored_pictures(kept, current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = check_manifest(manifest, held=asked, package_id=pid)
+        encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -2277,18 +2301,20 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
         if live is not None and live.manifest is not None:
             stored |= held_targets(live.manifest)
     if not asked <= stored:
-        check_manifest(manifest, held=stored)  # raises with the path of each new target
+        await asyncio.to_thread(check_manifest, manifest, held=stored)  # raises with the path of each new target
         raise PackageStoreError("The manifest is not valid.")  # pragma: no cover - A2 raised
 
 
 def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
     """The path and the text of each refusal that a view of *doc* can get, because it reads a
-    restricted field (SHARE-2c-2)."""
+    restricted field (SHARE-2c-2), or because it names a core read in a shape that the check
+    took before BRAIN-8b-2. The page draws no row for such a view."""
     reads = field_reads(doc.get("views"), doc.get("actions"))
     levels: dict[str, dict[str, str]] = {}
     for r in reads:
         levels.setdefault(r.object, {})[r.field] = RESTRICTED
-    return {(r.path, said) for r, said in read_problems(reads, levels)}
+    return {(r.path, said) for r, said in read_problems(reads, levels)} | {
+        (e.path, e.message) for e in core_read_problems(doc)}
 
 
 def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str, *,
@@ -2583,7 +2609,8 @@ async def _write_draft_files(db: Any, member: str, package_id: str, files: objec
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
         if refusal is not None:
             raise CodeRefused(refusal)
-    encoded, sha = check_draft_files(files)
+    # STU-CAP-1: in a thread, because the files hold up to 5 MiB. The function is pure.
+    encoded, sha = await asyncio.to_thread(check_draft_files, files)
     if not isinstance(files, Mapping):  # pragma: no cover - check_draft_files refused it
         raise _bad_path("The files are a JSON object of path to text.")
     params: dict[str, Any] = {"m": m, "id": pid, "files": encoded, "sha": sha}
@@ -2849,13 +2876,13 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                 refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
                 if refusal is not None:
                     raise CodeRefused(refusal)
-            stored = check_draft_files(draft_doc)
+            stored = await asyncio.to_thread(check_draft_files, draft_doc)
         if current.live_version is not None:
             paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()
             if paths is not None and is_tool_version(paths[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
-    encoded = _check_publishable(current.manifest, known, pid)
+    encoded = await asyncio.to_thread(_check_publishable, current.manifest, known, pid)
     revision: int | None = None
     if name_revision:
         if draft_files is None:
@@ -2898,7 +2925,7 @@ async def make_live(db: Any, member: str, package_id: str, version: int, *,
     found = await get_version(db, m, pid, v)
     if found is None or found.manifest is None:
         return None
-    _check_publishable(found.manifest, _catalog(catalog), pid)
+    await asyncio.to_thread(_check_publishable, found.manifest, _catalog(catalog), pid)
     paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
     if paths is not None and holds_screen_files(paths[0]):
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
@@ -2986,7 +3013,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     restored = await _held_pictures(
         db, pid, _keep_logo(old.manifest if fitted is None else fitted, current.manifest,
                        stored_wins=True))
-    encoded = _check_publishable(restored, known, pid, old_views=fitted is not None)
+    encoded = await asyncio.to_thread(_check_publishable, restored, known, pid, old_views=fitted is not None)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
     paths = None if found is None else found[0]
@@ -3147,7 +3174,7 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = _check_publishable(_json_doc(manifest), known, pid)
+    encoded = await asyncio.to_thread(_check_publishable, _json_doc(manifest), known, pid)
     version = await _append_version(db, m, pid, encoded, REPAIR_NOTES, files=stored)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     await _audit(db, m, pid, version.version, "publish", {
@@ -3340,7 +3367,7 @@ async def persist_member_repair(db: Any, member: str, package_id: str, *, base_v
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = _check_publishable(_json_doc(row[3]), known, pid)
+    encoded = await asyncio.to_thread(_check_publishable, _json_doc(row[3]), known, pid)
     version = await _append_version(db, m, pid, encoded, MEMBER_REPAIR_NOTES, files=stored)
     if pin is None:
         await install_store.install(
@@ -5153,7 +5180,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
     # A stored revision holds its own dotted targets (REL-R4a), as a rollback
     # holds those of its version (_check_publishable).
-    encoded = check_manifest(restored, held=held_targets(restored), package_id=pid)
+    encoded = await asyncio.to_thread(check_manifest, restored, held=held_targets(restored), package_id=pid)
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
@@ -5171,7 +5198,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
             raise CodeRefused(refusal)
     if back.doc:
         await _check_restored_files(db, m, pid, current.live_version, back.doc)
-        files_encoded, files_sha = check_draft_files(back.doc)
+        files_encoded, files_sha = await asyncio.to_thread(check_draft_files, back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
     await _check_keeps_live(db, pid, current.manifest, old.manifest)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -5411,7 +5438,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     pid = _package_id(package_id)
     who = _author(author)
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = check_manifest(manifest, held=asked, package_id=pid)
+    encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
@@ -5430,7 +5457,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     kept = _stored_pictures(_keep_logo(manifest, current.manifest), current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = check_manifest(manifest, held=asked, package_id=pid)
+        encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored
@@ -5444,7 +5471,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
             if refused is not None:
                 raise CodeRefused(refused)
         if files:
-            files_encoded, files_sha = check_draft_files(files)
+            files_encoded, files_sha = await asyncio.to_thread(check_draft_files, files)
             after = _Files(dict(files), files_encoded, files_sha)
     manifest_changed = (manifest_hash(manifest) != manifest_hash(current.manifest)
                         or not _same_pictures(manifest, current.manifest))

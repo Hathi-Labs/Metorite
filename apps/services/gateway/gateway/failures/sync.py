@@ -70,7 +70,7 @@ from typing import Any
 from acb_auth import UserContext
 from acb_auth.roles import UserRole
 from acb_common import get_logger, get_settings
-from acb_common.db import tenant_session
+from acb_common.db import acting_as, tenant_session
 from acb_common.failure_fingerprint import ERROR_CODES
 from sqlalchemy import text
 
@@ -760,7 +760,7 @@ async def _rows(cfg: Config, dues: list[Due], lanes: Lanes, times: dict[str, dat
     fails is logged with the class only, and left for the next run."""
     for due in dues:
         try:
-            async with tenant_session(cfg.org) as db:
+            async with acting_as(ACTOR), tenant_session(cfg.org) as db:
                 outcome = await _sync_one(db, cfg, due, lanes, times, running, now)
         except Exception as exc:  # the class only: a message can echo a value
             _log.warning("failure_sync.row_failed", fingerprint=due.fingerprint,

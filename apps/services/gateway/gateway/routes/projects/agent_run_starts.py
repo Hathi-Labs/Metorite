@@ -112,25 +112,36 @@ itself, and only this press calls it. Then :func:`start_answer_run` makes the
 new run in the same transaction. No code acts on silence with no press.
 Fences: ``tests/unit/test_forge_silent_r8.py`` and
 ``tests/unit/test_forge_silent_writer.py``.
+
+**Ready places only (FORGE-READY, task 7330, §21).** While
+``FORGE_READY_ORGS`` holds the org, :func:`check_ready` tests the machine right
+before the insert of a new run, :func:`_silent_target` tests another machine,
+and :func:`_take_orders` tests the report of the sync. The ONE rule is
+``gateway/agent_place_ready.py``. Fence: ``tests/unit/test_forge_ready_r8.py``.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_auth import UserContext, agent_oauth, agent_tokens, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
+from gateway import agent_places
+from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready
 from gateway.routes.projects import agent_runs
 from gateway.routes.projects.agent_runs import (
     _HOLDER_SQL,
     MAX_BODY,
+    NOT_OWN_CONNECTION,
     StartIn,
     _clean_body,
     _free,
@@ -144,6 +155,8 @@ from gateway.routes.projects.agent_runs import (
 from gateway.routes.projects.core import (
     _tenant_session,
     assert_task_project_open,
+    load_visible_project,
+    project_is_archived,
     resolve_visibility,
     resolve_visibility_for,
     router,
@@ -164,6 +177,7 @@ from gateway.routes.projects.forge_checks import (
     fix_connection_ok,
     forge_allowed,
     forge_fix_allowed,
+    forge_ready_allowed,
     is_seat,
     member_sees_project,
 )
@@ -332,7 +346,7 @@ def forge_start(user: UserContext, payload: StartIn) -> bool:
 
 
 async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *,
-                      on: bool) -> bool:
+                      on: bool, ready: bool = False) -> bool:
     """True when the start writes an order. It runs after the project check
     (``load_visible_task``) and before any write.
 
@@ -347,8 +361,16 @@ async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *
        the machine never reported a Foreman. Nothing there takes an order.
 
     The stale own run is :func:`free_stale_own_run`, after the replay read.
+
+    FORGE-READY (§21.7). With *ready*, a connection with no machine record that
+    comes to ``/starts`` or with a CLI key gets the refusal of the rule here
+    (:func:`check_ready`), and not the 403 or the 422. The caller proved that
+    the connection is a live one of the member.
     """
     seat = _parse_uuid(str(payload.connection_id), "Connection") if on else None
+    if (ready and seat is not None and (isinstance(payload, SeatStartIn) or payload.agent)
+            and not await is_seat(db, seat)):
+        await check_ready(db, task, me=_member(user), seat=seat, wanted=payload.agent, on=True)
     if seat is None or not (isinstance(payload, SeatStartIn) or await is_seat(db, seat)):
         if payload.agent is not None:
             raise HTTPException(status_code=422, detail=CLI_KEY_REFUSED)
@@ -358,6 +380,86 @@ async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *
     if isinstance(payload, SeatStartIn) and not await is_seat(db, seat):
         raise _refusal(409, NO_FOREMAN, NO_FOREMAN_TEXT)
     return True
+
+
+# ── The rule of a ready place (FORGE-READY, §21) ────────────────────────────
+
+
+async def ready_target(user: UserContext, task_ids: Sequence[str],
+                       project_id: str | None) -> Target:
+    """FORGE-READY (§21.6). The projects of the tasks, or the one project, that
+    the list asks for. 404 for a task that the caller cannot see, by the
+    project check of §5, and for a project that the caller cannot open."""
+    if not task_ids and project_id is None:
+        return Target()
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        found = [str((await check_project(db, vis, _parse_uuid(t, "Task"))).project_id)
+                 for t in dict.fromkeys(task_ids)]
+        if project_id is not None:
+            found.append(_parse_uuid(project_id, "Project"))
+            await load_visible_project(db, vis, found[-1])
+        projects = tuple(dict.fromkeys(found))
+        archived = [p for p in projects if await project_is_archived(db, p)]
+    return Target(projects=projects, archived=bool(archived))
+
+
+def seat_uses(seen: Mapping[str, Any],
+              agents: Mapping[str, frozenset[str]]) -> dict[str, agent_places.SeatUse]:
+    """What ``agent_places.make_places`` reads of each own machine with a
+    Foreman. *seen* is of ``box_health.own_seats``, and *agents* is of
+    :func:`seat_agents`. ``agent_left`` is the word of :func:`pick_agent`, the
+    rule that gives a start order its CLI. A report with no list of CLIs says
+    nothing, so nothing is left."""
+    return {cid: agent_places.SeatUse(
+                s.seen, agents.get(cid, frozenset()), s.projects,
+                None if s.agents is None else pick_agent(None, s.agents)[1] or None,
+                silent=s.silent, clis=s.agents)
+            for cid, s in seen.items()}
+
+
+async def _place_left(db: Any, me: str, seat: str, target: Target) -> dict[str, Any] | None:
+    """FORGE-READY (§21.2). Why no agent can start at the own connection *seat*
+    now: ``code``, ``text`` and ``step``, or ``None`` when one can. It reads the
+    machines in *db*, and it asks the function of the list for the answer. So
+    a token that stands for a gone Foreman reads the same in both."""
+    from gateway.routes.box_health import seat_facts
+
+    now = datetime.now(UTC)
+    rows = await agent_tokens.list_connections_in(db, str(current_tenant()), member_email=me)
+    boxes = [r for r in rows if r.credential == agent_oauth.BOX_CREDENTIAL]
+    facts = await seat_facts(
+        db, me, [r.id for r in boxes if agent_oauth.BOX_RUNNER in r.scopes])
+    others = [r.id for r in boxes if r.id not in facts]
+    # The pairs matter only to a token that is no seat itself.
+    agents = await _seat_agents(db, me, list(facts), others, now - agent_places.RUN_WINDOW) \
+        if facts and seat in others else {}
+    place = agent_places.make_places(
+        rows, {}, now, ready=target,
+        seats=seat_uses({cid: f.own for cid, f in facts.items()}, agents)).get(seat)
+    if place is None:
+        raise HTTPException(status_code=422, detail=NOT_OWN_CONNECTION)
+    return place.get("left")
+
+
+def _not_ready(left: Mapping[str, Any]) -> HTTPException:
+    """The 409 of a place that is not ready: the code, the sentence, the step."""
+    refusal = _refusal(409, left["code"], left["text"])
+    refusal.detail["step"] = left["step"]  # type: ignore[index]
+    return refusal
+
+
+async def check_ready(db: Any, task: Any, *, me: str, seat: str, wanted: str | None,
+                      on: bool) -> None:
+    """FORGE-READY (§21.7). 409 when no agent can start at the own connection
+    *seat* for *task* now. ``agent_runs.start_agent_run`` calls it right before
+    the insert of a new run. An archived project keeps its 409 of before."""
+    if not on:
+        return
+    await assert_task_project_open(db, task)
+    left = await _place_left(db, me, seat, Target((str(task.project_id),), wanted))
+    if left is not None:
+        raise _not_ready(left)
 
 
 async def free_stale_own_run(db: Any, user: UserContext, task: Any, *, on: bool) -> None:
@@ -524,9 +626,16 @@ async def seat_agents(
     of it on a run made since *since*. *me* is the member of the session.
     Display data only: it hides a second row, and it opens nothing."""
     async with _tenant_session() as db:
-        rows = (await db.execute(text(_SEAT_AGENTS_SQL), {
-            "me": me.strip().lower(), "seats": seats, "boxes": boxes,
-            "since": since, "box_stamp": agent_oauth.BOX_STAMP_PREFIX})).fetchall()
+        return await _seat_agents(db, me, seats, boxes, since)
+
+
+async def _seat_agents(
+    db: Any, me: str, seats: list[str], boxes: list[str], since: Any,
+) -> dict[str, frozenset[str]]:
+    """The read of :func:`seat_agents`, in the session *db*."""
+    rows = (await db.execute(text(_SEAT_AGENTS_SQL), {
+        "me": me.strip().lower(), "seats": seats, "boxes": boxes,
+        "since": since, "box_stamp": agent_oauth.BOX_STAMP_PREFIX})).fetchall()
     found: dict[str, set[str]] = {}
     for row in rows:
         found.setdefault(row.seat, set()).add(row.agent)
@@ -1237,23 +1346,6 @@ _STOPS_SQL = (
 )
 
 
-def pick_agent(wanted: str | None, agents: Sequence[dict[str, Any]]) -> tuple[str | None, str]:
-    """``(the CLI of the start, "")``, or ``(None, why the order waits)``.
-
-    *agents* are the rows of the report. An order that names a CLI gets that
-    one, unless the machine does not have it or says that it is signed out.
-    An order that names none gets the first CLI that is signed in, else the
-    first that does not know. Only ``no`` refuses."""
-    if wanted is None:
-        first = next((a["agent"] for word in ("yes", "unknown") for a in agents
-                      if a["signed_in"] == word), None)
-        return first, "" if first else ("signed_out" if agents else "agent_missing")
-    state = next((a["signed_in"] for a in agents if a["agent"] == wanted), None)
-    if state is None:
-        return None, "agent_missing"
-    return (None, "signed_out") if state == "no" else (wanted, "")
-
-
 async def _apply_job(
     db: Any, job: dict[str, Any], keys: dict[str, Any], *, org: str | None, instance: str,
 ) -> bool | None:
@@ -1293,14 +1385,18 @@ async def _apply_job(
 
 async def _take_orders(
     db: Any, keys: dict[str, Any], *, instance: str, room: int, live: Sequence[str],
-    agents: Sequence[dict[str, Any]], folders: Sequence[dict[str, Any]],
+    agents: Sequence[dict[str, Any]], folders: Sequence[dict[str, Any]], ready: bool = False,
 ) -> list[dict[str, Any]]:
     """Take at most *room* waiting orders of the seat, oldest first (§4.5).
 
     Each one passes the project check of its member again (§5). The member of
     the order is the member of the seat, so the person check holds by
     :data:`_MINE_SQL`, and :func:`check_person` reads the record once more. An
-    order that fails stays ``waiting``, and the next one gets its turn."""
+    order that fails stays ``waiting``, and the next one gets its turn.
+
+    FORGE-READY (§21.7). With *ready*, ``agent_place_ready.place_ready`` tests
+    the report of this sync, so an order waits with the code that the list and
+    the press give."""
     out: list[dict[str, Any]] = []
     found = (await db.execute(text(_CANDIDATES_SQL), {**keys, "live": list(live)})
              ).fetchall() if room > 0 else []
@@ -1318,7 +1414,13 @@ async def _take_orders(
         project = await member_sees_project(db, vis, str(row.task_id))
         if project is None:
             continue
-        agent, why = pick_agent(row.agent, agents)
+        if ready:
+            verdict = place_ready(
+                Machine(clis=agents, projects={f["project_id"] for f in folders}),
+                (project,), row.agent)
+            agent, why = verdict.cli, verdict.code
+        else:
+            agent, why = pick_agent(row.agent, agents)
         folder = next((f["label"] for f in folders if f["project_id"] == project), None)
         if row.busy or agent is None or folder is None:
             await db.execute(text(_WAIT_REASON_SQL), {
@@ -1378,7 +1480,8 @@ async def sync_orders(
         await db.execute(text(_LEASE_END_SQL), keys)
         start = await _take_orders(
             db, keys, instance=instance, room=cap - min(len(stops), cap // 2),
-            live=sorted(alive), agents=agents, folders=folders)
+            live=sorted(alive), agents=agents, folders=folders,
+            ready=forge_ready_allowed(organization_id))
     return {"start": start, "stop": [{"start_id": sid} for sid in stops[:cap - len(start)]]}
 
 
@@ -1670,14 +1773,25 @@ async def _silent_jobs(db: Any, vis: Any, *, me: str,
     return out
 
 
-async def _silent_target(db: Any, me: str, seat: str, job: _SilentJob) -> _Target:
+async def _silent_target(db: Any, me: str, seat: str, job: _SilentJob, *,
+                         ready: bool) -> _Target:
     """The target of the press. The caller proved that *seat* is a live own seat
     (:func:`_recover_seat`). 409 :data:`NO_FOREMAN` when its machine never
     reported a Foreman. Another seat than the old one must answer now and must
     have a folder for the project. On the old seat, the order waits for the
-    machine. The CLI stays when the target can run it (:func:`pick_agent`)."""
+    machine. The CLI stays when the target can run it (:func:`pick_agent`).
+
+    FORGE-READY (§21.2). With *ready*, another seat than the old one must pass
+    the rule of a ready place. The CLI stays when it is ready. Else any ready
+    one will do, and the take picks it."""
     from gateway.routes.box_health import seat_facts
 
+    if ready and seat != job.row.seat:
+        for wanted in dict.fromkeys((job.row.agent, None)):
+            left = await _place_left(db, me, seat, Target((job.project_id,), wanted))
+            if left is None:
+                return _Target(seat=seat, agent=wanted, line=DECLARED_LOST_TEXT)
+        raise _not_ready(left)
     facts = (await seat_facts(db, me, [seat])).get(seat)
     if facts is None:
         raise _refusal(409, NO_FOREMAN, NO_FOREMAN_TEXT)
@@ -1735,7 +1849,8 @@ async def restart_silent_job(
     another member, and ``not_your_machine`` for a seat that is not a live seat
     of the caller. 409 ``not_silent_job`` when the rule does not hold under the
     locks, and ``no_foreman``, ``machine_silent`` or ``no_folder`` for a bad
-    target.
+    target. While ``FORGE_READY_ORGS`` holds the org, a bad target gets a code
+    of ``agent_place_ready`` (FORGE-READY).
 
     The press locks the run and then its newest order, as each other path does.
     A second press waits, and then the run is ``abandoned``. All writes are in
@@ -1756,7 +1871,8 @@ async def restart_silent_job(
         if not found:
             raise _refusal(409, NOT_SILENT_JOB, NOT_SILENT_JOB_TEXT)
         old = found[0].row
-        target = await _silent_target(db, me, seat, found[0])
+        target = await _silent_target(db, me, seat, found[0], ready=forge_ready_allowed(
+            getattr(user, "organization_id", None)))
         new = None
         if await declare_order_lost(db, run_id=run_id, order_id=old.order_id):
             new = await start_answer_run(db, run_id, member=me, to=target)

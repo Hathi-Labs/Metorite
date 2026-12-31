@@ -60,6 +60,10 @@ install with no version, and caps the list at ``MAX_APP_SKILLS``.
 Fences: ``tests/unit/test_studio_package_viewer.py`` (no database) and
 ``tests/unit/test_studio_package_viewer_r8.py`` (a real database, two orgs).
 F10b-3: ``tests/unit/test_package_skill_packs_r8.py``.
+
+**The rights of the member for the chat (SHARE-1c-2b).** :func:`chat_rights` gives
+the ``can`` of one such app, by the function of the package route
+(:func:`rights_of`).
 """
 
 from __future__ import annotations
@@ -88,6 +92,7 @@ from gateway.studio.objects_store import (
     Record,
     StudioObject,
     create_never_saves,
+    list_objects,
     object_scope,
     source_scopes,
     unread_keys,
@@ -539,6 +544,22 @@ def can_do(app: InstalledApp, viewer: Viewer,
     return out
 
 
+async def rights_of(db: Any, app: InstalledApp, member: str, org: str | None,
+                    rows: Sequence[StudioObject]) -> tuple[dict[str, dict[str, Any]] | None, bool]:
+    """SHARE-1c-2b. ``(can, core)`` of *member* on *app*: :func:`can_do` and the *core* that it
+    took. The ONE place that joins them, for ``GET /studio/packages/{id}`` and for the pack of the
+    chat (:func:`chat_rights`), so the two never say different rights.
+
+    *member* and *org* come from the session, and *rows* are the stored objects of the package.
+    ``can`` is None while ``STUDIO_APP_ROLES_ORGS`` leaves the org out. A viewer who writes no
+    object gets no write verb, so such a viewer reads no version (BRAIN-9c). SHARE-3a-2b: that
+    viewer gets *core* from the manifest in hand, for the words. It opens no right."""
+    who = row_viewer(member, app, org)
+    core = (await core_app(db, app, member) if any(may_write(who, name) for name in app.object_names)
+            else outside_reads(app.manifest).core)
+    return can_do(app, who, rows, core), core
+
+
 def version_app(app_id: str, version: int, manifest: Any) -> InstalledApp | None:
     """The app *app_id* at *version* with its stored *manifest*, read as a
     viewer of that version reads it, or None for a manifest that is not a JSON
@@ -578,6 +599,15 @@ def _skill_objects(manifest: Mapping[str, Any]) -> list[Any]:
     return out
 
 
+def _skill_actions(manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """SHARE-1c-2b. Each action of *manifest* as ``{id, uses, set}``, in its order. ``set`` keeps
+    its keys and no value: a value that the owner pinned never leaves with a viewer row."""
+    found = manifest.get("actions")
+    return [{"id": a.get("id"), "uses": a.get("uses"),
+             "set": dict.fromkeys(a["set"]) if isinstance(a.get("set"), Mapping) else None}
+            for a in (found if isinstance(found, list) else []) if isinstance(a, Mapping)]
+
+
 def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
                limit: int = MAX_APP_SKILLS) -> list[AppSkill]:
     """The skill of each install of *rows* that an install viewer may load in
@@ -611,7 +641,8 @@ def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
         out.append(AppSkill(
             package_id=row.app_id, name=name if isinstance(name, str) else "",
             version=row.version, content_hash=manifest_hash(manifest), skill=dict(skill),
-            objects=_skill_objects(manifest), viewer=True))
+            objects=_skill_objects(manifest), viewer=True,
+            declared=_skill_actions(manifest)))
     if len(out) > limit:
         _log.info("studio.app_skill.viewer_capped", found=len(out), kept=limit)
         out = out[:limit]
@@ -633,3 +664,19 @@ async def app_skills(db: Any, *, viewer: str,
     if rows is None:
         rows = await resolve.visible_installs(db, viewer=member)
     return skill_rows(rows, member)
+
+
+async def chat_rights(db: Any, skill: AppSkill, *, viewer: str, org: str,
+                      rows: list[resolve.InstallRow]) -> dict[str, dict[str, Any]] | None:
+    """SHARE-1c-2b. The ``can`` of *viewer* on the app of *skill*, for its pack in the chat, or
+    None. It is the ``can`` of the package route (:func:`rights_of`).
+
+    *rows* are the ``visible_installs`` of this member. None when they show another version than
+    *skill* holds: the pack then speaks of a version that does not run. The caller opens a
+    SAVEPOINT and checks the flag. *viewer* and *org* are of the run, never request input."""
+    member = (viewer or "").strip().lower()
+    app = installed(rows, skill.package_id) if "@" in member else None
+    if app is None or app.version != skill.version:
+        return None
+    stored = await list_objects(db, app.id)
+    return (await rights_of(db, app, member, org, stored))[0]

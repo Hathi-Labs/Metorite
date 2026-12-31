@@ -38,6 +38,7 @@ Fences: ``tests/unit/test_studio_sensitivity.py`` and ``test_studio_sensitivity_
 
 from __future__ import annotations
 
+import heapq
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -157,24 +158,39 @@ def _taint(objects: Sequence[LevelObject]) -> tuple[
     filled = [(o.name, r, False) for o in objects for r in o.rules]
     filled += [(o.name, r, True) for o in objects for r in o.was if r not in o.rules]
     filled = [x for x in filled if x[1].kind in (FORMULA, ROLLUP, LOOKUP)]
+    # Each field that a rule reads, as the object, the key and the words of a refusal.
+    reads = [[(name, k, f"{name}.{k}") for k in sorted(rule_reads(rule))]
+             + [(str(rule.source), k, f"{rule.source}.{k}") for k in source_reads(rule)]
+             for name, rule, _ in filled]
+    readers: dict[tuple[str, str], list[int]] = {}
+    for i, keys in enumerate(reads):
+        for at in {(name, key) for name, key, _ in keys}:
+            readers.setdefault(at, []).append(i)
     dropped: dict[tuple[str, str], str] = {}
-    grown = True
-    while grown:
-        grown = False
-        for name, rule, gone in filled:
-            own, source = levels[name], levels.get(str(rule.source), {})
-            target = str(rule.target)
-            if target not in own:
-                continue
-            reads = [(own.get(k, NORMAL), f"{name}.{k}") for k in sorted(rule_reads(rule))]
-            reads += [(source.get(k, NORMAL), f"{rule.source}.{k}") for k in source_reads(rule)]
-            most, where = max(reads, key=lambda r: rank(r[0]), default=(NORMAL, ""))
-            if rank(most) > rank(own[target]):
-                own[target] = most
-                grown = True
-                dropped.pop((name, target), None)
-                if gone:
-                    dropped[name, target] = where
+    # The rounds of a fixpoint, in the order of *filled*. A rule runs again only when a field that it
+    # reads went up. The visit of each other rule changes nothing, so the answer is the one of a full
+    # round. A full round for each step made the time grow with the square of a chain of rules.
+    todo = [(0, i) for i in range(len(filled))]
+    queued = set(range(len(filled)))
+    while todo:
+        turn, i = heapq.heappop(todo)
+        queued.discard(i)
+        name, rule, gone = filled[i]
+        own, target = levels[name], str(rule.target)
+        if target not in own:
+            continue
+        most, where = max(((levels.get(obj, {}).get(key, NORMAL), words) for obj, key, words in reads[i]),
+                          key=lambda r: rank(r[0]), default=(NORMAL, ""))
+        if rank(most) <= rank(own[target]):
+            continue
+        own[target] = most
+        dropped.pop((name, target), None)
+        if gone:
+            dropped[name, target] = where
+        for j in readers.get((name, target), ()):
+            if j not in queued:
+                queued.add(j)
+                heapq.heappush(todo, (turn if j > i else turn + 1, j))
     return levels, dropped
 
 

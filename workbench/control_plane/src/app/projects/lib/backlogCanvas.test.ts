@@ -7,13 +7,13 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { OPEN_CATEGORIES } from "@/lib/statusCategory";
 import type { UndoEntry } from "@/lib/undo";
 
 import type { CycleRow } from "./api";
 import {
   BACKLOG,
   NOW_IN_BACKLOG,
-  OPEN_CATEGORIES,
   type MoveIo,
   type Place,
   applyResults,

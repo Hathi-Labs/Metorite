@@ -32,7 +32,7 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
    works for that member, and so does a publish of a draft with no files. A
    publish of a draft with files asks the gate again (G8b).
 3. Each bad path gives 422, and nothing is written.
-4. 101 files, or jsonb text over 262144 bytes, gives 422 ``limit_exceeded``.
+4. 2,001 files, or jsonb text over 5242880 bytes, gives 422 ``limit_exceeded``.
    The CHECK refuses a direct write over the cap.
 5. A body with a key shape gives 422, and the answer holds no file text.
    Ordinary code with a word such as ``token`` saves (the key-shaped subset).
@@ -337,7 +337,7 @@ def test_r8_each_refused_body_writes_nothing(world) -> None:
         "path": {"../App.tsx": "x"},
         "case": {"App.tsx": "x", "app.tsx": "y"},
         "ext": {"App.js": "x"},
-        "many": {f"f{i}.ts": "x" for i in range(101)},
+        "many": {f"f{i}.ts": "x" for i in range(2001)},
         "big": big,
         "secret": {"lib/door.ts": f"const k = '{key}'\n"},
         "not_text": {"App.tsx": 5},

@@ -68,17 +68,18 @@ MAX_WAITS = 50
 #: * ``forecast``, ``health``, ``hill``: the engine of §13.4 fills them (PJP-6).
 _NOT_YET = ("spend", "forecast", "health", "hill")
 
-#: Every non-archived descendant of ``:root``, with its depth. ``UNION ALL``
-#: plus the depth cap is the cycle guard.
+#: Every non-archived descendant of each task in ``:roots``, with its root and
+#: its depth. ``UNION ALL`` plus the depth cap is the cycle guard. EM-2: the
+#: plan of a project counts many epics in one statement.
 _DESCENDANTS_CTE = f"""
 WITH RECURSIVE d AS (
-    SELECT c.id, 1 AS depth
+    SELECT c.parent_task_id AS root, c.id, 1 AS depth
       FROM pm_tasks c
-     WHERE c.parent_task_id = CAST(:root AS uuid)
+     WHERE c.parent_task_id = ANY(CAST(:roots AS uuid[]))
        AND c.organization_id = CAST(:vis_org AS uuid)
        AND c.archived_at IS NULL
     UNION ALL
-    SELECT c.id, d.depth + 1
+    SELECT d.root, c.id, d.depth + 1
       FROM pm_tasks c
       JOIN d ON c.parent_task_id = d.id
      WHERE c.organization_id = CAST(:vis_org AS uuid)
@@ -87,12 +88,14 @@ WITH RECURSIVE d AS (
 )
 """
 
-#: The numbers, in one statement. A hidden task has ``seen`` false. A task
+#: The numbers of each root, in one statement. A root with no descendant has
+#: no row. A hidden task has ``seen`` false. A task
 #: with a hidden child is not a slice either, because it has a child.
 _PROGRESS_SQL = (
     _DESCENDANTS_CTE
     + """
-SELECT count(*) FILTER (WHERE NOT x.seen) AS hidden,
+SELECT x.root,
+       count(*) FILTER (WHERE NOT x.seen) AS hidden,
        count(*) FILTER (WHERE x.seen AND NOT x.has_child) AS slices_total,
        count(*) FILTER (WHERE x.seen AND NOT x.has_child AND x.closed) AS slices_done,
        coalesce(sum(x.estimate_mins) FILTER (WHERE x.seen AND NOT x.has_child), 0)
@@ -100,7 +103,7 @@ SELECT count(*) FILTER (WHERE NOT x.seen) AS hidden,
        coalesce(sum(x.estimate_mins) FILTER (
            WHERE x.seen AND NOT x.has_child AND x.closed), 0) AS est_done
   FROM (
-    SELECT t.estimate_mins,
+    SELECT d.root, t.estimate_mins,
            ({visible}) AS seen,
            coalesce(s.category = ANY(:closed), false) AS closed,
            EXISTS (SELECT 1 FROM pm_tasks k
@@ -109,6 +112,7 @@ SELECT count(*) FILTER (WHERE NOT x.seen) AS hidden,
       JOIN pm_tasks t ON t.id = d.id
       LEFT JOIN pm_task_statuses s ON s.id = t.status_id
   ) x
+ GROUP BY x.root
 """
 )
 
@@ -148,7 +152,7 @@ async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
     from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL
 
     runs = (await db.execute(
-        text(_waits_sql(vis)), {"root": root_id, **vis.params},
+        text(_waits_sql(vis)), {"roots": [root_id], **vis.params},
     )).fetchall()
     if not runs:
         return {"count": 0, "items": []}
@@ -184,6 +188,36 @@ async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
     return {"count": len(items), "items": items[:MAX_WAITS]}
 
 
+async def epic_progress(
+    db: Any, vis: Any, roots: list[str],
+) -> dict[str, dict[str, Any]]:
+    """The counts below each epic of *roots*, in one statement: ``slices``,
+    ``estimate_mins`` and ``hidden``. Each root has a key, with zeros when it
+    has no task. The caller loaded each root through the visibility seam.
+    :func:`epic_rollup` and the plan of a project (``plan_apply.py``, EM-2)
+    both read it, so the two never count in two ways."""
+    out: dict[str, dict[str, Any]] = {
+        str(root): {"slices": {"done": 0, "total": 0},
+                    "estimate_mins": {"done": 0, "total": 0}, "hidden": 0}
+        for root in roots
+    }
+    if not out:
+        return out
+    rows = (await db.execute(
+        text(_PROGRESS_SQL.format(visible=task_visibility_clause(vis, "t"))),
+        {"roots": list(out), "closed": list(CLOSED_CATEGORIES), **vis.params},
+    )).fetchall()
+    for row in rows:
+        out[str(row.root)] = {
+            "slices": {"done": int(row.slices_done or 0),
+                       "total": int(row.slices_total or 0)},
+            "estimate_mins": {"done": int(row.est_done or 0),
+                              "total": int(row.est_total or 0)},
+            "hidden": int(row.hidden or 0),
+        }
+    return out
+
+
 async def epic_rollup(db: Any, vis: Any, task: Any) -> dict[str, Any] | None:
     """The roll-up of *task*, or ``None`` when its type is not an epic type.
 
@@ -197,15 +231,12 @@ async def epic_rollup(db: Any, vis: Any, task: Any) -> dict[str, Any] | None:
     if type_row is None or not is_epic_type(type_row):
         return None
     root = str(task.id)
-    row = (await db.execute(
-        text(_PROGRESS_SQL.format(visible=task_visibility_clause(vis, "t"))),
-        {"root": root, "closed": list(CLOSED_CATEGORIES), **vis.params},
-    )).first()
+    counts = (await epic_progress(db, vis, [root]))[root]
     out: dict[str, Any] = {
-        "slices": {"done": int(row.slices_done or 0), "total": int(row.slices_total or 0)},
-        "estimate_mins": {"done": int(row.est_done or 0), "total": int(row.est_total or 0)},
+        "slices": counts["slices"],
+        "estimate_mins": counts["estimate_mins"],
         "waits": await _waits(db, vis, root),
-        "hidden": int(row.hidden or 0),
+        "hidden": counts["hidden"],
     }
     for key in _NOT_YET:
         out[key] = None

@@ -352,7 +352,9 @@ until then.
 2. The Entra app sends `xms_edov`. One real token shows it as the JSON value
    `true`, with no quotes. The landing refuses `"1"`, `"true"` and `1`. The report cannot
    check this claim. Without it, the landing refuses each Microsoft sign-in.
-3. The last release printed `AROH-CC-KEY ... state=armed`.
+3. The last release printed `AROH-CC-KEY ... state=armed`. When an `AROH-CC-AI`
+   line shows `skipped` above 0, those people have a second company. Step 1 counts them.
+   After a run with a wrong org key, an operator first deletes the rows that it added.
 
 **On:**
 

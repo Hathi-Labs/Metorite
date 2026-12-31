@@ -295,7 +295,7 @@ def test_pid_reuse_guard_start_time_mismatch_sends_nothing():
 
 def test_dry_run_and_no_apply_kill_nothing(monkeypatch, capsys):
     act = {"act": "stop-process", "pid": 42, "start": 1, "age": 9 * H, "cmd": LOOP, "why": "orphan wait loop"}
-    monkeypatch.setattr(reaper, "collect", lambda home, repo: reaper.Env())
+    monkeypatch.setattr(reaper, "collect", lambda home, repo, **kw: reaper.Env())
     monkeypatch.setattr(reaper, "plan", lambda env, hours: [act])
     calls = []
     monkeypatch.setattr(reaper, "stop_process", lambda *a, **k: calls.append(a))
@@ -679,3 +679,85 @@ def test_a_worktree_is_not_inside_a_worktree_whose_name_it_starts_with():
         kids.setdefault(p.ppid, []).append(p)
     assert not reaper._works_in(env, procs[0], kids, "/home/dev/wt-ab/apps")
     assert reaper._works_in(env, procs[0], kids, "/home/dev/wt-a/apps")
+
+
+# --- task 7210: the timer runs the reaper -------------------------------------------
+
+
+def _repo(tmp_path):
+    """A real repo with one merged-looking worktree wt-a."""
+    repo, tree = tmp_path / "Metorite", tmp_path / "wt-a"
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*a, cwd=repo):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a], cwd=cwd, env=env, check=True, capture_output=True)
+
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("worktree", "add", "-q", "-b", "a", str(tree))
+    return repo, tree, git
+
+
+def _removals(monkeypatch, tmp_path, repo, **kw):
+    monkeypatch.setattr(reaper, "_busy_paths", set)
+    monkeypatch.setattr(reaper, "collect_procs", lambda env, claude_dir: None)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "a"], capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(reaper, "merged_heads_of", lambda b, r: {head})
+    env = reaper.collect(tmp_path, repo, **kw)
+    return [a["slug"] for a in reaper.plan(env) if a["act"] == "remove-worktree"]
+
+
+def test_collect_keeps_a_locked_a_dirty_and_an_unreadable_worktree(monkeypatch, tmp_path):
+    repo, tree, git = _repo(tmp_path)
+    assert _removals(monkeypatch, tmp_path, repo) == ["a"]  # the baseline
+    git("worktree", "lock", str(tree))
+    assert _removals(monkeypatch, tmp_path, repo) == []
+    git("worktree", "unlock", str(tree))
+    (tree / "new.txt").write_text("x", encoding="utf-8")
+    assert _removals(monkeypatch, tmp_path, repo) == []
+    (tree / "new.txt").unlink()
+    real = subprocess.run
+
+    def slow_status(cmd, *a, **k):
+        if "status" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return real(cmd, *a, **k)
+
+    def failed_status(cmd, *a, **k):
+        # An empty output reads as clean, so only the exit code tells.
+        return subprocess.CompletedProcess(cmd, 128, "", "fatal") if "status" in cmd else real(cmd, *a, **k)
+
+    for bad in (slow_status, failed_status):
+        monkeypatch.setattr(reaper.subprocess, "run", bad)
+        assert _removals(monkeypatch, tmp_path, repo) == []
+
+
+def test_no_worktrees_removes_no_worktree_and_still_stops_a_left_stack(monkeypatch, tmp_path):
+    repo, tree, _ = _repo(tmp_path)
+    assert _removals(monkeypatch, tmp_path, repo, worktrees=False) == []
+    env = reaper.collect(tmp_path, repo, worktrees=False)
+    env.containers, env.existing, env.now = [("metorite-dev-a-pg", str(tree))], {str(tree)}, time.time() + 5 * H
+    assert [a["act"] for a in reaper.plan(env)] == ["stop-stack"]
+    env.busy_paths = {str(tree)}
+    assert reaper.plan(env) == []
+
+
+@pytest.mark.parametrize("flags, want", [(["--no-worktrees"], False), ([], True)])
+def test_the_no_worktrees_flag_reaches_the_plan(monkeypatch, tmp_path, flags, want):
+    seen = []
+    monkeypatch.setattr(reaper, "collect", lambda home, repo, worktrees: seen.append(worktrees))
+    monkeypatch.setattr(reaper, "plan", lambda *a: [])
+    reaper.main(["--dry-run", "--home", str(tmp_path), *flags])
+    assert seen == [want]
+
+
+def test_a_stack_outside_the_home_of_this_user_is_never_listed(monkeypatch, tmp_path):
+    """Two people share the Docker of aroh-dev-1. A stack whose folder is gone can be of the other one."""
+    home = tmp_path / "vj"
+    home.mkdir()
+    rows = f"metorite-dev-x-pg|{tmp_path}/vjother/wt-x\nmetorite-dev-y-pg|{home}/wt-y\n"
+    monkeypatch.setattr(reaper, "_run", lambda *a, **k: rows if a[:2] == ("docker", "ps") else "")
+    monkeypatch.setattr(reaper, "_busy_paths", set)
+    monkeypatch.setattr(reaper, "collect_procs", lambda env, claude_dir: None)
+    assert [a["repo"] for a in reaper.plan(reaper.collect(home, home / "Metorite"))] == [f"{home}/wt-y"]

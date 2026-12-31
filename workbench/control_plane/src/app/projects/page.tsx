@@ -178,6 +178,16 @@ import {
 import { openCount } from "./lib/progressWheel";
 import MyWorkHost from "./components/MyWorkHost";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
+import { FINISHED_WORDS } from "@/app/tasks/lib/viewTitles";
+import {
+  finishedOnPath,
+  finishedReceipt,
+  isFinished,
+  notFinishedLine,
+  onRunStateChange,
+  runStateChanged,
+} from "@/lib/finishedProject";
+import { NOT_FINISHED, closesTask } from "@/lib/statusCategory";
 import { NotificationBell } from "./components/NotificationBell";
 import { shellDockOn } from "@/lib/shell/dockFlag";
 import { shellChatOn } from "@/lib/shell/chatFlag";
@@ -261,6 +271,7 @@ import {
   type ViewMode,
   availableCommands,
   isSequenceKey,
+  isInPopup,
   isTypingTarget,
   shortcutSections,
   stepSequence,
@@ -300,7 +311,7 @@ import {
 } from "./lib/subtaskView";
 import { filenameFromDisposition, saveCsv } from "@/lib/export";
 import { type UndoEntry, inversePatch } from "@/lib/undo";
-import { type MovedRow, moveUndoPlan } from "./lib/taskUndo";
+import { type MovedRow, moveUndoPlan, registerUndoStep } from "./lib/taskUndo";
 import { useTaskUndo } from "./components/useTaskUndo";
 import {
   CASCADE_DEFAULTS,
@@ -2173,24 +2184,82 @@ function ProjectsWorkspace() {
         // no toast: the menu keeps the current state visible (so the list does
         // not jump between openings), which means clicking it is a normal
         // gesture rather than a mistake worth reporting.
-        if ((project.status ?? "active") === state) return;
-        void toast.promise(
-          projectsApi
-            .patchProject(project.id, { status: state })
-            .then((res) => {
-              setTreeKey((k) => k + 1);
-              return res;
-            }),
-          {
-            key: `project-state:${project.id}`,
+        const shown = project.status ?? "active";
+        if (shown === state) return;
+        const key = `project-state:${project.id}`;
+        // Every list reads again, because the open tasks of a finished
+        // project leave them and come back with a reopen (§9.8.5).
+        const write = async (to: string) => {
+          const res = await projectsApi.patchProject(project.id, { status: to });
+          await runStateChanged();
+          return res;
+        };
+        const nowIs = (to: string) =>
+          `${project.name} is now ${PROJECT_STATES[to]?.label ?? to}`;
+        const error = "Couldn't change the project state";
+        void toast
+          .promise(write(state), {
+            key,
             loading: `Updating ${project.name}…`,
-            success: () =>
-              `${project.name} is now ${
-                PROJECT_STATES[state]?.label ?? state
-              }`,
-            error: "Couldn't change the project state",
-          }
-        );
+            success: (res) =>
+              isFinished(state)
+                ? finishedReceipt(project.name, state, res.finished?.open_tasks ?? 0)
+                : nowIs(state),
+            error,
+          })
+          .then((res) => {
+            if (!isFinished(state)) return;
+            // No `finished` in the answer: the project had this state before the
+            // act, and the row of the tree was old. Somebody else finished it,
+            // so there is nothing of this member to undo.
+            if (!res.finished) return;
+            // The state on the server before the act, and not the row of the tree.
+            const previous = res.finished.previous_status ?? "active";
+            const entry = registerUndoStep(
+              {
+                record: undoApi.record,
+                notify: (title) => void toast.show({ variant: "error", title }),
+                // `write` reads the lists again.
+                after: () => {},
+              },
+              {
+                label: `set ${project.name} to ${PROJECT_STATES[state]?.label ?? state}`,
+                revert: () => write(previous).then(() => true),
+                reapply: () => write(state).then(() => true),
+              }
+            );
+            const open = res.finished.open_tasks;
+            const undo = {
+              label: FINISHED_WORDS.undo,
+              onClick: () =>
+                void undoApi
+                  .undoEntry(entry)
+                  .then(() => void toast.show({ key, title: nowIs(previous) }))
+                  .catch((err: Error) =>
+                    toast.show({ key, variant: "error", title: error, description: err.message })
+                  ),
+            };
+            const seeThem = {
+              label: FINISHED_WORDS.seeThem,
+              onClick: () => {
+                setApp(null);
+                setSelected(project);
+                setSheet(null); // On a phone the tree sheet covers the tasks.
+                // The board or the list. A calendar hides a task with no date.
+                setChosenMode((now) => (now === "list" || now === "table" ? now : null));
+                setFilters({ ...EMPTY_FILTERS, statusCategory: NOT_FINISHED });
+              },
+            };
+            // One message, not a dialog. It takes the place of the one above.
+            toast.show({
+              key,
+              title: finishedReceipt(project.name, state, open),
+              timeout: 10_000,
+              ...(open > 0 ? { action: seeThem, secondAction: undo } : { action: undo }),
+            });
+          }, () => {
+            // The toast above already says the failure.
+          });
       },
       onArchive: (project) => {
         void toast.promise(
@@ -2288,7 +2357,7 @@ function ProjectsWorkspace() {
           }
         : {}),
     }),
-    [toast, templatesOn]
+    [toast, templatesOn, undoApi]
   );
 
   /**
@@ -3135,6 +3204,19 @@ function ProjectsWorkspace() {
   // recorded them. See `rewriteTask`.
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   refreshRef.current = refreshSurface;
+
+  // Task 7122: a project was finished, reopened or undone, here or from the
+  // message of an add. The tree, the board and My tasks read again. The task
+  // store reads again in `runStateChanged`.
+  useEffect(
+    () =>
+      onRunStateChange(() => {
+        setTreeKey((k) => k + 1);
+        setMyTasksVersion((v) => v + 1);
+        void refreshRef.current();
+      }),
+    []
+  );
 
   /**
    * After the Undo or Redo of a drag. The member can be on the calendar or the
@@ -4205,6 +4287,8 @@ function ProjectsWorkspace() {
         return;
       }
       if (live.current.overlayOpen) return;
+      // The task card opens menus and a dialog of its own. Their keys are theirs.
+      if (isInPopup(event.target as HTMLElement | null)) return;
       // Escape closes the task panel from the BOARD as well as from inside it.
       // Opening a task leaves focus on the row that was clicked (deliberately —
       // WS-27y's cursor has to keep working), so the panel's own handler never
@@ -6456,8 +6540,32 @@ function ProjectsWorkspace() {
       back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
+        // `refreshRef`, not the board alone: the calendar, the timeline and the
+        // My work lists hold a subtask that was deleted from its row (task 7308).
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else void reloadBoard();
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+      }}
+      // Task 7308: deleted from the card's own menu. A subtask that was
+      // opened from its parent goes back to the parent. Else the card closes.
+      // The list and the tree's counts still hold the task, so both reload.
+      onTaskDeleted={(id) => {
+        // A click on a tab of the card can keep `?task=` in the address. A
+        // reload would then ask for a task that is gone. `replaceState`, as
+        // `useTaskTab` does: its cleanup reads the address one tick later,
+        // and a `router.replace` has not landed by then.
+        const at = new URLSearchParams(window.location.search);
+        if (at.get("task") === id) {
+          at.delete("task");
+          const qs = at.toString();
+          window.history.replaceState(null, "", qs ? `/projects?${qs}` : "/projects");
+        }
+        if (lastStep) void goBack(id);
+        else setOpenTask(null);
+        if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+        setTreeKey((k) => k + 1);
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6978,6 +7086,28 @@ function ProjectsWorkspace() {
     ) : null;
 
 
+  // §9.8.5: the open work of a finished project is on nobody's list, so the
+  // project says why it still shows here. Off when the archive bar speaks.
+  const openLanes = new Set(statuses.filter((s) => !closesTask(s.category)).map((s) => s.id));
+  const openHere = tasks.some((t) => openLanes.has(t.status_id));
+  const notFinishedText =
+    onAppPage || dashboardOnly || archiveBarNow || !selected
+      ? null
+      : notFinishedLine(
+          finishedOnPath(pathTo(allRoots, selected.id) as ProjectRow[]),
+          selected,
+          openHere,
+        );
+  const finishedBarEl = notFinishedText ? (
+    <div
+      role="status"
+      data-finished-bar=""
+      className="border-t border-border bg-muted px-3 py-1.5 text-xs text-muted-foreground glass:px-4"
+    >
+      {notFinishedText}
+    </div>
+  ) : null;
+
   // AH-6 (§4.6.9b): on `/projects/home` the canvas holds the dashboard, and
   // the bar, the nav and the drawer stay as on every other Projects view.
   const canvas = showHome ? (
@@ -7006,6 +7136,7 @@ function ProjectsWorkspace() {
         />
 
         {archiveBarEl}
+        {finishedBarEl}
 
         {canvas}
 
@@ -7176,6 +7307,7 @@ function ProjectsWorkspace() {
                 reload. Restore is the rail menu's Unarchive, run on the row
                 whose archive filed this one. */}
             {archiveBarEl}
+            {finishedBarEl}
             {/* Action row — how you look at it (left) and what you can do to
                 it (right). */}
             {/* A space and a folder have no views to switch between and no

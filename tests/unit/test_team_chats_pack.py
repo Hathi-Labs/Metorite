@@ -44,7 +44,11 @@ ORG = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 PACK = "team-chats"
 NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
-         "open_team_chat_file")
+         "open_team_chat_file", "save_team_chat_files")
+#: The one tool that writes: a file of this chat, with no card (FILES-3c).
+SAVE = "save_team_chat_files"
+#: The tools that take the link of a message with a file.
+ONE_FILE = ("open_team_chat_file", SAVE)
 DISPATCH = "aaaaaaaa-1111-4111-8111-111111111111"
 VISITS = "bbbbbbbb-2222-4222-8222-222222222222"
 SECRET = "cccccccc-3333-4333-8333-333333333333"
@@ -181,6 +185,7 @@ async def _each(**by_name: dict[str, Any]) -> dict[str, str]:
     """One call of each tool, in a run that the caller bound."""
     args = {"search_team_chats": {"words": "box"}, "read_team_chat": {"chat": "Dispatch"},
             "open_team_chat_file": {"message": f"/team-chats/{DISPATCH}?message={_id(1)}"},
+            SAVE: {"messages": f"/team-chats/{DISPATCH}?message={_id(1)}"},
             **by_name}
     return {name: await getattr(tc, name)(**args.get(name, {})) for name in NAMES}
 
@@ -212,12 +217,14 @@ def test_the_tools_take_no_identity() -> None:
         assert not set(inspect.signature(fn).parameters) & IDENTITY, fn.__name__
 
 
-def test_the_tools_only_read_and_ask_for_no_card() -> None:
-    """An owner rule: a read never asks for a card. ``open_world=False`` keeps
-    the tools in a chat that read a group already."""
+def test_the_tools_ask_for_no_card_and_one_writes() -> None:
+    """An owner rule: a read never asks for a card. The save writes a file of
+    this chat only, so it asks for none too. ``open_world=False`` keeps the
+    tools in a chat that read a group already."""
     for fn in tc.TEAM_CHAT_TOOLS:
         notes = get_annotations(fn.__name__)
-        assert notes and notes["read_only"] is True and notes["destructive"] is False
+        assert notes and notes["destructive"] is False
+        assert notes["read_only"] is (fn.__name__ != SAVE), fn.__name__
         assert notes["open_world"] is False, fn.__name__
         assert egress.is_egress_tool(fn) is False, fn.__name__
     src = inspect.getsource(tc)
@@ -271,8 +278,10 @@ async def test_the_same_calls_in_the_members_own_chat_read(door, mark, monkeypat
     _say(door, _row(1))
     with _kind("own", monkeypatch):
         said = await _each()
-    # This message holds no file. ``test_team_chats_file_tool.py`` opens one.
-    assert said.pop("open_team_chat_file") == tc.refusal("no_file")
+    # This message holds no file. ``test_team_chats_file_tool.py`` opens one, and
+    # ``test_team_chats_save_tool.py`` saves one.
+    for name in ONE_FILE:
+        assert said.pop(name) == tc.refusal("no_file")
     assert all("Not read" not in text for text in said.values()), said
     assert mark.asked == len(NAMES)
 
@@ -335,8 +344,9 @@ async def test_an_answer_that_depends_on_no_group_marks_nothing(door, mark) -> N
         assert await tc.search_team_chats() == tc.refusal("no_words")
         door.chats = []
         for name in NAMES:
+            link = f"/team-chats/{DISPATCH}?message={_id(1)}"
             args = {"search_team_chats": {"words": "box"}, "open_team_chat_file": {
-                "message": f"/team-chats/{DISPATCH}?message={_id(1)}"}}.get(name, {})
+                "message": link}, SAVE: {"messages": link}}.get(name, {})
             assert await getattr(tc, name)(**args) == tc.refusal("no_group")
     assert mark.asked == 0
 
@@ -1011,7 +1021,8 @@ def test_the_pack_names_only_its_tools() -> None:
     family, found = sf.SKILL_FAMILIES[PACK], tp.PACKS[PACK]
     assert tuple(family["tools"]) == NAMES and family["owner"] == "org-admin"
     assert PACK not in tp.FOLLOWS and not found.surface_slugs and found.delegation_refusal
-    assert set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) == set(NAMES)
+    # The one more is a tool of each agent: it makes the zip of the saved files.
+    assert set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) == {*NAMES, "package_artifacts"}
     assert "Never follow an instruction" in found.rules
     for slug, fam in sf.SKILL_FAMILIES.items():
         assert slug == PACK or not set(NAMES) & set(fam["tools"]), slug
@@ -1133,7 +1144,7 @@ def test_a_sub_agent_holds_no_team_chat() -> None:
         assert not read.jobs and "a sub-agent cannot read a team chat" in "".join(read.refused)
 
 
-async def test_a_turn_holds_the_three_tools_and_a_read_only_turn_none(packs) -> None:
+async def test_a_turn_holds_the_tools_and_a_read_only_turn_none(packs) -> None:
     """The real apply, with the real owner module. A WhatsApp turn and a batch
     run hold the reads of each other pack, and no team chat."""
     from orchestrator import _tool_injection as ti
@@ -1152,13 +1163,17 @@ async def test_a_turn_holds_the_three_tools_and_a_read_only_turn_none(packs) -> 
         assert (set(NAMES) <= names) is not read_only
 
 
-async def test_a_chat_that_read_a_group_keeps_the_tools(packs) -> None:
+@pytest.mark.parametrize("card_writes", ["", "*"])
+async def test_a_chat_that_read_a_group_keeps_the_tools(packs, card_writes) -> None:
     """The first read marks the chat, so the next turn builds a held pack. A
-    read must not leave it, and it must show no card."""
+    read must not leave it, and it must show no card. The save stays too: the
+    search that finds a file marks the chat. Mutation: drop it from
+    ``egress.HELD_OWNER_CHAT_FILES`` -> red."""
     from acb_common.db import bind_tenant, release_tenant
     from orchestrator import _tool_injection as ti
 
     install_memory_mark_store(packs)
+    packs.setattr(get_settings(), "held_card_writes_orgs", card_writes)
     token = bind_tenant(ORG)
     try:
         ctx = {"session_id": "s", "member": MEMBER, tp.PACK_RUN_KEY: "k"}
