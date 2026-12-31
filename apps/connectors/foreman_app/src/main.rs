@@ -77,7 +77,7 @@ fn renew(app: &AppHandle) {
     }
     let Some(version) = proven else { return };
     // With no program in the folder, a start would leave no app at all.
-    if !tauri::process::current_binary(&app.env()).is_ok_and(|p| p.is_file()) || s.ending.swap(true, Ordering::SeqCst) {
+    if !std::env::current_exe().is_ok_and(|p| p.is_file()) || s.ending.swap(true, Ordering::SeqCst) {
         return;
     }
     std::env::set_var(RENEWED, version);

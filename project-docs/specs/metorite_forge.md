@@ -2640,7 +2640,7 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - **B15.** The page shows a button only in the app, which names itself in its user agent. In a browser, the page shows the command.
 - **B16.** The app shows the error of a command in one dialog. It also says so when the start at sign-in is there and Foreman does not run yet. A path with a hidden character or a row of spaces gets no question. A command ends after 3 minutes at most.
 
-Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, macOS and Linux. APP-4d adds Update now (U26).
+Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, Update now, macOS and Linux. APP-4d then added Update now (U26).
 
 **APP-3b, the connection with no typed command.** It waits for APP-Q3. The ask `connect` opens Metorite, and the person copies the setup code there. After a yes in the dialog, the engine reads the code from the clipboard.
 
@@ -2732,7 +2732,7 @@ Two limits that we accept:
   - An `app.new` counts as ready only when each file has its signed size and sha256, and no other file is there. A link in it makes it not ready.
   - `command.txt` and `engine.json` are local files. Foreman copies both from `app` to `app.new` after the check.
   - Foreman keeps the update file and its signature in `update/`, beside the state. A newer verified offer replaces `app.new`, and never while a trial runs.
-  - No agent may work in the base folder of an installed Foreman, or in a folder inside it. `foreman uninstall` also removes `update/`.
+  - No agent may work in the base folder of an installed Foreman, or in a folder inside it. At a first install, that folder is not there yet. So the installer compares the answer of the person with the future base folder, and it asks again. `foreman uninstall` also removes `update/`.
 - **U18, the next try.** A failed download never refuses the version. Each failed look starts the same wait, or makes it longer. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
   - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait. A swap that fails has its own wait (U20).
   - A verified update file that is older than this program, or than the highest verified version, is a good answer. The look did not fail. It clears the wait and follows the 24 hours of U12.
