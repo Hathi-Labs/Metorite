@@ -35,8 +35,10 @@ import {
   FILE_CHANGE_WORDS, FRAME_LABELS, cardFiles, fileRows, payloadRows, shownData, valueText,
   type AppRequestCall, type AppRequestFields, type AppRequestFile, type FileRow, type PayloadRow,
 } from "@/lib/appRequest";
+import { browserTimeZone } from "@/app/tasks/lib/utils";
 import { withoutBidi } from "@/lib/bidi";
-import { formatWords } from "@/lib/cardFields";
+import { formatCardDate, formatWords } from "@/lib/cardFields";
+import { dateText, offsetMinutes, pad, wallParts } from "@/lib/reminderClock";
 import { LINKED_RECORD, displayValue } from "@/lib/studio/blocks";
 import { checkValue, type FieldSpec } from "@/lib/studio/fieldCheck";
 import type { FieldType } from "@/lib/studio/manifest";
@@ -203,18 +205,34 @@ const fits = (type: FieldType, value: unknown) => checkValue({ key: "value", typ
 const inYears = (year: number) => year >= 1000 && year <= 9999;
 
 /**
- * An ISO time in the zone of the browser, as the screens of Studio show it, or null for any other text. The seconds show
- * when they are not zero. A fraction of a second does not show, and an hour that comes twice at a clock change reads the
- * same. So the caller notes "each exact time".
+ * What the readable part notes while it reads a call: the parts that only the fold holds. `zone` is the zone that each
+ * time shows in. With no zone, it is the zone of the browser.
  */
-function timeWords(raw: string): string | null {
+class Out extends Set<BelowPart> {
+  constructor(readonly zone: string = browserTimeZone() ?? "UTC") {
+    super();
+  }
+}
+
+/**
+ * An ISO time in `zone`, or null for any other text. The seconds show when they are not zero. A fraction of a second does
+ * not show, and an hour that comes twice at a clock change reads the same. So the caller notes "each exact time".
+ *
+ * Task 6940. The zone is the saved zone of the member, as on the card of a CRM change. The screens of Studio show the clock
+ * of the browser. So a time names its zone when the browser shows another clock at that moment.
+ */
+function timeWords(raw: string, zone: string): string | null {
   const checked = checkValue({ key: "value", type: "datetime" }, raw);
   if (!checked.ok) return null;
   const when = new Date(String(checked.value));
-  if (!inYears(when.getFullYear())) return null;
-  const seconds = when.getSeconds();
-  return `${as("datetime", checked.value)}${seconds ? `:${String(seconds).padStart(2, "0")}` : ""}`;
+  const { year, month, day, hour, minute, second } = wallParts(when.getTime(), zone);
+  if (!inYears(year)) return null;
+  const words = `${formatCardDate(`${dateText(year, month, day)}T${pad(hour)}:${pad(minute)}`)}${second ? `:${pad(second)}` : ""}`;
+  return offsetMinutes(when.getTime(), zone) === -when.getTimezoneOffset() ? words : `${words}, ${zoneName(when, zone)}`;
 }
+
+const zoneName = (when: Date, zone: string): string =>
+  new Intl.DateTimeFormat(undefined, { timeZone: zone, timeZoneName: "long" }).formatToParts(when).find((p) => p.type === "timeZoneName")?.value ?? zone;
 
 /** A text whole. It stands in quotes when it reads as the card, or when it starts or ends with white space. */
 function quoted(raw: string): string {
@@ -225,11 +243,11 @@ function quoted(raw: string): string {
 const isSimple = (v: unknown): v is string | boolean | number => ["string", "boolean", "number"].includes(typeof v);
 
 /** The words of one simple value. */
-function simpleText(value: string | boolean | number, out: Set<BelowPart>): string {
+function simpleText(value: string | boolean | number, out: Out): string {
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") return String(value);
   if (fits("date", value) && inYears(Number(value.slice(0, 4)))) return as("date", value);
-  const time = timeWords(value);
+  const time = timeWords(value, out.zone);
   if (time !== null) out.add("each exact time");
   return time ?? quoted(value);
 }
@@ -325,7 +343,7 @@ function unitText(value: unknown, spec: FieldSpec): string | null {
 }
 
 /** The value of a field as the server knows it, or null when the server says nothing that fits the value. */
-function readKnown(value: unknown, hint: Hint, out: Set<BelowPart>): Read | null {
+function readKnown(value: unknown, hint: Hint, out: Out): Read | null {
   if (hint.blank && isText(value) && !value.trim()) return { words: NO_CHANGE };
   const items: unknown[] = Array.isArray(value) ? value : [value];
   if (items.length === 0 || items.length > MAX_BULLETS) return null;
@@ -346,7 +364,7 @@ function readKnown(value: unknown, hint: Hint, out: Set<BelowPart>): Read | null
  * One value as the readable part shows it. Each value gives words, a text or a list, so no field loses its row. It
  * notes in `out` when the fold holds more than the row: an id, or an exact time.
  */
-function readValue(value: unknown, isNew: boolean, out: Set<BelowPart>): Read {
+function readValue(value: unknown, isNew: boolean, out: Out): Read {
   const ids = (words: string): Read => {
     out.add("each id in the list");
     return { words };
@@ -367,13 +385,13 @@ function readValue(value: unknown, isNew: boolean, out: Set<BelowPart>): Read {
 }
 
 /** The row of one field. */
-function fieldRow(key: string, label: string, value: unknown, isNew: boolean, out: Set<BelowPart>, hint?: Hint): ChangeRow {
+function fieldRow(key: string, label: string, value: unknown, isNew: boolean, out: Out, hint?: Hint): ChangeRow {
   return { key, label, ...((hint && readKnown(value, hint, out)) ?? readValue(value, isNew, out)) };
 }
 
 /** The rows of the fields of one record or one line: one for each field, always. */
 function fieldRows(
-  data: Json, isNew: boolean, at: string, out: Set<BelowPart>, taken: readonly string[] = [], hintOf?: (field: string) => Hint | undefined,
+  data: Json, isNew: boolean, at: string, out: Out, taken: readonly string[] = [], hintOf?: (field: string) => Hint | undefined,
 ): ChangeRow[] {
   const labels = changeLabels(Object.keys(data), taken);
   return Object.entries(data).map(([key, value], i) => fieldRow(`${at}${withoutBidi(key)}`, labels[i], value, isNew, out, hintOf?.(key)));
@@ -399,7 +417,7 @@ function linesOf(value: unknown, isNew: boolean): Line[] | null {
 }
 
 /** The group of one line. `own` holds the files of the line. Without its place, a file gets the short label ("Photo"). */
-function lineGroup(line: Line, label: string, key: string, own: readonly AppRequestFile[], out: Set<BelowPart>, hintOf: (field: string) => Hint | undefined): ChangeLine {
+function lineGroup(line: Line, label: string, key: string, own: readonly AppRequestFile[], out: Out, hintOf: (field: string) => Hint | undefined): ChangeLine {
   const isNew = line.id === undefined;
   if (!isNew) out.add("each line id");
   const short = fileRows(own.map(({ field, change, name }) => ({ field, change, name })));
@@ -411,7 +429,7 @@ function lineGroup(line: Line, label: string, key: string, own: readonly AppRequ
 // ── the whole change ─────────────────────────────────────────────────────────
 
 /** The method, the path and the query of a call that is not exactly the door of Studio. The door itself gives no row. */
-function addressRows(call: AppRequestCall, out: Set<BelowPart>): ChangeRow[] {
+function addressRows(call: AppRequestCall, out: Out): ChangeRow[] {
   const address = call.path ? `${call.method ?? ""} ${call.path}`.trim() : "";
   const door = call.method === "POST" && DOOR_PATH.test(call.path ?? "");
   if (door) out.add("the target");
@@ -424,14 +442,16 @@ function addressRows(call: AppRequestCall, out: Set<BelowPart>): ChangeRow[] {
 
 /**
  * The change of one Studio request, as a member reads it. A call of a shape that the Studio door does not make still
- * shows each value: a body that is no object, and each key beside `id` and `data`, show as a row.
+ * shows each value: a body that is no object, and each key beside `id` and `data`, show as a row. A time shows in `zone`.
  */
-export function studioChange(call: AppRequestCall, files?: readonly AppRequestFile[] | null, fields?: AppRequestFields | null): StudioChange {
+export function studioChange(
+  call: AppRequestCall, files?: readonly AppRequestFile[] | null, fields?: AppRequestFields | null, zone?: string,
+): StudioChange {
   const hints = fieldHints(fields);
   const all = payloadRows(call, files, exactText);
   const named = cardFiles(files);
   const fileLabels = all.filter((r) => r.items).map((r) => r.label);
-  const out = new Set<BelowPart>();
+  const out = new Out(zone);
   const rows: ChangeRow[] = addressRows(call, out);
   const groups: ChangeLine[] = [];
   /** The files that a group shows. */

@@ -3217,6 +3217,17 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
 
+    # ── Project history (WS-39 LOG-1, project_management_app.md §3.8a) ─────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the history route answers 404, the project tree
+    # carries no `history` key, so the line and the menu entry do not draw,
+    # and the chat tool says that the feature is off. The one reader is
+    # `gateway.routes.projects.project_history.history_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_project_history_r8.py.
+    projects_history_orgs: str = ""
+
     # ── The plan of a project (WS-39 EM-2, project_management_app.md §13.10.5)
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

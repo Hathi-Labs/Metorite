@@ -2469,6 +2469,14 @@ OWNER-GATE (`enforcement-flip`, task 6580).
 org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`PROJECTS_HISTORY_ORGS` opens the history of a project
+(`project_management_app.md` §3.8a, LOG-1). For each listed org, the Overview
+shows who made the project and who leads it, and the History dialog and the
+chat list its changes. `*` lists every org, and the default is empty. Empty
+means that `GET /projects/nodes/{project_id}/history` answers 404. Its one
+reader is `gateway.routes.projects.project_history.history_allowed`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `PROJECTS_PLAN_VIEW_ORGS` opens the plan door of Projects
 (`project_management_app.md` §13.10.5, EM-2). For each listed org,
 `POST /projects/plan/apply` saves milestones and tasks in one transaction,

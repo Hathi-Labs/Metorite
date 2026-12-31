@@ -136,6 +136,7 @@ RUN_DROPPED: dict[str, str] = {
                   " agent stamp, so an MCP read never gets it.",
     "may_end": "Only on a person's read of one created run (FORGE-4c-3), behind the same _agent_via"
                " test. An agent releases its own run only.",
+    "agent_has_it": "Only beside may_end (task 7383). The card draws its words from it.",
     "results": "Only on a person's read (FORGE-W5), behind the same _agent_via test. An"
                " agent reads the files and the links of the task with get_task.",
 }
