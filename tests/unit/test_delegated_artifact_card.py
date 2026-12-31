@@ -54,6 +54,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import below, files_below, names
 from tests.unit._sandbox_broker_fakes import bound_run, configure_env
 from tests.unit._sandbox_tools_fakes import (  # noqa: F401 — fixtures by name
     ORG_A,
@@ -182,7 +183,7 @@ async def test_the_chats_uploads_are_refused_and_agent_data_stays_home(runs) -> 
     assert notes["path"] == "agent-data/welmont.md" and "download_url" not in notes
     assert (own / "agent-data" / "welmont.md").read_text(encoding="utf-8") == "a fact"
     assert runs["cards"] == []
-    assert not [p for p in (ws / "inputs").rglob("*") if p.is_file()]
+    assert not files_below(ws / "inputs")
 
 
 async def test_a_run_that_nobody_delegated_is_unchanged(runs) -> None:
@@ -248,7 +249,7 @@ async def test_a_delegated_share_takes_only_its_own_outputs(runs) -> None:
     assert dotfile["artifacts"] == [] and "its own outputs/" in dotfile["error"], dotfile
     shown = [a["path"] for a in everything["artifacts"]]
     assert len(shown) == 1 and shown[0].endswith("/brief.md"), everything
-    held = [p for p in (ws / "outputs").rglob("*") if p.is_file()]
+    held = files_below(ws / "outputs")
     assert [p.read_text(encoding="utf-8") for p in held] == [BRIEF], held
 
 
@@ -280,7 +281,7 @@ async def test_no_path_form_reaches_the_chats_upload(runs, path: str) -> None:
             await _settle()
     assert "error" in out and "refused" in out["error"], out
     assert upload.read_bytes() == b"%PDF the member's own brief"
-    assert not (ws / "agent-data").exists() or not list((ws / "agent-data").rglob("*"))
+    assert not below(ws / "agent-data")
     assert runs["rows"] == [] and runs["cards"] == []
 
 
@@ -348,7 +349,7 @@ async def test_a_link_in_the_chats_folder_is_never_followed(runs) -> None:
             out = await wa.write_artifact("reports/brief.md", BRIEF)
             await _settle()
     assert "error" in out, out
-    assert not list(elsewhere.iterdir()), "the write followed the link"
+    assert not names(elsewhere), "the write followed the link"
     assert runs["cards"] == [] and runs["rows"] == []
 
 

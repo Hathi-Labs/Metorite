@@ -50,6 +50,7 @@ from fastapi import HTTPException
 from gateway.routes.email.automation import drafting
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _purge
 
@@ -235,6 +236,7 @@ def mailbox(promoted, app_engine, monkeypatch):  # noqa: F811
                               account_id=aid, authed=True)
 
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
+    put_saver(monkeypatch)
     try:
         yield m
     finally:

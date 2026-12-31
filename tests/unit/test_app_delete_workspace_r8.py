@@ -73,6 +73,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import names
+
 pytest.importorskip("sqlalchemy")
 
 import acb_graph.db as graph_db
@@ -359,7 +361,7 @@ def test_r8_the_delete_never_removes_the_folder_that_org_b_put_at_the_old_path(
     assert seen, "the hook never ran"
     assert (old / "index.html").read_text(encoding="utf-8") == SECRET, (
         "the late removal of org A removed the folder of org B")
-    assert [p.name for p in world.root.iterdir() if p.name.startswith(".deleted-")] == [], (
+    assert [n for n in names(world.root) if n.startswith(".deleted-")] == [], (
         "the tombstone of org A stayed")
 
 
@@ -415,7 +417,7 @@ def test_r8_a_delete_that_does_not_commit_puts_the_folder_back(
     assert _row_count(world, foo.slug) == 1, "the DELETE committed"
     assert (old / "index.html").read_text(encoding="utf-8") == "<p>org A</p>\n", (
         "the folder did not come back")
-    assert [p.name for p in world.root.iterdir() if p.name.startswith(".deleted-")] == []
+    assert [n for n in names(world.root) if n.startswith(".deleted-")] == []
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

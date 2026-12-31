@@ -98,7 +98,7 @@ import AiWaitingCard, { useAiWaiting } from "./AiWaitingCard";
 import { aiRowsBeside } from "./aiWaiting";
 import { publishMyDayCount } from "./myDayCount";
 import { useShellPrefs } from "./shellPrefs";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { MY_DAY_REFRESH } from "@/lib/designRefresh";
 import RefreshHero from "./RefreshHero";
 import { LIST_ANCHOR, countKind, summaryTiles } from "./refreshHome";
 
@@ -206,7 +206,7 @@ export default function MyDay() {
   }, [pageCount]);
   // The refreshed head (AROH-8 stage 8b): three tiles from the counts above
   // and the needs rows the page already holds. No new read.
-  const tiles = DESIGN_REFRESH
+  const tiles = MY_DAY_REFRESH
     ? summaryTiles({
         needs: pageCount,
         overdue: countKind(needs.items, "overdue"),
@@ -243,7 +243,7 @@ export default function MyDay() {
     <MyDayPeekContext.Provider value={peek.peek}>
     {/* The page root of the record card (`CardPanel`): a key from inside it
         reaches the card's Escape, and over the page the rest goes inert. */}
-    <div {...{ [CARD_PAGE_ATTR]: "" }} {...(DESIGN_REFRESH ? { "data-design-refresh": "" } : {})} className="flex h-full min-h-0 flex-col">
+    <div {...{ [CARD_PAGE_ATTR]: "" }} {...(MY_DAY_REFRESH ? { "data-design-refresh": "" } : {})} className="flex h-full min-h-0 flex-col">
     {/* The compact bar on a phone (AppTopBar decides), so the page keeps
         its one h1 there too. */}
     <AppTopBar title={home.label} icon={home.icon} />
@@ -254,8 +254,8 @@ export default function MyDay() {
         shell already draws the one main landmark of the page. */}
     <div className="flex min-h-0 flex-1">
     <div ref={peek.columnRef} {...{ [CARD_PAGE_COLUMN_ATTR]: "" }} className="min-h-0 min-w-0 flex-1 overflow-auto" onClickCapture={peek.onClickCapture}>
-    <div className={`mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-10 ${wide("xl:max-w-6xl")}${DESIGN_REFRESH ? " rf-home pb-askbar" : ""}`} data-guide="home.my-day" data-testid="my-day">
-      {DESIGN_REFRESH ? (
+    <div className={`mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-10 ${wide("xl:max-w-6xl")}${MY_DAY_REFRESH ? " rf-home pb-askbar" : ""}`} data-guide="home.my-day" data-testid="my-day">
+      {MY_DAY_REFRESH ? (
         <RefreshHero
           title={now ? addressedGreetingLine(now, address.data, session?.user?.name) : null}
           date={now ? dateLine(now) : null}
@@ -330,7 +330,7 @@ export default function MyDay() {
       {!accessLoading && !feedOn ? <AiWaitingCard className="mt-6" /> : null}
 
       {/* The target of a tile's "Review" (AROH-8 stage 8b). */}
-      {DESIGN_REFRESH ? <span id={LIST_ANCHOR} className="rf-anchor" /> : null}
+      {MY_DAY_REFRESH ? <span id={LIST_ANCHOR} className="rf-anchor" /> : null}
       {accessLoading || briefPending || (!feedOn && layoutPending) ? (
         <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-3" aria-hidden>
           <Skeleton className="h-64 w-full rounded-xl xl:col-span-2" />
@@ -370,6 +370,7 @@ export default function MyDay() {
             <TodayCard
               today={today}
               now={now}
+              refresh={MY_DAY_REFRESH}
               className={peek.docked ? "order-last" : "xl:sticky xl:top-4 xl:col-start-3 xl:row-start-1"}
             />
           ) : null}
@@ -379,7 +380,7 @@ export default function MyDay() {
               now={now}
               ai={aiWaiting}
               onTakeNew={() => setFeedVisit((n) => n + 1)}
-              refresh={DESIGN_REFRESH}
+              refresh={MY_DAY_REFRESH}
               className={wide("xl:col-span-2 xl:col-start-1 xl:row-start-1")} />
           ) : null}
         </div>
@@ -405,6 +406,7 @@ export default function MyDay() {
                 key={key}
                 today={today}
                 now={now}
+                refresh={MY_DAY_REFRESH}
                 className={peek.docked ? "order-last" : "xl:col-start-3 xl:row-span-2 xl:row-start-1"}
               />
             ) : key === "next" ? (

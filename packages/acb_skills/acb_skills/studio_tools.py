@@ -17015,6 +17015,12 @@ _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who ke
                     "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
 _PPL_LATER = "Later: A new share does not bring back an entry in the role list of your share."
+#: SHARE-3a-2e. A plain publish moves no install of a team or of the company. A publish that
+#: also moves the data moves each one, and so does a restore that makes an old version live
+#: (``packages._move_installs``). ``appPlaceModel.ts`` ``laterWords`` says the same.
+_PPL_DATA_MOVE = (" But a publish that also moves the data of the app gives the copy of a team or of the "
+                  "company the new version at once. A restore of a backup from an older version does this "
+                  "too.")
 #: It names the list, because the install of a team has a list of its own. It says no more
 #: about the role, because a team install in front can stop the role of the share.
 _PPL_NAMED_ROLE = "Your entry for this person in the role list of your share goes"
@@ -17166,10 +17172,13 @@ def _ppl_rights(p: dict[str, Any]) -> str:
     """What the roles of a person let them do with the records, after "and" or "but".
     ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
     record. A role that saves nothing says so of the app, because the role has a name
-    such as «editor». ``core`` says that no role changes a record of the app
-    (SHARE-3a-2b). An older gateway does not send it."""
+    such as «editor». ``core`` says that no role changes a record of the app for THIS
+    person (SHARE-3a-2b). It says nothing about the next person, so the words do not
+    either (SHARE-3a-2e, ``appShareModel.ts`` ``CORE_PERSON_LINE``). An older gateway
+    does not send it."""
     if p.get("core") is True:
-        return "but only you can change records in this app, because it reads CRM records, tasks or another app"
+        return (("but" if p["roles"] else "and") + " cannot add, edit or delete records in this app, "
+                "because it reads CRM records, tasks or the records of another app")
     if p["roles"] and not p["can_save"] and not p["can_delete"]:
         return "but this app lets them add, edit or delete no records"
     return "and " + {(False, False): "cannot add, edit or delete records",
@@ -17239,7 +17248,8 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 
     live, paused = data["version"], data["paused"]
     installed = data["installed_version"]
-    behind = any(p["gets"] and p["gets"]["through"] != "share" for p in data["people"])
+    ways = {p["gets"]["through"] for p in data["people"] if p["gets"]}
+    behind, moves = bool(ways - {"share"}), bool(ways & {"org", "group"})
     return [
         ("app", f"App: {_ppl_shown(data['app_name'])}"),
         ("version", f"Version: {installed}, the live version" if installed == live
@@ -17249,6 +17259,7 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
           for n, p in enumerate(data["people"], start=1)),
         ("later", "Later versions: They also get each later version that you publish."
          + (" A person with another copy in front stays on the version of that copy." if behind else "")
+         + (_PPL_DATA_MOVE if moves else "")
          # An app can get its first code later, so each card says it (``runnable_tool_files``).
          + " A later version with code must be approved first. Until then they may not be able to "
            "run it."),
