@@ -381,10 +381,9 @@ END
 $fn$;
 
 -- What the log row of a task carries from its other tables. LOG-5 replaces this small
--- function, and it uses the other three values: the organization, the repeat rule and
--- the private answer of the row.
+-- function, and it uses the repeat rule and the private answer of the row too.
 CREATE OR REPLACE FUNCTION pm_change_log_task_parts(
-    p_org uuid, p_task uuid, p_repeat uuid, p_private boolean
+    p_task uuid, p_repeat uuid, p_private boolean
 ) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
     SELECT jsonb_build_object('assignees', coalesce(jsonb_agg(jsonb_build_object(
@@ -427,7 +426,7 @@ BEGIN
             SELECT * INTO v_place
               FROM pm_change_log_place(OLD.organization_id, OLD.project_id);
             v_old := v_old || pm_change_log_task_parts(
-                OLD.organization_id, OLD.id, OLD.recurrence_id, v_place.private);
+                OLD.id, OLD.recurrence_id, v_place.private);
             INSERT INTO pm_change_log (
                 organization_id, entity, entity_id, project_id, task_id, action, actor,
                 on_behalf_of, channel, stamp, before, labels, cut, is_private, private_owner
@@ -554,7 +553,7 @@ BEGIN
                  r.old_side, r.new_side, coalesce(po.private, pn.private), pn.private) s
              -- The team that now sees the task also reads who already had it.
              CROSS JOIN LATERAL (SELECT CASE WHEN s.action = 'became_shared'
-                 THEN s.new_side || pm_change_log_task_parts(r.org, r.id, r.new_repeat, false)
+                 THEN s.new_side || pm_change_log_task_parts(r.id, r.new_repeat, false)
                  ELSE s.new_side END AS new_side) x
              WHERE r.old_side IS DISTINCT FROM r.new_side
                AND EXISTS (SELECT 1 FROM organization g WHERE g.id = r.org)
