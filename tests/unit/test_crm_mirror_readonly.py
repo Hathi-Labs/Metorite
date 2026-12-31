@@ -189,6 +189,10 @@ _EXEMPT = {
     # table. The read and the write refuse a Mirror CRM with 409
     # `mirror_mode_targets`, and `test_crm_targets_r8.py` proves it.
     "targets.py",
+    # CRX 10g-1 (task 7089): the quotes. Each write route calls the guard first
+    # (409 `mirror_mode_quote`). `forget` has no guard: it erases the quotes of a
+    # deal that goes for good, in each mode. `test_crm_quotes_r8.py` proves both.
+    "quotes.py",
 }
 
 

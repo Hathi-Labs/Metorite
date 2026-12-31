@@ -208,7 +208,7 @@ class TestARetryIsNotARefusal:
     async def test_a_busy_reader_is_a_503(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from gateway import table_preview
 
-        async def _busy(*_a: object) -> str:
+        async def _busy(*_a: object, **_k: object) -> str:
             return "Another file is being read now. Try again in a moment."
 
         monkeypatch.setattr(table_preview, "table_bounded", _busy)

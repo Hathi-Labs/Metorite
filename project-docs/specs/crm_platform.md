@@ -10174,6 +10174,7 @@ each drop in the UI. An agent never drops the records of a live org.
    deals, activities, and the generic module records of CRM-Q6a. It reuses the CSV writer of
    `routes/crm/export.py`. It has no row cap. An admin calls it, and the CRM
    access rule applies. It streams, so a large CRM does not fill memory.
+   An org with quotes also gets their two files (`crm_complete.md` §16 10g).
 
 5. **The start-over dialog.** Each change that needs an empty CRM opens it.
    These changes are Switch to Metorite, start empty, Connect Zoho from

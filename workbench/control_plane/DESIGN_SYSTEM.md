@@ -924,6 +924,10 @@ pair it with an icon or a label.
 These rules are advisory. No test holds them. They come from the same study
 as §4's motion rules.
 
+**Design it before you build it.** For a new or a reshaped surface, load the
+`product-design` skill. It holds the order of work, from the live screen to a
+mock that the owner can judge.
+
 **Write the read first, in one line.** Name the shape: the app bar or a
 `PageHeader` (§6a). Then name the shared parts it uses (§6), and the neighbour
 it must match.

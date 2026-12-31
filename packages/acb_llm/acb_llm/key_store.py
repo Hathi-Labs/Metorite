@@ -33,7 +33,7 @@ from acb_common.env_guard import (
     is_platform_env,
     value_problem,
 )
-from cryptography.fernet import Fernet, InvalidToken  # noqa: F401 (re-exported)
+from cryptography.fernet import Fernet, InvalidToken
 
 _log = get_logger("key_store")
 
@@ -132,6 +132,13 @@ BUILTIN_INTEGRATION_TYPE = "integration"
 #: The ``credential_type`` of a key that a custom integration declares. It
 #: lives in the store only, and nothing copies it into ``os.environ``.
 CUSTOM_INTEGRATION_TYPE = "custom"
+
+
+class StoredKeyUnreadableError(Exception):
+    """A row exists for the key, and it does not decrypt (task 6805).
+
+    It holds the provider name only, never a part of the key or of the row.
+    """
 
 
 class ProviderKeyStore:
@@ -256,9 +263,14 @@ class ProviderKeyStore:
 
     async def get(
         self, provider: str, organization_id: str | None = None,
-        *, keep_miss: bool = False,
+        *, keep_miss: bool = False, strict: bool = False,
     ) -> str:
         """Return the plain-text API key for a provider, or '' if not set.
+
+        Task 6805: a row that does not decrypt also gives ''. With *strict* it
+        raises :class:`StoredKeyUnreadableError`, so a caller can tell it from a
+        missing row. A missing master key then raises too, because it says
+        nothing about the row.
 
         MT-0d: scoped to *organization_id*, or to the sole organization when it
         is omitted (see :meth:`_resolve_org` — that resolution fails closed once
@@ -295,8 +307,13 @@ class ProviderKeyStore:
             plain = self._f.decrypt(base64.urlsafe_b64decode(rows[0]["encrypted"])).decode("utf-8")
             self._cache[cache_key] = plain
             return plain
-        except Exception:
+        except Exception as exc:
             _log.warning("key_store.decrypt_failed", provider=provider)
+            if strict:
+                # `ValueError` covers bad base64 and bad UTF-8.
+                if isinstance(exc, (InvalidToken, ValueError)):
+                    raise StoredKeyUnreadableError(provider) from None
+                raise
             if keep_miss:
                 self._miss[cache_key] = time.monotonic() + MISS_TTL_S
             return ""

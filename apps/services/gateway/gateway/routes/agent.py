@@ -3287,7 +3287,7 @@ def _prompt_after(prompt: PromptToSave, newest: int | None) -> PromptToSave:
 def prompt_to_save(
     *, thread_id: str | None, message_id: str, text: str, timestamp: Any,
     actor: str, room: Any, supersedes: str = "", card_answer: Any = None,
-    typed: bool = False,
+    typed: bool = False, example_ask: bool = False,
 ) -> PromptToSave | None:
     """The turn to save at run start, or ``None`` when the server saves nothing.
 
@@ -3315,6 +3315,10 @@ def prompt_to_save(
     *typed* is the request's mark (WS-63 D-PZ-37): True only when the member
     typed the turn in the message box. A card answer is never typed, so the
     mark of a card answer is False.
+
+    *example_ask* is True when the member tapped an example question (task
+    7135). The row keeps it as a marker, as it keeps ``edited``, and
+    ``gateway.setup_status`` reads it. A card answer is no example.
     """
     import time
 
@@ -3345,6 +3349,8 @@ def prompt_to_save(
     card = card_answer_marker(words, card_answer) if card_answer is not None else None
     if card is not None:
         marker.append(card)
+    if example_ask is True and card_answer is None:
+        marker.append({"name": "example_ask", "value": {}})
     return PromptToSave(
         message_id=mid, content=words, timestamp_ms=ts, custom_events=marker,
         member_typed=typed is True and card_answer is None,
@@ -3775,6 +3781,9 @@ async def run_agent_stream_endpoint(
     # only for the member's own writes in their own session, so a client
     # that sends it gets nothing more.
     _typed_mark = req.payload.pop("typed", None) is True and _card_answer is None
+    # Task 7135: a tap on an example question. It only marks the member's own
+    # saved row for the Get started card. Popped HERE, and it grounds nothing.
+    _example_ask = req.payload.pop("example_ask", None) is True
     _sent_words = str(req.payload.get("message") or req.payload.get("user_query") or "")
     # WS-51 S4: the member's turn, as they typed it. The server saves it
     # below, before the run starts, so a tab closed at once keeps it. The
@@ -3786,6 +3795,8 @@ async def run_agent_stream_endpoint(
         timestamp=req.payload.pop("user_message_ts", None),
         actor=actor_email, room=room, supersedes=_supersedes,
         card_answer=_card_answer, typed=_typed_mark,
+        # A Continue asks nothing. It is popped below, after this record.
+        example_ask=_example_ask and not req.payload.get("resume"),
     )
     # WS-63 PZ-6a fix round 2 (P1-a): the member's TYPED words, the only
     # words that may ground a profile write (`assistant_profile.member_typed`).

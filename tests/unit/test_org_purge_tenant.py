@@ -716,7 +716,9 @@ _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  # CRX 9c (task 6151): the targets.
                  "crm_targets",
                  # CRX 10b (task 6195): an owner rule of a lead list.
-                 "crm_lead_assign_rules")
+                 "crm_lead_assign_rules",
+                 # CRX 10g-1 (task 7089): a quote and one line of it.
+                 "crm_quotes", "crm_quote_lines")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -753,6 +755,13 @@ def _seed_value_group(conn, org: str) -> None:
     conn.execute(text(
         "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) VALUES "
         "(CAST(:o AS uuid), 'member', ARRAY['a@x.test'], 'a@x.test')"), {"o": org})
+    conn.execute(text(
+        "WITH q AS (INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, "
+        "currency, quote_date, created_by, updated_by) VALUES (CAST(:o AS uuid), "
+        "gen_random_uuid(), gen_random_uuid(), 1, 'INR', DATE '2026-12-30', 'a@x.test', "
+        "'a@x.test') RETURNING id) INSERT INTO crm_quote_lines (organization_id, quote_id, "
+        "position, kind, text) SELECT CAST(:o AS uuid), id, 0, 'note', 'Hello' FROM q"),
+        {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -884,6 +893,8 @@ class TestTheExclusionCannotGoStale:
             "crm_lost_reasons", "crm_mapping_plans", "crm_module_records",
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
+            # CRX 10g-1 (task 7089): the quotes of the deals.
+            "crm_quote_lines", "crm_quotes",
             # CRX 6e (task 6132): the tags of the records.
             "crm_record_tags", "crm_tags",
             "crm_settings", "crm_source_profiles", "crm_status_changes",

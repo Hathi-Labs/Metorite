@@ -110,10 +110,9 @@ describe("each send path of the chat", () => {
     const marked = calls.filter((c) => c.includes("typed"));
     expect(marked).toEqual([
       // STU-B2c-2c: the ask also passes `onKept`, which carries no mark.
-      "autoSend.text, askTyped ? { typed: true, onKept } : { onKept }",
+      "autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept }",
       // CO-19a: a moved message with files carries the mark of the box it left.
       "composeMessage(moved.text, att.items), moved.typed ? { typed: true } : undefined",
-      "withFiles ? composeMessage(input, att.items) : input, typed ? { typed: true } : undefined",
     ]);
     // Every other call names its words only. HRD-17c: it may add the hold
     // mark, which is no typed mark (`historyHold.fence.test.ts`).
@@ -121,25 +120,28 @@ describe("each send path of the chat", () => {
       expect(call, call).not.toMatch(/,\s*\{(?!\s*hold:)/);
     }
     // The composer reads the mark of the box, never a fixed `true`.
-    expect(chat).toContain("const typed = composerTyped(boxMarkRef.current);");
+    expect(chat).toContain("const mark = composerMark(boxMarkRef.current);");
+    expect(calls).toContain("withFiles ? composeMessage(input, att.items) : input, mark");
     expect(chat).toContain("const askTyped = autoSend.typed === true;");
     // CO-19a: the move reads the same two sources, and never a fixed `true`.
     expect(chat).toContain("typed: composerTyped(boxMarkRef.current), via });");
     expect(chat).toContain('typed: m.typed === true, via: "menu" });');
   });
 
-  it("a pill, a choice, a feed starter and a card action go through handleChoice, with no mark", () => {
+  it("a pill, a choice, a feed starter and a card action send no typed mark", () => {
     const choice = chat.match(/const handleChoice = useCallback\(\s*\(choice: string\) => \{([^}]*)\}/);
     expect(choice?.[1].trim()).toBe("submitText(choice, HOLD_WORDS);");
     // The feed starters and the starter pills under the day's brief (WS-62 CF-4b).
     // Task 4419 removed the "Follow up" pills, so two remain.
-    expect(chat.match(/onPick=\{handleChoice\}/g)).toHaveLength(2);
+    // Task 7135: they carry the example mark, which is never the typed mark.
+    expect(chat.match(/onPick=\{handleExample\}/g)).toHaveLength(2);
+    expect(chat).toContain("submitText(question, HOLD_EXAMPLE);");
     // Task 4419: the gray suggestion is filled text. Tab and its chip go through
     // `suggestToComposer`, which marks the box as filled, and send nothing.
-    expect(chat).toMatch(/suggestToComposer\(ghost\.text\)/);
-    expect(chat).toMatch(/const suggestToComposer = useCallback\(\(text: string\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false\)/);
+    expect(chat).toMatch(/suggestToComposer\(ghost\.text, ghostIsExample\)/);
+    expect(chat).toMatch(/const suggestToComposer = useCallback\(\(text: string, example = false\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false, example\)/);
     // The choices and the card actions in a bubble (`MessageBubble.renderGenUi`).
-    expect(chat).toMatch(/onChoice=\{handleChoice\}/);
+    expect(chat).toMatch(/onChoice=\{isHelloRow\(msg\.id\) \? handleExample : handleChoice\}/);
     const bubble = read("components/MessageBubble.tsx");
     expect(bubble).toMatch(/else onChoice\?\.\(msg\);/);
   });
@@ -148,11 +150,13 @@ describe("each send path of the chat", () => {
     const sends = callsOf(chat, "sendMessage");
     const steers = callsOf(chat, "steerMessage");
     // Only submitText passes the mark on, and only when it was asked to.
-    expect(sends.filter((c) => c.includes("typed"))).toEqual(["trimmed, { typed: true }"]);
-    expect(steers.filter((c) => c.includes("typed"))).toEqual(["trimmed, { typed: true }"]);
+    // `sendMark` (`lib/exampleAsk.ts`) picks the one mark, and typed wins.
+    expect(chat).toContain("const mark = sendMark(opts);");
+    expect(sends.filter((c) => /mark/.test(c))).toEqual(["trimmed, mark"]);
+    expect(steers.filter((c) => /mark/.test(c))).toEqual(["trimmed, mark"]);
     // Continue, the integration help line, an edit and a card answer.
     for (const call of [...sends, ...callsOf(chat, "sendMessageRef.current")]) {
-      if (!call.startsWith("trimmed, { typed")) expect(call, call).not.toContain("typed");
+      expect(call, call).not.toContain("typed");
     }
   });
 
@@ -170,7 +174,7 @@ describe("each send path of the chat", () => {
   it("the shell: the typed Ask carries the mark, a start pill and Get to know me do not", () => {
     const bar = read("lib/shell/ChatBar.tsx");
     expect(bar).toContain("openAssistant({ text: words, typed: true });");
-    expect(bar).toContain("toChat(() => openAssistant({ text: s }));");
+    expect(bar).toContain("toChat(() => openAssistant({ text: s, example: true }));");
     expect(read("lib/shell/interviewMessage.ts")).not.toContain("typed");
     expect(read("lib/shell/AssistantDock.tsx"))
       .toContain("pendingInputTyped={!chat.recoveredInput && draftFor(st.draft, active.id)?.typed === true}");
@@ -212,7 +216,7 @@ describe("the request", () => {
     const hook = read("hooks/useAgentChat.ts");
     expect(hook.match(/\.\.\.typedField\(opts\?\.typed\)/g)).toHaveLength(3);
     const route = read("app/api/agent/chat/route.ts");
-    expect(route).toContain("steerFollowUp, cardAnswer, typed } = body;");
+    expect(route).toContain("steerFollowUp, cardAnswer, typed, exampleAsk } = body;");
     expect(route).toContain("...typedField(typed),");
   });
 

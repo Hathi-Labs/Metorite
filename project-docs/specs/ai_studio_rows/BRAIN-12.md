@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) is 🔨 BUILT, behind the same flag, with migration 908. 12c (task 7257) is 📋 SPEC'D.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) is 🔨 BUILT, behind the same flag, with migration 914. 12c (task 7257) is 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -80,7 +80,7 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 **The trace that lasts.** The bin holds a merge for 30 days, and an app record can live for years.
 
-Migration 908 adds `crm_merged_ids`. The columns are `organization_id`, `entity`, `gone_id`, `kept_id` and `merged_at`, the time of the merge. The primary key is `(organization_id, entity, gone_id)`. `entity` is `leads`, `contacts` or `organizations`. A second index is on `(organization_id, entity, kept_id)`.
+Migration 914 adds `crm_merged_ids`. The columns are `organization_id`, `entity`, `gone_id`, `kept_id` and `merged_at`, the time of the merge. The primary key is `(organization_id, entity, gone_id)`. `entity` is `leads`, `contacts` or `organizations`. A second index is on `(organization_id, entity, kept_id)`.
 
 `organization_id` has ON DELETE CASCADE. The ids have no foreign key.
 

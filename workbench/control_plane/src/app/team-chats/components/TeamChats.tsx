@@ -206,6 +206,7 @@ export default function TeamChats() {
     [readList],
   );
   const canManage = list.data?.on === true && list.data.canManage;
+  const filesOn = list.data?.on === true && list.data.filesOn;
   const me = useMe(access.email, canManage);
   const whatsapp = useWhatsApp(canManage);
   const late = useLate(list.loading);
@@ -341,6 +342,7 @@ export default function TeamChats() {
         isMobile={isMobile}
         messageId={routeId ? messageId : null}
         view={routeId === null ? "messages" : happened ? "happened" : inFiles ? "files" : "messages"}
+        filesOn={filesOn}
         onAct={canManage ? (kind) => act(kind, open) : undefined}
         onGone={onGone}
       />
@@ -386,6 +388,7 @@ export default function TeamChats() {
         <FileDialog
           chat={dialog.act === "file" ? dialog.chat : null}
           me={me}
+          filesOn={filesOn}
           shared={dialog.shared}
           onClose={close}
           onSaved={(added, isNew) => {
@@ -393,12 +396,14 @@ export default function TeamChats() {
             else invalidate(LIST_KEY);
             if (dialog.act === "file" && isNew) setOpened((n) => n + 1);
           }}
+          onFilesIn={() => setOpened((n) => n + 1)}
           onOpen={(id) => router.push(groupHref(id), { scroll: false })}
         />
       ) : null}
       {dialog?.act === "whatsapp" ? (
         <WhatsAppDialog
           me={me}
+          filesOn={filesOn}
           chats={chats}
           first={whatsapp.status}
           onClose={close}

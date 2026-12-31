@@ -122,7 +122,13 @@ export const personName = (p: { name: string | null; email: string }): string =>
 /** The title of the card. */
 export const cardTitle = (act: Act, name: string): string => (act === "share" ? `Share the app with ${name}?` : `Remove your share with ${name}?`);
 
-/** Nobody but the owner changes a record of an app that reads outside records. */
+/**
+ * SHARE-3a-2e. `core` of a person is a fact about that person alone: with an older version of another app, one person cannot
+ * change a record while the next one can. So the card of a person speaks of that person only. The chat says the same
+ * (`studio_tools.py::_ppl_rights`), so a change goes in both.
+ */
+export const CORE_PERSON_LINE = "This person cannot add, change or delete records in this app, because it reads CRM records, tasks or the records of another app.";
+/** For a team or for everyone. `core` of the roles is the same for all people, so this sentence may speak of all. */
 export const CORE_CARD_LINE = "Nobody but you can change records in this app, because it reads CRM records, tasks or the records of another app.";
 /** The app reads another app, and a role here opens nothing there. */
 export const READS_APPS_LINE = "This app also shows records of another app. A person sees those screens only with access to that app too.";
@@ -156,7 +162,7 @@ export interface Fact {
 function rightsWords(p: CardPerson, on: boolean | null): Fact[] {
   if (p.roles === null || on === null) return [];
   if (!on) return [{ words: `${p.hasStudio ? "This person" : "With AI Studio, this person"} can look at the app. Only you can add, change or delete its records.` }];
-  if (p.core) return [{ words: CORE_CARD_LINE }, ...(p.roles.length > 0 ? [] : [{ words: `This person has no role, so some records can stay hidden. You give a role under "${ROLES_TAB}".` }])];
+  if (p.core) return [{ words: CORE_PERSON_LINE }, ...(p.roles.length > 0 ? [] : [{ words: `This person has no role, so some records can stay hidden. You give a role under "${ROLES_TAB}".` }])];
   if (p.roles.length === 0) {
     return [{ words: `This person has no role, so cannot add, change or delete records. Some records can stay hidden too. You give a role under "${ROLES_TAB}".` }];
   }

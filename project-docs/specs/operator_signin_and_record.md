@@ -523,6 +523,9 @@ change no decision.
 /orgs/tickets/close` records the result, and only the person who asked can call
 it. `POST /registry/tickets/redeem` is for a box, and it refuses an operator.
 
+The ask holds the row of the caller, and then the customer. It needs a live session
+(task 7109). It has a short time limit for a lock, and then it answers 503.
+
 **What the customer sees.** The customer's log names the product support
 team, and the id of the record. It does not name our employee. §9 decision 4.
 
