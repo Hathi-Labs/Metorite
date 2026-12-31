@@ -1,7 +1,7 @@
 /**
  * The pure rules of the refreshed My Day (AROH-8 stage 8b, Metorite task
- * 4947). They apply only when `NEXT_PUBLIC_DESIGN_REFRESH=1`
- * (`designRefresh.ts`). With the flag off, no caller uses them.
+ * 4947). They apply only when `MY_DAY_REFRESH` is true (`designRefresh.ts`,
+ * task 7137). With the flags off, no caller uses them.
  *
  * Three rules, so each one is a test (`refreshHome.test.ts`):
  *

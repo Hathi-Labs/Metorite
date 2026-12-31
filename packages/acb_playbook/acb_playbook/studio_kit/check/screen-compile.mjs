@@ -5,8 +5,8 @@
 import * as esbuild from "esbuild";
 
 // src/lib/studio/outsideKit/screenCheck.ts
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import path from "node:path";
+import { readdirSync as readdirSync2, readFileSync as readFileSync2, statSync } from "node:fs";
+import path2 from "node:path";
 
 // src/lib/studio/codeErrors.ts
 var STUDIO_CODE_ERRORS = {
@@ -53,34 +53,34 @@ function segmentRefusal(segment) {
   }
   return null;
 }
-function isModulePath(path2) {
-  const parts = path2.split("/");
+function isModulePath(path3) {
+  const parts = path3.split("/");
   return parts.length === 3 && parts[0] === MODULES_DIR && MODULE_NAME.test(parts[1]) && !WINDOWS_RESERVED.has(parts[1].toUpperCase()) && MODULE_FILES.includes(parts[2]);
 }
-function onePathRefusal(path2) {
-  if (!path2) return "Each path must be text that is not empty.";
-  if ([...path2].length > MAX_FILE_PATH_CHARS) return `A path is longer than ${MAX_FILE_PATH_CHARS} characters.`;
-  if (path2.startsWith("/")) return "A path is relative. Remove the first /.";
-  if (/[\\:]/.test(path2) || [...path2].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
+function onePathRefusal(path3) {
+  if (!path3) return "Each path must be text that is not empty.";
+  if ([...path3].length > MAX_FILE_PATH_CHARS) return `A path is longer than ${MAX_FILE_PATH_CHARS} characters.`;
+  if (path3.startsWith("/")) return "A path is relative. Remove the first /.";
+  if (/[\\:]/.test(path3) || [...path3].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
     return "A path holds a \\, a : or a control character. Use / only.";
   }
-  const segments = path2.split("/");
+  const segments = path3.split("/");
   if (segments.length > MAX_FILE_PATH_DEPTH) return `A path has more than ${MAX_FILE_PATH_DEPTH} folders and files.`;
-  if (segments[0].toLowerCase() === MODULES_DIR && !isModulePath(path2)) return MODULE_PATH_TEXT;
+  if (segments[0].toLowerCase() === MODULES_DIR && !isModulePath(path3)) return MODULE_PATH_TEXT;
   for (const segment of segments) {
     const refused = segmentRefusal(segment);
     if (refused) return refused;
   }
   const name = segments[segments.length - 1];
   const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
-  if ((!ext || name.length === ext.length) && !isModulePath(path2) && path2 !== AGENTS_FILE && path2 !== LISTING_FILE) {
+  if ((!ext || name.length === ext.length) && !isModulePath(path3) && path3 !== AGENTS_FILE && path3 !== LISTING_FILE) {
     return "Each file is a .ts or a .tsx file with a name.";
   }
   return null;
 }
-function isSourceFile(path2) {
-  if (typeof path2 !== "string" || onePathRefusal(path2) !== null) return false;
-  return path2.split("/")[0].toLowerCase() !== MODULES_DIR && path2 !== AGENTS_FILE && path2 !== LISTING_FILE;
+function isSourceFile(path3) {
+  if (typeof path3 !== "string" || onePathRefusal(path3) !== null) return false;
+  return path3.split("/")[0].toLowerCase() !== MODULES_DIR && path3 !== AGENTS_FILE && path3 !== LISTING_FILE;
 }
 
 // src/lib/studio/screenErrors.ts
@@ -129,8 +129,8 @@ var SCREEN_PATH_SHAPE = "screens/<name>/index.tsx";
 var SCREEN_PATH = /^screens\/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*\/index\.tsx)$/;
 var FLAT_SCREEN_PATH = /^screens\/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx$/;
 var FLAT_SCREEN_PATH_SHAPE = "screens/<Name>.tsx";
-function isScreenSource(path2) {
-  return isSourceFile(path2) && !path2.split("/").some((part) => part.startsWith("."));
+function isScreenSource(path3) {
+  return isSourceFile(path3) && !path3.split("/").some((part) => part.startsWith("."));
 }
 function draftScreenPaths(files, folder = true) {
   const shape = folder ? SCREEN_PATH : FLAT_SCREEN_PATH;
@@ -155,6 +155,13 @@ var FLAT_NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${FLAT_S
 var MAX_CHECK_BODY_BYTES = 16 * 1024;
 var CHECK_RESEND_MS = 90 * 6e4;
 var PROBE_START = Object.freeze({ outcome: null, render: null, runtime: Object.freeze([]), sent: false });
+
+// src/lib/studio/filesSize.ts
+function filesBytes(files) {
+  const n = Object.keys(files).length;
+  const compact = new TextEncoder().encode(JSON.stringify(files)).length;
+  return n === 0 ? compact : compact + (n - 1) + n;
+}
 
 // src/lib/studio/limits.ts
 var STUDIO_LIMITS = {
@@ -289,16 +296,10 @@ function problemLine(p) {
   return `${p.file}:${p.line}:${p.column} ${p.text}`;
 }
 var PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.(?:tsx|ts|jsx|js)$/;
-function sourceBytes(files) {
-  const enc = new TextEncoder();
-  let n = 0;
-  for (const [p, src] of Object.entries(files)) n += enc.encode(p).length + enc.encode(src).length;
-  return n;
-}
 function sourceRefusal(files, entry = SCREEN_ENTRY) {
   const paths = Object.keys(files);
   const lim = STUDIO_LIMITS.browser;
-  if (paths.length > lim.source_files || sourceBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
+  if (paths.length > lim.source_files || filesBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
   for (const p of paths) {
     if (!PATH_RE.test(p) || p.split("/").some((seg) => seg === "." || seg === "..")) {
       return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen has a relative path that ends in .tsx, .ts, .jsx or .js." }]);
@@ -481,15 +482,73 @@ async function compileWithEsbuild(esbuild2, files, entry = SCREEN_ENTRY, tailwin
   }
 }
 
+// src/lib/studio/outsideKit/codeSize.ts
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+var KIT_FOLDERS = ["check", "examples", "mock", "samples", "schemas", "types"];
+var SKIPPED = /* @__PURE__ */ new Set([...KIT_FOLDERS, "node_modules"]);
+var MANIFEST_FILES = /* @__PURE__ */ new Set(["app.json", "skill/SKILL.md", "skill/skill.json"]);
+var MANIFEST_PART = /^(?:data\/[^/]+\.json|pages\/[^/]+\.page\.json|workflows\/[^/]+\.json)$/;
+var CODE_FILE = /\.tsx?$/;
+var NAMED = /* @__PURE__ */ new Set(["AGENTS.md", "listing.json"]);
+function storedCodePath(folderPath) {
+  if (MANIFEST_FILES.has(folderPath) || MANIFEST_PART.test(folderPath)) return null;
+  if (folderPath.startsWith("logic/")) return `modules/${folderPath.slice("logic/".length)}`;
+  if (NAMED.has(folderPath)) return folderPath;
+  if (!CODE_FILE.test(folderPath)) return null;
+  return folderPath.startsWith("pages/") ? `screens/${folderPath.slice("pages/".length)}` : folderPath;
+}
+function codeFiles(folder) {
+  const out = {};
+  for (const [p, text] of Object.entries(folder)) {
+    const stored = storedCodePath(p);
+    if (stored) out[stored] = text;
+  }
+  return out;
+}
+function readCodeFiles(root) {
+  const out = {};
+  const walk = (rel) => {
+    for (const entry of readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith(".") && entry.name !== "node_modules" && entry.name !== "__pycache__" && !(rel === "" && SKIPPED.has(entry.name))) walk(child);
+      } else if (entry.isFile() && storedCodePath(child)) out[child] = readFileSync(path.join(root, child), "utf-8");
+    }
+  };
+  walk("");
+  return out;
+}
+var count = (n) => n.toLocaleString("en-US");
+function sizeLines(folder) {
+  const { source_bytes, source_files } = STUDIO_LIMITS.browser;
+  const files = codeFiles(folder);
+  const bytes = filesBytes(files);
+  const n = Object.keys(files).length;
+  const over = bytes > source_bytes || n > source_files;
+  const lines = [
+    `${over ? "limit_exceeded: " : ""}Code size: ${count(bytes)} of ${count(source_bytes)} bytes, in ${count(n)} of ${count(source_files)} files. Studio counts the bytes as JSON text.`
+  ];
+  if (over) {
+    const enc = new TextEncoder();
+    const largest = Object.entries(folder).filter(([p]) => storedCodePath(p)).map(([p, text]) => [p, enc.encode(text).length]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    lines.push(`The largest files, in bytes: ${largest.map(([p, size]) => `${p} (${count(size)})`).join(", ")}.`);
+  }
+  lines.push(
+    "Counted: each .ts and .tsx file, also the test files of a page, with logic/, AGENTS.md and listing.json. Not counted: app.json, data/, workflows/, skill/ and pages/<name>.page.json, which have a limit of their own, and the files of this kit."
+  );
+  return { over, lines };
+}
+
 // src/lib/studio/outsideKit/screenCheck.ts
 var FOLDER_SCREENS_DIR = "pages";
 var STORED_SCREENS_DIR = "screens";
 var KIT_STAMP = "kit.json";
 var NO_STAMP_LINE = `${KIT_STAMP} is missing or not valid, so the check refuses each library, as Studio does for an organization without code first. Download the kit again to get it.`;
-var CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
+var CODE_FILE2 = /\.(?:tsx|ts|jsx|js)$/;
 function storedScreenPath(folderPath) {
   const prefix = `${FOLDER_SCREENS_DIR}/`;
-  return folderPath.startsWith(prefix) && CODE_FILE.test(folderPath) ? `${STORED_SCREENS_DIR}/${folderPath.slice(prefix.length)}` : null;
+  return folderPath.startsWith(prefix) && CODE_FILE2.test(folderPath) ? `${STORED_SCREENS_DIR}/${folderPath.slice(prefix.length)}` : null;
 }
 function folderScreenPath(stored) {
   const prefix = `${STORED_SCREENS_DIR}/`;
@@ -524,21 +583,21 @@ async function checkFolderScreens(esbuild2, folder, codeFirst, maps = false) {
 function readFolderScreens(root) {
   const out = {};
   const walk = (rel) => {
-    for (const name of readdirSync(path.join(root, rel)).sort()) {
+    for (const name of readdirSync2(path2.join(root, rel)).sort()) {
       const child = `${rel}/${name}`;
-      if (statSync(path.join(root, child)).isDirectory()) walk(child);
-      else if (storedScreenPath(child)) out[child] = readFileSync(path.join(root, child), "utf-8");
+      if (statSync(path2.join(root, child)).isDirectory()) walk(child);
+      else if (storedScreenPath(child)) out[child] = readFileSync2(path2.join(root, child), "utf-8");
     }
   };
   try {
-    if (statSync(path.join(root, FOLDER_SCREENS_DIR)).isDirectory()) walk(FOLDER_SCREENS_DIR);
+    if (statSync(path2.join(root, FOLDER_SCREENS_DIR)).isDirectory()) walk(FOLDER_SCREENS_DIR);
   } catch {
   }
   return out;
 }
 function stampFact(root, key) {
   try {
-    const stamp = JSON.parse(readFileSync(path.join(root, KIT_STAMP), "utf-8"));
+    const stamp = JSON.parse(readFileSync2(path2.join(root, KIT_STAMP), "utf-8"));
     const value = stamp?.[key];
     return typeof value === "boolean" ? value : null;
   } catch {
@@ -556,13 +615,16 @@ async function runScreenCheck(esbuild2, root, print) {
   if (stamp === null) print(NO_STAMP_LINE);
   const { screens, lines } = await checkFolderScreens(esbuild2, readFolderScreens(root), stamp === true, readKitMaps(root));
   for (const line of lines) print(line);
+  const size = sizeLines(readCodeFiles(root));
   if (!screens.length) {
     print("No screen to compile. A screen is the file pages/<name>/index.tsx.");
-    return 0;
+    for (const line of size.lines) print(line);
+    return size.over ? 1 : 0;
   }
-  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  print(lines.length ? `${count(lines.length, "problem")}. ${count(screens.length, "screen")} checked.` : `${count(screens.length, "screen")} compiled: ${screens.join(", ")}.`);
-  return lines.length ? 1 : 0;
+  const count2 = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  print(lines.length ? `${count2(lines.length, "problem")}. ${count2(screens.length, "screen")} checked.` : `${count2(screens.length, "screen")} compiled: ${screens.join(", ")}.`);
+  for (const line of size.lines) print(line);
+  return lines.length || size.over ? 1 : 0;
 }
 
 // src/lib/studio/outsideKit/screen-compile.mjs

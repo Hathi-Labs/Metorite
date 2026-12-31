@@ -24,9 +24,12 @@
 #      (when aroh-demo-playground-prod is on) maps to the Console org with its
 #      slug, and the Console's provision door makes it when it is missing.
 #      The tool deletes the old Kaveri rows in Dewin's org. It proves that
-#      each member resolves to exactly one org with AI. A key that a new key
-#      replaces is revoked.
-#   3. The state. Only when every member resolves does it write
+#      the members resolve to exactly one org with AI. A member who also has a
+#      second org is counted as skipped (task 7300). Dewin may have such a
+#      member only when aroh-operator-org-aliases names its Console org. Only Dewin decides about the key. When
+#      Kaveri does not pass, a `not-proven` line names it. A key that a new
+#      key replaces is revoked.
+#   3. The state. Only when that proof passes does it write
 #      /run/aroh/cc-ai-arm with the word `armed`. render_env.sh renders the
 #      deployment key and CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true only
 #      then, and then it stops rendering the org key. In every other case the
@@ -129,7 +132,7 @@ tool() {
   # shellcheck disable=SC2016  # $1, $2 and the names expand in the acb shell
   as_acb timeout -k 10 300 bash -c '. "$2"
     export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS
-    export_names "$1/.env" PGHOST PGPORT PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT POSTGRES_DB
+    export_names "$1/.env" PGHOST PGPORT PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT POSTGRES_DB GATEWAY_OPERATOR_ORG_ALIASES
     export PGCONNECT_TIMEOUT=10
     app="$1"; shift 2
     cd "$app" && exec /home/acb/.local/bin/uv run python scripts/aroh_console_ai_arm.py "$@"' \

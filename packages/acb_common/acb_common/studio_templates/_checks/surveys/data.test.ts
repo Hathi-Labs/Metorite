@@ -5,7 +5,7 @@
  */
 import {
   editProblems, newSurvey, MAX_CHANGES, MAX_ITEMS, afterPlan, allows, answered, askedCode, changeDone, changePlan, changedSince, clearBox, copyOf, createdId, draftOf, draftProblems, earlyText, editFormOf, fitBoxes, goneText,
-  hasRoom, itemBoxes, lineCount, lineDetail, lineText, movedOn, nextAt, noBoxes, noWork, realWork, relocked, rowOf, sameStored, savePlan, searched, settle, settledBoxes, shownChecks, staleNotice,
+  hasRoom, itemBoxes, lineCount, lineDetail, lineText, movedOn, newsOf, nextAt, noBoxes, noWork, realWork, relocked, rowOf, sameStored, savePlan, searched, settle, settledBoxes, shownChecks, staleNotice,
   stillOpen, surveyFormOf, surveyRowOf, surveyorChoices, typedIn, whoseChange, withLostFile, workCount, workSize, workText, type Action, type Boxes, type Plan, type SurveyForm,
   type Work,
 } from "../../surveys/screens/surveys/data";
@@ -22,6 +22,7 @@ export interface TestKit {
 const NOW = new Date(2026, 11, 24, 10, 0).getTime();
 const TODAY = "2026-12-24";
 const AT = isoTime(NOW);
+const ME = "asha@example.in";
 const EARLY = isoTime(NOW - 3_600_000);
 const BY = { name: "Asha Kulkarni", email: "Asha@Example.in", now: NOW };
 const NO_EMAIL = { ...BY, email: "" };
@@ -282,7 +283,7 @@ export default function tests({ test, expect }: TestKit): void {
     const gone = store(landed, planOf(landed, "save", work({ photoDrops: [landed.photos[1].id] }), BEN));
     const ends = settled([plan], gone, null, b);
     expect([ends.mine.length, settledBoxes(b, v, gone, ends.clear).work.photos.length]).toEqual([1, 0]);
-    const said = staleNotice({ plan, what: "The change", before: v, draft: draftOf(b, "save", v), boxes: b }, "before", ends, gone).notice;
+    const said = staleNotice({ plan, what: "The change", before: v, me: ME, draft: draftOf(b, "save", v), boxes: b }, "before", ends, gone).notice;
     expect([said.title.startsWith("Check"), said.text?.includes("A photo of your earlier change is not in the survey any more.")]).toEqual([true, true]);
   });
 
@@ -291,7 +292,7 @@ export default function tests({ test, expect }: TestKit): void {
     const b = work({ readings: [{ key: "k2", label: "Width", value: 18, unit: "m", at: AT }] });
     const plan = planOf(v, "save", b)!;
     const fresh = store(v, plan);
-    const text = staleNotice({ plan, what: "The change", before: v, draft: draftOf(b, "save", v), boxes: noBoxes() }, "before", settled([plan], fresh, null, b), fresh).notice.text ?? "";
+    const text = staleNotice({ plan, what: "The change", before: v, me: ME, draft: draftOf(b, "save", v), boxes: noBoxes() }, "before", settled([plan], fresh, null, b), fresh).notice.text ?? "";
     expect(text.includes("You took this out of the page after it went out, and it is stored: Width.")).toBe(true);
   });
 
@@ -302,7 +303,7 @@ export default function tests({ test, expect }: TestKit): void {
     const fresh = store(v, planOf(v, "save", work({ answers: { c1: bad("Bent") } }), BEN));
     const said = (state: "before" | "unsure" | "refused", just: Plan | null) => {
       const ends = settled(just ? [plan] : [], fresh, just, b);
-      return [staleNotice({ plan, what: "The change to it", before: v, draft: draftOf(b, "save", v), boxes: b }, state, ends, fresh).notice, workCount(settledBoxes(b, v, fresh, ends.clear).work)] as const;
+      return [staleNotice({ plan, what: "The change to it", before: v, me: ME, draft: draftOf(b, "save", v), boxes: b }, state, ends, fresh).notice, workCount(settledBoxes(b, v, fresh, ends.clear).work)] as const;
     };
     const [before, count] = said("before", null);
     expect([before.title, count]).toEqual(["S-7K3QD, Roof of plant 2 changed. Check it, then try again.", 2]);
@@ -311,6 +312,48 @@ export default function tests({ test, expect }: TestKit): void {
     // Not there yet: it can still land, so it stays open, and nothing leaves the boxes.
     const absent = settled([plan], v, plan, b);
     expect([absent.own, absent.left.length, absent.clear.length]).toEqual(["absent", 1, 0]);
+  });
+
+  // The fault of task 6940. The write of before the reload landed, and `settle` knows nothing of it. Mutation: read `own` as empty.
+  test("an own save that the page did not know is named as the change of the member, with what is stored", () => {
+    const v = survey();
+    const height = { readings: [{ key: "k2", label: "Height", value: 3, unit: "m", at: AT }], photos: [{ key: "k3", id: "f9", name: "a.png", label: "Mast", item: "", at: AT }], answers: { c1: ok() } };
+    const b = work(height);
+    const plan = planOf(v, "save", b)!;
+    const said = (fresh: SurveyForm, state: "before" | "refused" = "before", me = ME) =>
+      staleNotice({ plan, what: "The change to it", before: v, me, draft: draftOf(b, "save", v), boxes: b }, state, settled([], fresh, null, b), fresh).notice.text ?? "";
+    const mine = store(v, plan);
+    const own = "You changed this survey after this page read it, and that change is stored: it is started, with 1 answer, 1 measurement and 1 photo. It holds: Height 3 m, OK: Fence, photo Mast.";
+    const look = "This press saved nothing. Look at it first, so you do not save the same thing twice.";
+    for (const state of ["before", "refused"] as const) expect([said(mine, state).startsWith(`${own} ${look}`), said(mine, state).includes("Somebody else")]).toEqual([true, false]);
+    // The other member does the same: nothing of it is of this member. With no email, the page claims nothing.
+    const theirs = store(v, planOf(v, "save", b, BEN));
+    expect([said(theirs).startsWith("Somebody else changed this survey after you opened it. Nothing is saved."), said(theirs).includes("You changed")]).toEqual([true, false]);
+    expect(said(mine, "before", "").startsWith("Somebody else changed this survey")).toBe(true);
+    // Both of them: the page names the own part only, and it says that there is more.
+    const two = store(mine, planOf(mine, "save", work({ readings: [{ key: "k4", label: "Depth", value: 9, unit: "m", at: AT }] }), BEN));
+    expect([said(two).includes("Height 3 m"), said(two).includes("Depth"), said(two).includes("Somebody else changed it too.")]).toEqual([true, false, true]);
+    // Ben corrects the row of Asha, and it keeps her name. Mutation: drop the filter of `fixedAt`, or list the new photos always. The page then says that she entered 5 m.
+    const fixed = said(store(mine, planOf(mine, "save", work({ fixes: { [mine.readings.find((r) => r.label === "Height")!.id]: { label: "Height", value: "5", unit: "m" } } }), BEN)));
+    expect([fixed.startsWith("You changed this survey"), fixed.includes("Height"), fixed.includes("Mast"), fixed.includes("OK: Fence")]).toEqual([true, false, false, true]);
+    // A line that the page did not read can be of anybody.
+    expect(newsOf(1, { ...mine, lineCount: 5 }, ME).others).toBe(true);
+  });
+
+  test("the page never says that somebody else gave the answer that this member stored in another place", () => {
+    const v = survey();
+    const b = work({ answers: { c1: ok() } });
+    const plan = planOf(v, "save", b)!;
+    const fresh = store(v, planOf(v, "save", work({ answers: { c1: bad("Bent") } })));
+    const text = staleNotice({ plan, what: "The change to it", before: v, me: ME, draft: draftOf(b, "save", v), boxes: b }, "before", settled([], fresh, null, b), fresh).notice.text ?? "";
+    // The page knows its first write, and not the second one of this member from another place. Mutation: give `workMoved` no news then.
+    const sent = { plan, draft: draftOf(b, "save", v) };
+    const landed = store(v, plan);
+    const later = store(landed, planOf(landed, "save", work({ answers: { c1: bad("Bent") } })));
+    const again = work({ answers: { c1: { ...ok("Dry"), at: AT } } });
+    const two = staleNotice({ plan: planOf(v, "save", again)!, what: "The change to it", before: v, me: ME, draft: draftOf(again, "save", v), boxes: again }, "before", settle([sent], later, null), later).notice.text ?? "";
+    expect([two.startsWith("Your earlier change is stored"), two.includes("You also changed this: Fence"), two.includes("Somebody else")]).toEqual([true, true, false]);
+    expect([text.includes("You also changed this: Fence, now Problem, Bent. What is on this page takes its place when you save. Press Undo to keep the stored one."), text.includes("Somebody else")]).toEqual([true, false]);
   });
 
   test("an item, a measurement or a survey that is gone takes its box with it, and the page says it", () => {
@@ -335,7 +378,7 @@ export default function tests({ test, expect }: TestKit): void {
     const v = survey();
     const plan = savePlan({ ...editFormOf(v), site: "Roof 3" }, BY, v)!;
     const landed = { ...store(v, plan), site: "Roof 3" };
-    const w = { plan, what: "S-7K3QD", before: v };
+    const w = { plan, what: "S-7K3QD", before: v, me: ME };
     expect(staleNotice(w, "unsure", settle([{ plan }], landed, plan), landed).held).toBe(true);
     const later = store(v, planOf(v, "start", noBoxes(), BEN));
     const kept = staleNotice(w, "before", settle([], later, null), later);

@@ -491,8 +491,9 @@ def test_the_renderer_checks_the_caps_of_a_table_part() -> None:
                                  "rows": [["x"]] * (bounds.MAX_TABLE_ROWS + 1)})
     with pytest.raises(pdf_render.PdfRenderError):
         pdf_render._table_clean({"columns": ["c"], "rows": [], "svg": "<svg/>"})
-    clean = pdf_render._table_clean({"columns": ["c"], "rows": [["x" * 500]]})
+    clean = pdf_render._table_clean({"columns": ["c"], "rows": [["x" * (bounds.MAX_TABLE_CELL_CHARS + 1)]]})
     assert len(clean["rows"][0][0]) == bounds.MAX_TABLE_CELL_CHARS
+    assert pdf_render.CUT_TEXT in clean["notes"], "a cut is said, never silent"
 
 
 # ── The chat tool keeps its cap ────────────────────────────────────────────
