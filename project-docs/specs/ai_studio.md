@@ -779,7 +779,7 @@ The routes are `GET` and `PUT /studio/packages/{id}/tree`. They need `STUDIO_FOL
 | Tool | Input | Gateway route | Returns |
 |---|---|---|---|
 | `studio_pull` | `package_id?` | With `package_id`: `GET /studio/packages/{id}/tree`. With none: `GET /studio/packages`, the drafts of the caller | One draft: `package_id`, `tree_sha`, `files` (path to text, each text U) and `studio_url`. The list: `packages` (each row: `id`, `name` (U), `updated_at` and `studio_url`) |
-| `studio_check` | `package_id?`, `files` | With `package_id`: `POST /studio/packages/{id}/tree/check`. With none: `POST /studio/folder/check` | `ok`, `problems` (each: `file`, `line`, `path`, `message`) and `other_paths`. It writes nothing |
+| `studio_check` | `package_id?`, `files` | With `package_id`: `POST /studio/packages/{id}/tree/check`. With none: `POST /studio/folder/check` | `ok`, `problems` (each: `file`, `line`, `path`, `message`, `code`) and `other_paths`. It writes nothing |
 | `studio_push` | `package_id` with `base` and `files`, or `new_name` with `files`. Always `idempotency_key` | With `package_id`: `PUT /studio/packages/{id}/tree`. With `new_name`: `POST /studio/packages/tree` | `package_id`, `tree_sha` and `studio_url`. A stale `base` gets 409 and writes nothing |
 
 The rules of the contract:
@@ -2111,10 +2111,11 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 |---|---|---|---|---|
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
-| **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-1c** | open, four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
 | **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-4** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 7267) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-4.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
@@ -3034,6 +3035,17 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
 
 **The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
+
+**A refusal over a limit says why (STU-CAP-4, task 7368, 🔨 BUILT 2026-12-30).**
+
+- **The check.** `studio_check` answers a problem with the code `limit_exceeded`. Its message names the counted size, the limit, which files count and the three largest files. A folder never gets the general error of the MCP.
+- **The push.** `studio_push` says the same. The edge builds the text from the numbers of the gateway, so no text of the gateway leaves.
+- **What counts.** Each code file counts at its stored path, and the tests of a page count too. The parts of the manifest have a limit of their own, 1 MiB.
+- **The kit counts as the server does.** `npm run check` prints the size, and it fails over the limit. `outsideKit/codeSize.ts` picks the files, and `filesSize.ts` counts them. `tests/fixtures/studio_code_size_cases.json` holds both sides equal.
+- **A hidden character.** A code file with a character that no person sees, such as U+FEFF, gets the code `hidden_character`, with the file, the line and the column. The escape `\uFEFF` passes. The rule does not read the parts of the manifest. A byte order mark at the start of one of them gives a problem at its line 1.
+- **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. Task 7360 owns that limit.
+
+    timeout 900 uv run pytest tests/unit/test_studio_code_size.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py -q
 
 **The error codes (proposed).** L6 fixes the set. Each code has one sentence that says what happened and what to do next.
 
