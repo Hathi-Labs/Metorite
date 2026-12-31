@@ -93,6 +93,7 @@ from skill_projects.inbox import (
     post_project_update,
     project_access,
     project_authorities,
+    project_history,
     project_views,
     save_view,
     triage_intake,
@@ -253,6 +254,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "my_decisions",
     # Class A — WS-39 LP-1a, the updates of a project with their health
     "list_project_updates",
+    # Class A — WS-39 LOG-1, who made a project, who leads it and who changed it
+    "project_history",
     # Class A — WS-39 TPL-1a, the templates of the organization
     "list_templates",
     # Class A — WS-39 SP-5a, the cycles (sprints) of a node and one cycle's status

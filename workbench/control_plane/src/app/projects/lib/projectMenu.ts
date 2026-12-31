@@ -77,6 +77,7 @@ import { PROJECT_STATES, PROJECT_STATE_ORDER } from "@/lib/statusAccent";
 
 import type { ProjectRow } from "./api";
 import { GITHUB_REPO_LABEL, takesRepo } from "./githubRepo";
+import { HISTORY_LABEL } from "./projectHistory";
 import {
   type ChildOption,
   hasRunState,
@@ -177,6 +178,12 @@ export interface ProjectMenuHandlers {
    * because it is not shared (D-OP-2).
    */
   onShare?: (project: ProjectRow) => void;
+  /**
+   * WS-39 LOG-1. Open the history of this project, folder or space. The page
+   * passes it only while the tree says `history: true`, so a dark org has no
+   * entry.
+   */
+  onHistory?: (project: ProjectRow) => void;
 }
 
 /**
@@ -334,6 +341,19 @@ export function projectMenuItems(
     };
     if (groups.length > 0) groups[groups.length - 1].push(share);
     else groups.push([share]);
+  }
+
+  // LOG-1 — who changed it. Not the "History" icon: Lifecycle policy has it.
+  if (handlers.onHistory) {
+    const onHistory = handlers.onHistory;
+    const history: ProjectMenuItem = {
+      kind: "item",
+      label: HISTORY_LABEL,
+      icon: "ScrollText",
+      onSelect: () => onHistory(project),
+    };
+    if (groups.length > 0) groups[groups.length - 1].push(history);
+    else groups.push([history]);
   }
 
   // TPL-1b — beside Rename and Move. It copies this project's shape, so it
