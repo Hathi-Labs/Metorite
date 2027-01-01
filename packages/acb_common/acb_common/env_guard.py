@@ -964,6 +964,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # NDG-4 (task 7006): the capture rig of e2e/item-chat.spec.ts. Only a local
+    # capture run sets it. It names the folder for the captures.
+    "ITEM_CHAT_SHOTS",
     # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "PUBLISH_CARD_SHOTS",

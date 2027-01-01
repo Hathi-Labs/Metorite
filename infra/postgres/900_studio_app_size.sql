@@ -22,9 +22,13 @@
 -- an old file leaves the wider CHECK alone, because it adds a CHECK only when
 -- none has that name.
 --
--- ALTER TABLE takes ACCESS EXCLUSIVE, and the new CHECK reads each row under
--- it. The three tables are small. The file sets lock_timeout first, as 592
--- does, and the runner tries the whole file again on a lock timeout.
+-- ALTER TABLE takes ACCESS EXCLUSIVE. So each CHECK is added NOT VALID, which
+-- reads no row under that lock. The old CHECK proved each stored row, and the
+-- new one allows more. After the COMMIT, VALIDATE reads the rows under a lock
+-- that lets reads and writes go on, as in 148. Each VALIDATE is its own
+-- transaction, and does nothing on a CHECK that is valid. The file sets
+-- lock_timeout first, as 592 does, and the runner sets it for the session. The
+-- runner tries the whole file again on a lock timeout.
 --
 -- Tenancy (R5): no new table. FORCE RLS and the policies stay as they are.
 --
@@ -50,7 +54,7 @@ BEGIN
             format IS DISTINCT FROM 'manifest'
             OR (jsonb_typeof(manifest) = 'object'
                 AND jsonb_typeof(manifest -> 'studio') IS NOT DISTINCT FROM 'number'
-                AND octet_length(manifest::text) <= 1048576));
+                AND octet_length(manifest::text) <= 1048576)) NOT VALID;
     END IF;
 
     IF EXISTS (
@@ -64,7 +68,7 @@ BEGIN
              OR (jsonb_typeof(draft_files) = 'object'
                  AND octet_length(draft_files::text) <= 5242880
                  AND draft_files_sha256 ~ '^[0-9a-f]{64}$'))
-            AND (draft_files IS NULL) = (draft_files_sha256 IS NULL));
+            AND (draft_files IS NULL) = (draft_files_sha256 IS NULL)) NOT VALID;
     END IF;
 
     IF EXISTS (
@@ -78,7 +82,7 @@ BEGIN
              OR (jsonb_typeof(files) = 'object'
                  AND octet_length(files::text) <= 5242880
                  AND files_sha256 ~ '^[0-9a-f]{64}$'))
-            AND (files IS NULL) = (files_sha256 IS NULL));
+            AND (files IS NULL) = (files_sha256 IS NULL)) NOT VALID;
     END IF;
 
     IF EXISTS (
@@ -89,7 +93,7 @@ BEGIN
     ) THEN
         ALTER TABLE studio_draft_revisions DROP CONSTRAINT studio_draft_revisions_manifest_size;
         ALTER TABLE studio_draft_revisions ADD CONSTRAINT studio_draft_revisions_manifest_size
-            CHECK (octet_length(manifest::text) <= 1048576);
+            CHECK (octet_length(manifest::text) <= 1048576) NOT VALID;
     END IF;
 
     IF EXISTS (
@@ -104,9 +108,15 @@ BEGIN
              OR (jsonb_typeof(files) = 'object'
                  AND octet_length(files::text) <= 5242880
                  AND files_sha256 ~ '^[0-9a-f]{64}$'))
-            AND (files IS NULL) = (files_sha256 IS NULL));
+            AND (files IS NULL) = (files_sha256 IS NULL)) NOT VALID;
     END IF;
 END
 $studio_app_size$;
 
 COMMIT;
+
+ALTER TABLE apps VALIDATE CONSTRAINT apps_manifest_package;
+ALTER TABLE apps VALIDATE CONSTRAINT apps_draft_files;
+ALTER TABLE app_versions VALIDATE CONSTRAINT app_versions_files;
+ALTER TABLE studio_draft_revisions VALIDATE CONSTRAINT studio_draft_revisions_manifest_size;
+ALTER TABLE studio_draft_revisions VALIDATE CONSTRAINT studio_draft_revisions_files;

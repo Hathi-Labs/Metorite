@@ -11,7 +11,11 @@ import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
 
 import type { MilestoneState } from "../lib/api";
 
-export function MilestoneStateChip({ state }: { state: MilestoneState | null }) {
+export function MilestoneStateChip({
+  state,
+}: {
+  state: { code: string; word: string } | null;
+}) {
   if (!state) return null;
   const accent = milestoneStateAccent(state.code);
   const icon = Object.hasOwn(MILESTONE_STATES, state.code)

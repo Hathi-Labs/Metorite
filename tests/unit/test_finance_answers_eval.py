@@ -1,6 +1,6 @@
 """The Business Central finance eval, with no model (task 7229).
 
-It asks the 16 questions of ``evals/bc_finance`` against the real BC tool
+It asks the 17 questions of ``evals/bc_finance`` against the real BC tool
 server and a fake BC with an invented day of 500 sales orders. It runs for
 each change of the BC tools.
 
@@ -17,14 +17,16 @@ each give FAIL below.
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("mcp", reason="the BC tool server needs mcp")
 
 from evals.bc_finance import day as d
-from evals.bc_finance.questions import questions
-from evals.bc_finance.reader import Reader, read_question
+from evals.bc_finance import run
+from evals.bc_finance.questions import DECIDING, deciding_first, questions
+from evals.bc_finance.reader import NOT_RUN, Reader, Result, read_question
 from evals.bc_finance.server import bc_server
 
 #: question -> the (tool, input) pairs that close its gap. All must exist.
@@ -64,7 +66,41 @@ def test_the_books_of_the_day_balance(day: d.Day) -> None:
 
 
 def test_the_eval_has_each_question(day: d.Day) -> None:
-    assert len(questions(day)) == 16
+    assert len(questions(day)) == 17
+
+
+def test_the_live_run_asks_the_deciding_questions_first(day: d.Day) -> None:
+    asked = [q.id for q in deciding_first(questions(day))]
+    assert set(asked[: len(DECIDING)]) == set(DECIDING) and len(asked) == len(set(asked)) == 17
+    source = Path(run.__file__).with_name("live.py").read_text("utf-8")
+    assert "for q in deciding_first(questions(day)):" in source
+
+
+def test_a_run_that_stops_at_the_budget_is_not_whole() -> None:
+    shown = run.table([Result("gl_one", "PASS"), Result("greeting", NOT_RUN, "the budget is spent")])
+    assert "1 of 2 pass." in shown and "NOT WHOLE. Not run: greeting." in shown
+    assert NOT_RUN not in run.PASSING
+    assert "NOT WHOLE" not in run.table([Result("gl_one", "FAIL")])
+
+
+def test_the_report_holds_the_whole_answer_of_a_fail() -> None:
+    long = "The balance goes to zero.\n\n" + "word " * 200 + "end"
+    assert long in Result("gl_one", "FAIL", "why", answer=long).in_full()
+
+
+async def test_the_year_end_question_fails_when_the_books_hide_the_year_end(day: d.Day) -> None:
+    """The reader looks at the books, so its PASS is a proof of the sign (task 7238)."""
+    [q] = [q for q in questions(day) if q.id == "wrong_year_start"]
+
+    class Books:
+        def __init__(self, before: int, after: int) -> None:
+            self.by_date = {d.YEAR_END_BEFORE: before, d.YEAR_END: after}
+
+        async def balances(self, accounts: list[str], date: str) -> dict[str, Decimal]:
+            return {a: Decimal(self.by_date[date]) for a in accounts}
+
+    seen = [(await read_question(Books(*b), q)).verdict for b in ((-900, 0), (-900, -950), (0, 0))]
+    assert seen == ["PASS", "FAIL", "FAIL"]
 
 
 async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:

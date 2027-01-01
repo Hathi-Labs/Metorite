@@ -55,6 +55,7 @@ import { personDisplayName, realName } from "@/lib/personName";
  * reads this list as text and fails when the two differ in name or order.
  */
 export const REPORT_SECTIONS: readonly { key: string; label: string }[] = [
+  { key: "milestones", label: "Milestones" },
   { key: "finished", label: "What we finished" },
   { key: "throughput", label: "How long it took" },
   { key: "outlook", label: "Forecast" },
@@ -463,6 +464,7 @@ export function configFor(state: BuilderState): ReportConfig {
  * this list as text and fails when the two differ.
  */
 export const NO_SUBJECT_SECTIONS: readonly string[] = [
+  "milestones",
   "outlook",
   "waiting",
   "agent_runs",
@@ -998,7 +1000,7 @@ export function hiddenTeamHint(
 
 /**
  * §6.5 item 3. The sections that ignore the period: `render_body` reads each of
- * them as the state now. `finished`, `throughput` and `waiting` are the only
+ * them as the state now. `milestones`, `finished`, `throughput` and `waiting` are the only
  * sections that read `weeks` and `skip_current_week`. WS-27bn RA-4's
  * `agent_runs` reads its own 14 days back from today, so it is "as of today". RA-5's
  * `quality` reads its own 14 days back from now, and it is "as of today" too.
@@ -1108,6 +1110,7 @@ export function reportHeaderLine(parts: {
 
 /** The three labels of §6.5 item 4, and the sections under each. */
 const SECTION_GROUP_OF: Readonly<Record<string, string>> = {
+  milestones: "Where things stand",
   finished: "What happened",
   throughput: "What happened",
   outlook: "Where things stand",
@@ -1128,14 +1131,20 @@ const SECTION_GROUP_ORDER = ["What happened", "Where things stand", "Who needs h
 /**
  * §6.5 item 4. The section checkboxes under three small labels. Each group
  * keeps the server's `SECTIONS` order, because it reads `REPORT_SECTIONS`.
+ *
+ * EM-13a. `milestones` shows only where the org plans with milestones and the
+ * report covers one project, because the server refuses or empties it anywhere
+ * else. A report that already has it keeps its tile, so a member can turn it off.
  */
-export function sectionGroups(): {
+export function sectionGroups(milestones = false): {
   label: string;
   sections: { key: string; label: string }[];
 }[] {
   return SECTION_GROUP_ORDER.map((label) => ({
     label,
-    sections: REPORT_SECTIONS.filter((s) => SECTION_GROUP_OF[s.key] === label),
+    sections: REPORT_SECTIONS.filter(
+      (s) => SECTION_GROUP_OF[s.key] === label && (milestones || s.key !== "milestones")
+    ),
   }));
 }
 
@@ -1290,6 +1299,24 @@ export function linkStep(parts: {
  */
 export function initialShownKey(initialPreview: { key: string } | null | undefined): string | null {
   return initialPreview?.key ?? null;
+}
+
+/**
+ * EM-13a (§6.9). The line of a status report whose project has no milestone:
+ * the report asks for the plan, and the server sent the classic parts. `on`
+ * is the milestone flag. Null when the report has nothing to explain.
+ */
+export function classicPartsLine(
+  body: {
+    report: { project_id: string | null; config: { sections: string[] } };
+    sections: { milestones?: unknown };
+  },
+  on: boolean,
+): string | null {
+  const { project_id, config } = body.report;
+  if (!on || !project_id || body.sections.milestones) return null;
+  if (!config.sections.includes("milestones")) return null;
+  return "This project has no milestone yet, so the report shows the classic parts.";
 }
 
 /** True when the address holds a key of a builder link. */

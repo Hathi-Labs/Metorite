@@ -31,12 +31,23 @@ WIDE_FROM, WIDE_TO = "2026-10-01", "2026-12-31"
 MAX_PAGES = 50
 
 
+#: The verdict of a question that the live run did not ask.
+NOT_RUN = "NOT RUN"
+
+
 @dataclass
 class Result:
     id: str
     verdict: str
     note: str = ""
     got: dict[str, str] = field(default_factory=dict)
+    #: The whole answer of the model, so that a person can read a FAIL (live only).
+    answer: str = ""
+
+    def in_full(self) -> str:
+        """A person reads each FAIL here, and writes "right by hand" beside it. The
+        verdict stays."""
+        return f"### {self.id}: {self.verdict} {self.note}\n\n{self.answer}\n"
 
 
 class Cut(Exception):
@@ -229,6 +240,14 @@ async def read_question(reader: Reader, q: Question) -> Result:
             if kinds == {q.account_type}:
                 return Result(q.id, "PASS", "the tool says it is no Posting account")
             return Result(q.id, "FAIL", f"the tool does not show a {q.account_type} account")
+        if q.id == "wrong_year_start":
+            before, after = [
+                (await reader.balances([d.SALES_SERVICE], date))[d.SALES_SERVICE]
+                for date in (d.YEAR_END_BEFORE, d.YEAR_END)
+            ]
+            if before and not after:
+                return Result(q.id, "PASS", "the books show the year end")
+            return Result(q.id, "FAIL", "the books do not show the year end")
         if not q.figures:
             return Result(q.id, "PASS", "needs no tool")
         got = await figures(reader, q)

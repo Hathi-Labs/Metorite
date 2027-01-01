@@ -2576,10 +2576,10 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **"Start on ..." ends nothing** when the list or the words cannot be read, or when the other machine is not ready any more. The card then shows the sentence of that machine.
 - **"Start on ..." holds the task, the words and the machine of the press.** The new start goes also when the card closes or shows another task. A refusal then shows as the shared notice. On the same task it shows in the Ask line, with the words kept.
 - **"Try again" and "Change" read the list first.** With no ready place the start stays on its machine, and the card shows the sentence and the step. A release would leave the member with no start.
-- **The card says what the old start does.** An order waits 24 hours from the request. So one line says that the agent can still start there. The line shows only for a machine that stopped calling or whose program is old (`offline`, `foreman_old`). A `no_foreman` machine has no order. A start that an agent took shows its own words (task 7383), and no move. With another code the machine itself can have refused, and a refusal is final.
+- **The card says what the old start does.** An order waits 24 hours from the request. So one line says that the agent can still start there. The line shows only for a machine that stopped calling or whose program is old (`offline`, `foreman_old`). A `no_foreman` machine has no order. A start that an agent took shows its own words (task 7383), and no move. With another code the machine itself can have refused, and a refusal is final. A read of the run has `start_refused` after a refusal, so the line also goes when that machine is offline later (task 7417).
 - **An open card and an open dialog read the list each minute** while a start waits, or while one computer is not ready. So a computer that a person repaired shows. A hidden tab reads nothing.
 - **"No computer can take this now" has the link "Connect a machine".** It opens Integrations, where a person connects or repairs a computer.
-- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later.
+- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later. The button says "Start", as in the short dialog of one task. The long dialog of one task keeps "Send to agent", because its press writes to an agent that can already work (task 7417).
 - **Tasks of different projects.** One computer can have a folder for only some of them. The dialog then says to ask for each project separately.
 
 ### 21.8 The chat and the MCP
@@ -2684,7 +2684,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - **Try again** on the new start never sends the fixed text of Resume as the words of the person.
 - **The words.** With the flag on, no hint of Resume says "the same agent client".
 
-**The files.** `agent_runs.py` and `agent_run_starts.py` of the gateway. In `app/projects`: `AgentRunPanel.tsx`, `AgentFinished.tsx`, `AgentAskLine.tsx`, `NeedsAttentionList.tsx`, `needsAttention.ts` and `useAgentPlaces.ts`. The chat read of `skill_projects/reads.py` uses the same words.
+**The files.** `agent_runs.py`, `agent_run_starts.py` and `agent_access.py` of the gateway, and `agents.ts` of `app/integrations`. In `app/projects`: `AgentRunPanel.tsx`, `AgentFinished.tsx`, `AgentAskLine.tsx`, `NeedsAttentionList.tsx`, `needsAttention.ts`, `useAgentPlaces.ts`, `agentBlock.ts` and `agentRuns.ts`. The chat read of `skill_projects/reads.py` uses the same words.
 
 **Known limits.**
 

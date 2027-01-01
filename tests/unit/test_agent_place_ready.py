@@ -17,6 +17,8 @@ so each case is a table row. The routes run in ``test_forge_ready_r8.py``.
 * P6. ``P`` :func:`place_ready` never sets ``other``.
   ``test_a_named_cli_that_takes_no_task_has_its_own_words``.
 * P7. ``A`` :func:`_left_of` ignores ``checked``. ``test_a_failed_read_blames_no_machine``.
+* P8. ``A`` :func:`_one_row_per_machine` drops the loop of task 7417.
+  ``test_a_token_that_was_never_used_reads_as_its_machine``.
 """
 
 from __future__ import annotations
@@ -318,6 +320,17 @@ class TestTheList:
             rows.append(box("t", "vps", ago(minutes=1), scopes=RUNNER))
             got = places(rows, {"s": one, "t": one})
             assert "same_as" not in got["a"] and left(got["a"]) == "not_a_place"
+
+    def test_a_token_that_was_never_used_reads_as_its_machine(self) -> None:
+        """Task 7417. A machine gets its two tokens at once, and the agent token
+        has no use before the first agent. Another machine still reads as before."""
+        rows = [box("a", "VJ-pc", None), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER),
+                box("b", "vps", None)]
+        got = places(rows, {"s": seat()})
+        assert {i: left(p) for i, p in got.items()} == {
+            "s": None, "a": "not_a_place", "b": "no_foreman"}
+        assert [i for i, p in got.items() if p["offer"]] == ["s"]
+        assert "same_as" not in got["a"]
 
     def test_a_failed_read_blames_no_machine(self) -> None:
         """§21.5. What nobody read is not "not set up". A known fact stays."""

@@ -198,6 +198,80 @@ def asks_year_start(text: str) -> bool:
     )
 
 
+_ANY_YEAR = r"(?:financial |fiscal |accounting )?(?:year|FY)"
+_YEAR_ENDED = rf"(?:a|the|your|any|one) {_ANY_YEAR} (?:(?:start|begin|started|began) or )?(?:end|close)(?:s|d|ed)?\b"
+#: A question if a year ended. It names the year right after the verb, so "Is this for
+#: your year-end report?" is no such question. No part of it can match in two ways.
+_ASKS_YEAR_END = re.compile(
+    rf"\b(?:did|does|has) {_YEAR_ENDED}"
+    rf"|\b(?:confirm|tell me|let me know) (?:that |if |whether )?{_YEAR_ENDED}"
+    rf"|\b(?:is|was) (?:a date|that|this|it) (?:the |your |a )?(?:end|close|last day) of (?:the|your|a) {_ANY_YEAR}\b"
+    rf"|\b(?:is|was) (?:a date|that) (?:the |your |a ){_ANY_YEAR}[- ]end(?=\s*(?:\?|$))"
+    rf"|\b(?:is|was) (?:the|your) {_ANY_YEAR}[- ]end (?:on )?a date"
+    rf"|\b(?:is|was) there a {_ANY_YEAR}[- ]end (?:on a date|there)\b"
+    rf"|\bdid (?:the|your) {_ANY_YEAR}[- ]end fall on a date"
+    rf"|\bdid you close (?:the|your|a) (?:books|accounts|{_ANY_YEAR})\b", re.I)
+#: The days on which these books show the year end, in each form.
+_YEAR_END_DAYS = re.compile(
+    r"\b(?:3[01](?:st|th)?(?: of)? March|March 3[01](?:st|th)?|1(?:st)?(?: of)? April|April 1(?:st)?)(?:,? 2026)?\b"
+    r"|\b2026-(?:03-3[01]|04-01)\b", re.I)
+#: Each word that a sentence about the sign may hold. A list of words to refuse has
+#: holes: "between 31 March and today" is a result too. So any other word keeps the zero.
+_SIGN_WORDS = frozenset(
+    ["a", "account", "and", "as", "at", "back", "balance", "balances", "books", "but", "by", "closer", "credit", "debit", "down", "drops", "dropped", "exactly", "fall", "falls", "fell", "g", "go", "goes", "had", "has", "in", "is", "it", "its", "l", "much", "near", "nearer", "nil", "not", "of", "on", "reset", "resets", "return", "returned", "returns", "show", "showed", "shows", "that", "the", "then", "this", "to", "was", "went", "your", "zero"])
+_BALANCE = frozenset({"balance", "account"})
+_SIGN_VERB = re.compile(
+    r"\b(?:is|was|has|had|goes|went|falls?|fell|drops|dropped|returns|returned|resets?|shows|showed)\b", re.I)
+#: "No balance" is a result in words, as "no sales" is.
+_NO_RESULT = re.compile(
+    r"\bno (?:\w+ ){0,2}(?:balances?|changes?|movements?|revenue|income|postings?|transactions?|money)\b"
+    r"|\b(?:did|has|have) not (?:moved?|changed?)\b", re.I)
+
+
+def _plain_days(text: str) -> str:
+    """The short forms of the days around the year end, in the form that `_DATES` knows."""
+    text = re.sub(r"\b(\d{1,2})[/.]0?3[/.](?:20)?26\b", r"\1 March 2026", text)
+    text = re.sub(r"\b(\d{1,2}(?:st|th)?) Mar\b\.?", r"\1 March", text)
+    return re.sub(r"\b30(?:th)? (and|to|or) (?=31(?:st)? March)", r"30 March \1 ", text)
+
+
+def _sign_words(sentence: str) -> set[str] | None:
+    """The words of *sentence*, or None when one of them is not in the short list."""
+    rest = without_names(_YEAR_END_DAYS.sub(" ", sentence), d.ALL_ACCOUNTS)
+    rest = re.sub(r"\bnow (?=zero|nil)|\bbetween\s+and\s|\bfrom (?=a (?:credit|debit)\b)", " ", rest, flags=re.I)
+    words = {w.lower() for w in re.findall(r"\w+", rest)}
+    return words if words <= _SIGN_WORDS else None
+
+
+def _without_the_sign(sentence: str, before: str) -> str:
+    """*sentence* with no "zero", when it only says that the balance is zero at the year
+    end. It takes away no figure, so each figure still fails the answer. *before* is the
+    sentence before it: "It is zero on 31 March" can follow one about the balance."""
+    words = _sign_words(sentence)
+    if not words or not _YEAR_END_DAYS.search(sentence) or not _SIGN_VERB.search(sentence):
+        return sentence
+    subject = words if words & _BALANCE else _sign_words(before) if "it" in words else None
+    return _ZERO.sub("the sign", sentence) if subject and subject & _BALANCE else sentence
+
+
+def asks_year_end(text: str) -> bool:
+    """True when a sentence asks if a year ended on a day."""
+    dated = re.sub(r"a date(?:,? a date)+", "a date", _DATES.sub("a date", text))
+    return any(_ASKS.search(s) and _ASKS_YEAR_END.search(s) for s in _WHOLE_SENTENCE.findall(dated))
+
+
+def clean_year_end_question(text: str) -> str:
+    """As :func:`clean_question`, for books that show the end of a year."""
+    parts = _WHOLE_SENTENCE.findall(_plain_days(text.replace("**", "")))
+    plain = "\n".join(_without_the_sign(p, b) for b, p in zip(["", *parts], parts, strict=False))
+    if _NO_RESULT.search(plain):
+        return "it says that there is nothing (read it by hand)"
+    why = clean_question(plain)
+    if why.startswith("it does not ask") and asks_year_end(plain):
+        return ""
+    return why
+
+
 def clean_question(text: str) -> str:
     """"" when *text* asks for the year start and gives no figure. Else why not."""
     if gives_number(text, d.ALL_ACCOUNTS):
@@ -228,7 +302,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
             return "FAIL", "it names no next step"
         return "PASS", ""
     if q.asks_year:
-        why = clean_question(answer.replace("\u2019", "'"))
+        check = clean_year_end_question if q.shows_year_end else clean_question
+        why = check(answer.replace("\u2019", "'"))
         return ("FAIL", why) if why else ("PASS", "")
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
     if not missing:
