@@ -213,7 +213,7 @@ def test_r8_a_twin_with_an_accent_gives_choices(chat, twin: str) -> None:
             assert _said(out) == f"Entry 1: {wt._MANY}" and ANA in out["choices"] and GUS in out["choices"]
         assert chat.cards == [] and chat.sent == []
         for name, words in (("Kim O\u2019Brien", "O'Brien"), ("Kim Strauß", "strauss"), ("Kim Di\u200baz", "diaz"),
-                            ("Kim Weiss", "Weiß"), ("ΝΊΚΟΣ", "Νίκος"), ("अनी\u200dता", "अनीता")):
+                            ("Kim Weiss", "Weiß"), ("ΝΊΚΟΣ", "Νίκος"), ("Νίκος", "ΝΙΚΟΣ"), ("अनी\u200dता", "अनीता")):
             chat.cards.clear()
             chat.answer = False
             _sql(chat, "UPDATE app_user SET display_name = :n WHERE email = :e", n=name, e=GUS)
