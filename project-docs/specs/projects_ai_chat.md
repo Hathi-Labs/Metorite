@@ -4879,9 +4879,11 @@ member, so it works in `u:<email>`. A personal agent with no member raises
 **A personal agent with no parent run** (task 6895, 2027-01-01). The two API
 run routes pass the session's member as `folder_member`, so the agent works in
 `u:<email>` when the body names nobody. That argument chooses the folder only.
-It is not the member of the run. A workflow step and a signed webhook belong to
-the organization, so they keep `o:<org>`. Each such run writes the warning
-`executor.personal_agent_without_member`. Fence:
+It is not the member of the run. A signed webhook, and a step of a workflow
+that no chat started, belong to the organization, so they keep `o:<org>`. Each
+such run writes the warning `executor.personal_agent_without_member`. A
+workflow that a chat started is a delegation of that chat, so the rule of P2-c
+binds its steps. It also keeps the limits of the chat, such as `no_egress`. Fence:
 `tests/unit/test_batch_run_folder.py`. It also lists each batch caller.
 
 **Also closed.** §21.15 recorded that the Copilot sub-agent path mirrored

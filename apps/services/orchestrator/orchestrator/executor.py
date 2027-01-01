@@ -5256,13 +5256,17 @@ def _delegated_instance(
 
 def _own_instance(
     agent_config: dict[str, Any], agent_name: str, actor: str, event_payload: Any,
+    folder_member: str | None = None,
 ) -> str:
     """The partition key of a run with no parent run, with one log line.
 
-    Task 6895. A workflow step and a signed webhook name no member, so their
-    run of a personal agent works in the organization's dir, by decision. No
-    such run may be silent, so this writes one warning. It never refuses, and
-    it never takes the member who pays for the run (:func:`_run_member`).
+    Task 6895. *folder_member* keys a PERSONAL agent when *actor* names
+    nobody (see :func:`run_agent`). A step of a workflow that no chat started
+    and a signed webhook name no member, so a personal agent works in the
+    organization's dir there, by decision. No such run may be silent, so this
+    writes one warning. It never refuses, and it never takes the member who
+    pays for the run (:func:`_run_member`). A workflow that a chat started has
+    that chat as its parent, so :func:`_delegated_instance` keys it.
     Fence: ``tests/unit/test_batch_run_folder.py``.
     """
     instance = _resolve_agent_instance(agent_config, agent_name, actor)
@@ -5276,6 +5280,10 @@ def _own_instance(
         )
     except Exception:
         personal = False
+    if personal and folder_member:
+        instance = _resolve_agent_instance(agent_config, agent_name, folder_member)
+        if instance:
+            return instance
     if personal:
         source = event_payload.get("source") if isinstance(event_payload, dict) else ""
         _log.warning(
@@ -7680,9 +7688,8 @@ async def _run_agent_inner(
                     or event_payload.get("user_id") or ""
                 ) if isinstance(event_payload, dict) else ""
                 _agent_instance = _own_instance(
-                    loaded.config, agent_name,
-                    _run_actor if "@" in _run_actor else str(folder_member or ""),
-                    event_payload,
+                    loaded.config, agent_name, _run_actor, event_payload,
+                    folder_member,
                 )
             _bind_run_app(loaded.config)
             # H-201 part 3: a shared agent works in its tenant dir. The tenant

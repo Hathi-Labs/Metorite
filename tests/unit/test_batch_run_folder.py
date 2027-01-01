@@ -101,6 +101,15 @@ def test_an_api_run_of_a_service_writes_the_warning(batch, monkeypatch, route) -
     _worked_in(batch, f"o:{ORG}")
 
 
+def test_the_folder_member_opens_no_team_folder() -> None:
+    """Mutation: use ``folder_member`` for each kind of agent -> red."""
+    from orchestrator.executor import _own_instance
+
+    team = {"name": "x", "sharing": {"instancing": "team", "team": "sales"}}
+    assert _own_instance(team, _P, "", {}, ALICE) == ""
+    assert _own_instance(team, _P, ALICE, {}) == "t:sales"
+
+
 def test_the_folder_member_is_not_the_member_of_the_run(batch, monkeypatch) -> None:  # noqa: F811
     """The member of the run opens approvals and tools, so the folder must not set it.
     Mutation: write ``folder_member`` into ``_run_actor`` -> red."""
@@ -125,6 +134,40 @@ def test_a_workflow_step_keeps_the_folder_of_the_organization(batch, monkeypatch
     assert [(w["agent"], w["source"], w["log_level"]) for w in warned] == [
         (_P, "workflow", "warning")]
     _worked_in(batch, f"o:{ORG}")
+
+
+@pytest.mark.parametrize("member", [BOB, ""])
+def test_a_workflow_that_a_chat_started_is_a_delegation_of_the_chat(
+    batch, monkeypatch, member,  # noqa: F811
+) -> None:
+    """The task of the run copies the context of the chat, so the step works for the
+    member of the chat, and keeps ``no_egress``. Mutation: clear the context of the chat
+    in the step, or key the folder by the payer -> red."""
+    from acb_skills.egress import NO_EGRESS_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+    from gateway.routes.workflows import service
+    from gateway.routes.workflows.engine.handlers import NodeExecutionError
+
+    async def _payer(_workflow_id: str) -> str:
+        return ALICE
+
+    monkeypatch.setattr(service, "_workflow_billing_member", _payer)
+    monkeypatch.setattr(service, "_refuse_retired_agent", lambda _agent: None)
+
+    async def _go() -> None:
+        _bind("sid-c", "/ws/chat", f"o:{ORG}", member=member)
+        derive_artifact_context(**{NO_EGRESS_KEY: True})
+        await asyncio.get_running_loop().create_task(
+            service._agent_runner("wf-1", ORG)(_P, "hi", None))
+
+    if not member:
+        with pytest.raises(NodeExecutionError, match="no member"):
+            _run(_go)
+        assert batch == []
+        return
+    assert _run(_go) == []
+    _worked_in(batch, f"u:{BOB}")
+    assert batch[0]["ctx"].get(NO_EGRESS_KEY) is True
 
 
 def test_a_webhook_keeps_the_folder_of_the_organization(batch) -> None:  # noqa: F811
@@ -215,15 +258,26 @@ CALLERS = {
     "apps/services/gateway/gateway/routes/projects/agent_dispatch.py": "the assigner",
     "apps/services/gateway/gateway/routes/team_chats/tag_run.py": "delegated: `worker` is shared",
     "apps/services/gateway/gateway/routes/whatsapp_channel/bot_run.py": "the linked member",
-    "apps/services/gateway/gateway/routes/workflows/service.py": "organization, with a warning",
+    "apps/services/gateway/gateway/routes/workflows/service.py": "organization, or delegated by a chat",
     "apps/services/orchestrator/orchestrator/agents.py": "delegated: member of the parent",
     "apps/services/orchestrator/orchestrator/consult.py": "delegated: the named member",
     "packages/acb_skills/acb_skills/agent_tools.py": "delegated: member of the parent",
 }
 
 
+def _executor_names(source: str) -> set[str]:
+    """The names that *source* gives to the executor module."""
+    names = {"executor"}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names |= {a.asname for a in node.names
+                      if a.asname and a.name.split(".")[-1] == "executor"}
+    return names
+
+
 def test_each_batch_caller_is_on_the_list() -> None:
-    """Mutation: import ``run_agent`` in a new module -> red."""
+    """The list holds each module outside the executor that imports ``run_agent``, and
+    each one that reads it from the module. Mutation: add either one -> red."""
     found = set()
     for root in ("apps", "packages"):
         for path in (REPO / root).rglob("*.py"):
@@ -237,5 +291,9 @@ def test_each_batch_caller_is_on_the_list() -> None:
                 if (isinstance(node, ast.ImportFrom)
                         and str(node.module or "").endswith("executor")
                         and any(a.name == "run_agent" for a in node.names)):
+                    found.add(rel)
+                if (isinstance(node, ast.Attribute) and node.attr == "run_agent"
+                        and isinstance(node.value, ast.Name | ast.Attribute)
+                        and ast.unparse(node.value).split(".")[-1] in _executor_names(source)):
                     found.add(rel)
     assert found == set(CALLERS)
