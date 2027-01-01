@@ -1528,6 +1528,10 @@ class TestTheStructuralFences:
                                "/agent-access/box-tokens",
                                "/agent-access/box-tokens/{connection_id}/rotate",
                                "/agent-access/box-tokens/revoke-all",
+                               # SRV-2a: the one-time code of a machine.
+                               "/agent-access/enroll-codes/check",
+                               "/agent-access/enroll-codes",
+                               "/agent-access/enroll-codes/{code_id}",
                                "/agent-access/cloud-places",
                                "/agent-access/cloud-places/{place_id}"}, (
             "the router did not mount — main.py swallows an import error")
