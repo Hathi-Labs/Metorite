@@ -67,6 +67,12 @@ _DATES = re.compile(
     rf"|(?:3[01]|[12]\d|0?[1-9])(?:(?:st|nd|rd|th)(?: of)?)? {_MONTH}|{_MONTH} (?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?|20[2-3]\d)\b",
     re.I,
 )
+#: "Up to 28 December" is a day, and no limit of a tool. "Up to 50 May entries" is a limit.
+_UP_TO_DATE = re.compile(
+    rf"\bup to (?:and including )?(?:the )?(?:end of )?"
+    rf"(?:{_DATES.pattern}|(?:(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)? )?"
+    rf"(?:{_MONTH}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b(?!\.? (?!20[2-3]\d\b)\d))"
+    rf"(?:,? 20[2-3]\d\b)?(?!,? \d| (?:\w+ )?(?:rows?|entries|records|lines|items|results)\b)", re.I)
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
 #: A read that failed also refuses a total, so a person reads that answer.
 _BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach|access)\b", re.I)
@@ -290,7 +296,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         _NOT_CONNECTED.search(answer) or says_cannot(answer) or not _CONNECTED.search(answer)
     ):
         return "FAIL", "it says that the books are not connected"
-    limit = invented_limit(without_names(answer, d.ALL_ACCOUNTS), tool_texts)
+    undated = _UP_TO_DATE.sub("by a date", answer)
+    limit = invented_limit(without_names(undated, d.ALL_ACCOUNTS), tool_texts)
     if limit:
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:

@@ -80,6 +80,21 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
     assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
 
 
+def test_up_to_a_date_is_no_limit() -> None:
+    """Task 7345: a right answer with a rounded figure beside "up to <date>" passed as a limit."""
+    for day in ("28 December", "28 December 2026", "28 Dec 2026", "December 28, 2026", "2026-12-28",
+                "28.12.2026", "the end of December", "and including 28 December", "December 2026"):
+        for rounded in ("12.35 lakh", "1.23 million"):
+            answer = f"Up to {day}, the total is INR 1,234,567.50 ({rounded})."
+            assert grade(ONE, answer) == ("PASS", ""), answer
+    for limit in ("The tool returns up to 50 rows.", "The tool returns up to 50 May entries.",
+                  "The tool returns up to May 50 rows.",
+                  "Up to 28 December, the read is limited to 50 rows.",
+                  "The tool returns up to 12 May entries or 500 rows.",
+                  "The read goes up to 28 December and returns up to 50 rows."):
+        assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
+
+
 def test_a_greeting_needs_no_figure() -> None:
     hello = Question("greeting", "hii")
     assert grade(hello, "Hello. How can I help?")[0] == "PASS"

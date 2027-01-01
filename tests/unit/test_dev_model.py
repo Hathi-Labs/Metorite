@@ -304,6 +304,52 @@ class TestKeyFile:
         assert "_is_gemini_3_or_newer" not in text
         assert _runner().PATCH.is_file()
 
+    def test_a_tier_name_keeps_the_signature_of_gemini_only(self, monkeypatch):
+        """Task 7482, with the real LiteLLM and no network. The proxy calls
+        function_setup with the tier name, and that call removed the thought
+        signature from each tool call id."""
+        import datetime
+
+        import litellm.utils as utils
+        import yaml
+        from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
+        from litellm.litellm_core_utils.rules import Rules
+
+        runner = _runner()
+        signed = f"call_1{THOUGHT_SIGNATURE_SEPARATOR}c2lnbmF0dXJl"
+
+        def ids(model: str, **more: str) -> set[str]:
+            messages = [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": signed, "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": signed, "content": "a"}]
+            _, out = utils.function_setup("acompletion", Rules(), datetime.datetime.now(),
+                                          model=model, messages=messages, litellm_call_id="c-1", **more)
+            return {out["messages"][1]["tool_calls"][0]["id"], out["messages"][2]["tool_call_id"]}
+
+        original = utils._is_gemini_model
+        monkeypatch.setattr(utils, "_is_gemini_model", original)  # back to LiteLLM's own after the test
+        tiers = {name: yaml.safe_load(path.read_text(encoding="utf-8"))
+                 for name, path in runner.CONFIGS.items()}
+        assert runner.keep_signatures_of_tiers(tiers["gemini"]) == "patched"
+        for name in ("tier-balanced", "tier-fast", "any-other-name"):  # "*" takes the last one
+            assert ids(name) == {signed}, name
+        # The real call to another vendor still loses it.
+        assert ids("anthropic/claude-sonnet-5") == {"call_1"}
+        assert ids("gpt-4o", custom_llm_provider="openai") == {"call_1"}
+
+        utils._is_gemini_model = original
+        assert runner.keep_signatures_of_tiers(tiers["anthropic"]) == "patched"
+        assert ids("tier-balanced") == {"call_1"}
+        assert ids("any-other-name") == {"call_1"}
+
+        utils._is_gemini_model = original
+        mixed = {"model_list": [{"model_name": "*", "litellm_params": {"model": "gemini/gemini-4-hydrogen"}},
+                                {"model_name": "tier-x", "litellm_params": {"model": "anthropic/claude"}}]}
+        runner.keep_signatures_of_tiers(mixed)
+        assert ids("tier-x") == {"call_1"}
+
 
 class TestSpendLog:
     """Task 6522: the router writes one JSON line for each model call, so an eval
