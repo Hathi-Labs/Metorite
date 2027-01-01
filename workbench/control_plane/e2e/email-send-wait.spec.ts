@@ -144,20 +144,27 @@ test.describe("The direct send and its 5 seconds", () => {
     await expect(page.getByText(/Mailbox offline/).first()).toBeVisible();
   });
 
-  // Each press is a task of its own, as a real press is. The presses go on until
-  // the page takes the composer away, so one falls into each gap between two draws.
+  // A draft save runs when Send starts, so the send waits for it. Each press is a
+  // task of its own, as a real press is, and the presses go on until the page takes
+  // the composer away. So a gap between the end of the send and the draw gets one.
   for (const press of ["click", "Ctrl+Enter"] as const) {
     test(`Send runs again and again by ${press}, and one mail goes`, async ({ page }) => {
       const sent = await installMocks(page);
       await open(page);
       await page.locator('button[title="Reply"]:visible').first().click();
       const box = page.getByPlaceholder("Write your reply…");
+      await page.route("**/api/email/drafts", async (r) => {
+        await new Promise((go) => setTimeout(go, 1500));
+        await r.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+      });
+      const saving = page.waitForRequest("**/api/email/drafts");
       await box.fill("Reply to A");
+      await saving;
       const button = page.getByRole("button", { name: "Send", exact: true }).first();
       const target = press === "click" ? button : box;
       const presses = await target.evaluate((el, how) => new Promise<number>((done) => {
         const tasks = new MessageChannel();
-        const end = performance.now() + 4000;
+        const end = performance.now() + 8000;
         let n = 0;
         tasks.port1.onmessage = () => {
           if (!el.isConnected || performance.now() > end) return done(n);
@@ -190,8 +197,9 @@ test.describe("The direct send and its 5 seconds", () => {
     await expect(notice).toBeVisible();
     await page.route("**/api/email/sync", (r) =>
       r.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ detail: "No mail server" }) }));
-    await page.locator('button[title="Refresh"]:visible').first().dispatchEvent("click");
+    await page.getByRole("button", { name: /^Refresh/ }).first().dispatchEvent("click");
     await expect(notice).toContainText("No mail server");
     await expect(notice).toContainText("The message is in Drafts.");
+    await page.screenshot({ path: test.info().outputPath("notice.png") });
   });
 });
