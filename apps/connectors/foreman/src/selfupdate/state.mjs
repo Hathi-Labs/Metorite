@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeJson } from '../store.mjs';
 import { compareVersions } from './check.mjs';
-import { nextSwap, nextWait, there } from './guard.mjs';
+import { json, nextSwap, nextWait, there } from './guard.mjs';
 
 const MIN = 60 * 1000;
 /** Two looks are at least this far apart. It is also the first wait after a failed look. */
@@ -23,9 +23,11 @@ export const DAY_MS = 24 * 60 * MIN;
  * `waits` is the time since when a ready program waits for a quiet moment. `returns` counts the returns of one version
  * that did not refuse it. `trial` is the last trial, also after its end. `count` and `screen` are the work that the
  * watcher does after it. `by` is the old watcher: a process id and a start time. `at` is the time of the swap, and `home`
- * and `limit` are for a new guard. `swaps` is the wait of the swap alone: a good look does not clear it (U20).
- * @typedef {{id:string,version:string,from:string,by:string,at:number,home:string,limit:number,service:string,outcome:null|'proven'|'back'|'stays'|'closed',why?:string,refuse?:boolean,count?:boolean,screen?:boolean,hung?:string|null}} Trial
- * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null,waits?:number|null,returns?:{version:string,n:number}|null,swaps?:{version:string,n:number,next:number}|null,trial?:Trial|null}} State
+ * and `limit` are for a new guard. `swaps` is the wait of the swap alone: a good look does not clear it (U20). `boot` is
+ * the start of the PC of the old watcher, and `backAt` the time of a return. `pressed` is the last "Update now" that a
+ * look took, and `pressUsed` the last one that the swap took (U26). `last` is the answer of the last look, for the window.
+ * @typedef {{id:string,version:string,from:string,by:string,at:number,home:string,limit:number,service:string,outcome:null|'proven'|'back'|'stays'|'closed',why?:string,refuse?:boolean,count?:boolean,screen?:boolean,hung?:string|null,boot?:string,backAt?:number}} Trial
+ * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null,waits?:number|null,returns?:{version:string,n:number}|null,swaps?:{version:string,n:number,next:number}|null,pressed?:number|null,pressUsed?:number|null,last?:{why:string,version:string|null}|null,trial?:Trial|null}} State
  */
 
 /** @type {State} */
@@ -35,7 +37,7 @@ const FIRST = { v: 1, floor: null, date: null, refused: [], phase: 'none', lastL
 export function places(base) {
   if (typeof base !== 'string' || !path.isAbsolute(base)) throw new Error('An update of Foreman needs the folder that holds its program.');
   const dir = path.join(base, 'update');
-  return { app: path.join(base, 'app'), next: path.join(base, 'app.new'), old: path.join(base, 'app.old'), dir, lock: path.join(dir, 'lock'), guard: path.join(dir, 'guard'), proof: path.join(dir, 'proof.json'), state: path.join(dir, 'state.json'), manifest: path.join(dir, 'update.json'), signature: path.join(dir, 'update.json.sig') };
+  return { app: path.join(base, 'app'), next: path.join(base, 'app.new'), old: path.join(base, 'app.old'), dir, lock: path.join(dir, 'lock'), guard: path.join(dir, 'guard'), proof: path.join(dir, 'proof.json'), state: path.join(dir, 'state.json'), manifest: path.join(dir, 'update.json'), signature: path.join(dir, 'update.json.sig'), press: path.join(dir, 'press.json') };
 }
 
 /** @param {unknown} v */
@@ -69,6 +71,9 @@ export function saveState(base, was, change) {
   return next;
 }
 
+/** The time of the last "Update now" of a person, or null. It has its own file, because only the watcher writes the state (U15). @param {string} base @returns {number|null} */
+export const readPress = (base) => { const p = json(places(base).press); return p?.v === 1 && Number.isFinite(p.at) ? p.at : null; };
+
 /** The wait before the next try: 10 minutes, then two times as long at each failure, to 24 hours at most. @param {number} failures */
 export const waitMs = nextWait;
 
@@ -89,11 +94,12 @@ export function closeTrial(base, s, now = Date.now()) {
 
 /**
  * Is it time to look? `hint` is a version above our own, or null. A time that a wrong clock wrote does not count for more
- * than its wait.
- * @param {State} s @param {string|null} hint @param {number} now
+ * than its wait. A press of a person skips each wait, one time (U26).
+ * @param {State} s @param {string|null} hint @param {number} now @param {number|null} [press]
  */
-export function due(s, hint, now) {
+export function due(s, hint, now, press = null) {
   if (s.phase === 'trial') return false;
+  if (press !== null && press !== s.pressed) return true;
   const since = s.lastLook === null ? Infinity : Math.abs(now - s.lastLook);
   if (since < GAP_MS) return false;
   if (s.nextTry !== null) return s.nextTry <= now || s.nextTry - now > DAY_MS;

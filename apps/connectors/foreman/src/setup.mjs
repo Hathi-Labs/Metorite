@@ -20,7 +20,7 @@ import { COMMAND_FILE, INSTALL, connectionFile, connectionInfo, forgetConnection
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
 import { freeLabel } from './bindings.mjs';
-import { inAgent, withoutTokens } from './safety.mjs';
+import { inAgent, overlaps, withoutTokens } from './safety.mjs';
 import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
 import { aside } from './selfupdate/guard.mjs';
@@ -158,6 +158,10 @@ function typedFolder(c, text) {
 
 const yes = (/** @type {string|null} */ t) => /^y(es)?$/i.test((t || '').trim());
 const TRIES = 3;
+/** The real path that a folder will have: the real path of its nearest folder that is there, and the rest. @param {string} p @returns {string} */
+function futureReal(p) {
+  try { return fs.realpathSync.native(p); } catch { const up = path.dirname(p); return up === p ? p : path.join(futureReal(up), path.basename(p)); }
+}
 
 /**
  * Ask the folder and the command right, here on the machine (FORGE-8f). Metorite never chooses them.
@@ -171,6 +175,9 @@ async function chooseFolder(c, projectId, allow) {
     // This prompt shows what a person types, and the folder goes into an argument. So a code goes no further.
     if (/mbt_/i.test(text)) { c.say('That is a setup code and not a folder, and this terminal shows it now. Revoke this machine in Metorite, under Integrations, AI agents, and set it up again.'); return; }
     const folder = typedFolder(c, text);
+    // The program is not there yet at a first install, so `allow` cannot see it. The next start would then stop with each agent.
+    const base = futureReal(c.base);
+    if (!fs.existsSync(c.base) && overlaps(futureReal(folder), base)) { c.say(`Choose a project folder that does not hold "${base}" and is not inside it, because Foreman and its updates will live there.`); continue; }
     const answer = await c.line('May agents run commands there too, such as tests? If not, they can only edit files. Type y for yes, or press Enter for no: ');
     if (answer === null) return;
     // A binding keeps an old right to run commands, so a "no" takes it away first.
