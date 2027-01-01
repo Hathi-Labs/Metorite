@@ -881,8 +881,9 @@ def test_r8_the_card_names_the_lines_that_a_role_writes_with_a_job(roles) -> Non
 
 def test_r8_no_role_runs_a_logic_action(roles, monkeypatch) -> None:
     """``books`` is written by a logic module alone. The door refuses each logic action of a member
-    who does not own the app, with each role. So "Cannot change records" is true. Mutation: let
-    ``_switched_refusal`` pass a viewer -> the door runs the module -> red."""
+    who does not own the app, with each role. So "Cannot change records" is true. The door has
+    two guards (``_switched_refusal`` and ``_other_source``). Mutation: drop both -> the code is
+    another one -> red."""
     from gateway.studio import logic
 
     from tests.unit.test_studio_append_only_r8 import _poster
