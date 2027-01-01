@@ -1370,6 +1370,16 @@ def _clean_recipients(value: Any) -> dict[str, list[str]]:
     return out
 
 
+def _excerpt(value: Any) -> str:
+    """The excerpt of the mail that the card answers. A newsletter fills its first
+    line with hidden characters, so here they go, with no sign. The excerpt is no
+    part of the act."""
+    from acb_skills.hidden_text import strip_hidden
+
+    text = _re.sub("[\u2028\u2029]", " ", strip_hidden(str(value or "")))
+    return _card_seen(text).strip()[:_REPLY_EXCERPT_MAX]
+
+
 def clean_reply_form(form: dict | None) -> dict | None:
     """The reply form of a card, checked and clipped, or None for no form.
 
@@ -1415,7 +1425,7 @@ def clean_reply_form(form: dict | None) -> dict | None:
             "from": _clip_line(original.get("from")),
             "subject": _clip_line(original.get("subject")),
             "received": _clip_line(original.get("received"), 64),
-            "excerpt": _card_seen(original.get("excerpt")).strip()[:_REPLY_EXCERPT_MAX],
+            "excerpt": _excerpt(original.get("excerpt")),
         },
         "recipients": {"reply": reply, "reply_all": reply_all},
         "reply_all": form.get("reply_all") is True,
@@ -1608,7 +1618,7 @@ def _new_mail_changed(value: Any) -> dict:
             if (not isinstance(items, list) or len(items) > MAX_REPLY_RECIPIENTS
                     or not all(isinstance(a, str) and 0 < len(a) <= 320 for a in items)):
                 raise ValueError(f"a new-mail form names {name} {side} as a list of addresses")
-            lists[side] = list(items)
+            lists[side] = [_card_seen(a) for a in items]
         if lists["added"] or lists["removed"]:
             out[name] = lists
     return out

@@ -14,6 +14,8 @@ R7, each with the mutation that turns it red:
 * ``test_an_address_with_a_hidden_character_shows_no_card`` - drop the check in
   ``_clean_recipients``.
 * ``test_a_new_mail_*`` - drop the check of the subject, or ``_card_seen`` at the note.
+* ``test_the_filler_of_a_newsletter_*`` - use ``_card_seen`` alone in ``_excerpt``.
+* ``test_what_changed_*`` - drop ``_card_seen`` in ``_new_mail_changed``.
 * ``test_an_edit_form_with_a_hidden_character_is_no_form`` - drop the check in
   ``clean_task_edit_form``.
 * ``test_a_plan_form_with_a_hidden_character_is_no_form`` - drop it in
@@ -63,8 +65,27 @@ def test_a_reply_form_shows_the_sign_in_each_line(ch: str) -> None:
         original={k: bad for k in ("from", "subject", "received", "excerpt")}))
     assert form is not None and not holds_hidden(form)
     assert [form[k] for k in ("mailbox", "subject", "note")] == [good] * 3
-    assert form["notices"] == [good] and set(form["original"].values()) == {good}
+    assert form["notices"] == [good]
+    assert form["original"] == {"from": good, "subject": good, "received": good,
+                                "excerpt": "Pay 1,250"}
     assert form["marks"] == {"ravi@contoso.test": good}
+
+
+def test_the_filler_of_a_newsletter_shows_no_row_of_signs() -> None:
+    filler = (chr(0x34F) + chr(0x200C) + " ") * 50
+    original = {"excerpt": f"Sale now {filler}{chr(0x2028)}Buy"}
+    form = clean_reply_form(_reply(original=original))
+    assert form is not None and SEEN not in form["original"]["excerpt"]
+    assert form["original"]["excerpt"].split() == ["Sale", "now", "Buy"]
+
+
+@HIDDEN
+def test_what_changed_on_a_new_mail_shows_the_sign(ch: str) -> None:
+    bad = f"ravi@{ch}contoso.test"
+    form = clean_reply_form(_reply(
+        kind="new", changed={"cc": {"added": ["a@contoso.test"], "removed": [bad]}}, revises="a" * 32, draft=2))
+    assert form is not None and not holds_hidden(form)
+    assert form["changed"]["cc"] == {"added": ["a@contoso.test"], "removed": [bad.replace(ch, SEEN)]}
 
 
 @HIDDEN

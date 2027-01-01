@@ -336,6 +336,22 @@ def _addresses(value: Any) -> list[str]:
     return [a for a in (_address(v) for v in (value or [])) if a]
 
 
+def _showable(addrs: Sequence[str]) -> list[str]:
+    """The addresses that a card can show as they are (``held_card.address_problem``,
+    task 7477). Any sender can write an address with a hidden character. It must not
+    turn the card around, and it must not stop the whole reply."""
+    from acb_skills.held_card import address_problem
+
+    return [a for a in addrs if not address_problem(a)]
+
+
+#: The refusal of a mail whose own answer address no card can show. It is never left
+#: out in silence, because the reply would then go to somebody else.
+ANSWER_ADDRESS_REFUSED = (
+    "The address that this mail asks you to answer holds a hidden character or a space, so "
+    "no card can show it. Nothing was written. Check the sender before you answer.")
+
+
 def _unique(addrs: Iterable[str], skip: set[str]) -> list[str]:
     """*addrs* in order, each once, less each address in *skip*. The
     compare is lower case, and *skip* grows with each kept address."""
@@ -453,8 +469,10 @@ class _Mail:
         self.subject = row.subject or ""
         self.sender = _address(frm)
         self.sender_name = str((frm or {}).get("name") or "").strip()
-        self.to = _addresses(row.to_addresses)
-        self.cc = _addresses(row.cc_addresses)
+        to, cc = _addresses(row.to_addresses), _addresses(row.cc_addresses)
+        self.to, self.cc = _showable(to), _showable(cc)
+        #: The addresses that no card can show. :meth:`reply_to_notices` names the count.
+        self.left_out = len(to) + len(cc) - len(self.to) - len(self.cc)
         self.reply_to = reply_to
         self.own = set(me.self_addresses) | ({me.address.lower()} if me.address else set())
         self.mailbox = _mailbox_text(me.label, me.address)
@@ -498,10 +516,16 @@ class _Mail:
         A Reply-To can send a reply to a stranger, so each card that shows
         such a reply says it (review of #1191, P2)."""
         sender = self.sender.lower()
+        out = []
         if self.reply_to and sender and [a.lower() for a in self.reply_to] != [sender]:
-            return [f"Reply goes to {', '.join(self.reply_to)}, not to the sender "
-                    f"{self.sender}."]
-        return []
+            out.append(f"Reply goes to {', '.join(self.reply_to)}, not to the sender "
+                       f"{self.sender}.")
+        if self.left_out:
+            one = self.left_out == 1
+            out.append(f"{self.left_out} address{'' if one else 'es'} of this conversation "
+                       f"hold{'s' if one else ''} a hidden character or a space, so "
+                       f"{'it gets' if one else 'they get'} no copy.")
+        return out
 
     def recipients(self, reply_all: bool) -> tuple[list[str], list[str]]:
         return derive_reply_recipients(
@@ -582,6 +606,10 @@ async def reply_card(
     all_to, all_cc = mail.recipients(True)
     if not reply_to:
         raise HTTPException(status_code=422, detail="This mail has no one to reply to.")
+    if len(_showable(all_to)) < len(all_to):
+        # Task 7477: To and Cc of the mail are clean here, so this is the sender or the
+        # Reply-To. Before the drafter, the record and the draft.
+        raise HTTPException(status_code=422, detail=ANSWER_ADDRESS_REFUSED)
     reply_all = (req.reply_all if req.reply_all is not None
                  else auto_reply_all(reply_to, reply_cc, all_to, all_cc))
     # The chat agreed a text with the member: the card shows that text, and
@@ -1118,7 +1146,11 @@ async def _draft_people(mail: Any) -> tuple[list[str], list[str]]:
         return [], []
     if row is None:
         return [], []
-    return _addresses(row.cc_addresses), _addresses(row.bcc_addresses)
+    cc, bcc = _addresses(row.cc_addresses), _addresses(row.bcc_addresses)
+    shown = _showable(cc), _showable(bcc)
+    if gone := len(cc) + len(bcc) - len(shown[0]) - len(shown[1]):
+        mail.left_out = getattr(mail, "left_out", 0) + gone
+    return shown
 
 
 #: The fewest Sent mails with the same Cc that make the colleague usual.
