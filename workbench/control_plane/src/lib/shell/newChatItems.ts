@@ -13,6 +13,7 @@
  */
 import type { ChatSession } from "@/lib/sessions";
 
+import { cardReason, cardTitle } from "./chatAsk";
 import { drawnActs, type FeedAct, type FeedAnswer, type FeedApp, type FeedCard, isAskAgainAct, isAskExpiredCard } from "./feed";
 
 /** The rows that the list draws, at most. The count says the rest. */
@@ -76,7 +77,7 @@ function itemOf(card: FeedCard): NewChatItem {
   const href = card.href || card.acts.find((a) => a.way === "open")?.href || "";
   const act = drawnActs(card).find(isAskAgainAct);
   return {
-    signalId: card.signal_id, app: card.app, title: card.title, why: card.why, href, sessionId: chatOf(card, href),
+    signalId: card.signal_id, app: card.app, title: cardTitle(card), why: cardReason(card), href, sessionId: chatOf(card, href),
     ...(act ? { askAgain: { card, act } } : {}),
   };
 }

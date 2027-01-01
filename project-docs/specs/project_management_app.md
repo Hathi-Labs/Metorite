@@ -17,7 +17,9 @@
 > 🟢 **LOG-1 BUILT 2026-12-30** (§3.8a.9, §3.8a.10, task 7213). It shows the project history that is already saved.
 > It has no migration, and it is dark behind `PROJECTS_HISTORY_ORGS`. LOG-2 is on main (PR 5479).
 > 🟢 **LOG-3 BUILT 2026-12-31, not merged** (§3.8a.3, §3.8a.5, task 7215, migration 915). The database saves each change of a
-> project and of its sharing. It must merge after LOG-2 is live. LOG-4 to LOG-8 are open.
+> project and of its sharing. It must merge after LOG-2 is live. LOG-5 to LOG-8 are open.
+> 🟢 **LOG-4 BUILT 2026-12-31, not merged** (§3.8a.5, task 7216, migration 923). The database saves each change of a task and
+> of its people. `scripts/pm_change_log.py` reads the log. It must merge after LOG-3.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
@@ -617,7 +619,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 ### 3.8a The change log: who changed a project or a task, kept for one year (LOG, task 7162, 2026-12-29)
 
-**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-1 (dark) and LOG-2 are built (2026-12-30), and LOG-3 is built (2026-12-31). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
+**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-1 (dark) and LOG-2 are built (2026-12-30), and LOG-3 and LOG-4 are built (2026-12-31). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
 
 **Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
 
@@ -666,7 +668,7 @@ One new table, in a migration at the next free number. It takes the shape of the
 
 **The indexes.** `(organization_id, task_id, seq)`, `(organization_id, project_id, seq)`, `(organization_id, at)`, and `(organization_id, at)` for the delete rows only.
 
-**The write right.** Only the trigger function `pm_change_log_write` (new) writes the table. No route, tool or script inserts a row. The function runs with the rights of the writer, as migration 168 does.
+**The write right.** Only the trigger functions `pm_change_log_write` and `pm_change_log_write_task` (LOG-4) write the table. No route, tool or script inserts a row. The function runs with the rights of the writer, as migration 168 does.
 
 **A row never changes.** The trigger `pm_change_log_guard` (new) refuses each UPDATE. It refuses a DELETE of a row younger than 365 days, unless the organization itself is gone.
 
@@ -692,12 +694,17 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 
 1. **Create and change.** Two `AFTER` triggers, one for INSERT and one for UPDATE, run once for each statement. Each reads its rows as a set, and it writes all log rows with one INSERT. Postgres refuses one trigger for both events here. So a tag delete over 500 tasks adds one INSERT, and not 500. The bulk door writes task by task, so it gets one small INSERT for each write, and no new round trip.
 2. **Delete.** One `BEFORE DELETE` trigger for each row writes the full row. The task row also carries its assignees, and the project row carries its grants. The database removes those children by itself after that. The trigger of a child looks for its parent row first. A missing parent means a cascade, so the trigger writes nothing. A parent that is still there means a direct unassign or a direct revoke, so it writes a row. This rule is for a grant and an assignee only. A subproject always writes its own `delete` row, because LOG-4 reads it. Migration 168 measured the same fact for an organization. The project row also carries its statuses and types from LOG-4, because the database removes them before the tasks. The task trigger reads each label from its own table first, by `status_id` and `type_id`. If that row is gone, it finds the id in the statuses and types of any project `delete` row with the same `tx_id`. A subproject often uses the statuses of a parent, so the row of its own project is not enough. A shared row never takes a label from a private project row. LOG-5 adds the epic contract and the repeat rule to the task row, and the fields and tags to the project row. A link still writes its row when one of its two tasks stays.
-3. **Why before.** A project delete removes its tasks. At that moment the project row is gone, so a task trigger cannot read it. The project has its `delete` row already, with the same `tx_id`, and the task trigger reads the name and the privacy there. An older row of the project is never the source.
+3. **Why before.** A project delete removes its tasks. The project of a task is usually gone at that moment. In a tree of three levels, the project of the lowest level can still be live. So the task trigger reads the live project first. If it finds none, it reads the name and the privacy in the `delete` row with the same `tx_id`. An older row of the project is never the source.
 4. **The last state is the `delete` row.** In a delete of an archived tree, the database can empty `archived_root_id` of a project before it deletes that project. The `change` row of that update can have a higher `seq` than the `delete` row. So LOG-4 and LOG-6 read the `delete` row, and never the newest row.
 5. **With the change, or not at all.** The log row is in the transaction of the change. A change that rolls back leaves no log row, and a change that commits always has one.
 6. **It must not stop a normal write.** The function shortens each long value. An actor over 320 characters is cut, and a channel that is not empty and not known becomes `app`. An empty channel is `direct`. The table has no size CHECK.
 7. **An organization delete** writes no row. The function stops when the `organization` row is gone, as in migration 168.
 8. **The off switch.** The write has no flag, because the database cannot read our flags and a direct fix must be saved too. If a trigger breaks writes, the operator runs `ALTER TABLE <table> DISABLE TRIGGER <name>`. The migration file names each statement.
+9. **Two updates of one task in one statement.** A delete can empty two references of one task that stays, such as its parent and its duplicate. The trigger then sees both versions together. It removes the step in between, and it writes one row for the full change.
+10. **A subtask.** When only the parent task goes, the subtask stays. It gets a `change` row, because its parent is now empty.
+11. **The people.** A row of `pm_task_assignees` has the entity `assignee`, and `entity_key` holds the person. `entity_id` is empty. A `became_shared` row of a task also holds its people, because the team did not see the earlier rows.
+12. **A move.** The row holds the labels of the place where the task is after the act. The columns hold the old and the new ids of the project and the status.
+13. **A repeat.** The next task of a repeat rule has the actor and the channel of the person who closed the last one.
 
 #### 3.8a.6 What the log saves, and what it leaves out
 
@@ -706,6 +713,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - **Left out of the other tables:** `updated_at`, `position` and the ClickUp sync columns. On `pm_projects` those are `clickup_id` and `clickup_kind`.
 - An update that changes only left-out columns writes no row. A comment moves only `updated_at`, so it writes none.
 - **Secrets.** No logged table has a credential column, and no such column may be added to the log. The log cannot see a password that a person types in a task. That text is in the log for a year, as it was in the task.
+- **An approval card of a workflow is a task.** So the log keeps the text of the card, with each record value that the card shows. The card is a private task of the owner of the workflow, so its row is private and no screen shows it. The row stays for a year, also after a delete of the card.
 - **Size.** A text value keeps its first 100,000 characters. A JSON value over 100,000 characters keeps its keys only. `cut` names the column and its full length.
 - **The reduced copy of production.** `infra/staging/minimise.sql` empties `pm_change_log` before its first delete and again before its token check. Without that, one token in a task text stops the nightly export.
 
@@ -782,7 +790,7 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 - **A member purge** keeps the rows. "Purge the person, keep their work" is the rule (`colleague_onboarding.md`), and a purge deletes no `pm_` row (D63). LOG-3 adds the count to `_PURGE_KEEPS` and to its twin in `packages/acb_skills/acb_skills/org_admin_more_tools.py`. The count leaves out private rows, and the text says so.
 - **An erasure request.** No rule in the repo erases one person from `pm_` rows today. This section adds none. A row can hold a person's text for a year, and backups keep their own time (`backup_and_restore.md`).
 - **A data export.** No export of one organization exists yet (`saas_multitenancy.md`). When it is built, it must leave out private log rows, because an admin receives the file.
-- **The script.** `scripts/pm_change_log.py` (new, LOG-4) prints the story of one task or project by id, and the newest deletes of one organization. It only reads. It prints no private row unless the person gives `--private`. It asks for `--org` and `--reason`, and it refuses to run without them. Each run writes one line to the journal of the box: the login, the organization, the id, the reason and the `--private` choice. That line holds no task text.
+- **The script.** `scripts/pm_change_log.py` (new, LOG-4) prints the story of one task or project by id, and the newest deletes of one organization. It only reads. It prints no private row unless the person gives `--private`. It asks for `--org` (the id of the organization) and `--reason`, and it refuses to run without them. It also refuses when the box has no journal. Each run writes one line to the journal of the box: the login, the organization, the id, the reason and the `--private` choice. That line holds no task text.
 - **D64.5 stands.** No Metorite staff role and no console page reads the log. On an organization of a customer, a person runs the script only when the owner asks for it. Each demo uses a test project of our own organization.
 
 #### 3.8a.12 The slices
@@ -804,7 +812,7 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 - **LOG-2.** Two requests on one pooled connection never share an actor. A job, a chat write, an agent write and a dispatched run each give the right pair. A task delete fills `deleted_by`. The count of statements for each session does not change.
 - **LOG-3.** A create, a rename, a new lead, a Share, an automatic grant, a move and a delete each write one row. A rollback writes none. A direct SQL change reads `direct`, also on a connection that ran a tenant session before. An UPDATE of the log fails. An organization can still be deleted. The export of `minimise.sql` passes with a token in a logged text. "One row" means one row for each changed row of each statement. So a move to the top level can write two rows, because `move_node` sends two updates. A delete of an archived tree can also write a `change` row for `archived_root_id`, which the database empties.
 - **LOG-3, privacy.** A personal project, a sealed project and their grants give private rows. The app role writes them with no error, and it reads none of them. A project that becomes private, or shared, gives the two rows of §3.8a.7. The shared row names nothing private.
-- **LOG-4.** Deleting a project with 3 levels keeps each task with its text, its people and its project name. Each task keeps its status name and its type name, also when a parent project owns them, and when only a subproject is deleted. An import discard does too. A comment writes no row. A tag delete over 500 tasks adds one INSERT. A bulk edit of 500 tasks and an import of 2,000 tasks each take at most 20% longer than before, for the whole request. If one takes longer, the builder stops and reports the numbers on the task before the merge.
+- **LOG-4.** Deleting a project with 3 levels keeps each task with its text, its people and its project name. Each task keeps its status name and its type name, also when a parent project owns them, and when only a subproject is deleted. An import discard does too. A comment writes no row. A tag delete over 500 tasks adds one INSERT. A bulk edit of 500 tasks and an import of 2,000 tasks each take at most 20% longer than before, for the whole request. If one takes longer, the builder stops and reports the numbers on the task before the merge. The method: one database, with the old code and the new code in turn, and the pairs compared. The suite holds no clock limit, because the load of the box moves the time. The time of a project delete grows in a straight line with its tasks. The index `idx_pm_change_log_gone_projects` (migration 923) holds that.
 - **LOG-4, privacy.** Each case of §3.8a.7 holds after the project is gone: a private delete, a project cascade, both moves and a missing project. The app role creates, changes and deletes a private task with no error, and then it reads no row of that task. A sealed tree counts as private. A direct unassign writes a row, and a cascade writes no second row.
 - **LOG-5.** A change of an organization-wide tag is a shared row. A tag rename over 40 tasks writes one tag row and 40 task rows with one `tx_id`. A status delete shows where each task went.
 - **LOG-6.** An admin finds a deleted shared task and its deleter. A member gets 403. A private task, a task of another organization and an unknown id give the same 404. An agent gets 404.

@@ -643,6 +643,29 @@ def mcp_tools_hint_enabled() -> bool:
     return bool(get_settings().agent_mcp_tools_hint_enabled)
 
 
+#: WS-55 EA-7a (spec §15). The numbers of the request counts on
+#: ``/oauth/token`` and ``/oauth/revoke``. Each route has its own count of a
+#: source, with the same numbers. An IPv6 source is its /64. A client refreshes
+#: about once an hour, so one source has room for a whole office behind one
+#: address, and for the agents of one vendor.
+OAUTH_LIMIT_SOURCE_PER_MINUTE = 3_000
+OAUTH_LIMIT_SOURCE_PER_HOUR = 30_000
+#: The requests of one IPv6 /48, the network of one site, in one minute.
+OAUTH_LIMIT_SITE_PER_MINUTE = 4 * OAUTH_LIMIT_SOURCE_PER_MINUTE
+#: The count of all sources is for the operator: past this number in one
+#: minute, the edge logs one line.
+OAUTH_ALARM_ALL_PER_MINUTE = 9_000
+
+
+def oauth_limit_enabled() -> bool:
+    """True when ``agent_oauth_limit_enabled`` is on (EA-7a, spec §15).
+
+    The ONE reader of the setting. ``agent_edge.oauth_limit`` and
+    ``agent_edge.oauth_turn`` call it, and nothing else does.
+    """
+    return bool(get_settings().agent_oauth_limit_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
