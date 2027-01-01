@@ -36,6 +36,8 @@ describe("(4) one sentence for each section", () => {
   it("the panels read the hints and hold no copy", () => {
     for (const [key, hint] of Object.entries(PANEL_HINTS)) {
       if (key === "finished") continue;
+      // EM-13a: this panel opens with the answer, so it has no hint line.
+      if (key === "milestones") continue;
       expect(panels).toContain(`PANEL_HINTS.${key}`);
       expect(panels).not.toContain(`"${hint}"`);
     }

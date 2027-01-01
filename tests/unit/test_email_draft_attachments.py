@@ -45,6 +45,10 @@ async def test_update_draft_uploads_attachments() -> None:
     client = AsyncMock()
     client.patch.return_value = _resp()
     client.post.return_value = _resp()
+    listed = _resp()
+    listed.status_code = 200
+    listed.json = lambda: {"value": []}  # task 7315: the draft holds no file
+    client.get.return_value = listed
     p._http = client
     await p.update_draft(
         "draft-1", body_text="hi",

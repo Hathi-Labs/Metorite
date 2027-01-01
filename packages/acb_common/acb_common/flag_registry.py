@@ -334,9 +334,14 @@ class FlagRegistry(BaseSettings):
     # between them, or `*`. Default empty means NO organization (fail closed).
     # The registry is deployment-wide, a register clones a repo with the
     # operator's GITHUB_TOKEN, and its code runs inside the shared gateway. So
-    # only the platform operator's organization belongs here. The one reader
-    # is `gateway.routes.agent._require_registry_operator`. Fence:
-    # tests/unit/test_agent_registry_operator_only.py.
+    # only the platform operator's organization belongs here. The one parse
+    # is `acb_auth.agent_operator.registry_operator_orgs`.
+    # ⚠️ Exactly ONE id also names the org that owns the deployment
+    # `agents.json` (`_agents_file_org`), and the org of each agent run that a
+    # signed webhook starts. With `*`, or with a second id, the file has no
+    # owner and no webhook starts an agent (task 6833). Fences:
+    # tests/unit/test_agent_registry_operator_only.py and
+    # tests/unit/test_webhook_run_org.py.
     agent_registry_orgs: str = ""
 
     # SW-34a (agent_coordination.md SW-34a, external_agent_access.md §9.3): the
@@ -3262,6 +3267,17 @@ class FlagRegistry(BaseSettings):
     # billed to the org (`work_plan.md` §6). Fence:
     # tests/unit/test_decide_seam.py.
     projects_decide_orgs: str = ""
+
+    # ── Deleted work (WS-39 LOG-6, project_management_app.md §3.8a.9) ──────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /projects/deleted` and `GET /projects/deleted/
+    # {kind}/{item_id}` answer 404, and the chat tool says that the feature is
+    # off. On, an admin of the org looks up deleted projects and tasks. The one
+    # reader is `gateway.routes.projects.change_log.lookup_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_deleted_work_r8.py.
+    projects_deleted_lookup_orgs: str = ""
 
     # ── The Goals of Projects (WS-39 WM-5, task 984) ───────────────────────
     #

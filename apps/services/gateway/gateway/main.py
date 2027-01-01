@@ -727,6 +727,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
     try:
+        # The year of the change log of projects registers its prune hook at import
+        # (WS-39 LOG-8, gateway/change_log_prune.py). Its own try, as above.
+        from gateway import change_log_prune as _change_log_prune  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.change_log_prune_skipped", error=type(exc).__name__)
+    try:
         # The retention of the work log of agent sessions registers its prune
         # hook at import (SRV-5a, gateway/agent_log_prune.py). Its own try.
         from gateway import agent_log_prune as _agent_log_prune  # noqa: F401

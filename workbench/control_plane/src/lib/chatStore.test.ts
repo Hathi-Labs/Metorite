@@ -21,7 +21,7 @@ import {
   getCardLog,
   noteCardEvent,
   paceSession,
-  REPLAY_PACE_MS,
+  REDRAW_PACE_MS,
   subscribeSession,
   getSessionAgent,
   getSessionState,
@@ -112,7 +112,7 @@ describe("the agent of a session", () => {
   });
 });
 
-describe("a replay draws the chat at a pace (task 6032)", () => {
+describe("a stream draws the chat at a pace (tasks 6032 and 7386)", () => {
   const heard = (id: string) => {
     let n = 0;
     const stop = subscribeSession(id, () => { n += 1; });
@@ -130,10 +130,10 @@ describe("a replay draws the chat at a pace (task 6032)", () => {
       write("pace-1", 2000);
       expect(h.count()).toBe(0);
       expect(getSessionState("pace-1").lastEventId).toBe("e1999");
-      vi.advanceTimersByTime(REPLAY_PACE_MS);
+      vi.advanceTimersByTime(REDRAW_PACE_MS);
       expect(h.count()).toBe(1);
       write("pace-1", 2000);
-      vi.advanceTimersByTime(REPLAY_PACE_MS);
+      vi.advanceTimersByTime(REDRAW_PACE_MS);
       expect(h.count()).toBe(2);
       release();
       h.stop();
@@ -155,7 +155,7 @@ describe("a replay draws the chat at a pace (task 6032)", () => {
       expect(h.count()).toBe(before + 1);
       setSessionState("pace-5", (p) => ({ ...p, error: "no" }));
       expect(h.count()).toBe(before + 2);
-      vi.advanceTimersByTime(REPLAY_PACE_MS * 2);
+      vi.advanceTimersByTime(REDRAW_PACE_MS * 2);
       expect(h.count()).toBe(before + 2);
       release();
       expect(h.count()).toBe(before + 2);
@@ -173,7 +173,7 @@ describe("a replay draws the chat at a pace (task 6032)", () => {
       expect(h.count()).toBe(1);
       write("pace-2", 3);
       expect(h.count()).toBe(4);
-      vi.advanceTimersByTime(REPLAY_PACE_MS * 2);
+      vi.advanceTimersByTime(REDRAW_PACE_MS * 2);
       expect(h.count()).toBe(4);
       h.stop();
     } finally { vi.useRealTimers(); }
@@ -199,11 +199,36 @@ describe("a replay draws the chat at a pace (task 6032)", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("the replay loop of the chat holds the pace, and gives it back in its finally", () => {
+  it("the text keeps coming while the pieces never pause", () => {
+    // A timer that starts again at each piece would hide the text until the end.
+    vi.useFakeTimers();
+    try {
+      const drawn: number[] = [];
+      const off = subscribeSession("pace-7", () => drawn.push(Date.now()));
+      const release = paceSession("pace-7");
+      for (let i = 0; i < 100; i += 1) {
+        setSessionState("pace-7", (prev) => ({ ...prev, messages: [...prev.messages] }));
+        vi.advanceTimersByTime(10);
+      }
+      const gaps = drawn.slice(1).map((at, i) => at - drawn[i]);
+      expect(drawn.length).toBeGreaterThanOrEqual(10);
+      expect(drawn.length).toBeLessThanOrEqual(25);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(100);
+      release();
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the one reader of both stream loops holds the pace, and gives it back on each exit", () => {
     const src = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
-    const hold = src.indexOf("const releasePace = paceSession(threadId);");
-    expect(hold).toBeGreaterThan(0);
-    expect(src.slice(hold, hold + 200)).toMatch(/try \{\s+for await \(const evt of readSSEEvents\(/);
-    expect(src.slice(hold)).toMatch(/\} finally \{\s+releasePace\(\);/);
+    const from = src.indexOf("async function* readSSEEvents(");
+    const reader = src.slice(from, src.indexOf("\n}\n", from));
+    expect(reader).toMatch(/const releasePace = paceSession\(threadId\);\s+try \{\s+while \(true\)/);
+    expect(reader).toMatch(/\} finally \{\s+releasePace\(\);\s+\}$/);
+    expect(src.match(/for await \(const evt of readSSEEvents\(/g)).toHaveLength(2);
+    expect(src.match(/paceSession\(/g)).toHaveLength(1);
+    expect(src.match(/releasePace\(\)/g)).toHaveLength(1);
   });
 });

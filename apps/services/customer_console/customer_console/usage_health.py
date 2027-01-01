@@ -2,8 +2,8 @@
 
 Spec: ``project-docs/specs/operator_usage_analytics.md`` §4.4. This module is the ONE
 writer of ``usage_health_day`` and ``usage_health_report`` (migration 057). The door
-and the read are in ``main.py``. The key, the placement, the lock, the size of the body
-and the deadline are those of ``usage_days``.
+and the read are in ``main.py``. The key, the placement, the lock and the deadline are
+those of ``usage_days``. The size of the body is the default of ``body_limit``.
 
 🔴 **No person.** The box counts, and it sends counts of closed keys. A body with any
 other field or word gets 422, and the answer repeats nothing of it.

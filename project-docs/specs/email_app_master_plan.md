@@ -3699,7 +3699,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). 🔨 Slice 4c-3 (the context and the model of that draft) is BUILT on branch `em-t4a4-4c3` (task 599, 2027-01-01). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). 🔨 Slice 4e (an unsubscribe and the filters of a sender) is BUILT on branch `em-t4a4-4e` (task 599, 2027-01-01). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
@@ -3710,9 +3710,9 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4b | `upsert_draft`: the provider draft calls of a draft save | ✅ Merged |
 | 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | ✅ Merged |
 | 4c-2 | The reply draft of the chat: `_upsert_reply_draft`, and the SAVE step of its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft` | ✅ Merged |
-| 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | 🔨 Built |
+| 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | ✅ Merged |
 | 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
-| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, the mailto branch of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | Not built |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | 🔨 Built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -3965,6 +3965,58 @@ uv run pytest -q -rs tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_db_engine_seam.py
 uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_email_draft_reply_created.py
+```
+
+**Slice 4e, as built (2027-01-01).** An unsubscribe, the filters of a sender and the Rules screen hold no session at the mail provider or at the site of the sender. It has no migration and no flag.
+
+- **`unsubscribe_sender`.** The first block checks the member, reads the link and loads the mailbox for a `mailto:` link. Then it closes. The mail or the web request goes with no session open. A last block writes the status and archives the mail of the sender.
+- The web request of a one-click link held the session too. The plan did not name it. It goes to a site that the sender chose, so a slow site kept one connection of the pool.
+- **`_create_block_filter` and `_remove_block_filter`.** One block loads the mailbox. The sign-in and the filter call come after it. A last block writes the filter id, or clears it.
+- **`rule_policies`.** One block reads the settings and the senders of Metorite. A second block loads the mailbox. The list of the provider comes with no session open.
+- A rotated token is stored in each case, also after a failed call. Before, a failed filter call or a failed list lost it. An unsubscribe lost it only when its record failed.
+
+**The crash rule of an unsubscribe and of a filter.** The act comes first and its record after it. A record that gets no connection runs once more (`label_settle.once_more`), and the act does not.
+
+- **An unsubscribe.** When the record fails again, the answer is an error, as before. The sender still has the request. On the web page, a second click sends it again, and that does no harm. In a held chat the member needs a new card.
+- **A new filter.** A filter that no row names hides the mail of the sender for ever, because no code can find it to remove it. So the filter goes again when its id finds no place. The delete is one try, and the log names the filter id when it fails. An id finds no place when the write failed, when the row is gone, or when the member approved the sender during the call.
+- **A removed filter.** The clear names the id that went. A newer filter of the same sender keeps its id. Before, the clear removed it.
+
+**Slice 4e accepts when.** The tests are in `tests/unit/test_email_sender_filter_no_session_r8.py`.
+
+1. R8: the sign-in, the send, the web request and each filter call see zero open sessions. The pool has zero connections out. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good call, after a failed one and after a refused sign-in.
+3. The answers of `POST /email/unsubscribe` and `GET /email/rules/policies` keep each key and value. The address, the subject and the body of the unsubscribe mail do not change.
+4. R8: a refused sign-in makes the unsubscribe a block with the detail `auth-failed`. A sign-in with no answer does the same. The clear of a filter still runs. The Rules screen shows the part of Metorite, with `provider_rules_supported` false.
+5. R8: a filter with no place is deleted at the provider. The cases are an approved sender, a row that is gone, two tries with no connection, and another fault.
+6. R8: one busy moment after the act loses no record, and the act runs once. The background jobs of the unsubscribe are queued once.
+7. R8: a mailbox of another member or of another organization gives 404, with no sign-in and no web request.
+
+**Slice 4e does not do this.** Each point is as before the slice.
+
+- A process that stops between an act and its record loses the record. A new filter then stays with no id.
+- Two clicks at one time send two unsubscribe mails.
+- A removal with no sign-in clears the id, and the filter stays at the provider. Task 7467 owns this.
+- On Outlook, a second block of one sender makes a second filter. The new id replaces the old one, and the old filter stays. Task 7467 owns this too.
+- Both routes ask for the level `send`, and the mailbox of a provider call asks for `manage`. So a member with `send` on a shared mailbox gets 404 for a `mailto:` link. On the Rules screen that member sees no rule of the provider. Shared mailboxes are off.
+
+One case is new and rare. The record of a new filter lands, and the connection drops before the answer. The filter then goes, and the row still names it. So the screen counts one filter too many until the member approves the sender. No mail is lost, because the sync archives the mail of a blocked sender.
+
+The slice also adds three tests to slice 4c-3: what the member asks of the drafter, who gets the draft, and the log of a failed store.
+
+**Verify with** (slice 4e, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_unsubscribe.py tests/unit/test_email_request_jobs_tenancy.py \
+  tests/unit/test_held_unsubscribe.py tests/unit/test_held_card_writes.py \
+  tests/unit/test_email_agent_write_cards.py tests/unit/test_email_send_cards.py \
+  tests/unit/test_email_disconnect_order.py tests/unit/test_gmail_move_and_filters.py \
+  tests/unit/test_email_chat_parity.py tests/unit/test_email_notify_flag_r8.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py
 ```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
@@ -6290,6 +6342,13 @@ is the true size.
     error in `errors_out`. Before the fix, the rule made a draft with no file.
 12. **A file of 0 bytes (N7).** It goes in one POST, and a refusal raises with its name. A file with
     `content=None` raises, in place of the `or b""` at `outlook.py:953`.
+
+**A repeated save (task 7315 point 1, built 2026-12-31).** `update_draft` reads the files of
+the draft first. It adds only a file that no listed file matches by name and bytes, one for one.
+It deletes nothing. A refused read ends the save. In `upsert_draft`, a second save WITH files of
+one draft waits for the first, and answers 504 when the first still runs. Known limits: a file
+that Graph takes after the read goes up twice, and one more equal file added later is skipped.
+Fences: `test_outlook_draft_files_once.py` and the file-turn cases of `test_outlook_attachments.py`.
 
 **Non-goals.** No change to Gmail or IMAP. No change to the composer or to `drafts/send`. No change
 to the cut of 10 MiB in the Next proxy, which EM-G3c owns (§12.3.12 item 3). No change to

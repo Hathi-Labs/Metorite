@@ -1,0 +1,107 @@
+"""How the chat says the report section ``milestones`` (WS-39 EM-13a,
+``projects_reports.md`` §6.9).
+
+The gateway makes every word (``analytics_milestones.py``), so the chat, the
+app, the email and the download say one thing. This module only prints it.
+
+⚠️ A title and a name are text that a person wrote, and the answer, the summary
+and the details hold them. So the text for the model fences each whole string
+with ``data``. The card draws the same strings as cells.
+
+Fence: ``tests/unit/test_projects_report_milestones.py``.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
+from acb_common.paging import first_names
+
+from skill_projects.client import data
+
+SECTION = "milestones"
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _rows(part: dict[str, Any], key: str = "rows") -> list[dict[str, Any]]:
+    return [r for r in part.get(key) or [] if isinstance(r, dict)]
+
+
+def _plain(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _state(row: dict[str, Any]) -> str:
+    # No state: the date column says "No date", so this one stays empty.
+    return _plain(_dict(row.get("state")).get("word"))
+
+
+def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[str]], list[str]]]:
+    """``(heading, columns, cells, lines of the server)`` for each part."""
+    holds, changed, effort = (
+        _dict(section.get(k)) for k in ("holds_up", "changed", "effort"))
+    yield ("The plan", ["Milestone", "State", "Date", "Progress"], [
+        [_plain(r.get("title")), _state(r),
+         _plain(r.get("due_words"))
+         + (f", first {_plain(r['first_words'])}" if r.get("first_words") else ""),
+         _plain(r.get("progress"))]
+        for r in _rows(section, "milestones")], [_plain(x) for x in section.get("lines") or []])
+    yield ("What holds it up", ["Task", "Milestone", "Who", "When"], [
+        [_plain(r.get("title")), _plain(r.get("milestone_words")), _plain(r.get("owner")),
+         _plain(r.get("note"))]
+        for r in _rows(holds)], [_plain(x) for x in holds.get("lines") or []])
+    yield ("What changed", ["Milestone", "Change", "Detail"], [
+        [_plain(r.get("title")), _plain(r.get("text")),
+         ". ".join(_plain(r[k]) for k in ("span", "detail") if r.get(k))]
+        for r in _rows(changed)], [_plain(x) for x in changed.get("lines") or []])
+    said = [effort["line"]] if effort.get("line") else []
+    yield ("Where the effort went", ["Milestone", "Finished tasks"], [
+        [_plain(r.get("title")), str(r.get("count") or 0)] for r in _rows(effort)],
+        [_plain(x) for x in [*said, *(effort.get("lines") or [])]])
+
+
+def plan_lines(section: dict[str, Any]) -> list[str]:
+    """The section for the model: the answer first, then each part. It prints
+    each row. The gateway caps the parts and says what it left out."""
+    out = ["milestones:", f"  answer: {data(section.get('answer'))}"]
+    if section.get("summary"):
+        out.append(f"  summary: {data(section['summary'])}")
+    if not _rows(section, "milestones") and not section.get("hidden"):
+        return out
+    for heading, _, cells, lines in _parts(section):
+        out.append(f"  {heading}:")
+        out.extend("  - " + " · ".join(data(c) for c in row if c) for row in cells)
+        # The server's own words and counts. They hold no name.
+        out.extend(f"  {line}" for line in lines)
+    return out
+
+
+def table_lines(section: dict[str, Any]) -> list[str]:
+    """The server's own lines of each part. In a table they are notes, and not
+    rows, so a page of the rows never cuts or counts them."""
+    return [line for _, _, _, lines in _parts(section) for line in lines]
+
+
+def plan_tables(section: dict[str, Any], rows_max: int) -> list[dict[str, Any]]:
+    """The section as the tables of the card: the answer, then each part."""
+    said = [_plain(section.get(k)) for k in ("answer", "summary") if section.get(k)]
+    out = [{"title": "Project status", "columns": ["Answer"],
+            "rows": [{"cells": [line]} for line in said]}]
+    if not _rows(section, "milestones") and not section.get("hidden"):
+        return out
+    for heading, columns, cells, lines in _parts(section):
+        blank = [""] * (len(columns) - 1)
+        shown, rest = first_names(cells, rows_max)
+        if rest:
+            lines = [f"And {rest} more {'row' if rest == 1 else 'rows'}.", *lines]
+        out.append({"title": heading, "columns": columns, "rows": [
+            *({"cells": row} for row in shown),
+            *({"cells": [line, *blank]} for line in lines),
+        ]})
+    return [t for t in out if t["rows"]]
+
+
+__all__ = ["SECTION", "plan_lines", "plan_tables", "table_lines"]

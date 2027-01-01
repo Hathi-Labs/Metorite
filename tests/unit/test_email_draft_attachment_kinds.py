@@ -74,6 +74,9 @@ async def test_the_outlook_draft_gets_the_file(filename: str, mime: str) -> None
                          raise_for_status=lambda: None)
     client.post.return_value = ok
     client.patch.return_value = ok
+    # Task 7315: the draft holds no file yet.
+    client.get.return_value = SimpleNamespace(
+        status_code=200, headers={}, json=lambda: {"value": []})
     provider._http = client
     await provider.update_draft("d-1", body_text="b",
                                 attachments=_resolved(filename, mime))

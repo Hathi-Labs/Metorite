@@ -2,6 +2,7 @@
 
 import { SwitchingCover, useAccounts, useSwitchAccount } from "@/components/AccountSwitcher";
 import { ErrorCardView } from "@/components/ChatErrorCard";
+import { leaveFirst } from "@/lib/accountQuestion";
 import { isActiveAccount, pressSwitch, slotFor, type Accounts } from "@/lib/accountSwitch";
 import { OTHER_ACCOUNT_ACTIVE_WORDS, otherAccountSwitchWords, type RunErrorView } from "@/lib/runErrors";
 
@@ -21,7 +22,8 @@ import { OTHER_ACCOUNT_ACTIVE_WORDS, otherAccountSwitchWords, type RunErrorView 
  *
  * ⚠️ A press reads the accounts AGAIN before it switches (`pressSwitch`,
  * review of #1131). A switch in another tab can move an account to another
- * slot, so the slot read at mount can name the wrong account.
+ * slot, so the slot read at mount can name the wrong account. The question about
+ * unsaved text comes before that read, so the read is fresh when the switch starts.
  *
  * It draws nothing until the first read of the accounts answers, so the
  * line never jumps into a card. Its only hooks are the switcher's two, so a
@@ -44,7 +46,13 @@ export function OtherAccountNotice({ error, id, dismissKey }: { error: RunErrorV
         error={error}
         accounts={accounts}
         switchError={switchError}
-        onSwitch={() => void pressSwitch(error.raw, () => reload(false), pick)}
+        onSwitch={() =>
+          void leaveFirst(async () => {
+            const press = await pressSwitch(error.raw, () => reload(false), (target) => pick(target, { asked: true }));
+            // "busy": the first press still uses the "Leave". A switch that fails takes it back in `pick`.
+            return press !== "active" && press !== "signin";
+          })
+        }
         id={id}
         dismissKey={dismissKey}
       />

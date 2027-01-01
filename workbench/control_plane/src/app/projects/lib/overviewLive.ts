@@ -175,6 +175,7 @@ export function writeFiltersOpen(storage: () => SmallStorage | null, open: boole
  * difference). `reportsLiveOverview.test.ts` holds the two in step.
  */
 export const BODY_ORDER: readonly string[] = [
+  "milestones",
   "finished",
   "throughput",
   "outlook",

@@ -24,6 +24,7 @@ from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.workflows import (
     crud,
+    record_again,
     record_condition,
     record_loss,
     record_queue,
@@ -651,7 +652,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
 
     def test_a_match_that_meets_the_cap_at_the_gate_names_the_change(self, v, monkeypatch):  # noqa: F811
         """Two events at one time can pass the door together. The gate then ends the run,
-        and its row holds the three ids and no value."""
+        and its row holds the three ids and no value. The change waits again (BRAIN-5f-3c)."""
         app = v.intake[v.org_a]
         wid = _hear(v, _config(app))
         recs = [_write(v, app, "request", {"state": "Open"})[1] for _ in range(6)]
@@ -667,7 +668,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         assert _open(v, wid) == 5 and _skips(v, wid) == []
         [row] = base._all(v, "SELECT * FROM workflow_runs WHERE workflow_id = CAST(:wid AS uuid) "
                              "AND status = 'cancelled'", wid=wid)
-        assert record_write.CAP_REASON in row.error
+        assert row.error == record_again.FULL and len(_waiting(v, wid)) == 1
         assert (str(row.package_id), str(row.record_id), row.change_id) == (
             app[0], recs[5], wrote[2])
         assert "Shut" not in json.dumps(dict(row._mapping), default=str)
