@@ -32,7 +32,7 @@ import {
   type NextState,
   type NextStore,
 } from "../lib/quoteNext";
-import { dayText, NO_PRICE, sumText, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
+import { dayText, gstText, NO_PRICE, sumText, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
 import type { QuoteStore } from "../lib/quoteStore";
 import { recordHref } from "../lib/recordTasks";
 
@@ -226,12 +226,13 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
   );
 }
 
-const LABELS: Record<Changed, string> = { price: "Price for one", name: "Name", sku: "SKU", unit: "Unit", hsn_sac: "HSN" };
+const LABELS: Record<Changed, string> = { price: "Price for one", name: "Name", sku: "SKU", unit: "Unit", hsn_sac: "HSN", gst_bp: "GST rate" };
 
 function Row({ row, old, now }: { row: Difference; old: DraftSide; now: DraftSide }) {
   const value = (side: "old" | "now", what: Changed) => {
     const line = row[side];
     if (what === "price") return sumText(line.price, (side === "old" ? old : now).currency) || NO_PRICE;
+    if (what === "gst_bp") return gstText(line.gst_bp) || "None";
     return line[what] || "None";
   };
   return (

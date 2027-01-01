@@ -37,8 +37,11 @@ seven days before that Monday.
 **What it costs** (item 11). One request for each org and week, and
 :data:`MAX_TRIES` (3) at most in a week. The step adds one to ``tries`` in
 the row BEFORE each request goes out, in one statement that stops at the
-cap, so a request that fails still counts. The input is at most
-:data:`INPUT_CHARS` (8,000) characters, about 2,000 tokens, and the output
+cap, so a request that fails still counts. A refusal for credits (402) is
+the one exception (task 7289): no model ran, so :func:`return_try` gives that
+try back, and the digest comes after a top-up. The org then makes no digest
+request for 15 minutes (``acb_llm.decide_policy``, the area ``jobs.``). The
+input is at most :data:`INPUT_CHARS` (8,000) characters, about 2,000 tokens, and the output
 is :data:`MAX_TOKENS` (800) at most. So an org spends 3 requests at most,
 about 8,400 tokens, in one week.
 
@@ -602,6 +605,14 @@ _TRY_SQL = (
     "RETURNING tries"
 )
 
+#: The try of a request that the Router refused for credits goes back. Never
+#: under 0, and never on a week that holds a text.
+_RETURN_TRY_SQL = (
+    "UPDATE crm_digests SET tries = greatest(tries - 1, 0) "
+    "WHERE organization_id = CAST(:o AS uuid) AND week_start = :w AND body IS NULL "
+    "RETURNING tries"
+)
+
 _STORE_SQL = (
     "UPDATE crm_digests SET body = :b, request_id = :r, stored_at = now(), "
     "numbers = CAST(:n AS jsonb) "
@@ -629,6 +640,14 @@ async def reserve_try(org: str, week: Week, numbers: Mapping[str, Any]) -> int |
             "n": json.dumps(stored_numbers(week, numbers)),
         })).first()
     return None if row is None else int(row.tries)
+
+
+async def return_try(org: str, week: Week) -> int:
+    """Give back the try of a request that was refused for credits (402).
+    Answers the count that is left."""
+    async with tenant_session(org) as db:
+        row = (await db.execute(text(_RETURN_TRY_SQL), {"o": org, "w": week.start})).first()
+    return 0 if row is None else int(row.tries)
 
 
 async def _store(org: str, week: Week, numbers: Mapping[str, Any], body: str,
@@ -694,6 +713,36 @@ async def digest_after_run(
     return result
 
 
+def _no_request_now(org: str, row: Any) -> str | None:
+    """Why the week gets no request now, from its row and the pause after a
+    refusal for credits (task 7289), or None."""
+    from acb_llm import decide_policy
+
+    if row is not None and row.done:
+        return "done_already"
+    if row is not None and int(row.tries) >= MAX_TRIES:
+        return "tries_cap"
+    if decide_policy.cooling(org, area=decide_policy.JOBS_AREA):
+        # The org had no credits a moment ago. A later sync run tries again.
+        return "no_credits"
+    return None
+
+
+async def _no_answer(org: str, week: Week, tries: int, exc: Exception) -> tuple[str, int]:
+    """The reason and the tries after a request with no answer. Only a refusal
+    for credits (402) gives the try back, because no model ran (task 7289)."""
+    from acb_llm import decide_policy
+    from acb_llm.routed import RoutedRefusal
+
+    status = exc.status if isinstance(exc, RoutedRefusal) else None
+    _log.info("crm.digest.no_answer", organization_id=org, week=week.start.isoformat(),
+              error_type=type(exc).__name__, router_status=status)
+    if status != 402:
+        return "no_answer", tries
+    decide_policy.start_cooldown(org, area=decide_policy.JOBS_AREA)
+    return "no_credits", await return_try(org, week)
+
+
 async def _digest(org: str, should_stop: Callable[[], bool], now: datetime) -> Digested:
     from acb_common._log import job_member_scope
 
@@ -709,10 +758,9 @@ async def _digest(org: str, should_stop: Callable[[], bool], now: datetime) -> D
         row = (await db.execute(text(_ROW_SQL), {"o": org, "w": week.start})).first()
         member = await note_labels._member(db, org)
     label = week.start.isoformat()
-    if row is not None and row.done:
-        return Digested("done_already", week=label)
-    if row is not None and int(row.tries) >= MAX_TRIES:
-        return Digested("tries_cap", week=label, tries=int(row.tries))
+    closed = _no_request_now(org, row)
+    if closed is not None:
+        return Digested(closed, week=label, tries=0 if row is None else int(row.tries))
     if member is None:
         return Digested("no_member", week=label)
     if await note_labels._member_left(org, member) is not None:
@@ -744,9 +792,7 @@ async def _digest(org: str, should_stop: Callable[[], bool], now: datetime) -> D
             with job_member_scope(member, app=MODULE_SLUG, agent=FEATURE):
                 body, request_id = await _complete(messages)
         except Exception as exc:  # no answer: the next run tries again
-            _log.info("crm.digest.no_answer", organization_id=org, week=label,
-                      error_type=type(exc).__name__)
-            reason = "no_answer"
+            reason, tries = await _no_answer(org, week, tries, exc)
             break
         if request_id:
             request_ids.append(request_id)
@@ -797,5 +843,6 @@ __all__ = [
     "month_words",
     "payload",
     "reserve_try",
+    "return_try",
     "week_due",
 ]

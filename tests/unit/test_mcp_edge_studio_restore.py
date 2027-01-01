@@ -90,9 +90,10 @@ async def test_the_answer_names_what_other_apps_can_read_again(edge, monkeypatch
     out ``_exported_out`` -> red."""
     status, body = edge.gateway.answers[("POST", PATH)]
     edge.gateway.answers[("POST", PATH)] = (status, {**body, "sync": {
-        **body["sync"], "exported": [["visit", "pay"], ["x"]], "copied": [["visit", "pay"]]}})
+        **body["sync"], "sent": [["visit", "fee"]], "exported": [["visit", "pay"], ["x"]], "copied": [["visit", "pay"]]}})
     names, schema = {"exported", "copied"}, tools.STUDIO_RESTORE_DATA.output_schema
     off = _structured(await _tool(NAME, ARGS))
+    assert off["sent"] == [{"object": "visit", "field": "fee"}] and "sent" not in schema["required"]  # BRAIN-10g
     assert not names & (set(off) | set(tools.shown_outputs(schema, BID)["properties"]))
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", "*")
     out = _structured(await _tool(NAME, ARGS))

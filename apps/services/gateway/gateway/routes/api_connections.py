@@ -325,7 +325,7 @@ def _granted(user: Caller, name: str, row: store.Connection) -> bool:
     return granted(user.has_permission, name, row)
 
 
-async def _resolve(user: Caller, name: str) -> _Found:
+async def _resolve(user: Caller, name: str, pin: mcp_tools.ReadPin | None = None) -> _Found:
     """The connection *name* of the caller's org, or the one 404.
 
     ⚠️ ONE code path for every refusal. A name of the right shape always
@@ -336,6 +336,10 @@ async def _resolve(user: Caller, name: str) -> _Found:
     API-8a (§2.14): the template comes from ``api_org_templates.load`` in
     the same tenant session. A T1 id answers the T1 object, and an org id
     loads only while ``API_DISCOVERY_ORGS`` holds the org.
+
+    WS-STU CONN-3: *pin* is the account that an admin approved for a Studio
+    app. Another account is 409 ``account_changed``. The test comes after the
+    grant, so it tells a member with no grant nothing.
     """
     org = str(user.organization_id or "")
     member = (user.email or "").strip().lower()
@@ -348,6 +352,8 @@ async def _resolve(user: Caller, name: str) -> _Found:
             template = await api_org_templates.load(db, org, name)
     if template is None or row is None or not served(row) or not _granted(user, name, row):
         raise _not_found()
+    if pin is not None and not store.same_account(row, *pin):
+        raise _refused(409, api_egress.ACCOUNT_CHANGED)
     if not ops_approved(row, template):
         # §2.2 and D-API-10: a changed template asks the admin again. No op
         # is approved. A scoped template asks only for a change of a write.
@@ -432,10 +438,12 @@ def _check_args(found: _Found, op: Operation, args: dict[str, Any]) -> None:
         raise _http(exc) from None
 
 
-async def _ready(found: _Found, op: Operation) -> api_egress.Ready:
-    """Steps 6 and 7, through ``api_egress.ready``."""
+async def _ready(found: _Found, op: Operation,
+                 pin: mcp_tools.ReadPin | None = None) -> api_egress.Ready:
+    """Steps 6 and 7, through ``api_egress.ready``. *pin* goes only when it is set."""
+    more: dict[str, Any] = {} if pin is None else {"pin": pin}
     try:
-        return await api_egress.ready(found.org, found.template, found.row, op)
+        return await api_egress.ready(found.org, found.template, found.row, op, **more)
     except api_egress.Refused as exc:
         raise _http(exc) from None
 
@@ -919,8 +927,15 @@ async def read_for(user: Caller, name: str,
                    body_of: Callable[[], Awaitable[CallIn]], *,
                    rows_out: list[dict[str, Any]] | None = None,
                    walk_seconds: float | None = None,
-                   on_wait: OnWait | None = None) -> dict[str, Any]:
+                   on_wait: OnWait | None = None,
+                   pin: mcp_tools.ReadPin | None = None) -> dict[str, Any]:
     """The body of the read route (§2.3), for a route user or a chat caller.
+
+    WS-STU CONN-3: the action door of Studio calls it too, for a published app,
+    with the *pin* of the account that an admin approved. The pin is compared at
+    the row and again under the lock of the credential. ⚠️ This function does
+    not read ``API_CONNECTIONS_ORGS``. The router and the chat check it, and
+    the door checks it (``studio_flags.api_reads_on``).
 
     *body_of* gives the body AFTER the grant and the row, so a dark or
     refused name is the one 404 for any body. The route reads the request
@@ -938,7 +953,7 @@ async def read_for(user: Caller, name: str,
     found: _Found | None = None
     op_name = ""
     try:
-        found = this = await _resolve(user, name)
+        found = this = await _resolve(user, name, **({} if pin is None else {"pin": pin}))
         patience = _patience(on_wait, lambda: _spend(this))
         body = await body_of()
         op_name = body.op
@@ -961,7 +976,7 @@ async def read_for(user: Caller, name: str,
         if walks and op.paging is not None:
             args.update({op.paging.page_key: "1", op.paging.size_key: str(op.paging.size)})
         _check_args(found, op, args)
-        ready = await _ready(found, op)
+        ready = await _ready(found, op, **({} if pin is None else {"pin": pin}))
         seconds = float(WALK_SECONDS if walk_seconds is None
                         else max(0.0, min(float(walk_seconds), WALK_SECONDS)))
         if body.total:
@@ -1226,6 +1241,57 @@ class ChatConnection:
     connect_href: str = ""
 
 
+async def _member_connections(user: Caller) -> list[tuple[str, Template, store.Connection]]:
+    """The name, the template and the row of each connection of the caller's org
+    that the caller may use, in name order. :func:`chat_connections` and
+    :func:`app_reads` share it, so the two lists never disagree."""
+    org = str(user.organization_id or "")
+    member = (user.email or "").strip().lower()
+    if not org or not member:
+        return []
+    async with tenant_session(org) as db:
+        names = sorted(set(api_templates.TEMPLATES) | set(await api_org_templates.org_ids(db, org)))
+        found = await store.get_many(db, org, [f"api:{n}" for n in names], OWNING_APP)
+        rows: dict[str, store.Connection | None] = {n: found.get(f"api:{n}") for n in names}
+        templates = await api_org_templates.load_many(db, org, names)
+    out: list[tuple[str, Template, store.Connection]] = []
+    for name in names:
+        template = templates.get(name)
+        row = rows[name]
+        if template is not None and row is not None and served(row) and _granted(user, name, row):
+            out.append((name, template, row))
+    return out
+
+
+def _usable(row: store.Connection, template: Template) -> bool:
+    return row.status == store.STATUS_CONNECTED and ops_approved(row, template)
+
+
+@dataclass(frozen=True)
+class AppRead:
+    """One class A operation that a Studio app of the caller may read (WS-STU
+    CONN-3). *title* is "" for an org template, because its title is text of the
+    document of the API. *required* and *optional* are argument keys."""
+
+    name: str
+    op: str
+    title: str
+    required: tuple[str, ...]
+    optional: tuple[str, ...]
+
+
+async def app_reads(user: Caller) -> list[AppRead]:
+    """The reads that an app of the caller may declare now (WS-STU CONN-3): each
+    class A operation of each usable connection. It sends no request. The
+    catalog of Studio actions calls it, after it checked the flags."""
+    return [AppRead(name=name, op=op.name,
+                    title=op.title if api_templates.is_first_party(template) else "",
+                    required=tuple(key for key, _ in op.path_shapes),
+                    optional=tuple(key for key, _ in op.query))
+            for name, template, row in await _member_connections(user) if _usable(row, template)
+            for op in template.operations if _visible_op(template, op.name) is not None]
+
+
 async def chat_connections(user: Caller) -> list[ChatConnection]:
     """The connections of the caller's org that the caller may use, in name
     order. The same row read, status rule and grant as :func:`_resolve`.
@@ -1240,22 +1306,9 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
     templates (``api_org_templates.org_ids``), and the templates come from
     ``api_org_templates.load_many``, in the same session. An org template is
     never first party, so its text is framed."""
-    org = str(user.organization_id or "")
-    member = (user.email or "").strip().lower()
-    if not org or not member:
-        return []
-    async with tenant_session(org) as db:
-        names = sorted(set(api_templates.TEMPLATES) | set(await api_org_templates.org_ids(db, org)))
-        found = await store.get_many(db, org, [f"api:{n}" for n in names], OWNING_APP)
-        rows: dict[str, store.Connection | None] = {n: found.get(f"api:{n}") for n in names}
-        templates = await api_org_templates.load_many(db, org, names)
     out: list[ChatConnection] = []
-    for name in names:
-        template = templates.get(name)
-        row = rows[name]
-        if template is None or row is None or not served(row) or not _granted(user, name, row):
-            continue
-        usable = row.status == store.STATUS_CONNECTED and ops_approved(row, template)
+    for name, template, row in await _member_connections(user):
+        usable = _usable(row, template)
         out.append(ChatConnection(
             name=name, label=template.label, summary=template.summary,
             ops=tuple(op.name for op in template.operations

@@ -58,6 +58,12 @@ registry holds only tools with ``integration=None``.
    that app now. ``catalog_rows`` holds one only with *exports_for*, so the skill
    check, the tool gap and the build of a user tool never see one.
 
+10. ``api`` (CONN-3, task 7440): each class A operation of an "Add API"
+   connection that the member may use, as ``integration:<name>.<op>``. A row
+   shows only while ``studio_flags.api_reads_on`` holds the org, and only with
+   *exports_for*, as a row of an export. An id that a tool of a workflow holds
+   gives no row, so the tool keeps its meaning.
+
 A manifest row takes ``input_schema`` from ``agent_apps.args_schema`` (AD-9).
 
 No row is class X. ``output_schema`` is null for every row until a later
@@ -106,6 +112,7 @@ from acb_common.app_manifests import (
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
+from acb_common.studio_flags import api_reads_on
 from acb_common.studio_manifest import (
     CONNECTION_REFUSED,
     OBJECT_OP_CLASSES,
@@ -221,6 +228,51 @@ def _integration_rows() -> list[dict[str, Any]]:
             "connection": spec.integration,
             "app": None,
             "tool": action_tool(action_id),
+        })
+    return rows
+
+
+def is_workflow_tool(action_id: str) -> bool:
+    """True when a tool of a workflow has the id *action_id* (CONN-3). Each tool
+    counts, also one with no integration. An "Add API" read of the same id is
+    then closed in the catalog and at the door."""
+    return any(f"integration:{spec.action}" == action_id for spec in list_tools())
+
+
+async def _api_rows(member: str | None,
+                    may_use: Callable[[str], bool] | None) -> list[dict[str, Any]]:
+    """CONN-3. The class A operations of the "Add API" connections that *member*
+    may use now. No row for no member, for no check of the member, or while the
+    two flags do not hold the bound org. It opens its own session and it sends
+    no request to an API. The class of a row opens nothing: the door takes the
+    class from the template at each read."""
+    org = current_tenant()
+    if member is None or may_use is None or not api_reads_on(org):
+        return []
+    from gateway.routes import api_connections
+
+    caller = api_connections.ChatCaller(organization_id=str(org), email=member,
+                                        has_permission=may_use)
+    rows: list[dict[str, Any]] = []
+    for read in await api_connections.app_reads(caller):
+        action_id = f"integration:{read.name}.{read.op}"
+        if is_workflow_tool(action_id):
+            continue
+        rows.append({
+            "id": action_id,
+            "title": read.title or action_id,
+            "source": "api",
+            "class": "A",
+            "input_schema": {
+                "type": "object",
+                "properties": {key: {"type": "string"}
+                               for key in (*read.required, *read.optional)},
+                "required": list(read.required),
+            },
+            "output_schema": None,
+            "connection": f"api:{read.name}",
+            "app": None,
+            "tool": None,
         })
     return rows
 
@@ -365,7 +417,8 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
 
     BRAIN-9a: *exports_for* is the session member. With it, the rows hold the
     exports that this member can read now (:func:`_export_rows`). Only
-    :func:`list_actions` and the publish check of a package send it.
+    :func:`list_actions` and the publish check of a package send it. CONN-3: the
+    reads of an "Add API" connection (:func:`_api_rows`) come with it too.
 
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
@@ -375,7 +428,8 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     rows = CatalogRows([*_manifest_rows(current_tenant()), *_integration_rows(),
                         *await _workflow_rows(own_names_of),
                         *_logic_rows(), *mcp, *_chat_tool_rows(),
-                        *await _export_rows(exports_for)])
+                        *await _export_rows(exports_for),
+                        *await _api_rows(exports_for, may_use)])
     rows.stale = stale
     rows.servers = servers
     return rows

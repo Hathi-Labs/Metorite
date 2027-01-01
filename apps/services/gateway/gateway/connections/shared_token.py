@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import tenant_session
@@ -38,6 +39,15 @@ _log = get_logger("connections.shared_token")
 _STOP_CODES = frozenset({"invalid_code", "invalid_grant", "invalid_client"})
 
 
+async def _still_accepted(db: Any, org: str, row: store.Connection,
+                          accept: Callable[[store.Connection], bool] | None) -> bool:
+    """True when the row under the lock is still one that *accept* takes, in the
+    status of before (WS-STU CONN-3). With no *accept* it is False."""
+    held = await store.get_by_id(db, org, row.id)
+    return (accept is not None and held is not None and held.status == row.status
+            and accept(held))
+
+
 async def fresh_credential(
     org: str,
     *,
@@ -47,6 +57,7 @@ async def fresh_credential(
     needs_refresh: Callable[[SourceCredential, datetime], bool],
     now: Callable[[], datetime],
     accept: Callable[[store.Connection], bool] | None = None,
+    accept_locked: bool = False,
     scope_kind: str = store.SCOPE_ORG,
     member_email: str | None = None,
     connection_id: str | None = None,
@@ -67,6 +78,11 @@ async def fresh_credential(
     passes "still an OAuth row": a server deleted and registered again with
     headers during the wait must not be marked ``undecryptable``. The lock
     is by row id, so a delete and a new insert in the gap give ``None`` too.
+
+    *accept_locked* (WS-STU CONN-3) asks *accept* again on a second read of the
+    row, under the lock of its blob. A reconnect writes a new blob to the SAME
+    row, so without it a reconnect in the gap gives the new account. It needs
+    *accept*. A caller that leaves it out runs the statements of before.
 
     Returns ``None`` when the org has no live connection. Raises
     :class:`NeedsReconnect` when the connection needs an admin, and any other
@@ -106,8 +122,9 @@ async def fresh_credential(
             # The master key changed or the blob is damaged. Only a new
             # consent repairs it (CRM-Z2 review P1).
             credential, code = None, "undecryptable"
-        if credential is None and not code:
-            return None
+        moved = accept_locked and not await _still_accepted(db, org, row, accept)
+        if moved or (credential is None and not code):
+            return None  # a row that moved before the lock is never marked
         if credential is not None:
             if not needs_refresh(credential, now()):
                 return credential

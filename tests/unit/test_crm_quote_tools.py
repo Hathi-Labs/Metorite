@@ -950,7 +950,7 @@ async def test_r8_a_draft_has_the_shape_of_the_fake(qs, app_engine) -> None:
 
 @_DB_GATE
 @pytest.mark.parametrize("change", ["price", "price_gone", "name", "sku", "unit", "hsn_sac",
-                                    "deal", "company", "valid_until"])
+                                    "gst_rate", "deal", "company", "valid_until"])
 async def test_r8_a_change_while_the_card_waits_makes_nothing(
         usual, app_engine, monkeypatch, change) -> None:
     """Each stored value of the hash. Mutations: the create drops the check of ``seen``;
@@ -968,8 +968,8 @@ async def test_r8_a_change_while_the_card_waits_makes_nothing(
         elif change == "price_gone":
             assert _run(qs, "DELETE FROM studio_records WHERE data->'product'->>'id' = :x "
                             "RETURNING id", x=at["p"])
-        elif change in ("name", "sku", "unit", "hsn_sac"):
-            word = {"unit": "KGS", "hsn_sac": "9999"}.get(change, "Another")
+        elif change in ("name", "sku", "unit", "hsn_sac", "gst_rate"):
+            word = {"unit": "KGS", "hsn_sac": "9999", "gst_rate": "5"}.get(change, "Another")
             assert _run(qs, "UPDATE studio_records SET data = data || jsonb_build_object("
                             "CAST(:k AS text), CAST(:v AS text)) WHERE id = CAST(:x AS uuid) "
                             "RETURNING id", k=change, v=word, x=at["p"])

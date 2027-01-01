@@ -1175,7 +1175,7 @@ chat are two doors to it. One store holds the state: the My Day feed and
 `routes/shell/item_chat.py`, and `ITEM_CHAT_ORGS` opens it. Migration 881 adds
 the link. The route finds the item with the providers of the feed. Each source
 gives 15 rows, so a read that finds no item runs again with a cap of 500.
-NDG-4 calls the route from the screen, and NDG-5 will.
+NDG-4 calls the route from the screen, and the link of NDG-5 opens it.
 
 **As built (NDG-4, task 7006, dark).** `ITEM_CHAT_ORGS` opens it too, so it has
 no flag of its own.
@@ -1199,6 +1199,41 @@ no flag of its own.
   not in the feed answer draws nothing, because a lost grant looks the same.
 - **The list of a new chat** (§19.2) opens the chat of the item, and not its
   source.
+
+**As built (NDG-5, task 7007, dark).** `reach/card_push.py` gives the interrupt
+cards the web push channel, behind `REACH_CARD_PUSH_ORGS`.
+
+- **The cards.** They are the cards that the WhatsApp pass takes
+  (`loop.interrupt_cards`). The bell push (`PUSH_INTERRUPTS_ORGS`) keeps the agent
+  questions, the decisions, the assignments and the mentions. An org with that
+  flag on gets no second push for one of these.
+- **The pass.** A loop reads the feed of each member with a push device, once in
+  3 minutes at most. It plans one outbox row for each new card, and sends the
+  rows that are due. It has a loop of its own, because a feed read can take
+  seconds and must never delay a reminder.
+- **The first pass sends nothing.** It marks the cards that are open then. So does
+  the first pass after two days with no pass, such as after the flag was off.
+- **The limit of a source.** A source gives 15 rows, and Approvals gives the oldest
+  first. A new approval behind 15 older ones sends no push until one of them closes.
+  An approval or an email from before the first pass sends none.
+- **A "Notify me" rule keeps its email** (§11.5). An email that the rule pushed
+  sends no second push.
+- **One budget.** The row has the kind `interrupt`. So the bell pushes and the
+  card pushes share the cap of `REACH_DAILY_CAP`, the quiet hours and the
+  settings of the member (§20.4). A card that comes in quiet hours or past the
+  cap sends nothing later. My Day and the brief hold it.
+- **The batch window.** No card push goes in the 15 minutes after an interrupt
+  push. The cards wait, and one push takes them all. It counts once.
+- **The send reads the item again**, as the member. A closed item, an item that
+  the member saw or put aside, and a lost grant send nothing.
+- **The words.** One card says what happened and what is ready, such as "Reply to
+  Priya" and "A draft is ready to check". A batch gives a count and the first
+  item. The push has no button, so no act goes out from it. With the details
+  hidden, it holds no word of the card.
+- **The tap.** One item opens `/open?item=`, which opens its chat where
+  `ITEM_CHAT_ORGS` is on, and its source where it is off. A batch opens My Day.
+- **The pause** holds the card rows, and its batch counts the ones that still
+  wait. The alert before each block that the member asked for still goes.
 
 **Effects of the hold.** An email, a CRM or a Studio item chat starts held. So it
 never gives its summary to the next chat, and the limits of a held chat apply from
@@ -1373,7 +1408,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
 | **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006. Built, dark |
-| **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
+| **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007. Built, dark |
 | **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008. Built, dark |
 | **NDG step 2 demo** | A push opens the chat of its item, and the same chat opens the next day | NDG-4, NDG-5, NDG-6 | — | Metorite 7010 |
 | **BUD-7** | `waiting_on_you` (this is AP-5) | AP-1, AP-4, NDG-5 | HIGH | Metorite 1624 |
@@ -1384,9 +1419,8 @@ BUD-4, BUD-6, BUD-8 and BUD-9 wait, and each needs a new task before it starts.
 Where §19.5 or another spec names BUD-2, read NDG-3 and NDG-5.
 
 **Fences.** `test_item_chat_r8.py` (NDG-3, NDG-4), `itemChat.test.tsx` and
-`e2e/item-chat.spec.ts` (NDG-4), `test_reach_card_push_r8.py`
-(NDG-5, new) and `test_reach_pause_r8.py` (NDG-6, new). They are advisory until
-each slice builds them.
+`e2e/item-chat.spec.ts` (NDG-4), `test_reach_card_push_r8.py` and
+`test_reach_card_push.py` (NDG-5), and `test_reach_pause_r8.py` (NDG-6).
 
 Each slice ships dark, behind its flag of §15. The owner turns NDG-5 on for each organization, and only
 after NDG-6 (§16).

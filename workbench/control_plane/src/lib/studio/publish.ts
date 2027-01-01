@@ -189,11 +189,14 @@ export function publishedOf(pkg: string, body: unknown): PublishResult {
 export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
   const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
   // BRAIN-9d and BRAIN-9c. One line for each record type.
-  const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
-    `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${ahead ? key : cleanName(key)}»`).join(", ")} in «${ahead ? ahead(o) : cleanName(o)}»`);
+  const byTable = (v: unknown, line: (keys: string, table: string) => string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
+    line(raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${ahead ? key : cleanName(key)}»`).join(", "), `«${ahead ? ahead(o) : cleanName(o)}»`));
+  const given = (v: unknown, does: string): string[] => byTable(v, (keys, table) => `Other apps can ${does} ${keys} in ${table}`);
   const others = [
     ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
     ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+    // BRAIN-10g. The words of `send-add` in `manifestDiff.ts`.
+    ...byTable(sync.sent, (keys, table) => `The text of ${keys} in each record of ${table} goes to an outside AI service, so that search finds it by meaning.`),
   ];
   if (ahead) {
     return [

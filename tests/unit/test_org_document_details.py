@@ -195,8 +195,8 @@ def test_a_blank_premises_goes_away() -> None:
 def test_each_text_field_has_a_length() -> None:
     for group, specs in store.GROUPS.items():
         for spec in specs:
-            if spec.name in {"gstin", "pan", "ifsc", "currency"}:
-                continue  # the pattern bounds these
+            if spec.picks or spec.name in {"gstin", "pan", "ifsc", "currency", "seller_gstin"}:
+                continue  # the pattern, the list of words or the GSTINs of the form bound these
             ok = store.clean_doc(_doc(**{group: {spec.name: "a" * spec.max_chars}}))
             assert len(ok[group][spec.name]) == spec.max_chars
             got = _problems(_doc(**{group: {spec.name: "a" * (spec.max_chars + 1)}}))
@@ -251,7 +251,8 @@ def _without(doc: dict[str, Any], group: str, key: str | None = None) -> dict[st
 
 
 @pytest.mark.parametrize("bad", [
-    None, [], {}, _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
+    None, [], {}, _without(_doc(), "format"), _without(_doc(), "format", "unit"),
+    _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
     {**_doc(), "organization_id": OTHER_ORG}, {**_doc(), "premises": {}},
     {**_doc(), "premises": [{"name": "x"}]}, _doc(company={"legal_name": 7}),
 ])
@@ -265,7 +266,8 @@ def test_a_body_of_another_shape_is_refused(bad: Any) -> None:
 @pytest.mark.parametrize("value", [
     "not json", 7, [], {"premises": 7}, {"company": {"legal_name": 7}},
     {"company": {"new_field": "x"}}, {"new_group": {}}, {"premises": ["x"]},
-    {"defaults": {"validity_days": "x"}}, {"defaults": 7},
+    {"defaults": {"validity_days": "x"}}, {"defaults": 7}, {"format": {"unit": "no"}},
+    {"format": {"picture": "show"}}, {"tax": {"mode": "igst"}}, {"tax": {"rate": "18"}},
 ])
 def test_a_stored_value_of_another_shape_raises(value: Any) -> None:
     row = SimpleNamespace(value=value, updated_by="a@b.c", updated_at=datetime.now(UTC))
@@ -279,6 +281,92 @@ def test_a_stored_value_with_a_missing_field_reads_it_as_empty() -> None:
     doc = store._parse(row).doc
     assert doc["company"]["legal_name"] == "Kite" and doc["company"]["pan"] == ""
     assert doc["premises"] == [] and doc["defaults"]["validity_days"] is None
+
+
+def test_a_column_shows_until_an_admin_turns_it_off() -> None:
+    shown = {"hsn_sac": "show", "unit": "show", "discount": "show"}
+    assert store.empty_doc()["format"] == shown
+    row = SimpleNamespace(value={"format": {"unit": "hide"}}, updated_by="a@b.c",
+                          updated_at=datetime.now(UTC))
+    assert store._parse(row).doc["format"] == {**shown, "unit": "hide"}
+    got = _problems(_doc(format={"unit": "no"}))
+    assert [(p.field, p.label) for p in got.values()] == [("format.unit", "Unit column")]
+
+
+def _sells(gstin: str, **groups: Any) -> dict[str, Any]:
+    return _doc(tax={"mode": "gst", "seller_gstin": gstin}, **groups)
+
+
+def test_the_gstin_that_sells_is_one_of_the_form() -> None:
+    """Mutations: no check; a check of the company alone."""
+    assert store.clean_doc(_doc())["tax"] == {"mode": "none", "seller_gstin": ""}
+    for gstin in (GSTIN_MH, GSTIN_KA, " 29aapfu-0939 f1zr "):
+        want = GSTIN_MH if gstin == GSTIN_MH else GSTIN_KA
+        assert store.clean_doc(_sells(gstin))["tax"] == {"mode": "gst", "seller_gstin": want}
+    for gstin, words in (("", store.PICK_SELLER), (GSTIN_28, store.SELLER_GONE), ("x", store.SELLER_GONE)):
+        got = _problems(_sells(gstin))
+        assert [(p.field, p.message) for p in got.values()] == [("tax.seller_gstin", words)]
+
+
+def test_the_premises_that_sells_cannot_go_while_gst_is_on() -> None:
+    doc = _sells(GSTIN_KA)
+    doc["premises"].pop()
+    assert list(_problems(doc)) == ["tax.seller_gstin"]
+    # An empty GSTIN of the company is no seller.
+    assert list(_problems(_sells("", company={"gstin": ""}))) == ["tax.seller_gstin"]
+    doc["tax"]["mode"] = "none"
+    assert store.clean_doc(doc)["tax"] == {"mode": "none", "seller_gstin": ""}
+
+
+def test_the_place_that_sells_has_an_address() -> None:
+    doc = _sells(GSTIN_KA)
+    doc["premises"][1]["address"] = " "
+    assert [(p.field, p.message) for p in _problems(doc).values()] == [
+        ("tax.seller_gstin", store.SELLER_NO_ADDRESS)]
+    # Two places share the GSTIN, and one has an address.
+    doc["premises"].append({**doc["premises"][1], "name": "Depot", "address": "3 Depot Road"})
+    assert store.clean_doc(doc)["tax"]["seller_gstin"] == GSTIN_KA
+
+
+def test_a_pick_that_the_form_does_not_draw_gets_no_message() -> None:
+    """GST on with a GSTIN that is too long, then off again. Mutation: the length rule."""
+    out = store.clean_doc(_doc(tax={"mode": "none", "seller_gstin": GSTIN_MH + "2"}))
+    assert out["tax"] == {"mode": "none", "seller_gstin": ""}
+    assert [p.message for p in _problems(_sells(GSTIN_MH + "2")).values()] == [store.SELLER_GONE]
+
+
+def test_a_document_never_names_another_seller() -> None:
+    """A row that somebody changed by hand. The form still opens, so an admin repairs it."""
+    row = _sells(GSTIN_28)
+    assert asyncio.run(store.read_details(FakeDB(row))).doc["tax"]["seller_gstin"] == GSTIN_28
+    with pytest.raises(store.DetailsCorrupt):
+        asyncio.run(store.printable_details(FakeDB(row)))
+
+
+def test_the_row_holds_the_tax_only_while_gst_is_on(api: Any) -> None:
+    first = _put(api, _doc())
+    assert "tax" not in api.db.row.value
+    on = _put(api, _sells(GSTIN_KA), first.json()["updated_at"])
+    assert api.db.row.value["tax"] == {"mode": "gst", "seller_gstin": GSTIN_KA}
+    assert "format" not in api.db.row.value
+    event = api.audits[-1]
+    assert event.payload["fields"] == ["tax.mode", "tax.seller_gstin"]
+    assert GSTIN_KA not in repr(event)
+    assert _put(api, _doc(), on.json()["updated_at"]).json()["changed"]
+    assert "tax" not in api.db.row.value
+
+
+def test_the_row_holds_the_columns_only_when_one_is_off(api: Any) -> None:
+    """A process before OI-6b-1 refuses the group, so a rollback must not meet it.
+    Mutation: write each group always."""
+    first = _put(api, _doc())
+    assert "format" not in api.db.row.value and first.json()["details"]["format"]["unit"] == "show"
+    off = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert api.db.row.value["format"] == {"hsn_sac": "show", "unit": "hide", "discount": "show"}
+    assert api.audits[-1].payload["fields"] == ["format.unit"]
+    assert api.client.get(PATH).json()["details"]["format"]["unit"] == "hide"
+    back = _put(api, _doc(), off.json()["updated_at"])
+    assert back.json()["changed"] and "format" not in api.db.row.value
 
 
 def test_the_changed_fields_are_names_only() -> None:

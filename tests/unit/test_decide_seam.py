@@ -630,3 +630,17 @@ def test_the_projects_name_and_twin_checks_use_that_seam(monkeypatch):
     assert asked == ["projects.name", "projects.twin"], "the cool-down made no call"
     assert [f["decide_reason"] for f in log.fields("decide.unavailable")] == [
         "cooldown", "cooldown"]
+
+
+def test_the_area_of_the_jobs_is_apart_from_every_feature() -> None:
+    """Task 7289. A 402 of a weekly digest or a chat summary pauses no feature
+    of a person, and the pause of a feature stops no job."""
+    area = decide_policy.JOBS_AREA
+    decide_policy.start_cooldown(ORG, area=area)
+    assert decide_policy.cooling(ORG, area=area)
+    assert not decide_policy.cooling(ORG) and not decide_policy.cooling(ORG, area="projects.")
+    # An embed costs nothing, so a 402 of the digest does not stop a vector.
+    assert not decide_policy.cooling(ORG, area=decide_policy.EMBED_JOBS_AREA)
+    decide_policy.ISOLATED_UNTIL[area].clear()
+    decide_policy.start_cooldown(ORG)
+    assert not decide_policy.cooling(ORG, area=area)

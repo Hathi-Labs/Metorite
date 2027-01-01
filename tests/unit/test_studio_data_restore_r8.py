@@ -1297,6 +1297,37 @@ def test_r8_the_audit_row_names_what_other_apps_read_again(world, monkeypatch) -
     assert rows[1][0]["fields"] == [], "a publish that changes its exports only has a row"
 
 
+def test_r8_a_restore_says_what_text_goes_out_again(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-10g. The publish, the read before the press, the restore and both audit rows name the field whose
+    text goes to the vendor. The two later publishes name nothing. Mutations, each red: ``_newly_given``
+    returns early with no export, ``_opens`` leaves out ``newly_sent``, or ``data_restore`` leaves ``sent``
+    out of its row."""
+    for name in ("search_meaning", "search", "field_sensitivity"):
+        monkeypatch.setattr(get_settings(), f"studio_{name}_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+
+    def on(d: Any) -> None:
+        _object(d, "invoice")["search"] = {"fields": ["title"], "semantic": True}
+        d.setdefault("shell", {})["search"] = ["invoice"]
+
+    async def go() -> Any:
+        first = _ok(await _publish(world, await _draft(world, on), None))
+        same = _ok(await _publish(world, await _draft(world, lambda d: d.update(purpose="Same.")), None))
+        bid = (await _export(world))["backup_id"]
+        off = _ok(await _publish(world, await _draft(
+            world, lambda d: _object(d, "invoice").pop("search")), None))
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        return [x["sync"].get("sent") for x in (first, same, off, early["restore"],
+                                                _ok(await _restore(world, bid, agent=False)))]
+
+    title = [["invoice", "title"]]
+    assert _run(world, go) == [title, None, None, title, title]
+    rows = _admin(world, "SELECT detail->>'op', detail->'sent' FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                         "AND detail ? 'sent' ORDER BY 1", p=world.pid)
+    assert [tuple(r) for r in rows] == [
+        ("package.data_restore", ["invoice.title"]), ("package.objects_sync", ["invoice.title"])]
+
+
 def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
     """S3f. `total` adds two personal fields, and `hr` and `boss` read one each. The backup reveals
     `total` to `hr`, who still needs both. So no role reads it alone, and a member with both roles does.

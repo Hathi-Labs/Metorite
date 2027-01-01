@@ -33,7 +33,7 @@ def quote_row(version: int = 1, **more: Any) -> dict[str, Any]:
 def draft_of(body: dict[str, Any], price: str | None = "1250.50",
              amount: str | None = "3751.50") -> dict[str, Any]:
     lines = [{"kind": "item", "product_id": x["product_id"], "sku": PRODUCT["sku"],
-              "name": PRODUCT["name"], "hsn_sac": None, "unit": PRODUCT["unit"],
+              "name": PRODUCT["name"], "hsn_sac": None, "gst_bp": None, "unit": PRODUCT["unit"],
               "qty": x["qty"], "price": price, "discount_bp": 0, "amount": amount,
               "needs_price": price is None} for x in body["lines"]]
     return {"deal": {"id": DEAL_ID, "name": DEAL["name"], "company": "Asha Traders"},

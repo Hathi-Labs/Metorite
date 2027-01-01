@@ -29,6 +29,7 @@ import {
   createDetailsStore,
   isDirty,
   readSaved,
+  sellersOf,
   type DetailsDoc,
   type DetailsStore,
   type Group,
@@ -44,6 +45,8 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
+  format: { hsn_sac: "show", unit: "show", discount: "show" },
+  tax: { mode: "none", seller_gstin: "" },
   ...over,
 });
 
@@ -90,6 +93,95 @@ const ok = (details = doc(), at = T1): Reply => ({ status: 200, body: answer(det
 const refusal = (status: number, code: string, more: object = {}): Reply => ({
   status,
   body: { detail: { code, message: "words of the gateway", ...more } },
+});
+
+describe("the columns of a quote", () => {
+  const off = (...names: string[]) =>
+    doc({ format: { ...doc().format, ...Object.fromEntries(names.map((n) => [n, "hide"])) } });
+
+  it("an edit counts as a change, goes out, and stays after the save", async () => {
+    const { store, calls } = make(ok(), ok(off("unit"), T2));
+    await store.load();
+    store.setField("format", "unit", "hide");
+    expect(isDirty(store.get())).toBe(true);
+    await store.save();
+    expect(calls[1].body?.format).toEqual(off("unit").format);
+    expect(store.get().draft.format.unit).toBe("hide");
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("a 412 names the column that the other admin changed", async () => {
+    const theirs = { ...answer(off("discount"), T2) };
+    const { store } = make(ok(), refusal(412, "precondition_failed", { current: theirs }));
+    await store.load();
+    store.setField("format", "unit", "hide");
+    await expect(store.save()).rejects.toThrow(CHANGED_BY_OTHER);
+    expect(store.get().conflict?.changed).toEqual(["Discount column"]);
+    expect(store.get().draft.format.unit).toBe("hide");
+    store.takeTheirs();
+    expect(store.get().draft.format).toEqual(off("discount").format);
+  });
+
+  it("an answer with no columns is a fault, so a save never sends a form without them", async () => {
+    const { format: _gone, ...rest } = doc();
+    expect(readSaved(answer(rest as DetailsDoc))).toBeNull();
+  });
+});
+
+describe("the GSTIN that sells", () => {
+  const MH = "27AAPFU0939F1ZV";
+  const KA = "29AAPFU0939F1ZR";
+
+  it("names each GSTIN once, with the place that prints", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("company", "gstin", " 27 aapfu-0939 f1zv");
+    expect(sellersOf(store.get().draft)).toEqual([
+      // The registered address is empty, so the premises with the same GSTIN prints.
+      { gstin: MH, place: "Pune factory" },
+      { gstin: KA, place: "Bengaluru office" },
+    ]);
+    // A hidden mark alone is no address, as in the gateway.
+    store.setField("company", "registered_address", "\u200b");
+    expect(sellersOf(store.get().draft)[0].place).toBe("Pune factory");
+    store.setField("company", "registered_address", "1 Mill Road");
+    expect(sellersOf(store.get().draft)[0]).toEqual({ gstin: MH, place: "Registered address" });
+  });
+
+  it("an edit of a GSTIN clears the message of the one that sells", async () => {
+    const bad = refusal(422, "bad_fields", { errors: [{ field: "tax.seller_gstin", message: "gone" }] });
+    const { store } = make(ok(), bad, bad, bad, bad, bad, bad);
+    await store.load();
+    store.setField("tax", "mode", "gst");
+    const key = store.get().draft.premises[0].key;
+    const gone = store.removePremises(store.get().draft.premises[1].key);
+    for (const repair of [
+      () => store.setPremises(key, "gstin", KA),
+      () => store.setField("company", "gstin", KA),
+      () => store.setPremises(key, "address", "9 New Road"),
+      () => store.setField("company", "registered_address", "9 New Road"),
+      () => gone.undo(),
+      () => store.setField("tax", "mode", "none"),
+    ]) {
+      await expect(store.save()).rejects.toThrow(FIX_FIELDS);
+      expect(store.get().errors["tax.seller_gstin"]).toBe("gone");
+      repair();
+      expect(store.get().errors).toEqual({});
+      expect(store.get().refusal).toBeNull();
+    }
+  });
+});
+
+describe("GST on and off again", () => {
+  it("is no change, and the old pick is not saved", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("tax", "mode", "gst");
+    store.setField("tax", "seller_gstin", "27AAPFU0939F1ZV");
+    expect(isDirty(store.get())).toBe(true);
+    store.setField("tax", "mode", "none");
+    expect(isDirty(store.get())).toBe(false);
+  });
 });
 
 describe("the first read", () => {
@@ -340,6 +432,8 @@ describe("a 412 on the own save of this page", () => {
       premises: [],
       payment: empty("payment"),
       defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
+      format: { hsn_sac: "show", unit: "show", discount: "show" },
+      tax: { mode: "none", seller_gstin: "" },
       ...over,
     });
     expect(cases.fields.length).toBeGreaterThan(10);

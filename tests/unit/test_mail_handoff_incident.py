@@ -182,6 +182,10 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
      "The card cannot show this change whole"): (
         f"Content: too many readers of a group for the card. {_ORG_ADMIN_WRITE}"
         "a link of a WhatsApp group."),
+    ("packages/acb_skills/acb_skills/whatsapp_answer_tools.py",
+     "A card cannot show clearly which project you mean."): (
+        f"Content: two projects of a group that read the same. {_ORG_ADMIN_WRITE}"
+        "a change of what Mira shares in a WhatsApp group."),
     ("packages/acb_skills/acb_skills/agent_registry_tools.py",
      "that the card cannot show whole, so nothing was registered"): (
         f"_BAD_CONFIG of agent_registry_register. Content: a config.json field "
@@ -218,6 +222,13 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "never reaches WhatsApp. Finding: WhatsApp has no way to save or build "
         "a workflow or a code module. run_workflow can still start a published "
         "workflow, after the member taps Confirm (task 6820)."),
+    ("packages/acb_skills/acb_skills/studio_tools.py",
+     "This run cannot show a card, so it cannot do this"): (
+        "_FIRST_NO_CARD of the ask for an approval, the logo and the graphic "
+        f"of a Studio app. {_READS_ONLY} A hand-off to studio-builder is "
+        "refused. So this text never reaches WhatsApp. Finding: WhatsApp has "
+        "no way to ask for an approval of an app, or to make its logo or a "
+        "graphic."),
     ("packages/acb_skills/acb_skills/spreadsheets.py",
      "A spreadsheet cannot be sent on WhatsApp yet"): (
         "A second guard that no model call reaches today. A WhatsApp run with "
