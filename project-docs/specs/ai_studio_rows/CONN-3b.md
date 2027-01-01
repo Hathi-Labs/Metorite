@@ -26,12 +26,12 @@ The verifier of CONN-3 found three more gaps, and this slice closes them with te
 
 ## The share of an app
 
-**The number is half of the share of one member.** `api_egress.app_budget` gives it, for all members of the app together. With a budget of 500 calls, all members spend 375, one member spends 250, and one app spends 125.
+**The number is a quarter of the daily budget: 125 for Zoho Books and 1875 for Salesforce.** That is half of the share of one member. `api_egress.app_budget` gives it, for all members of the app together. With the budget of 500 calls of Zoho Books, all members spend 375, one member spends 250, and one app spends 125.
 
-1. **The key** holds the organization, the id of the connection row and the id of the app. Both ids come from the database. So a new version, a new install, another member, a reconnect and another spelling all meet one counter.
+1. **The key** holds the organization, the id of the connection row and the id of the app. Both ids come from the database. So a new version, a new install, another member, a reconnect and another spelling all meet one counter. An app with two connections has two shares, one for each.
 2. **The share counts first**, before the minute limit and the two counters of the day. An app past its share then spends nothing that the chat or another app uses.
 3. **A call that the minute limit refuses is given back. A call that the day refuses is not.** The call that the day refused took one call of the minute, and the minute is shared with the chat. So each call that passes the minute limit costs the app one call. A loop then stops at the share, also when the day of the member is spent.
-   **The bound of a minute refusal.** It needs no count. The limiter refuses only in a minute that is full already, and the next minute starts at zero. So a refused loop takes nothing from others. An app passes the minute limit at most 125 times in a day.
+   **The bound of a minute refusal.** It needs no count. The limiter refuses only in a minute that is full already, and the next minute starts at zero. So a refused loop takes nothing from others. An app passes the minute limit at most as many times in a day as its share: 125 for Zoho Books and 1875 for Salesforce. An app with two connections passes it for each of its two shares.
 4. **When Redis does not answer, the read fails closed** with 503, as for each other counter.
 5. The app shows: "This app used its part of Zoho Books for today, so try again tomorrow." The code is `api_daily_limit`.
 
@@ -44,7 +44,7 @@ The review screen of an added API is API-8a S5 (task 4740), and it is not built.
 ## Known limits
 
 - Two apps that loop can spend the day of one member. Three apps that loop can spend the day of all members. The nightly read keeps its reserve.
-- Before an app reaches its share, its loop can fill the minute limit of its member. At 60 calls a minute, 125 calls fill two minutes and a part of a third.
+- Before an app reaches its share, its loop can fill the minute limit of its member. One member has 60 calls a minute. So 125 calls of Zoho Books fill about two minutes of one member in a day. The 1875 calls of Salesforce fill about 31 minutes.
 - All members of an app have one share together. When the day of one member is spent, a loop of that member still spends the share. The app then stops for its other members until the next UTC day.
 - A copy of an app is another app. An admin approves its account first.
 

@@ -41,6 +41,8 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
   ``test_r8_a_read_that_the_minute_refused_costs_the_app_nothing`` goes red.
 * A21. ``api_connections._spend``: give the call back for a refusal of the day too.
   ``test_r8_a_loop_on_a_spent_day_stops_at_the_share_of_the_app`` goes red.
+* A22. ``api_connections._spend_app``: drop the id of the connection row from the counter.
+  ``test_r8_an_app_with_two_connections_has_a_share_for_each`` goes red.
 * A15. ``account_queue._added_api``: answer False.
   ``test_r8_an_org_template_reads_as_a_list`` goes red.
 
@@ -176,8 +178,10 @@ def _with_a_write(monkeypatch: Any) -> Any:
 
 
 def _manifest(mid: str, *, uses: str = USES, name: str = BOOKS, names: bool = True,
-              purpose: str = "Read the invoices.") -> dict[str, Any]:
-    return {
+              purpose: str = "Read the invoices.",
+              also: tuple[str, str] | None = None) -> dict[str, Any]:
+    """*also* is a second connection and its read, for the action ``more``."""
+    made = {
         "studio": 1, "id": mid, "name": "Invoice reader", "purpose": purpose,
         "connections": [{"name": name, "as": "org"}] if names else [],
         "objects": [conn1.CREATE],
@@ -185,6 +189,10 @@ def _manifest(mid: str, *, uses: str = USES, name: str = BOOKS, names: bool = Tr
                     {"id": "add", "uses": "object:visit.create"},
                     {"id": "peek", "uses": uses}],
     }
+    if also is not None:
+        made["connections"].append({"name": also[0], "as": "org"})
+        made["actions"].append({"id": "more", "uses": also[1]})
+    return made
 
 
 async def _published(org: str, who: str, **manifest: Any) -> tuple[str, str]:
@@ -1067,6 +1075,47 @@ def test_r8_nothing_resets_the_share_of_an_app(world, monkeypatch) -> None:
         _app_is_done(got[case])
     shares = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
     assert list(shares.values()) == [cap] and got["sent"] == cap, shares
+
+
+def test_r8_an_app_with_two_connections_has_a_share_for_each(world) -> None:
+    """A22. The share on Zoho Books is spent, and the app still reads its other API. Both
+    connections have a day of 500, so one counter for the two refuses the second read."""
+    w = world
+    acme = "api:jsonplaceholder"
+    cap = api_egress.app_budget(api_templates.TEMPLATES["zoho_books"])
+
+    def _answer(sent: Any) -> Any:
+        if "zoho" in sent.host:
+            return outbound_guard.Answer(status_code=200, body=f.books_page(1))
+        return outbound_guard.Answer(status_code=200, body=b'[{"id": 1, "title": "one"}]')
+
+    w.wire.answer = _answer
+
+    async def go() -> dict[str, Any]:
+        await _seed(w.a)
+        made = await f.call_connect(f.user(email=ADA, org=w.a, perms=f.CONNECT_PERMS),
+                                    f.connect_body(f.org_draft("key_header"), key=f.S_KEY))
+        assert made.status_code == 200, made.text
+        pid = await _installed(w.a, OWEN, also=(acme, "integration:jsonplaceholder.list_posts"))
+        await _approved(w, pid)
+        await _approved(w, pid, provider=acme)
+        out: dict[str, Any] = {"first": await _door(w.a, ADA, pid)}
+        # The loop on Zoho Books took the rest of the share.
+        (books,) = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+        w.redis.data[books] = cap
+        out["books"] = await _door(w.a, ADA, pid)
+        out["acme"] = await _door(w.a, ADA, pid, action="more", body={"limit": "1"})
+        out["shares"] = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+        out["books_after"] = await _door(w.a, ADA, pid)
+        return out
+
+    got = _run(w, go)
+    assert cap == 125 and got["first"][0] == 200, got["first"]
+    _app_is_done(got["books"])
+    _app_is_done(got["books_after"])
+    assert got["acme"][0] == 200, got["acme"]
+    assert got["acme"][1]["result"] == [{"id": 1, "title": "one"}]
+    assert sorted(got["shares"].values()) == [1, cap]
 
 
 def _minute(w: Any) -> int:
