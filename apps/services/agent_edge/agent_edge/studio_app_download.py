@@ -113,7 +113,8 @@ async def _serve(request: Request) -> Response:
         _log.info("agent_edge.studio_app_sent", package_id=what.package_id,
                   bytes=len(made.data), connection_id=what.connection_id)
         return studio_file_download.file_out(
-            stack.pop_all(), _chunks(made.data), len(made.data), "application/zip")
+            stack.pop_all(), _chunks(made.data), len(made.data), "application/zip",
+            ids={"door": "studio_app", "package_id": what.package_id})
     raise door._busy()  # pragma: no cover - the block returns or raises
 
 

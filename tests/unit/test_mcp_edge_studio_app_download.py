@@ -39,8 +39,10 @@ import dataclasses
 import io
 import json
 import logging
+import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -244,6 +246,13 @@ async def test_d2_only_a_good_link_opens_the_door_and_it_works_again(world):
 # ── 6. The files that the next zip leaves out ───────────────────────────────
 
 
+async def test_d2_the_link_of_the_tool_ends_after_ten_minutes(world, monkeypatch):
+    link, now = await _link(), time.time()
+    for later, opens in ((590, True), (605, False)):
+        monkeypatch.setattr(file_links, "time", SimpleNamespace(time=lambda at=now + later: at))
+        assert (links.read_link(link, [KEY]) is not None) is opens
+
+
 async def test_d3_the_answer_names_the_files_that_the_next_zip_leaves_out(world):
     made = await _pull()
     assert made["zip_leaves_out"] == {
@@ -297,7 +306,8 @@ def test_d4_the_cap_of_the_zip_itself_holds(monkeypatch):
 
 @pytest.mark.parametrize("path", [
     "/etc/passwd.ts", "../up.ts", "lib/../../up.ts", "lib//a.ts", "lib/./a.ts", "lib/", "",
-    "lib\\a.ts", "C:/a.ts", "lib/a\n.ts", "APP.json"])
+    "lib\\a.ts", "C:/a.ts", "lib/a\n.ts", "APP.json",
+    "Lib/tips.ts", "pages/Main/a.ts", "LIB"])
 async def test_d4_an_unsafe_path_gives_no_zip(world, path):
     link = await _link()
     _draft(world, {**APP, path: "x\n"})
@@ -332,7 +342,9 @@ async def test_d4_the_upload_door_reads_the_zip_of_a_draft_with_no_dot_name(worl
 @pytest.fixture
 def served() -> Iterator[SimpleNamespace]:
     """A server that answers *status* and *body*, and says *length* bytes."""
-    say = SimpleNamespace(status=200, body=b"", length=None, seen=[], url="")
+    say = SimpleNamespace(status=200, body=b"", length=None, seen=[], url="",
+                          wait=threading.Event())
+    say.wait.set()
 
     class _Door(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -340,6 +352,7 @@ def served() -> Iterator[SimpleNamespace]:
             self.send_response(say.status)
             self.send_header("Content-Length", str(say.length or len(say.body)))
             self.end_headers()
+            say.wait.wait(20)
             self.wfile.write(say.body)
 
         def log_message(self, *_: Any) -> None:
@@ -431,6 +444,35 @@ def test_d5_a_failure_leaves_nothing_and_the_command_works_again(served, tmp_pat
     assert _tree(tmp_path / FOLDER) == APP
 
 
+@_TOOLS
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("kind", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_d5_a_stop_of_the_command_leaves_no_folder(served, tmp_path, shell, kind):
+    """A terminal sends the signal to the whole group. Mutation: drop the second ``trap``."""
+    served.wait.clear()
+    served.length = 100
+    command = tools._pull_commands("mzl_link", FOLDER, served.url)["curl"]
+    run = subprocess.Popen([shell, "-c", command], cwd=tmp_path, start_new_session=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        ends = time.monotonic() + 15
+        while not served.seen and time.monotonic() < ends:
+            time.sleep(0.02)
+        assert served.seen and [p.name for p in tmp_path.iterdir()] == [FOLDER]
+        os.killpg(run.pid, kind)
+        assert run.wait(15) != 0
+    finally:
+        served.wait.set()
+        if run.poll() is None:
+            os.killpg(run.pid, signal.SIGKILL)
+            run.wait(5)
+    # The outer shell ends first, and the inner one removes the folder.
+    ends = time.monotonic() + 10
+    while list(tmp_path.iterdir()) and time.monotonic() < ends:
+        time.sleep(0.02)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_d5_the_powershell_command_holds_the_same_rules():
     """It was run one time in PowerShell 7. Its text holds the order: the stop,
     the new folder, the status, the unpack, and the removal after a failure."""
@@ -438,7 +480,7 @@ def test_d5_the_powershell_command_holds_the_same_rules():
     assert command.startswith("& { $ErrorActionPreference = 'Stop';") and command.endswith("} }")
     assert '"' not in command
     marks = ["Test-Path -LiteralPath $d", tools.PULL_FOLDER_STOP.format(folder=FOLDER), "throw",
-             "CreateDirectory($d)", "try {", "curl.exe -sS", "$LASTEXITCODE", "-ne '200'",
+             "New-Item -ItemType Directory -Path $d)", "try {", "curl.exe -sS", "$LASTEXITCODE", "-ne '200'",
              "ReadAllText($z)", "ExtractToDirectory($z, $d)", "Remove-Item -LiteralPath $z",
              "$ok = $true", "finally { if (-not $ok) { Remove-Item -Recurse"]
     places = [command.index(mark) for mark in marks]
@@ -500,9 +542,12 @@ async def test_d6_a_slow_send_and_a_client_that_goes_free_the_slot(world, monkey
              "query_string": b"", "root_path": "", "scheme": "https", "http_version": "1.1",
              "headers": [(b"authorization", f"Bearer {link}".encode())],
              "client": ("127.0.0.1", 1), "server": ("edge.test", 443), "asgi": {"version": "3.0"}}
-    async with asyncio.timeout(5):
-        await edge_app_module.create_app()(scope, receive, send)
+    with structlog.testing.capture_logs() as logs:
+        async with asyncio.timeout(5):
+            await edge_app_module.create_app()(scope, receive, send)
     assert sent[0]["status"] == 200 and door.slots_free()
+    (cut,) = [e for e in logs if e["event"] == "agent_edge.studio_file_cut"]
+    assert (cut["door"], cut["package_id"]) == ("studio_app", sf.PID)
 
 
 # ── 10. Off the event loop ──────────────────────────────────────────────────
