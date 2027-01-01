@@ -163,7 +163,7 @@ NO_QUOTE_TEXT = "This quote is not in your CRM."
 CHANGED_TEXT = "Somebody changed this quote a moment ago. Read it again."
 UNSEEN_TEXT = ("This quote changed after you opened it. Nothing was downloaded. Look at the new "
                "version, then download it.")
-NOT_SHOWN_TEXT = ("A price, a day or the deal changed after this quote was shown. "
+NOT_SHOWN_TEXT = ("A price, a detail, a day or the deal changed after this quote was shown. "
                   "Look at the new numbers first.")
 DAYS_TEXT = "A quote ends on its own date or later."
 QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
@@ -947,14 +947,12 @@ async def _both(db: Any, user: UserContext, row: Any) -> _Both:
                 new = replace(new, sku=product["sku"], name=product["name"] or product["sku"],
                               hsn_sac=product["hsn_sac"], unit=product["unit"],
                               gst_bp=quote_money.rate_bp(product["gst_rate"]))
-                if line.gst_bp is None:
-                    # No old rate, so no old value to keep. Both answers take the one of today.
-                    line = replace(line, gst_bp=new.gst_bp)
                 if got.price is not None:
                     new = replace(new, price_minor=int(got.price.data["amount"]["minor"]),
                                   price_id=got.price.id, price_day=today.isoformat())
             changed = [k for k in _OF_PRODUCT if (getattr(line, k) or "") != (getattr(new, k) or "")]
-            # ⚠️ Never ``or``: a rate of 0 is a rate, and no rate is not 0.
+            # ⚠️ Never ``or``: a rate of 0 is a rate, and no rate is not 0. A line with no rate
+            # asks too, so no rate comes in that the member did not see.
             if line.gst_bp != new.gst_bp:
                 changed.append("gst_bp")
             old = line

@@ -333,7 +333,7 @@ it("says Needs a price, waits with the subtotal, and never shows 0", async () =>
   const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Products")!;
   expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
   await press("Use today's price for Kite printer");
-  expect(text()).toContain("Today's price, name, SKU, HSN and unit come in when you save.");
+  expect(text()).toContain("Today's price, name, SKU, HSN, GST rate and unit come in when you save.");
   expect(text()).toContain("SubtotalAfter you save");
   script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
   await press("Save quote");
@@ -388,7 +388,7 @@ it("takes today's price back with Cancel", async () => {
   await press("Use today's price for Kite printer");
   expect(text()).toContain("Unsaved");
   await press("Do not use today's price for Kite printer");
-  expect(text()).not.toContain("Today's price, name, SKU, HSN and unit come in when you save.");
+  expect(text()).not.toContain("Today's price, name, SKU, HSN, GST rate and unit come in when you save.");
   expect(text()).not.toContain("Unsaved");
 });
 
@@ -1387,7 +1387,7 @@ describe("the next version", () => {
     });
 
   /** Mutations: the basis points as they are; a rate of 0 that reads as none; none that reads as 0. */
-  it.each([[500, 1800, "5%", "18%"], [0, null, "0%", "None"], [25, 0, "0.25%", "0%"]])("shows the GST rate %s beside %s", async (was, is, old, now) => {
+  it.each([[500, 1800, "5%", "18%"], [0, null, "0%", "None"], [25, 0, "0.25%", "0%"], [null, 1800, "None", "18%"]])("shows the GST rate %s beside %s", async (was, is, old, now) => {
     await openQuote();
     const both = (bp: number | null) => ({ ...side("1250.50", "3470.14"), lines: [{ ...ITEM, gst_bp: bp }, { kind: "note", text: "x" }] });
     script.push(looks(next({ notes: [{ changed: ["gst_bp"], gone: false }, { changed: [], gone: false }], old: both(was), new: both(is) })));

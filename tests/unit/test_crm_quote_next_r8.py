@@ -346,11 +346,11 @@ async def test_r8_each_value_of_a_product_asks_alone(nx, app_engine, field) -> N
 
 @pytest.mark.parametrize(("was", "now", "asks"), [
     ("5", "18", True), ("0", "5", True), ("18", "0", True), ("18", None, True), ("0", None, True),
-    (None, "18", False), (None, "0", False), ("18", "18", False), (None, None, False)])
-async def test_r8_a_changed_gst_rate_asks_and_no_old_rate_does_not(
+    (None, "18", True), (None, "0", True), ("18", "18", False), (None, None, False)])
+async def test_r8_each_change_of_the_gst_rate_asks(
         nx, app_engine, was, now, asks) -> None:
-    """Mutations: a compare that takes 0 for no rate; a line with no rate that asks, or that
-    keeps none; an answer that gives the other side; a copy with another rule."""
+    """Mutations: a compare that takes 0 for no rate; a rate that comes into a line with
+    none, with no question or beside its old HSN code; an answer that gives the other side; a copy with another rule."""
     parts = {None: None, "0": 0, "5": 500, "18": 1800}
     member = _member(nx.org_a)
     deal, other = _make(nx, nx.org_a, "crm_deals"), _make(nx, nx.org_a, "crm_deals")
@@ -358,7 +358,7 @@ async def test_r8_a_changed_gst_rate_asks_and_no_old_rate_does_not(
     _rate(nx, product, was)
     first = await _quote(nx, nx.org_a, deal, _item(product))
     _rate(nx, product, now)
-    want = {"old": parts[was] if was is not None else parts[now], "new": parts[now]}
+    want = {"old": parts[was], "new": parts[now]}
     path = f"/crm/quotes/{first['id']}"
     draft = await _look(nx, member, f"{path}/next")
     assert (draft["notes"], draft["asks"]) == (

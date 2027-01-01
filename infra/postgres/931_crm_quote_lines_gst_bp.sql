@@ -3,7 +3,7 @@
 --   10g-6a, task 7507, epic 2732).
 --
 -- What: `crm_quote_lines.gst_bp`, the GST rate of the product on the day that the line
---       took its price, in basis points: 18% is 1800. NULL is no rate, and never 0.
+--       took its price, in basis points: 18% is 1800. NULL is no rate on record, never 0.
 -- Why:  a tax sum needs the rate of each line, and a quote keeps the values of its own
 --       day. Spec project-docs/specs/crm_complete.md §16 10g.
 --
@@ -28,4 +28,5 @@ ALTER TABLE crm_quote_lines ADD COLUMN IF NOT EXISTS gst_bp INT NULL
 
 COMMENT ON COLUMN crm_quote_lines.gst_bp IS
     'CRX 10g-6a (task 7507): the GST rate of the product in basis points, a copy of its day. '
-    'NULL: the product had no rate. Only gateway/routes/crm/quotes.py writes it.';
+    'NULL: no rate is on record. The product had none, or the line is older than this '
+    'column. Only gateway/routes/crm/quotes.py writes it.';
