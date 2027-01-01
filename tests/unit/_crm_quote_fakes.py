@@ -26,7 +26,8 @@ NO_PARTY = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
 def quote_row(version: int = 1, **more: Any) -> dict[str, Any]:
     return {"id": QUOTE_ID, "deal_id": DEAL_ID, "version": version, "currency": "INR",
             "quote_date": "2027-03-10", "valid_until": None, "state": "priced",
-            "subtotal": "3751.50", "item_count": 1, **more}
+            "subtotal": "3751.50", "item_count": 1,
+            "issued_at": None, "replaced_by": None, **more}
 
 
 def draft_of(body: dict[str, Any], price: str | None = "1250.50",

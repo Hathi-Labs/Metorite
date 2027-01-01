@@ -83,7 +83,7 @@ This file holds the why templates of all eleven MD-3 kinds. Fence:
 
 **People and chat** (MD-3f, §5.9 item 14) come from two gated sources, each
 its own app. ``people`` gives ``colleague_out`` and needs the HR grant.
-``chat`` gives ``agent_asks``, with no question text. ``MY_DAY_CHAT_ORGS``
+``chat`` gives ``agent_asks``, with no question text in its title. ``MY_DAY_CHAT_ORGS``
 gates it for each organization (WAIT-1a). Fence:
 ``tests/unit/test_feed_people_chat_kinds.py`` and its ``_r8`` twin. With
 ``NEW_CHAT_ITEMS_ORGS`` it gives ``agent_ask_expired`` too: a question that got
@@ -1092,7 +1092,8 @@ register(Provider("crm", ("crm",), _crm, CRM_KINDS, needs=False, gated=True))
 # `chat` gives `agent_asks`: a question of a run that waits for the member,
 # in a room where the member can still send. It reads the chat app's own
 # list of the member's questions (one session), then the room of each thread
-# (one session each), one after another, 15 threads at most.
+# (one session each), one after another, 15 threads at most. WAIT-2: one more
+# session reads the names of the chats that give a card.
 
 #: The kinds of the two sources (§5.9 item 14).
 PEOPLE_KINDS = frozenset({"colleague_out"})
@@ -1105,6 +1106,10 @@ ASK_AGAIN_ACT = "ask_again"
 ASK_EXPIRED_TITLE = "This question is too old to answer"
 #: The threads whose room the chat provider checks, at most (§5.9 item 7).
 CHAT_THREADS = 15
+#: WAIT-2: the longest question, and the longest name of a chat, in the facts
+#: of a chat card.
+ASK_CLIP = 140
+CHAT_NAME_CLIP = 80
 #: The prefix of an agent assignee (``projects/agent_dispatch.AGENT_PREFIX``).
 #: An agent is never "away", so it never gives `colleague_out`.
 AGENT_ASSIGNEE = "agent:"
@@ -1161,6 +1166,19 @@ async def _people(user: UserContext) -> Found:
     return Found([], 0, capped=False, signals=lambda: signals, zone=zone)
 
 
+def _ask_facts(question: Any, chat: Any) -> dict[str, str]:
+    """WAIT-2: what tells two waiting chats apart, as FACTS and never as a title.
+
+    ``ask`` is the text that the chat card showed, and a model wrote it.
+    ``chat`` is the name of the chat. ⚠️ Only the page draws them, in quotes and
+    as text (``lib/shell/chatAsk.ts``). The title and the why line stay fixed
+    words, because WhatsApp, the brief, the ranking and the chat tools read
+    those two. No payload of the card is ever here."""
+    facts = {"ask": _clip(_quotable(question), ASK_CLIP),
+             "chat": _clip(_quotable(chat), CHAT_NAME_CLIP)}
+    return {k: v for k, v in facts.items() if v}
+
+
 def _chat_href(thread_id: str) -> str:
     """The chat app's link that opens one thread (§5.9 rule 10.3)."""
     return f"/chat?do=open-chat&fill.session={quote(thread_id, safe='')}"
@@ -1168,7 +1186,7 @@ def _chat_href(thread_id: str) -> str:
 
 async def _chat(user: UserContext) -> Found:
     from gateway.routes.agent import _resolve_room
-    from gateway.routes.chat import _my_waiting_asks
+    from gateway.routes.chat import _my_chat_titles, _my_waiting_asks
     from orchestrator import pending_ask
 
     if not pending_ask.durable_asks_enabled():
@@ -1213,6 +1231,7 @@ async def _chat(user: UserContext) -> Found:
     # The live questions take the room first.
     checked = [*threads, *old][:CHAT_THREADS]
     failed = 0
+    rooms: list[tuple[str, dict[str, Any], Any]] = []
     for tid, row in checked:
         # The rule of `list_pending_asks`: only while the member may send.
         room = await asyncio.to_thread(_resolve_room, tid, email, org)
@@ -1220,11 +1239,16 @@ async def _chat(user: UserContext) -> Found:
             # The lookup failed. That is not "this member may not send".
             failed += 1
             continue
-        if not getattr(room, "can_send", False):
-            continue
+        if getattr(room, "can_send", False):
+            rooms.append((tid, row, room))
+    # WAIT-2: the names, for the chats that give a card only. A failed read
+    # costs the names and no card.
+    names = await _my_chat_titles(org, email, [tid for tid, _row, _room in rooms])
+    for tid, row, room in rooms:
+        name = names.get(tid)
         if tid not in asks:
             mine = getattr(room, "role", None) == "owner" and not getattr(room, "is_shared", True)
-            signals.append(_expired_signal(tid, row, asker, mine=mine))
+            signals.append(_expired_signal(tid, row, asker, mine=mine, chat=name))
             continue
         # The NEWEST question of the thread (§5.9 item 4). So a new question
         # changes the state fingerprint, and a dismissed card comes back.
@@ -1234,9 +1258,10 @@ async def _chat(user: UserContext) -> Found:
         signals.append(Signal(
             signal_id=f"chat:{tid}", app="chat", kind="agent_asks",
             entity={"type": "chat", "id": tid, "label": asker},
-            # ⚠️ No question text: a model wrote it (§4.1, §5.9 item 14).
+            # ⚠️ No question text here: a model wrote it (§4.1, `_ask_facts`).
             title=f"{asker} asked you a question",
-            facts={"waiting_since": asked, "request_ids": sorted(str(i) for i in ids)},
+            facts={"waiting_since": asked, "request_ids": sorted(str(i) for i in ids),
+                   **_ask_facts(row.get("newest_question"), name)},
             href=href, acts=(link("open-chat", "Open chat", href),),
             at=asked,
             expires_at=_iso(row.get("latest_expires_at") or row.get("expires_at")),
@@ -1252,7 +1277,8 @@ async def _chat(user: UserContext) -> Found:
                  signals=lambda: signals[:per_app()], partial=partial)
 
 
-def _expired_signal(tid: str, row: dict[str, Any], asker: str, *, mine: bool) -> Signal:
+def _expired_signal(tid: str, row: dict[str, Any], asker: str, *, mine: bool,
+                    chat: str | None = None) -> Signal:
     """``agent_ask_expired`` (NDG-2): a question that got too old to answer.
 
     ``waiting_since`` is the ask time, as on the live card, so the state
@@ -1261,7 +1287,10 @@ def _expired_signal(tid: str, row: dict[str, Any], asker: str, *, mine: bool) ->
 
     "Ask again" sends a message, so it shows only where the shell may send for
     the member: a chat of their own that is not archived. In another chat the
-    member writes, so the act there is "Open chat"."""
+    member writes, so the act there is "Open chat".
+
+    WAIT-2: the facts name the chat. The read of an old question holds no
+    question text, so the item shows none."""
     asked = _iso(row.get("asked_at"))
     href = _chat_href(tid)
     act = (tap("ask-again", "Ask again", ASK_AGAIN_ACT, tid)
@@ -1270,7 +1299,8 @@ def _expired_signal(tid: str, row: dict[str, Any], asker: str, *, mine: bool) ->
         signal_id=f"chat:{tid}", app="chat", kind="agent_ask_expired",
         entity={"type": "chat", "id": tid, "label": asker},
         title=ASK_EXPIRED_TITLE,
-        facts={"waiting_since": asked, "request_ids": list(row.get("request_ids") or [])},
+        facts={"waiting_since": asked, "request_ids": list(row.get("request_ids") or []),
+               **_ask_facts(None, chat)},
         href=href, acts=(act,), at=asked, expires_at=_iso(row.get("latest_gone_at")),
     )
 

@@ -20,6 +20,9 @@
  * A card in Later takes no row. Later is folded and counts nothing, so the row
  * keeps the question in view and gives it its one count.
  *
+ * WAIT-2: the same holds for a card that "See all" hides. The column gives such
+ * a card no place (`FeedCard.tsx`), so its row stays.
+ *
  * Fence: `aiWaiting.test.ts` and `aiWaiting.live.test.tsx`.
  */
 import type { ActivityRow } from "@/lib/runActivity";

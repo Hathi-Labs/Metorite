@@ -29,13 +29,21 @@ EA-2a. The store is ``acb_auth.agent_tokens``. The shared rules are
    ``agent_code_replay_window_s`` after the code expired.
 5. **``issue_tokens`` runs once for each spent code.**
 6. **No token, code or hash goes into a log line.** Ids and reasons only.
-7. **No rate limit here.** EA-7 owns the limits of ``token`` and ``revoke``.
-   The body size is capped (``agent_oauth_max_body_bytes``, a 413).
+7. **The count comes first** (EA-7a). Each handler asks
+   :func:`agent_edge.oauth_limit.refusal` before it reads the body and before
+   any database read. A request over the limit gets a 429 with ``Retry-After``,
+   and it spends no code and no token. ``AGENT_OAUTH_LIMIT_ENABLED`` turns it
+   on. The body size is capped (``agent_oauth_max_body_bytes``, a 413).
 8. **No control character in a form field** (fix round 1). A NUL, any other
    C0 character or DEL in a key or a value is ``invalid_request``. Postgres
    refuses a NUL in ``text``, so without this check one byte was a 500.
+9. **The turn** (EA-7a). The database part of both handlers runs in
+   :func:`agent_edge.oauth_turn.turn`, after each check that needs no database. A busy turn answers 503 with ``Retry-After``,
+   and it spends nothing.
 
-Fence: ``tests/unit/test_agent_oauth_server.py``.
+Fences: ``tests/unit/test_agent_oauth_server.py`` and
+``tests/unit/test_agent_oauth_limit.py`` (rule 7), and
+``tests/unit/test_agent_oauth_turn.py`` (rule 9).
 """
 from __future__ import annotations
 
@@ -47,6 +55,8 @@ from acb_auth.agent_tokens import IssuedTokens, Refused
 from acb_common import get_logger, get_settings
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
+
+from agent_edge import oauth_limit, oauth_turn
 
 _log = get_logger("agent_edge.token")
 
@@ -174,6 +184,9 @@ def _field(form: dict[str, str], name: str, *, limit: int) -> str:
 
 async def token(request: Request) -> Response:
     """``POST /oauth/token`` for ``authorization_code`` and ``refresh_token``."""
+    refused = await oauth_limit.refusal(request, oauth_limit.TOKEN)  # rule 7: before the body
+    if refused is not None:
+        return refused
     try:
         form = await read_form(request)
         grant_type = form.get("grant_type")
@@ -181,29 +194,37 @@ async def token(request: Request) -> Response:
             raise _invalid_request("grant_type is missing")
         if grant_type not in (AUTHORIZATION_CODE, REFRESH_TOKEN):
             raise OAuthError("unsupported_grant_type")
-        client_id = await _known_client(form)
-        if grant_type == AUTHORIZATION_CODE:
-            issued = await _exchange_code(form, client_id)
-        else:
-            issued = await _refresh(form, client_id)
+        client_id = _client_id(form)
+        async with oauth_turn.turn(request):
+            await _check_known(client_id)
+            if grant_type == AUTHORIZATION_CODE:
+                issued = await _exchange_code(form, client_id)
+            else:
+                issued = await _refresh(form, client_id)
+    except oauth_turn.Busy:
+        return oauth_turn.busy()
     except OAuthError as exc:
         return error_response(exc)
     return _token_response(issued)
 
 
-async def _known_client(form: dict[str, str]) -> str:
-    """The ``client_id`` of the request, when the server has seen that client.
+def _client_id(form: dict[str, str]) -> str:
+    """The ``client_id`` of the request, when its shape can be one."""
+    client_id = form.get("client_id") or ""
+    if not client_id or len(client_id) > agent_oauth.MAX_URL_CHARS:
+        raise _invalid_client()
+    return client_id
+
+
+async def _check_known(client_id: str) -> None:
+    """Refuse a client that the server has not seen.
 
     A client becomes known when a member approves it and the gateway caches
     its metadata in ``agent_client``. The row stays after its cache expires,
     so a refresh 30 days later still finds it.
     """
-    client_id = form.get("client_id") or ""
-    if not client_id or len(client_id) > agent_oauth.MAX_URL_CHARS:
-        raise _invalid_client()
     if await agent_tokens.get_client(client_id) is None:
         raise _invalid_client()
-    return client_id
 
 
 def _refuse(reason: str, client_id: str, connection_id: str | None = None) -> OAuthError:
@@ -333,31 +354,39 @@ async def revoke(request: Request) -> Response:
     (RFC 7009 §2.1 lets a server revoke the related tokens). A token of
     another client changes nothing, and the answer is the same 200.
     """
+    refused = await oauth_limit.refusal(request, oauth_limit.REVOKE)  # rule 7: before the body
+    if refused is not None:
+        return refused
     try:
         form = await read_form(request)
         raw = _field(form, "token", limit=_MAX_TOKEN_CHARS * 4)
-        client_id = form.get("client_id") or ""
-        if not client_id or len(client_id) > agent_oauth.MAX_URL_CHARS:
-            raise _invalid_client()
+        client_id = _client_id(form)
+        if len(raw) <= _MAX_TOKEN_CHARS:
+            async with oauth_turn.turn(request):
+                await _revoke_token(raw, client_id, form.get("token_type_hint"))
+    except oauth_turn.Busy:
+        return oauth_turn.busy()
     except OAuthError as exc:
         return error_response(exc)
-
-    if len(raw) <= _MAX_TOKEN_CHARS:
-        kinds = (agent_tokens.REFRESH, agent_tokens.ACCESS)
-        if form.get("token_type_hint") == "access_token":
-            kinds = (agent_tokens.ACCESS, agent_tokens.REFRESH)
-        for kind in kinds:
-            found = await agent_tokens.lookup_token(raw, kind=kind)
-            if found is None:
-                continue
-            if found.client_id == client_id:
-                await agent_tokens.revoke_connection(
-                    found.organization_id, found.connection_id,
-                    reason=agent_tokens.REVOKE_OAUTH_REVOKE)
-                _log.info(
-                    "agent_edge.revoked",
-                    client_host=_client_host(client_id),
-                    connection_id=found.connection_id,
-                )
-            break
     return Response(status_code=200, headers=NO_STORE)
+
+
+async def _revoke_token(raw: str, client_id: str, hint: str | None) -> None:
+    """Revoke the connection of *raw*, when it is a token of *client_id*."""
+    kinds = (agent_tokens.REFRESH, agent_tokens.ACCESS)
+    if hint == "access_token":
+        kinds = (agent_tokens.ACCESS, agent_tokens.REFRESH)
+    for kind in kinds:
+        found = await agent_tokens.lookup_token(raw, kind=kind)
+        if found is None:
+            continue
+        if found.client_id == client_id:
+            await agent_tokens.revoke_connection(
+                found.organization_id, found.connection_id,
+                reason=agent_tokens.REVOKE_OAUTH_REVOKE)
+            _log.info(
+                "agent_edge.revoked",
+                client_host=_client_host(client_id),
+                connection_id=found.connection_id,
+            )
+        break

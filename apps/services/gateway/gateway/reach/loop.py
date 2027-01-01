@@ -150,6 +150,9 @@ class Snapshot:
     #: The feed sources whose cards are a floor: the feed cut the read, so
     #: more records exist than the cards show (``brief.gather``, BR-4c).
     capped: frozenset[str] = frozenset()
+    #: Why ``complete`` is False: the feed sources that failed or that read a
+    #: part of their rows, and ``state`` for the state join. For the log only.
+    unread: tuple[str, ...] = ()
 
     @property
     def local_date(self) -> date:
@@ -166,12 +169,17 @@ async def snapshot(org: str, user: Any, now: datetime | None = None) -> Snapshot
     working = await feed._working_day(user, day.feed_day(run.now))
     complete = bool(run.joined.ok) and not run.partial and not any(
         v not in ("ok", "absent") for v in run.sources.values())
+    # WAIT-2: a long fault must be findable, so the log names each source.
+    unread = tuple(sorted(
+        {key for key, v in run.sources.items() if v not in ("ok", "absent")}
+        | {key for key, found in run.found.items() if found.partial}
+        | (set() if run.joined.ok else {"state"})))
     # A source is cut when it says so, or when its total is above its rows:
     # the mail count past the cap sets the total and not ``capped``.
     capped = frozenset(run.capped) | frozenset(
         key for key, found in run.found.items() if found.total > len(found.rows))
     return Snapshot(list(run.cards), run.now, day, working, complete,
-                    lowered=frozenset(run.joined.lowered), capped=capped)
+                    lowered=frozenset(run.joined.lowered), capped=capped, unread=unread)
 
 
 async def resolve(org: str, member: str) -> Any | str:
@@ -253,11 +261,13 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
         # the first open window sends them as free text. Its key ends in
         # ":tpl", so that free text is a new row (review of RE-2a, P2).
         logs = cards
-        if got.state == "failed" and got.reason == "send_retry":
+        if got.reason in ("send_retry", "number_not_ready", "day_limit"):
             # A request stays open until it expires, and its key's bucket
             # lets a later pass try again (review of RE-5, P2-3). Only a send
             # that surely did not reach Meta, or a 429, is tried again. A
             # timeout may have delivered, so it is logged and never resent.
+            # The number of a company that is down, or at its limit of the day,
+            # sent nothing either (WN-10).
             logs = [c for c in cards if not plan.is_request(c)]
         elif got.reason in ("no_consent", "read_failed"):
             # A STOP came between the plan and the send, or the read of the yes
@@ -464,7 +474,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
     if not snap.complete:
         # The next tick reads again. A baseline from a partial read would let
         # every old card interrupt on the tick after it.
-        _log.info("reach.read_incomplete")
+        _log.info("reach.read_incomplete", sources=list(snap.unread))
         return "incomplete"
 
     if not await outbox.has_log(org, member):
@@ -698,6 +708,12 @@ async def _message_step(org: str, member: str, snap: Snapshot,
             did.append("batch_wait")
         else:
             go = candidates
+
+    if asks and not closed and await channel.number_waits(org, member):
+        # HELD: the number of the company cannot send now (WN-10). Nothing is
+        # logged, so the first pass with the number back sends it.
+        did.append("requests_held")
+        asks = []
 
     if asks and closed:
         # HELD: no template fits a request. Nothing is logged, so the first

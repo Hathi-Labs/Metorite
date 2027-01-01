@@ -1,0 +1,317 @@
+/**
+ * The press of the next version and of a copy (CRX 10g-5, task 7298), with a scripted gateway.
+ * Each value here is invented.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
+
+import {
+  bindPresses, createNextStore, differences, LOOK_FAILED, NEXT_CLOSED, NEXT_DOUBT, NEXT_FIRST, NEXT_GONE, NEXT_LEFT, NEXT_NO_RIGHT, NEXT_OUT, NEXT_UNSURE, NOT_AS_SHOWN,
+} from "./quoteNext";
+import type { NextDraft, Quote } from "./quotes";
+
+const line = (price: string | null) => ({
+  kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS", qty: "1", price, discount_bp: 0,
+  amount: price, needs_price: price === null,
+});
+const side = (price: string | null) => ({ quote_date: "2027-03-10", valid_until: null, state: "priced" as const, subtotal: price, currency: "INR", lines: [line(price)] });
+const draft = (more: Partial<NextDraft> = {}): NextDraft => ({
+  version: 2, ended: null, asks: true, notes: [{ changed: ["price"], gone: false }], old: side("10.00"), new: side("12.00"), seen: "s1", ...more,
+});
+const MADE = { id: "q2", version: 2, updated_at: "T1", lines: [] } as unknown as Quote;
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+const refusal = (status: number, code: string, message = "Words of the gateway.") => json(status, { detail: { code, message, field: null } });
+const looked = (d = draft()) => json(200, { made: null, draft: d });
+const LOST = () => new TypeError("Failed to fetch");
+
+let script: (Response | Error)[];
+let sent: { path: string; body: Record<string, unknown> }[];
+let hold: Promise<void> | undefined;
+const told = { arrived: vi.fn(), copied: vi.fn(), replaced: vi.fn() };
+const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r)); };
+
+beforeEach(() => {
+  script = [];
+  sent = [];
+  hold = undefined;
+  for (const f of Object.values(told)) f.mockReset();
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    sent.push({ path: url.replace("/api/crm", ""), body: JSON.parse(String(init!.body)) });
+    const next = script.shift();
+    if (!next) throw new Error(`no reply is scripted for ${url}`);
+    await hold;
+    if (next instanceof Error) throw next;
+    return next;
+  });
+});
+afterEach(() => {
+  // It also drops the presses with a lost answer.
+  leaveAccount();
+  resetAccountLeft();
+  vi.unstubAllGlobals();
+});
+
+async function shown(...replies: (Response | Error)[]) {
+  const store = createNextStore("q1", told);
+  script.push(...(replies.length > 0 ? replies : [looked()]));
+  store.start("next");
+  await tick();
+  return store;
+}
+const keys = () => new Set(sent.map((s) => s.body.idem_key));
+/** A press of the next version whose answer got lost. */
+async function lostPress() {
+  const store = await shown();
+  script.push(LOST());
+  await store.make("new");
+  return store;
+}
+
+describe("the next version", () => {
+  it("looks, waits for the answer, and sends no price", async () => {
+    const store = await shown();
+    expect([store.get().draft?.seen, sent.length, sent[0].body.dry_run]).toEqual(["s1", 1, true]);
+    script.push(json(201, MADE));
+    await Promise.all([store.make("new"), store.make("old")]);
+    expect(sent).toHaveLength(2);
+    expect(Object.keys(sent[1].body).sort()).toEqual(["idem_key", "prices", "seen", "today"]);
+    expect([sent[1].path, sent[1].body.prices, keys().size]).toEqual(["/quotes/q1/next", "new", 1]);
+    expect(told.arrived).toHaveBeenCalledWith(MADE);
+    expect(store.get()).toEqual(NEXT_FIRST);
+  });
+
+  /** Mutations: a second write with no new look; the old numbers stay on the screen. */
+  it("a price that changed meanwhile makes nothing, and shows the new numbers", async () => {
+    const store = await shown();
+    script.push(refusal(409, "quote_not_as_shown"), looked(draft({ seen: "s2", new: side("13.00") })));
+    await store.make("new");
+    expect([store.get().words, store.get().draft?.seen, store.get().busy]).toEqual([NOT_AS_SHOWN, "s2", null]);
+    expect(told.arrived).not.toHaveBeenCalled();
+    script.push(json(201, MADE));
+    await store.make("new");
+    expect([sent.at(-1)!.body.seen, keys().size]).toEqual(["s2", 1]);
+  });
+
+  /** Mutations: a new key after a lost answer; a retry that writes before it looks. */
+  it("after a lost answer looks with the same key, and takes the quote that is there", async () => {
+    const store = await shown();
+    script.push(LOST());
+    await store.make("old");
+    expect([store.get().words, store.get().draft, store.get().again]).toEqual([NEXT_UNSURE, null, true]);
+    // The member closes the dialog and opens it again: it is the same press.
+    store.close();
+    script.push(json(200, { made: MADE, draft: null }));
+    store.start("next");
+    await tick();
+    expect([keys().size, sent.at(-1)!.body.dry_run]).toEqual([1, true]);
+    expect(told.arrived).toHaveBeenCalledTimes(1);
+  });
+
+  it("a lost look claims no quote, and a new press has a new key", async () => {
+    const store = await shown(LOST());
+    expect([store.get().words, store.get().again]).toEqual([LOOK_FAILED, true]);
+    script.push(looked());
+    await store.again();
+    store.close();
+    script.push(looked());
+    store.start("next");
+    await tick();
+    expect(keys().size).toBe(2);
+  });
+
+  /** The card of the deal closed, so its store is a new one. Mutation: the press dies with the dialog or the card. */
+  it("a lost answer outlives the dialog and the card, and says so when it is closed", async () => {
+    const first = await lostPress();
+    first.close();
+    expect([first.get().kind, first.get().words]).toEqual([null, NEXT_CLOSED]);
+    const later = createNextStore("q1", told);
+    script.push(json(200, { made: MADE, draft: null }));
+    later.start("next");
+    await tick();
+    expect([keys().size, told.arrived.mock.calls.length]).toEqual([1, 1]);
+    // The quote is there, so the next press is a new one.
+    await shown();
+    expect(keys().size).toBe(2);
+  });
+
+  it("another quote of the deal has its own press", async () => {
+    await lostPress();
+    script.push(looked());
+    createNextStore("q2", told).start("next");
+    await tick();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutations: the presses stay after a change; an access read that failed drops them. */
+  it.each([
+    ["another member", ["ravi@example.com", "o1"], 2],
+    ["another organization", ["asha@example.com", "o2"], 2],
+    ["a failed access read", [undefined, undefined], 1],
+    ["the same account", ["asha@example.com", "o1"], 1],
+  ] as const)("keeps a lost press for its own account only: %s", async (_, [member, org], count) => {
+    bindPresses("asha@example.com", "o1");
+    await lostPress();
+    bindPresses(member, org);
+    await shown();
+    expect(keys().size).toBe(count);
+    bindPresses("asha@example.com", "o1");
+  });
+
+  it("a sign-out drops a lost press", async () => {
+    await lostPress();
+    leaveAccount();
+    resetAccountLeft();
+    await shown();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutation: the late failure of the first account lands in the presses of the second one. */
+  it("a lost answer after a change of account stays out of the new one", async () => {
+    bindPresses("asha@example.com", "o1");
+    const store = await shown();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(LOST());
+    const late = store.make("new");
+    bindPresses("ravi@example.com", "o1");
+    go();
+    await late;
+    hold = undefined;
+    await shown();
+    expect(keys().size).toBe(2);
+    bindPresses("asha@example.com", "o1");
+  });
+
+  /** Mutation: the day of the press stays over midnight, and the gateway refuses it for good. */
+  it("each look sends the day of now", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 2, 10, 23, 59) });
+    try {
+      const store = await shown();
+      vi.setSystemTime(new Date(2027, 2, 12, 9));
+      script.push(refusal(409, "quote_not_as_shown"), looked(), json(201, MADE));
+      await store.make("new");
+      await store.make("new");
+      expect(sent.map((s) => s.body.today)).toEqual(["2027-03-10", "2027-03-10", "2027-03-12", "2027-03-12"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a newer version of somebody else closes the dialog and reads the quote again", async () => {
+    const store = await shown();
+    script.push(refusal(409, "quote_replaced"));
+    await store.make("new");
+    expect([store.get().kind, told.replaced.mock.calls.length, told.arrived.mock.calls.length]).toEqual([null, 1, 0]);
+  });
+
+  it.each([
+    [401, "x", NEXT_OUT], [403, "x", NEXT_NO_RIGHT], [404, "quote_not_found", NEXT_GONE], [409, "too_many_quotes", "Words of the gateway."],
+    [422, "discount_needs_approval", "Words of the gateway."],
+  ])("a %s says what to do", async (status, code, words) => {
+    const store = await shown(refusal(status, code));
+    expect([store.get().words, store.get().draft, store.get().busy]).toEqual([words, null, null]);
+    // After a lost write, a refusal that proves nothing keeps the doubt.
+    script.push(looked());
+    await store.again();
+    script.push(LOST());
+    await store.make("new");
+    script.push(refusal(status, code));
+    await store.again();
+    expect(store.get().words).toBe(status < 409 ? `${NEXT_DOUBT} ${words}` : words);
+  });
+
+  it("does not close while the quote is on its way, and an old look draws nothing", async () => {
+    let go = () => {};
+    const store = await shown();
+    hold = new Promise((r) => (go = r));
+    script.push(json(201, MADE));
+    const made = store.make("new");
+    store.close();
+    expect([store.get().kind, store.get().busy]).toEqual(["next", "make"]);
+    go();
+    await made;
+    hold = new Promise((r) => (go = r));
+    script.push(looked());
+    store.start("next");
+    store.close();
+    go();
+    await tick();
+    expect(store.get()).toEqual(NEXT_FIRST);
+  });
+
+  it("sends nothing after a change of account", async () => {
+    const store = await shown();
+    leaveAccount();
+    await store.make("new");
+    expect([store.get().words, sent.length]).toEqual([NEXT_LEFT, 1]);
+  });
+});
+
+describe("a copy", () => {
+  /** Mutations: the look of the first deal draws under the second; one key for two deals. */
+  it("asks for the deal first, and another deal is another press", async () => {
+    const store = createNextStore("q1", told);
+    store.start("copy");
+    await tick();
+    expect(sent).toEqual([]);
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(looked(draft({ seen: "first" })), looked(draft({ seen: "second" })));
+    store.pick({ id: "d2", name: "Harbour office" });
+    store.pick({ id: "d3", name: "Mill showroom" });
+    go();
+    await tick();
+    expect([store.get().draft?.seen, keys().size, sent.map((s) => s.body.deal_id), sent[1].path]).toEqual(["second", 2, ["d2", "d3"], "/quotes/q1/copy"]);
+    script.push(json(201, { ...MADE, version: 5 }));
+    await store.make("new");
+    expect(store.get()).toEqual({ ...NEXT_FIRST, copied: { deal: { id: "d3", name: "Mill showroom" }, version: 5, earlier: false } });
+    expect([told.copied.mock.calls.length, told.arrived.mock.calls.length]).toEqual([1, 0]);
+  });
+});
+
+/** Mutation: a second look at the first deal gets a new key, and makes a second quote. */
+it("a lost copy keeps its key over another deal and over the next version", async () => {
+  const store = createNextStore("q1", told);
+  const d2 = { id: "d2", name: "Harbour office" };
+  store.start("copy");
+  script.push(looked());
+  store.pick(d2);
+  await tick();
+  script.push(LOST());
+  await store.make("new");
+  const key = sent[0].body.idem_key;
+  script.push(looked());
+  store.pick({ id: "d3", name: "Mill showroom" });
+  await tick();
+  expect(sent.at(-1)!.body.idem_key).not.toBe(key);
+  store.close();
+  script.push(looked());
+  store.start("next");
+  await tick();
+  expect(sent.at(-1)!.body).not.toHaveProperty("deal_id");
+  store.close();
+  store.start("copy");
+  script.push(json(200, { made: { ...MADE, version: 7 }, draft: null }));
+  store.pick(d2);
+  await tick();
+  expect([sent.at(-1)!.body.idem_key, store.get().copied]).toEqual([key, { deal: d2, version: 7, earlier: true }]);
+});
+
+it("a deal in another currency says why, and Try again does not help", async () => {
+  const store = createNextStore("q1", told);
+  store.start("copy");
+  script.push(refusal(409, "copy_other_currency", "This quote is in INR and that deal is in USD."));
+  store.pick({ id: "d2", name: "Harbour office" });
+  await tick();
+  expect([store.get().words, store.get().again, store.get().draft]).toEqual(["This quote is in INR and that deal is in USD.", false, null]);
+});
+
+it("shows only the lines that differ", () => {
+  const two = draft({
+    notes: [{ changed: [], gone: false }, { changed: ["price", "unit"], gone: false }, { changed: [], gone: true }, { changed: [], gone: false }],
+    old: { ...side(null), lines: [line("1.00"), line("2.00"), line(null), { kind: "note", text: "x" }] },
+    new: { ...side(null), lines: [line("1.00"), line("3.00"), line(null), { kind: "note", text: "x" }] },
+  });
+  expect(differences(two).map((d) => [d.at, d.changed, d.gone, d.now.price])).toEqual([[1, ["price", "unit"], false, "3.00"], [2, [], true, null]]);
+});

@@ -339,7 +339,7 @@ async def test_r8_a_save_waits_for_the_discard_and_finds_no_draft(card) -> None:
         inside.set()
         await asyncio.sleep(0.5)
 
-    card.sender.during = _slow
+    card.sender.during, card.mail.together = _slow, True
     async with h.as_app(card.p, card.org):
         gone = asyncio.create_task(_discard(card))
         await asyncio.wait_for(inside.wait(), 10)
@@ -362,7 +362,7 @@ async def test_r8_a_save_past_the_wait_goes_on_beside_a_discard(card) -> None:
             inside.set()
             await asyncio.wait_for(saved.wait(), 10)
 
-    card.sender.during = _slow
+    card.sender.during, card.mail.together = _slow, True
     async with h.as_app(card.p, card.org):
         gone = asyncio.create_task(_discard(card))
         await asyncio.wait_for(inside.wait(), 10)

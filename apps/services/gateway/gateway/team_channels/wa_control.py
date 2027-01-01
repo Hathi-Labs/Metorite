@@ -47,7 +47,7 @@ TIMEOUT_S = 5.0
 GROUPS_TIMEOUT_S = 15.0
 
 PATHS: tuple[str, ...] = ("/v2/pair", "/v2/status", "/v2/groups", "/v2/cancel", "/v2/logout",
-                          "/v2/people", "/v2/answer")
+                          "/v2/people", "/v2/answer", "/v2/direct", "/v2/direct-mode")
 
 #: The schema of each answer that the client takes, by path and status
 #: (rule 12). Each other pair is a bad answer.
@@ -63,11 +63,15 @@ _ANSWERS: dict[tuple[str, int], str] = {
     ("/v2/people", 200): "people", ("/v2/people", 409): "error",
     # A 409 posted nothing. A 502 may have posted (FO-71b part 3).
     ("/v2/answer", 200): "answer", ("/v2/answer", 409): "error", ("/v2/answer", 502): "error",
+    # WN-10. The same rule: a 409 sent nothing, and a 502 may have sent.
+    ("/v2/direct", 200): "direct_sent", ("/v2/direct", 409): "error",
+    ("/v2/direct", 502): "error",
+    ("/v2/direct-mode", 200): "direct_mode", ("/v2/direct-mode", 409): "error",
 }
 
 
 #: The paths whose service waits for WhatsApp.
-_SLOW = ("/v2/groups", "/v2/people", "/v2/answer")
+_SLOW = ("/v2/groups", "/v2/people", "/v2/answer", "/v2/direct")
 
 
 class ControlError(RuntimeError):
@@ -118,7 +122,7 @@ def _org() -> str:
     return org
 
 
-async def call(path: str, body: dict[str, str] | None = None) -> ControlAnswer:
+async def call(path: str, body: dict[str, Any] | None = None) -> ControlAnswer:
     """POST *path* to the service for the bound org, and give its answer.
     Raises :class:`ControlError`."""
     if path not in PATHS:

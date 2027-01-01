@@ -2076,7 +2076,7 @@ async def _whatsapp_invite(user: UserContext) -> Found:
     from gateway.routes.whatsapp_channel import team
 
     org = str(getattr(user, "organization_id", None) or "")
-    if not wa_flags.team_invite_on(org) or not team.link_open(org):
+    if not wa_flags.team_invite_on(org) or not await team.link_open(org):
         raise SourceAbsent("WHATSAPP_TEAM_INVITE_ORGS does not hold the org, "
                            "or a member cannot link yet")
     me = str(getattr(user, "email", None) or "").strip()

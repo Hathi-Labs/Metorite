@@ -3264,6 +3264,8 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
     thread that already waits moves the My Day card. RESUME-3b adds
     ``newest_run_id``: the ``run_id`` of the newest waiting row, which
     ``list_active_sessions`` sends as ``parkedRunId`` of a parked thread.
+    WAIT-2 adds ``newest_question``: the words of that newest row, which a
+    model wrote. Its one reader is ``shell/feed.py``, which quotes them.
     """
     from orchestrator import pending_ask  # noqa: PLC0415
 
@@ -3281,13 +3283,14 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
         entry = out.setdefault(str(row["thread_id"]), {
             **row, "request_ids": [], "newest_asked_at": None,
             "newest_agent_name": None, "latest_expires_at": None,
-            "newest_run_id": None,
+            "newest_run_id": None, "newest_question": None,
         })
         entry["request_ids"] = sorted({*entry["request_ids"], str(row.get("request_id") or "")})
         if _later(row.get("asked_at"), entry["newest_asked_at"]):
             entry["newest_asked_at"] = row.get("asked_at")
             entry["newest_agent_name"] = row.get("agent_name")
             entry["newest_run_id"] = row.get("run_id")
+            entry["newest_question"] = row.get("question")
         if _later(row.get("expires_at"), entry["latest_expires_at"]):
             entry["latest_expires_at"] = row.get("expires_at")
     return out
@@ -3320,6 +3323,33 @@ async def _my_expired_asks(org: str, me: str) -> dict[str, dict] | None:
         if _later(row.get("gone_at"), entry["latest_gone_at"]):
             entry["latest_gone_at"] = row.get("gone_at")
     return out
+
+
+async def _my_chat_titles(org: str, email: str, ids: list[str]) -> dict[str, str]:
+    """The names of the chats *ids* that the caller may see (WAIT-2,
+    ``chat_run_continuity.md`` §8). One session, under the caller's tenant.
+    A chat with no name is absent. A database error answers ``{}`` and logs: a
+    missing name must cost no card, and it must not stop Reach for the member."""
+    if not ids:
+        return {}
+
+    def _read() -> dict[str, str]:
+        from acb_graph import tenant_session
+        from sqlalchemy import text
+
+        with tenant_session(org) as s:
+            rows = s.execute(
+                text("SELECT s.id, s.title FROM chat_session s WHERE s.id = ANY(:ids) "
+                     "AND s.organization_id = CAST(:org AS uuid) AND " + SESSION_VISIBLE_SQL),
+                {"ids": ids, "org": org, "uid": email},
+            ).fetchall()
+        return {str(r.id): str(r.title).strip() for r in rows if str(r.title or "").strip()}
+
+    try:
+        return await asyncio.to_thread(_read)
+    except Exception:
+        _log.warning("chat.titles_read_failed", exc_info=True)
+        return {}
 
 
 def _later(value: Any, than: Any) -> bool:

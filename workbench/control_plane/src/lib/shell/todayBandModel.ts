@@ -34,6 +34,7 @@
  *
  * Fence: `todayBand.test.ts`, "the hold".
  */
+import { cardReason, cardTitle } from "./chatAsk";
 import { type FeedAnswer, type FeedApp, type FeedCard, type FeedGroupId, cardHidden, columnView } from "./feed";
 import { isReminderKind } from "./reminderKinds";
 
@@ -89,9 +90,10 @@ function eligible(c: FeedCard, marked: ReadonlySet<string>, hidden: ReadonlySet<
 const itemOf = (c: FeedCard): BandItem => ({
   signalId: c.signal_id,
   app: c.app,
-  title: c.title,
+  // WAIT-2: a waiting chat shows its question and its name here too.
+  title: cardTitle(c),
   href: c.href,
-  reason: (c.why ?? "").trim(),
+  reason: cardReason(c) ?? "",
 });
 
 /**

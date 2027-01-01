@@ -743,6 +743,32 @@ func TestNoTextStaysAndTheMarkSurvivesARestart(t *testing.T) {
 	}
 }
 
+// A reply names the message of this chat that it answers, and no other chat.
+func TestAReplyNamesItsMessage(t *testing.T) {
+	quote := func(chat *string) *waE2E.Message {
+		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("later"),
+			ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("3EB0NUDGE"), RemoteJID: chat}}}
+	}
+	for name, c := range map[string]struct {
+		m    *waE2E.Message
+		want string
+	}{
+		"a reply":                 {quote(nil), "3EB0NUDGE"},
+		"a reply in this chat":    {quote(proto.String(ashaLID.String())), "3EB0NUDGE"},
+		"a reply to another chat": {quote(proto.String("120363000000000001@g.us")), ""},
+		"a text":                  {textOf("later"), ""},
+	} {
+		got, ok := directOf(directEvent("P", ashaLID, ashaPhone, c.m))
+		if !ok || got.ReplyToID != c.want {
+			t.Errorf("%s gave %q, %v", name, got.ReplyToID, ok)
+		}
+		raw, _ := json.Marshal(got)
+		if strings.Contains(string(raw), "reply_to_id") != (c.want != "") {
+			t.Errorf("%s: the body has the wrong field: %s", name, raw)
+		}
+	}
+}
+
 // Only a new plain text of one other person passes.
 func TestWhichDirectMessagesPass(t *testing.T) {
 	timed := &waE2E.Message{EphemeralMessage: wrapped(textOf("STOP"))}
