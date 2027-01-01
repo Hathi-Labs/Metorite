@@ -27,6 +27,7 @@
 > - **LOG-8** (§3.8a.11, task 7220). A row goes after 365 days, in the daily prune job.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
+> 🟢 **Task 7243 BUILT 2027-01-01, not merged** (§9.8.5a, no flag, no migration). `my_work` over the MCP offers no such task.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 📋 **EM PLANNED 2026-12-29** (§13.10, epic task 7172, D285). A member reads "milestone" and never "epic": a New milestone
 > dialog, a Plan tab with a state for each one, and Mira sets it up. No new table. The owner approved the mock.
@@ -4582,12 +4583,15 @@ reopened project gives each task back, with its star, its lane and its plan.
 > * When only a hidden parent is finished, the message says "This task shows only in Open child."
 >   It does not say why, and it offers no "Reopen project".
 > * The task events in a connected calendar go away, and they come back with a reopen.
-> * An AI session gets no such task (task 7243). `my_work` over the MCP sends `on_lists` to
->   `GET /projects/tasks`, and the free tasks of an own app (`own_app_free`) compose the clause.
->   A task with a waiting run of that connection stays in the list.
+> * `my_work` over the MCP offers no such task as new work (task 7243). It sends `on_lists` to
+>   `GET /projects/tasks`. The free tasks of an own app (`own_app_free`) compose the clause too.
+> * Work that the session has in flight stays in `my_work`: a run that waits, a task that it holds,
+>   and its own open pull request (`land_your_pr`). The claim gate counts that pull request, so a
+>   hidden row would leave a refusal with no reason.
 
 **These readers do not compose the clause, each for a reason.**
 
+* `list_tasks` over the MCP. It is a read of the board, and not a list of work for one session.
 * A project board and the read of one task. They show the project, and not a person's work.
   `GET /projects/tasks` takes the rule only when the caller sends `on_lists=true`.
 * The Load, Capacity and Pulse reports, the ranking of candidates and the digest of a team
