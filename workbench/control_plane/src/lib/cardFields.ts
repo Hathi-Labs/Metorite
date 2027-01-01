@@ -158,8 +158,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "giver": { label: "Questions for" },
   "goal": { label: "Goal" },
   "group by": { label: "Group by", kind: "words" },
+  // CRX 10g-7 (task 7538): the card of `crm_set_product_tax`.
+  "gst rate": { label: "GST rate" },
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
   "health": { label: "Health", kind: "words" },
+  "hsn or sac code": { label: "HSN or SAC code" },
   "icon": { label: "Icon" },
   // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
   "if you approve": { label: "If you approve" },

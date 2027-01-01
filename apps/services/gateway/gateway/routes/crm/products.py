@@ -85,8 +85,8 @@ PRODUCT_KEYS: tuple[str, ...] = ("sku", "name", "hsn_sac", "gst_rate", "unit")
 #: The rule of the object that keeps a SKU unique in the org.
 UNIQUE_SKU_RULE = "one_sku"
 
-HSN_SAC_TEXT = "An HSN or SAC code is 4, 6 or 8 digits."
-GST_RATE_TEXT = "A GST rate is one of " + ", ".join(crm_objects.GST_RATES) + "."
+HSN_SAC_TEXT = crm_objects.HSN_SAC_TEXT
+GST_RATE_TEXT = crm_objects.GST_RATE_TEXT
 SKU_TAKEN_TEXT = "Another product of your organization has this SKU."
 NO_PRODUCT_TEXT = "No product of your organization has this id."
 CHANGED_TEXT = "Somebody changed this product a moment ago. Check its values, then save again."

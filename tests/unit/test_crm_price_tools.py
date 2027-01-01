@@ -67,6 +67,7 @@ async def test_the_products_read_by_page_with_the_search(monkeypatch) -> None:
     out = await _M.crm_list_products("prn", page=3)
     assert calls[-1]["params"] == {"limit": 50, "offset": 100, "q": "prn"}
     assert "«PRN-1» · «3D printer»" in out and f"id={PRODUCT_ID}" in out
+    assert "GST «18»%, no HSN/SAC code, unit «NOS»" in out, "no code is said"
     assert "No product" in await _M.crm_list_products("zzz")
     assert "whole number" in await _M.crm_list_products(page="x")
 
@@ -229,7 +230,7 @@ def test_the_pack_holds_the_four_tools_and_the_manifest_names_them() -> None:
     assert got == {
         ("GET", "/crm/products"): ("crm_list_products", "A"),
         ("POST", "/crm/products"): ("", "X"),
-        ("PATCH", "/crm/products/{product_id}"): ("", "X"),
+        ("PATCH", "/crm/products/{product_id}"): ("crm_set_product_tax", "B"),
         ("GET", "/crm/prices"): ("crm_list_prices", "A"),
         ("POST", "/crm/prices"): ("crm_add_price", "B"),
         ("PATCH", "/crm/prices/{price_id}"): ("crm_change_price", "B"),

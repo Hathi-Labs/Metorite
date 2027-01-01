@@ -1409,6 +1409,18 @@ Task 7510, 2027-01-01. It adds no flag. Each place draws the key `tax` of the ga
 - **Limits.** The name of a tax and the words of the page are English.
 - **Fences:** `test_crm_quote_document.py`, `test_crm_quote_tax_r8.py` (R8), `test_crm_quote_tools.py`, `quotes.test.ts`, `quoteStore.test.ts` and `recordQuotes.live.test.tsx`.
 
+#### 10g-7, as built
+Task 7538, 2027-01-01. The GST rate and the HSN or SAC code of a product, in the chat. No migration and no new flag.
+
+- **The read.** `crm_list_products` gives the rate and the code of each product, or says that it has none. No rate is not the rate 0.
+- **The write.** `crm_set_product_tax` sets or clears one or both, with the route of the product page (10f-3). It is in the pack `crm-quotes`, because that route needs `CRM_QUOTES_ORGS`. It takes the whole SKU, the whole name or the id. With no new value it says the values of now.
+- **One card.** The card shows the old and the new value of each field that changes. The write sends the `updated_at` of the read before the card. So a change of somebody else in between is 409 `product_changed`, and nothing is written.
+- **The words of a bad value.** `GST_RATE_TEXT` and `HSN_SAC_TEXT` of `crm_objects.py` are the words of the route and of the tool. The tool refuses a bad value before the card, and the route checks it again.
+- **The cue.** A GST rate, an HSN code or a SAC code loads the two packs `crm-prices` and `crm-quotes`. A GST number and a GST return do not.
+- **⚠️ The rules tell the model never to guess a rate or a code.** The member gives it.
+- **Limits.** With an id or a name, the tool looks at the first 500 products. A Mirror org and a held chat get no write.
+- **Fences:** `test_crm_product_tax_tool.py`, and `test_r8_the_chat_sets_the_gst_rate_with_the_route_of_the_screen` of `test_crm_prices_r8.py`.
+
 #### The tax rule (10g-6b, as built)
 Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. `quotes.py` and `quote_document.py` call it.
 

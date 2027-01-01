@@ -683,7 +683,7 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # CRX 10f-1 (task 6199) adds the four of the products and their prices.
     # CRM-SET SET-1a (task 6263) adds crm_apply_setup.
     # CRX 10g-4 (task 7297) adds the two of the quotes of a deal.
-    assert len(scope) == 106, "non-vacuity: the owner declares 106 tools"  # 10g-4's two, 97, WF-3c's two, 10f-1's four, SET-1a's one
+    assert len(scope) == 107, "non-vacuity: the owner declares 107 tools"  # 10g-7's one, 10g-4's two, 97, WF-3c's two, 10f-1's four, SET-1a's one
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -728,11 +728,12 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # CRX 10f-1 (task 6199): the four tools of the products and their prices.
     assert set(sf.SKILL_FAMILIES["crm-prices"]["tools"]) == {
         "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"}
-    # CRX 10g-4 (task 7297): the two tools of the quotes of a deal.
-    assert set(sf.SKILL_FAMILIES["crm-quotes"]["tools"]) == {"crm_deal_quotes", "crm_make_quote"}
+    # CRX 10g-4 (task 7297): the tools of the quotes of a deal, and the GST rate (task 7538).
+    assert set(sf.SKILL_FAMILIES["crm-quotes"]["tools"]) == {
+        "crm_deal_quotes", "crm_make_quote", "crm_set_product_tax"}
     # CRM-SET SET-1a (task 6263): the whole setup is not in crm-records.
     assert "crm_apply_setup" in scope - set(family["tools"])
-    assert len(scope - set(family["tools"])) == 93  # 10g-4's two, 84, WF-3c's two, 10f-1's four, SET-1a's one
+    assert len(scope - set(family["tools"])) == 94  # 10g-7's one, 10g-4's two, 84, WF-3c's two, 10f-1's four, SET-1a's one
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

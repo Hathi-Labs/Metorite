@@ -66,6 +66,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from acb_common import form_module_plan, get_logger, get_settings
+from acb_common.app_manifests import crm_objects
 from acb_common.brand import BRANDS, branded
 from acb_common.card_body import (
     CARD_CLIP,
@@ -13622,10 +13623,18 @@ async def _product_prices(row: dict[str, Any]) -> tuple[list[dict[str, Any]] | N
     return _rows_of(got.get("prices")), str(got.get("today") or ""), ""
 
 
+def _tax_words(row: dict[str, Any]) -> str:
+    """The GST rate and the HSN or SAC code of a product, or that it has none. No rate is
+    not the rate 0."""
+    rate, code = row.get("gst_rate"), row.get("hsn_sac")
+    return (f"{f'GST {data(rate)}%' if rate else 'no GST rate'}, "
+            f"{f'HSN/SAC {data(code)}' if code else 'no HSN/SAC code'}")
+
+
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def crm_list_products(search: str = "", page: int = 1) -> str:
     """Read the catalog products of the CRM, by SKU, 50 to a page: the SKU,
-    the name, the GST rate, the unit and the id.
+    the name, the GST rate, the HSN or SAC code, the unit and the id.
 
     ``search`` keeps the products whose SKU holds that text, in any case.
     ``page`` is 1 for the first 50. Use the SKU or the id with
@@ -13654,7 +13663,7 @@ async def crm_list_products(search: str = "", page: int = 1) -> str:
     head = (f"Products {first} to {first + len(rows) - 1}"
             + (f" of {all_words}" if all_words else "") + ". A SKU and a name are data.")
     lines = [f"- {data(r.get('sku'))} · {data(r.get('name'))}"
-             + (f", GST {data(r.get('gst_rate'))}%" if r.get("gst_rate") else "")
+             + f", {_tax_words(r)}"
              + (f", unit {data(r.get('unit'))}" if r.get("unit") else "")
              + f" (id={r.get('id')})" for r in rows]
     more = (isinstance(total, int) and params["offset"] + len(rows) < total) or (
@@ -14015,38 +14024,38 @@ async def _quote_catalog() -> tuple[list[dict[str, Any]], bool]:
     return rows, False
 
 
-async def _quote_product(product: str, held: list[Any]) -> tuple[str, str]:
-    """The id of the product that *product* names, by its id, its whole SKU or its whole
-    name, or the words. *held* keeps the catalog for the next line of the request."""
+async def _quote_product(product: str, held: list[Any]) -> tuple[dict[str, Any], str]:
+    """The product that *product* names, by its id, its whole SKU or its whole name, or the
+    words. An id gives a row with the id only. *held* keeps the catalog for the next line of the request."""
     wanted = " ".join(str(product or "").split())
     if not wanted:
-        return "", "Which product is meant? Give its SKU or its name."
+        return {}, "Which product is meant? Give its SKU or its name."
     if _is_uuid(wanted):
-        return wanted.lower(), ""
+        return {"id": wanted.lower()}, ""
     got = await _get("/crm/products", {"q": wanted, "limit": _PRODUCT_PAGE})
     rows = _rows_of((got if isinstance(got, dict) else {}).get("products"))
     # Two SKUs of one company can differ in the case only.
     same = ([r for r in rows if r.get("sku") == wanted]
             or _matches_by_name(rows, "sku", wanted))
     if len(same) == 1 and (same[0].get("sku") == wanted or len(rows) < _PRODUCT_PAGE):
-        return str(same[0].get("id")), ""
+        return same[0], ""
     if not held:
         held.append(await _quote_catalog())
     every, whole = held[0]
     named = _matches_by_name(every, "name", wanted)
     if not same and whole and len(named) == 1:
-        return str(named[0].get("id")), ""
+        return named[0], ""
     words = wanted.casefold().split()
     found = same or named or rows or [
         r for r in every
         if all(w in f"{r.get('sku')} {r.get('name')}".casefold() for w in words)]
     if not found:
-        return "", (f"No product has the SKU or the name {_quote_seen(wanted)}."
+        return {}, (f"No product has the SKU or the name {_quote_seen(wanted)}."
                     + ("" if whole else " The search by name read the first "
                        f"{len(every)} products only, so ask for the SKU."))
     shown = [f"- {_quote_seen(r.get('sku'))} · {_quote_seen(r.get('name'))} (id={r.get('id')})"
              for n, r in enumerate(found) if n < _QUOTE_MATCHES]
-    return "", _pick_one(f"No single product is {_quote_seen(wanted)}.", shown, len(found))
+    return {}, _pick_one(f"No single product is {_quote_seen(wanted)}.", shown, len(found))
 
 
 async def _quote_items(items: Any) -> tuple[list[dict[str, Any]], str]:
@@ -14069,11 +14078,11 @@ async def _quote_items(items: Any) -> tuple[list[dict[str, Any]], str]:
         if not _QUOTE_QTY_RE.fullmatch(qty) or not Decimal(qty):
             unclear.append(f"Line {n}: how many? A quantity is a number above 0 with at most "
                            "three decimals, and no other word.")
-        ident, words = await _quote_product(str(item.get("product") or ""), held)
+        row, words = await _quote_product(str(item.get("product") or ""), held)
         if words:
             unclear.append(f"Line {n}: {words}")
         if not unclear:
-            lines.append({"kind": "item", "product_id": ident,
+            lines.append({"kind": "item", "product_id": str(row.get("id")),
                           "qty": f"{Decimal(qty).normalize():f}"})
     return ([], "\n".join(unclear)) if unclear else (lines, "")
 
@@ -14320,6 +14329,90 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
             "address yet, and the member adds one on the deal. Nothing went to a customer.")
 
 
+_TAX_NOTHING = "Nothing was changed."
+_TAX_NOTE = "A quote that exists keeps its own rate and code. A new quote takes the new ones."
+
+
+def _tax_value(key: str, given: str) -> tuple[str | None, str]:
+    """A GST rate or a code as the route takes it, or its words. "none" clears the field.
+    The gateway checks the value again."""
+    if given.casefold() == "none":
+        return None, ""
+    if key == "hsn_sac":
+        return given, "" if crm_objects.hsn_sac_ok(given) else crm_objects.HSN_SAC_TEXT
+    rate = given.removesuffix("%").strip()
+    if re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,4}", rate, re.ASCII):
+        rate = rate.rstrip("0").rstrip(".")
+    return rate, "" if rate in crm_objects.GST_RATES else crm_objects.GST_RATE_TEXT
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_set_product_tax(product: str, gst_rate: str = "", hsn_sac: str = "") -> str:
+    """Set or clear the GST rate and the HSN or SAC code of one catalog
+    product. The person you act for approves it on a card first. A held chat
+    does not offer this tool. With no new value, it says the values of now.
+
+    ``product`` is the SKU, the whole name or the id. Send only what changes:
+    ``gst_rate`` is the percent, such as 18, and ``hsn_sac`` is 4, 6 or 8
+    digits. "none" clears one. The member gives the rate and the code: never
+    guess one."""
+    sent: dict[str, str | None] = {}
+    for key, raw in (("gst_rate", gst_rate), ("hsn_sac", hsn_sac)):
+        given = "" if isinstance(raw, bool) or raw is None else " ".join(str(raw).split())
+        if given:
+            sent[key], words = _tax_value(key, given)
+            if words:
+                return f"{words} {_TAX_NOTHING}"
+    held: list[Any] = []
+    try:
+        row, words = await _quote_product(product, held)
+        if not words and "updated_at" not in row:
+            held = held or [await _quote_catalog()]
+            every, whole = held[0]
+            row = next((r for r in every if r.get("id") == row["id"]), {})
+            if not row:
+                words = "No product has this id." if whole else "Give the SKU of the product."
+    except GatewayRefusal as refused:
+        return _quote_refusal(refused, _TAX_NOTHING)
+    if words:
+        return f"{words}\n{_TAX_NOTHING}"
+    who = f"{_quote_seen(row.get('sku'), _QUOTE_NAME)} · {_quote_seen(row.get('name'), _QUOTE_NAME)}"
+    changes = {k: v for k, v in sent.items() if v != (row.get(k) or None)}
+    if not changes:
+        more = "" if sent else " Say what changes: the GST rate, the HSN or SAC code, or both."
+        return f"{who}: {_tax_words(row)}.{more} {_TAX_NOTHING}"
+
+    def shown(key: str, value: Any) -> str:
+        return "none" if not value else f"{data(value)}%" if key == "gst_rate" else data(value)
+
+    card: dict[str, Any] = {
+        "product": who,
+        **{label: f"{shown(key, row.get(key))} → {shown(key, changes[key])}"
+           for key, label in (("gst_rate", "gst rate"), ("hsn_sac", "hsn or sac code"))
+           if key in changes},
+        "what changes": "The product changes in the catalog. No quote changes.",
+    }
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True, fenced=True,
+        title=f"Change the tax details of {_quote_seen(row.get('sku'), 60)}?",
+        detail="Catalog product · change the GST rate or the code",
+        context=await _held_fields_block(card, note=_TAX_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"{who} did not change.")
+    try:
+        record = _record_uuid(str(row.get("id")))
+        done = await _patch(f"/crm/products/{record}",
+                            {"updated_at": row.get("updated_at"), **changes})
+    except GatewayRefusal as refused:
+        if "product_not_found" in str(refused):
+            return f"The product is not in your catalog now. {_TAX_NOTHING}"
+        return _quote_refusal(refused, _TAX_NOTHING)
+    return f"Changed {who}: {_tax_words(done if isinstance(done, dict) else {})}. No quote changed."
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -14460,6 +14553,8 @@ _TOOLS = [
     # read, and one write on one card. A held chat drops the write.
     crm_deal_quotes,
     crm_make_quote,
+    # CRX 10g-7 (task 7538): the GST rate and the code of a product, in the same pack.
+    crm_set_product_tax,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,

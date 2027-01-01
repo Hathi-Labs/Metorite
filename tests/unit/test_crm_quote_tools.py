@@ -74,7 +74,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 _M = load_agent_module("crm_assistant_quote_tools")
 
 ORG = "00000000-0000-0000-0000-00000000bbbb"
-TOOLS = ("crm_deal_quotes", "crm_make_quote")
+TOOLS = ("crm_deal_quotes", "crm_make_quote", "crm_set_product_tax")
 PATH = f"/crm/deals/{DEAL_ID}/quotes"
 THREE = [{"product": "PRN-1", "quantity": "3"}]
 TWO_DEALS = [{**DEAL, "name": "Asha printers"},
@@ -746,7 +746,7 @@ async def test_a_run_of_an_org_off_the_flag_loses_the_tools(monkeypatch) -> None
     monkeypatch.setattr(ti, "_crm_quotes_open", lambda: True)
     kept, dropped = await ti._drop_pack_mirror_writes(list(pool), [], held=False)
     assert set(TOOLS) <= {t.__name__ for t in kept} and not set(TOOLS) & set(dropped)
-    # The CRM assistant's own run loses the two in the same way.
+    # The CRM assistant's own run loses them in the same way.
     for is_open in (False, True):
         monkeypatch.setattr(ti, "_crm_quotes_open", lambda got=is_open: got)
         agent = SimpleNamespace(tools=list(pool))
@@ -780,7 +780,7 @@ def test_off_the_flag_the_cue_changes_no_turn(box, monkeypatch) -> None:
     assert now == [chosen(w) for w in asks]
 
 
-def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
+def test_the_pack_holds_the_three_tools_and_the_manifest_names_them() -> None:
     from acb_common.app_manifests.crm import CRM
     from acb_skills import skill_packs as skp
     from acb_skills.skill_families import SKILL_FAMILIES

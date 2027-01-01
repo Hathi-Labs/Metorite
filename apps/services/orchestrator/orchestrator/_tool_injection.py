@@ -2303,6 +2303,8 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     "crm_add_price", "crm_change_price",
     # CRX 10g-4 (task 7297): and the quotes, so the make is 409 `mirror_mode_quote`.
     "crm_make_quote",
+    # CRX 10g-7 (task 7538): and the GST rate of a product, 409 `mirror_mode_create`.
+    "crm_set_product_tax",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2356,7 +2358,8 @@ def _crm_prices_open() -> bool:
 
 #: The CRM tools that ``CRM_QUOTES_ORGS`` keeps out of a run (CRX 10g-4, task 7297). An org
 #: off the list gets 404 from the routes, so a flag-off run is the run of before.
-QUOTE_TOOLS: frozenset[str] = frozenset({"crm_deal_quotes", "crm_make_quote"})
+QUOTE_TOOLS: frozenset[str] = frozenset({
+    "crm_deal_quotes", "crm_make_quote", "crm_set_product_tax"})
 
 
 def _crm_quotes_open() -> bool:
