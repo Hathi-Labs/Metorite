@@ -211,6 +211,7 @@ stored_at
 stored_bytes_at
 surfaced_at
 taken_at
+tax_at
 team_chat_read_at
 trashed_at
 unblocked_at
