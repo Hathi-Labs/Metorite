@@ -79,7 +79,7 @@ async def reach_preview(user: UserContext = Depends(get_current_user)) -> dict[s
     mine = await settings.of(org, email)
     candidates, _ = settings.split(candidates, mine,
                                    seen_rule=flags.settings_allowed(org))
-    cards = [c for c in cards if mine.whatsapp(c)]
+    cards = [c for c in cards if mine.brief_card(c)]
     if wa_id is not None and not await consent.consented(org, email, wa_id):
         candidates = []  # no yes to nudges, so no interrupt would go (WN-1)
     held = (wa_id is not None and not is_open and bool(candidates)
@@ -226,6 +226,7 @@ async def _settings_body(org: str, email: str) -> dict[str, Any]:
             "linked": wa_id is not None,
             "nudges": wa_id is not None and await consent.consented(org, email, wa_id),
         },
+        "app_ready": settings.app_ready(org, email),
         "chosen": {k: chosen.get(k) for k in settings.KEYS},
         "effective": {
             "channels": {g: picked.get(g) or "both" for g in settings.GROUPS},

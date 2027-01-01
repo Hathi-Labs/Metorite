@@ -47,6 +47,8 @@ export interface Quiet {
 export interface NotificationSettings {
   available: true;
   whatsapp: { linked: boolean; nudges: boolean };
+  /** WhatsApp messages go to this member, and the app can send each of them (WN-11). */
+  app_ready?: boolean;
   /** What the member chose. Null means the default. */
   chosen: { cap: number | null; quiet: Quiet | null; brief_at: string | null };
   effective: {
@@ -86,6 +88,49 @@ export function withSwitch(now: Channel, side: "whatsapp" | "app", on: boolean):
   const app = side === "app" ? on : now === "app" || now === "both";
   if (wa && app) return "both";
   return wa ? "whatsapp" : app ? "app" : "none";
+}
+
+/** The groups that stay on WhatsApp after a yes to the offer of WN-11 (owner, 2026-12-31). */
+const URGENT: readonly GroupId[] = ["approvals", "agents"];
+
+/** True when a group goes to WhatsApp now. */
+function onWhatsApp(s: NotificationSettings, id: GroupId): boolean {
+  const now = s.effective.channels[id];
+  return now === "whatsapp" || now === "both";
+}
+
+/** The urgent groups that go to WhatsApp now, so a yes keeps them there. */
+export function urgentOnWhatsApp(s: NotificationSettings): GroupId[] {
+  return URGENT.filter((id) => onWhatsApp(s, id));
+}
+
+/**
+ * What a yes to "urgent items only" saves: `channels`, and no other key. It moves
+ * only a group that goes to WhatsApp now. A group that the member took off
+ * WhatsApp stays as it is, or the yes would bring its items into the brief.
+ */
+export function urgentOnlyPatch(s: NotificationSettings): SettingsPatch {
+  const channels: Partial<Record<GroupId, Channel>> = {};
+  for (const { id } of GROUPS) {
+    const next = URGENT.includes(id) ? "both" : "app";
+    if (onWhatsApp(s, id) && s.effective.channels[id] !== next) channels[id] = next;
+  }
+  return { channels };
+}
+
+/**
+ * True when the offer makes sense: WhatsApp messages go to the member, the app
+ * can send each of them, and WhatsApp carries an urgent group and another group.
+ * The phone is the question of `UrgentOnlyOffer`.
+ */
+export function urgentOnlyIsDue(s: NotificationSettings): boolean {
+  if (!s.whatsapp.nudges || s.app_ready !== true) return false;
+  return urgentOnWhatsApp(s).length > 0 && GROUPS.some((g) => !URGENT.includes(g.id) && onWhatsApp(s, g.id));
+}
+
+/** Where this browser keeps the "No" of one account. Several accounts share a browser. */
+export function urgentRestKey(email: string): string {
+  return `metorite:urgent-only-dismissed-at:${email.trim().toLowerCase()}`;
 }
 
 /** True when `from` and `to` are two different times. The route refuses the rest. */

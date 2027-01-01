@@ -48,6 +48,7 @@ import {
   pushSupport,
   loadPushView,
   pushView,
+  reachedHere,
   registeredHere,
   sendTestPush,
   supportOf,
@@ -285,6 +286,16 @@ describe("no permission prompt without a tap", () => {
     vi.unstubAllGlobals();
     fakeBrowser({ fetchImpl: async () => Response.json({}, { status: 404 }) });
     expect(await registeredHere(ENDPOINT)).toBe(false);
+  });
+
+  it("a device is reached only when the server says so (WN-11)", async () => {
+    for (const [answer, want] of [[{ registered: true, reached: true }, true], [{ registered: true }, false]] as const) {
+      fakeBrowser({ fetchImpl: async () => Response.json(answer) });
+      expect(await reachedHere(ENDPOINT)).toBe(want);
+      vi.unstubAllGlobals();
+    }
+    fakeBrowser({ fetchImpl: async () => Response.json({ reached: true }, { status: 500 }) });
+    expect(await reachedHere(ENDPOINT)).toBe(false);
   });
 
   it("the toggle turns me off and keeps the subscription while another account stays", async () => {

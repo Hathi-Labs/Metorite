@@ -55,9 +55,12 @@ _OLDEST_SQL = (
     "ORDER BY coalesce(last_success_at, created_at), id LIMIT :n)"
 )
 
-_REGISTERED_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM push_subscriptions "
-    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m AND endpoint = :e)"
+# ``reached``: a send to this device went through, and none failed since then or
+# since the browser saved the device again (WN-11).
+_STATUS_SQL = (
+    "SELECT last_success_at IS NOT NULL AND failure_count = 0 AS reached "
+    "FROM push_subscriptions "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m AND endpoint = :e"
 )
 
 _UPSERT_SQL = (
@@ -155,13 +158,14 @@ async def save(org: str, member: str, sub: Subscription) -> str:
     return str(row[0])
 
 
-async def registered(org: str, member: str, endpoint: str) -> bool:
-    """True when *member* holds a row of *endpoint*. One browser holds one
-    subscription for every account of the switcher, so the browser's own
-    subscription does not say whether THIS member gets the pushes."""
+async def status(org: str, member: str, endpoint: str) -> tuple[bool, bool]:
+    """Whether *member* holds a row of *endpoint*, and whether the push service
+    took the newest push for it. One browser holds one subscription for every
+    account of the switcher, so the browser's own subscription does not say
+    whether THIS member gets the pushes."""
     async with tenant_session(org) as db:
-        return bool((await db.execute(text(_REGISTERED_SQL),
-                                      {"m": member, "e": endpoint})).scalar())
+        row = (await db.execute(text(_STATUS_SQL), {"m": member, "e": endpoint})).first()
+    return row is not None, row is not None and row.reached is True
 
 
 async def remove(org: str, member: str, endpoint: str) -> bool:

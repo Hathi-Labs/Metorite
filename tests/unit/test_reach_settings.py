@@ -227,14 +227,38 @@ class TestThePass:
         assert await loop.member_pass(ORG, ME) == "nothing"
         assert world.sent.calls == []
 
-    async def test_the_brief_leaves_out_a_group_with_no_whatsapp(self, world):  # noqa: F811
+    @pytest.mark.parametrize("choice,named", [("none", False), ("app", True)])
+    async def test_the_brief_leaves_out_only_a_group_that_is_off_everywhere(
+            self, world, choice, named):  # noqa: F811
+        """A group that moves to the app stays in the brief (WN-11). Mutation, seen
+        red: filter the brief with ``whatsapp`` again."""
         await self._base(world)
         no_brief_yet(world)
-        world.mine = chose(channels={"email": "app"})
+        world.mine = chose(channels={"email": choice})
         world.cards = [secret_card(), card("tasks:1", "overdue", title="Send the quote")]
         await loop.member_pass(ORG, ME)
         (call,) = world.sent.calls
-        assert "Send the quote" in call["body"] and SECRET not in call["body"]
+        assert call["kind"] == "brief" and "Send the quote" in call["body"]
+        assert (SECRET in call["body"]) is named
+
+    async def test_urgent_items_only_leaves_the_brief_as_it_was(self, world):  # noqa: F811
+        """A yes to the offer of WN-11 changes no word of the brief, and no
+        interrupt of the other groups goes on WhatsApp. The yes leaves a group that
+        is off as it is (``notificationSettings.test.ts``)."""
+        await self._base(world)
+        urgent = dict.fromkeys(settings.GROUPS, "app") | {"approvals": "both", "agents": "both"}
+        bodies = []
+        for mine in (settings.DEFAULT, chose(channels=urgent)):
+            no_brief_yet(world)
+            world.sent.calls.clear()
+            world.mine = mine
+            world.cards = [secret_card(), card("tasks:1", "overdue", title="Send the quote")]
+            await loop.member_pass(ORG, ME)
+            bodies.append([c["body"] for c in world.sent.calls if c["kind"] == "brief"])
+        assert bodies[0] == bodies[1] and len(bodies[0]) == 1
+        go, stay = settings.split([card("email:a:t1"), card("approvals:2", "approval")],
+                                  chose(channels=urgent), seen_rule=False)
+        assert [c["kind"] for c in go] == ["approval"] and len(stay) == 1
 
     async def test_the_limit_of_the_member_wins_over_the_default(self, world):  # noqa: F811
         await self._base(world)
@@ -312,13 +336,13 @@ class TestThePass:
     async def test_hide_details_hides_them_in_the_full_brief_after_a_template(
             self, world, monkeypatch, links):  # noqa: F811
         """A template brief goes first. The full brief of the first open window
-        holds the count only, and a group with no WhatsApp is not in the count."""
+        holds the count only, and a group that is off is not in the count."""
         await self._base(world)
         no_brief_yet(world)
         monkeypatch.setattr(get_settings(), "reach_brief_template", "day")
         monkeypatch.setattr(get_settings(), "reach_link_orgs", links)
         world.now, world.open = at(9, 30), False
-        world.mine = chose(hide=True, channels={"tasks": "app"})
+        world.mine = chose(hide=True, channels={"tasks": "none"})
         world.cards = [secret_card(), card("tasks:1", "overdue", title=SECRET)]
         assert "brief:sent" in await loop.member_pass(ORG, ME)
         world.now, world.open = at(9, 45), True
@@ -536,6 +560,44 @@ def test_the_route_refuses_a_bad_value_and_each_other_key(monkeypatch, body) -> 
 
     monkeypatch.setattr(settings, "change", change)
     assert _client().put("/reach/settings", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("on,listed,ready", [
+    (True, ME, True), (True, "", False), (False, ME, False)])
+async def test_the_app_is_ready_only_when_both_channels_go(
+        monkeypatch, on, listed, ready) -> None:
+    """The offer of WN-11: WhatsApp messages go to this member, and each of them has
+    a web push. Without the push, the offer would make items silent."""
+    from contextlib import asynccontextmanager
+
+    from gateway.reach import push_channel, routes
+    from gateway.reminders import loop as reminders
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "reach_enabled", True)
+    monkeypatch.setattr(cfg, "reach_orgs", ORG)
+    monkeypatch.setattr(cfg, "reach_members", listed)
+    monkeypatch.setattr(cfg, "reach_card_push_orgs", "*" if on else "")
+    monkeypatch.setattr(push_channel, "push_on", lambda: True)
+
+    async def stored(org, email):
+        return {}
+
+    async def day(db, email):
+        return DAY
+
+    async def no_phone(org, email):
+        return None, False
+
+    @asynccontextmanager
+    async def no_db(org):
+        yield None
+
+    monkeypatch.setattr(settings, "stored", stored)
+    monkeypatch.setattr(reminders, "member_day", day)
+    monkeypatch.setattr(routes.channel, "reach_state", no_phone)
+    monkeypatch.setattr(routes, "tenant_session", no_db)
+    assert (await routes._settings_body(ORG, ME))["app_ready"] is ready
 
 
 def test_the_route_stores_only_the_keys_that_came(monkeypatch) -> None:
