@@ -141,7 +141,8 @@ def test_the_card_says_that_the_brief_keeps_an_app_group() -> None:
     """WN-11: a group on app stays in the WhatsApp brief, and only none leaves it."""
     rows = dict(reach_tools._card_rows({"channels": {"email": "app", "crm": "none"}}, None))
     assert rows["brief_keeps"] == reach_tools.BRIEF_KEEPS
-    assert "brief_keeps" not in dict(reach_tools._card_rows({"channels": {"crm": "none"}}, None))
+    for body in ({"channels": {"crm": "none"}}, {"channels": {"crm": "app"}, "brief": False}):
+        assert "brief_keeps" not in dict(reach_tools._card_rows(body, None))
 
 
 async def test_the_brief_at_8_and_hidden_details(gw) -> None:

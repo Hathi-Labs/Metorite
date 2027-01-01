@@ -20,6 +20,7 @@ import Button from "@/components/ui/Button";
 import {
   urgentOnlyIsDue,
   urgentOnlyPatch,
+  urgentOnWhatsApp,
   urgentRestKey,
   type NotificationSettings,
   type SettingsPatch,
@@ -27,7 +28,7 @@ import {
 import { isPhoneNow, permissionState, reachedHere, thisDeviceEndpoint } from "@/lib/push";
 import { rememberDismissal, storageOf, wasDismissedRecently } from "@/lib/shell/installPrompt";
 
-/** True when this phone shows notifications, and the newest push to it went through. */
+/** True when this phone shows notifications, and a push to it went through with no failure after it. */
 async function reachedThisPhone(): Promise<boolean> {
   if (!isPhoneNow() || permissionState() !== "granted") return false;
   const endpoint = await thisDeviceEndpoint();
@@ -64,7 +65,7 @@ export default function UrgentOnlyOffer({ settings, busy, error, save }: {
     };
   }, [due, email]);
 
-  if (answer === "yes") {
+  if (answer === "yes" && !due) {
     return (
       <p role="status" className="text-xs text-muted-foreground">
         Done. WhatsApp now interrupts you only for urgent items. You can change each group below.
@@ -73,14 +74,19 @@ export default function UrgentOnlyOffer({ settings, busy, error, save }: {
   }
   if (!due || !reached || answer) return null;
 
+  const stays = urgentOnWhatsApp(settings);
+  const urgent =
+    stays.length === 2
+      ? "Approvals, decisions and questions from an assistant"
+      : stays[0] === "approvals" ? "Approvals and decisions" : "Questions from an assistant";
+
   return (
     <section aria-label="WhatsApp for urgent items only" className="space-y-3 rounded-lg border border-border bg-card p-3">
       <div className="space-y-1">
         <h3 className="text-sm font-semibold text-foreground">Keep WhatsApp for urgent items only?</h3>
         <p className="text-xs text-muted-foreground">
-          App notifications reach this phone now. Approvals, decisions and questions from an assistant stay on
-          WhatsApp, and come in the app too. Your other groups move from WhatsApp to the app. Your morning brief and
-          the alerts that you asked for do not change.
+          App notifications reach this phone now. {urgent} stay on WhatsApp, and come in the app too. Your other
+          groups move from WhatsApp to the app. Your morning brief does not change.
         </p>
       </div>
       <div className="flex flex-wrap gap-2">

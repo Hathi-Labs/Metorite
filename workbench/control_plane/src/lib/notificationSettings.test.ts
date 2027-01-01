@@ -113,6 +113,9 @@ describe("the offer to keep WhatsApp for urgent items only (WN-11)", () => {
     expect(urgentOnlyIsDue(state(true, undefined, {}))).toBe(false);
     expect(urgentOnlyIsDue(state(true, true, moved))).toBe(false);
     expect(urgentOnlyIsDue(state(true, true, { ...moved, approvals: "whatsapp" }))).toBe(false);
+    // With no urgent group on WhatsApp, nothing is left to keep there.
+    expect(urgentOnlyIsDue(state(true, true, { approvals: "app", agents: "none" }))).toBe(false);
+    expect(urgentOnlyIsDue(state(true, true, { approvals: "app" }))).toBe(true);
   });
 });
 

@@ -93,6 +93,17 @@ export function withSwitch(now: Channel, side: "whatsapp" | "app", on: boolean):
 /** The groups that stay on WhatsApp after a yes to the offer of WN-11 (owner, 2026-12-31). */
 const URGENT: readonly GroupId[] = ["approvals", "agents"];
 
+/** True when a group goes to WhatsApp now. */
+function onWhatsApp(s: NotificationSettings, id: GroupId): boolean {
+  const now = s.effective.channels[id];
+  return now === "whatsapp" || now === "both";
+}
+
+/** The urgent groups that go to WhatsApp now, so a yes keeps them there. */
+export function urgentOnWhatsApp(s: NotificationSettings): GroupId[] {
+  return URGENT.filter((id) => onWhatsApp(s, id));
+}
+
 /**
  * What a yes to "urgent items only" saves: `channels`, and no other key. It moves
  * only a group that goes to WhatsApp now. A group that the member took off
@@ -101,24 +112,20 @@ const URGENT: readonly GroupId[] = ["approvals", "agents"];
 export function urgentOnlyPatch(s: NotificationSettings): SettingsPatch {
   const channels: Partial<Record<GroupId, Channel>> = {};
   for (const { id } of GROUPS) {
-    const now = s.effective.channels[id];
     const next = URGENT.includes(id) ? "both" : "app";
-    if ((now === "whatsapp" || now === "both") && now !== next) channels[id] = next;
+    if (onWhatsApp(s, id) && s.effective.channels[id] !== next) channels[id] = next;
   }
   return { channels };
 }
 
 /**
  * True when the offer makes sense: WhatsApp messages go to the member, the app
- * can send each of them, and a group that is not urgent still goes to WhatsApp.
+ * can send each of them, and WhatsApp carries an urgent group and another group.
  * The phone is the question of `UrgentOnlyOffer`.
  */
 export function urgentOnlyIsDue(s: NotificationSettings): boolean {
   if (!s.whatsapp.nudges || s.app_ready !== true) return false;
-  return GROUPS.some((g) => {
-    const now = s.effective.channels[g.id];
-    return !URGENT.includes(g.id) && (now === "whatsapp" || now === "both");
-  });
+  return urgentOnWhatsApp(s).length > 0 && GROUPS.some((g) => !URGENT.includes(g.id) && onWhatsApp(s, g.id));
 }
 
 /** Where this browser keeps the "No" of one account. Several accounts share a browser. */

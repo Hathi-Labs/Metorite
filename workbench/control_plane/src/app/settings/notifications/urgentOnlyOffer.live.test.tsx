@@ -59,7 +59,7 @@ const settings = (channels?: SettingsPatch["channels"]) => ({
   effective: { channels: { ...Object.fromEntries(GROUPS.map((g) => [g.id, "both"])), ...channels } },
 }) as unknown as NotificationSettings;
 
-async function open(works = true) {
+async function open(works = true, first = settings()) {
   const sent: SettingsPatch[] = [];
   const box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
@@ -73,7 +73,7 @@ async function open(works = true) {
         return works;
       },
     }));
-  await act(async () => draw(settings()));
+  await act(async () => draw(first));
   return { box, sent, again: (now: NotificationSettings) => act(async () => draw(now)) };
 }
 
@@ -86,9 +86,15 @@ it("saves the channels on a yes, and says what changed", async () => {
   expect(box.textContent).toContain("WhatsApp now interrupts you only for urgent items");
   // One switch back does not bring the offer again, here or on the next visit.
   await again(settings({ ...sent[0].channels, calendar: "both" }));
-  expect(box.textContent).not.toContain(TITLE);
+  expect(box.textContent).toBe("");
   await act(async () => root.unmount());
   expect((await open()).box.textContent).toBe("");
+});
+
+it("names only the urgent groups that stay, and promises no alert", async () => {
+  const { box } = await open(true, settings({ approvals: "app" }));
+  expect(box.textContent).toContain("now. Questions from an assistant stay on WhatsApp");
+  expect(box.textContent).not.toMatch(/approvals|alert/i);
 });
 
 it("keeps the offer when the save failed", async () => {

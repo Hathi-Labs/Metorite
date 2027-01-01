@@ -1760,7 +1760,7 @@ pop-up, and it has no flag of its own.
 - This browser is a phone, it allows notifications, and a push to it went through with
   no failure after it (`reached` in `POST /push/subscriptions/status`). This means that
   the push service took the push. The phone sends no receipt.
-- A group that is not urgent still goes to WhatsApp.
+- An urgent group and a group that is not urgent go to WhatsApp now.
 
 **Yes** saves `channels` and no other key. It moves only a group that goes to WhatsApp
 now: to `both` for approvals and assistants, and to `app` for each other group. A group
@@ -1779,3 +1779,5 @@ group before this slice sees that group in the brief again.
   app, or in quiet hours, sends no other message.
 - An item that WhatsApp held for a closed window sends no push later.
 - A LATER that waits for a moved group ends.
+- The alert before each block, which the member asked for, is of the calendar group. So
+  it moves to the app too. "Tell me on WhatsApp" and a "Notify me" rule do not move.

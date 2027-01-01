@@ -295,7 +295,7 @@ def _card_rows(body: Mapping[str, Any], act: str | None,
         if key == "channels" and isinstance(value, dict):
             rows += [(f"to_{g}", f"{GROUPS[g]}: "
                       + (CHANNELS[c] if c else "the default")) for g, c in value.items()]
-            if "app" in value.values():
+            if "app" in value.values() and body.get("brief") is not False:
                 rows.append(("brief_keeps", BRIEF_KEEPS))
         elif value is None:
             name = next(n for n, k in DEFAULTS.items() if k == key)
