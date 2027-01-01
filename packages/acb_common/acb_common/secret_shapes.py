@@ -290,10 +290,11 @@ REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     # (``acb_auth.sandbox_capabilities.TOKEN_PREFIX``, task 4890).
     re.compile(_NOT_WORD + r"msbx_[A-Za-z0-9_-]{6,512}+"),
     # The other tokens that Metorite makes and that have a prefix (task 7391): the
-    # token of a machine or a seat (``mbt_``), a connector (``mlc_``), a download
+    # token of a machine or a seat (``mbt_``), the one-time code of a machine
+    # (``mec_``, task 7469), a connector (``mlc_``), a download
     # link (``mdl_``) and an upload link (``mul_``). Each is random, so it has a
     # capital letter. Code such as ``mul_accumulate_and_saturate`` stays.
-    re.compile(_NOT_WORD + r"m(?:bt|lc|dl|ul)_(?=[a-z0-9_-]{0,512}+[A-Z])[A-Za-z0-9_-]{16,512}+"),
+    re.compile(_NOT_WORD + r"m(?:bt|ec|lc|dl|ul)_(?=[a-z0-9_-]{0,512}+[A-Z])[A-Za-z0-9_-]{16,512}+"),
     re.compile(_NOT_WORD + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
     re.compile(_NOT_WORD + r"AIza[0-9A-Za-z_-]{6,512}+"),
     re.compile(
@@ -454,7 +455,7 @@ _BREAK_SHAPES = (
 #: ``test_each_shape_over_a_break_has_a_hint``.
 _BREAK_HINT = re.compile(
     r"(?i)[spr]k[-_]|(?:gsk|xai|pplx|csk)[-_]|gh[pousr]_|_pat_|xox|cc_|msbx_"
-    r"|m(?:bt|lc|dl|ul)_|a[ks]ia|aiza|eyj|1000\.|glpat-|npm_|hf_|whsec_|sbp_|gocspx-|ya29\.|passw")
+    r"|m(?:bt|ec|lc|dl|ul)_|a[ks]ia|aiza|eyj|1000\.|glpat-|npm_|hf_|whsec_|sbp_|gocspx-|ya29\.|passw")
 
 
 def _broken(text: str) -> list[tuple[int, int]]:

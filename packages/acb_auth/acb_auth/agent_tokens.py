@@ -2580,7 +2580,6 @@ async def create_box_connection(
     ``ValueError`` before any SQL runs.
     """
     from acb_common.db import current_tenant
-    from sqlalchemy import text
 
     member = _member_filter(member_email)
     if member is None:
@@ -2590,54 +2589,82 @@ async def create_box_connection(
     life = _box_days(days)
     if not agent_oauth.box_tokens_enabled():
         return BoxRefused(BOX_OFF)
-    raw = new_box_token()
-    scope = agent_oauth.box_scope_string(granted)
     async with _tenant_session() as db:
         org = str(current_tenant())
         if not agent_oauth.org_allowed(org):
             return BoxRefused(ORG_NOT_ALLOWED)
-        for key in (f"agent_box_member:{org}:{member}", f"agent_box_org:{org}"):
-            await db.execute(text(_BOX_ADVISORY_LOCK_SQL), {"key": key})
-        counts = (
-            await db.execute(text(_BOX_COUNT_SQL), {"org": org, "member": member})
-        ).one()
-        if counts.mine >= BOX_MEMBER_CAP:
-            return BoxRefused(BOX_MEMBER_FULL)
-        if counts.total >= BOX_ORG_CAP:
-            return BoxRefused(BOX_ORG_FULL)
-        connection_id = (
-            await db.execute(
-                text(_INSERT_BOX_CONNECTION_SQL),
-                {
-                    "org": org,
-                    "member": member,
-                    "client_id": agent_oauth.BOX_CLIENT_ID,
-                    "client_name": box_name,
-                    "client_origin": _edge_origin(),
-                    "scopes": list(granted),
-                    "pins": [str(p) for p in pinned_projects],
-                    "personal": bool(include_personal),
-                    "left_out": [str(p) for p in left_out_projects],
-                    "days": life,
-                },
-            )
-        ).one().id
-        expires_at = (
-            await db.execute(
-                text(_INSERT_BOX_TOKEN_SQL),
-                {
-                    "org": org,
-                    "connection_id": connection_id,
-                    "hash": hash_token(raw),
-                    "days": life,
-                    "client_id": agent_oauth.BOX_CLIENT_ID,
-                    "resource": agent_oauth.resource(),
-                    "scope": scope,
-                },
-            )
-        ).one().expires_at
-    # Ids only. A token or its hash never goes into a log line (rule 7).
-    _log.info("agent_tokens.box_connection_created", connection_id=connection_id)
+        made = await _insert_box_in(
+            db, org, member, box_name, granted=granted, life=life,
+            pinned_projects=pinned_projects, include_personal=include_personal,
+            left_out_projects=left_out_projects)
+    if isinstance(made, BoxToken):
+        # Ids only. A token or its hash never goes into a log line (rule 7).
+        _log.info("agent_tokens.box_connection_created", connection_id=made.connection_id)
+    return made
+
+
+async def _insert_box_in(
+    db: Any,
+    org: str,
+    member: str,
+    box_name: str,
+    *,
+    granted: Sequence[str],
+    life: int,
+    pinned_projects: Sequence[str] = (),
+    include_personal: bool = False,
+    left_out_projects: Sequence[str] = (),
+) -> BoxToken | BoxRefused:
+    """The body of :func:`create_box_connection` on an open session *db* that
+    is bound to *org*: the two locks, the caps, the connection and its token.
+
+    The caller checked each value, the flag and the allowlist. It commits. A
+    refusal writes nothing.
+    """
+    from sqlalchemy import text
+
+    for key in (f"agent_box_member:{org}:{member}", f"agent_box_org:{org}"):
+        await db.execute(text(_BOX_ADVISORY_LOCK_SQL), {"key": key})
+    counts = (
+        await db.execute(text(_BOX_COUNT_SQL), {"org": org, "member": member})
+    ).one()
+    if counts.mine >= BOX_MEMBER_CAP:
+        return BoxRefused(BOX_MEMBER_FULL)
+    if counts.total >= BOX_ORG_CAP:
+        return BoxRefused(BOX_ORG_FULL)
+    raw = new_box_token()
+    scope = agent_oauth.box_scope_string(granted)
+    connection_id = (
+        await db.execute(
+            text(_INSERT_BOX_CONNECTION_SQL),
+            {
+                "org": org,
+                "member": member,
+                "client_id": agent_oauth.BOX_CLIENT_ID,
+                "client_name": box_name,
+                "client_origin": _edge_origin(),
+                "scopes": list(granted),
+                "pins": [str(p) for p in pinned_projects],
+                "personal": bool(include_personal),
+                "left_out": [str(p) for p in left_out_projects],
+                "days": life,
+            },
+        )
+    ).one().id
+    expires_at = (
+        await db.execute(
+            text(_INSERT_BOX_TOKEN_SQL),
+            {
+                "org": org,
+                "connection_id": connection_id,
+                "hash": hash_token(raw),
+                "days": life,
+                "client_id": agent_oauth.BOX_CLIENT_ID,
+                "resource": agent_oauth.resource(),
+                "scope": scope,
+            },
+        )
+    ).one().expires_at
     return BoxToken(
         token=raw,
         connection_id=connection_id,
@@ -2645,6 +2672,65 @@ async def create_box_connection(
         scope=scope,
         expires_at=expires_at,
     )
+
+
+#: SRV-2a. The scopes of the two tokens of one machine, as the dialog "Run
+#: agents on this machine" asks for them (``lib/runAgents.ts`` ``SCOPES``).
+MACHINE_AGENT_SCOPES: tuple[str, ...] = (agent_oauth.PROJECTS_READ, agent_oauth.PROJECTS_WRITE)
+MACHINE_RUNNER_SCOPES: tuple[str, ...] = (agent_oauth.BOX_RUNNER,)
+
+
+class MachinePairRefused(Exception):
+    """A pair that the store refused, and why. It is an exception and no value,
+    because the first connection can be in the transaction already. So the
+    caller cannot commit one half of a pair."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def create_machine_pair_in(
+    db: Any,
+    organization_id: str,
+    member_email: str,
+    name: str,
+    *,
+    project_id: str,
+    days: int,
+) -> tuple[BoxToken, BoxToken]:
+    """Make the two connections of one machine in the transaction of *db*
+    (SRV-2a, ``metorite_forge.md`` §23.3 B). The agent token comes first, then
+    the runner token.
+
+    *db* must be bound to *organization_id* already. The organization, the
+    member and the project come from a stored row, never from request input
+    (R11). The agent token reaches the one project, and the runner token holds
+    ``box:runner`` alone. The flags, the allowlist and both caps bind as in
+    :func:`create_box_connection`. A refusal raises :class:`MachinePairRefused`,
+    so the caller rolls back both or keeps both. The caller commits and logs.
+    """
+    member = _member_filter(member_email)
+    if member is None:
+        raise ValueError("a machine needs the member's email")
+    org = str(organization_id)
+    box_name = _box_name(name)
+    life = _box_days(days)
+    gate = _box_gate(org)
+    if gate is not None:
+        raise MachinePairRefused(gate.reason)
+    made: list[BoxToken] = []
+    for scopes, pins in (
+        (MACHINE_AGENT_SCOPES, (project_id,)),
+        (MACHINE_RUNNER_SCOPES, ()),
+    ):
+        one = await _insert_box_in(
+            db, org, member, box_name, granted=_box_scopes(scopes), life=life,
+            pinned_projects=pins)
+        if isinstance(one, BoxRefused):
+            raise MachinePairRefused(one.reason)
+        made.append(one)
+    return made[0], made[1]
 
 
 async def rotate_box_token(

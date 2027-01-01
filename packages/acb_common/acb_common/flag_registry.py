@@ -2386,6 +2386,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_forge_cli_update_r8.py.
     forge_cli_update_orgs: str = ""
 
+    # ── Metorite Forge: the one-time code of a machine (SRV-2a, task 7469,
+    #    metorite_forge.md §23.3) ─────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a member makes a code that lives 10 minutes, and a new
+    # server trades it one time for the two tokens of a machine
+    # (`POST /foreman/enroll` of the agent edge). Off, the routes of the code
+    # answer 404. It counts only while `forge_orgs`, `agent_box_health_orgs` and
+    # the box tokens are on for the org too. The one reader is
+    # `acb_auth.agent_oauth.forge_enroll_allowed`, with `forge_enroll_any` for
+    # the public route. The gateway and the edge both read it, so both units
+    # need the same value of this flag AND of `forge_orgs`. A SIGHUP reload
+    # applies a change in the gateway. On, a code makes live tokens, so the flip
+    # is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_foreman_enroll_r8.py.
+    forge_enroll_orgs: str = ""
+
     # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
     #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
     #
@@ -2424,8 +2441,10 @@ class FlagRegistry(BaseSettings):
     # reads the orders of a task through the GET of the same path. Off, both
     # routes answer 404 before any read. Later Forge slices (FORGE-4 to
     # FORGE-10) read the same flag. The one reader is
-    # `gateway.routes.projects.forge_checks.forge_allowed`. A SIGHUP reload
-    # applies a change. On, a machine of a member starts a process, so the
+    # `acb_auth.agent_oauth.forge_allowed`, and the gateway asks it through
+    # `gateway.routes.projects.forge_checks.forge_allowed`. The edge reads it for
+    # the trade of a one-time code only (SRV-2a), so both units need the same
+    # value. A SIGHUP reload applies a change in the gateway. On, a machine of a member starts a process, so the
     # flip is owner-only (FORGE-11, `enforcement-flip`).
     # Fence: tests/unit/test_forge_starts_r8.py.
     forge_orgs: str = ""
@@ -4691,6 +4710,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     foreman_map_orgs
     forge_cli_orgs
     forge_cli_update_orgs
+    forge_enroll_orgs
     forge_fix_orgs
     forge_log_orgs
     forge_orgs

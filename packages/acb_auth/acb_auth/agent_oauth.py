@@ -970,6 +970,56 @@ def forge_log_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def forge_allowed(organization_id: object) -> bool:
+    """True when ``FORGE_ORGS`` holds the org, or holds ``*`` (FORGE-3, task
+    5956, ``metorite_forge.md`` §14.2). Default OFF.
+
+    The ONE reader of the flag, for both units. The gateway calls it through
+    ``routes/projects/forge_checks.forge_allowed``. SRV-2a brought it here,
+    because the edge asks it in :func:`forge_enroll_allowed` and the edge never
+    imports the gateway. The org comes from the session or from a stored row,
+    never from request input (R5). It reads the settings at each call, so a flag
+    reload applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "forge_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return ALL_ORGS in listed or org in listed
+
+
+def _enroll_orgs() -> frozenset[str]:
+    return _parse_orgs(str(get_settings().forge_enroll_orgs or ""))
+
+
+def forge_enroll_allowed(organization_id: object) -> bool:
+    """True when ``forge_enroll_orgs`` allows *organization_id* (SRV-2a, task
+    7469, ``metorite_forge.md`` §23.3).
+
+    With :func:`forge_enroll_any`, the ONE reader of ``FORGE_ENROLL_ORGS``, for
+    both units. It keeps the one-time code of a machine dark. The flag counts
+    only while the box tokens, the machine reports (``AGENT_BOX_HEALTH_ORGS``)
+    and ``FORGE_ORGS`` are on for the organization too, because the trade makes
+    the two tokens that they serve. The default is empty. The caller passes the
+    organization of the session or of the code row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _enroll_orgs()
+    if ALL_ORGS not in orgs and org not in orgs:
+        return False
+    return box_tokens_enabled() and box_health_allowed(org) and forge_allowed(org)
+
+
+def forge_enroll_any() -> bool:
+    """True when ``forge_enroll_orgs`` names any organization. The public route
+    of the trade answers 404 while it is empty, because it knows no organization
+    yet."""
+    return bool(_enroll_orgs())
+
+
 def limit_alerts_allowed(organization_id: object) -> bool:
     """True when ``agent_limit_alerts_orgs`` allows *organization_id*
     (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).

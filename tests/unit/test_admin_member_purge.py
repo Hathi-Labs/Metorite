@@ -177,6 +177,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
     # ── her machine "Not in use" (MCAP-6a), and the one of Ravi ──
     fake.seed_rows("agent_machine_marks", {"member_email": PRIYA}, {"member_email": RAVI})
     fake.seed_rows("agent_machine_outages", {"member_email": PRIYA}, {"member_email": RAVI})
+    # ── her one-time code of a machine (SRV-2a), and the one of Ravi ──
+    fake.seed_rows("agent_enroll_code", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her Claude cloud place (CLD-3a), and the one of Ravi ──
     fake.seed_rows("agent_cloud_places", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her one private goal record (WS-WEB WEB-10) ──
@@ -580,6 +582,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "focus_sessions": 3,
         # SW-77a: the fake holds no machine health report of the member.
         "box_health": 0,
+        # SRV-2a: her one code of a machine. The code of Ravi stays.
+        "enroll_codes": 1,
         # CLD-3a: her one Claude cloud place. The place of Ravi stays.
         "machine_marks": 1,
         "machine_outages": 1,

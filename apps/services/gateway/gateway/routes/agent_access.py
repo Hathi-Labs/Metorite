@@ -160,6 +160,20 @@ The public half (metadata, ``token``, ``revoke``) is the edge unit
     server call of the BFF. Fence:
     ``tests/unit/test_agent_box_token_routes.py``.
 
+16. ⚠️ **The one-time code of a machine (SRV-2a, ``metorite_forge.md`` §23.3).**
+    ``POST /agent-access/enroll-codes/check`` gives a ticket, and
+    ``POST /agent-access/enroll-codes`` spends it and makes a code. It has each
+    control of a box mint (rule 15): a person and no agent, the ticket, the
+    allowlist, the consent rule of the scopes, and the reach. The body holds
+    the name of the machine, one project and the days. A code gives the two
+    tokens of a machine, so the scopes are fixed, and no body names one. While
+    ``agent_oauth.forge_enroll_allowed`` refuses the organization, both answer
+    404. ``DELETE /agent-access/enroll-codes/{code_id}`` ends one live code of
+    the member. It only removes access, so it takes no flag and no ticket.
+    The answer shows the code ONCE, with ``no-store``, and no log line or audit
+    row holds it. The store is ``acb_auth.foreman_enroll``, and the trade is the
+    edge's. Fence: ``tests/unit/test_foreman_enroll_r8.py``.
+
 What is not here: dynamic client registration (EA-2b), pre-registered
 clients, the organization switch and the client allow list (EA-4c), the audit
 row of each agent call (EA-8) and any rate limit (EA-7). The CSRF check of
@@ -183,6 +197,7 @@ from acb_auth import (
     UserContext,
     agent_oauth,
     agent_tokens,
+    foreman_enroll,
     get_current_user,
     require_feature_router,
     require_permission,
@@ -1954,6 +1969,126 @@ async def rotate_my_box_token(
     _audit_box(email, org, BOX_ROTATE_ACTION, f"agent_connection:{made.connection_id}",
                {"days": req.days, "now": req.now})
     return _issued(made, row.client_name)
+
+
+# ── The one-time code of a machine (rule 16, SRV-2a) ────────────────────────
+
+
+#: The purpose of its ticket. The binding holds it, so the ticket of a box mint
+#: never makes a code, and the ticket of a code never mints a box.
+_ENROLL = "enroll"
+
+
+class EnrollFields(BaseModel):
+    """What a person asks for when they make a code (§23.3 A).
+
+    ⚠️ ``extra="forbid"``: a body cannot name an organization, a member or a
+    scope.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=4 * agent_tokens.BOX_NAME_MAX)
+    project_id: UUID
+    days: StrictInt = Field(
+        default=agent_tokens.BOX_DAYS_DEFAULT, ge=1, le=agent_tokens.BOX_DAYS_MAX)
+
+    @field_validator("name", mode="after")
+    @classmethod
+    def _clean(cls, value: str) -> str:
+        return _box_name_ok(value)
+
+
+class EnrollRequest(EnrollFields):
+    """The making: the fields of the check, and its ticket."""
+
+    ticket: str | None = Field(default=None, max_length=_MAX_TICKET)
+
+
+def _enroll_binding(req: EnrollFields, email: str, org: str) -> _BoxBinding:
+    """The binding of a code, from the body as the person sent it."""
+    return _BoxBinding(
+        _ENROLL, email, org, "", req.name, "", req.days, False,
+        str(req.project_id), "", False)
+
+
+def _enroll_person(user: UserContext) -> str:
+    """The member of the session, for a person of an organization where the
+    flag is on. A signed agent gets 404, as :func:`_box_person` gives it."""
+    if user.agent is not None or not agent_oauth.forge_enroll_allowed(current_tenant()):
+        raise _not_found()
+    return _box_person(user)
+
+
+async def _enroll_checks(user: UserContext, req: EnrollFields) -> None:
+    """The scopes of both tokens by the consent rule, and the one project by
+    the reach of §10.8. They are the checks of two box mints."""
+    for scopes in (agent_tokens.MACHINE_AGENT_SCOPES, agent_tokens.MACHINE_RUNNER_SCOPES):
+        _box_scopes(list(scopes))
+    await _box_reach(user, BoxMintFields(name=req.name, pinned_projects=[req.project_id]))
+
+
+@router.post("/enroll-codes/check")
+async def check_enroll_code(
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> JSONResponse:
+    """Check the making of a code, and give its one-time ticket (rule 16)."""
+    email = _enroll_person(user)
+    org = str(current_tenant())
+    req = _validated(EnrollFields, await _capped_body(request, _MAX_BOX_BODY))
+    await _enroll_checks(user, req)
+    ticket = await _mint_ticket(
+        _enroll_binding(req, email, org), namespace=_BOX_TICKET_NAMESPACE)
+    return JSONResponse(
+        {"ticket": ticket, "name": req.name, "project_id": str(req.project_id),
+         "days": req.days},
+        headers=_NO_STORE)
+
+
+@router.post("/enroll-codes")
+async def make_enroll_code(
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> JSONResponse:
+    """Make a one-time code for a machine of the member (rule 16).
+
+    The order of the checks is the one of :func:`mint_box_token`, and each
+    refusal writes nothing. 409 ``enroll_codes_full`` says that the member has
+    the most live codes. The answer holds the code ONCE.
+    """
+    email = _enroll_person(user)
+    org = str(current_tenant())
+    req = _validated(EnrollRequest, await _capped_body(request, _MAX_BOX_BODY))
+    if not await _take_ticket(
+            req.ticket, _enroll_binding(req, email, org), namespace=_BOX_TICKET_NAMESPACE):
+        raise _no_ticket()
+    await _enroll_checks(user, req)
+    made = await foreman_enroll.create_code(
+        email, req.name, project_id=str(req.project_id), days=req.days)
+    if made is None:
+        raise _box_refusal(
+            409, "enroll_codes_full",
+            f"You have {foreman_enroll.LIVE_CODES_MAX} codes that still work."
+            " End one, or wait until one is too old.")
+    return JSONResponse(
+        {"id": made.id, "code": made.code, "name": req.name,
+         "project_id": str(req.project_id), "days": req.days,
+         "expires_at": made.expires_at.isoformat()},
+        headers=_NO_STORE)
+
+
+@router.delete("/enroll-codes/{code_id}", status_code=204)
+async def end_enroll_code(
+    code_id: UUID,
+    user: UserContext = Depends(get_current_user),
+) -> None:
+    """End one live code of the member (rule 16). Each other id is 404."""
+    email = _member(user)
+    if user.agent is not None:
+        raise _not_found()
+    if not await foreman_enroll.end_code(str(current_tenant()), email, str(code_id)):
+        raise _not_found()
 
 
 @router.post(

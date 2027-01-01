@@ -136,6 +136,22 @@ def test_a_form_of_the_scrub_view_only(head: str) -> None:
     assert not any(rx.search(plain) for rx in REDACTION_SHAPES)
 
 
+def test_the_one_time_code_of_a_machine_is_scrubbed() -> None:
+    """SRV-2a (task 7469): a code (``mec_`` and 43 URL-safe characters) goes
+    from a scrubbed text, and a name with that prefix stays. Mutation: drop
+    ``ec`` from the ``m(?:...)_`` row of ``REDACTION_SHAPES`` -> red."""
+    from acb_auth.foreman_enroll import new_code, well_formed
+
+    for _ in range(50):
+        code = new_code()
+        out = f"x {code} y"
+        for rx in REDACTION_SHAPES:
+            out = rx.sub("#", out)
+        assert well_formed(code) and out == "x # y"
+    plain = "mec_ and mec_registration_handle stay"
+    assert not any(rx.search(plain) for rx in REDACTION_SHAPES)
+
+
 def test_cc_live_and_aiza_are_in_the_key_view() -> None:
     assert any(rx.search("cc_live_abcdef_secret") for rx in KEY_SHAPES)
     assert any(rx.search("AIza" + "q" * 35) for rx in KEY_SHAPES)

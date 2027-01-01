@@ -1841,6 +1841,17 @@ one reader is `gateway.routes.projects.forge_checks.forge_cli_update_allowed`,
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`FORGE_ENROLL_ORGS` lets a member make a one-time code for a machine, and lets
+the machine trade it for its two tokens (`metorite_forge.md` §23.3, SRV-2a).
+The default is empty, and then the routes of the code and
+`POST /foreman/enroll` answer 404. `*` lists every org. The flag counts only
+while `FORGE_ORGS`, `AGENT_BOX_HEALTH_ORGS` and `AGENT_BOX_TOKENS_ENABLED` are
+on too. Its one reader is `acb_auth.agent_oauth.forge_enroll_allowed`.
+
+The gateway and the edge both read it, so set it and `FORGE_ORGS` in both env
+files. A reload applies a change in the gateway. The edge has no reload, so
+restart `acb-agent-edge`. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`
 §9 rule B4 and §14.3, FORGE-12). For a listed org, an agent claim of a task
 with an open start order of the kind `fix` must come from a box connection.
@@ -1878,9 +1889,11 @@ machine again, through `/projects/agent-seats/{connection_id}/lost-jobs`
 that agent again through `/projects/agent-seats/silent-jobs` and
 `/projects/agent-runs/{run_id}/restart-silent` (FORGE-4c). `*` lists every org, and the default is empty. Empty means each of
 these routes answers 404 before any read. Its one reader is
-`gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
-reads it. A reload applies a change. The flip stays OWNER-GATE
-(`enforcement-flip`), and FORGE-11 is the flip task.
+`acb_auth.agent_oauth.forge_allowed`. The gateway asks it through
+`gateway.routes.projects.forge_checks.forge_allowed`. The edge asks it only for
+the trade of a one-time code of a machine (`FORGE_ENROLL_ORGS`), so set it in
+both env files. A reload applies a change in the gateway. The flip stays
+OWNER-GATE (`enforcement-flip`), and FORGE-11 is the flip task.
 
 `GET /agent-access/connections` asks `forge_allowed` too, and gives the answer
 as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no

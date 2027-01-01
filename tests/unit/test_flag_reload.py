@@ -369,6 +369,7 @@ _READERS = {
     "FORGE_CLI_UPDATE_ORGS": (
         "gateway.routes.projects.forge_checks", "forge_cli_update_allowed",
     ),
+    "FORGE_ENROLL_ORGS": ("acb_auth.agent_oauth", "forge_enroll_allowed"),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "FORGE_PLACES_ORGS": ("gateway.routes.projects.forge_checks", "places_allowed"),

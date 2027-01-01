@@ -3,6 +3,20 @@
  "rule": "Join `parts` to get the text. No scanner of a push reads a key here, and none is real. No string of `leak` may be in the result, and the result is `out`. A text of `kept` holds no secret. The file holds ASCII only, with JSON escapes.",
  "masked": [
   {
+   "id": "one-time code of a machine",
+   "parts": [
+    "The code m",
+    "ec_",
+    "Zq7Xw9Kd2Lm4Pv8RJ6sF1gY0aEiO2uQ5tB3nC7hV9kA",
+    " is new"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "The code <secret removed> is new"
+  },
+  {
    "id": "env api key",
    "parts": [
     "Use API_",
@@ -1414,6 +1428,10 @@
   {
    "text": "compass: north",
    "out": "compass: north"
+  },
+  {
+   "text": "mec_registration_handle and mec_ are names",
+   "out": "mec_registration_handle and mec_ are names"
   },
   {
    "text": "mul_accumulate_and_saturate and mdl_registration_handle",

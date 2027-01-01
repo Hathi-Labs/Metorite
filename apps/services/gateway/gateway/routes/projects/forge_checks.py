@@ -19,7 +19,8 @@ are advisory on the server, and FORGE-24 adds the machine mode of a project.
 The Forge adds no grant, no subject kind and no visibility rule (§5.1, D12).
 The caller and the tenant come from the session, never from the request (R5).
 
-:func:`forge_allowed` is the one reader of ``FORGE_ORGS``. Off, each route of
+:func:`forge_allowed` asks ``agent_oauth.forge_allowed``, the one reader of
+``FORGE_ORGS`` (SRV-2a: the edge asks it too). Off, each route of
 ``agent_run_starts.py`` answers 404 before any read, and the member start of
 ``agent_runs.py`` writes no order (FORGE-3b).
 
@@ -57,16 +58,11 @@ NOT_YOUR_MACHINE_TEXT = "You have no login on this machine."
 def forge_allowed(organization_id: str | None) -> bool:
     """True when ``FORGE_ORGS`` holds the org, or holds ``*``. Default OFF.
 
-    The one reader of the flag. The org comes from the session, never from
-    request input (R5). It reads ``get_settings()`` on each call, so a flag
-    reload applies a change with no restart.
+    The one reader of the flag is ``acb_auth.agent_oauth.forge_allowed``, and
+    this is its name in the gateway. The org comes from the session, never from
+    request input (R5). A flag reload applies a change with no restart.
     """
-    org = str(organization_id or "").strip().lower()
-    if not org:
-        return False
-    raw = str(getattr(get_settings(), "forge_orgs", "") or "")
-    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
-    return "*" in listed or org in listed
+    return agent_oauth.forge_allowed(organization_id)
 
 
 def places_allowed(organization_id: str | None) -> bool:

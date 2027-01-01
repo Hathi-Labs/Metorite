@@ -36,6 +36,9 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``POST /foreman/log`` — the work log of the sessions of a machine (SRV-5a),
   :mod:`agent_edge.foreman_log_door`. A ``box:runner`` token is the bearer.
   It answers 404 while ``FORGE_LOG_ORGS`` leaves the organization out.
+* ``POST /foreman/enroll`` — the trade of a one-time code for the two tokens of
+  a machine (SRV-2a), :mod:`agent_edge.foreman_enroll_door`. Public: the code is
+  the credential. It answers 404 while ``FORGE_ENROLL_ORGS`` is empty.
 * ``GET /foreman/update``, ``/foreman/update.sig``, ``/foreman/update/engine``
   and ``/foreman/update/app-win32-x64`` — the update files of the Foreman
   (APP-4b), :mod:`agent_edge.foreman_update`. Public, GET only, and each
@@ -73,6 +76,7 @@ from agent_edge import (
     connector_pairing,
     file_upload,
     foreman_door,
+    foreman_enroll_door,
     foreman_log_door,
     foreman_map_door,
     foreman_update,
@@ -205,6 +209,10 @@ def create_app() -> FastAPI:
     # SRV-5a: the work log of the sessions of a machine. Fences:
     # tests/unit/test_foreman_log_wire.py and tests/unit/test_forge_log_r8.py.
     app.add_api_route(foreman_log_door.PATH, foreman_log_door.log, methods=["POST"])
+    # SRV-2a: a one-time code gives the two tokens of a machine. Public, with
+    # the request counts of the sign-in routes. Fences:
+    # tests/unit/test_foreman_enroll_door.py and test_foreman_enroll_r8.py.
+    app.add_api_route(foreman_enroll_door.PATH, foreman_enroll_door.enroll, methods=["POST"])
     # APP-4b: the update files of the Foreman. Public, GET only, four fixed
     # files of one folder. Fence: tests/unit/test_foreman_update_door.py.
     app.add_api_route(foreman_update.MANIFEST_PATH, foreman_update.manifest, methods=["GET"])

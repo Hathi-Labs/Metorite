@@ -418,6 +418,7 @@ class TestTheFlag:
          ("POST", "/oauth/revoke"),
          ("POST", "/foreman/sync"),
          ("POST", "/foreman/log"),
+         ("POST", "/foreman/enroll"),
          # Fix round 1: a wrong method, OPTIONS and HEAD must not leak a 405
          # with an Allow header, and an unknown path is 404 too.
          ("GET", "/oauth/token"),

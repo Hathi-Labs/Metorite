@@ -1,8 +1,8 @@
 """One database call of the OAuth routes at a time (WS-55 EA-7a).
 
 Spec ``project-docs/specs/external_agent_access.md`` §15, row EA-7a.
-``/oauth/token`` and ``/oauth/revoke`` each run their database part inside
-:func:`turn`. ``AGENT_OAUTH_LIMIT_ENABLED`` turns it on, together with
+``/oauth/token``, ``/oauth/revoke`` and ``/foreman/enroll`` (SRV-2a) each run
+their database part inside :func:`turn`. ``AGENT_OAUTH_LIMIT_ENABLED`` turns it on, together with
 :mod:`agent_edge.oauth_limit`.
 
 ## The rules
