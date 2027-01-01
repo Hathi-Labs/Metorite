@@ -195,8 +195,10 @@ def addresses(people: object, owner: str) -> tuple[Ask, ...]:
     return tuple(Ask(address=e) for e in promotion._people(people, _member(owner)))
 
 
-def asks(people: object, owner: str) -> tuple[Ask, ...]:
-    """The entries of a check, in order, or a :class:`promotion.ShareRefused`."""
+def asks(people: object, owner: str, read: Callable[[object, str], Ask] | None = None
+         ) -> tuple[Ask, ...]:
+    """The entries of a check, in order, or a :class:`promotion.ShareRefused`. *read*
+    reads one entry. The check of a role takes a team too (``role_check``)."""
     if isinstance(people, str) or not isinstance(people, Sequence):
         raise promotion.ShareRefused("bad_people", "The people must be a list.")
     if not people:
@@ -204,7 +206,7 @@ def asks(people: object, owner: str) -> tuple[Ask, ...]:
     if len(people) > MAX_ASKED:
         raise promotion.ShareRefused(
             "too_many_people", f"Name at most {MAX_ASKED} people in one check.")
-    return tuple(_placed(n, _ask, raw, owner) for n, raw in enumerate(people, start=1))
+    return tuple(_placed(n, read or _ask, raw, owner) for n, raw in enumerate(people, start=1))
 
 
 def _placed(position: int, read: Callable[..., Any], *args: Any) -> Any:
