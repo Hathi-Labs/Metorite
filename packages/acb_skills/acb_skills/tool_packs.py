@@ -3526,7 +3526,7 @@ PACKS: dict[str, Pack] = {
     # wherever the core pack is on (FOLLOWS).
     "projects-cycles": Pack(
         slug="projects-cycles",
-        when="Load for cycles (sprints): to list, plan, fill, start or close one, for the history of a project and who changed it, or to find deleted work.",
+        when="Load for cycles (sprints): to list, plan, fill, start or close one, for the history of a project, or for deleted work.",
         rules=_PROJECTS_CYCLES_RULES,
         references=(_PROJECT_HISTORY_REF, _DELETED_WORK_REF),
         words=_PROJECTS_CYCLES_WORDS,
