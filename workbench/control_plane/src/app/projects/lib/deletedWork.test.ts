@@ -19,6 +19,7 @@ import {
   type DeletedRow,
   filterCount,
   NO_FILTERS,
+  valueWords,
 } from "./deletedWork";
 
 const NOW = new Date("2026-12-31T10:00:00Z");
@@ -63,6 +64,12 @@ describe("the words of a row", () => {
     expect(deletedLine(row({ kind: "project", tasks: 1 }), NOW, "UTC")).toMatch(/ · with 1 task$/);
     expect(deletedLine(row({ kind: "project", tasks: 0 }), NOW, "UTC")).not.toMatch(/task/);
     expect(deletedLine(row({ deleted_with: "Yard" }), NOW, "UTC")).toMatch(/ · with its project$/);
+  });
+  it("read a time and a day, and leave a title alone", () => {
+    expect(valueWords("Due date", "2027-01-15T18:30:00+00:00", NOW, "UTC")).toBe("15 January 2027 at 18:30");
+    expect(valueWords("Start date", "2026-12-15", NOW, "America/New_York")).toBe("15 December");
+    expect(valueWords("Title", "2027-01-15", NOW, "UTC")).toBe("2027-01-15");
+    expect(valueWords("Created", "soon", NOW, "UTC")).toBe("soon");
   });
   it("name an item with no name", () => {
     expect(deletedName({ name: " ", kind: "task" })).toBe("A task with no name");

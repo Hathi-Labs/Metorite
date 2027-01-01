@@ -12,7 +12,7 @@
  * changes are the list of `ProjectHistory.tsx`, so both screens draw one row.
  */
 
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { useViewMode } from "@/components/ViewModeProvider";
 import Badge from "@/components/ui/Badge";
@@ -41,6 +41,7 @@ import {
   type DeletedRow,
   filterCount,
   NO_FILTERS,
+  valueWords,
 } from "../lib/deletedWork";
 import { HistoryView } from "./ProjectHistory";
 import SheetButton from "./SheetButton";
@@ -191,7 +192,7 @@ export function DeletedItemView({ item }: { item: DeletedItem }) {
         {item.fields.map((field) => (
           <div key={field.label} className="contents">
             <dt className="text-xs text-muted-foreground sm:pt-0.5">{field.label}</dt>
-            <dd className="min-w-0 whitespace-pre-wrap break-words text-foreground">{field.value}</dd>
+            <dd className="min-w-0 whitespace-pre-wrap break-words text-foreground">{valueWords(field.label, field.value)}</dd>
           </div>
         ))}
       </dl>
@@ -234,6 +235,18 @@ function DeletedItemDialog({ row, onClose }: { row: DeletedRow; onClose: () => v
   );
 }
 
+/** The words above a filter. The control has its own name for a screen reader. */
+function Labelled({ words, wide = false, children }: { words: string; wide?: boolean; children: ReactNode }) {
+  return (
+    <div className={`min-w-0 ${wide ? "col-span-2 sm:col-span-1" : ""}`}>
+      <p aria-hidden className="mb-1 text-xs text-muted-foreground">
+        {words}
+      </p>
+      {children}
+    </div>
+  );
+}
+
 /** The kind, the person and the days. One set of controls for both screens. */
 function Filters({
   filters,
@@ -247,25 +260,25 @@ function Filters({
   onPerson: (next: SearchHit | null) => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-      <div className="col-span-2 sm:col-span-1">
+    <div className="grid grid-cols-2 gap-x-2 gap-y-3 min-[1400px]:grid-cols-4">
+      <Labelled words="Show" wide>
         <SelectButton
           label="Show"
           value={filters.kind}
           onChange={(kind) => onChange({ kind: kind as DeletedFilters["kind"] })}
           options={[
-            { value: "", label: "Projects and tasks" },
+            { value: "", label: "All" },
             { value: "project", label: "Projects" },
             { value: "task", label: "Tasks" },
           ]}
           widthClass="w-full"
         />
-      </div>
-      <div className="col-span-2 min-w-0 sm:col-span-1">
+      </Labelled>
+      <Labelled words="Deleted by" wide>
         <SearchPicker
           label="Deleted by"
           aria-label="Deleted by"
-          placeholder="Deleted by anyone"
+          placeholder="Anyone"
           search={searchMembers}
           searchEmpty
           value={person}
@@ -273,21 +286,27 @@ function Filters({
           clearable
           icon="User"
         />
-      </div>
-      <Input
-        type="date"
-        aria-label="Deleted from this day"
-        value={filters.from}
-        max={filters.to || undefined}
-        onChange={(e) => onChange({ from: e.target.value })}
-      />
-      <Input
-        type="date"
-        aria-label="Deleted up to this day"
-        value={filters.to}
-        min={filters.from || undefined}
-        onChange={(e) => onChange({ to: e.target.value })}
-      />
+      </Labelled>
+      <Labelled words="From">
+        <Input
+          type="date"
+          inputSize="sm"
+          aria-label="Deleted from this day"
+          value={filters.from}
+          max={filters.to || undefined}
+          onChange={(e) => onChange({ from: e.target.value })}
+        />
+      </Labelled>
+      <Labelled words="To">
+        <Input
+          type="date"
+          inputSize="sm"
+          aria-label="Deleted up to this day"
+          value={filters.to}
+          min={filters.from || undefined}
+          onChange={(e) => onChange({ to: e.target.value })}
+        />
+      </Labelled>
     </div>
   );
 }

@@ -12,7 +12,7 @@
  * Fence: `deletedWork.test.ts`.
  */
 
-import { historyName, type HistoryPerson, type HistoryRow, historyTime, viaWords } from "./projectHistory";
+import { historyDay, historyName, type HistoryPerson, type HistoryRow, historyTime, viaWords } from "./projectHistory";
 
 export const DELETED_LABEL = "Deleted work";
 export const DELETED_HINT = "Entries stay for one year. Private work is never shown here.";
@@ -120,6 +120,18 @@ export function deletedLine(row: DeletedRow, now: Date = new Date(), timeZone?: 
     .join(" · ");
 }
 
+/** The labels whose value is a time or a day. The route sends them as the store holds them. */
+const TIMES = new Set(["Due date", "Start date", "Completed", "Created"]);
+
+/** One value as a person reads it. Only a field of time changes, so a title that
+ *  looks like a date stays as somebody typed it. A day has no hour. */
+export function valueWords(label: string, value: string, now: Date = new Date(), timeZone?: string): string {
+  if (!TIMES.has(label)) return value;
+  // A plain day is the same day for each reader, so the zone of the reader is out.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return historyDay(value, now, "UTC") ?? value;
+  return Number.isNaN(Date.parse(value)) ? value : historyTime(value, now, timeZone);
+}
+
 /** The name of a row. A name can be empty in an old row. */
 export function deletedName(row: Pick<DeletedRow, "name" | "kind">): string {
   return row.name.trim() || `A ${row.kind} with no name`;
@@ -133,6 +145,10 @@ export function asHistoryRows(changes: readonly DeletedChange[]): HistoryRow[] {
     by: change.by,
     via: viaWords(change.channel) ? (change.channel as HistoryRow["via"]) : null,
     text: change.on_behalf_of ? `${change.text} for ${historyName(change.on_behalf_of)}` : change.text,
-    changes: change.changes,
+    changes: change.changes.map((c) => ({
+      label: c.label,
+      old: c.old && valueWords(c.label, c.old),
+      new: c.new && valueWords(c.label, c.new),
+    })),
   }));
 }
