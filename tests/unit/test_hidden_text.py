@@ -429,6 +429,7 @@ GRANDFATHERED = frozenset({"_CARD_HIDDEN", "_SMUGGLE_BLOCKS"})
 SCANNED = (
     ROOT / "apps" / "services" / "gateway" / "gateway" / "studio" / "skills_store.py",
     ROOT / "packages" / "acb_skills" / "acb_skills" / "studio_tools.py",
+    ROOT / "packages" / "acb_skills" / "acb_skills" / "studio_writer_tools.py",
 )
 
 

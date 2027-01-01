@@ -83,12 +83,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from acb_auth.access import members_with_feature
+from acb_common.name_match import exact_words
 from acb_common.studio_manifest import outside_reads
 from sqlalchemy import text
 
@@ -180,14 +180,9 @@ class Ask:
 
 
 def words(name: str) -> frozenset[str]:
-    """The folded words of *name*. The module docstring holds the rule."""
-    out = []
-    for ch in unicodedata.normalize("NFKD", name.casefold()):
-        kind = unicodedata.category(ch)
-        if "\u0300" <= ch <= "\u036f" or kind == "Cf":
-            continue
-        out.append(ch if kind[0] in "LMN" else " ")
-    return frozenset("".join(out).casefold().split())
+    """The folded words of *name*. The module docstring holds the rule, and
+    ``acb_common.name_match`` holds the ONE code of it (J7-CHAT)."""
+    return exact_words(name)
 
 
 def addresses(people: object, owner: str) -> tuple[Ask, ...]:

@@ -50,8 +50,10 @@ The list and the switch are two writes, so a pause never races an edit of
 the list. A write that changes the value writes ONE ``acb_audit`` line after
 the commit, with the admin, the old value and the new value. A write with no
 change writes nothing and no line. The org and the admin come from the
-session, never from the body (R5, R11). No chat tool calls these routes: an
-agent never writes the list of a live org (the J7 row gate).
+session, never from the body (R5, R11). An agent, a dispatched run and a
+sandbox get 404 on each write (J7-CHAT, task 5031). The dark chat tool
+``studio_code_writers`` calls the four admin routes as the admin, and it sends a
+write only after the admin presses its card.
 """
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ from gateway.db import tenant_session as _tenant_session
 from gateway.routes.projects.core import parse_precondition, validate_grant_subject
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
-from gateway.routes.studio.packages import FORBIDDEN, _studio_held
+from gateway.routes.studio.packages import FORBIDDEN, _acting_agent, _studio_held
 from gateway.studio import code_right
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -119,6 +121,14 @@ def _admin_gate(user: UserContext) -> None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not user.has_permission(CODE_ADMIN_RIGHT):
         raise _refused(403, FORBIDDEN, NO_ADMIN_RIGHT)
+
+
+def _write_gate(user: UserContext) -> None:
+    """:func:`_admin_gate` for a write. An agent, a dispatched run and a sandbox
+    get the 404 of a closed org (J7-CHAT), because only a person gives the right."""
+    if _acting_agent(user):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _admin_gate(user)
 
 
 def _answer(setting: code_right.CodeSetting, *, changed: bool | None = None,
@@ -265,7 +275,7 @@ async def put_code_writers(request: Request,
                            ) -> dict[str, Any]:
     """Replace the list. The switch stays as it is. An ``If-Match`` that is
     not the stored ``updated_at`` is 412, and nothing is written."""
-    _admin_gate(user)
+    _write_gate(user)
     # A direct call (a test) gets the Header sentinel, so only a str counts.
     expected = parse_precondition(if_match) if isinstance(if_match, str) else None
     open_org = flags.code_open_allowed(_org(user))
@@ -279,7 +289,7 @@ async def put_code_writers(request: Request,
 @router.post("/settings/code/pause")
 async def post_code_pause(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Turn the switch on: each code path of the org stops. The list stays."""
-    _admin_gate(user)
+    _write_gate(user)
     return await _store_write(user, "studio.code_right.pause", lambda db: (
         code_right.pause_code(db, by=str(user.email or ""))))
 
@@ -287,6 +297,6 @@ async def post_code_pause(user: UserContext = Depends(get_current_user)) -> dict
 @router.post("/settings/code/resume")
 async def post_code_resume(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Turn the switch off. The list stays."""
-    _admin_gate(user)
+    _write_gate(user)
     return await _store_write(user, "studio.code_right.resume", lambda db: (
         code_right.resume_code(db, by=str(user.email or ""))))

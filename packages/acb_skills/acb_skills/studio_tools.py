@@ -2160,17 +2160,20 @@ class _Reply:
 
 
 async def _send(method: str, path: str, body: Any, act: str = "", miss: str = "",
-                timeout: float = 15.0, *, via: str = "") -> _Reply:
+                timeout: float = 15.0, *, via: str = "", if_match: str = "") -> _Reply:
     """One request as the member. *act* names a write (save, publish, resume
     or pause), and a read gives none. Raise :class:`_Refused` with a sentence
     when the member is missing or the network fails. *miss* is that sentence
     for a package route (STU-G1c), and a skill route gives none. *timeout* is the
     client limit in seconds. *via* is the ``X-Actor-Via`` stamp, or "" for no
     header. A write of a draft sends :data:`ACTOR_VIA`, so the save history
-    names Mira as the author (G17)."""
+    names Mira as the author (G17). *if_match* is the time of the read that a write
+    edits (J7-CHAT), or "" for no header."""
     headers = _headers()
     if via:
         headers["X-Actor-Via"] = via
+    if if_match:
+        headers["If-Match"] = if_match
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
