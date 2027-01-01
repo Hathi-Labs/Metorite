@@ -306,7 +306,11 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   An expired card loses its stored call, and the card goes 7 days after it
   expires. These two hooks run in a savepoint and never raise. WS-TOF TOF-2e
   added the failure rows (`failures/sync.py`, `tool_failure_log.md` §5.4),
-  in a savepoint too.
+  in a savepoint too. WS-39 LOG-8 added the change log of projects, with a
+  365 day cut-off (`change_log_prune.py`, `project_management_app.md`
+  §3.8a.11), in a savepoint too. It writes the line `change_log.pruned`
+  before the prune job commits. So check that the `jobs.prune` row is `done`
+  as well, before you trust the count.
 
 ## 5c. Seed hooks: a job every 15 minutes (BR-2a-1, built)
 

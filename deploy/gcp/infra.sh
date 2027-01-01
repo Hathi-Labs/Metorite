@@ -794,6 +794,7 @@ SECRETS=(
   "github-app-client-secret:operator"
   "github-app-webhook-secret:operator"
   "github-app-private-key:operator"
+  "maps-ors-api-key:operator"
 )
 
 secrets() {

@@ -20,7 +20,8 @@ pub enum Tray {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
     /// `screen` names the running screen. A new number means that the open window needs a new address.
-    Tray { tray: Tray, line: String, paused: bool, screen: u64 },
+    /// `app` is the version that this app should have. None while a new version has no proof yet.
+    Tray { tray: Tray, line: String, paused: bool, screen: u64, app: Option<String> },
     Open(String),
     OpenFailed(String),
     /// No new agent starts now, so the app can end.
@@ -42,6 +43,7 @@ pub fn parse(line: &str) -> Option<Said> {
             line: text("line").unwrap_or_default().chars().take(100).collect(),
             paused: v.get("paused").and_then(|x| x.as_bool()).unwrap_or(false),
             screen: v.get("screen").and_then(|x| x.as_u64()).unwrap_or(0),
+            app: text("app").map(String::from),
         }),
         "open" => Some(match (text("url"), text("error")) {
             (Some(u), _) => Said::Open(u.to_string()),
@@ -192,8 +194,10 @@ mod tests {
     fn a_line_of_the_engine() {
         assert_eq!(
             parse(r#"{"type":"tray","tray":"ask","line":"1 agent waits","paused":false,"running":1,"screen":7}"#),
-            Some(Said::Tray { tray: Tray::Ask, line: "1 agent waits".into(), paused: false, screen: 7 })
+            Some(Said::Tray { tray: Tray::Ask, line: "1 agent waits".into(), paused: false, screen: 7, app: None })
         );
+        let Some(Said::Tray { app, .. }) = parse(r#"{"type":"tray","tray":"ready","app":"0.2.0"}"#) else { panic!() };
+        assert_eq!(app.as_deref(), Some("0.2.0"));
         assert_eq!(parse(r#"{"type":"open","url":"http://127.0.0.1:1/?c=x"}"#), Some(Said::Open("http://127.0.0.1:1/?c=x".into())));
         assert_eq!(parse(r#"{"type":"open","error":"No."}"#), Some(Said::OpenFailed("No.".into())));
         assert_eq!(parse(r#"{"type":"quit"}"#), Some(Said::Quit));
