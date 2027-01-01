@@ -504,7 +504,9 @@ async def test_a_number_cannot_write_to_a_person_of_another_org(wa: Any) -> None
 
 @pytest.mark.parametrize("what", ["disconnected", "logged_out", "banned", "switch", "other_device", "left", "revoked"])
 async def test_with_no_healthy_number_a_nudge_goes_nowhere(wa: Any, what: str) -> None:
-    """Point 8. The bot is open for this org, and it still gets nothing."""
+    """Point 8. The bot is open for this org, and it still gets nothing. A link
+    whose device is gone is no link (WN-12)."""
+    gone = ("revoked", "logged_out", "banned", "other_device")
     async with _live(wa):
         phone, _ = await _link(wa)
         await _yes(wa)
@@ -522,7 +524,7 @@ async def test_with_no_healthy_number_a_nudge_goes_nowhere(wa: Any, what: str) -
                              "is_current = false WHERE wa_id = :w", w=phone)
         got = await _nudge(wa, phone, own=True)
         assert (got.state, got.reason) == (
-            "skipped", "no_link" if what == "revoked" else team_number.NOT_READY)
+            "skipped", "no_link" if what in gone else team_number.NOT_READY)
         assert wa.svc.directs == [] and wa.bot.sent == []
 
 
@@ -656,6 +658,62 @@ async def test_the_yes_of_the_app_goes_to_the_link_that_reach_sends_to(
             assert await consent.consented(wa.a, wa.asha, phone) is True
 
 
+@pytest.mark.parametrize("what", ["new pairing", "no device", "logged_out", "banned"])
+async def test_a_link_whose_device_is_gone_does_not_hide_an_older_link(
+        wa: Any, what: str) -> None:
+    """WN-12. Each member holds a phone with the bot, and a newer phone with the number
+    of their company. The number of A ends, and the number of B stays."""
+    from gateway.reach import consent, whatsapp
+
+    phones: dict[str, tuple[str, str]] = {}
+    for org, email, device in ((wa.a, wa.asha, DEV_A), (wa.b, wa.ben, DEV_B)):
+        phones[org] = (_phone(), _phone())
+        for phone, dev, age in zip(phones[org], (None, device), (2, 1), strict=True):
+            _run_admin(wa.p, "INSERT INTO whatsapp_member_links (organization_id, member_email, "
+                             "wa_id, status, is_current, linked_at, device_jid) VALUES (CAST(:o AS "
+                             "uuid), :e, :w, 'active', true, now() - make_interval(days => :n), :d)",
+                       o=org, e=email, w=phone, d=dev, n=age)
+    old, new = phones[wa.a]
+    async with _live(wa):
+        # A short loss of the line ends no link.
+        _device(wa, wa.a, DEV_A, state="disconnected")
+        assert await whatsapp.linked_phone(wa.a, wa.asha) == new
+        assert (await consent.member_says(wa.a, wa.asha, True)).yes is True
+        assert await consent.consented(wa.a, wa.asha, new) is True
+        if what == "new pairing":
+            _device(wa, wa.a, "15550000009:3@s.whatsapp.net")
+        elif what == "no device":
+            _run_admin(wa.p, "DELETE FROM team_chat_wa_devices WHERE "
+                             "organization_id = CAST(:o AS uuid)", o=wa.a)
+        else:
+            _device(wa, wa.a, DEV_A, state=what)
+        assert await whatsapp.linked_phone(wa.a, wa.asha) == old
+        # The yes of the new phone never counts for the old one.
+        assert await requests.may_nudge(wa.a, wa.asha) is False
+        assert (await consent.member_says(wa.a, wa.asha, True)).yes is True
+        assert await requests.may_nudge(wa.a, wa.asha) is True
+        # The number of B did not move, and A cannot use the device of B.
+        assert await whatsapp.linked_phone(wa.b, wa.ben) == phones[wa.b][1]
+        _run_admin(wa.p, "UPDATE whatsapp_member_links SET device_jid = :d WHERE wa_id = :w",
+                   d=DEV_B, w=new)
+        assert await whatsapp.linked_phone(wa.a, wa.asha) == old
+
+
+async def test_a_yes_never_goes_to_a_link_whose_device_is_gone(wa: Any) -> None:
+    """WN-12. The member holds only that link, so the page asks for a new one."""
+    from gateway.reach import consent
+
+    async with _live(wa):
+        phone, _ = await _link(wa)
+        _device(wa, wa.a, DEV_A, state="banned")
+        assert await consent.member_says(wa.a, wa.asha, True) == consent.Changed(0, False)
+        # A no still reaches it: the number can come back with the same device.
+        assert (await consent.member_says(wa.a, wa.asha, False)).links == 1
+        _device(wa, wa.a, DEV_A)
+        assert await reach_channel.linked_phone(wa.a, wa.asha) == phone
+        assert await consent.consented(wa.a, wa.asha, phone) is False
+
+
 # ── A request waits for the number (review, finding 3) ──────────────────────
 
 def _ask_reach_on(w: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -727,8 +785,11 @@ async def test_number_waits_reads_the_number_of_the_link(
         assert await reach_channel.number_waits(wa.a, wa.asha) is False
         _device(wa, wa.a, DEV_A, on=False)
         assert await reach_channel.number_waits(wa.a, wa.asha) is True
-        _device(wa, wa.a, "15550000009:9@s.whatsapp.net")
+        _device(wa, wa.a, DEV_A, state="disconnected")
         assert await reach_channel.number_waits(wa.a, wa.asha) is True
+        # The device is gone, so nothing waits for it: the member links again (WN-12).
+        _device(wa, wa.a, "15550000009:9@s.whatsapp.net")
+        assert await reach_channel.number_waits(wa.a, wa.asha) is None
         monkeypatch.setattr(get_settings(), "whatsapp_team_number_orgs", "", raising=False)
         assert await reach_channel.number_waits(wa.a, wa.asha) is None
 

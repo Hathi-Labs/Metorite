@@ -46,6 +46,23 @@ def yes_sql(alias: str = "") -> str:
             f"OR {p}stopped_at < {p}opted_in_at))")
 
 
+def usable_sql(alias: str) -> str:
+    """The SQL test of a link that can still bring a message (WN-12). *alias* is the
+    table alias, a constant of the caller, and ``:team`` is the flag of the number of
+    the company. A link with the bot of Metorite passes. A link with the number of the
+    company passes only when the flag holds the org, and the company still has that
+    device. After a ban, a logout, a Disconnect or a new pairing, each member links
+    again. A short loss of the line (``disconnected``) ends no link.
+
+    The ONE rule for the link that Reach picks, for the link that a yes goes to and
+    for "linked" on the page of the admin."""
+    return (f"({alias}.device_jid IS NULL OR (CAST(:team AS boolean) AND EXISTS ("
+            "SELECT 1 FROM team_chat_wa_devices d "
+            f"WHERE d.organization_id = {alias}.organization_id "
+            f"AND d.device_jid = {alias}.device_jid "
+            "AND d.state NOT IN ('logged_out', 'banned'))))")
+
+
 #: The link that Reach sends to. ``reach/whatsapp.py`` ``_LINK_SQL`` picks it the
 #: same way, and here the phone is given.
 _CONSENTED_SQL = (
@@ -93,15 +110,15 @@ _START_PHONE_SQL = (
 )
 
 #: The app route. The clock is the database's on both sides. The link is the one that
-#: Reach sends to (``whatsapp._LINK_SQL``), so off the flag of the company number it is
-#: never a link of that number.
+#: Reach sends to (``whatsapp._LINK_SQL``), by the same :func:`usable_sql`. So a yes
+#: never goes to the phone of a link that ended.
 _MEMBER_YES_SQL = (
     "UPDATE whatsapp_member_links SET opted_in_at = GREATEST(opted_in_at, now()) "
-    "WHERE id = (SELECT id FROM whatsapp_member_links "
-    "WHERE organization_id = CAST(:org AS uuid) "
-    "AND lower(member_email) = lower(:m) AND status = 'active' AND is_current "
-    "AND wa_id IS NOT NULL AND (device_jid IS NULL OR CAST(:team AS boolean)) "
-    "ORDER BY linked_at DESC NULLS LAST LIMIT 1) "
+    "WHERE id = (SELECT l.id FROM whatsapp_member_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND lower(l.member_email) = lower(:m) AND l.status = 'active' AND l.is_current "
+    f"AND l.wa_id IS NOT NULL AND {usable_sql('l')} "
+    "ORDER BY l.linked_at DESC NULLS LAST LIMIT 1) "
     f"RETURNING id::text AS id, member_email, {yes_sql()} AS yes"
 )
 

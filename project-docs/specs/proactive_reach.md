@@ -1663,7 +1663,8 @@ fence with the word "new" is advisory until its slice builds it.
   number. The admin sees linked, invited or not linked, and no choice of a member.
 - **The number of the company (WN-10) opens the invite too**, with no bot. A link with
   that number counts as linked only while the company still has the same device. After
-  a new pairing each member links again, and an admin can invite them again. The limit
+  a new pairing, a logout or a ban, each member links again, and an admin can invite
+  them again (WN-12). The limit
   of one invite in 7 days still counts.
 
 ### 20.8 What replaces the open RE rows

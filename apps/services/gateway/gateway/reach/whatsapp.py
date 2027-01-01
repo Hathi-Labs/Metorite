@@ -50,15 +50,16 @@ _log = get_logger("reach.whatsapp")
 WINDOW_HOURS = 23.5
 
 #: A link of the number of the company (WN-10) counts only while the flag of that
-#: number holds the org. With it off, the link is as if it was not there, and
-#: nothing goes through the bot for it.
+#: number holds the org and the company has that device (``consent.usable_sql``).
+#: Else the link is as if it was not there, and nothing goes through the bot for it.
+#: An older link of the member with the bot then counts, with its own phone and yes.
 _LINK_SQL = (
-    "SELECT wa_id, device_jid FROM whatsapp_member_links "
-    "WHERE organization_id = CAST(:org AS uuid) "
-    "AND lower(member_email) = lower(:m) "
-    "AND status = 'active' AND is_current AND wa_id IS NOT NULL "
-    "AND (device_jid IS NULL OR CAST(:team AS boolean)) "
-    "ORDER BY linked_at DESC NULLS LAST LIMIT 1"
+    "SELECT l.wa_id, l.device_jid FROM whatsapp_member_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND lower(l.member_email) = lower(:m) "
+    "AND l.status = 'active' AND l.is_current AND l.wa_id IS NOT NULL "
+    f"AND {consent.usable_sql('l')} "
+    "ORDER BY l.linked_at DESC NULLS LAST LIMIT 1"
 )
 
 #: The member's display name in this org, for the greeting of a template.
