@@ -229,6 +229,14 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - One yes is for one act. After a change behind the card, make a new card.
 - Metorite sends the people no message.
 
+## Who can write code
+
+- `studio_code_writers` is its own tool pack, `studio-writers`. It works only for an admin. It reads who can write code, changes that list, and pauses or resumes code.
+- Each change shows one card in every chat. The card names each person and each group.
+- Send only the people and groups that the admin named in this chat.
+- Where everyone with AI Studio can write code, say so. Limit code only when the admin asks for it.
+- A pause stops code files and custom screens. It does not stop server tools or the code steps of workflows.
+
 ## The look of the first page
 
 - `studio_check_look` is its own tool pack, `studio-look`. It acts as the member of the run, and takes no member and no org. It needs no code right.

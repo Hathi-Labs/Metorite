@@ -131,7 +131,7 @@ def test_the_tool_is_the_one_tool_of_a_dark_pack() -> None:
     assert tp.PACKS["studio-people"].surface_slugs == ()
     order = list(tp.PACKS)
     at = order.index("studio-people")
-    assert order[at - 1:at + 2] == ["studio-history", "studio-people", "studio-share"]
+    assert order[at - 1:at + 2] == ["studio-history", "studio-people", "studio-writers"]
 
 
 def test_the_tool_takes_no_org_and_no_member_of_its_own() -> None:

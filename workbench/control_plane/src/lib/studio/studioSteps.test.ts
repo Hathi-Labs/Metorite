@@ -274,6 +274,26 @@ describe("who can use an app (SHARE-3a-3b)", () => {
   });
 });
 
+describe("who can write code (J7-CHAT)", () => {
+  // Mutation: drop the `studio_code_writers` case of `describeOne` -> red.
+  it("a read, a change, a pause and a resume read in plain words", () => {
+    const say = (act: string | undefined, status: "running" | "done", result?: string) =>
+      describeToolStep({ name: "studio_code_writers", args: act ? { act } : {}, status, result }).label;
+    const yes = '{"ok": true, "decision": "approved"}';
+    const no = '{"ok": false, "decision": "stopped"}';
+    const refused = '{"ok": false, "decision": "approved", "status": 412}';
+    expect(say(undefined, "done", '{"ok": true}')).toBe("Read who can write code");
+    expect(say("add", "running")).toBe("Changing who can write code");
+    expect(say("remove", "done", yes)).toBe("Changed who can write code");
+    expect(say("add", "done", no)).toBe("Did not change who can write code");
+    expect(say("restrict", "done", refused)).toBe("Could not change who can write code");
+    expect(say("pause", "done", yes)).toBe("Paused code");
+    expect(say("pause", "done", no)).toBe("Did not pause code");
+    expect(say("resume", "done", yes)).toBe("Turned code on again");
+    expect(say("resume", "done", refused)).toBe("Could not turn code on again");
+  });
+});
+
 describe("no Studio step shows a raw tool name", () => {
   const names = [
     "studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_interview", "studio_plan",
@@ -286,7 +306,7 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
     "studio_workflow_post_level", "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
-    "studio_logo", "studio_image", "studio_image_delete", "studio_app_people",
+    "studio_logo", "studio_image", "studio_image_delete", "studio_app_people", "studio_code_writers",
   ];
   it.each(names)("%s", (name) => {
     for (const status of ["running", "done"] as const) {

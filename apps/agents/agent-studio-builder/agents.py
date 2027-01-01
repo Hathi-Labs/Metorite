@@ -39,6 +39,9 @@ two tools of the pack ``studio-history``.
 The people tool (WS-STU SHARE-3a-3b, task 6701) lists who can use an app, and
 shares or unshares it with people after one card. It is the one tool of the
 pack ``studio-people``.
+The writer tool (WS-STU J7-CHAT, task 5031) says who can write code, changes that
+list and pauses code, for an admin, after one card. It is the one tool of the
+pack ``studio-writers``.
 
 It never runs as an agent. The name "studio-builder" is in no agent list: not
 the registry, the picker, a specialist tool or the registry block. Only the
@@ -78,6 +81,7 @@ from acb_skills.studio_tools import (
     STUDIO_WORKFLOW_WRITE_TOOLS,
     studio_workflow_run,
 )
+from acb_skills.studio_writer_tools import STUDIO_WRITER_TOOLS
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (
@@ -92,7 +96,7 @@ _TOOLS = [*STUDIO_TOOLS, *STUDIO_SKILL_TOOLS, *STUDIO_PACKAGE_TOOLS, *STUDIO_REC
           *STUDIO_SHARE_TOOLS,
           *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS, *STUDIO_APPROVAL_TOOLS, *STUDIO_VIEW_TOOLS,
           *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS, *STUDIO_LOGO_TOOLS, *STUDIO_ART_TOOLS,
-          *STUDIO_HISTORY_TOOLS, *STUDIO_PEOPLE_TOOLS]
+          *STUDIO_HISTORY_TOOLS, *STUDIO_PEOPLE_TOOLS, *STUDIO_WRITER_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

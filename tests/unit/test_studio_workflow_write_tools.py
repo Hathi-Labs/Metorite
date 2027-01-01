@@ -877,15 +877,15 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # TC-WA-3b (task 6231): the hidden whatsapp-groups pack is last, one place more.
     # RSA-2a (task 4564): the four dark CRM set-up packs come after crm-prices, four places more.
     # CRX 10g-4 (task 7297): the dark crm-quotes pack comes after crm-prices, one place more.
-    assert sf.pack_slugs()[-33:-19] == ("studio", "studio-more", "studio-approvals", PACK,
+    assert sf.pack_slugs()[-34:-19] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
                                       "studio-code", "studio-look", "studio-logo", "studio-art",
-                                        "studio-history", "studio-people", "studio-share"), (
+                                        "studio-history", "studio-people", "studio-writers", "studio-share"), (
         "after studio, so the cap drops it first")
     assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
                                       "studio-code", "studio-look", "studio-logo", "studio-art",
-                                        "studio-history", "studio-people", "studio-share")
+                                        "studio-history", "studio-people", "studio-writers", "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs

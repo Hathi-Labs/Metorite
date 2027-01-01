@@ -242,7 +242,7 @@ export function countsOf(files: readonly StudioFileChange[]): string {
 const BASE_VERB: Record<string, string> = {
   Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
   Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
-  Deleted: "delete", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
+  Deleted: "delete", Paused: "pause", Turned: "turn", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
   Restored: "restore", Shared: "share", Took: "take", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
 };
 
@@ -602,6 +602,16 @@ function describeOne(
         return { kind: "edit", label: running ? "Taking back a share of the app" : "Took back a share of the app" };
       }
       return { kind: "read", label: `${running ? "Listing" : "Listed"} who can use the app` };
+    }
+    case "studio_code_writers": {
+      // J7-CHAT: one tool reads and changes who can write code. A change waits on its card while it runs.
+      const act = str(args.act)?.trim().toLowerCase();
+      if (act === "pause") return { kind: "edit", label: running ? "Pausing code" : "Paused code" };
+      if (act === "resume") return { kind: "edit", label: running ? "Turning code on again" : "Turned code on again" };
+      if (act && act !== "list") {
+        return { kind: "edit", label: running ? "Changing who can write code" : "Changed who can write code" };
+      }
+      return { kind: "read", label: `${running ? "Reading" : "Read"} who can write code` };
     }
     case "studio_install_package": {
       // BRAIN-4c: the answer of a member that an install names. Each other act installs the app.

@@ -302,3 +302,24 @@ describe("the cards of a share of an app (SHARE-3a-3b)", () => {
     expect(fieldSpec("Person 1").label).toBe("Person");
   });
 });
+
+describe("the cards of who can write code (J7-CHAT)", () => {
+  // `test_studio_code_writers_tool.py` holds the file equal to the text that the tool sends.
+  const cards = JSON.parse(
+    readFileSync(path.resolve(__dirname, "../../../../tests/fixtures/studio_code_cards.json"), "utf8"),
+  ) as Record<string, { title: string; detail: string; context: string }>;
+
+  // Mutation: drop the `Group N` line of the map -> "Group 1" -> red.
+  it("each card draws as rows, with the people and the groups by name", () => {
+    for (const [name, card] of Object.entries(cards)) {
+      const body = parseCardBody(card.context);
+      expect(body.text, name).toBeUndefined();
+      for (const f of body.fields) expect(f.label, name).not.toMatch(/\d/);
+    }
+    const add = parseCardBody(cards.add.context).fields;
+    expect(add.map((f) => f.label)).toEqual(
+      ["People", "Group", "Right", "Later", "List after", "Paused"]);
+    expect(add[0].values).toHaveLength(2);
+    expect(fieldSpec("Group 1").label).toBe("Group");
+  });
+});
