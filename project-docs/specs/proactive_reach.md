@@ -1676,7 +1676,7 @@ the details hidden it shows only the count, so LATER moves all of them.
 | LATER, one more message follows | OK. It is back in My Day at 15:10. I also send it here one more time then, if it is still open and your limit for the day allows it. |
 | LATER, no more message | OK. It is back in My Day at 09:00 on Friday. I do not send it here again. |
 | FEWER | Noted. You want fewer messages like this one here. |
-| A brief, a request, or LATER on a message of before migration 926 | Open My Day to move or change these items: the address |
+| A brief, a request, or LATER on a message of before migration 928 | Open My Day to move or change these items: the address |
 
 The first answer needs the yes of the member for that phone. After a STOP, the items
 still move, and the second answer goes.

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 926_reach_outbox_reply_words.sql — LATER and FEWER as a reply to a nudge.
+-- 928_reach_outbox_reply_words.sql — LATER and FEWER as a reply to a nudge.
 --
 -- What: `reach_outbox` gains four nullable columns.
 --       * `cards`: the items that the message names, as
