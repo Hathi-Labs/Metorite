@@ -36,6 +36,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from acb_common.studio_consent import consent, widens
+from acb_common.studio_search_text import newly_sent
 from acb_common.studio_sensitivity import (
     NO_ROLE_LOSES,
     Levels,
@@ -666,6 +667,18 @@ def _new_screen_views(new: Any, code: list[dict[str, Any]], names: _Names) -> li
             and names.screen(v["screen"]) in shown]
 
 
+def _sent_rows(old: Any, new: Any, names: _Names) -> list[dict[str, Any]]:
+    """BRAIN-10h. One row for each table whose text starts to go to the vendor of the embeddings with *new*.
+    The member reads it before the approval, so no count hides it. The words are those of BRAIN-10f."""
+    sent: dict[str, list[str]] = {}
+    for table, key in newly_sent(old, new).get("sent", []):
+        sent.setdefault(table, []).append(names.of("field", table, key))
+    end = "goes to an outside AI service, so that search finds it by meaning"
+    texts = _distinct(f"The text of {_and(_distinct(keys))} in each record of {names.of('table', table)} {end}"
+                      for table, keys in sent.items())
+    return [_row(t, reach=True) for t in texts]
+
+
 def groups_of(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mapping[str, str], *,
               first: bool, workflows: Mapping[str, str] | None = None,
               levels: Levels | None = None) -> list[dict[str, Any]]:
@@ -687,7 +700,7 @@ def groups_of(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mappi
         "pages": _page_rows(ch, names, _new_screen_views(new, code, names)),
         "data": data,
         "actions": _action_rows(ch, new, old, names),
-        "access": [_row(t, reach=True) for t in _distinct(wide.rows)],
+        "access": [*_sent_rows(before, new, names), *(_row(t, reach=True) for t in _distinct(wide.rows))],
         "libraries": [_row(t) for t in sorted(libraries_of(new_files) - libraries_of(old_files))],
         "other": _other_rows(ch, names, new, first=first, keys=wide.keys, workflows=wide.workflows),
     }

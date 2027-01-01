@@ -702,6 +702,13 @@ class TestTheApply:
                 assert no.status_code == 422, no.text
                 assert _why(no)["message"] == plan_apply.NO_TYPE_TEXT
                 assert _counter(w, at.id) == number
+                # A member's own project has no such type by design, so the
+                # words do not send the member to support.
+                own = "UPDATE pm_projects SET personal_owner = :p WHERE id = CAST(:i AS uuid)"
+                _exec(w, own, p=w.alice.email, i=at.id)
+                mine = await _apply(call, w.alice, at.id, milestones=[{"name": "M"}])
+                assert (mine.status_code, _why(mine)["message"]) == (422, plan_apply.PERSONAL_TEXT)
+                _exec(w, own, p=None, i=at.id)
                 # The oldest type of the team takes the place.
                 _exec(w, "INSERT INTO pm_task_types (organization_id, project_id, name, icon,"
                          " is_default, is_system, is_epic)"

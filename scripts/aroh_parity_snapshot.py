@@ -94,6 +94,10 @@ EXCLUDED: dict[str, str] = {
         "the secret maps-ors-api-key is good, and an overlay line would turn it on "
         "with no key (task 7196)"
     ),
+    "AGENT_REGISTRY_ORGS": (
+        "each deployment names its own organizations here, so no value of "
+        "Metorite crosses"
+    ),
 }
 
 #: The per-org flags that Aroh opens for every org by its own decision,

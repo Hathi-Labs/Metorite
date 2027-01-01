@@ -907,6 +907,33 @@ def test_a_chat_that_read_outside_mail_gets_the_plain_card(on, monkeypatch) -> N
     assert "edit" not in card and "seen by" in card["context"]
 
 
+@pytest.mark.parametrize(("node", "word"), [
+    ({"kind": "project", "parent_project_id": None}, "is a space"),
+    ({"kind": "folder", "parent_project_id": OTHER_PID}, "is a folder"),
+])
+def test_a_space_or_a_folder_shows_no_card(on, monkeypatch, node, word) -> None:
+    """The plan door refuses both (``assert_holds_tasks``), so a card would be
+    a lost press. Mutation: remove one of the two checks in ``_propose``."""
+    def answer(call: dict[str, Any]) -> Any:
+        if call["method"] == "GET" and call["path"] == f"/projects/nodes/{PID}":
+            return {"id": PID, "name": "Website", **node}
+        return _gateway()(call)
+
+    cards, out, sent = _drive(monkeypatch, _call(), gateway=answer)
+    assert cards == [] and sent == [] and word in out and "Nothing was saved." in out
+
+
+def test_the_own_root_of_a_member_is_no_space(on, monkeypatch) -> None:
+    def answer(call: dict[str, Any]) -> Any:
+        if call["method"] == "GET" and call["path"] == f"/projects/nodes/{PID}":
+            return {"id": PID, "name": "Mine", "kind": "project",
+                    "parent_project_id": None, "personal": True}
+        return _gateway()(call)
+
+    cards, _out, _sent = _drive(monkeypatch, _call(), NO, gateway=answer)
+    assert len(cards) == 1
+
+
 def test_an_archived_project_shows_no_card(on, monkeypatch) -> None:
     """Mutation: no question of ``archived`` before the card."""
     def answer(call: dict[str, Any]) -> Any:

@@ -80,6 +80,7 @@ from skill_projects.writes import (
     _task,
     _vocab,
     agent_assignee_refusal_as_text,
+    is_team_space,
 )
 
 #: The caps of the plan door (``plan_apply.MAX_*``). The card says each refusal
@@ -824,6 +825,13 @@ async def _propose(into_project_id: str, milestones: str, tasks: str) -> str:
     pid, _ = await _project_ref(into_project_id)
     node = await get(f"/projects/nodes/{pid}")
     project = _line(node.get("name"))
+    # The door refuses both, so the member never sees a card for them.
+    if str(node.get("kind") or "") == "folder":
+        raise _Stop(f"{data(project)} is a folder. A folder holds projects, not tasks. "
+                    f"Pick a project inside it. {NOTHING}")
+    if is_team_space(node):
+        raise _Stop(f"{data(project)} is a space. A space holds projects, not tasks. "
+                    f"Pick a project inside it. {NOTHING}")
     view = (await get(f"/projects/nodes/{pid}/plan")) or {}
     if view.get("archived"):
         raise _Stop(f"{data(project)} is archived. Restore it first. {NOTHING}")
