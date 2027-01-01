@@ -39,14 +39,14 @@ from acb_auth import AgentScope, UserContext, UserRole, build_access, get_curren
 from acb_auth.roles import SandboxScope
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from acb_common.studio_access import EDITOR
+from acb_common.studio_access import EDITOR, Viewer
 from acb_skills import ask_tools, egress
 from acb_skills import studio_tools as st
 from fastapi import FastAPI, Request
 from gateway.package_host import resolve, share_check
 from gateway.routes.studio import invoke
 from gateway.routes.studio import router as studio_router
-from gateway.studio import packages_store
+from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 
 from tests.unit import test_studio_package_audience_r8 as aud
@@ -808,6 +808,106 @@ def test_r8_a_team_and_everyone_get_a_role_and_the_rest_stays(roles) -> None:
     assert "Sensitive fields: The role also shows «cost» in «visit»." in roles.cards[-1]
 
 
+def _new_app(t: Any, doc: dict[str, Any]) -> None:
+    """Owen publishes *doc*, installs it for himself and shares it with Ana."""
+    w = t.w
+
+    async def make() -> None:
+        status, got = await aud._call("create_package", w.a, OWEN, payload=doc)
+        assert status == 200, got
+        w.pid = str(got["package"]["id"])
+        await aud._publish(w)
+
+    _run(w, make)
+    assert _do(t, "share", ANA)["ok"] is True
+    t.cards.clear()
+
+
+def test_r8_the_card_names_the_lines_that_a_role_writes_with_a_job(roles) -> None:
+    """``part`` and ``kid`` declare a list only, so ``can`` gives them no write verb. The real door
+    saves their lines with a job, and the card says so. Mutation: no ``inside`` in ``can_do`` ->
+    "Cannot change records" of records that the door saves -> red."""
+    w = roles.w
+    doc = vr._lines_manifest(vr._mid())
+    # Two more kinds of line: one that nobody changes, and one with no key that the clerk writes.
+    for key, name, more, clerk in (("logs", "log", {"append_only": True}, {}), ("tags", "tag", {}, {"hide": ["text"]})):
+        doc["objects"][0]["fields"].append({"key": key, "type": "relation", "to": name, "lines": "job"})
+        doc["objects"].append({"name": name, **more, "fields": [
+            {"key": "job", "type": "relation", "to": "job", "hot": True}, {"key": "text", "type": "text"}],
+            "access": [{**vr._all("clerk"), **clerk}, vr._all("chief"), vr._all("mate")]})
+        doc["actions"].append({"id": f"{name}_list", "uses": f"object:{name}.list"})
+    _new_app(roles, doc)
+
+    async def own(name: str, data: dict[str, Any]) -> str:
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, name, package_id=w.pid)
+            return (await objects_store.create_record(
+                db, OWEN, obj.id, data, package_id=w.pid, viewer=Viewer(OWEN))).id
+
+    async def seed() -> tuple[str, dict[str, str]]:
+        job = await own("job", {"title": "Roof", "memo": "m"})
+        link = {"job": {"id": job}, "text": "a"}
+        return job, {"parts": await own("part", {**link, "code": "c1", "price": 5}), "kids": await own("kid", link),
+                     "logs": await own("log", link), "tags": await own("tag", link)}
+
+    job, lines = _run(w, seed)
+
+    def save(key: str, line: dict[str, Any]) -> bool:
+        return _run(w, lambda: vr._write_door(w.a, ANA_LOW, w.pid, "job_update", {
+            "id": job, "data": {key: [line]}}))[0] == 200
+
+    words = {(True, False): "Can add these records inside «job».",
+             (True, True): "Can add and change these records inside «job».",
+             (False, True): "Can change these records inside «job».", (False, False): "Cannot change records."}
+    seen = {}
+    for role in ("clerk", "chief", "mate", "eye"):
+        assert _role(roles, "give_role", ANA, role=role)["ok"] is True
+        opens = [x for x in roles.cards[-1].splitlines() if x.startswith("Opens ")]
+        for key, name in (("parts", "part"), ("kids", "kid"), ("logs", "log"), ("tags", "tag")):
+            new = {"text": "x", **({"code": "c9"} if key == "parts" else {})}
+            door = (save(key, {"data": new}) or save(key, {"data": {"text": "x"}}) or save(key, {"data": {}}),
+                    save(key, {"id": lines[key], "data": {"text": "y"}}))
+            said = [x for x in opens if f"«{name}»" in x.split(": ")[1]]
+            seen[role, name] = door
+            if role == "eye":  # The eye reads the job alone.
+                assert said == [] and door == (False, False), (opens, door)
+            else:
+                assert len(said) == 1 and words[door] in said[0], (role, name, door, opens)
+        assert _role(roles, "take_role", ANA, role=role)["ok"] is True
+    assert seen["clerk", "part"] == (False, True) and seen["chief", "part"] == (True, True)
+    assert seen["clerk", "log"] == seen["clerk", "tag"] == (True, False) and seen["chief", "tag"] == (True, True)
+    assert seen["mate", "part"] == (False, False) and seen["mate", "kid"] == (True, True)
+
+
+def test_r8_no_role_runs_a_logic_action(roles, monkeypatch) -> None:
+    """``books`` is written by a logic module alone. The door refuses each logic action of a member
+    who does not own the app, with each role. So "Cannot change records" is true. Mutation: let
+    ``_switched_refusal`` pass a viewer -> the door runs the module -> red."""
+    from gateway.studio import logic
+
+    from tests.unit.test_studio_append_only_r8 import _poster
+
+    w = roles.w
+    monkeypatch.setattr(get_settings(), "studio_logic_orgs", w.a)
+    monkeypatch.setitem(logic.MODULES, vr._POSTER, _poster())
+    doc = vr._can_manifest(vr._mid())
+    books = next(o for o in doc["objects"] if o["name"] == "books")
+    books["access"].append(vr._all("clerk"))
+    _new_app(roles, doc)
+
+    def post(who: str) -> tuple[int, Any]:
+        return _run(w, lambda: vr._write_door(w.a, who, w.pid, "post", {}))
+
+    for role in ("clerk", "app editor"):
+        assert _role(roles, "give_role", ANA, role=role)["ok"] is True
+        opens = [x for x in roles.cards[-1].splitlines() if x.startswith("Opens ")]
+        status, said = post(ANA_LOW)
+        assert (status, said["code"]) == (403, "read_only"), (role, said)
+        assert post(OWEN)[1].get("code") != "read_only"  # The switch is open, so the role decides.
+        if role == "clerk":
+            assert [x for x in opens if "«books»" in x and "can see. Cannot change records." in x], opens
+
+
 def test_r8_two_approved_cards_of_one_map_write_once(roles) -> None:
     """The second card is approved while the first one still waits for its second check. Mutation:
     no ``based_on`` and no second check -> the last one wins, and Cat loses the role -> red."""
@@ -911,9 +1011,10 @@ def test_r8_the_read_names_who_has_a_role(roles) -> None:
     out = _role(roles, "roles")
     assert out["ok"] is True and roles.sent == [("GET", "audience"), READ]
     rep, lead, editor = json.loads(out["app_roles"].splitlines()[1])[0]["roles"]
-    assert (rep["role"], lead["role"], editor["role"]) == ("rep", "lead", "app editor")
-    assert [(p["name"], p["send"]) for p in rep["who"]] == [("Ana Diaz", ANA_LOW), ("Sales", SALES)]
-    assert "You have not shared the app with this person" in rep["who"][0]["why_not"]
+    assert [(r["role"], r["send"]) for r in (rep, lead, editor)] == [
+        ("«rep»", "rep"), ("«lead»", "lead"), ("app editor", "+editor")]
+    assert [(p["name"], p["send"]) for p in rep["who"]] == [("Sales", SALES), ("Ana Diaz", ANA_LOW)]
+    assert "You have not shared the app with this person" in rep["who"][1]["why_not"]
     assert editor["opens"] == ["«note»: can see, add and delete."]
     lost = _role(roles, "give_role", ANA, role="boss")
     assert _said(lost) == st._ROL_UNKNOWN and "site" not in lost["app_roles"] and "Ana" not in lost["app_roles"]

@@ -657,7 +657,9 @@ async def test_the_card_of_a_take(rg, card) -> None:
                _team(roles=[], reach=_crowd(0, 5, "no_studio"))]
     out = await _give("a", "b", "c", "d", "e", act="take_role")
     assert out["ok"] is True and out["note"] == (
-        "Took the role «rep» from 4 people and 1 team. No message was sent."), out
+        "Took the role «rep» from 4 people and 1 team. No message was sent. 1 of them still has this role "
+        "through a team or everyone."), out
+    assert out["still_have_it"] == 1
     [shown] = card.shown
     assert shown["title"] == "Take the role «rep» in the app «Site visits» from 4 people and 1 team?"
     assert shown["detail"] == "Only this role goes. The app and each other role stay."
@@ -672,16 +674,25 @@ async def test_the_card_of_a_take(rg, card) -> None:
     assert not JARGON.search(shown["context"])
 
 
+_PAUSED = {"core": None, "reach": _reach(opens=False, reason="app_paused")}
+
+
 @pytest.mark.parametrize(("over", "rows", "said"), [
-    ({"reads_apps": True}, [_team()], st._ROL_READS_APPS), ({"reads_apps": True}, [_all()], st._ROL_READS_APPS),
+    ({"reads_apps": True}, [_team()], st._ROL_READS_APPS.format(who="Some members")),
+    ({"reads_apps": True}, [_all()], st._ROL_READS_APPS.format(who="Some members")),
+    ({"reads_apps": True, "paused": True}, [_row("Ana", **_PAUSED)], st._ROL_READS_APPS.format(who="This person")),
+    ({"reads_apps": True, "paused": True}, [_row("Ana", **_PAUSED), _row("Ben", **_PAUSED)],
+     st._ROL_READS_APPS.format(who="Some of these people")),
+    ({"paused": True}, [_row("Ana", **_PAUSED)], None),
     ({"reads_apps": True}, [_row("Ana")], None), ({}, [_team()], None),
     ({"reads_apps": True, "core": True}, [_team()], st._ROL_CORE), ({"core": True}, [_row("Ana")], st._ROL_CORE)])
 async def test_the_card_says_that_some_members_can_be_refused(
         rg, card, over: dict[str, Any], rows: list[Any], said: str | None) -> None:
-    """Only for a team or everyone, and only when the app reads another app. Mutation: drop
-    ``reads_apps`` from the rule -> the third or the fourth case is red."""
+    """Only when the app reads another app, and when the check does not know it for each
+    person: a team, everyone, and a person in a pause. Mutations: drop ``reads_apps`` from the
+    rule, or keep it for a team alone -> red."""
     rg.over, rg.rows = over, rows
-    await _give()
+    await _give(*("abcde"[:len(rows)]))
     got = [x for x in card.shown[0]["context"].splitlines() if x.startswith("Records: ")]
     assert got == ([] if said is None else [f"Records: {said}"])
 
@@ -721,6 +732,123 @@ async def test_a_role_names_what_it_adds_and_what_a_newer_version_stops(rg, card
     rg.over = {"can": {**CAN, "rep": {}}}
     await _give()
     assert "Opens 1: Nothing in the app now." in card.shown[3]["context"]
+
+
+@pytest.mark.parametrize(("one", "words"), [
+    (_one(["list"], inside={"object": "site_visit", "verbs": ["create", "update"]}),
+     "can see. Can add and change these records inside «site visit»."),
+    (_one(["list"], "done_by", ["cost"], inside={"object": "site_visit", "verbs": ["create"]}),
+     "can see, only where «done by» is that person. Can add these records inside «site visit». Does not see «cost»."),
+    (_one([], inside={"object": "site_visit", "verbs": ["update"]}), "can change these records inside «site visit»."),
+    (_one(ALL, inside={"object": "site_visit", "verbs": ["create", "update"]}), "can see, add, change and delete."),
+    (_one(["list"]), "can see. Cannot change records.")])
+async def test_the_card_says_what_a_role_writes_inside_another_record(
+        rg, card, one: dict[str, Any], words: str) -> None:
+    """A line object has no act of its own. Mutation: do not read ``inside`` -> "Cannot change
+    records" of records that the role changes -> red."""
+    rg.over = {"can": {**CAN, "rep": {"cost_line": one}}}
+    await _give()
+    [line] = [x for x in card.shown[0]["context"].splitlines() if x.startswith("Opens")]
+    assert line == f"Opens 1: «cost line»: {words}"
+
+
+async def test_a_wrong_shape_of_a_line_right_shows_no_card(rg, card) -> None:
+    for inside in (None, {}, {"object": "x", "verbs": []}, {"object": 1, "verbs": ["create"]}):
+        rg.over = {"can": {**CAN, "rep": {"cost_line": _one(["list"], inside=inside)}}}
+        assert _said(await _give()) == st._ROL_SHAPE
+    assert card.shown == []
+
+
+# ── The title and the sentence under it ────────────────────────────────────
+
+
+@pytest.mark.parametrize("act", ["give_role", "take_role"])
+@pytest.mark.parametrize("kinds", ["person", "people", "all"])
+@pytest.mark.parametrize("role", ["rep", "r" * 48], ids=["rep", "longest"])
+@pytest.mark.parametrize("app", ["Site visits", "N" * 300, "Long name " * 20, "CRM"], ids=["usual", "one word", "words", "short"])
+async def test_the_title_always_says_who_gets_the_role(rg, card, act: str, kinds: str, role: str, app: str) -> None:
+    """``request_confirmation`` cuts a title at 120 with no mark. Mutation: give the app name 80
+    characters in each title -> the end is gone -> red."""
+    assert st.MAX_CARD_TITLE == 120 and "_title = str(title or \"Confirm action\").strip()[:120]" in inspect.getsource(ask_tools)
+    rg.rows = {"person": [_row("Ana")], "people": [_row(f"P{n}") for n in range(10)],
+               "all": [*(_row(f"P{n}") for n in range(7)), _team("A"), _team("B"), _all()]}[kinds]
+    rg.over = {"can": {**CAN, role: CAN["rep"]}, "app_name": app}
+    await _give(*(str(n) for n in range(len(rg.rows))), act=act, role=role)
+    title = card.shown[0]["title"]
+    assert len(title) <= 120, (len(title), title)
+    assert title.endswith({"person": " 1 person?", "people": " 10 people?"}.get(kinds, "?")) and f"«{role}»" in title
+    if kinds == "all":
+        assert "7 people, 2 teams and everyone" in title
+    if role == "rep":  # A usual role leaves room for the name, or for the start of a long one.
+        assert f"the app «{app[:9]}" in title
+
+
+@pytest.mark.parametrize("act", ["share", "unshare"])
+async def test_the_title_of_a_share_fits_too(gw, card, act: str) -> None:
+    gw.over, gw.people = {"app_name": "N" * 300}, [_person(f"P{n}", act) for n in range(10)]
+    await st.studio_app_people(PID, act, [f"P{n}" for n in range(10)])
+    title = card.shown[0]["title"]
+    assert title.endswith(" 10 people?") and len(title) <= 120, title
+
+
+async def test_a_take_with_old_roles_does_not_say_that_each_other_role_stays(rg, card) -> None:
+    """Mutation: always the one sentence -> it denies the row "Old roles" -> red."""
+    rg.over = {"dropped": [{"role": "ghost", "count": 1}]}
+    await _give(act="take_role")
+    assert card.shown[0]["detail"] == (
+        "This role goes, and so do the old roles on this card. The app and each other role stay.")
+    assert "Old roles: " in card.shown[0]["context"]
+
+
+# ── The answer after the save ──────────────────────────────────────────────
+
+
+async def test_the_answer_counts_only_real_changes(rg, card) -> None:
+    """Mutation: count each row -> "3 people" -> red."""
+    rg.rows = [_row("Ana"), _row("Ben", changes=False), _row("Cat", changes=False, in_scope=False)]
+    out = await _give("a", "b", "c")
+    assert out["note"] == "Gave the role «rep» to 1 person. No message was sent." and out["entries"] == 1
+    assert out["without_the_app"] == 0
+
+
+async def test_the_answer_offers_no_share_where_a_share_does_not_help(rg, card) -> None:
+    """Mutation: count such a person as one without the app -> it offers a share -> red."""
+    other = _reach(opens=False, reason="another_install_in_front")
+    rg.rows = [_row("Ana", in_scope=False, reach=other)]
+    out = await _give()
+    assert out["note"] == ("Gave the role «rep» to 1 person. No message was sent. 1 of them gets the app in another "
+                           "way that comes first, so the role does nothing there now. A share does not change that.")
+    assert (out["without_the_app"], out["another_way_first"]) == (0, 1)
+    rg.rows = [_row("Ana", in_scope=False, reach=other),
+               _row("Ben", in_scope=False, reach=_reach(opens=False, reason="no_share"))]
+    out = await _give("a", "b")
+    assert out["without_the_app"] == 1 and "Offer to share the app with them." in out["note"]
+
+
+@pytest.mark.parametrize("code", ["invented_code", "", "unknown_role"])
+@pytest.mark.parametrize("where", ["save", "second check"])
+async def test_a_message_of_the_store_never_shows(rg, card, code: str, where: str) -> None:
+    """Mutation: give a code that is not known to ``_ppl_fail`` -> the names of the store -> red."""
+    answer = {"code": code, "message": "Role 1 is no role. Use one of: boss, ghost_role.", "place": 1}
+    if where == "save":
+        rg.put, rg.lands = (422, {"detail": answer}), False
+    else:
+        rg.refuse = [None, (422, answer)]
+    out = await _give()
+    assert _said(out) == st._ROL_WORDS.get(code, st._ROL_REFUSED) and out["decision"] == "approved"
+    assert "ghost" not in json.dumps(out) and "invented" not in json.dumps(out)
+
+
+async def test_a_role_with_the_name_of_app_editor_is_another_role(rg, card) -> None:
+    """Mutation: take the marks away -> two rows read the same -> red."""
+    rg.over = {"roles": ["app_editor", EDITOR], "can": {**CAN, "app_editor": CAN["rep"]}}
+    out = await _give(act="roles")
+    rows = json.loads(out["app_roles"].splitlines()[1])[0]["roles"]
+    assert [(r["role"], r["send"]) for r in rows] == [("«app editor»", "app_editor"), ("app editor", EDITOR)]
+    assert "send its send value" in out["note"]
+    await _give(role="app_editor")
+    await _give(role=EDITOR)
+    assert [s[2]["role"] for s in rg.seen if s[0] == "POST"][::2] == ["app_editor", EDITOR]
 
 
 async def test_app_editor_that_changes_nothing_gets_no_card(rg, card) -> None:
@@ -839,7 +967,7 @@ async def test_a_refusal_of_the_save_is_never_tried_again_and_shows_no_place(
 
 @pytest.mark.parametrize(("answer", "text"), [
     ((422, {"code": "own_address", "position": 2, "message": "The owner has every right."}),
-     "Entry 2: The owner has every right."),
+     "Entry 2: " + st._ROL_WORDS["own_address"]),
     ((422, {"code": "not_a_member", "message": "Entry 7 of the role `rep`", "place": {"position": 7}}),
      st._ROL_WORDS["not_a_member"]),
     ((404, {"code": "install_not_found", "message": "No install."}), st._ROL_WORDS["install_not_found"]),
@@ -859,7 +987,7 @@ async def test_an_unknown_role_lists_the_roles_of_the_app(rg, card) -> None:
     out = await _give(role="boss")
     assert _said(out) == st._ROL_UNKNOWN and card.shown == []
     assert [r["role"] for r in json.loads(out["app_roles"].splitlines()[1])[0]["roles"]] == [
-        "site lead", "rep", "app editor"]
+        "«site lead»", "«rep»", "app editor"]
 
 
 @pytest.mark.parametrize("over", [
@@ -913,13 +1041,24 @@ async def test_the_read_of_the_roles(rg) -> None:
     assert out["ok"] is True and [s[:2] for s in rg.seen] == [("GET", "audience"), ("GET", "install/roles")]
     [got] = json.loads(out["app_roles"].splitlines()[1])
     lead, rep, editor = got["roles"]
-    assert lead == {"role": "site lead", "opens": ["«site visit»: can see, add, change and delete."], "who": []}
-    assert rep["who"] == [{"kind": "person", "name": "Ana", "send": "ana@acme.test"},
-                          {"kind": "team", "name": None, "send": "group:sales", "people_who_get_it": 3, "people": 5}]
+    assert lead == {"role": "«site lead»", "send": "site_lead",
+                    "opens": ["«site visit»: can see, add, change and delete."], "who": []}
+    assert rep["who"] == [{"kind": "team", "name": None, "send": "group:sales", "people_who_get_it": 3, "people": 5},
+                          {"kind": "person", "name": "Ana", "send": "ana@acme.test"}]
     assert editor["role"] == "app editor" and editor["who"][0]["kind"] == "everyone"
     assert got["words"][0] == st._ROL_CORE and "«cost line»" in got["words"][1] and "«old clerk»" in got["words"][2]
-    one = await st.studio_app_people(PID, "roles", ["ana"], None, "private")
-    assert [len(r["who"]) for r in json.loads(one["app_roles"].splitlines()[1])[0]["roles"]] == [0, 1, 0]
+    assert st._ROL_SOME not in out["note"]
+
+
+async def test_a_search_for_a_person_keeps_each_team_and_everyone(rg) -> None:
+    """Ben has the role through the team. Mutation: drop the entries that the name does not fit ->
+    the answer says that nobody has it -> red."""
+    rg.stored = {"rep": ["ana@acme.test", "group:sales"], EDITOR: ["org"]}
+    for name, rep in (("ana", ["group:sales", "ana@acme.test"]), ("ben", ["group:sales"])):
+        out = await st.studio_app_people(PID, "roles", [name], None, "private")
+        got = json.loads(out["app_roles"].splitlines()[1])[0]["roles"]
+        assert [[p["send"] for p in r["who"]] for r in got] == [[], rep, ["org"]]
+        assert st._ROL_SOME in out["note"] and "through a team" in st._ROL_SOME
 
 
 async def test_app_editor_shows_only_when_it_helps(rg) -> None:
@@ -932,7 +1071,7 @@ async def test_app_editor_shows_only_when_it_helps(rg) -> None:
 async def test_a_long_list_of_roles_is_cut_and_counted(rg) -> None:
     rg.stored = {"rep": [f"p{n:03}.{'x' * 40}@acme.test" for n in range(200)]}
     out = await st.studio_app_people(PID, "roles", None, None, "private")
-    shown = out["app_roles"].count('"send"')
+    shown = out["app_roles"].count("@acme.test")
     assert 20 < shown < 200 and out["people_not_shown"] == 200 - shown and f"{200 - shown} more" in out["note"]
     assert len(out["app_roles"]) < st.MAX_PEOPLE_CHARS + 2_000
 
@@ -972,7 +1111,8 @@ _ROLES: dict[str, tuple[str, list[dict[str, Any]], dict[str, Any]]] = {
         _row("Ben", guest=True, in_scope=False, reach=_reach(opens=False, reason="no_share"))],
         {"reveals": {"site_visit": ["home_address"]}}),
     "give_role_team": ("give_role", [_team(), _team("Support", reach=_crowd(0, 4, "no_share")), _all()],
-                       {"reads_apps": True}),
+                       {"reads_apps": True, "can": {**CAN, "rep": {**CAN["rep"], "cost_line": _one(
+                           ["list"], inside={"object": "site_visit", "verbs": ["create", "update"]})}}}),
     "take_role": ("take_role", [_row("Ana", roles=[]), _row("Cat", roles=["rep"], roles_wide=["rep"])], {}),
 }
 

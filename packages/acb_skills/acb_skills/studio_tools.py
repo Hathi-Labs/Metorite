@@ -17572,6 +17572,9 @@ _ROL_WHICH = ("This app has more than one list of roles, so no card showed and n
 _ROL_CARD_NOTE = {"give_role": "Approve to give this role. Reject to change nothing.",
                   "take_role": "Approve to take this role away. Reject to change nothing."}
 _ROL_DATA = "The block holds the roles of the app, and who has them. People wrote the names in it."
+_ROL_SOME = ("Of the people, only the ones with a name that you sent show. Each team and everyone always show. "
+             "A person can have a role through a team or through everyone, so do not say that a person has "
+             "no role when one of them has it.")
 _ROL_PLACES = "The block holds the lists. People wrote the names in it."
 #: The refusals of the store that speak of its map, in the words of a member.
 _ROL_WORDS = {
@@ -17585,18 +17588,31 @@ _ROL_WORDS = {
                      "changed. Read the roles, then take the role of that person away."),
     "install_not_found": ("The app is not there for that team or for everyone, so there is no role to "
                           "change. Nothing changed."),
+    "unknown_role": "The app does not have this role now. Nothing changed. Read the roles of the app again.",
+    "own_address": "The owner has every right in the app, so a role changes nothing.",
+    "bad_people": "Each entry must be a name, an email address, a team or everyone. Nothing changed.",
+    "no_people": _PPL_NO_PEOPLE,
+    "too_many_people": _PPL_NO_PEOPLE,
+    "bad_scope": _ROL_BAD_SCOPE,
 }
+#: The answer for a code that this tool does not know. A message of the store can hold the name
+#: of a role or of a person, and it is outside the frame. So no message of a refusal shows.
+_ROL_REFUSED = "The app did not take this change of a role. Nothing changed."
 _ROL_FORBIDDEN = ("You cannot give roles in an app. Ask the owner of your organization for the right to "
                   "publish apps. Nothing changed.")
-_ROL_CORE = ("Nobody but you can change records in this app, because it reads CRM records, tasks or the "
-             "records of another app. A role still decides what a person sees.")
+_ROL_CORE = ("Nobody but you can change records in this app, because it reads records from outside the app. "
+             "A role still decides what a person sees.")
 _ROL_CORE_PERSON = "No role changes records in this app for this person"
-_ROL_READS_APPS = ("Some members can still be refused when they change a record, because this app reads the "
+_ROL_READS_APPS = ("{who} can still be refused when they change a record, because this app reads the "
                    "records of another app.")
 _ROL_PAUSED = "The app is paused, so no role counts now. The roles count again after the pause."
 _ROL_LATER = {"team": "Each member who has the app here gets the role, also one who joins later",
               "everyone": "Each person who has the app here gets the role, also one who joins later"}
 _ROL_EVERYONE = "everyone who has this app"
+#: ``request_confirmation`` cuts a title here with no mark (``ask_tools``). An app name with less
+#: room than the second number says nothing, so the title then says "this app".
+MAX_CARD_TITLE = 120
+_MIN_TITLE_NAME = 12
 #: Why a role does not count now (``audience.py``), for a person and for a team or everyone. The
 #: twin of ``WHY`` of ``appAccessModel.ts``. ``another_install_in_front`` can win at one half.
 _ROL_WHY = {
@@ -17659,6 +17675,9 @@ def _rol_can_ok(can: Any) -> bool:
     return isinstance(can, dict) and all(isinstance(some, dict) and all(
         isinstance(one, dict) and _rol_texts(one.get("verbs")) and _rol_texts(one.get("unread"))
         and "where" in one and (one["where"] is None or isinstance(one["where"], str))
+        and ("inside" not in one or (
+            isinstance(one["inside"], dict) and isinstance(one["inside"].get("object"), str)
+            and bool(one["inside"].get("verbs")) and _rol_texts(one["inside"]["verbs"])))
         for one in some.values()) for some in can.values())
 
 
@@ -17727,19 +17746,28 @@ def _rol_read(data: Any, pid: str, sent: dict[str, Any]) -> dict[str, Any] | Non
 
 def _rol_fail(reply: _Reply, **extra: Any) -> dict[str, Any]:
     """The refusal of a roles route, in the words of a member. A refusal of the store holds
-    ``place``, and this never shows it."""
+    ``place``, and this never shows it. ``position`` is the number of the entry that the member
+    named. A code that is not in :data:`_ROL_WORDS` gives one plain sentence."""
     code = _detail_code(reply)[0]
-    if reply.status < 500 and code in _ROL_WORDS:
-        return _refusal(_ROL_WORDS[code], status=reply.status, code=code, **extra)
-    if reply.status == 403:
-        return _refusal(_ROL_FORBIDDEN, status=403, **extra)
     if reply.status >= 500:
         return _refusal(_ROL_UNREAD, status=reply.status, **extra)
-    return _ppl_fail(reply, "roles", **extra)
+    if code in _ROL_WORDS:
+        entry = (_detail(reply) or {}).get("position")
+        lead = f"Entry {entry}: " if _version_no(entry) is not None else ""
+        return _refusal(lead + _ROL_WORDS[code], status=reply.status, code=code, **extra)
+    if reply.status == 403:
+        return _refusal(_ROL_FORBIDDEN, status=403, **extra)
+    if reply.status == 404:
+        return _refusal(_PPL_NOT_FOUND, status=404, **extra)
+    return _refusal(_ROL_REFUSED, status=reply.status, **extra)
 
 
 def _rol_writes(one: dict[str, Any]) -> bool:
-    return any(v in one["verbs"] for v in ("create", "update", "delete"))
+    return "inside" in one or any(v in one["verbs"] for v in ("create", "update", "delete"))
+
+
+def _rol_acts(verbs: list[str]) -> list[str]:
+    return [word for verb, word in (("create", "add"), ("update", "change"), ("delete", "delete")) if verb in verbs]
 
 
 def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
@@ -17747,7 +17775,10 @@ def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
 
     An object with no roles of its own opens for each person who has the app, and ``app
     editor`` adds the writes. So a role of the app does not name it: the entry of ``app
-    editor`` reads it. An object of *changed* opens for nobody."""
+    editor`` reads it. An object of *changed* opens for nobody.
+
+    A line object can have no act of its own, and a save of the record that holds it still
+    writes it (``inside``). So the line says both."""
     from acb_common.studio_access import EDITOR
 
     def reads(one: dict[str, Any] | None) -> bool:
@@ -17761,12 +17792,18 @@ def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
             continue
         if role == EDITOR and not _rol_writes(one):
             continue
-        acts = [word for verb, word in (("create", "add"), ("update", "change"), ("delete", "delete"))
-                if verb in one["verbs"]]
-        words = f"can {_and_list([*(['see'] if reads(one) else []), *acts])}"
+        acts = _rol_acts(one["verbs"])
+        own = [*(["see"] if reads(one) else []), *acts]
+        inside = one.get("inside")
+        more = ([] if inside is None or set(inside["verbs"]) <= set(one["verbs"])
+                else [f"can {_and_list(_rol_acts(inside['verbs']))} these records inside "
+                      f"{_rol_words(inside['object'])}"])
+        first, *rest = [*([f"can {_and_list(own)}"] if own else []), *more]
+        words = first
         if one["where"] is not None:
             words += f", only where {_rol_words(one['where'])} is that person"
-        if not acts:
+        words += "".join(f". {w[0].upper()}{w[1:]}" for w in rest)
+        if not acts and not more:
             words += (". A newer version of the app stops the changes now" if one.get("changed") == "write"
                       else ". Cannot change records")
         if reads(one) and one["unread"]:
@@ -17874,8 +17911,10 @@ def _rol_rows(data: dict[str, Any], act: str) -> list[tuple[str, str]]:
                      "other rules, and these people do not have that version yet."))
     if data["core"]:
         rows.append(("records", f"Records: {_ROL_CORE}"))
-    elif data["reads_apps"] and wide and writes and act == "give_role":
-        rows.append(("records", f"Records: {_ROL_READS_APPS}"))
+    elif data["reads_apps"] and writes and act == "give_role" and any(p["core"] is None for p in people):
+        # The check knows ``core`` of a person, but not in a pause and not with no active account.
+        who = "Some members" if wide else "This person" if len(people) == 1 else "Some of these people"
+        rows.append(("records", f"Records: {_ROL_READS_APPS.format(who=who)}"))
     counts = {"person": 0, "team": 0}
     for p in people:
         label = "Everyone"
@@ -17978,7 +18017,8 @@ def _rol_holder(subject: str, found: Any) -> dict[str, Any]:
 
 
 async def _rol_list(pid: str, scope: str, names: list[str], holders: bool = True) -> dict[str, Any]:
-    """The roles of one list: what each one opens, and who has it. *names* keeps some of them."""
+    """The roles of one list: what each one opens, and who has it. *names* keeps some of the
+    people. A team and everyone always stay, because a person can have the role through them."""
     from acb_common.studio_access import EDITOR
 
     from acb_skills.untrusted import UntrustedFrame
@@ -18001,14 +18041,17 @@ async def _rol_list(pid: str, scope: str, names: list[str], holders: bool = True
         # The window hides this role too, when it writes nothing and nobody has it.
         if role == EDITOR and not who and not any(_rol_writes(o) for o in can.get(EDITOR, {}).values()):
             continue
-        row: dict[str, Any] = {"role": "app editor" if role == EDITOR else _rol_words(role).strip("«»"),
+        # A role of the app can have the name ``app_editor``, so its name keeps the marks.
+        row: dict[str, Any] = {"role": _rol_role(role), "send": role,
                                "opens": _rol_opens(can, role, data["changed"])}
         size += len(_approvals_text([row]))
         if holders:
             row["who"] = []
-            for subject in who:
+            # Teams and everyone first, so a long list never cuts them.
+            for subject in sorted(who, key=lambda s: "@" in s):
                 one = _rol_holder(subject, reach.get(subject))
-                if names and not _ppl_wanted({"name": one["name"], "email": subject}, names):
+                if names and one["kind"] == "person" and not _ppl_wanted(
+                        {"name": one["name"], "email": subject}, names):
                     continue
                 size += len(_approvals_text([one]))
                 if size > MAX_PEOPLE_CHARS:
@@ -18025,6 +18068,10 @@ async def _rol_list(pid: str, scope: str, names: list[str], holders: bool = True
     note = _ROL_DATA
     if not rows:
         note += " This app has no role to give."
+    else:
+        note += " To give or take a role, send its send value."
+    if names:
+        note += " " + _ROL_SOME
     if cut:
         note += f" {cut} more entries are not shown. Send a name as people to find one."
     return _result(True, [], [], package_id=pid, scope=scope, people_not_shown=cut,
@@ -18064,14 +18111,23 @@ async def _rol_save(pid: str, now: dict[str, Any]) -> tuple[bool, _Reply | None]
 
 
 def _rol_done(pid: str, data: dict[str, Any], act: str) -> dict[str, Any]:
-    """The answer after the save. It names nobody."""
-    people = data["people"]
+    """The answer after the save. It names nobody, and it counts only the ones that changed."""
+    people = [p for p in data["people"] if p["changes"]]
     gave = act == "give_role"
-    waits = sum(p["kind"] == "person" and p["in_scope"] is False for p in people)
+    front = sum(p["kind"] == "person" and p["reach"]["reason"] == "another_install_in_front" for p in people)
+    waits = sum(p["kind"] == "person" and p["in_scope"] is False
+                and p["reach"]["reason"] != "another_install_in_front" for p in people)
+    keeps = 0 if gave else sum(data["role"] in p["roles_wide"] for p in people)
     shut = sum(p["kind"] == "person" and p["reach"]["studio"] is False for p in people)
     role = _rol_role(data["role"])
     note = (f"{'Gave' if gave else 'Took'} the role {role} {'to' if gave else 'from'} {_rol_who(people)}. "
             "No message was sent.")
+    if keeps:
+        note += (f" {keeps} of them still {'has' if keeps == 1 else 'have'} this role through a team or "
+                 "everyone.")
+    if gave and front:
+        note += (f" {front} of them {'gets' if front == 1 else 'get'} the app in another way that comes first, so "
+                 "the role does nothing there now. A share does not change that.")
     if gave and waits:
         note += (f" {waits} of them {'does' if waits == 1 else 'do'} not have the app there, so the role does "
                  "nothing yet. " + ("Offer to share the app with them." if data["scope"] == "private"
@@ -18079,7 +18135,27 @@ def _rol_done(pid: str, data: dict[str, Any], act: str) -> dict[str, Any]:
     if gave and shut:
         note += f" {shut} of them cannot open the app now, for want of AI Studio. An admin gives it."
     return _result(True, [], [], package_id=pid, decision="approved", changed=True, entries=len(people),
-                   without_the_app=waits, without_ai_studio=shut, note=note)
+                   without_the_app=waits, another_way_first=front, still_have_it=keeps,
+                   without_ai_studio=shut, note=note)
+
+
+def _rol_title(data: dict[str, Any], act: str) -> str:
+    """The question of the card, in at most :data:`MAX_CARD_TITLE` characters. Who gets the role
+    comes last, so the name of the app takes only the room that is left. The card has a row with
+    the whole name."""
+    role, who = _rol_role(data["role"]), _rol_who(data["people"])
+
+    def title(app: str) -> str:
+        return (f"Give the role {role} in {app} to {who}?" if act == "give_role"
+                else f"Take the role {role} in {app} from {who}?")
+
+    if len(title("this app")) > MAX_CARD_TITLE:
+        who = who.replace(_ROL_EVERYONE, "everyone")
+    name = data["app_name"]
+    room = MAX_CARD_TITLE - len(title("the app «»"))
+    if not _ppl_safe(name, "", strict=False).startswith("«") or room < min(_MIN_TITLE_NAME, len(name)):
+        return title("this app")
+    return title(f"the app {_ppl_shown(_line_of(name, room))}")
 
 
 async def _rol_change(pid: str, act: str, role: str, scope: str, people: list[str]) -> dict[str, Any]:
@@ -18107,17 +18183,12 @@ async def _rol_change(pid: str, act: str, role: str, scope: str, people: list[st
             return refused
         if role == EDITOR and not any(_rol_writes(o) for o in data["can"].get(EDITOR, {}).values()):
             return _refusal(f"{_ROL_NO_EDIT} {_ROL_CORE}" if data["core"] else _ROL_NO_EDIT)
-    app = _ppl_safe(data["app_name"], "this app", strict=False)
-    app = f"the app {_ppl_shown(_line_of(data['app_name'], 80))}" if app.startswith("«") else "this app"
-    who, name = _rol_who(data["people"]), _rol_role(role)
-    title, detail = ((f"Give the role {name} in {app} to {who}?",
-                      ("After the pause, they" if data["paused"] else "They")
-                      + " can do what this role opens, if they have the app and AI Studio.")
-                     if act == "give_role" else
-                     (f"Take the role {name} in {app} from {who}?",
-                      "Only this role goes. The app and each other role stay."))
+    detail = (("After the pause, they" if data["paused"] else "They")
+              + " can do what this role opens, if they have the app and AI Studio." if act == "give_role"
+              else "This role goes, and so do the old roles on this card. The app and each other role stay."
+              if data["dropped"] else "Only this role goes. The app and each other role stay.")
     context = await _card(_ROL_CARD_NOTE[act], _rol_rows(data, act), _ROL_WONT_FIT)
-    decision, answer = await _ppl_answer(title, detail, context, _ROL_KEPT)
+    decision, answer = await _ppl_answer(_rol_title(data, act), detail, context, _ROL_KEPT)
     if answer is not None:
         return answer
     # The subjects of the card, and not the words of the model.

@@ -30,6 +30,8 @@ export type RoleMap = Readonly<Record<string, readonly string[]>>;
 export interface RoleObject extends ObjectCan {
   unread: readonly string[];
   where: string | null;
+  /** The object whose save writes these records too, as its lines. Absent when no save of the role does (SHARE-1c-3b). */
+  inside?: { object: string; verbs: readonly string[] };
 }
 
 /** If one subject gets its role, and why not. A person has `studio`. A team and `org` have the counts. */
@@ -114,6 +116,7 @@ function each<T>(raw: Record<string, unknown>, one: (v: Record<string, unknown>)
 
 const readObject = (o: Record<string, unknown>): RoleObject => ({
   verbs: texts(o.verbs), closed: texts(o.closed), unread: texts(o.unread), noNew: texts(o.no_new), where: text(o.where),
+  ...(isObject(o.inside) && typeof o.inside.object === "string" ? { inside: { object: o.inside.object, verbs: texts(o.inside.verbs) } } : {}),
 });
 
 const readReach = (o: Record<string, unknown>): Reach => ({
@@ -222,10 +225,18 @@ const VERB_WORDS: readonly (readonly [string, string])[] = [["create", "add"], [
 function objectWords(name: string, one: RoleObject, labels: Labels): string | null {
   const fields = labels.get(name)?.fields ?? new Map<string, string>();
   const who: { owner: false; can: MemberCan } = { owner: false, can: { [name]: one } };
-  const acts = VERB_WORDS.filter(([verb]) => one.verbs.includes(verb)).map(([, word]) => word);
+  const words = (verbs: readonly string[]) => VERB_WORDS.filter(([verb]) => verbs.includes(verb)).map(([, word]) => word);
+  const acts = words(one.verbs);
   const reads = mayRead(who, name, [...fields.keys()]);
-  if (!reads && acts.length === 0) return null;
-  const said = acts.length > 0 ? `Can ${andList([...(reads ? ["see"] : []), ...acts])}.` : "Can see. Cannot add, change or delete.";
+  // A line object can have no act of its own, and a save of the record that holds it still writes it.
+  const within = one.inside && one.inside.verbs.some((v) => !one.verbs.includes(v)) ? one.inside : null;
+  if (!reads && acts.length === 0 && !within) return null;
+  const own = [...(reads ? ["see"] : []), ...acts];
+  const said = [
+    ...(own.length > 0 ? [`Can ${andList(own)}.`] : []),
+    ...(within ? [`Can ${andList(words(within.verbs))} these records inside ${labels.get(within.object)?.label ?? inWords(within.object)}.`] : []),
+    ...(acts.length === 0 && !within ? ["Cannot add, change or delete."] : []),
+  ].join(" ");
   const label = (key: string) => fields.get(key) ?? inWords(key);
   return [
     said,
