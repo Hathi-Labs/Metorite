@@ -150,6 +150,9 @@ class Snapshot:
     #: The feed sources whose cards are a floor: the feed cut the read, so
     #: more records exist than the cards show (``brief.gather``, BR-4c).
     capped: frozenset[str] = frozenset()
+    #: Why ``complete`` is False: the feed sources that failed or that read a
+    #: part of their rows, and ``state`` for the state join. For the log only.
+    unread: tuple[str, ...] = ()
 
     @property
     def local_date(self) -> date:
@@ -166,12 +169,17 @@ async def snapshot(org: str, user: Any, now: datetime | None = None) -> Snapshot
     working = await feed._working_day(user, day.feed_day(run.now))
     complete = bool(run.joined.ok) and not run.partial and not any(
         v not in ("ok", "absent") for v in run.sources.values())
+    # WAIT-2: a long fault must be findable, so the log names each source.
+    unread = tuple(sorted(
+        {key for key, v in run.sources.items() if v not in ("ok", "absent")}
+        | {key for key, found in run.found.items() if found.partial}
+        | (set() if run.joined.ok else {"state"})))
     # A source is cut when it says so, or when its total is above its rows:
     # the mail count past the cap sets the total and not ``capped``.
     capped = frozenset(run.capped) | frozenset(
         key for key, found in run.found.items() if found.total > len(found.rows))
     return Snapshot(list(run.cards), run.now, day, working, complete,
-                    lowered=frozenset(run.joined.lowered), capped=capped)
+                    lowered=frozenset(run.joined.lowered), capped=capped, unread=unread)
 
 
 async def resolve(org: str, member: str) -> Any | str:
@@ -464,7 +472,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
     if not snap.complete:
         # The next tick reads again. A baseline from a partial read would let
         # every old card interrupt on the tick after it.
-        _log.info("reach.read_incomplete")
+        _log.info("reach.read_incomplete", sources=list(snap.unread))
         return "incomplete"
 
     if not await outbox.has_log(org, member):
