@@ -334,9 +334,14 @@ class FlagRegistry(BaseSettings):
     # between them, or `*`. Default empty means NO organization (fail closed).
     # The registry is deployment-wide, a register clones a repo with the
     # operator's GITHUB_TOKEN, and its code runs inside the shared gateway. So
-    # only the platform operator's organization belongs here. The one reader
-    # is `gateway.routes.agent._require_registry_operator`. Fence:
-    # tests/unit/test_agent_registry_operator_only.py.
+    # only the platform operator's organization belongs here. The one parse
+    # is `acb_auth.agent_operator.registry_operator_orgs`.
+    # ⚠️ Exactly ONE id also names the org that owns the deployment
+    # `agents.json` (`_agents_file_org`), and the org of each agent run that a
+    # signed webhook starts. With `*`, or with a second id, the file has no
+    # owner and no webhook starts an agent (task 6833). Fences:
+    # tests/unit/test_agent_registry_operator_only.py and
+    # tests/unit/test_webhook_run_org.py.
     agent_registry_orgs: str = ""
 
     # SW-34a (agent_coordination.md SW-34a, external_agent_access.md §9.3): the
