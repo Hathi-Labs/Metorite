@@ -37,8 +37,8 @@ def send(monkeypatch, tmp_path):
         runs.append({"name": name, "payload": payload, **kwargs})
         return {}
 
-    async def dispatch_event(*_: Any) -> list[dict[str, str]]:
-        return []
+    async def dispatch_event(source: str, event_type: str, _: Any) -> list[dict[str, str]]:
+        return [{"run_id": f"{source}/{event_type}"}] if event_type == "deal.won" else []
 
     monkeypatch.setattr("orchestrator.executor.run_agent", run_agent)
     monkeypatch.setattr("gateway.routes.workflows.triggers.dispatch_event", dispatch_event)
@@ -73,10 +73,12 @@ def test_the_event_never_names_the_org(send) -> None:
 
 @pytest.mark.parametrize("orgs", ["", "*", f"{ORG},{OTHER}", f"{ORG},*"])
 def test_with_no_one_owner_no_agent_starts(send, orgs: str) -> None:
-    """Mutation: the run starts with no org, or with the first org of the list."""
+    """Mutations: the run starts with no org, or with the first org of the list; the
+    workflows of the event wait for the org too."""
     said, runs = send(orgs, {"organization_id": ORG})
     assert (said["status"], runs) == ("no_organization", [])
     assert "deal-watcher" not in json.dumps(said)
+    assert said["workflow_runs"] == [{"run_id": "zoho/deal.won"}]
 
 
 def test_an_event_with_no_route_says_so_as_before(send) -> None:
