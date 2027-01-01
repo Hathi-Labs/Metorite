@@ -367,7 +367,7 @@ def _slow(w: Any) -> None:  # noqa: F811
     async def _wait(_kw: Any) -> None:
         await asyncio.sleep(0.3)
 
-    w.sender.during = _wait
+    w.sender.during, w.mail.together = _wait, True
 
 
 async def test_r8_two_drafters_leave_one_draft(chat) -> None:
@@ -400,7 +400,7 @@ async def _beside_a_save(w: Any) -> Any:  # noqa: F811
             inside.set()
             await asyncio.wait_for(go.wait(), 10)
 
-    w.sender.during = _during
+    w.sender.during, w.mail.together = _during, True
     async with h.as_app(w.p, w.org):
         save = asyncio.create_task(w.raw(draft_id=w.draft, body=MINE))
         await asyncio.wait_for(inside.wait(), 10)
@@ -430,7 +430,7 @@ async def test_r8_a_chat_write_after_a_discard_makes_a_new_draft(chat) -> None:
             inside.set()
             await asyncio.sleep(0.5)
 
-    chat.sender.during = _during
+    chat.sender.during, chat.mail.together = _during, True
     async with h.as_app(chat.p, chat.org):
         gone = asyncio.create_task(rc.reply_card_discard(rc.ReplyCardDiscardRequest(
             message_id=chat.mid, draft_id=chat.draft), user=_me(chat)))

@@ -9,6 +9,8 @@ Spec: ``project-docs/specs/team_chats.md`` §7.10 and §7.12.2. The wire is
 * ``POST /internal/team-chats/voice``: the audio of one voice note that the
   answer of an ingest asked for (TC-8b, §7.11). ``voice.py`` does
   the work.
+* ``POST /internal/team-chats/direct``: one direct message of a linked member, or
+  a link message (WN-10, §7.12.8). ``whatsapp_channel/company.py`` does the work.
 * ``POST /internal/team-chats/file``: one photo or file that the answer of an
   ingest asked for (FILES-1a, §7.15). ``group_files.py`` does the work.
 
@@ -69,6 +71,7 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
+from gateway.reach import team_number
 from gateway.routes.team_chats import group_files, tag_run, voice
 from gateway.routes.team_chats.upload import read_capped
 from gateway.team_channels import answers, ingest, tags, wa_link, wa_wire
@@ -77,6 +80,7 @@ from gateway.team_channels.flags import (
     team_chats_files_allowed,
     team_chats_reply_allowed,
     team_chats_voice_allowed,
+    team_number_allowed,
 )
 from gateway.team_channels.ingest import IngestError, SourceMessage
 from gateway.team_channels.store import TeamChannelError, TeamStoreError
@@ -87,6 +91,7 @@ INGEST_PATH = "/internal/team-chats/ingest"
 EVENT_PATH = "/internal/team-chats/wa-event"
 VOICE_PATH = "/internal/team-chats/voice"
 FILE_PATH = "/internal/team-chats/file"
+DIRECT_PATH = "/internal/team-chats/direct"
 
 #: The most bytes of a request body (§7.12.2 rule 3).
 MAX_BODY = 1024 * 1024
@@ -98,6 +103,8 @@ VOICE_SLOTS = 2
 #: The most messages of one org in one minute (§7.12.1).
 FLOOD_CAP = 1200
 FLOOD_NAMESPACE = "wa_door"
+#: The most direct messages of one org in one minute (WN-10).
+DIRECT_CAP = 300
 _FLOOD_WINDOW_S = 60
 
 #: The headers that a proxy adds. The service sends none of them.
@@ -155,9 +162,8 @@ def _note(path: str, status: int, code: str, org: str | None = None, **counts: i
 
 # ── The flood cap ───────────────────────────────────────────────────────────
 
-async def _over_cap(org: str, n: int) -> bool:
-    """Count *n* messages of the org in this minute. True past
-    :data:`FLOOD_CAP`. A store that does not answer counts nothing, and the
+async def _over_cap(org: str, n: int, *, what: str = "flood", cap: int = FLOOD_CAP) -> bool:
+    """Count *n* messages of the org in this minute. True past *cap*. A store that does not answer counts nothing, and the
     door takes the message (§7.12.1)."""
     from acb_common import tenant_redis
 
@@ -165,14 +171,14 @@ async def _over_cap(org: str, n: int) -> bool:
         client = tenant_redis.get_tenant_redis()
         with tenant_redis.organization_scope(org):
             minute = str(int(_now()) // _FLOOD_WINDOW_S)
-            counter = tenant_redis.key(FLOOD_NAMESPACE, "flood", minute)
+            counter = tenant_redis.key(FLOOD_NAMESPACE, what, minute)
             count = int(await client.incr(counter, n))
             if count == n:
                 await client.expire(counter, 2 * _FLOOD_WINDOW_S)
     except Exception as exc:
         _log.warning("team_chats.wa_door_cap_unavailable", error=type(exc).__name__)
         return False
-    return count > FLOOD_CAP
+    return count > cap
 
 
 # ── The work in the tenant ──────────────────────────────────────────────────
@@ -388,9 +394,39 @@ async def wa_ingest(request: Request) -> Response:
 @door_router.post("/wa-event", include_in_schema=False)
 async def wa_event(request: Request) -> Response:
     """A change of a linked device (§7.12.2 rule 10)."""
-    return await _door(request, EVENT_PATH, "event",
-                       lambda org, body: _in_tenant(org, _event, body),
-                       team_chats_connect_allowed)
+    async def run(org: str, body: dict[str, Any]
+                  ) -> tuple[int, dict[str, Any], str, dict[str, int]]:
+        done = await _in_tenant(org, _event, body)
+        if done[0] == 200 and body["event"] == "connected":
+            team_number.push_mode_soon(org)  # WN-10: a stopped device missed it
+        return done
+
+    return await _door(request, EVENT_PATH, "event", run, team_chats_connect_allowed)
+
+
+async def _direct(org: str, body: dict[str, Any]
+                  ) -> tuple[int, dict[str, Any], str, dict[str, int]]:
+    """One direct message (WN-10). A signed 404 when the switch of the admin is
+    off, so the service drops the message."""
+    from gateway.routes.whatsapp_channel import company
+
+    try:
+        async with tenant_session(org) as db:
+            if not await team_number.is_device(db, body["device"]):
+                return 404, {}, "direct_off", {}
+        if await _over_cap(org, 1, what="direct", cap=DIRECT_CAP):
+            return 503, {}, "flood", {}
+        person, code = await company.take(org, body, _at(body["sent_at"]))
+    except Exception as exc:  # the type only, never the text
+        _log.warning("team_chats.wa_door_db_fault", error=type(exc).__name__)
+        return 503, {}, "db_fault", {}
+    return 200, {"person": person}, code, {}
+
+
+@door_router.post("/direct", include_in_schema=False)
+async def wa_direct(request: Request) -> Response:
+    """A direct message of a linked member, or a link message (§7.12.8)."""
+    return await _door(request, DIRECT_PATH, "direct", _direct, team_number_allowed)
 
 
 #: The voice and the file requests that run now. One event loop counts them.

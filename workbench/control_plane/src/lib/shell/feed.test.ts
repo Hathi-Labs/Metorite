@@ -1807,7 +1807,7 @@ describe("why am I seeing this (LOOP-4b)", () => {
     const src = code(read_("./FeedCard.tsx"));
     expect([...src.matchAll(/items=\{cardMenuItems\(onMenu, onWhy\)\}/g)]).toHaveLength(2);
     expect(src).toMatch(/onWhy=\{onWhy\}/);
-    expect(src).toContain("phoneMenuItems(card, acts, onAct, go, onMenu, expandHere, onWhy)");
+    expect(src).toContain("phoneMenuItems(card, acts, onAct, go, onMenu, expandHere, onWhy, onOpenChat)");
     // A card with no sentence passes nothing, so its menu has no item.
     expect(src).toMatch(/const onWhy = whyLines\.length > 0 \? \(\) => setWhyOpen\(true\) : undefined;/);
     expect(src).toMatch(/setWhyOpen\(false\);\s*opener\.current\?\.focus\(\);/);

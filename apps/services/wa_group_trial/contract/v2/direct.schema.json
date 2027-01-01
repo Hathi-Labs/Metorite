@@ -53,6 +53,12 @@
     },
     "forwarded": {
       "type": "boolean"
+    },
+    "reply_to_id": {
+      "description": "The message of this chat that this one answers. Absent for none.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
     }
   }
 }

@@ -14,6 +14,9 @@ to 14.
   confirmed notice.
 * ``POST /team-chats/whatsapp/unlink``: end the link of one group.
 * ``POST /team-chats/whatsapp/disconnect``: log the device out.
+* ``POST /team-chats/whatsapp/team``: turn "Send to the team" on or off for the
+  number (WN-10, §7.12.8), after a tick that the admin read the words. It needs
+  ``WHATSAPP_TEAM_NUMBER_ORGS`` too (404). It sends no message.
 
 Rules that must stay true:
 
@@ -51,6 +54,7 @@ from acb_common import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from gateway.db import current_tenant, tenant_session
+from gateway.reach import team_number
 from gateway.routes.admin._common import record_admin_change
 from gateway.routes.team_chats.core import (
     FEATURE,
@@ -65,7 +69,11 @@ from gateway.routes.team_chats.core import (
 from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_admin, files, policy, store, wa_control, wa_link
-from gateway.team_channels.flags import team_chats_connect_allowed, team_chats_files_allowed
+from gateway.team_channels.flags import (
+    team_chats_connect_allowed,
+    team_chats_files_allowed,
+    team_number_allowed,
+)
 from gateway.team_channels.store import TeamChannelError
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 
@@ -223,6 +231,9 @@ async def _status(user: UserContext) -> dict[str, Any]:
     }
     if live_files:
         body["live_files"] = live_files
+    if team_number_allowed(user.organization_id):
+        # The key is absent off the flag, so the page then shows no switch.
+        body["team"] = (await team_number.read(str(user.organization_id))).team
     if mine and live.get("qr"):
         body["qr"] = live["qr"]
         body["qr_expires_at"] = live.get("qr_expires_at")
@@ -240,6 +251,10 @@ class _Connect(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     risk_read: StrictBool = False
+
+
+class _Team(_Connect):
+    on: StrictBool
 
 
 async def _end_mine(user: UserContext) -> None:
@@ -437,6 +452,36 @@ async def unlink_whatsapp_group(
 
 
 # ── Disconnect ──────────────────────────────────────────────────────────────
+
+async def _team(request: Request, user: UserContext) -> dict[str, Any]:
+    if not team_number_allowed(user.organization_id):
+        raise refuse(404, "not_found", "There is nothing here.")
+    try:
+        asked = _Team.model_validate(await read_json(request, MAX_BODY_BYTES))
+    except ValidationError:
+        raise refuse(422, "bad_request", "Turn the messages on or off.") from None
+    if asked.on and asked.risk_read is not True:
+        raise refuse(422, "risk_not_read", "Read the words about the risk, and tick the box.")
+    org = str(user.organization_id)
+    async with write_session(turn=False) as db:
+        done = await wa_link.set_team(db, org, on=asked.on)
+    if done is None:
+        raise refuse(409, "not_connected", "Connect the number first.")
+    record_admin_change(user.email, "org.team_chat_wa_team_on" if asked.on
+                        else "org.team_chat_wa_team_off", "team_chat_wa:device")
+    # The gateway checks this switch before each send, so it holds from now on.
+    # The service hears of it too, and hears it again after each connection.
+    team_number.push_mode_soon(org)
+    return await _status(user)
+
+
+@router.post("/team", summary="Send messages to the team from the WhatsApp number")
+async def set_whatsapp_team(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Turn "Send to the team" on or off for the number of the company."""
+    return await _work(_team(request, user))
+
 
 async def _drop_files() -> None:
     """Delete each photo and file that the number brought, after the device row forgot its

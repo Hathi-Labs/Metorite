@@ -63,6 +63,7 @@ import type { ParentFact } from "@/lib/taskCard";
 import type { CascadeChange } from "@/lib/subtaskCascade";
 
 import type { OrganizeBody, ProviderTaskDetail } from "./api";
+import { pickedFileUrl } from "@/lib/fileHeaders";
 import { announceFinishedHome } from "@/lib/finishedProject";
 import { announceJoined } from "./joined";
 import { importanceFor, importantFromImportance } from "./priority";
@@ -1467,17 +1468,14 @@ export async function lensSetParent(
 
 /**
  * Hold a picked file until its task exists. The object URL is what the chip
- * previews; the `File` is what `lensCapture` uploads.
+ * opens, and the `File` is what `lensCapture` uploads. A file that a browser
+ * can run has no address here, so its chip shows a plain name (task 7268).
  */
 export function lensStageAttachment(file: File): TaskAttachment {
-  const url =
-    typeof URL !== "undefined" && "createObjectURL" in URL
-      ? URL.createObjectURL(file)
-      : "";
   return {
     kind: file.type.startsWith("image/") ? "image" : "file",
     name: file.name,
-    url,
+    url: pickedFileUrl(file) ?? "",
     mime: file.type || undefined,
     size: file.size,
     file,
