@@ -27,6 +27,9 @@ Mutation table (R7).
 | M12 | no second read of ``files_on`` | ``test_a_turn_of_the_files_while_the_card_was_open_sends_nothing`` |
 | M13 | a write goes on with no answer | ``test_a_link_with_no_answer_of_the_page_shows_no_card``, ``test_a_write_with_no_second_answer_sends_nothing`` |
 | M14 | a write asks one more route | ``test_the_requests_of_a_write`` |
+| M16 | the card needs ``files_on`` too | ``test_an_unlink_says_which_files_go`` |
+| M17 | no compare of none with some after Approve | ``test_files_that_came_in_while_the_card_was_open`` |
+| M18 | the compare is exact | ``test_files_that_came_in_while_the_card_was_open`` |
 | M15 | the words for the model promise that all stays | ``test_the_model_never_hears_that_the_files_stay`` |
 """
 
@@ -513,13 +516,18 @@ async def test_the_notice_of_the_card_names_the_files_on_the_flag(
          f"The notice: {wg.notice(names, 'Ana', True)}")]
 
 
-async def test_an_unlink_says_which_files_go(gw: Gateway, card: Any) -> None:
+@pytest.mark.parametrize("flag", [{}, {"files_on": True}])
+async def test_an_unlink_says_which_files_go(
+    gw: Gateway, card: Any, flag: dict[str, bool],
+) -> None:
+    """The count alone decides the words. An org that left the flag still has its files."""
+    gw.files = flag
     first = await _ask("unlink_whatsapp_group", group="Sales")
-    gw.files = {"files_on": True}
+    gw.groups[1]["live_files"] = 1204
     second = await _ask("unlink_whatsapp_group", group="Sales")
     off, on = (c["context"].splitlines() for c in card.cards)
     assert "The messages that are here stay. The same people can still read them." in off
-    # Off the flag, the card and the answer are the ones of before the slice.
+    # With no file, the card and the answer are the ones of before the slice.
     assert off == [
         "Approve to stop the new messages of this group. Reject to leave it as now.",
         "Group: «Sales», 4 people",
@@ -528,10 +536,33 @@ async def test_an_unlink_says_which_files_go(gw: Gateway, card: Any) -> None:
     assert first["answer"] == ("The group is unlinked. No new message of it comes in, and the "
                                "history stays.")
     assert [line for line in on if line not in off] == [
-        "The photos and files that the number brought to the group are deleted. The ones from "
-        "an exported file stay. Copies of files that a person saved stay with that person."]
+        "The 1,204 photos and files that the number brought to the group are deleted. The ones "
+        "from an exported file stay. Copies of files that a person saved stay with that person. "
+        "A new link does not bring back a deleted file."]
     assert [line for line in on if line in off] == off
-    assert second["answer"] == f"{first['answer']} {wg.GROUP_FILES_GO}"
+    assert second["answer"] == f"{first['answer']} {wg.group_files_go(1204)}"
+
+
+@pytest.mark.parametrize(("before", "after", "goes"), [
+    (0, 1, False), (2, 7, True), (7, 2, True), (2, 0, True), (0, 0, True)])
+async def test_files_that_came_in_while_the_card_was_open(
+    gw: Gateway, card: Any, before: int, after: int, goes: bool,
+) -> None:
+    """A card that named no file agrees to no delete. A card that named some stays good
+    with another count, or a busy group could never be unlinked."""
+    gw.files = {"files_on": True}
+    gw.groups[1]["live_files"] = before
+    card.while_open = lambda: gw.groups[1].update(live_files=after)
+    out = await _ask("unlink_whatsapp_group", group="Sales")
+    assert len(card.cards) == 1 and len(gw.writes()) == goes
+    if goes:
+        assert out["ok"] is True and ("deleted" in out["answer"]) is bool(after)
+        return
+    _no(out, "Photos or files came in while the card was open")
+    # The next call shows a new card, with the count.
+    card.while_open = None
+    assert (await _ask("unlink_whatsapp_group", group="Sales"))["ok"] is True
+    assert "The photo or file that the number brought to the group is deleted." in card.cards[1]["context"]
 
 
 @pytest.mark.parametrize("name", WRITES)
@@ -719,9 +750,16 @@ def test_the_notice_is_the_one_of_the_page() -> None:
 
 def test_the_words_of_the_files_are_the_ones_of_the_page() -> None:
     src = WORDS_TS.read_text(encoding="utf-8")
-    for name in ("GROUP_FILES_GO", "COPIES_STAY"):
+    for name in ("FILES_NOT_BACK", "COPIES_STAY"):
         [text] = re.findall(rf'^export const {name} =\s*"([^"]*)";', src, re.M)
         assert getattr(wg, name) == text, name
+    body = src.split("export function filesGo(", 1)[1].split("\n}", 1)[0]
+    [page] = re.findall(r"return `([^`]*)`", body)
+    assert '"photo or file"' in body and "`${count.toLocaleString(\"en-US\")} photos and files`" in body
+    page = page.replace("${where}", "to the group")
+    for count, what, verb in ((1, "photo or file", "is"), (1204, "1,204 photos and files", "are")):
+        said = page.replace("${what}", what).replace('${count === 1 ? "is" : "are"}', verb)
+        assert "$" not in said and wg.group_files_go(count) == said
 
 
 def test_the_periods_are_the_ones_of_the_store_and_the_page() -> None:

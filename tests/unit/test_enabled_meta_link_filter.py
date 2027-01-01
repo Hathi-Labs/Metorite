@@ -213,6 +213,31 @@ async def test_the_catalog_and_the_live_read_skip_a_stale_link_server_and_approv
                                      expected_hash="x")
 
 
+@pytest.mark.parametrize("fault", ["the PC is off", "Redis fails"])
+async def test_an_app_that_reads_an_absent_link_server_says_try_again_later(
+        lnk, rows, fault) -> None:  # noqa: F811 - a fixture
+    """CONN-1 (task 7421). The PC of the connector is off, or its health cannot
+    be read. The approval still holds, so the answer of the door never says
+    that an admin must approve."""
+    from acb_common.studio_manifest import parse_uses
+    from gateway.connections import mcp_tools
+    from gateway.routes.studio import invoke
+
+    rows.append(_row("tally", CONN))
+    await _health(ORG, CONN, at=time.time() - (120 if fault == "the PC is off" else 0))
+    if fault == "Redis fails":
+        lnk.fail_cmds.add("hgetall")
+    out = invoke._Outcome(action="peek", uses="mcp:tally.ledger_balance")
+    await invoke._run_live_read(ORG, "a@example.com", parse_uses("mcp:tally.ledger_balance"), b"",
+                                out, lambda _p: True, mcp_tools.ReadPin(CONN, str(uuid.uuid4())))
+    assert out.refusal is None and out.unmet is None
+    with pytest.raises(invoke.HTTPException) as answer:
+        invoke._answer(out)
+    assert answer.value.status_code == 503
+    assert answer.value.detail["code"] == "mcp_server_not_found"
+    assert answer.value.detail["message"].endswith("does not answer now, so try again later.")
+
+
 async def test_approve_finds_no_link_server_of_an_org_off_the_flag(
         lnk, rows, monkeypatch) -> None:  # noqa: F811 - a fixture
     from gateway.connections import mcp_tools

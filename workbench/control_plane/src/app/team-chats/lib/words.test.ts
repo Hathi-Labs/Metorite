@@ -11,8 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   COPIES_STAY,
   ERROR_CODES,
-  FILES_GO,
-  GROUP_FILES_GO,
+  FILES_NOT_BACK,
   SOMETHING_WRONG,
   cameInLine,
   dateRange,
@@ -34,7 +33,7 @@ import {
   whoReads,
   zoneLine,
 } from "./words";
-import { disconnectWords, unlinkWords } from "./connect";
+import { UNLINK_LINE, disconnectWords, unlinkQuestion } from "./connect";
 
 const APP = path.resolve(__dirname, "..");
 const SPEC = path.resolve(__dirname, "../../../../../../project-docs/specs/team_chats.md");
@@ -91,7 +90,8 @@ describe("plain words only (§7.5)", () => {
 
   it("no sentence about the files holds a banned word (FILES-6b)", () => {
     const me = { email: "asha@x.test", name: "Asha" };
-    const said = [FILES_GO, GROUP_FILES_GO, COPIES_STAY, groupNotice([me], me, true), disconnectWords(true), unlinkWords(true)];
+    const questions = [0, 1, 3].flatMap((n) => [disconnectWords(true, n), ...Object.values(unlinkQuestion(n))]);
+    const said = [COPIES_STAY, FILES_NOT_BACK, UNLINK_LINE, groupNotice([me], me, true), ...questions];
     expect(said.filter((w) => BANNED.test(w))).toEqual([]);
   });
 

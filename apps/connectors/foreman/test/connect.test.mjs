@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { filesWith, forge, MACHINE, ME, newToken } from './forge-helpers.mjs';
 import { FOREMAN, WIN } from './helpers.mjs';
 import { connect, connectCode, readCode, readHidden, readLine, Stopped } from '../src/connect.mjs';
+import { askAtTerminal } from '../src/screen/offer.mjs';
 import { connectionFile, connectionInfo, forgetConnection, hasRunner, loadRunner, loadToken, mcpConfig, metoriteUrl, redact, runnerFile, saveConnection, savePair, saveRunner } from '../src/connection.mjs';
 
 const HEADERS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'headers.mjs');
@@ -221,6 +222,7 @@ test('Ctrl+C stops at a visible question, also just before it shows', async () =
   setTimeout(() => late.write('\u0003'), 300);
   await assert.rejects(asked, Stopped);
   assert.equal(late.raw, false);
+  assert.equal(await askAtTerminal('Which? ', tty('\u0003'), new PassThrough()), '', 'the offer of the desktop entry reads it as a no');
 });
 
 world('the code prompt takes the two tokens of an older dialog too', async (f) => {
@@ -282,7 +284,7 @@ test('the prompt hides the text before it asks, shows nothing, and gives the ter
 
 // On Windows, a terminal that leaves the raw mode while a read runs keeps a read of one line, and that read eats an
 // answer (P2-1 of SRV-1a). This fake knows when a read runs, as Node does: it ends one turn after `pause`.
-test('no question leaves the raw mode while a read runs, so four answers in a row arrive', async () => {
+test('no question leaves the raw mode while a read runs, so each of seven answers in a row arrives', async () => {
   const input = /** @type {any} */ (new PassThrough());
   let reading = false; let raw = false; let bad = 0;
   const [resume, pause] = [input.resume.bind(input), input.pause.bind(input)];
@@ -293,13 +295,13 @@ test('no question leaves the raw mode while a read runs, so four answers in a ro
     setRawMode: (/** @type {boolean} */ on) => { if (!on && raw && reading) bad += 1; raw = on; },
   });
   const got = [];
-  for (const [i, ask] of [readHidden, readLine, readLine, readHidden, readLine].entries()) {
+  for (const [i, ask] of [readHidden, readLine, readLine, readHidden, readLine, askAtTerminal, askAtTerminal].entries()) {
     let text = '';
     const output = new PassThrough().on('data', (d) => { if (!text && String(d).includes('Which? ')) { text = `answer ${i}`; setImmediate(() => input.write(`${text}\rrest of a paste\r`)); } });
     got.push(await ask('Which? ', input, output));
     assert.deepEqual([raw, reading], [false, false], 'the next program gets a normal terminal, and no read is left');
   }
-  assert.deepEqual(got, ['answer 0', 'answer 1', 'answer 2', 'answer 3', 'answer 4']);
+  assert.deepEqual(got, ['answer 0', 'answer 1', 'answer 2', 'answer 3', 'answer 4', 'answer 5', 'answer 6']);
   assert.equal(bad, 0);
 });
 

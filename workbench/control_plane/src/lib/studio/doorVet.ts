@@ -65,6 +65,23 @@ export function isExportRead(action: unknown): boolean {
   return typeof action === "string" && EXPORT_READ.test(action);
 }
 
+/**
+ * CONN-1 (task 7421). A read of a connected server: `mcp:<server>.<tool>`, as `_USES_RE` of
+ * `acb_common/studio_manifest.py` names it. The ONE pattern of the page. The shape says nothing of the class: the gateway
+ * runs a read only. Fence: `realDoor.connectionReads.test.ts`.
+ */
+const CONNECTION_READ = /^mcp:([a-z0-9][a-z0-9-]{0,48}[a-z0-9])\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
+
+/** CONN-1. Does `action` name an action of a connected server? */
+export function isConnectionRead(action: unknown): boolean {
+  return typeof action === "string" && CONNECTION_READ.test(action);
+}
+
+/** CONN-1. The server of an action of a connected server, or "" for each other action. */
+export function connectionServer(action: string): string {
+  return CONNECTION_READ.exec(action)?.[1] ?? "";
+}
+
 export interface DoorContext {
   /** The names of the objects that the app declares. Absent: the test does not check the object. */
   objects?: Iterable<string>;

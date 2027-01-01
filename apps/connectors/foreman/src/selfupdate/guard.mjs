@@ -19,8 +19,8 @@ import { fileURLToPath } from 'node:url';
 
 const WIN = process.platform === 'win32';
 const BUSY = ['EPERM', 'EBUSY', 'EACCES'];
-/** The parts of a trial, in seconds, for the usual limit of 180. A test gives a smaller limit, and then each part is smaller too. `gap` is the longest wait between two tries of a return. */
-export const PARTS = Object.freeze({ trial: 180, still: 30, noResult: 600, gap: 600, end: 30 });
+/** The parts of a trial, in seconds, for the usual limit of 180. A test gives a smaller limit, and then each part is smaller too. `gap` is the longest wait between two tries of a return, and `back` the age of a return that may end as a proof. */
+export const PARTS = Object.freeze({ trial: 180, still: 30, noResult: 600, gap: 600, end: 30, back: 1800 });
 const DAY_MS = 24 * 3600 * 1000;
 /** The wait of U18, as `waitMs` of state.mjs gives it. @param {number} failures */
 export const nextWait = (failures) => Math.min(DAY_MS, 10 * 60000 * 2 ** Math.min(Math.max(0, failures - 1), 10));
@@ -83,6 +83,13 @@ function shell(script, n) {
 /** @type {string|null} */ let own = null;
 /** The start time of this process. It never changes, so PowerShell gets one question. */
 export const ownStart = () => { own ??= startOf(process.pid); return own; };
+/** The name of this start of the PC. Linux counts a start time from there, so a used number can come again. An empty text on another system, whose start times are dates. */
+export const bootMark = () => { boot ??= process.platform === 'linux' ? (read('/proc/sys/kernel/random/boot_id') ?? '').trim() : ''; return boot; };
+/** @type {string|null} */ let boot = null;
+/** Did the PC start after a file or a trial of this age? @param {number} age */
+const beforeBoot = (age) => age > os.uptime() * 1000 + 60000;
+/** Did the PC start again since this mark? False when one of the two is not known. @param {unknown} mark */
+const rebooted = (mark) => Boolean(mark) && bootMark() !== '' && mark !== bootMark();
 const lives = (/** @type {number} */ pid) => { try { process.kill(pid, 0); return true; } catch (e) { return /** @type {any} */ (e).code === 'EPERM'; } };
 
 /**
@@ -103,20 +110,21 @@ export function match(text) {
 const OLD_MS = 30 * 60000;
 /** What `match` said of a text. `different` never changes. The rest counts for 10 seconds, because Windows needs a second for each question. @type {Map<string,{said:string,at:number}>} */
 const known = new Map();
-/** Is the process of a lock or of a guard gone? @param {string} text @param {number} mtime of the file */
+/** Is the process of a lock or of a guard gone? Line four is `bootMark`. @param {string} text @param {number} mtime of the file */
 function gone(text, mtime) {
   const age = Date.now() - mtime;
   if (!text.endsWith('\n')) return Math.abs(age) > 10000; // a disk with no hard links shows a file before its text is there
-  if (!lives(Number(text.split('\n')[0]))) return true;
+  const mark = text.split('\n')[3];
+  if (!lives(Number(text.split('\n')[0])) || rebooted(mark)) return true;
   let k = known.get(text);
   if (!k || (k.said !== 'different' && performance.now() - k.at > 10000)) {
     if (known.size > 50) known.clear();
     k = { said: match(text), at: performance.now() };
     known.set(text, k);
   }
-  if (k.said !== 'unknown' && !(k.said === 'same' && text.includes('\nlinux:'))) return k.said === 'different';
-  // Linux counts a start time from the start of the PC, so it can come again. One minute is for a clock that moves.
-  return age > os.uptime() * 1000 + 60000 || (k.said === 'unknown' && Math.abs(age) > OLD_MS);
+  // A mark of this same start is a proof, whatever the clock says. With no mark on Linux, only the age is left.
+  if (k.said !== 'unknown' && !(k.said === 'same' && !mark && text.includes('\nlinux:'))) return k.said === 'different';
+  return beforeBoot(age) || (k.said === 'unknown' && Math.abs(age) > OLD_MS);
 }
 /** Does a process hold this file, or run as the guard that it names? A file that does not read counts as held. @param {string} file */
 export function held(file) {
@@ -135,23 +143,28 @@ function put(file, text) {
     return read(file) === text;
   } finally { fs.rmSync(tmp, { force: true }); }
 }
+const timeOf = (/** @type {string} */ f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
+/** The name of the second lock of a dead one. @param {string} file @param {string} text @param {number} time */
+export const secondOf = (file, text, time) => `${file}.${crypto.createHash('sha256').update(`${text}\n${time}`).digest('hex').slice(0, 12)}`;
 /**
  * Take a lock file, or null when another process holds it, or when `start` is null. Returns the release.
- * To remove the lock of a dead process, one needs a second lock whose name comes from the text of that dead lock. No text
- * comes two times, so nobody can remove the lock of the next holder. The same rule holds for the second lock.
+ * To remove the lock of a dead process, one needs a second lock whose name comes from the text and the time of that dead
+ * lock. A disk with no hard links can leave an empty text two times, and then the time differs. So nobody can remove the
+ * lock of the next holder. The same rule holds for the second lock.
  * @param {string} file @param {string|null} [start] the installer gives an empty text when its own start time does not read
  * @returns {(() => void)|null}
  */
 export function takeLock(file, start = ownStart()) {
   if (start === null) return null;
-  const mine = `${process.pid}\n${start}\n${crypto.randomBytes(8).toString('hex')}\n`;
+  const mine = `${process.pid}\n${start}\n${crypto.randomBytes(8).toString('hex')}\n${bootMark()}\n`;
   const release = () => { try { if (read(file) === mine) fs.unlinkSync(file); } catch { /* gone */ } };
   if (put(file, mine)) return release;
   const was = read(file);
-  if (was === null || held(file)) return null;
-  const second = takeLock(`${file}.${crypto.createHash('sha256').update(was).digest('hex').slice(0, 12)}`, start);
+  const time = timeOf(file);
+  if (was === null || time === null || held(file)) return null;
+  const second = takeLock(secondOf(file, was, time), start);
   if (!second) return null;
-  try { if (read(file) === was) fs.unlinkSync(file); } catch { return null; } finally { second(); }
+  try { if (read(file) === was && timeOf(file) === time) fs.unlinkSync(file); } catch { return null; } finally { second(); }
   return put(file, mine) ? release : null;
 }
 
@@ -197,13 +210,16 @@ function serviceProcess(service, launcher) {
   return start ? `${pid}\n${start}` : null;
 }
 
+/** What a proof clears in the state. */
+const PROVEN = { failures: 0, nextTry: null, returns: null, swaps: null };
+
 /** @param {string} base @param {string} home @param {string} service @param {number} limitMs @param {string} [launcher] */
 export async function guard(base, home, service, limitMs, launcher = '') {
   const id = json(path.join(base, 'update', 'state.json'))?.trial?.id;
   const start = ownStart();
   if (typeof id !== 'string' || !start) return; // nobody could end this process in a safe way
   const file = path.join(base, 'update', 'guard');
-  const mine = `${process.pid}\n${start}\n${id}\n`;
+  const mine = `${process.pid}\n${start}\n${id}\n${bootMark()}\n`;
   write(file, mine);
   const touch = setInterval(() => { try { fs.utimesSync(file, new Date(), new Date()); } catch { /* gone */ } }, limitMs / 3);
   try { await watch(base, home, service, limitMs, launcher, id); } finally {
@@ -218,9 +234,10 @@ async function watch(base, home, service, limitMs, launcher, id) {
   const [app, old, bad, state, proofFile] = [at('app'), at('app.old'), at('app.bad'), at('update/state.json'), at('update/proof.json')];
   const second = limitMs / 1000 / PARTS.trial; // 1 for the usual limit
   const log = (/** @type {string} */ text) => { try { fs.appendFileSync(path.join(home, 'forge', 'forge.log'), `${new Date().toISOString()} ${text}\n`, { mode: 0o600 }); } catch { /* disk */ } };
-  /** The trial that is open, or null when somebody closed it. A file that does not read now can read later. @type {any} */
+  /** The trial that is open, or null when somebody closed it or deleted its folder. A file that does not read now can read later. @type {any} */
   let trial = {};
-  const open = () => { const s = json(state); if (s) trial = s.phase === 'trial' && s.trial?.id === id ? s.trial : null; return trial; };
+  const deleted = () => { try { return !there(at('update')); } catch { return false; } };
+  const open = () => { if (deleted()) { trial = null; return null; } const s = json(state); if (s) trial = s.phase === 'trial' && s.trial?.id === id ? s.trial : null; return trial; };
   /** The write of the state, with each key that is there. @param {(s:any)=>any} change */
   const save = (change) => { const s = json(state); if (!s || s.trial?.id !== id) throw new Error('state'); write(state, `${JSON.stringify({ ...s, ...change(s) }, null, 2)}\n`); };
   /** The last act: the end of the trial (U18 gives the next look, and U20 the next swap). @param {any} more @param {any} [keys] */
@@ -237,22 +254,40 @@ async function watch(base, home, service, limitMs, launcher, id) {
 
   /**
    * The return of U24. A program can hold the folder for hours, so each try is longer after the one before, and no lock
-   * waits between two tries. @param {{why:string,refuse:boolean,count:boolean}} o
+   * waits between two tries. A start order waits for all that time. So a return that did not refuse the version ends as a
+   * proof after 30 minutes, when the new version has a good answer: one process, in two looks 30 seconds apart.
+   * @param {{why:string,refuse:boolean,count:boolean,backAt?:number}} o
    */
-  const back = async ({ why, refuse, count }) => {
+  const back = async ({ why, refuse, count, backAt = Date.now() }) => {
+    /** The process with a good answer in the look before this one, and the time of that look. */
+    let [sure, since] = ['', 0];
+    const good = () => {
+      if (refuse || Math.abs(Date.now() - backAt) < PARTS.back * second * 1000 || versionIn(app) !== trial.version) return '';
+      const p = json(proofFile);
+      const key = `${p?.pid}\n${p?.start}`;
+      return p?.trial === id && p.version === trial.version && p.result === 'good' && match(key) === 'same' ? key : '';
+    };
     for (let n = 0; ; n++) {
+      if (n) await sleep((sure ? PARTS.still : Math.min(PARTS.gap, 2 ** (n - 1))) * second * 1000);
       const release = await lock();
       if (!release) return;
       try {
         /** A new program that hangs has no proof. Only before the return does the service manager name the new one. */
         const hung = versionIn(app) === trial.version ? serviceProcess(service, launcher) : trial.hung ?? null;
-        const result = { outcome: 'back', why, refuse, count, screen: true, hung };
+        const result = { outcome: 'back', why, refuse, count, screen: true, hung, backAt };
         const refused = (/** @type {any} */ s) => (refuse ? { refused: [...new Set([...s?.refused ?? [], trial.version])] } : {});
         if (n === 0) {
           try { save((s) => ({ ...refused(s), trial: { ...s.trial, ...result } })); } catch { /* it goes back all the same, and the last act saves it */ }
           log(`Foreman ${trial.version} gave no proof: ${why}. The version before comes back.`);
           step('outcome');
         }
+        const key = good();
+        if (key && key === sure && performance.now() - since >= PARTS.still * second * 1000) {
+          log(`Foreman ${trial.version} has a good answer again, and the version before could not come back. So the new version stays.`);
+          return await end({ outcome: 'proven', why: null, count: false, screen: true, hung: null }, PROVEN);
+        }
+        if (key !== sure) [sure, since] = [key, performance.now()];
+        if (key) continue; // no rename under a program that works
         if (there(app) && there(old) && versionIn(app) !== trial.from) { aside(bad, base, 0); move(app, bad, 0); step('bad'); }
         if (!there(app)) try { move(old, app, 0); } catch (e) { if (there(bad)) move(bad, app, 5000); throw e; }
         if (versionIn(app) === trial.version) { log('The version before is gone, so the new version stays. Run the install command again.'); await end({ ...result, outcome: 'stays' }, refused(json(state))); return; }
@@ -268,10 +303,10 @@ async function watch(base, home, service, limitMs, launcher, id) {
         await end(result, refused(json(state)));
         return;
       } catch { if (n === 0) log('A program holds the folder of Foreman, so the version before waits. Foreman tries again.'); } finally { release(); }
-      await sleep(Math.min(PARTS.gap, 2 ** n) * second * 1000);
     }
   };
 
+  // A trial from before the last start of the PC has no old watcher, also when its number is in use again.
   let [clock, last, from, goodAt, oldGone] = [0, performance.now(), '', 0, false];
   for (;;) {
     if (!open()) return;
@@ -280,7 +315,9 @@ async function watch(base, home, service, limitMs, launcher, id) {
     clock += Math.min(2000, performance.now() - last) / 1000 / second;
     last = performance.now();
     if (!oldGone) {
-      oldGone = match(trial.by) === 'different';
+      const [by, age] = [match(trial.by), Date.now() - trial.at];
+      // Only Linux has a mark. A shutdown with Fast Startup of Windows does not reset the time since the start, so the age counts too.
+      oldGone = rebooted(trial.boot) || by === 'different' || (by === 'unknown' && (beforeBoot(age) || Math.abs(age) > OLD_MS));
       if (!oldGone && clock >= PARTS.noResult) return; // the old watcher still works, and it closes its trial
       if (oldGone) clock = 0;
     } else if (!there(app)) return back({ why: 'cut', refuse: false, count: false });
@@ -294,7 +331,7 @@ async function watch(base, home, service, limitMs, launcher, id) {
       if (proof?.result !== 'good' || !on) from = ''; else if (from !== key) { from = key; goodAt = clock; }
       let d = decide({ proof, lives: on, clock, good: clock - goodAt });
       if (d && on) { on = match(key) !== 'different'; d = decide({ proof, lives: on, clock, good: clock - goodAt }); } // on Windows this asks PowerShell, so only now
-      if (d?.outcome === 'proven') { log(`Foreman ${trial.version} is proven.`); return end({ outcome: 'proven', screen: true }, { failures: 0, nextTry: null, returns: null, swaps: null }); }
+      if (d?.outcome === 'proven') { log(`Foreman ${trial.version} is proven.`); return end({ outcome: 'proven', screen: true }, PROVEN); }
       if (d) return back(['no_proof', 'ended_early', 'ended'].includes(d.why) && stopped(service, launcher) ? { why: 'stopped', refuse: false, count: false } : { ...d, count: !d.refuse });
     }
     await sleep(Math.min(1000, second * 500));

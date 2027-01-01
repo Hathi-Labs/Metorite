@@ -33,7 +33,7 @@ To see your agents and machines, open **Metorite Foreman** from the Start menu o
 On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
 
 - To update Foreman, run the same command again. Press Enter to keep your sign-in.
-- The service can also look for a signed update of Foreman. This version pins no key, so it makes no such request and changes nothing. With a key, Foreman waits until no agent works. Then the new version takes the place of the old one, and it must reach Metorite in some minutes. When it does not, the old version comes back by itself. No agent starts in that time. To keep it off, run `foreman config autoUpdate off`.
+- The service can also look for a signed update of Foreman. This version pins no key, so it makes no such request and changes nothing. With a key, Foreman waits until no agent works. Then the new version takes the place of the old one, and it must reach Metorite in some minutes. When it does not, the old version comes back by itself. No agent starts in that time. The page then says what happens, under Settings, and it has a button to look for a new version at once. To keep updates off, run `foreman config autoUpdate off`.
 - To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
 - If you installed with another `FOREMAN_HOME`, set it again before `foreman uninstall`. Foreman refuses when the service uses another home, and it names that home.
 - `foreman uninstall` refuses while an agent works. Run `foreman stop --all` first. That command also closes the sessions that are still open.
@@ -375,6 +375,7 @@ The window opens on **This PC**. It shows the agents that work here, one place f
 | `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
 | `foreman app uninstall` | Removes both. |
 | `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
+| `foreman update --now` | Not in use yet. This version pins no key, so the command refuses and changes nothing. To update Foreman, run the install command again. |
 | `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. A Foreman of the install command refuses it: run that command again. |
 
 ### Set up this machine (FORGE-8g)
