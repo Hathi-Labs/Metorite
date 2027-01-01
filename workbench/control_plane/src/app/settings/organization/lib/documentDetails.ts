@@ -426,7 +426,7 @@ export function sellersOf(draft: Draft): Seller[] {
   const all = [
     { gstin: draft.company.gstin ?? "", place: "Registered address", address: draft.company.registered_address ?? "" },
     ...draft.premises.map((p, i) => ({ ...p, place: p.name.trim() || `Premises ${i + 1}` })),
-  ].map((s) => ({ gstin: cleanText("gstin", s.gstin), place: s.place, prints: s.address.trim() !== "" }));
+  ].map((s) => ({ gstin: cleanText("gstin", s.gstin), place: s.place, prints: cleanText("address", s.address, true) !== "" }));
   return [...new Set(all.map((s) => s.gstin))].filter(Boolean).map((gstin) => {
     const same = all.filter((s) => s.gstin === gstin);
     return { gstin, place: (same.find((s) => s.prints) ?? same[0]).place };

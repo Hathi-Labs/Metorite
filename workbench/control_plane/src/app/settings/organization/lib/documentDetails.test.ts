@@ -141,6 +141,9 @@ describe("the GSTIN that sells", () => {
       { gstin: MH, place: "Pune factory" },
       { gstin: KA, place: "Bengaluru office" },
     ]);
+    // A hidden mark alone is no address, as in the gateway.
+    store.setField("company", "registered_address", "\u200b");
+    expect(sellersOf(store.get().draft)[0].place).toBe("Pune factory");
     store.setField("company", "registered_address", "1 Mill Road");
     expect(sellersOf(store.get().draft)[0]).toEqual({ gstin: MH, place: "Registered address" });
   });
