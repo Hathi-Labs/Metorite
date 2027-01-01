@@ -364,10 +364,12 @@ test('source: the log reads no other output of a job, and the supervisor gives i
   const code = (f) => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
   assert.deepEqual(code('worklog.mjs').match(/\.text\b|\.error\b|out\.log|result\.json|err\.log|\.question\b/g), null);
   assert.deepEqual(code('worklogmask.mjs').match(/node:fs|readFile/g), null, 'the mask reads no file');
-  const sup = code('supervisor.mjs');
-  assert.deepEqual(sup.match(/log\.take\([^)]*\)/g), ['log.take(ev?.said, ev?.steps)']);
-  assert.equal(sup.match(/newCollector\(/g)?.length, 1);
-  assert.match(sup, /spec\.log && turn === 1 \?/);
+  for (const f of ['supervisor.mjs', 'bgsupervisor.mjs']) {
+    const sup = code(f);
+    assert.deepEqual(sup.match(/log\??\.take\([^)]*\)/g)?.map((t) => t.replace('log?.', 'log.')), ['log.take(ev?.said, ev?.steps)'], f);
+    assert.equal(sup.match(/newCollector\(/g)?.length, 1, f);
+    assert.match(sup, /spec\.log && turn === 1 \?/, f);
+  }
   assert.match(code('sync.mjs'), /if \(!o\.once && !logs\) \{ logs = true; sending = sending\.then\(/, '`--once` starts no sender');
 });
 

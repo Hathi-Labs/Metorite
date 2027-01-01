@@ -70,7 +70,9 @@ export function linkOf(v) {
 /**
  * The state of one background session, or null when there is no readable file.
  * @param {string} id
- * @returns {{state:string,link:string|null,result:string,sessionId:string|null,transcript:string|null,changedAt:number|null}|null}
+ * `result` is the end of the answer, for the person of this machine. `answer` is the whole one, for the work log:
+ * a cut can take the head off a key, and then no mask knows it (§23.5 H).
+ * @returns {{state:string,link:string|null,result:string,answer:string,sessionId:string|null,transcript:string|null,changedAt:number|null}|null}
  */
 export function bgState(id, env = process.env) {
   if (!BG_ID.test(id)) return null;
@@ -87,6 +89,7 @@ export function bgState(id, env = process.env) {
     state: typeof o.state === 'string' ? o.state : '',
     link: linkOf(o.bridgeSessionId),
     result: result.slice(-4000),
+    answer: result,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     transcript: typeof o.linkScanPath === 'string' ? o.linkScanPath : null,
     changedAt,

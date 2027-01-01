@@ -195,7 +195,7 @@ test('Node 20.0: no read of a folder uses `recursive`, because that version igno
 });
 
 test('rule 6: the sync loop and the process facts (FORGE-7) import no network module', () => {
-  for (const f of ['forge.mjs', 'tree.mjs', 'bindings.mjs', 'machine.mjs', 'worklog.mjs', 'worklogmask.mjs']) {
+  for (const f of ['forge.mjs', 'tree.mjs', 'bindings.mjs', 'machine.mjs', 'transcript.mjs', 'worklog.mjs', 'worklogmask.mjs']) {
     const text = fs.readFileSync(path.join(src, 'src', f), 'utf8');
     assert.deepEqual(findNetwork(text), [], f);
     const imports = [...text.matchAll(/from\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);

@@ -8,6 +8,8 @@
  * Claude Code refuses `--bg` in a folder that a person did not trust. Then this
  * job falls back to the headless start of supervisor.mjs, with the same spec.
  *
+ * The first turn of an order job has a work log (§23.5 H). transcript.mjs reads it, and worklog.mjs masks it.
+ *
  * Usage: node bgsupervisor.mjs <job folder>      (spec.json is in that folder)
  */
 import fs from 'node:fs';
@@ -17,6 +19,8 @@ import { readJson, writeJson, writeFileAtomic, testNumber } from './store.mjs';
 import { MODE_ERROR, scrubEnv } from './safety.mjs';
 import { endTree } from './tree.mjs';
 import { bgIdOf, bgState, isClosed, modesOf, noteStop } from './bg.mjs';
+import { newTranscript } from './transcript.mjs';
+import { newCollector } from './worklog.mjs';
 
 /** Loaded at the start: later, an update can have put the files of another version there. It waits for `go`. */
 let go = (/** @type {any} */ _) => {};
@@ -48,6 +52,15 @@ const stopFile = path.join(dir, `stop.${turn}.req`);
 let ticks = 0;
 const beat = () => { ticks += 1; try { fs.writeFileSync(hbFile, JSON.stringify({ turn, ticks }), { mode: 0o600 }); } catch { /* disk */ } };
 beat();
+
+// The work log (§23.5 H): turn 1 of an order job only. A failure of the log never reaches the job.
+/** It comes after the start answered. Before that, the headless start can still take this job, and it has a collector of its own. @type {ReturnType<typeof newCollector>|null} */
+let log = null;
+const transcript = spec.log && turn === 1 ? newTranscript({ since: Date.now(), take: (ev) => log?.take(ev?.said, ev?.steps) }) : null;
+/** @param {(t:NonNullable<typeof transcript>)=>void} step */
+function logStep(step) {
+  try { if (transcript && current()) step(transcript); } catch { /* the log only */ }
+}
 
 let bgId = null;
 let child = null;
@@ -84,6 +97,9 @@ function finish(status, error, text = '', waited = false) {
   if (text) emit(`${text}\n`);
   if (error) emit(`\n[error] ${error}\n`);
   update({ status, endedAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}), ...(waited ? { waited } : {}) });
+  // The end of the job is saved, so the last read of the log does not move it.
+  logStep((t) => t.end(status === 'done' && !waited));
+  logStep(() => log?.end());
   process.exit(0);
 }
 
@@ -91,6 +107,7 @@ function finish(status, error, text = '', waited = false) {
 async function end(status, error) {
   if (ending || ended) return;
   ending = true;
+  logStep((t) => t.close()); // what comes after this moment is not of the turn
   // A start that is still on its way can make a session after a kill. So wait
   // for its id, and end the start only when it does not answer.
   let late;
@@ -126,6 +143,7 @@ function poll() {
   // A wider mode than the person gave must not run. `default` asks for each act, and `plan` acts on nothing.
   const given = spec.mode || 'acceptEdits';
   if (modesOf(st.transcript).some((m) => m !== given && m !== 'default' && m !== 'plan')) { end('failed', MODE_ERROR); return; }
+  logStep((t) => t.look(st));
   if (st.state === 'failed') { finish('failed', 'The background session failed.', st.result); return; }
   if (st.state === 'stopped') { finish('stopped', null, st.result); return; }
   if (STATES.has(st.state)) knownAt = Date.now();
@@ -140,6 +158,7 @@ function poll() {
 
 const beating = setInterval(() => {
   beat();
+  if (log) logStep(() => log?.tick());
   if (fs.existsSync(stopFile)) end('stopped', null);
 }, 250);
 let polling = null;
@@ -178,6 +197,7 @@ if (child) {
     bgId = bgIdOf(out);
     if (bgId) {
       update({ bgId });
+      logStep(() => { log = newCollector({ dir, log: spec.log, env: scrubEnv(process.env), folder: spec.cwd }); });
       started = Date.now();
       polling = setInterval(poll, pollMs);
       return;

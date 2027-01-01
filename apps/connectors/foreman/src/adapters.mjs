@@ -87,17 +87,21 @@ function stepOf(name, input) {
 }
 
 /**
- * The two keys of the work log, from a line that Claude Code marks as its main session: the key
- * `parent_tool_use_id` is there and it is null. A line of a sub-agent holds an id, and each other
- * line has no such key (test/fixtures/claude-stream-p.jsonl, recorded from 2.1.358).
- * Claude Code also wraps an error of its API in such a line. That text is not of the agent, and it can
- * name an organization, so it is no `said`.
+ * True for an error of the API that Claude Code wraps in a line of the main session. That text is
+ * not of the agent, and it can name an organization, so it is no `said`. @param {any} o
+ */
+export const isApiError = (o) => Boolean(o.error || o.is_api_error_message || o.isApiErrorMessage || o.message?.model === '<synthetic>');
+
+/**
+ * The two keys of the work log, from the content blocks of one line of the main session. The stream
+ * of `claude -p` and the transcript of `claude --bg` (transcript.mjs) both use it. Each of them
+ * first proves that the line is of the main session, because the marks for that are not the same.
  * A result counts as failed only when `is_error` is true. Its other words are never read.
  * @param {any} o @returns {{said?:string[],steps?:Step[]}}
  */
-function logOf(o) {
-  if (o.parent_tool_use_id !== null || !Array.isArray(o.message?.content)) return {};
-  const wrapped = Boolean(o.error || o.is_api_error_message || o.isApiErrorMessage || o.message.model === '<synthetic>');
+export function contentOf(o) {
+  if (!Array.isArray(o.message?.content)) return {};
+  const wrapped = isApiError(o);
   const said = [];
   /** @type {Step[]} */
   const steps = [];
@@ -108,6 +112,14 @@ function logOf(o) {
   }
   return { ...(said.length ? { said } : {}), ...(steps.length ? { steps } : {}) };
 }
+
+/**
+ * The work log of a line of `claude -p`. Claude Code marks a line of its main session: the key
+ * `parent_tool_use_id` is there and it is null. A line of a sub-agent holds an id, and each other
+ * line has no such key (test/fixtures/claude-stream-p.jsonl, recorded from 2.1.358).
+ * @param {any} o
+ */
+const logOf = (o) => (o.parent_tool_use_id === null ? contentOf(o) : {});
 
 /** Claude Code stream-json. Confirmed by a live call on this PC. */
 function parseClaude(line) {
