@@ -2584,12 +2584,6 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
 
-`REACH_LINK_ORGS` puts the link of each item in a Reach message
-(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
-Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
-message, so a reload applies at once. The flip stays OWNER-GATE
-(`enforcement-flip`).
-
 `REACH_CARD_PUSH_ORGS` gives the interrupt cards of each listed org a web push
 (`proactive_reach.md` §19.1, NDG-5, task 7007). `*` lists every org, and the
 default is empty. Its one reader is `gateway.reach.flags.card_push_allowed`. The
@@ -2598,6 +2592,12 @@ a reload applies at once, and a row that waits after a flip back sends nothing.
 The first pass of a member after the flip sends nothing, and so does the first
 pass after two days with no pass. The flip stays
 OWNER-GATE (`enforcement-flip`), for each org.
+
+`REACH_LINK_ORGS` puts the link of each item in a Reach message
+(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
+message, so a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `REACH_PAUSE_ORGS` lets a member of each listed org pause the nudges
 (`proactive_reach.md` §19.4, NDG-6, task 7008). The pause holds each push and
