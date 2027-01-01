@@ -712,95 +712,128 @@ def test_the_public_forms_and_pages_keep_no_token(clone) -> None:
         assert c.execute(text("SELECT credential FROM agent_connection")).scalar_one() == "box"
 
 
-def _node(nid: str, kind: str, config: dict) -> dict:
-    return {"id": nid, "type": kind, "data": {"label": nid, "config": config}}
+def _node(nid: str, kind: str, config: dict, **data) -> dict:
+    return {"id": nid, "type": kind, "data": {"label": nid, "config": config, **data}}
 
 
 def _web_graph(key: str) -> dict:
     """A workflow that a member can publish, with *key* in each place where a
-    web step or a variable takes one."""
+    step or a variable takes one."""
     return {
-        "variables": {"door": f"hooks.x.test/{key}", "times": 3},
+        "variables": {"door": f"hooks.x.test/{key}", "times": 3, "who": "{{start.who}}"},
         "nodes": [
             _node("start", "trigger", {"kind": "manual"}),
             _node("keep", "set", {"assignments": {"pass": key}}),
+            _node("make", "module", {"module_id": "m1", "inputs": {
+                "api_key": key, "from": "{{ keep.pass }}", "deep": [f"{{{{keep.pass}}}}{key}"]}}),
             _node("call", "tool", {"action": " http.request", "args": {
-                "url": f"{{{{vars.door}}}}/{key}", "method": "POST",
-                "headers": {"X-Api-Key": key}, "body": {"password": key}}}),
+                "url": f"{{{{vars.door}}}}/{key}", "method": "POST", "auth": key,
+                "headers": {"X-Api-Key": key}, "body": {"password": key}}},
+                pin={"body": {"access_token": key}}),
+            _node("odd", "tool", {"action": "http.request", "args": key}),
             _node("say", "output", {
                 "value": f"Sent.\nSee HTTPS://x.test/{{{{ vars.door }}}}/{key}\n{key}"}),
         ],
         "edges": [{"id": f"e-{a}", "source": a, "target": b} for a, b in (
-            ("start", "keep"), ("keep", "call"), ("call", "say"))],
+            ("start", "keep"), ("keep", "make"), ("make", "call"), ("call", "odd"),
+            ("odd", "say"))],
     }
 
 
 def test_no_web_address_of_a_workflow_leaves(clone) -> None:
     """Task 7502. The address of a web step often holds its key. Nothing of it
-    leaves in the workflow, a version, a run or a pause, and the workflow still
-    opens: each step, edge and name is there, and the graph is still valid.
+    leaves in the workflow, a version, a module, a run or a pause, and the
+    workflow still opens: each step, edge and name is there, and the graph is
+    still valid. The copy goes on with no run.
 
-    Mutations of ``no_web_address`` -> red: no ``regexp_replace`` of a string,
-    no ``i`` flag, no rule for ``http.request``, no ``btrim``, no ``is_var``, no
-    ``regexp_replace`` of a name. Of step 5: no loop, no UPDATE of ``error``, or
-    no UPDATE of ``output``."""
-    from gateway.routes.workflows.engine.graph import validate_graph
+    Each rule of ``no_web_address`` and each column of the four UPDATE lines of
+    the workflow tables has its own mutation, and each one goes red here."""
+    from gateway.routes.workflows.engine.graph import compile_graph, validate_graph
 
-    key = "SENTINELwf7502pathkey"
+    key, gone, as_json = "SENTINELwf7502pathkey", "https://removed.invalid", json.dumps
     graph = _web_graph(key)
     assert validate_graph(graph) == []
-    wrapped = {"serialized": graph, "trigger_payload": {f"https://x.test/{key}": [
-        f"at http://x.test/{key}", None, True, 1.5]}, "variables": {"deep": [{"k": key}]}}
-    as_json = json.dumps
+    url = f"HTTPS://x.test/{key}"
+    # The HTTP library puts a header that it refuses in the text of its error.
+    told = f"HTTP request failed: Illegal header value b'Bearer {key} '"
+    state = {"vars": {"door": key}, "call": {"body": {"token": key}}}
+    schema = {"type": "object", "properties": {
+        "inputs": {"type": "string", "description": f"See {url}/\"{key}\" now"},
+        "pin": {"type": "string"}}}
     with clone.begin() as c:
-        wf = c.execute(text(
-            "INSERT INTO workflows (organization_id, name, owner_email, graph, variables)"
-            " VALUES (:o, 'Call us', 'a@h3rls.test', CAST(:g AS jsonb), CAST(:v AS jsonb))"
-            " RETURNING id"),
-            {"o": clone.org_a, "g": as_json(graph), "v": as_json({"door": key})}).scalar_one()
+        ids = {"o": clone.org_a, "g": as_json(graph), "s": as_json(state), "k": as_json({"x": key}),
+               "e": told, "d": f"Calls {url} daily", "m": as_json(schema),
+               "n": as_json({"call": {"status": "error", "error": told}, "odd": None,
+                             "say": {"status": "ok", "output": {"branch": key}}})}
+        ids["w"] = c.execute(text(
+            "INSERT INTO workflows (organization_id, name, owner_email, description, graph,"
+            " variables) VALUES (:o, 'Call us', 'a@h3rls.test', :d, CAST(:g AS jsonb),"
+            " CAST(:k AS jsonb)) RETURNING id"), ids).scalar_one()
         c.execute(text(
             "INSERT INTO workflow_versions (organization_id, workflow_id, version, serialized,"
             " graph, published_by) VALUES (:o, :w, 1, CAST(:g AS jsonb), CAST(:g AS jsonb), 'a')"),
-            {"o": clone.org_a, "w": wf, "g": as_json(graph)})
-        run = c.execute(text(
-            "INSERT INTO workflow_runs (organization_id, workflow_id, version, variables,"
-            " node_results, output, error) VALUES (:o, :w, 1, CAST(:v AS jsonb),"
-            " CAST(:n AS jsonb), CAST(:y AS jsonb), :e)"
-            " RETURNING id"),
-            {"o": clone.org_a, "w": wf, "v": as_json({"vars": {"door": key}}), "y": as_json({"token": key}),
-             "n": as_json({"call": {"status": "ok", "output": {"token": key}},
-                           "say": {"status": "error", "error": f"HTTP://x.test/{key}"}}),
-             "e": f"No answer from https://x.test/{key}"}).scalar_one()
+            ids)
         c.execute(text(
-            "INSERT INTO workflow_run_pauses (organization_id, run_id, node_id, snapshot)"
-            " VALUES (:o, :r, 'call', CAST(:s AS jsonb))"),
-            {"o": clone.org_a, "r": run, "s": as_json(wrapped)})
+            "INSERT INTO workflow_triggers (organization_id, workflow_id, kind, config)"
+            " VALUES (:o, :w, 'webhook', CAST(:c AS jsonb))"), {**ids, "c": as_json({"to": url})})
+        c.execute(text(
+            "INSERT INTO workflow_modules (organization_id, name, description, code, input_schema,"
+            " output_schema, provenance, created_by) VALUES (:o, 'Make', :d, :code,"
+            " CAST(:m AS jsonb), CAST(:m AS jsonb), CAST(:m AS jsonb), 'a')"),
+            {**ids, "code": f"def run(inputs):\n    return {{'url': '{url}', 'n': 1}}\n"})
+        for status in ("paused", "failed"):
+            ids["r"] = c.execute(text(
+                "INSERT INTO workflow_runs (organization_id, workflow_id, version, status,"
+                " variables, trigger_payload, node_results, output, error) VALUES (:o, :w, 1, :st,"
+                " CAST(:s AS jsonb), CAST(:k AS jsonb), CAST(:n AS jsonb), CAST(:k AS jsonb), :e)"
+                " RETURNING id"), {**ids, "st": status}).scalar_one()
+            c.execute(text(
+                "INSERT INTO workflow_run_pauses (organization_id, run_id, node_id, snapshot,"
+                " status) VALUES (:o, :r, 'call', CAST(:s AS jsonb), :st)"),
+                {**ids, "st": "pending" if status == "paused" else "resolved"})
     res = _run(clone, "h3rls-a")
     assert res.returncode == 0, res.stdout + res.stderr
     with clone.connect() as c:
-        for table in ("workflows", "workflow_versions", "workflow_runs", "workflow_run_pauses"):
-            rows = c.execute(text(f"SELECT to_jsonb(x)::text FROM {table} x")).scalars().all()
-            assert len(rows) == 1, table
-            assert key not in rows[0], f"{table}: {rows[0]}"
-        got, names = c.execute(text("SELECT graph, variables FROM workflows")).one()
-        pause = c.execute(text("SELECT snapshot FROM workflow_run_pauses")).scalar_one()
-        error, steps = c.execute(text("SELECT error, node_results FROM workflow_runs")).one()
-    gone = "https://removed.invalid"
+        rows = {t: c.execute(text(f"SELECT to_jsonb(x) FROM {t} x ORDER BY status DESC"
+                                  if t != "workflow_triggers" and t != "workflow_versions"
+                                  else f"SELECT to_jsonb(x) FROM {t} x")).scalars().all()
+                for t in ("workflows", "workflow_versions", "workflow_triggers",
+                          "workflow_modules", "workflow_runs", "workflow_run_pauses")}
+    for table, found in rows.items():
+        for row in found:
+            for column, value in row.items():
+                assert key not in as_json(value), f"{table}.{column}: {value}"
+    got = rows["workflows"][0]["graph"]
     assert validate_graph(got) == []
+    assert compile_graph(got)["blocks"]
     assert got["edges"] == graph["edges"]
     assert [(n["id"], n["type"]) for n in got["nodes"]] == [
         (n["id"], n["type"]) for n in graph["nodes"]]
-    configs = [n["data"]["config"] for n in got["nodes"]]
-    assert configs[1] == {"assignments": {"pass": ""}}
-    assert configs[2] == {"action": " http.request", "args": {
-        "url": gone, "method": "POST", "headers": {}, "body": {}}}
-    assert configs[3]["value"] == f"Sent.\nSee {gone}"
-    assert (names, got["variables"]) == ({"door": ""}, {"door": "", "times": 3})
-    assert pause["serialized"] == got
-    assert pause["trigger_payload"] == {gone: [f"at {gone}", None, True, 1.5]}
-    assert pause["variables"] == {"deep": [{"k": ""}]}
-    assert error == f"No answer from {gone}"
-    assert steps == {"call": {"status": "ok"}, "say": {"status": "error", "error": gone}}
+    data = {n["id"]: n["data"] for n in got["nodes"]}
+    assert data["keep"]["config"] == {"assignments": {"pass": ""}}
+    assert data["make"]["config"] == {"module_id": "m1", "inputs": {
+        "api_key": "", "from": "{{ keep.pass }}", "deep": [""]}}
+    assert data["call"] == {"label": "call", "config": {
+        "action": " http.request", "args": {"url": gone, "method": "POST"}}}
+    assert data["odd"]["config"]["args"] == {"url": gone, "method": "GET"}
+    assert data["say"]["config"]["value"] == f"Sent.\nSee {gone}"
+    assert got["variables"] == {"door": "", "times": 3, "who": "{{start.who}}"}
+    assert rows["workflows"][0]["variables"] == {"x": ""}
+    assert rows["workflows"][0]["description"] == f"Calls {gone} daily"
+    assert rows["workflow_versions"][0]["serialized"] == got
+    assert rows["workflow_triggers"][0]["config"] == {"to": gone}
+    module = rows["workflow_modules"][0]
+    assert module["code"] == f"def run(inputs):\n    return {{'url': '{gone}', 'n': 1}}\n"
+    assert module["description"] == f"Calls {gone} daily"
+    for column in ("input_schema", "output_schema", "provenance"):
+        assert module[column] == {"type": "object", "properties": {
+            "inputs": {"type": "string", "description": f"See {gone}"}, "pin": {"type": "string"}}}
+    assert [(r["status"], r["error"], r["node_results"]) for r in rows["workflow_runs"]] == [
+        (st, "removed", {"call": {"status": "error"}, "odd": {"status": None},
+                         "say": {"status": "ok"}}) for st in ("failed", "cancelled")]
+    assert [r["variables"] for r in rows["workflow_runs"]] == [{}, {}]
+    assert [p["status"] for p in rows["workflow_run_pauses"]] == ["resolved", "rejected"]
+    assert all(p["resolved_at"] for p in rows["workflow_run_pauses"])
 
 
 def test_a_workflow_with_no_address_keeps_its_json(clone) -> None:
