@@ -116,6 +116,17 @@ def test_each_currency_of_a_price_has_the_same_minor_units() -> None:
     assert qm.MINOR == 10**crm_objects.MINOR_DIGITS
 
 
+def test_each_pinned_gst_rate_has_its_basis_points() -> None:
+    """Mutations: one decimal read as hundredths; no rate that reads as 0."""
+    assert {x: qm.rate_bp(x) for x in crm_objects.GST_RATES} == {
+        "0": 0, "0.1": 10, "0.25": 25, "1.5": 150, "3": 300, "5": 500, "12": 1200, "18": 1800,
+        "28": 2800, "40": 4000}
+    assert qm.rate_bp("100") == 10_000
+    for raw in (None, "", "18%", "-1", "+5", "1e1", "18.", ".5", "0.125", "100.01", "१८", " 18",
+                "18\n", 18, 18.0, True):
+        assert qm.rate_bp(raw) is None, raw
+
+
 def test_no_float_is_in_the_money_code() -> None:
     """The fence of "no float": no float literal, no `float(`, no true division, and no
     `round(` in the money rule and in the routes of a quote. One division is legal: the

@@ -13839,8 +13839,8 @@ _QUOTE_ESCAPE = re.compile(r"\\u([0-9a-f]{4})|\\U([0-9a-f]{8})")
 _QUOTE_KEYS = UUID("5b0b1b9e-7297-4c1e-9d0a-6f1f6a7c10a4")
 
 _QUOTE_MOVED = (
-    "A price, a day or the deal changed while the card waited, so the numbers of the card "
-    f"are old. {_QUOTE_NOTHING} Tell the member. Call this again only when the member "
+    "A price, a detail of a product such as its GST rate, a day or the deal changed while the "
+    f"card waited, so the card is old. {_QUOTE_NOTHING} Tell the member. Call this again only when the member "
     "wants to see the new numbers."
 )
 _QUOTE_UNSURE = (
@@ -14289,7 +14289,8 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         there = (f"The deal {who} had a quote of this request already, so nothing new was made."
                  if whose == "old" else f"The quote of this request is on {who}.")
         alike = ("It is the quote of the card." if _as_shown(made, draft) else
-                 "It is NOT the quote of the card: a price, a day, an address or a line is different. "
+                 "It is NOT the quote of the card: a price, a day, an address or a line "
+                 "with a detail of its product is different. "
                  "Tell the member, with the subtotal of this quote.")
         return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."
     tail = (f" Line {missing} needs a price, which a member adds in Products." if missing else "")
