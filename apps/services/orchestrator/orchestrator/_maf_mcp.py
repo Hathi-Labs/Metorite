@@ -4495,8 +4495,10 @@ def install_api_gate(agent: Any, api_tools: Iterable[ApiTool], *, member_present
 # CSY-2 (task 3401, spec chat_connected_systems.md §3.3): one ``mcp.call`` line for
 # each call of an MCP function, on every path of the gate. The outcome comes from a
 # closed list. The line never holds an argument, a result, a header or a URL path.
+# Task 7411: ``stopped`` is a call that the end of the run cut off: a Stop, or a fault
+# of a sibling call. The server can have done the work, and nobody saw the answer.
 MCP_CALL_OUTCOMES = ("ok", "error", "timeout", "refused",
-                     "card_approved", "card_denied", "card_refused")
+                     "card_approved", "card_denied", "card_refused", "stopped")
 # Surfaces that count as the chat. Any other run (a poll, a job) logs source=job,
 # so a background poll never adds to the chat-use count. The value comes from the
 # run's own log context, never from request input. Unknown fails to "job".
@@ -4651,12 +4653,23 @@ def _make_gate_class() -> type:
             return next((a for a in self.api_tools if a.function is function), None)
 
         async def process(self, context: Any, call_next: Callable[[], Any]) -> None:
-            """Gate one call, and log ONE ``mcp.call`` line for it (CSY-2, task 3401)."""
+            """Gate one call, and log ONE ``mcp.call`` line for it (CSY-2, task 3401).
+
+            Task 7411: :meth:`_gate` sets ``ok`` or ``card_approved`` BEFORE the
+            remote call. So a cancel replaces that word: ``stopped`` for a Stop
+            of the run, and ``error`` for a cancel from inside the server
+            (:func:`_is_stop`). Any other outcome stays."""
             rec: dict[str, Any] = {}
             started = time.monotonic()
+            before = _cancel_count()
             try:
                 await self._gate(context, call_next, rec)
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
+                if rec.get("outcome") in ("ok", "card_approved"):
+                    if _is_stop(exc, before):
+                        rec["outcome"] = "stopped"
+                    else:
+                        rec["outcome"] = "error"
                 raise
             except TimeoutError:
                 rec["outcome"] = "timeout"

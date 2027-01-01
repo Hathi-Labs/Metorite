@@ -118,6 +118,71 @@ async def test_a_read_only_call_logs_one_ok_line() -> None:
     assert isinstance(line["ms"], int) and line["source"] == "chat"
 
 
+class _Hangs:
+    """A remote call that waits until something cancels it."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.inner: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def __call__(self) -> None:
+        self.started.set()
+        await self.inner
+
+
+@pytest.mark.parametrize("card", [False, True], ids=["read", "approved_card"])
+async def test_a_call_that_the_member_stops_logs_stopped(card: bool, monkeypatch) -> None:
+    """Task 7411: the gate writes ``ok`` or ``card_approved`` before the remote
+    call, so a Stop logged a good call. A stopped call is no answer either."""
+    answered: list[str] = []
+
+    async def _note(server: str) -> None:
+        answered.append(server)
+
+    monkeypatch.setattr(_maf_mcp, "note_server_answer", _note)
+    fn = _function()
+    gate = _gate(fn, None if card else {"readOnlyHint": True}, always_confirm=card)
+    hangs = _Hangs()
+    with _card_channel() as queue, structlog.testing.capture_logs() as logs:
+        task = asyncio.create_task(gate.process(_ctx(fn), hangs))
+        if card:
+            await _answer_next(queue, "APPROVE")
+        await asyncio.wait_for(hangs.started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+    [line] = _calls(logs)
+    assert line["outcome"] == "stopped" and line["read_only"] is not card
+    assert answered == []
+
+
+async def test_a_cancel_from_inside_the_server_logs_error() -> None:
+    """Nobody pressed Stop, so the line must not say that the member did (CSY-14)."""
+    fn = _function()
+    hangs = _Hangs()
+    with structlog.testing.capture_logs() as logs:
+        task = asyncio.create_task(_gate(fn, {"readOnlyHint": True}).process(_ctx(fn), hangs))
+        await asyncio.wait_for(hangs.started.wait(), timeout=5)
+        hangs.inner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+    assert [c["outcome"] for c in _calls(logs)] == ["error"]
+
+
+async def test_a_stop_before_the_answer_to_the_card_logs_no_line() -> None:
+    """The call never ran, so no outcome exists, as before task 7411."""
+    fn = _function()
+    hangs = _Hangs()
+    with _card_channel() as queue, structlog.testing.capture_logs() as logs:
+        task = asyncio.create_task(_gate(fn, None, always_confirm=True).process(_ctx(fn), hangs))
+        while (await asyncio.wait_for(queue.get(), timeout=5)).get("name") != "confirmation_requested":
+            pass
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+    assert _calls(logs) == [] and not hangs.started.is_set()
+
+
 async def test_a_card_approved_call_logs_card_approved() -> None:
     fn = _function()
     calls, _ = await _run(_gate(fn, None, always_confirm=True), fn, _Ran(), answer="APPROVE")
@@ -242,4 +307,5 @@ def test_every_outcome_the_gate_logs_is_in_the_closed_list() -> None:
                     seen.add(kw.value.value)
     assert seen and seen <= set(_maf_mcp.MCP_CALL_OUTCOMES), seen - set(_maf_mcp.MCP_CALL_OUTCOMES)
     assert set(_maf_mcp.MCP_CALL_OUTCOMES) == {"ok", "error", "timeout", "refused",
-                                               "card_approved", "card_denied", "card_refused"}
+                                               "card_approved", "card_denied", "card_refused",
+                                               "stopped"}

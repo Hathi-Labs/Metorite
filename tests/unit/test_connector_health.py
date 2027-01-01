@@ -67,7 +67,7 @@ def test_classify_gives_one_key():
     assert ch.classify("error", "a_new_kind", False) == "other_error"
     assert ch.classify("error", "", False) == "other_error"
     assert ch.classify("timeout", "", False) == "timed_out"
-    for outcome in ("refused", "card_refused", "card_denied"):
+    for outcome in ("refused", "card_refused", "card_denied", "stopped"):
         assert ch.classify(outcome, "", False) is None
 
 

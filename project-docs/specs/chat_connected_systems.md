@@ -336,7 +336,13 @@ path: the read-only pass, the card, and a refusal.
   The code derives it from the run, never from request input, and an unknown
   value reads `job`. CSY-8 counts `source=chat` only.
 - **The outcome** comes from a closed list: `ok`, `error`, `timeout`,
-  `refused`, `card_approved`, `card_denied`, `card_refused`.
+  `refused`, `card_approved`, `card_denied`, `card_refused`, `stopped`.
+  `stopped` is a call that the end of the run cut off (task 7411): the member
+  pressed Stop, or another call of the same batch ended the run. It can have
+  reached the server, and with `read_only` false the write can be done. It counts
+  as a chat call (CSY-8). It never says that the server answers (CSY-12), and
+  the connector counts leave it out. A cancel that comes from inside the server
+  logs `error`. Fence: `tests/unit/test_mcp_call_log.py`.
 - **The failure** (task 6024). A `kind=api` call that gave no data adds
   `failure`, a kind of `acb_common.outside_failures`, and `status`, a number.
   Such a call never logs `ok` (`api_connections.md` §2.4a).
@@ -347,8 +353,8 @@ path: the read-only pass, the card, and a refusal.
   `rows` counts the accounts or the currencies of the answer, not the documents.
   A total that is not complete gives `rows` 0 and `more` true.
   `code` is `other` for a sentence that no rule knows.
-  `ok` with no `rows` does not prove an answer. A read that the member stops
-  can log that (task 7411).
+  `ok` with no `rows` does not prove an answer: a held chat and a spent turn
+  budget answer for the tool, and they call no server.
   A call that stops before the gate has no `code`: the program did not answer, or
   its tool changed (task 7228). The ops log read
   of Aroh (`deploy/gcp/ops_logs.py`) prints the line. It prints `tool=other` for
