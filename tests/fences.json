@@ -677,6 +677,8 @@
       "tests/unit/test_member_purge_whatsapp_r8.py",
       "tests/unit/test_member_remove_whatsapp_r8.py",
       "tests/unit/test_memory_isolation_r8.py",
+      "tests/unit/test_milestone_chat_r8.py",
+      "tests/unit/test_milestone_state_r8.py",
       "tests/unit/test_my_day_loop_r8.py",
       "tests/unit/test_no_person_present_r8.py",
       "tests/unit/test_notes_ai_tools_r8.py",

@@ -27,6 +27,8 @@ What it fences:
     does not stop the export (LOG-3).
 11. Each credential-shaped column of the whole schema has a rule, so a new one
     fails here and not on the production box at night (task 7111).
+12. It leaves no web address of a workflow, and the workflow still opens
+    (task 7502).
 """
 
 from __future__ import annotations
@@ -708,6 +710,211 @@ def test_the_public_forms_and_pages_keep_no_token(clone) -> None:
         assert c.execute(text("SELECT count(*) FROM email_signature_images")).scalar_one() == 0
         assert c.execute(text("SELECT headers FROM crm_import_runs")).scalar_one() == ["Name"]
         assert c.execute(text("SELECT credential FROM agent_connection")).scalar_one() == "box"
+
+
+def _node(nid: str, kind: str, config: dict, **data) -> dict:
+    return {"id": nid, "type": kind, "data": {"label": nid, "config": config, **data}}
+
+
+def _web_graph(key: str) -> dict:
+    """A workflow that a member can publish, with *key* in each place where a
+    step or a variable takes one."""
+    return {
+        "variables": {"door": f"hooks.x.test/{key}", "times": 3, "who": "{{start.who}}", "pin": "1"},
+        "nodes": [
+            _node("start", "trigger", {"kind": "manual"}),
+            _node("keep", "set", {"assignments": {"pass": key}}),
+            _node("make", "module", {"module_id": "m1", "inputs": {
+                "api_key": key, "from": "{{ keep.pass }}", "deep": [f"{{{{keep.pass}}}}{key}"]}}),
+            _node("call", "tool", {"action": "\t\nhttp.request\u00a0", "args": {
+                "url": f"{{{{vars.door}}}}/{key}", "method": "POST", "auth": key,
+                "headers": {"X-Api-Key": key}, "body": {"password": key}}},
+                pin={"body": {"access_token": key}}),
+            _node("odd", "tool", {"action": "http.request", "args": key}),
+            _node("say", "output", {
+                "value": f"Sent.\nSee HTTPS://x.test/{{{{ vars.door }}}}/{key}\n{key}"}),
+        ],
+        "edges": [{"id": f"e-{a}", "source": a, "target": b} for a, b in (
+            ("start", "keep"), ("keep", "make"), ("make", "call"), ("call", "odd"),
+            ("odd", "say"))],
+    }
+
+
+def test_no_web_address_of_a_workflow_leaves(clone) -> None:
+    """Task 7502. The address of a web step often holds its key. Nothing of it
+    leaves in the workflow, a version, a module, a run or a pause, and the
+    workflow still opens: each step, edge and name is there, and the graph is
+    still valid. The copy goes on with no run.
+
+    Each rule of ``no_web_address`` and each column of the four UPDATE lines of
+    the workflow tables has its own mutation, and each one goes red here."""
+    from gateway.routes.workflows.engine.graph import compile_graph, validate_graph
+
+    key, gone, as_json = "SENTINELwf7502pathkey", "https://removed.invalid", json.dumps
+    graph = _web_graph(key)
+    assert validate_graph(graph) == []
+    url = f"HTTPS://x.test/{key}"
+    # The HTTP library puts a header that it refuses in the text of its error.
+    told = f"HTTP request failed: Illegal header value b'Bearer {key} '"
+    state = {"vars": {"door": key}, "call": {"body": {"token": key}}}
+    schema = {"type": "object", "properties": {
+        "inputs": {"type": "string", "description": f"See {url}/\"{key}\" now"},
+        "b": {"type": "string", "description": f"Or {url}"},
+        "pin": {"type": "string"}}}
+    with clone.begin() as c:
+        ids = {"o": clone.org_a, "g": as_json(graph), "s": as_json(state), "k": as_json({"x": key}),
+               "e": told, "d": f"Calls {url} daily\n{key}", "name": f"Call {url} {key}", "m": as_json(schema),
+               "n": as_json({"call": {"status": "error", "error": told}, "odd": None,
+                             "say": {"status": "ok", "output": {"branch": key}}})}
+        ids["w"] = c.execute(text(
+            "INSERT INTO workflows (organization_id, name, owner_email, description, graph,"
+            " variables) VALUES (:o, :name, 'a@h3rls.test', :d, CAST(:g AS jsonb),"
+            " CAST(:k AS jsonb)) RETURNING id"), ids).scalar_one()
+        c.execute(text(
+            "INSERT INTO workflow_versions (organization_id, workflow_id, version, serialized,"
+            " graph, published_by) VALUES (:o, :w, 1, CAST(:g AS jsonb), CAST(:g AS jsonb), 'a')"),
+            ids)
+        c.execute(text(
+            "INSERT INTO workflow_triggers (organization_id, workflow_id, kind, config)"
+            " VALUES (:o, :w, 'webhook', CAST(:c AS jsonb))"), {**ids, "c": as_json({
+                "source": "webhook", "secret": key, "filter": {"k": key}})})
+        c.execute(text(
+            "INSERT INTO workflow_modules (organization_id, name, description, code, input_schema,"
+            " output_schema, provenance, created_by) VALUES (:o, :name, :d, :code,"
+            " CAST(:m AS jsonb), CAST(:m AS jsonb), CAST(:m AS jsonb), 'a'),"
+            " (:o, 'Plain', NULL, 'def run(inputs): return inputs', '{}', '{}', '{}', 'a')"),
+            {**ids, "code": "def run(inputs):\n    return {'url': f\"HTTPS://x.test/"
+                            f"{{inputs['a']}}&key={key}\"}}\n"})
+        for status in ("queued", "running", "paused", "failed"):
+            ids["r"] = c.execute(text(
+                "INSERT INTO workflow_runs (organization_id, workflow_id, version, status,"
+                " workflow_name, variables, trigger_payload, node_results, output, error)"
+                " VALUES (:o, :w, 1, :st, :name,"
+                " CAST(:s AS jsonb), CAST(:k AS jsonb), CAST(:n AS jsonb), CAST(:k AS jsonb), :e)"
+                " RETURNING id"), {**ids, "st": status}).scalar_one()
+            c.execute(text(
+                "INSERT INTO workflow_run_pauses (organization_id, run_id, node_id, snapshot,"
+                " status) VALUES (:o, :r, 'call', CAST(:s AS jsonb), :st)"),
+                {**ids, "st": "pending" if status == "paused" else "resolved"})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        rows = {t: c.execute(text(f"SELECT to_jsonb(x) FROM {t} x"
+                                  " ORDER BY to_jsonb(x) ->> 'status' COLLATE \"C\","
+                                  " to_jsonb(x) ->> 'name'")).scalars().all()
+                for t in ("workflows", "workflow_versions", "workflow_triggers",
+                          "workflow_modules", "workflow_runs", "workflow_run_pauses")}
+    for table, found in rows.items():
+        for row in found:
+            for column, value in row.items():
+                assert key not in as_json(value), f"{table}.{column}: {value}"
+    got = rows["workflows"][0]["graph"]
+    assert validate_graph(got) == []
+    assert compile_graph(got)["blocks"]
+    assert got["edges"] == graph["edges"]
+    assert [(n["id"], n["type"]) for n in got["nodes"]] == [
+        (n["id"], n["type"]) for n in graph["nodes"]]
+    data = {n["id"]: n["data"] for n in got["nodes"]}
+    assert data["keep"]["config"] == {"assignments": {"pass": ""}}
+    assert data["make"]["config"] == {"module_id": "m1", "inputs": {
+        "api_key": "", "from": "{{ keep.pass }}", "deep": [""]}}
+    assert data["call"] == {"label": "call", "config": {
+        "action": "\t\nhttp.request\u00a0", "args": {"url": gone, "method": "POST"}}}
+    assert data["odd"]["config"]["args"] == {"url": gone, "method": "GET"}
+    assert data["say"]["config"]["value"] == f"Sent.\nSee {gone}"
+    assert got["variables"] == {"door": "", "times": 3, "who": "{{start.who}}", "pin": ""}
+    assert rows["workflows"][0]["variables"] == {"x": ""}
+    assert rows["workflows"][0]["description"] == f"Calls {gone}"
+    assert rows["workflows"][0]["name"] == f"Call {gone}"
+    assert rows["workflow_versions"][0]["serialized"] == got
+    assert rows["workflow_triggers"][0]["config"] == {
+        "source": "webhook", "secret": "", "filter": {"k": ""}}
+    plain, module = sorted(rows["workflow_modules"], key=lambda m: m["name"])
+    assert (plain["name"], plain["code"]) == ("Plain", "def run(inputs): return inputs")
+    assert module["name"] == f"removed {module['id']}"
+    assert module["code"] == "def run(inputs):\n    return {}\n"
+    assert module["description"] == f"Calls {gone}"
+    for column in ("input_schema", "output_schema", "provenance"):
+        assert module[column] == {"type": "object", "properties": {
+            "inputs": {"type": "string", "description": f"See {gone}"},
+            "b": {"type": "string", "description": f"Or {gone}"}, "pin": {"type": "string"}}}
+    runs, pauses = rows["workflow_runs"], rows["workflow_run_pauses"]
+    steps = {"call": {"status": "error"}, "odd": {"status": None}, "say": {"status": "ok"}}
+    assert [r["status"] for r in runs] == ["cancelled"] * 3 + ["failed"]
+    for run in runs:
+        assert (run["error"], run["variables"], run["node_results"]) == ("removed", {}, steps)
+        assert run["workflow_name"] == f"Call {gone}"
+    assert [p["status"] for p in pauses] == ["rejected"] + ["resolved"] * 3
+    assert all(p["resolved_at"] for p in pauses)
+
+
+def test_a_workflow_with_no_address_keeps_its_json(clone) -> None:
+    """Empty lists, empty objects and plain text stay as they are."""
+    graph = {"nodes": [{"id": "a", "type": "output", "config": {"value": "Ünï \"x\"", "o": {}}}],
+             "edges": [], "n": None}
+    with clone.begin() as c:
+        c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
+                       " VALUES (:o, 'Plain', 'a@h3rls.test', CAST(:g AS jsonb))"),
+                  {"o": clone.org_a, "g": json.dumps(graph)})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text("SELECT graph, variables FROM workflows")).one() == (graph, {})
+
+
+def test_a_draft_step_keeps_no_argument_and_no_unknown_setting(clone) -> None:
+    """A web step that got another action keeps its old arguments in the draft,
+    where nobody sees them. A condition compares with a value that can be a key.
+    Mutation: put ``args``, ``right`` or ``newer`` in ``known``, or remove the test of the
+    name (``secret|passw|...``) -> red."""
+    key = "SENTINELdraft"
+    left = {"url": f"{{{{vars.d}}}}/{key}", "headers": {"X-Api-Key": key}, "body": [key], "n": 3}
+    graph = {"nodes": [
+        _node("a", "tool", {"action": "notify.activity", "args": left}),
+        _node("b", "tool", {"action": "", "args": left}),
+        _node("c", "condition", {"left": "{{trigger.x}}", "op": "equals", "right": key}),
+        _node("d", "output", {"value": {"deep": key}, "newer": {"deep": [key]}}),
+        _node("f", "condition", {"left": key, "op": "equals", "right": "{{trigger.x}}"}, args=[key]),
+        _node("g", "trigger", {"connections": [{"name": "mcp:x", "my_token": key}]}),
+        _node("h", "trigger", [key]),
+        _node("e", "agent", {"agent": "mira", "message": "Say hello", "api_key": key})]}
+    with clone.begin() as c:
+        c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
+                       " VALUES (:o, 'Draft', 'a@h3rls.test', CAST(:g AS jsonb))"),
+                  {"o": clone.org_a, "g": json.dumps(graph)})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        got = c.execute(text("SELECT graph FROM workflows")).scalar_one()
+    empty = {"url": "", "headers": {"X-Api-Key": ""}, "body": [""], "n": 3}
+    assert [n["data"]["config"] for n in got["nodes"]] == [
+        {"action": "notify.activity", "args": empty}, {"action": "", "args": empty},
+        {"left": "{{trigger.x}}", "op": "equals", "right": ""},
+        {"value": {"deep": ""}, "newer": {"deep": [""]}},
+        {"left": "", "op": "equals", "right": "{{trigger.x}}"},
+        {"connections": [{"name": "mcp:x", "my_token": ""}]}, [""],
+        {"agent": "mira", "message": "Say hello", "api_key": ""}]
+    assert key not in json.dumps(got)
+
+
+def test_a_workflow_nested_too_deep_does_not_stop_the_export(clone) -> None:
+    """Its JSON goes as a whole, and each other workflow stays. The sample of a
+    step with no name and no settings goes too.
+    Mutations: remove the EXCEPTION of ``safe_workflow_json``, or the ``data``
+    rule of ``no_web_address`` -> red."""
+    deep = '{"a":' * 3000 + '"https://x.test/SENTINELdeep"' + "}" * 3000
+    bare = {"nodes": [{"type": "tool", "data": {"pin": {"token": "SENTINELpin"}}}]}
+    with clone.begin() as c:
+        for name, graph in (("Deep", deep), ("Flat", json.dumps(bare))):
+            c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
+                           " VALUES (:o, :n, 'a@h3rls.test', CAST(:g AS jsonb))"),
+                      {"o": clone.org_a, "n": name, "g": graph})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        rows = c.execute(text("SELECT name, graph FROM workflows ORDER BY name")).all()
+    assert [tuple(r) for r in rows] == [
+        ("Deep", {}), ("Flat", {"nodes": [{"type": "tool", "data": {}}]})]
 
 
 @pytest.mark.parametrize("column, statement", [
