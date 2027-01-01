@@ -804,6 +804,11 @@ it("asks before the record closes, a reload and a change of account, and not wit
   expect(text()).toContain("This browser moved to another account.");
 });
 
+it("a downloaded quote has its number in the title", async () => {
+  await openQuote(quote({ number: "KM-0142", version: 2, issued_at: WHEN }));
+  expect(document.querySelector("[data-quote-title]")?.textContent).toContain("Quote KM-0142, version 2");
+});
+
 /** Mutations: the title or the row with no number; the word "null" before the first download. */
 it("shows the number of a quote in its title and in the list", async () => {
   await openQuote(quote({ number: "KM-0142", version: 2 }));

@@ -21,7 +21,7 @@
 -- Idempotent: IF NOT EXISTS, and the RLS block only while FORCE is off. A second run
 --   changes nothing.
 -- Never wait for the lock: the file sets `lock_timeout` first.
--- No GRANT: the roles of 130 hold the default privileges, as for 905.
+-- No GRANT: the deploy gives the app role its default privileges, as for 905.
 -- Depends on: 130_org_access_control.sql (`organization`).
 -- The number was booked for this branch (R1). Check it again at merge.
 -- Fences: tests/unit/test_crm_quote_numbers_r8.py (R8, finds this file by CONTENT),

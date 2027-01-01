@@ -163,7 +163,7 @@ WHEN = {
     # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
     "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
     # CRX 10g-4 (task 7297): dark, off CRM_QUOTES_ORGS.
-    "crm-quotes": "Load to see if a deal has a quote, or to make a draft quote for one.",
+    "crm-quotes": "Load to see or make a quote of a deal, or to set the GST rate or HSN code of a product.",
     # RSA-2a (task 4564): dark, off SPECIALISTS_RETIRED_ORGS.
     "crm-setup": (
         "Load to set up the CRM: stages, lost reasons, the fields of its forms, business "
