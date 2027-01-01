@@ -140,7 +140,9 @@ export const OTHER_QUOTE = "Not saved. This form belongs to another quote. Copy 
 export const LINE_IS_NEW =
   "Not saved yet. Your last save landed without the line that you put back. That line now gets the price of today. Save again to add it.";
 export const ISSUED =
-  "Not saved. Somebody downloaded this quote, so it does not change now. Copy what you need, then make a new quote.";
+  "Not saved. Somebody downloaded this quote, so it does not change now. Copy what you need, then open the quote again and make the next version.";
+export const replacedWords = (version: number) =>
+  `Not saved. Version ${version} takes the place of this quote, so it does not change now. Copy what you need, then open version ${version} in the list.`;
 export const NO_DATE = "Choose the date of the quote.";
 export const BAD_DISCOUNT = "Write a percentage from 0 to 100, with at most two decimals.";
 
@@ -270,7 +272,7 @@ function bodyOf(saved: Quote, draft: QuoteDraft): QuoteBody {
 }
 
 /** The gateway answered this on purpose, so the write did not land. A bare 502 or a lost line did not say. */
-function isClear(error: unknown): error is CrmError {
+export function isClear(error: unknown): error is CrmError {
   return error instanceof CrmError && (error.status < 500 || typeof error.detail?.code === "string");
 }
 
@@ -309,6 +311,10 @@ export type QuoteStore = {
   download: () => Promise<void>;
   /** After a download that found a newer version: show that version. A form that changed meanwhile stays. */
   loadNew: () => Promise<void>;
+  /** The next version of the open quote is there, so it takes the place of that one on the screen. */
+  arrive: (quote: Quote, from: string) => void;
+  /** Something else changed the quotes of the deal: read the list again. */
+  reread: () => void;
   /** The quote is gone, so the list offers it no more. */
   forget: (id: string) => void;
   /** Back to the list. The caller asked about unsaved lines first. */
@@ -496,6 +502,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     const kept = new Set(current.lines.map((l) => l.id));
     // Somebody downloaded it, so no version of this form can land.
     if (current.issued_at) throw refuse("blocked", ISSUED, { unsure: false });
+    if (current.replaced_by) throw refuse("blocked", replacedWords(current.replaced_by.version), { unsure: false });
     const gone = (state.draft?.lines ?? []).filter((l) => l.id !== null && !kept.has(l.id)).length;
     unanswered = [];
     throw refuse("conflict", CHANGED, { conflict: { current, gone, mine }, unsure: false });
@@ -522,7 +529,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
         unanswered.push(draft);
         throw refuse("fault", SAVE_UNSURE, { unsure: true });
       }
-      if (error.status === 409 && (error.code === "quote_changed" || error.code === "quote_issued")) {
+      if (error.status === 409 && ["quote_changed", "quote_issued", "quote_replaced"].includes(error.code ?? "")) {
         try {
           await overtaken(saved.id, at);
         } finally {
@@ -574,7 +581,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     const issued = now?.issued_at ? now : error === null && saved.issued_at === null ? { ...saved, issued_at: new Date().toISOString() } : null;
     if (issued) show(issued);
     const code = error instanceof CrmError ? error.code : undefined;
-    say(words, code === "company_details_missing" ? "details" : code === "quote_changed" ? "load" : null);
+    say(words, code === "company_details_missing" ? "details" : code === "quote_changed" || code === "quote_replaced" ? "load" : null);
   };
 
   const loadNew = async (): Promise<void> => {
@@ -612,6 +619,14 @@ export function createQuoteStore(dealId: string): QuoteStore {
     forget: (id) => {
       if (state.ready?.id === id) set({ ready: null });
     },
+    arrive: (quote, from) => {
+      if (state.openId === from && !isDirty(state)) {
+        show(quote);
+        set({ loads: state.loads + 1 });
+      } else set({ ready: { id: quote.id, version: quote.version, made: true, form: false, failed: null } });
+      changed();
+    },
+    reread: () => changed(),
     download,
     loadNew,
     open: async (id, gate = () => "open", version = null) => {
