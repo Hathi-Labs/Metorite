@@ -1173,6 +1173,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "include_archived": _STATS_ROUTE_REASON,
         "include_subtree": _STATS_ROUTE_REASON,
         "is_epic": _STATS_ROUTE_REASON,
+        "milestone_id": _STATS_ROUTE_REASON,
         "parent_task_id": _STATS_ROUTE_REASON,
         "project_id": _STATS_ROUTE_REASON,
         "q": _STATS_ROUTE_REASON,
@@ -1238,6 +1239,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "view_id": "The hand-arranged order of a saved view, which only the board reads.",
         "top_level": "The board's subtask toggle. Each row the chat reads names its parent.",
         "milestone_children": _MILESTONE_CHILDREN_REASON,
+        "milestone_id": (
+            "A filter of the agent door (EM-14a). The chat reads the plan of a project "
+            "with its milestones through its plan tool."
+        ),
         "unheld": (
             "WS-55 EA-14a: an outside agent skips a task that another agent holds. "
             "The chat does not claim tasks, and no screen sends it."

@@ -124,7 +124,10 @@ NEVER_SENT = {"include_triage", "include_archived", "archived_only", "watching"}
 #: two reads of EA-15 (§12.4), then ``get_attachment`` of IMG-3.
 ALL_TOOLS = ["whoami", "list_projects", "get_project", "list_members", "list_tags",
              "list_tasks", "board_stats",
-             "get_plan", "get_task",
+             "get_plan",
+             # WS-39 EM-14a: the milestones of a project with their state.
+             "list_milestones",
+             "get_task",
              "get_task_timeline", "search_tasks",
              # WS-SF SF-2: the tasks most like a report.
              "find_similar_tasks",

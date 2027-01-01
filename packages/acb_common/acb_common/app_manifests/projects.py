@@ -888,7 +888,8 @@ PROJECTS_DOOR = App(
         # the last, for an org on PROJECTS_PLAN_VIEW_ORGS.
         Route("POST", "/projects/plan/apply", "propose_plan", "B", off_door=LATER),
         Route("POST", "/projects/plan/undo", "", "X", reason=_PLAN_UNDO),
-        Route("GET", "/projects/nodes/{project_id}/plan", "get_plan", "A", off_door=LATER),
+        # EM-14a: the MCP tool `list_milestones` reads it too.
+        Route("GET", "/projects/nodes/{project_id}/plan", "get_plan", "A", off_door=TYPED),
         # PJP-6a: the plan engine's read. SP-12 gives it the chat tool `get_plan`
         # (class A), the same read that the MCP tool `get_plan` makes.
         Route("GET", "/projects/plan/analysis", "get_plan", "A", off_door=TYPED, sandbox=True),

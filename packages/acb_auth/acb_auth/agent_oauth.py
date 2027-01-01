@@ -2442,6 +2442,9 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # SP-12: the order of work under one goal, epic or project, for `get_plan`.
     # A read. The route narrows by the pin, and counts a hidden slice without a name.
     ("GET", "/projects/plan/analysis"),
+    # WS-39 EM-14a: the milestones of a project, for `list_milestones`. A read.
+    # A hidden milestone is a count only. The edge drops the task rows.
+    ("GET", "/projects/nodes/{project_id}/plan"),
     ("GET", "/projects/tasks/{task_id}"),
     ("GET", "/projects/tasks/{task_id}/relations"),
     ("GET", "/projects/tasks/{task_id}/timeline"),
@@ -2561,6 +2564,29 @@ MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType(
 #: the edge maps it to a tool text that says the feature is off. ONE copy:
 #: the gateway may not be imported by the edge.
 PROJECT_UPDATES_OFF = "Project updates are off for this organization."
+
+#: WS-39 EM-14a. The ``detail`` of the 404 of the plan routes while
+#: ``PROJECTS_PLAN_VIEW_ORGS`` does not hold the org
+#: (``plan_apply.require_plan_view``). The web app reads these words too
+#: (``planView.ts``), so the text stays as it was. A project that the caller
+#: cannot see says "Project not found", and the edge tells the two apart.
+PLAN_VIEW_OFF = "Not Found"
+
+#: WS-39 EM-14a. The ``detail`` of the 404 of ``milestone_id`` and of
+#: ``group_by=milestone`` while the same flag does not hold the org.
+MILESTONES_OFF = "Milestones are not on for this organization."
+
+#: WS-39 EM-14a. The ``detail`` of the 404 of a ``milestone_id`` that names no
+#: live milestone that the caller can see. ONE text for a hidden milestone, an
+#: archived one, a task that is not a milestone and an id that does not exist.
+MILESTONE_NOT_FOUND = "Milestone not found"
+
+#: WS-39 EM-14a. The two words of the ``milestone`` axis of
+#: ``GET /projects/tasks/stats`` that are not an id. The first is the ONE group
+#: of the tasks under each milestone that the caller cannot see. The second is
+#: the group of the milestones themselves, which are in no milestone.
+MILESTONE_HIDDEN_KEY = "hidden milestone"
+MILESTONE_ITSELF_KEY = "is a milestone"
 
 #: WS-SF SF-2. The ``detail`` of the 404 of ``GET /projects/search/similar``
 #: while ``SIMILAR_TASKS_ORGS`` does not hold the org. The gateway sends it, and
@@ -3126,9 +3152,14 @@ __all__ = [
     "MCP_PATH_SHAPES",
     "MCP_ROUTES",
     "MCP_WRITE_ROUTES",
+    "MILESTONES_OFF",
+    "MILESTONE_HIDDEN_KEY",
+    "MILESTONE_ITSELF_KEY",
+    "MILESTONE_NOT_FOUND",
     "NAME_KIND_APPS",
     "OFFLINE_ACCESS",
     "OPT_IN_SCOPES",
+    "PLAN_VIEW_OFF",
     "PROJECTS_READ",
     "PROJECTS_WRITE",
     "PROJECT_UPDATES_OFF",

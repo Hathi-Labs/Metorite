@@ -37,6 +37,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -4262,13 +4263,39 @@ _SYSTEM_EPIC = SimpleNamespace(name=EPIC_TYPE_NAME, is_system=True)
 _EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
 
 
+#: Marks that draw nothing and that are not format characters (category Cf):
+#: the joiner and the blank letters, the variation selectors, the blank braille.
+_BLANK_MARKS = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2065\u2800\ufe00-\ufe0f"
+    "\ufff0-\ufff8\U000e0000-\U000e0fff]")
+
+
+def as_read(name: str) -> str:
+    """*name* as an eye reads it, to compare two names (EM-6b). NFKC makes a
+    fullwidth letter a plain one. A format or control character and a blank mark go away.
+    The case and the spaces do not count. It never goes to a store or a screen.
+    """
+    plain = "".join(c for c in unicodedata.normalize("NFKC", name)
+                    if unicodedata.category(c) not in ("Cf", "Cc") or c.isspace())
+    return " ".join(_BLANK_MARKS.sub("", plain).split()).casefold()
+
+
 def is_system_label(name: str, organization_id: str | None) -> bool:
-    """True when *name* is the word of the system type "Epic" in this org, and
-    not its stored name: "Milestone" while the flag is on. The case and the
-    outer spaces do not count. The filter by type name and the check of a new
-    type name both ask it (EM-6)."""
+    """True when *name* reads as the word of the system type "Epic" in this
+    org, and not as its stored name: "Milestone" while the flag is on. The
+    filter by type name and the check of a new type name both ask it (EM-6),
+    and :func:`as_read` compares, so a look-alike name counts too (EM-6b)."""
     word = type_label(_SYSTEM_EPIC, organization_id)
-    return word != EPIC_TYPE_NAME and name.strip().lower() == word.lower()
+    return word != EPIC_TYPE_NAME and as_read(name) == as_read(word)
+
+
+def takes_system_type(name: str, organization_id: str | None) -> bool:
+    """True when a type *name* of an import or a template means the system type
+    (EM-6b): its word, or its stored name, in a form that an eye reads the
+    same. False while the flag is off. A type that the space holds under the
+    name itself comes first, so ask it only for a name that the space lacks."""
+    return type_label(_SYSTEM_EPIC, organization_id) != EPIC_TYPE_NAME and (
+        is_system_label(name, organization_id) or as_read(name) == as_read(EPIC_TYPE_NAME))
 
 
 def epic_words(sentence: str, organization_id: str | None) -> str:
@@ -5304,6 +5331,8 @@ def diff_changes(before: Any, after: Any, fields: tuple[str, ...]) -> list[dict]
 #: entry that stores only the UUID renders as a UUID the moment the row it
 #: points at is renamed or deleted, so labels are resolved AT WRITE TIME and
 #: stored beside the ids — history survives a lane rename without a join.
+#: EM-6b: the label of a ``type_id`` is the word of :func:`type_label`, so a new
+#: row holds what the person read at that time. An older row keeps its "Epic".
 #:
 #: ``status_id`` is here even though a status move is a TRANSITION with its own
 #: activity type: a future call site that diffs it anyway must still resolve
@@ -5329,6 +5358,8 @@ async def _label_of(db: Any, table: str, column: str, row_id: Any) -> Any:
     if row_id is None:
         return None
     row = await load_row(db, table, str(row_id))
+    if row is not None and table == "pm_task_types":
+        return type_label(row, str(getattr(row, "organization_id", None) or ""))
     return None if row is None else wire(getattr(row, column, None))
 
 
@@ -5366,30 +5397,32 @@ async def word_type_changes(
     """EM-6. The labels of a type change in *activities*, in the word of
     :func:`type_label`. It changes the answer, in place, and never the row.
 
-    The row keeps the stored name, so an old row reads right too, and with the
-    flag off each row reads as before. The id decides and not the text, so a
-    team's own type named "Epic" keeps its name.
+    A row holds the word of its own time (EM-6b). So this read turns an older
+    "Epic" into "Milestone" while the flag is on, and a "Milestone" back into
+    "Epic" after the flag goes off, and nobody reads both words. The id decides
+    and not the text, so a team's own type with either name keeps its name.
     """
-    if type_label(_SYSTEM_EPIC, organization_id) == EPIC_TYPE_NAME:
-        return
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    other = MILESTONE_LABEL if word == EPIC_TYPE_NAME else EPIC_TYPE_NAME
     ends = [
         (change, change[f"{end}_id"], f"{end}_label")
         for activity in activities
         for change in ((activity.get("meta") or {}).get("changes") or [])
         if isinstance(change, dict) and change.get("field") == "type_id"
         for end in ("old", "new")
-        if change.get(f"{end}_id") and change.get(f"{end}_label") == EPIC_TYPE_NAME
+        if change.get(f"{end}_id") and change.get(f"{end}_label") == other
     ]
     if not ends:
         return
     rows = (await db.execute(
-        text("SELECT id, name, is_system FROM pm_task_types"
-             " WHERE id = ANY(CAST(:ids AS uuid[]))"),
-        {"ids": sorted({str(type_id) for _, type_id, _ in ends})},
+        text("SELECT id FROM pm_task_types"
+             " WHERE id = ANY(CAST(:ids AS uuid[])) AND is_system AND name = :name"),
+        {"ids": sorted({str(type_id) for _, type_id, _ in ends}), "name": EPIC_TYPE_NAME},
     )).fetchall()
-    words = {str(r.id): type_label(r, organization_id) for r in rows}
+    system = {str(r.id) for r in rows}
     for change, type_id, key in ends:
-        change[key] = words.get(str(type_id), change[key])
+        if str(type_id) in system:
+            change[key] = word
 
 
 async def _coalescible_prior(

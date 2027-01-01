@@ -1,6 +1,6 @@
 ---
 slug: kit/plan-the-work
-version: 6
+version: 7
 title: "Kit: plan the work on the board"
 summary: How an agent turns a goal into epics and slices on a Metorite board, with the approval of a person at each gate, using the tools of today.
 audience: agent
@@ -24,8 +24,9 @@ This page tells an agent how to plan a goal on a Metorite board with the tools t
 
 1. Search for an existing plan with `search_tasks` and the words of the goal. Do not make a second plan.
 2. Find or make a planning task in the project, and claim it (`claim_task`). Its run holds your questions and your progress lines.
-3. Call `get_project` for the project. Keep three things: the status ids, the type whose `is_epic` is true, and the tags. Call `list_tags` for the tags of every project, and reuse a name that exists. Call `list_members` for the people you may assign.
-4. Check that your connection can write. `whoami` shows the scopes.
+3. Read the plan that exists with `list_milestones`. A person reads "Milestone" for an epic, so the two words name the same thing. Each row gives the date, the counts and the state (`late`, `at_risk` or `on_track`, for example). Read it again each time a person asks what is late or what comes next. Then `list_tasks` with its `milestone_id` gives the tasks of one.
+4. Call `get_project` for the project. Keep three things: the status ids, the type whose `is_epic` is true, and the tags. Call `list_tags` for the tags of every project, and reuse a name that exists. Call `list_members` for the people you may assign.
+5. Check that your connection can write. `whoami` shows the scopes.
 
 ## Find the way of working
 
@@ -119,6 +120,7 @@ Do this before Gate 1.
 | The goal is written in each epic | A Goal type, with its epics under it |
 | The contract is headings in the description | Contract fields on the epic |
 | `get_task` of an epic gives `rollup`: slices and estimate done and total over every level, the waits, and `hidden` | The same roll-up with spend against the appetite, a forecast, health and hill position |
+| `list_milestones` gives the epics of a project with their dates, their counts and their state. `get_task` of one epic gives the same state | Tools that make and edit a milestone |
 | An agent sets `blocks` with `add_task_link` and reads the ready set, the waves, the critical path and one finish date with `get_plan` | A forecast with a range, from the history of finished tasks |
 | Due dates mark the week | A cycle, with its capacity in review hours and credits |
 | A person assigns each slice | `my_work` gives the ready slices of the cycle in critical-path order |

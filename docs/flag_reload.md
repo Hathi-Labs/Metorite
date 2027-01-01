@@ -2556,6 +2556,10 @@ The flag also sets the word that a person reads (EM-6). On, the server says
 refusal. A milestone read then carries its state. Off, `label` equals `name` and
 each text says "epic".
 
+The MCP reads milestones (EM-14a). On, `list_milestones` answers, and
+`GET /projects/tasks` and `GET /projects/tasks/stats` take `milestone_id`. Off,
+each one says that milestones are not on. The edge does not read the flag.
+
 The chat reads the same flag (EM-5). On, `propose_plan` and `get_plan` take a
 project, and the card of a plan is a form. Off, each tool and each text is the
 one of before. A reload applies a change, and the flip stays OWNER-GATE

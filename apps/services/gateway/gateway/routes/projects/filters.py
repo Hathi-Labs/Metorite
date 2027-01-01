@@ -40,7 +40,10 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.due_day import overdue_sql
-from gateway.routes.projects.milestone_rows import TOP_OR_IN_MILESTONE
+from gateway.routes.projects.milestone_rows import (
+    TOP_OR_IN_MILESTONE,
+    attach_milestone_for_agent,
+)
 from sqlalchemy import text
 
 #: `pm_task_statuses.category`. Mirrored from the CHECK the migrations leave in
@@ -933,13 +936,19 @@ async def attach_parent_context(
 async def hide_run_parents(
     db: Any, vis: Any, rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """For a dispatched run, :func:`attach_parent_context`. Else nothing.
+    """What an outside agent may learn about the parent of a task. For a person,
+    nothing. Each route that answers an agent with a task row calls this.
 
     H-444 gap 4. A read that returns a task row with no parent context (the
     single read, the PATCH answer) calls this. For a run, a parent out of the
-    run's reach then drops its id. For any other caller the rows do not
-    change, so the answer is as before.
+    run's reach then drops its id.
+
+    WS-39 EM-14a (§13.10.12, rule 3). For each outside agent the rows first get
+    the mark of a hidden milestone (``attach_milestone_for_agent``), and the
+    edge then shows no id of it. At most one query for the page, none while the
+    plan flag is off, and none for a page with no subtask.
     """
+    await attach_milestone_for_agent(db, vis, rows)
     agent = getattr(vis, "agent", None)
     if agent is None or not getattr(agent, "run_task", ""):
         return rows

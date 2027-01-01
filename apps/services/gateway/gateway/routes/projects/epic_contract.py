@@ -105,6 +105,7 @@ from gateway.routes.projects.core import (
     task_is_epic,
     task_row,
 )
+from gateway.routes.projects.filters import hide_run_parents
 from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Strict
 from sqlalchemy import text
@@ -543,6 +544,8 @@ async def put_epic_contract(
         # The task row as it is now, so a caller merges it over its copy, and
         # the edge reports the save with the new version (as a PATCH does).
         result["task"] = await task_row(db, vis, after)
+        # EM-14a: a parent that an agent cannot see.
+        await hide_run_parents(db, vis, [result["task"]])
     if changes:
         # WS-MCP EOS-4. The open run of the task hears that the contract
         # changed, AFTER the commit (`agent_notices`, the note on the edit
