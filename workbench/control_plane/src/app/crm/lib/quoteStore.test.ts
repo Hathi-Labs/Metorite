@@ -17,7 +17,7 @@ import type { CatalogProduct } from "./prices";
 
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
 const item = (id: string, more: Partial<ItemLine> = {}): ItemLine => ({
-  id, kind: "item", product_id: `p-${id}`, sku: `SKU-${id}`, name: `Printer ${id}`, hsn_sac: "8485", unit: "NOS",
+  id, kind: "item", product_id: `p-${id}`, sku: `SKU-${id}`, name: `Printer ${id}`, hsn_sac: "8485", unit: "NOS", gst_bp: 1800,
   qty: "1", price: "100.00", price_day: "2027-03-10", old_price: false, discount_bp: 0, amount: "100.00", needs_price: false, ...more,
 });
 const quote = (more: Partial<Quote> = {}): Quote => ({
