@@ -253,6 +253,9 @@ async def test_d3_the_answer_names_the_files_that_the_next_zip_leaves_out(world)
     # The step is the step of the refusal of a push, so the two never differ.
     assert tools._ZIP_LOSS_STEPS in tools.PULL_LEAVES_OUT
     assert tools._ZIP_LOSS_STEPS in tools._zip_loss_text(["types/visit.ts"])
+    _draft(world, {p: t for p, t in APP.items() if p != "lib/.helpers.ts"})
+    assert (await _pull())["zip_leaves_out"]["next_step"] == (
+        tools.PULL_LEAVES_OUT + tools.PULL_ADD_BY_HAND)
     many = {**APP, **{f"mock/f{i:03d}.ts": "x\n" for i in range(105)}}
     _draft(world, many)
     left = (await _pull())["zip_leaves_out"]

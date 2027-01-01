@@ -10535,7 +10535,12 @@ _ZIP_LOSS_STEPS = (
 PULL_LEAVES_OUT = (
     "The zip holds these files, and the command of studio_check that makes your next zip leaves"
     " them out. A push of a zip without them saves nothing. So keep or delete them before you"
-    " edit." + _ZIP_LOSS_STEPS + " Then call studio_pull with as_zip again for the new tree_sha.")
+    " edit." + _ZIP_LOSS_STEPS + " No part of the new path starts with a dot. Then move the folder"
+    " of this zip away, and call studio_pull with as_zip again for the new tree_sha.")
+#: The third way. ``read_zip`` refuses a name with a dot, so the answer then leaves it out.
+PULL_ADD_BY_HAND = (
+    " Or keep them where they are: after the command makes your next zip, add each one to the zip"
+    " at its path, and then take the size and the SHA-256.")
 _TREE_SHA_RE = re.compile(r"[0-9a-f]{64}")
 #: What no path of a zip holds: a backslash, a drive letter and a control character.
 _PULL_BAD_RE = re.compile(r"[\\:\x00-\x1f\x7f]")
@@ -10625,6 +10630,18 @@ def _pull_commands(link: str, folder: str, url: str) -> dict[str, str]:
     }
 
 
+def _has_dot_name(paths: list[str]) -> bool:
+    """True when a part of one path starts with a dot. ``read_zip`` refuses it."""
+    return any(part.startswith(".") for path in paths for part in path.split("/"))
+
+
+def _pull_loss_text(lost: list[str]) -> str | None:
+    """What to do before the edit about the files that the next zip leaves out."""
+    if not lost:
+        return None
+    return PULL_LEAVES_OUT + ("" if _has_dot_name(lost) else PULL_ADD_BY_HAND)
+
+
 async def _studio_pull_zip(ctx: Context, pid: str) -> dict[str, Any]:
     """``studio_pull`` with ``as_zip`` (STU-CAP-2 slice B2). It moves no file text:
     the answer holds one download link of the draft as it is now. The zip is made
@@ -10650,7 +10667,7 @@ async def _studio_pull_zip(ctx: Context, pid: str) -> dict[str, Any]:
         "zip_leaves_out": {
             "files": [shaped(p, _STUDIO_FILE_RE) for p in lost[:STUDIO_DOOR_PATHS_MAX]],
             "left_out": max(0, len(lost) - STUDIO_DOOR_PATHS_MAX),
-            "next_step": PULL_LEAVES_OUT if lost else None}}
+            "next_step": _pull_loss_text(lost)}}
 
 
 async def _studio_pull(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -11119,12 +11136,11 @@ def _zip_loss_text(lost: list[str]) -> str:
     named = [p for p in map(studio_path, lost) if p][:ZIP_LOSS_NAMES]
     more = len(lost) - len(named)
     what = ", ".join(named) + (f" and {more} more" if more else "") if named else "stored files"
-    dotted = any(part.startswith(".") for path in lost for part in path.split("/"))
     return (
         f"Nothing was saved. The zip command leaves out {what}, so this push"
         " would delete files of the draft. First keep or delete them." + _ZIP_LOSS_STEPS
         + " Then use the new tree_sha as base."
-        + ("" if dotted else " Or add them to the zip, and call the tool again with its new size"
+        + ("" if _has_dot_name(lost) else " Or add them to the zip, and call the tool again with its new size"
                              " and SHA-256."))
 
 

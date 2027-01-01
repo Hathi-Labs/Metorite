@@ -479,8 +479,8 @@ def zip_pull_section() -> str:
         "1. Call `studio_pull` with `package_id` and `as_zip` as `true`. The answer holds `tree_sha`, `download` and"
         " `zip_leaves_out`, and no file.",
         "2. Read `zip_leaves_out` before you edit. It names the stored files that the zip command below leaves out, and a"
-        " push of a zip without them saves nothing. Do its `next_step`: keep each file at a new path, or delete it. Then"
-        " call `studio_pull` again.",
+        " push of a zip without them saves nothing. Its `next_step` says how to keep each file, or delete it. After a"
+        " change of the draft, move the folder of step 3 away, and call `studio_pull` again.",
         "3. Run the `curl` or the `powershell` of `download`. It makes a new folder, `studio-app-` with the first 8"
         " characters of `package_id`, and unpacks the app there. It stops when that folder exists. The link works for 10"
         " minutes.",
