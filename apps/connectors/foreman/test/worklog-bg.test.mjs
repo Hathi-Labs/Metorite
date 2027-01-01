@@ -171,6 +171,8 @@ for (const [what, move] of Object.entries(PLACES)) {
 unit('a link to the folder of Claude Code is no problem, because both paths are real', { skip: WIN }, (b) => {
   b.add('{}'); const far = path.join(b.root, 'real-claude'); fs.renameSync(path.join(b.root, 'claude'), far); fs.symlinkSync(far, path.join(b.root, 'claude'));
   assert.equal(transcriptPath(b.file, SESSION), path.join(far, 'projects', 'demo', `${SESSION}.jsonl`));
+  const other = path.join(path.dirname(b.file), 'other.jsonl'); fs.symlinkSync(b.file, other);
+  assert.equal(transcriptPath(other, SESSION), null, 'the name that the state file gives counts too');
 });
 
 unit('a half line, a line of 300 KB, a broken letter and a shorter file break nothing', (b) => {
@@ -185,6 +187,7 @@ unit('a half line, a line of 300 KB, a broken letter and a shorter file break no
   // The long line comes in two halves, and its end can look like a line.
   const two = `${long('LEAK-long')}${says('LEAK-tail', START + 2000)}\n`;
   fs.appendFileSync(b.file, two.slice(0, 290 * 1024)); b.look(); fs.appendFileSync(b.file, two.slice(290 * 1024)); b.look();
+  fs.appendFileSync(b.file, 'x'.repeat(290 * 1024)); b.look(); b.add(says('LEAK-rest', START + 2000)); b.look(); // the rest of a long line is no line
   b.add(says('Still here.', START + 3000)); b.look(); assert.equal(b.said().length, 3);
   // The file gets shorter, and then it grows again with other lines.
   fs.writeFileSync(b.file, `${says('LEAK-short', START + 4000)}\n`); b.look(); b.add(...Array.from({ length: 4000 }, () => says('LEAK-again', START + 4500)));
@@ -260,6 +263,8 @@ unit('the final answer goes only when the turn ended well and the transcript hel
   assert.deepEqual(run({ later: 'LEAK: an answer to a person, after the cut' }), ['The answer.']);
   assert.deepEqual(run({ ok: false }), []);
   assert.deepEqual(run({ answer: ' ' }), []);
+  // A line from before the turn, and a line of the system, are no word of this turn.
+  assert.deepEqual(run({ lines: [says('LEAK-old', START - 1), says('LEAK', START + 2000, { type: 'system', error: 'x' })] }), ['The answer.']);
   // The state file also holds the error of the API as the answer. It can name an organization.
   assert.deepEqual(run({ lines: [says('API Error: LEAK', START + 2000, { isApiErrorMessage: true })], answer: 'LEAK' }), []);
   assert.deepEqual(run({ lines: ['{}'], answer: 'API Error: 403 LEAK' }), []);
