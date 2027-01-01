@@ -1344,7 +1344,9 @@ shows it.
 ### 19.4 The pause (BUD-5)
 
 - The key `reach_prefs.paused_until` holds the pause (§14). The server caps
-  it at 24 hours.
+  it at 29 hours (task 7285). From 05:00 to 09:00 on the next day is 28 hours, and
+  29 hours in the night when the clocks go back. So "until 09:00 tomorrow" is true
+  for each start. Before 05:00, the pause ends at 09:00 of the same day.
 - The lengths are 30 minutes, 1 hour, 2 hours, and until 09:00 tomorrow in
   the member's time zone. No pause lasts forever. The pop switch of §19.3
   stops the pop for good.

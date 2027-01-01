@@ -36,6 +36,8 @@ rows to "now", which is what the real clock does at the end of a pause.
   ``test_r8_a_batch_waits_for_the_reminders``.
 * M9. ``prefs.write``: store the patch alone.
   ``test_r8_a_pause_keeps_each_other_setting``.
+* M13. ``prefs.write``: drop ``_LOCK_SPELLINGS_SQL``.
+  ``test_r8_a_pause_and_a_feed_preference_do_not_deadlock``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
@@ -371,6 +373,48 @@ def test_r8_each_spelling_of_the_address_holds_the_pause(w) -> None:
     assert _stored(w, b, RAVI) == _stored(w, b, RAVI_MIXED) != {}
     _pause(w, b, RAVI, None, _utc(10, 10, 5))
     assert _stored(w, b, RAVI_MIXED) == {}
+
+
+def test_r8_a_pause_and_a_feed_preference_do_not_deadlock(w) -> None:
+    """Both writers change each spelling row of one member (task 7285). The table
+    holds the rows against the lock order, so an UPDATE with no lock takes them the
+    wrong way. The feed writer holds the first row when the pause begins. Without the
+    ordered lock, Postgres then stops one of the two."""
+    b = w.p.org_b
+    with w.p.admin_engine.begin() as c:
+        first, second = c.execute(text(
+            "SELECT u FROM unnest(CAST(:us AS text[])) AS t(u) ORDER BY u"),
+            {"us": [RAVI, RAVI_MIXED]}).scalars().all()
+        for user in (second, first):
+            c.execute(text("INSERT INTO user_settings (organization_id, user_id, timezone) "
+                           "VALUES (CAST(:o AS uuid), :u, 'UTC')"), {"o": b, "u": user})
+
+    async def waits() -> None:
+        """Until the pause waits for a row lock of the feed writer."""
+        for _ in range(200):
+            with w.p.admin_engine.connect() as c:
+                if c.execute(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND wait_event_type = 'Lock' AND query LIKE '%user_settings%'"
+                )).scalar_one():
+                    return
+            await asyncio.sleep(0.05)
+        raise AssertionError("the pause never waited")
+
+    async def both() -> None:
+        async with tenant_session(b) as db:
+            await db.execute(text("SELECT 1 FROM user_settings WHERE user_id = :u FOR UPDATE"),
+                             {"u": first})
+            held = asyncio.create_task(pause.store_pause(b, RAVI_MIXED, "1h", _utc(10, 10)))
+            await waits()
+            await write_feed_pref(db, RAVI, "hide_push_details", True)
+        assert await held == _utc(10, 11)
+    _in_org(w, b, both)
+    with w.p.admin_engine.connect() as c:
+        rows = c.execute(text("SELECT reach_prefs, my_day_prefs FROM user_settings WHERE "
+                              "lower(user_id) = lower(:u)"), {"u": RAVI}).all()
+    assert [tuple(r) for r in rows] == [
+        ({pause.KEY: _utc(10, 11).isoformat()}, {"hide_push_details": True})] * 2
 
 
 def test_r8_a_pause_keeps_each_other_setting(w) -> None:

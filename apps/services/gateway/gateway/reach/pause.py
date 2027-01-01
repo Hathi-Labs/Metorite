@@ -3,8 +3,8 @@
 Spec: ``project-docs/specs/proactive_reach.md`` §19.4. Decisions D177.5 and D276.
 
 A member pauses the nudges for 30 minutes, 1 hour, 2 hours or until 09:00
-tomorrow in the member's own zone. The server computes the end and caps it at
-24 hours, so no pause lasts forever. The key is ``reach_prefs.paused_until``
+tomorrow in the member's own zone. The server computes the end and caps it
+(:data:`MAX_PAUSE`), so no pause lasts forever. The key is ``reach_prefs.paused_until``
 (``reach/prefs.py``).
 
 **What a pause holds.** Each push that Reach decides to send: an interrupt and
@@ -61,8 +61,10 @@ from gateway.reach import flags, outbox, prefs, push_message
 _log = get_logger("reach.pause")
 
 KEY = "paused_until"
-#: The longest pause. The server holds it, also for a stored value.
-MAX_PAUSE = timedelta(hours=24)
+#: The longest pause. The server holds it, also for a stored value. From
+#: :data:`NIGHT_ENDS_HOUR` to 09:00 the next day is 28 hours, and 29 in the night
+#: when the clocks go back. With less, "until 09:00 tomorrow" ends before 09:00.
+MAX_PAUSE = timedelta(hours=29)
 #: The hour of "until tomorrow", in the zone of the member.
 MORNING_HOUR = 9
 #: Before this hour, "tomorrow" is the morning that comes next. At 00:30 the
