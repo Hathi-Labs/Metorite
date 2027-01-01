@@ -54,6 +54,10 @@ export interface DetailsDoc {
   premises: Premises[];
   payment: Record<string, string>;
   defaults: Record<string, string | number | null>;
+  /** Each column of a quote that an admin turns off: "show" or "hide" (OI-6b-1). */
+  format: Record<string, string>;
+  /** The mode, "none" or "gst", and the GSTIN that sells (OI-6b-4). */
+  tax: Record<string, string>;
 }
 
 /** The form holds each value as text. A premises has a key for React. */
@@ -67,6 +71,8 @@ export interface Draft {
   premises: PremisesDraft[];
   payment: Record<string, string>;
   defaults: Record<string, string>;
+  format: Record<string, string>;
+  tax: Record<string, string>;
 }
 
 export interface StateChoice {
@@ -87,7 +93,13 @@ export interface Saved {
   updatedBy: string | null;
 }
 
-export type Group = "company" | "payment" | "defaults";
+export type Group = "company" | "payment" | "defaults" | "format" | "tax";
+/** Each group but the premises. Each loop over the groups reads it, so none forgets one. */
+const GROUPS: Group[] = ["company", "payment", "defaults", "format", "tax"];
+export const SHOW = "show";
+export const HIDE = "hide";
+export const NO_GST = "none";
+export const CHARGE_GST = "gst";
 
 /** Each field: the words beside it, and how it is drawn. */
 export interface FieldText {
@@ -139,6 +151,23 @@ export const FIELDS: Record<Group, FieldText[]> = {
       wide: true,
     },
     { name: "signatory_name", label: "Name of the signatory", help: "The person who signs your quotes.", wide: true },
+  ],
+  format: [
+    { name: "hsn_sac", label: "HSN/SAC column", help: "The tax code of each product." },
+    { name: "unit", label: "Unit column", help: "Such as pieces, kilograms or hours." },
+    {
+      name: "discount",
+      label: "Discount column",
+      help: "A quote that gives a discount still prints it, so that the amounts add up.",
+    },
+  ],
+  tax: [
+    {
+      name: "mode",
+      label: "GST on quotes",
+      help: "Each quote then prints the GSTIN that sells. It prints the place of supply when its addresses name one. It does not work out the tax yet. A new download of an old quote also follows this choice.",
+    },
+    { name: "seller_gstin", label: "GSTIN that sells", help: "The address of this GSTIN prints at the top of a quote." },
   ],
 };
 
@@ -216,6 +245,10 @@ export const FIX_FIELDS = "Not saved. Correct the marked fields, then save again
 export const CHANGED_BY_OTHER = "Not saved. Someone else changed these details.";
 export const NOT_A_NUMBER = "Enter a whole number of days, such as 30.";
 
+/** The message of the GSTIN that sells. An edit of a GSTIN or of an address can repair it, so each one clears it. */
+const SELLER = "tax.seller_gstin";
+const REPAIRS = new Set(["gstin", "address", "registered_address"]);
+
 const NO_CHOICES: Choices = { states: [], currencies: [], maxPremises: 0 };
 
 let nextKey = 0;
@@ -227,11 +260,17 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 /** The answer of the gateway, or null when it does not have the shape. */
 export function readSaved(body: unknown): Saved | null {
   if (!isRecord(body) || !isRecord(body.details)) return null;
-  const { company, premises, payment, defaults } = body.details;
-  if (!isRecord(company) || !isRecord(payment) || !isRecord(defaults) || !Array.isArray(premises)) return null;
-  const has = (group: Group, values: Record<string, unknown>) =>
-    FIELDS[group].every((f) => typeof values[f.name] === "string" || f.name === "validity_days");
-  if (!has("company", company) || !has("payment", payment) || !has("defaults", defaults)) return null;
+  const { premises, defaults } = body.details;
+  if (!isRecord(defaults) || !Array.isArray(premises)) return null;
+  const details = body.details;
+  const has = (group: Group) => {
+    const values = details[group];
+    return (
+      isRecord(values) &&
+      FIELDS[group].every((f) => typeof values[f.name] === "string" || f.name === "validity_days")
+    );
+  };
+  if (!GROUPS.every(has)) return null;
   const days = defaults.validity_days;
   if (days !== null && typeof days !== "number") return null;
   if (!premises.every((p) => isRecord(p) && PREMISES_FIELDS.every((k) => typeof p[k] === "string"))) return null;
@@ -267,6 +306,8 @@ export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDr
   return {
     company: { ...doc.company },
     payment: { ...doc.payment },
+    format: { ...doc.format },
+    tax: { ...doc.tax },
     defaults: Object.fromEntries(Object.entries(doc.defaults).map(([k, v]) => [k, v === null ? "" : String(v)])),
     premises: doc.premises.map((p, i) => ({
       ...p,
@@ -277,10 +318,13 @@ export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDr
   };
 }
 
+/** With no GST, nobody sells with it. So a pick that stays in the form is no change. */
+const taxOf = (tax: Record<string, string>) => (tax.mode === CHARGE_GST ? tax : { ...tax, seller_gstin: "" });
+
 /** The values alone, to compare two forms or two documents. */
 const plain = (from: Draft | DetailsDoc) =>
   JSON.stringify([
-    ...(["company", "payment", "defaults"] as Group[]).map((g) => FIELDS[g].map((f) => String(from[g][f.name] ?? ""))),
+    ...GROUPS.map((g) => FIELDS[g].map((f) => String((g === "tax" ? taxOf(from.tax) : from[g])[f.name] ?? ""))),
     from.premises.map((p) => PREMISES_FIELDS.map((k) => p[k])),
   ]);
 
@@ -290,7 +334,7 @@ export function isDirty(state: DetailsState): boolean {
 }
 
 // The words of a text as the gateway keeps it (`_clean` of `document_details.py`).
-const CODES = new Set(["gstin", "pan", "ifsc"]);
+const CODES = new Set(["gstin", "pan", "ifsc", "seller_gstin"]);
 const HIDDEN = /[\u200B\u200E\u200F\u2060\uFEFF\u202A-\u202E\u2066-\u2069]|\p{Cs}/gu;
 const LINE_BREAK = /\r\n|[\n\r\v\f\u001C-\u001E\u0085\u2028\u2029]/;
 
@@ -326,10 +370,16 @@ export function cleanDoc(doc: DetailsDoc): DetailsDoc {
       }),
     );
   const defaults = group("defaults");
+  const format = group("format") as Record<string, string>;
+  const tax = group("tax") as Record<string, string>;
+  const mode = tax.mode || NO_GST;
   return {
     company: group("company") as Record<string, string>,
     payment: group("payment") as Record<string, string>,
     defaults: { ...defaults, currency: defaults.currency || "INR" },
+    format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || SHOW])),
+    // With no GST, nobody sells with it, so no old pick stays.
+    tax: { mode, seller_gstin: mode === NO_GST ? "" : tax.seller_gstin },
     premises: doc.premises.map(cleanPremises).filter(hasText),
   };
 }
@@ -341,6 +391,8 @@ export function toDoc(draft: Draft): DetailsDoc | null {
   return {
     company: draft.company,
     payment: draft.payment,
+    format: draft.format,
+    tax: draft.tax,
     defaults: { ...draft.defaults, validity_days: days === "" ? null : Number(days) },
     premises: draft.premises.map(({ name, address, state, gstin }) => ({ name, address, state, gstin })),
   };
@@ -349,7 +401,7 @@ export function toDoc(draft: Draft): DetailsDoc | null {
 /** The words of each field that differs between two saved documents. */
 export function changedLabels(before: DetailsDoc, after: DetailsDoc): string[] {
   const out: string[] = [];
-  for (const group of ["company", "payment", "defaults"] as Group[]) {
+  for (const group of GROUPS) {
     for (const f of FIELDS[group]) if (before[group][f.name] !== after[group][f.name]) out.push(f.label);
   }
   for (let i = 0; i < Math.max(before.premises.length, after.premises.length); i++) {
@@ -357,6 +409,28 @@ export function changedLabels(before: DetailsDoc, after: DetailsDoc): string[] {
     if (!a || !b || PREMISES_FIELDS.some((k) => a[k] !== b[k])) out.push(`Premises ${i + 1}`);
   }
   return out;
+}
+
+export interface Seller {
+  gstin: string;
+  /** The place that prints with this GSTIN. */
+  place: string;
+}
+
+/**
+ * Who can sell: each GSTIN of the form once, with the place that prints for it. Two
+ * places can share a GSTIN. Then it is the first one with an address, as in `_selling`
+ * of `quote_document.py`.
+ */
+export function sellersOf(draft: Draft): Seller[] {
+  const all = [
+    { gstin: draft.company.gstin ?? "", place: "Registered address", address: draft.company.registered_address ?? "" },
+    ...draft.premises.map((p, i) => ({ ...p, place: p.name.trim() || `Premises ${i + 1}` })),
+  ].map((s) => ({ gstin: cleanText("gstin", s.gstin), place: s.place, prints: cleanText("address", s.address, true) !== "" }));
+  return [...new Set(all.map((s) => s.gstin))].filter(Boolean).map((gstin) => {
+    const same = all.filter((s) => s.gstin === gstin);
+    return { gstin, place: (same.find((s) => s.prints) ?? same[0]).place };
+  });
 }
 
 /** The state of a GSTIN, by its first two digits, or "" for none. */
@@ -396,7 +470,7 @@ export const FIRST_STATE: DetailsState = {
   phase: "checking",
   choices: NO_CHOICES,
   saved: null,
-  draft: { company: {}, payment: {}, defaults: { validity_days: "" }, premises: [] },
+  draft: { company: {}, payment: {}, defaults: { validity_days: "" }, format: {}, tax: {}, premises: [] },
   errors: {},
   refusal: null,
   refusalText: "",
@@ -698,7 +772,7 @@ export function createDetailsStore(
     setField: (group, name, value) =>
       edit(
         { ...state.draft, [group]: { ...state.draft[group], [name]: value } },
-        (path) => path === `${group}.${name}`,
+        (path) => path === `${group}.${name}` || (path === SELLER && (group === "tax" || REPAIRS.has(name))),
       ),
     setPremises: (key, name, value) => {
       const premises = state.draft.premises.map((p) => {
@@ -712,9 +786,12 @@ export function createDetailsStore(
       });
       // The state and the GSTIN agree or not together, so an edit of one clears both.
       const both = name === "gstin" || name === "state";
-      edit({ ...state.draft, premises }, (path) =>
-        both ? path === `premises.${key}.gstin` || path === `premises.${key}.state` : path === `premises.${key}.${name}`,
-      );
+      edit({ ...state.draft, premises }, (path) => {
+        if (path === SELLER) return REPAIRS.has(name);
+        return both
+          ? path === `premises.${key}.gstin` || path === `premises.${key}.state`
+          : path === `premises.${key}.${name}`;
+      });
     },
     addPremises: () => {
       const key = newKey();
@@ -742,7 +819,7 @@ export function createDetailsStore(
           const now = state.draft.premises;
           const under = now.findIndex((p) => below.has(p.key));
           const to = under < 0 ? now.length : under;
-          edit({ ...state.draft, premises: [...now.slice(0, to), rows[at], ...now.slice(to)] }, () => false);
+          edit({ ...state.draft, premises: [...now.slice(0, to), rows[at], ...now.slice(to)] }, (path) => path === SELLER);
           return true;
         }),
         // A row that the admin changed after Undo stays: the next Undo could not give that text back.

@@ -61,6 +61,8 @@ export type ItemLine = {
   /** The price is of an older quote, and the member kept it. */
   old_price: boolean;
   discount_bp: number;
+  /** The GST rate of the product on its day, in basis points: 18% is 1800. Null is no rate, and never 0. */
+  gst_bp: number | null;
   amount: string | null;
   needs_price: boolean;
 };
@@ -104,7 +106,7 @@ export function quoteCurrency(deal: Record<string, unknown> | null | undefined):
 // ── The calls ──────────────────────────────────────────────────────────────
 
 /** What of a line the catalog has with another value now. */
-export type Changed = "price" | "name" | "sku" | "unit" | "hsn_sac";
+export type Changed = "price" | "name" | "sku" | "unit" | "hsn_sac" | "gst_bp";
 /** A line of a quote that does not exist yet. */
 export type DraftLine = Omit<ItemLine, "id" | "price_day" | "old_price"> | Omit<TextLine, "id">;
 export type DraftSide = { quote_date: string; valid_until: string | null; state: QuoteState; subtotal: string | null; currency: string; lines: DraftLine[] };
@@ -204,6 +206,11 @@ export function discountText(bp: number): string {
   return `${Math.floor(bp / 100)}${rest ? `.${rest}` : ""}`;
 }
 
+/** `gst_bp` as a percent: 1800 gives `18%` and 0 gives `0%`. No rate gives an empty text. */
+export function gstText(bp: number | null | undefined): string {
+  return bp === null || bp === undefined ? "" : `${discountText(bp) || "0"}%`;
+}
+
 // ── What the screen says ───────────────────────────────────────────────────
 
 /** A sum or a price of the gateway, as money. */
@@ -235,7 +242,7 @@ export const replacedText = (version: number) => `Version ${version} takes the p
 export const NO_PRICE = "No price";
 /** With no day beside it: the gateway knows that the price is not of today, and not when it ended. */
 export const OLD_PRICE = "Old price";
-export const TODAY_COMES = "Today's price, name, SKU, HSN and unit come in when you save.";
+export const TODAY_COMES = "Today's price, name, SKU, HSN, GST rate and unit come in when you save.";
 export const goneText = (version: number | null) => `${version === null ? "That quote" : `Version ${version}`} is not there any more.`;
 
 /** The muted line of a quote in the list: "10 Mar 2027 · Valid until 9 Apr 2027". */

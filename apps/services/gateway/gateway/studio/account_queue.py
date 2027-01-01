@@ -23,9 +23,10 @@ header, a scope list and a blob never leave (``connections/store.py``
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from gateway.connections import api as api_templates
 from gateway.connections import store as connections_store
 from gateway.connections.labels import provider_label
 from gateway.package_host import resolve
@@ -82,6 +83,17 @@ def _state(name: str, scopes: tuple[str, ...] | None, met: resolve.Met,
     return CHANGED if name in pins else NEW
 
 
+def _sign_in(name: str, facts: tuple[connections_store.OrgAccountFacts, ...],
+             ) -> tuple[connections_store.OrgAccountFacts, ...]:
+    """*facts* with the sign-in of an "Add API" connection (CONN-3). The row of one
+    holds no mark of it, so the template says it: an API whose admin signs in on
+    the page of the provider, such as Zoho Books, reads as the account of a person."""
+    template = api_templates.TEMPLATES.get(name.removeprefix("api:"))
+    if not name.startswith("api:") or template is None or template.sign_in.kind != "oauth_code":
+        return facts
+    return tuple(replace(f, sign_in="account") for f in facts)
+
+
 async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
                    ) -> dict[tuple[str, int], list[AccountNeed]]:
     """The org account needs of each ``(app_id, version, manifest)`` of
@@ -96,7 +108,7 @@ async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
     facts = await connections_store.org_accounts(db, org, names & set(met.org))
     return {key: [AccountNeed(provider=name, label=provider_label(name),
                               state=_state(name, scopes, met, pins.get(key, {})),
-                              accounts=facts.get(name, ()))
+                              accounts=_sign_in(name, facts.get(name, ())))
                   for name, scopes in needs]
             for key, needs in wanted.items()}
 
@@ -104,8 +116,9 @@ async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
 async def waiting(db: Any, org: str, *, can_publish: bool,
                   ) -> tuple[list[tuple[packages_store.PendingVersion, list[AccountNeed]]], bool]:
     """The approved versions whose account waits: a new account, a changed one,
-    or one that is not connected now. Oldest publish first, one page. The
-    second value is True when more rows wait.
+    or one that is not connected now. One page. A row that an admin can approve
+    comes first, so the rows with no connection never fill the page. Each part
+    has the oldest publish first. The second value is True when more rows wait.
 
     They are the versions of the live ORG installs, and each live version that
     another member approved. The second part holds an app that nobody installed
@@ -120,9 +133,15 @@ async def waiting(db: Any, org: str, *, can_publish: bool,
     live = await packages_store.approved_live_with_needs(db, can_publish=can_publish)
     needs = await needs_of(db, org, [(i.app_id, int(i.version), i.manifest) for i in installs
                                      if i.version is not None] + live)
-    open_ = [key for key, found in needs.items()
-             if any(n.state in WAITING or n.state == NOT_CONNECTED for n in found)]
-    rows, more = await packages_store.approved_versions(db, open_, can_publish=can_publish)
+    first = [key for key, found in needs.items() if any(n.state in WAITING for n in found)]
+    rest = [key for key, found in needs.items() if key not in set(first)
+            and any(n.state == NOT_CONNECTED for n in found)]
+    rows, more = await packages_store.approved_versions(db, first, can_publish=can_publish)
+    if rest and not more:
+        room = packages_store.MAX_PENDING_PAGE - len(rows)
+        later, cut = await packages_store.approved_versions(
+            db, rest, can_publish=can_publish, limit=max(room, 1))
+        rows, more = [*rows, *later[:room]], cut or len(later) > room
     return [(r, needs[(r.package_id, r.version)]) for r in rows], more
 
 

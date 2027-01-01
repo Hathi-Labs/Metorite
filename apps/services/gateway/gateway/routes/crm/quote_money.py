@@ -31,6 +31,10 @@ MINOR = 100
 TOO_MUCH = 10**12 * MINOR
 #: A quantity is NUMERIC(12, 3): at most nine digits before the point.
 _QTY_RE = re.compile(r"([0-9]{1,9})(?:\.([0-9]{1,3}))?", re.ASCII)
+#: A GST rate in percent, as ``0.25`` or ``18``.
+_RATE_RE = re.compile(r"([0-9]{1,3})(?:\.([0-9]{1,2}))?", re.ASCII)
+#: The basis points of 100%.
+RATE_WHOLE = 10_000
 
 #: The states of a quote.
 EMPTY = "empty"
@@ -79,6 +83,16 @@ def qty_text(parts: int) -> str:
     """Thousandths as a decimal text with no zero at the end: ``2.335``, ``3``."""
     whole, rest = divmod(parts, QTY_PARTS)
     return f"{whole}.{rest:03d}".rstrip("0") if rest else str(whole)
+
+
+def rate_bp(raw: object) -> int | None:
+    """The basis points of the GST rate *raw*, a decimal text in percent: ``0.25`` is 25
+    and ``18`` is 1800. None for no rate and for any other value, and never 0 for one."""
+    found = _RATE_RE.fullmatch(raw) if isinstance(raw, str) else None
+    if found is None:
+        return None
+    parts = int(found[1]) * 100 + int((found[2] or "").ljust(2, "0"))
+    return parts if parts <= RATE_WHOLE else None
 
 
 def line_minor(item: Item) -> int | None:

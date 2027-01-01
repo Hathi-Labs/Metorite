@@ -169,6 +169,14 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
     expect(end.kind === "done" && doneLine(end.done)).toBe("The backup is back, as version 5."
       + ` Other apps can read «pay», «qty» in «Case», with the access of the person who uses them. Other apps can keep a copy of «qty» in «Case». ${how}`);
   });
+  // BRAIN-10g. Mutation: `opensAndCloses` leaves out `sent` after the restore -> red.
+  it("names the text that goes out again, before the press and after it", async () => {
+    const back = { ...RESTORE, more_roles: [], closed_objects: [], sync: { revealed: [], lowered: [], sent: [["case", "qty"]] } };
+    const line = "The text of «qty» in each record of «Case» goes to an outside AI service, so that search finds it by meaning.";
+    expect(await readRestore("p", "b1", answers([200, { ...RAW, restore: back }]))).toMatchObject({ opens: [line] });
+    const end = await restoreBackup("p", READ, "k", { fetchImpl: answers([200, { state: "done", version: { version: 5 }, ...back }]), wait });
+    expect(end.kind === "done" && doneLine(end.done)).toBe(`The backup is back, as version 5. ${line}`);
+  });
   it("restores only from a read of the same backup, and never while a read runs", () => {
     const read = { ...READ, opens: [], closes: [], ends: [] };
     expect(restorePress(read, "b1", false)).toBe(read);

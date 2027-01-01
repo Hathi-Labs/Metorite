@@ -647,6 +647,16 @@ class Connection:
     consent_id: str | None = None
 
 
+def same_account(row: Connection | None, connection_id: Any, consent_id: Any) -> bool:
+    """True when *row* is the account that an admin approved (WS-STU CONN-3): the same row
+    and the same consent. A reconnect keeps the id of a row and writes a new consent, so the
+    id alone names no account. An empty id on either side never matches (fail closed)."""
+    if row is None:
+        return False
+    held = (str(row.id or ""), str(row.consent_id or ""))
+    return all(held) and held == (str(connection_id or ""), str(consent_id or ""))
+
+
 def _connection(row: Any) -> Connection:
     meta = row.provider_meta
     if isinstance(meta, str):

@@ -160,8 +160,9 @@ describe("the inline reply owns its draft (email-composer-owns-its-draft)", () =
 
     it("draws the thread without the drafts of the open reply", () => {
       expect(detail).toContain(
-        "{ replyOpen: replyMode !== null, composeOpen, composeDraftId },",
+        "replyOpen: replyMode !== null, composeOpen, composeDraftId,",
       );
+      expect(detail).toContain("sendingDraftIds: hiddenDraftIds,");
       expect(detail).toContain("shownThread && shownThread.length > 1 ? (");
       expect(detail).toContain("messages={shownThread}");
       expect(detail).not.toContain("messages={thread}");

@@ -27,11 +27,12 @@ import { ComposerQuote, AiButton } from "./ComposerAI";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   draftToUpdate, holdPick, pickProblem, recordSave, saveFailureText, sendFailureText, sendsFilesDirect,
+  draftToSend, NOTHING_SENT, sameFrom, type SendPress,
   DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   supersededDraft,
   type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
-import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
+import { clearSendFailure, holdDrafts, sendWithFiles, settleSaves, showSendFailure } from "../lib/sendWithFiles";
 
 interface ComposePanelProps {
   open: boolean;
@@ -170,6 +171,20 @@ export function ComposePanel({
   // after the window opened again leaves the new session alone.
   const [autosave] = useState(() => createAutosave());
   const sessionRef = useRef(0);
+  // The record of the send that runs, or null (task 7503).
+  const pressRef = useRef<SendPress | null>(null);
+  // Each step asks the autosave to save the mail again after a send failed.
+  const [resave, setResave] = useState(0);
+  // True when the mail changed while it sends. A failed send then saves it.
+  const changedRef = useRef(false);
+  // True while the window shows.
+  const shownRef = useRef(false);
+  useEffect(() => {
+    shownRef.current = open;
+    return () => {
+      shownRef.current = false;
+    };
+  }, [open]);
   // The draft that the last autosave saved. A save of a session that ended
   // reads its draft here, never in `draftIdRef` (EM-G3c-2 review round 1).
   const lastSaveRef = useRef<SavedDraft | null>(null);
@@ -314,11 +329,15 @@ export function ComposePanel({
     if (draft) setAiInstruction("");
   };
 
+  /** The window is read-only while it sends, its file controls too. The ref
+   *  also stops a handler of an older draw. */
+  const filesLocked = () => pressRef.current?.session === sessionRef.current;
+
   /** Read picked files into base64 and append them to the attachments. A
    *  pick that makes the files pass the limit is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
   const addFiles = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || filesLocked()) return;
     const picked = Array.from(files);
     const problem = pickProblem(attachments, picked, readingRef.current);
     if (problem) {
@@ -339,6 +358,7 @@ export function ComposePanel({
 
   // Task 5783: a drop or a paste goes through the same add path as the button.
   const attachRef = (r: ClipRef) => {
+    if (filesLocked()) return;
     const a = refToArtifact(r);
     dirty.current = true;
     setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
@@ -353,6 +373,12 @@ export function ComposePanel({
   // Debounced auto-save once the user edits the draft.
   useEffect(() => {
     if (!open || !fromId || !dirty.current) {
+      autosave.cancel();
+      return;
+    }
+    // A send freezes its own draft: no save starts until the send ends.
+    if (pressRef.current?.session === sessionRef.current) {
+      changedRef.current = true;
       autosave.cancel();
       return;
     }
@@ -428,7 +454,7 @@ export function ComposePanel({
     // Stop the timer and keep the save, so a close can still flush it.
     return () => autosave.hold();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [to, cc, subject, body, open, fromId]);
+  }, [to, cc, subject, body, open, fromId, resave]);
 
   // An unmount runs the pending save at once (EM-G3c-2 item 11).
   useEffect(() => () => autosave.flush(), [autosave]);
@@ -479,6 +505,8 @@ export function ComposePanel({
     // save or a hand-over that settles in that wait then counts its draft as
     // stale (EM-G3c-3 review round 1).
     liveFromRef.current = next;
+    // A send that runs records the pick.
+    if (pressRef.current?.session === sessionRef.current) pressRef.current.picked = next;
     // Back on the mailbox of the open draft: a save that settled in the wait
     // put it on the stale list, and the next save would delete it.
     const live = next === fromId ? staleDraftsRef.current.indexOf(draftIdRef.current ?? "") : -1;
@@ -533,6 +561,42 @@ export function ComposePanel({
     }
     setSending(true);
     setSendError(null);
+    const session = sessionRef.current;
+    const stale = staleDraftsRef.current;
+    const press: SendPress = {
+      session, from: fromId, draftId: draftIdRef.current, stale, picked: liveFromRef.current,
+    };
+    const isLive = () => sessionRef.current === session;
+    const onScreen = () => isLive() && shownRef.current;
+    const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
+    const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const hasAttachments = attachments.length > 0 || artifacts.length > 0;
+    // The draft that this send uses, and whether a save holds its text.
+    let draftId = press.draftId;
+    let stored = false;
+    /** Keep the text of a send that did not go. The autosave saves a window
+     *  that shows. Else one save with the text goes out here. */
+    const keepText = () => {
+      if (onScreen()) {
+        if (!stored || changedRef.current) setResave((n) => n + 1);
+        return;
+      }
+      if (stored) return;
+      void saveDraft({
+        accountId: fromId,
+        draftId: draftId ?? undefined,
+        replyToMessageId: draftId ? undefined : (replyTarget || undefined),
+        to: toArr,
+        cc: ccArr,
+        subject,
+        body: combinedBody(),
+        kind: namedKind,
+      }).catch(() => {});
+    };
+    clearSendFailure();
+    pressRef.current = press;
+    changedRef.current = false;
+    holdDrafts(press, [draftId, ...stale]);
     // The send carries the last edit, so each queued autosave goes. A save
     // that runs settles first: a first save gives its draft id, and no older
     // text lands after this save (EM-G3c-2 review round 2). A save of an
@@ -541,29 +605,46 @@ export function ComposePanel({
     // with `sendWithFiles`, which waits for the server. It saves no draft of
     // its own, so the pending save runs first.
     const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
-    if (direct) await settleSaves(autosave);
-    await autosave.drain(sessionRef.current);
-    const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
-    const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const hasAttachments = attachments.length > 0 || artifacts.length > 0;
     try {
+      if (direct) await settleSaves(autosave);
+      stored = direct;
+      await autosave.drain(session);
+      const held = draftToSend(
+        press,
+        { session: sessionRef.current, draftId: draftIdRef.current },
+        lastSaveRef.current,
+      );
+      draftId = held.draftId;
+      holdDrafts(press, [draftId, ...stale]);
+      if (held.changed) {
+        keepText();
+        if (isLive()) {
+          setSendError(NOTHING_SENT);
+          setSending(false);
+        }
+        showSendFailure(NOTHING_SENT, onScreen());
+        return;
+      }
       // Native draft-send whenever there's a draft OR attachments: Cc/Bcc AND
       // attachment content now ride ON the provider draft, so the draft write-
       // path (create/update with attachments) → native send handles everything.
       // A fresh message with no attachments still sends directly. A change of
       // From with an old draft also takes the draft path: that path awaits the
       // real send, so the old draft goes only after the new mailbox sent it
-      // (§11.6 case 8). The direct path returns before the send runs.
+      // (§11.6 case 8). The direct path returns before the send runs, and it
+      // closes the window, so it is for the window of this send only.
       // Task 4965: each file goes on the draft once. A draft that holds a
       // removed file gives way to a new draft, and it goes after the send.
-      const session = sessionRef.current;
       const { freshAtt, freshArt, removed } = filesForSave(
-        draftFilesRef.current, { id: draftIdRef.current, session }, attachments, artifacts);
+        draftFilesRef.current, { id: draftId, session }, attachments, artifacts);
       if (!direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
-      if (!direct && removed === "replace" && draftIdRef.current) {
-        staleDraftsRef.current.push(draftIdRef.current);
-        draftIdRef.current = null;
-        draftHasFileRef.current = false;
+      if (!direct && removed === "replace" && draftId) {
+        stale.push(draftId);
+        draftId = null;
+        if (isLive()) {
+          draftIdRef.current = null;
+          draftHasFileRef.current = false;
+        }
       }
       if (direct) {
         await sendWithFiles(
@@ -581,19 +662,19 @@ export function ComposePanel({
           {
             autosave,
             session,
-            live: () => ({ session: sessionRef.current, draftId: draftIdRef.current }),
+            live: () => ({ session, draftId: isLive() ? draftIdRef.current : draftId }),
             last: () => lastSaveRef.current,
-            stale: staleDraftsRef.current,
+            stale,
           },
           deleteEmail,
         );
         // A window that the member opened during the send stays open.
-        if (sessionRef.current === session) onClose();
-      } else if (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0) {
+        if (isLive()) onClose();
+      } else if (draftId || hasAttachments || stale.length > 0 || !isLive()) {
         const saved = await saveDraft({
           accountId: fromId,
-          draftId: draftIdRef.current ?? undefined,
-          replyToMessageId: draftIdRef.current
+          draftId: draftId ?? undefined,
+          replyToMessageId: draftId
             ? undefined : (replyTarget || undefined),
           to: toArr,
           cc: ccArr,
@@ -603,20 +684,26 @@ export function ComposePanel({
           attachments: freshAtt.length ? freshAtt : undefined,
           artifacts: freshArt.length ? freshArt : undefined,
         });
+        stored = true;
+        holdDrafts(press, [saved.id, ...stale]);
         draftFilesRef.current = filesSaved(
           draftFilesRef.current, { id: saved.id, session }, attachments, artifacts,
           draftHasFileRef.current);
         // When the send fails, the next Send and the next autosave update this
         // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
-        if (sessionRef.current === session) {
+        if (sessionRef.current === session && !sameFrom(press)) {
+          // The From changed, so this draft is one of the old mailbox.
+          if (!stale.includes(saved.id)) stale.push(saved.id);
+        } else if (sessionRef.current === session) {
           draftIdRef.current = saved.id;
           lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: fromId, id: saved.id });
           setComposeDraftId(saved.id);
         }
         if (saved.id === draftIdRef.current) draftHasFileRef.current = saved.hasAttachments;
         await sendDraft(fromId, saved.id);
-        dropStaleDrafts();
-        onClose();
+        if (stale.includes(saved.id)) stale.splice(stale.indexOf(saved.id), 1);
+        dropDrafts(stale);
+        if (isLive()) onClose();
       } else {
         await onSend({
           accountId: fromId,
@@ -629,13 +716,21 @@ export function ComposePanel({
           attachments: attachments.length ? attachments : undefined,
           artifacts: artifacts.length ? artifacts : undefined,
         });
-        if (draftIdRef.current) void deleteEmail(draftIdRef.current);
+        if (isLive() && draftIdRef.current) void deleteEmail(draftIdRef.current);
         // onClose is called by the store after successful send
       }
     } catch (err) {
       // A 413 shows "This mail is too large to send." (EM-G3c-2 item 14).
-      setSendError(sendFailureText(err));
-      setSending(false);
+      // The window shows its own words. The page shows them once it is gone.
+      keepText();
+      showSendFailure(sendFailureText(err), onScreen());
+      if (isLive()) {
+        setSendError(sendFailureText(err));
+        setSending(false);
+      }
+    } finally {
+      if (pressRef.current === press) pressRef.current = null;
+      holdDrafts(press, []);
     }
   };
 
@@ -685,6 +780,7 @@ export function ComposePanel({
             <RecipientInput
               value={to}
               onChange={(v) => { dirty.current = true; setTo(v); }}
+              readOnly={sending}
               accountId={fromId}
               ariaLabel="To recipients"
               placeholder="Email address..."
@@ -698,6 +794,7 @@ export function ComposePanel({
             <RecipientInput
               value={cc}
               onChange={(v) => { dirty.current = true; setCc(v); }}
+              readOnly={sending}
               accountId={fromId}
               ariaLabel="Cc recipients"
               placeholder="Cc..."
@@ -712,6 +809,7 @@ export function ComposePanel({
               type="text"
               value={subject}
               onChange={(e) => { dirty.current = true; setSubject(e.target.value); }}
+              readOnly={sending}
               placeholder="Subject..."
               className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
             />
@@ -722,6 +820,7 @@ export function ComposePanel({
             <textarea
               value={body}
               onChange={(e) => { dirty.current = true; setBody(e.target.value); }}
+              readOnly={sending}
               onPaste={drop.onPaste}
               placeholder="Write your message..."
               rows={12}
@@ -744,8 +843,9 @@ export function ComposePanel({
                   <Icon name="Paperclip" size={10} />
                   <span className="truncate max-w-[160px]" title={a.filename}>{a.filename}</span>
                   <button
-                    onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                    className="hover:text-foreground"
+                    onClick={() => { if (!filesLocked()) setAttachments((prev) => prev.filter((_, j) => j !== i)); }}
+                    disabled={sending}
+                    className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     title="Remove attachment"
                   >
                     <Icon name="X" size={10} />
@@ -761,8 +861,9 @@ export function ComposePanel({
                   <Icon name="Paperclip" size={10} />
                   <span className="truncate max-w-[160px]">{a.name || a.path}</span>
                   <button
-                    onClick={() => setArtifacts((prev) => prev.filter((_, j) => j !== i))}
-                    className="hover:text-foreground"
+                    onClick={() => { if (!filesLocked()) setArtifacts((prev) => prev.filter((_, j) => j !== i)); }}
+                    disabled={sending}
+                    className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     title="Remove attachment"
                   >
                     <Icon name="X" size={10} />
@@ -794,13 +895,13 @@ export function ComposePanel({
           />
         )}
 
-        <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />
+        {!sending && <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />}
         {/* Footer. The line wraps inside its own width (M11). When the row has no
             room, the buttons take a second line, so Send stays on a phone screen. */}
         <div className="shrink-0 px-4 py-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
             {sendError ? (
-              <span className="text-[10px] text-destructive">{sendError}</span>
+              <span role="alert" className="text-[10px] text-destructive">{sendError}</span>
             ) : draftStatus === "saving" ? (
               <span className="text-[10px] text-muted-foreground">Saving draft…</span>
             ) : draftStatus === "saved" ? (
@@ -818,21 +919,25 @@ export function ComposePanel({
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <AiButton active={aiOpen} onClick={() => setAiOpen((v) => !v)} />
             <label
-              className="px-2 py-1.5 text-xs rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer flex items-center"
-              title="Attach files"
+              className={`px-2 py-1.5 text-xs rounded-md text-muted-foreground transition-colors flex items-center ${sending ? "opacity-50 cursor-not-allowed" : "hover:text-foreground hover:bg-secondary cursor-pointer"}`}
+              title={sending ? "Sending…" : "Attach files"}
             >
               <Icon name="Paperclip" size={14} />
               <input
                 type="file"
                 multiple
+                disabled={sending}
                 className="hidden"
                 onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }}
               />
             </label>
             <ArtifactAttachPicker
               exclude={artifacts.map((a) => a.path)}
-              onPick={(ref) => setArtifacts((prev) =>
-                prev.some((a) => a.path === ref.path) ? prev : [...prev, ref])}
+              disabled={sending}
+              onPick={(ref) => {
+                if (filesLocked()) return;
+                setArtifacts((prev) => (prev.some((a) => a.path === ref.path) ? prev : [...prev, ref]));
+              }}
             />
             <Button variant="ghost" size="none" radius="keep" layout="" onClick={() => void discardDraft()} disabled={sending} className="px-3 py-1.5 text-xs rounded-md">
               Discard

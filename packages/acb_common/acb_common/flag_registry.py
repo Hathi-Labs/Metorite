@@ -3807,6 +3807,8 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
     # the topic `studio-app`, from its own env file. A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    # CONN-3 (task 7440): with API_CONNECTIONS_ORGS too, it opens the reads of
+    # an "Add API" connection (`studio_flags.api_reads_on`).
     studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
@@ -4106,6 +4108,17 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the
     # gate `enforcement-flip`. Spec: package_host.md section 6.2, PKG-Q10.
     studio_self_install_orgs: str = ""
+
+    # SHARE-1c-5 (task 7316): STUDIO_SHARED_TEXT_ASK_ORGS lists the org ids
+    # where a chat run that holds text of an app or a skill of another member
+    # shows a card before a Studio write. `*` opens every org. Empty opens
+    # none, and each tool acts as it did before. Each decision asks
+    # the flag, and a flip is complete for each run that starts after it.
+    # Reader: `acb_common.studio_flags.shared_text_ask_on`. A SIGHUP
+    # reload applies a change (docs/flag_reload.md). A flip in production is
+    # the gate `enforcement-flip`. The owner sees pictures of the cards first.
+    # Spec: ai_studio_rows/SHARE-1c-5.md.
+    studio_shared_text_ask_orgs: str = ""
 
     # TOF-1d: STUDIO_SKILL_OFFER_ORGS lists the org ids where the chat draws
     # the card "Save this as a skill?" after a finished turn (STU-F6a). `*`

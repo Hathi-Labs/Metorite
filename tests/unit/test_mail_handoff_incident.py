@@ -222,6 +222,13 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "never reaches WhatsApp. Finding: WhatsApp has no way to save or build "
         "a workflow or a code module. run_workflow can still start a published "
         "workflow, after the member taps Confirm (task 6820)."),
+    ("packages/acb_skills/acb_skills/studio_tools.py",
+     "This run cannot show a card, so it cannot do this"): (
+        "_FIRST_NO_CARD of the ask for an approval, the logo and the graphic "
+        f"of a Studio app. {_READS_ONLY} A hand-off to studio-builder is "
+        "refused. So this text never reaches WhatsApp. Finding: WhatsApp has "
+        "no way to ask for an approval of an app, or to make its logo or a "
+        "graphic."),
     ("packages/acb_skills/acb_skills/spreadsheets.py",
      "A spreadsheet cannot be sent on WhatsApp yet"): (
         "A second guard that no model call reaches today. A WhatsApp run with "

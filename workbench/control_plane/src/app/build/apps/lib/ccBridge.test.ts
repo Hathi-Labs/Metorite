@@ -898,6 +898,19 @@ describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
     expect(await codeOf(refuse({ method: "door.read", args: ["not a source"] }))).toBe("door_refused");
   });
 
+  // Follow-up of PR 5559. Mutation: drop `isConnectionFault` from `doorRefusal` -> the two 503 rows turn red.
+  it("keeps the sentence of a connection that is down, and the app itself stays runtime_busy", async () => {
+    const said = "The connection erp does not answer now, so try again later.";
+    for (const code of ["mcp_server_not_found", "mcp_cache_unavailable", "api_unavailable"]) {
+      const down = screenDispatcher({ door: quickDoor(async () => { throw new DoorReadError(said, 503, code); }), navigate: () => undefined });
+      await expect(down(READ), code).rejects.toMatchObject({ code: "door_refused", reason: said });
+    }
+    for (const code of [undefined, "catalog_unavailable"]) {
+      const busy = screenDispatcher({ door: quickDoor(async () => { throw new DoorReadError("This app is busy now.", 503, code); }), navigate: () => undefined });
+      expect(await codeOf(busy(READ))).toBe("runtime_busy");
+    }
+  });
+
   // L1a fix round, P1-2. Mutations, each turns a named case red:
   //   - drop the cap check of readQueue -> "caps the queue" and "a looping caller".
   //   - drop the abort listener of readQueue -> "a read that times out never runs".

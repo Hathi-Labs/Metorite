@@ -1,7 +1,8 @@
 """The company details that a quote or a proposal prints (OI-6a, task 7092).
 
 Spec: ``project-docs/specs/organization_identity.md`` §4a. One admin form holds
-the company, its premises, the payment details and the defaults.
+the company, its premises, the payment details, the defaults, the columns of a
+quote (OI-6b-1, task 7492) and the GSTIN that sells (OI-6b-4, task 7493).
 
 **The store.** The details live in the generic ``org_settings`` table under
 :data:`SETTING_KEY`. This module is the ONE module that names the key (fence:
@@ -98,6 +99,13 @@ class FieldSpec:
     max_chars: int
     #: The field keeps its line breaks.
     lines: bool = False
+    #: The one of these words that the field holds. The first is the default.
+    picks: tuple[str, ...] = ()
+
+    @property
+    def default(self) -> str:
+        """What the field holds when nobody set it."""
+        return self.picks[0] if self.picks else ""
 
 
 COMPANY_FIELDS = (
@@ -129,6 +137,21 @@ DEFAULTS_FIELDS = (
     FieldSpec("delivery_terms", "Delivery terms", 1000, lines=True),
     FieldSpec("signatory_name", "Name of the signatory", 120),
 )
+SHOW, HIDE = "show", "hide"
+#: The columns of a quote that an admin turns off. The other columns always print.
+#: :func:`_stored` writes the group only when a column is off.
+FORMAT_FIELDS = (
+    FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),
+    FieldSpec("unit", "Unit column", 4, picks=(SHOW, HIDE)),
+    FieldSpec("discount", "Discount column", 4, picks=(SHOW, HIDE)),
+)
+NO_GST, CHARGE_GST = "none", "gst"
+#: The tax of a quote. ⚠️ Only an admin turns GST on. ``seller_gstin`` names who sells:
+#: it is the GSTIN of the company or of one premises, so the row holds no second address.
+TAX_FIELDS = (
+    FieldSpec("mode", "GST on quotes", 4, picks=(NO_GST, CHARGE_GST)),
+    FieldSpec("seller_gstin", "GSTIN that sells", 15),
+)
 #: The one number field. It sits in ``defaults`` and it is an int or null.
 VALIDITY = FieldSpec("validity_days", "Validity", 3)
 
@@ -136,10 +159,15 @@ GROUPS: dict[str, tuple[FieldSpec, ...]] = {
     "company": COMPANY_FIELDS,
     "payment": PAYMENT_FIELDS,
     "defaults": DEFAULTS_FIELDS,
+    "format": FORMAT_FIELDS,
+    "tax": TAX_FIELDS,
 }
+#: The groups that came after OI-6a. ⚠️ An older process raises :class:`DetailsCorrupt`
+#: for a group that it does not know, so :func:`_stored` leaves a usual one out.
+_LATER = ("format", "tax")
 
 #: A code that a person can type with spaces, hyphens or small letters.
-_CODES = frozenset({"gstin", "pan", "ifsc"})
+_CODES = frozenset({"gstin", "pan", "ifsc", "seller_gstin"})
 _PAN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
 _IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
 
@@ -210,7 +238,7 @@ class DetailsStale(RuntimeError):
 
 def empty_doc() -> dict[str, Any]:
     """The document of an org that saved nothing."""
-    doc: dict[str, Any] = {g: {f.name: "" for f in fields} for g, fields in GROUPS.items()}
+    doc: dict[str, Any] = {g: {f.name: f.default for f in fields} for g, fields in GROUPS.items()}
     doc["defaults"][VALIDITY.name] = None
     doc["defaults"]["currency"] = DEFAULT_CURRENCY
     doc["premises"] = []
@@ -276,6 +304,8 @@ def _code_problem(spec: FieldSpec, value: str) -> str | None:
         return PAN_WORDS
     if spec.name == "ifsc" and not _IFSC.fullmatch(value):
         return IFSC_WORDS
+    if spec.picks and value not in spec.picks:
+        return "Choose " + " or ".join(spec.picks) + "."
     if spec.name == "currency" and value not in PRICE_CURRENCIES:
         return "Choose one of " + ", ".join(PRICE_CURRENCIES) + "."
     if spec.name == "state" and value not in STATE_NAME:
@@ -308,7 +338,7 @@ def _group(raw: Any, specs: tuple[FieldSpec, ...], path: str, problems: list[Fie
         value, words = clean_field(spec, raw[spec.name])
         if words is not None:
             problems.append(FieldProblem(f"{path}.{spec.name}", spec.label, words, row))
-        out[spec.name] = value
+        out[spec.name] = value or spec.default
     return out
 
 
@@ -321,6 +351,30 @@ def _state_problem(premises: Mapping[str, Any], path: str, row: int) -> FieldPro
     named = STATE_NAME[expected]
     words = (f"The GSTIN is for {named}. Choose {named}, or correct the GSTIN.")
     return FieldProblem(f"{path}.state", "State", words, row)
+
+
+PICK_SELLER = "Choose the GSTIN that sells."
+SELLER_GONE = ("No address of this form has this GSTIN now. Choose another one, or put "
+               "the address back.")
+
+
+SELLER_NO_ADDRESS = "The place with this GSTIN has no address. Type its address first."
+_SELLER = "tax.seller_gstin"
+
+
+def _tax_problem(doc: Mapping[str, Any]) -> FieldProblem | None:
+    """With GST on, the GSTIN that sells is one of this form, and its place has an
+    address to print. So nobody removes the premises that sells by mistake."""
+    seller = doc["tax"]["seller_gstin"]
+    if doc["tax"]["mode"] != CHARGE_GST:
+        return None
+    sells = [address for address, gstin in (
+        (doc["company"]["registered_address"], doc["company"]["gstin"]),
+        *((one["address"], one["gstin"]) for one in doc["premises"])) if gstin == seller]
+    if seller and any(sells):
+        return None
+    words = PICK_SELLER if not seller else SELLER_NO_ADDRESS if sells else SELLER_GONE
+    return FieldProblem(_SELLER, "GSTIN that sells", words)
 
 
 def clean_doc(raw: Any) -> dict[str, Any]:
@@ -364,6 +418,13 @@ def clean_doc(raw: Any) -> dict[str, Any]:
         if any(one.values()):
             premises.append(one)
     out["premises"] = premises
+    if out["tax"]["mode"] == NO_GST:
+        out["tax"]["seller_gstin"] = ""  # nobody sells with GST, so no old pick stays
+    # The form draws the pick only with GST on, and :func:`_tax_problem` is its whole rule.
+    problems = [p for p in problems if p.field != _SELLER]
+    wrong = _tax_problem(out)
+    if wrong is not None:
+        problems.append(wrong)
     if problems:
         raise DetailsInvalid(problems)
     return out
@@ -376,9 +437,11 @@ def _stored_group(raw: Any, specs: tuple[FieldSpec, ...], *, days: bool = False)
     names = {s.name for s in specs}
     if not isinstance(raw, dict) or set(raw) - names - ({VALIDITY.name} if days else set()):
         raise DetailsCorrupt("a stored group has another shape")
-    out = {name: raw.get(name, "") for name in (s.name for s in specs)}
+    out = {s.name: raw.get(s.name, s.default) for s in specs}
     if not all(isinstance(v, str) for v in out.values()):
         raise DetailsCorrupt("a stored field is not text")
+    if any(s.picks and out[s.name] not in s.picks for s in specs):
+        raise DetailsCorrupt("a stored field is not one of its words")
     return out
 
 
@@ -436,6 +499,13 @@ async def read_details(db: Any) -> Details:
     return _parse((await db.execute(text(_READ_SQL), {"key": SETTING_KEY})).first())
 
 
+def _stored(doc: Mapping[str, Any]) -> str:
+    """The JSON of the row. It leaves each group of :data:`_LATER` out while it holds
+    the usual values, so an older process can read the row after a rollback."""
+    usual = empty_doc()
+    return json.dumps({k: v for k, v in doc.items() if k not in _LATER or v != usual[k]})
+
+
 def _same_time(stored: str | None, expected: datetime) -> bool:
     """True when *stored* is the instant *expected*. It compares instants."""
     if stored is None:
@@ -453,7 +523,7 @@ async def save_details(db: Any, *, doc: dict[str, Any], by: str,
     row does not agree, :class:`DetailsStale` raises and nothing is written. A
     document that is equal to the stored one is not written. ⚠️ One caller:
     ``routes/document_details.py``."""
-    params = {"key": SETTING_KEY, "value": json.dumps(doc), "by": by}
+    params = {"key": SETTING_KEY, "value": _stored(doc), "by": by}
     if if_match is None:
         row = (await db.execute(text(_INSERT_SQL), params)).first()
         if row is None:  # a row exists, and this admin never saw it
@@ -479,11 +549,14 @@ def _saved(doc: dict[str, Any], row: Any) -> Details:
 async def printable_details(db: Any) -> dict[str, Any]:
     """The details that a document prints, for a route that makes a PDF. It adds
     ``state_name`` to each premises, and it leaves out who saved them. It raises
-    on a fault, so a document never prints with an empty bank by mistake.
+    on a fault, so a document never prints with an empty bank by mistake. It raises too
+    when the GSTIN that sells has no place, so a document never names another seller.
 
     ⚠️ In-process only. Never return this answer from an HTTP route: a member
     may make a quote, and only an admin reads the bank details on their own."""
     doc = (await read_details(db)).doc
+    if _tax_problem(doc) is not None:
+        raise DetailsCorrupt("the GSTIN that sells has no place in the stored details")
     premises = [{**one, "state_name": STATE_NAME.get(one["state"], "")}
                 for one in doc["premises"]]
     return {**doc, "premises": premises}

@@ -1,11 +1,13 @@
-"""The words for a read of a connected server in a Studio app (WS-STU CONN-1, task 7421): the ONE text.
+"""The words for a read of a connection of the company in a Studio app (WS-STU CONN-1, task 7421, and
+CONN-3, task 7440): the ONE text.
 
 The guide for an outside coding agent holds it: the playbook topic ``studio-app``, which is also the
 ``AGENTS.md`` of the kit. The file holds :data:`CONNECTION_MARKER`. ``acb_playbook.loader.parse_topic``
 puts :func:`connection_section` in its place only when its caller says so, and it drops the line for each
-other caller. So a reader that forgets the flag serves no word of it.
+other caller. So a reader that forgets the flag serves no word of it. The part on an "Add API"
+connection (:func:`api_section`) comes after it, only with *apis* too.
 
-Each caller asks ``studio_flags.connection_reads_on`` for its org: the kit route of the gateway
+Each caller asks ``studio_flags.connection_reads_on`` and ``studio_flags.api_reads_on`` for its org: the kit route of the gateway
 (``routes/agent_kit.py``) and the topic gate of the edge (``agent_edge/playbook_gate.py``). Fence:
 ``tests/unit/test_studio_outside_kit.py``.
 """
@@ -30,13 +32,32 @@ An app can read from an MCP server that the company added under Integrations. It
 8. The mock door has no connected server. Keep the code that shapes the answer apart, and test it with a sample answer."""
 
 
+_API_SECTION = """### Read from an API connection
+
+An app can also read from an API that the company added with "Add API" under Integrations. The rules of the part above hold here too. These points differ.
+
+1. Name the connection with `api:` and the operation with `integration:`. Here `acme` is the name of the connection:
+   `"connections": [{"name": "api:acme", "as": "org"}], "actions": [{"id": "read_orders", "uses": "integration:acme.list_orders"}]`
+2. Read it with the name of the operation: `const [answer] = await door.read({action: "integration:acme.list_orders", args: {page: "1"}})`. Send only the keys of its input schema, each as a text.
+3. The answer is one row, `{result, truncated}`, and `result` is the JSON of the API. Some lists come as a table, `{orders: {columns: [...], rows: [[...]]}}`. Match each value of a row with the column of the same position.
+4. The answer is never cut. When it is too large, `door.read` throws. So ask for fewer rows, and read the next page when the member asks.
+5. Each read is a new request to the API, and the API has a limit for each day. Never read one record at a time in a list.
+6. The list of actions shows each operation that you may name, with the keys that it takes. It shows no operation that changes data."""
+
+
+def api_section() -> str:
+    """The part "Read from an API connection" of the guide (CONN-3)."""
+    return _API_SECTION
+
+
 def connection_section() -> str:
     """The part "Read from a connected server" of the guide."""
     return _SECTION
 
 
-def put_section(body: str, connections: bool) -> str:
-    """*body* with the part in place of its marker, or with no marker and no blank line of it."""
+def put_section(body: str, connections: bool, apis: bool = False) -> str:
+    """*body* with the part in place of its marker, or with no marker and no blank line of it. *apis* adds
+    the part on an API connection. It does nothing without *connections*."""
     if connections:
-        return body.replace(CONNECTION_MARKER, connection_section())
+        return body.replace(CONNECTION_MARKER, connection_section() + (f"\n\n{api_section()}" if apis else ""))
     return body.replace(CONNECTION_MARKER + "\n\n", "").replace(CONNECTION_MARKER, "")
