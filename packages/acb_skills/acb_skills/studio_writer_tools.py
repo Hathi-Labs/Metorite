@@ -45,6 +45,8 @@ MAX_KEPT_SHOWN = 20
 MAX_WRITERS = 200
 MAX_WHO_CHARS = 320
 MAX_TITLE_NAME = 80
+#: The most words of one name that go to the directory, the longest first.
+MAX_NAME_WORDS = 4
 #: The caps of one answer of the directory (``routes/rooms.py``). At a cap, the answer can
 #: leave a match out, so a name is then never unique. A test reads both from the SQL.
 DIRECTORY_PEOPLE = 100
@@ -278,10 +280,14 @@ async def _by_name(entry: str, listed: frozenset[str] | None) -> Who:
     wanted = exact_words(entry)
     if not wanted:
         raise _Unclear(_NONE_NAME)
-    # The route finds one raw part of the text. A folded word can miss a name with an accent,
-    # so the longest word goes as the admin wrote it.
-    rows, full = await _directory(max(entry.split(), key=len))
-    fits = [w for w in rows if w.name and wanted <= exact_words(w.name)
+    # The route finds one raw part of the text, with each accent as written. So "diaz" misses
+    # "Díaz", and the other words of the name find that twin. The longest word alone says if the
+    # answer was full, because a short word such as "de" fills a page in a large company.
+    first, *more = sorted(dict.fromkeys(entry.split()), key=len, reverse=True)[:MAX_NAME_WORDS]
+    rows, full = await _directory(first)
+    for word in more:
+        rows += (await _directory(word))[0]
+    fits = [w for w in {w.subject: w for w in rows}.values() if w.name and wanted <= exact_words(w.name)
             and (listed is None or w.subject in listed)]
     if full:
         raise _Unclear(_TOO_MANY)

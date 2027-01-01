@@ -248,13 +248,16 @@ def test_r8_the_last_name_off_does_not_open_the_org(chat, monkeypatch) -> None:
     {"sandbox": SandboxScope(run_id="r", thread_id="t", phase="run")},
 ], ids=["agent", "run_agent", "sandbox"])
 def test_r8_an_agent_gets_404_on_each_write(chat, more: dict[str, Any]) -> None:
-    for act, who in (("add", (ANA,)), ("pause", ())):
+    for act, who in (("add", (ANA,)), ("pause", ()), ("resume", ())):
+        chat.more, chat.between = {}, None
+        if act == "resume":  # a person pauses first, so that the resume has something to do
+            assert _stored(chat.w, chat.w.a) is None and chat.w.audits == []
+            assert _do(chat, "pause")["ok"] is True
+        # The card is of a person. The write itself then comes from an agent.
         chat.between = lambda: chat.more.update(more)
-        chat.more = {}
-        # The card was of a person. The write itself then comes from an agent.
         out = _do(chat, act, *who)
-        assert out["status"] == 404 and _said(out) == wt._NO_SETTING, out
-    assert _stored(chat.w, chat.w.a) is None and chat.w.audits == []
+        assert out["ok"] is False and out["status"] == 404 and _said(out) == wt._NO_SETTING, out
+    assert _stored(chat.w, chat.w.a)["paused_at"] and len(chat.w.audits) == 1
 
 
 def test_r8_only_an_admin_and_only_a_studio_org(chat, monkeypatch) -> None:

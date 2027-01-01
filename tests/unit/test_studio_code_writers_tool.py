@@ -358,9 +358,18 @@ async def test_the_title_never_cuts_a_name(gw, card) -> None:
 
 async def test_an_accent_and_a_format_character_do_not_hide_a_name(gw, card) -> None:
     gw.people = [_person("Ana Díaz", "ana@acme.test"), _person("अनीता राव", "anita@acme.test")]
-    assert (await wt.studio_code_writers("add", ["ana diaz"]))["ok"] is False  # the directory misses it
+    # "diaz" misses "Díaz" in the directory, and "ana" finds it.
+    assert (await wt.studio_code_writers("add", ["diaz"]))["ok"] is False
     assert (await wt.studio_code_writers("add", ["DÍAZ ana", "अनीता"]))["ok"] is True
     assert gw.writes[0][2]["writers"][1:] == ["ana@acme.test", "anita@acme.test"]
+
+
+async def test_a_twin_with_an_accent_gives_choices(gw, card) -> None:
+    """Mutation: send the longest word alone -> one card for "Ana Diaz" -> red."""
+    gw.people = [_person("Ana Díaz", "ana1@acme.test"), _person("Ana Diaz", "ana2@acme.test")]
+    out = await wt.studio_code_writers("add", ["ana diaz"])
+    assert _said(out) == f"Entry 1: {wt._MANY}" and card.shown == [] and gw.writes == []
+    assert "ana1@acme.test" in out["choices"] and "ana2@acme.test" in out["choices"]
 
 
 async def test_a_412_is_not_tried_again(gw, card) -> None:
