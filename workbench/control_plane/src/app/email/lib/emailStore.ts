@@ -871,6 +871,12 @@ type WaitingSend = {
 let _waitingSends: WaitingSend[] = [];
 const newestWaiting = (): api.SendEmailParams | null =>
   _waitingSends[_waitingSends.length - 1]?.params ?? null;
+/** The send that still waits with this same mail. A second press of Send can
+ *  come before the page draws the closed composer, and that mail goes one time. */
+const waitingTwin = (p: api.SendEmailParams): WaitingSend | undefined =>
+  _waitingSends.find((w) => w.params.subject === p.subject
+    && w.params.bodyText === p.bodyText
+    && JSON.stringify(w.params) === JSON.stringify(p));
 /** Messages that did not go, that Drafts refused, and that an open composer
  *  hides. Each one opens when the composer closes, so its text is never lost. */
 const _unsavedSends: { params: api.SendEmailParams; reason: string }[] = [];
@@ -926,12 +932,13 @@ function reopenDefaults(p: api.SendEmailParams) {
 /** Say what became of a message that did not go. Another send that works reads
  *  the list, and a read clears `error`, so the notice keeps the words until the
  *  member closes it. A notice that is still open keeps its words too: each
- *  message has its own sentence, also when two have the same words. */
+ *  message has its own sentence, also when two have the same words. An error
+ *  of another act stays beside the notice. */
 function keepNotice(text: string): void {
   useEmailStore.setState((s) => {
     const open = s.sentDraftNotice;
     const all = open ? `${open} ${text}` : text;
-    return { error: all, sentDraftNotice: all };
+    return { error: s.error && s.error !== open ? s.error : all, sentDraftNotice: all };
   });
 }
 
@@ -2358,15 +2365,27 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       pendingSend: params,
       error: null,
     });
+    const twin = waitingTwin(params);
+    if (twin) {
+      // The mail waits already. Its Undo or its failure tells both callers.
+      const first = twin.onNotSent;
+      twin.onNotSent = () => {
+        first?.();
+        onNotSent?.();
+      };
+      set({ pendingSend: newestWaiting() });
+      return;
+    }
     const p = params;
-    const timer = setTimeout(async () => {
-      _waitingSends = _waitingSends.filter((w) => w.timer !== timer);
+    const wait = { params: p, onNotSent } as WaitingSend;
+    wait.timer = setTimeout(async () => {
+      _waitingSends = _waitingSends.filter((w) => w !== wait);
       set({ pendingSend: newestWaiting() });
       try {
         await api.sendEmail(p);
         get().fetchEmails(); // surface the sent item
       } catch (err: any) {
-        onNotSent?.();
+        wait.onNotSent?.();
         // The composer closed before the send, so a failure must give the
         // message back. Else the member's text is lost (UXD-2).
         const reason = err?.message || "Failed to send email";
@@ -2385,7 +2404,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
         await keepInDrafts(p, reason);
       }
     }, UNDO_SEND_MS);
-    _waitingSends.push({ params: p, onNotSent, timer });
+    _waitingSends.push(wait);
   },
 
   undoSend: () => {

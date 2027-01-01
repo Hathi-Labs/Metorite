@@ -92,12 +92,49 @@ describe("email-send-own-wait", () => {
     expect(sent()).toEqual(["Subject A", "Subject B", "Subject C"]);
   });
 
-  it("two sends of the same mail object are two mails", async () => {
-    const same = mail("A");
-    await store().sendEmail(same);
-    await store().sendEmail(same);
+  it("the same mail goes one time when Send runs again in its wait", async () => {
+    await store().sendEmail(mail("A"));
+    await vi.advanceTimersByTimeAsync(1000);
+    await store().sendEmail(mail("A"));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(sent()).toEqual(["Subject A"]);
+    expect(store().pendingSend).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(sent()).toEqual(["Subject A"]);
+  });
+
+  it("the same mail can go again after its wait", async () => {
+    await store().sendEmail(mail("A"));
+    await vi.runAllTimersAsync();
+    await store().sendEmail(mail("A"));
     await vi.runAllTimersAsync();
     expect(sent()).toEqual(["Subject A", "Subject A"]);
+  });
+
+  it("two mails that differ only in one address both go", async () => {
+    await store().sendEmail(mail("A"));
+    await store().sendEmail({ ...mail("A"), to: ["other@x.test"] });
+    await vi.runAllTimersAsync();
+    expect(sent()).toEqual(["Subject A", "Subject A"]);
+  });
+
+  it("one Undo takes back a mail whose Send ran two times", async () => {
+    const cards = [vi.fn(), vi.fn()];
+    await store().sendEmail(mail("A"), cards[0]);
+    await store().sendEmail(mail("A"), cards[1]);
+    store().undoSend();
+    await vi.runAllTimersAsync();
+    expect(sent()).toEqual([]);
+    for (const card of cards) expect(card).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failure of a mail whose Send ran two times tells both cards", async () => {
+    const cards = [vi.fn(), vi.fn()];
+    api.sendEmail.mockRejectedValueOnce(new Error("No for A"));
+    await store().sendEmail(mail("A"), cards[0]);
+    await store().sendEmail(mail("A"), cards[1]);
+    await vi.runAllTimersAsync();
+    for (const card of cards) expect(card).toHaveBeenCalledTimes(1);
   });
 
   it("Undo takes back the newest send only", async () => {
@@ -333,6 +370,33 @@ describe("a notice that is still open", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(store().composeOpen).toBe(true);
     expect(store().composeDefaults).toMatchObject({ subject: "Subject B", sendError: "No for B" });
+  });
+});
+
+describe("an open notice and the error of another act", () => {
+  /** Mail A fails while another message is open, so its notice stays open. */
+  const failA = async () => {
+    api.sendEmail.mockRejectedValueOnce(new Error("No for A"));
+    await store().sendEmail(mail("A"));
+    useEmailStore.setState({ composeOpen: true });
+    await vi.advanceTimersByTimeAsync(5000);
+  };
+
+  it("a new notice keeps an error that is not its own", async () => {
+    await failA();
+    await store().sendEmail(mail("B"));
+    useEmailStore.setState({ composeOpen: true, error: "Failed to snooze email" });
+    api.sendEmail.mockRejectedValueOnce(new Error("No for B"));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store().error).toBe("Failed to snooze email");
+    expect(store().sentDraftNotice).toContain("No for B.");
+  });
+
+  it("the page shows both, and not one behind the other", () => {
+    const page = readFileSync(
+      fileURLToPath(new URL("../page.tsx", import.meta.url)), { encoding: "utf-8" });
+    expect(page).toContain("new Set([sentDraftNotice, error])");
+    expect(page).not.toContain("{sentDraftNotice || error}");
   });
 });
 
