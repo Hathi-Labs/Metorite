@@ -301,7 +301,18 @@ export interface LensSession {
   pausedLimit?: PausedLimit;
   /** SW-64b: its agent did not read a steer in 10 minutes. Absent: none waits. */
   steerNotRead?: true;
+  /** MCAP-6d: it stopped with its machine, which is down. Its words say "Stopped" and not its state. Absent: it did not. */
+  stopped?: true;
 }
+
+/** MCAP-6d. The word of an agent that stopped with its machine. */
+export const STOPPED_WORD = "Stopped";
+
+/** The word of one session: its state, or "Stopped" with a machine that is down. */
+export const sessionWord = (s: Pick<LensSession, "state" | "stopped">): string => (s.stopped ? STOPPED_WORD : lensWord(s.state));
+
+/** True when *s* counts under *state*. One that stopped with its machine counts as stopped, and under no state. */
+export const inState = (s: Pick<LensSession, "state" | "stopped">, state: LensState): boolean => !s.stopped && s.state === state;
 
 /**
  * AMR-5b (§3.12.8, G8). An orchestrator whose run is outside the project. It is
@@ -636,11 +647,15 @@ export function personSessions(person: LensPerson): LensSession[] {
   return person.groups.flatMap(membersOf);
 }
 
-export type LensCounts = Record<LensState, number>;
+/** The sessions by state. `stopped`: those that stopped with their machine (MCAP-6d). Absent: none did. */
+export type LensCounts = Record<LensState, number> & { stopped?: number };
 
 export function countStates(sessions: readonly LensSession[]): LensCounts {
   const counts: LensCounts = { you: 0, failed: 0, working: 0, waiting: 0, idle: 0, done: 0 };
-  for (const s of sessions) counts[s.state] += 1;
+  for (const s of sessions) {
+    if (s.stopped) counts.stopped = (counts.stopped ?? 0) + 1;
+    else counts[s.state] += 1;
+  }
   return counts;
 }
 
@@ -715,11 +730,12 @@ export function waitedAgent(
 }
 
 /**
- * The wait fact of a map card (decision G1): "Needs you", "Waiting · CI ·
+ * The wait fact of a map card (decision G1): "Stopped" with its machine, "Needs you", "Waiting · CI ·
  * 25 min", the member that another session asks, or "Failed". `null` for a
  * session that waits on nothing. `inScope`: see `waitedAgent`.
  */
 export function cardFact(s: LensSession, nowMs: number, inScope?: ReadonlySet<string> | null): string | null {
+  if (s.stopped) return STOPPED_WORD;
   if (s.state === "you" || s.state === "failed") return lensWord(s.state);
   if (s.state !== "waiting") return null;
   if (s.askedOf) return s.askedOf;
@@ -746,8 +762,11 @@ export function machineWord(s: Pick<LensSession, "host">): string {
   return s.host ?? NOT_REPORTED;
 }
 
+/** "6 stopped": the agents that stopped with their machine. */
+export const stoppedCount = (n: number): string => `${n} ${STOPPED_WORD.toLowerCase()}`;
+
 /** "3 need you", "2 working": the counts of a person or an orchestrator, in words. */
-export function countWords(counts: LensCounts): Array<{ state: LensState; text: string }> {
+export function countWords(counts: LensCounts): Array<{ state: LensState | "stopped"; text: string }> {
   const words: Record<LensState, string> = {
     you: "need you",
     failed: "failed",
@@ -756,10 +775,11 @@ export function countWords(counts: LensCounts): Array<{ state: LensState; text: 
     idle: "idle",
     done: "done",
   };
-  return LENS_STATES.filter((s) => counts[s] > 0).map((s) => ({
+  const parts: Array<{ state: LensState | "stopped"; text: string }> = LENS_STATES.filter((s) => counts[s] > 0).map((s) => ({
     state: s,
     text: s === "you" && counts[s] === 1 ? "1 needs you" : `${counts[s]} ${words[s]}`,
   }));
+  return counts.stopped ? [...parts, { state: "stopped", text: stoppedCount(counts.stopped) }] : parts;
 }
 
 /** How many sessions of a list are not idle and not done. */

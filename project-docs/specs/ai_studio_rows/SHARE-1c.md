@@ -6,6 +6,8 @@ Gate: AGENT-SAFE. Each part names its own gate
 
 ## What
 
+🔨 **BUILT, dark (2027-01-01).** The four parts below are built.
+
 **The chat half of C8b (task 6552).** The audit of 2026-12-23 split this row in three, and the review of the first part added a fourth. Build from the parts, and not from this row.
 
 - [SHARE-1c-1](SHARE-1c-1.md): the door opens an ask and a spend for a member with a write role.

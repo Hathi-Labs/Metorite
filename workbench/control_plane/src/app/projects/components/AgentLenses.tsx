@@ -124,7 +124,7 @@ import {
   STATION_WORDS,
   type Topology,
 } from "../lib/agentMap";
-import { asideSessionIds, downMachines, downOf, downSessionIds, panelRows, seeTarget, withoutSessions } from "../lib/machineStates";
+import { asideSessionIds, downMachines, downOf, downSessionIds, markStopped, panelRows, seeTarget, withoutSessions } from "../lib/machineStates";
 import { type GraphNode, type OpenSubs, type WholeInput, ROOT_ID, drawnContextIds } from "../lib/agentGraph";
 import {
   type LensSession,
@@ -166,7 +166,7 @@ import { hasCapability } from "@/lib/access";
 import { ORG_WRITE_CAPABILITY } from "@/app/settings/agents/guidance";
 import { MachineDownLine } from "./MachineDown";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
-import { type AgentMachine, MACHINES_BUTTON, limitsOfSessions, machinesButtonText } from "../lib/agentMachines";
+import { type AgentMachine, MACHINES_BUTTON, limitsOfSessions, machinesButtonTip } from "../lib/agentMachines";
 import { FOLDS_INLINE, SWITCH_INLINE, TIGHT_PAD, ToolbarMore } from "./AgentToolbarMore";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
@@ -483,14 +483,16 @@ export function AgentLenses({
   const treeFailed = treeOn && read.kind === "ready" && read.treeFailed === true;
   /** The map of the last choice, drawn while the read of the new one loads. */
   const stale = read.kind === "ready" && read.stale === true;
-  const model = useMemo(
+  const plain = useMemo(
     () => (shown ? buildLensModel(shown, questions.byRun, { email: me, labels: personLabels }) : null),
     [shown, questions.byRun, me, personLabels],
   );
   /** MCAP-6b: the machines that went down with work on them, and the sessions on each. None while the flag is off. */
   const machineStates = map?.machines;
   const down = useMemo(() => downMachines(machineStates), [machineStates]);
-  const downIds = useMemo(() => downSessionIds(machineStates, model?.sessions ?? []), [machineStates, model]);
+  const downIds = useMemo(() => downSessionIds(machineStates, plain?.sessions ?? []), [machineStates, plain]);
+  /** MCAP-6d: the agents that stopped with a machine say "Stopped", and each count holds them as stopped. */
+  const model = useMemo(() => (plain ? markStopped(plain, downIds) : null), [plain, downIds]);
   const asideIds = useMemo(() => asideSessionIds(machineStates, model?.sessions ?? []), [machineStates, model]);
   const mutedIds = useMemo(() => new Set([...downIds, ...asideIds]), [downIds, asideIds]);
   /** The map with no agent of a machine that nobody uses: the phone and the counts of the strip read it. */
@@ -1078,8 +1080,9 @@ export function AgentLenses({
   const pickedMachine =
     machines.read.kind === "ready" ? (machines.read.data.machines.find((m) => m.connection_id === machineId) ?? null) : null;
   // MCAP-6b: a machine that nobody uses is not in the count.
-  const machinesCount =
-    machines.read.kind === "ready" ? panelRows(machines.read.data.machines, machines.read.data.states).shown.length : null;
+  const panelShown = machines.read.kind === "ready" ? panelRows(machines.read.data.machines, machines.read.data.states).shown : null;
+  const machinesCount = panelShown?.length ?? null;
+  const machinesTipText = machinesButtonTip(machinesCount, panelShown?.filter((r) => r.state?.state === "resting").length ?? 0);
   const idleWork = machines.read.kind === "ready" ? idleWorkTotal(machines.read.data.machines) : null;
   const pickMachine = (m: AgentMachine) => {
     setMachineId(m.connection_id);
@@ -1094,8 +1097,8 @@ export function AgentLenses({
       variant="secondary"
       size="sm"
       icon="Server"
-      aria-label={machinesButtonText(machinesCount)}
-      title={machinesButtonText(machinesCount)}
+      aria-label={machinesTipText}
+      title={machinesTipText}
       selected={machinesOpen}
       className={TIGHT_PAD}
       data-agent-machines-button=""

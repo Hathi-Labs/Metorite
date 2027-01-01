@@ -281,3 +281,55 @@ def test_ch_team_2a_only_the_email_adapter_names_the_plain_sibling_send() -> Non
                and "send_plain_to_many_as_owner" in _names(path)}
     assert callers == {"team_channels/email_adapter.py"}
     assert not any(n.startswith("gateway.routes.email") for n in _names(_PACKAGE / "adapters.py"))
+
+
+def _functions(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [n for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def _call_lines(node: ast.AST, name: str) -> list[int]:
+    return [n.lineno for n in ast.walk(node) if isinstance(n, ast.Call)
+            and name in (getattr(n.func, "id", None), getattr(n.func, "attr", None))]
+
+
+def test_em_t4a_4d_one_caller_finishes_a_send_and_one_adapter_makes_it() -> None:
+    """EM-T4a-4 slice 4d: ``finish_send`` is the second half of the one way
+    out. Only ``channel_post._deliver`` calls it, and only the email adapter
+    makes a ``ReadySend``."""
+    found: dict[str, set[tuple[str, str]]] = {"finish_send": set(), "ReadySend": set()}
+    for path in sorted(_GATEWAY.rglob("*.py")):
+        if not may_hold(path.read_text(encoding="utf-8"), ("finish_send", "ReadySend")):
+            continue
+        for fn in _functions(path):
+            for name, where in found.items():
+                if _call_lines(fn, name):
+                    where.add((path.relative_to(_GATEWAY).as_posix(), fn.name))
+    assert found == {
+        "finish_send": {("routes/workflows/channel_post.py", "_deliver")},
+        "ReadySend": {("team_channels/email_adapter.py", "deliver_checked")}}
+
+
+def test_em_t4a_4d_the_send_runs_after_the_session_of_the_checks() -> None:
+    """The call of ``finish_send`` is in no ``async with`` of ``_deliver``,
+    and it comes after the one that holds ``send_to_channel``."""
+    path = _GATEWAY / "routes" / "workflows" / "channel_post.py"
+    [fn] = [f for f in _functions(path) if f.name == "_deliver"]
+    blocks = [n for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)]
+    assert [bool(_call_lines(b, "send_to_channel")) for b in blocks] == [True]
+    assert not any(_call_lines(b, "finish_send") for b in blocks)
+    [finish] = _call_lines(fn, "finish_send")
+    assert finish > (blocks[0].end_lineno or 0)
+
+
+def test_em_t4a_4d_the_email_adapter_never_reads_as_sent_before_the_send() -> None:
+    """None from ``deliver_checked`` means that the message went. So each
+    return of the email adapter is a ``ReadySend``, and the last statement is
+    that return."""
+    [fn] = [f for f in _functions(_PACKAGE / "email_adapter.py") if f.name == "deliver_checked"]
+    inner = {id(n) for f in ast.walk(fn) if f is not fn
+             and isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in ast.walk(f)}
+    returns = [n for n in ast.walk(fn) if isinstance(n, ast.Return) and id(n) not in inner]
+    assert returns == [fn.body[-1]]
+    value = returns[0].value
+    assert isinstance(value, ast.Call) and getattr(value.func, "id", None) == "ReadySend"

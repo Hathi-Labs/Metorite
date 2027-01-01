@@ -2116,12 +2116,12 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 |---|---|---|---|---|
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
-| **SHARE-1c** | open, four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-1c** | 🔨 BUILT, dark (2027-01-01), four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
 | **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
-| **SHARE-1c-3** | open, 1c-3b is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-3** | 🔨 BUILT, dark (2027-01-01, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1c-3a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-31, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3a.md) |
-| **SHARE-1c-3b** | open, after 1c-3a (task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3b.md) |
+| **SHARE-1c-3b** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` and its pack (2027-01-01, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3b.md) |
 | **SHARE-1c-4** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 7267) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-4.md) |
 | **SHARE-1c-5** | 🔨 BUILT, dark behind `STUDIO_SHARED_TEXT_ASK_ORGS` (2026-12-31, task 7316) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-5.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |

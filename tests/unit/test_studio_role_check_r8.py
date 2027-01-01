@@ -177,7 +177,7 @@ def test_r8_the_answer_of_one_give(rworld) -> None:
                    "message": None}],
         "people": [{**row, "changes": True, "guest": False, "in_scope": True, "core": False,
                     "roles": [EDITOR, "rep"], "roles_wide": [EDITOR], "reach": reach}],
-        "reveals": {}, "core": False, "changed": [],
+        "reveals": {}, "reads_apps": False, "core": False, "changed": [],
         "can": {
             "rep": {"visit": {"verbs": ["list", "create", "delete"], "closed": ["cost"],
                               "unread": ["cost"], "no_new": [], "changed": None, "where": "who"},
@@ -291,7 +291,7 @@ def test_r8_two_subjects_of_one_name_give_choices(rworld) -> None:
         ("person", "Ana Sales"), ("team", "Sales")]
     for got in (two, mixed, late):
         assert got["people"] == [] and got["changes"] is False
-        for key in ("role_map", "roles_hash", "app_name", "reveals", *role_facts.KEYS):
+        for key in ("role_map", "roles_hash", "app_name", "reveals", "reads_apps", *role_facts.KEYS):
             assert got[key] is None, key
     assert [p["subject"] for p in exact["people"]] == [CAT] and exact["roles_hash"]
 
@@ -583,7 +583,7 @@ def test_r8_the_hash_holds_each_part_that_the_docstring_names(rworld, monkeypatc
     assert got["reveals"] and got["dropped"] and got["scope_name"] == "Sales"
     assert seen == [{**{k: got[k] for k in (
         "package_id", "act", "role", "scope", "scope_name", "version", "paused", "map_hash", "dropped",
-        "app_name", "reveals", "people", "core", "changed")}, "can": got["can"]["lead"]}]
+        "app_name", "reveals", "reads_apps", "people", "core", "changed")}, "can": got["can"]["lead"]}]
 
 
 def test_r8_the_act_the_role_the_scope_and_the_order(rworld) -> None:
@@ -631,6 +631,33 @@ def test_r8_a_save_from_an_old_card_writes_nothing(rworld, move: str) -> None:
     now, (status, got), again, card = _run(w, go)
     assert status == 409 and got["code"] == "roles_changed" and _stored(w, w.pid) == now
     assert again["roles_hash"] != card["roles_hash"]
+
+
+def test_r8_a_save_reads_the_map_under_its_two_locks(rworld) -> None:
+    """A finding of the verifier of 1c-3a. The save compares ``based_on`` with a map that it
+    read after the org lock and with the row lock, so no other save can come between. Mutation:
+    read with ``_ROLE_MAP_SQL``, or read before ``_lock_org``."""
+    w = rworld
+    seen: list[str] = []
+
+    async def go() -> None:
+        async with tenant_session(w.a) as db:
+            iid = await store.private_install_id(db, app_id=w.pid, member=OWEN)
+            run = db.execute
+
+            async def execute(sql: Any, *a: Any, **k: Any) -> Any:
+                seen.append(str(sql))
+                return await run(sql, *a, **k)
+
+            db.execute = execute
+            await store.set_role_map(db, install_id=iid, role_map={"rep": [ANA]})
+
+    _run(w, go)
+    lock, save = seen.index(store._LOCK_SQL), seen.index(store._SET_ROLE_MAP_SQL)
+    reads = [n for n, sql in enumerate(seen) if "package_install.role_map" in sql]
+    assert lock < reads[0] < save, seen
+    assert seen[reads[0]] == store._ROLE_MAP_LOCK_SQL and store._ROLE_MAP_LOCK_SQL.endswith(
+        "FOR UPDATE OF package_install")
 
 
 # ── Who reads, and what leaves ─────────────────────────────────────────────

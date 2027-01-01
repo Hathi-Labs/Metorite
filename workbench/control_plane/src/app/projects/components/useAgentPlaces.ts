@@ -104,7 +104,9 @@ interface Read extends Answer {
 /** The newer of the two for the screen. An answer of another task goes. */
 const newer = (held: Read | null, next: Read): Read => (held?.key === next.key && held.nr > next.nr ? held : next);
 
-const stands = (read: Read, key: string): boolean => read.key === key || !readyMode(read.rows.connections);
+/** A failed read holds no list, so it says nothing about another task (task 7427). */
+const stands = (read: Read, key: string): boolean =>
+  read.key === key || (!read.failed && !readyMode(read.rows.connections));
 
 /** The places for *taskId*. `reread` reads at once, gives the new places back, and throws on a failure. */
 export function useAgentPlaces(

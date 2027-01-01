@@ -203,7 +203,7 @@ DETAILS_UNREAD_TEXT = "We could not read your company details. Nothing was downl
 SELLER_GONE_TEXT = ("The GSTIN that sells has no address in your company details. Nothing was "
                     "downloaded. An admin corrects it in Settings, Organization, Company details.")
 #: The form does not open for these, and a second try gives the same answer.
-DETAILS_CORRUPT_TEXT = ("This version of Metorite cannot read your company details. Nothing was "
+DETAILS_CORRUPT_TEXT = ("This version of the app cannot read your company details. Nothing was "
                         "downloaded. Contact support.")
 
 
