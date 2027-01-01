@@ -4443,8 +4443,8 @@ in each direction: the own id, an id of the other organization, and an id that e
 4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.
 5. A sweep that the time limit cuts fails.
 6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
-7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route that names no organization in its SQL reads LEAK. With RLS
-   on again it reads ISOLATED.
+7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route reads LEAK when its read of that table names
+   no organization. With RLS on again it reads ISOLATED.
 
 **Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
 `scripts/dev_db.sh`. A skip is not a pass.

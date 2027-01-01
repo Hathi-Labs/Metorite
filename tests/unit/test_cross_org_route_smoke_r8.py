@@ -122,7 +122,7 @@ MUST_PROVE = ("/observability/runs", "/observability/avatars",
               "/email/accounts", "/tasks/settings", "/projects/tasks",
               "/projects/assigned-to-me",
               "/crm/leads", "/crm/contacts", "/crm/organizations", "/crm/deals",
-              "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/reports/pipeline",
+              "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home",
               "/crm/export/leads.csv", "/crm/export/contacts.csv",
               "/crm/export/organizations.csv", "/crm/export/deals.csv")
 
@@ -285,6 +285,7 @@ class Org:
         self.model = f"xorg-model-{tag}"
         self.person = f"xorg-person-{tag}"
         self.crm = f"xorg-crm-{tag}"
+        self.stage = f"xorg-stage-{tag}"
         rows = ("project", "task", "person", "own box", "trap box", "trap deal", *CRM_ROWS)
         self.row = {name: str(uuid.uuid4()) for name in rows}
 
@@ -308,8 +309,9 @@ class Org:
 
     def secrets(self) -> list[str]:
         """What the other organization must never see. The address of the owner is
-        not here: a trap row of the other organization names it on purpose."""
-        return [*self.seeded(), self.id, self.slug]
+        not here: a trap row of the other organization names it on purpose. The name
+        of a stage is no proof of its own, because a board without a deal shows it."""
+        return [*self.seeded(), self.id, self.slug, self.stage]
 
 
 def _seed(c, org: Org, other: Org) -> None:
@@ -375,7 +377,7 @@ def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
     lead_status, deal_status, tag = (str(uuid.uuid4()) for _ in range(3))
     for table, status in (("crm_lead_statuses", lead_status), ("crm_deal_statuses", deal_status)):
         put(f"INSERT INTO {table} (id, name, type, position, organization_id) VALUES "
-            "(CAST(:i AS uuid), :n, 'open', 90, CAST(:o AS uuid))", i=status, n=name)
+            "(CAST(:i AS uuid), :n, 'open', 90, CAST(:o AS uuid))", i=status, n=org.stage)
     put("INSERT INTO crm_companies (id, name, owner_email, organization_id) VALUES "
         "(CAST(:i AS uuid), :n, :e, CAST(:o AS uuid))", i=row["company"], n=name, e=org.email)
     put("INSERT INTO crm_contacts (id, first_name, company_id, owner_email, organization_id) "
@@ -504,12 +506,13 @@ def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
 
 
 def _open_the_crm(mp: pytest.MonkeyPatch) -> None:
-    """Each CRM flag on for each organization, in this process only. A flag of the
-    mirror or the cutover stays off: both need an outside CRM."""
+    """Each flag of a CRM page on for each organization, in this process only. A flag
+    of the mirror or the cutover stays off: both need an outside CRM."""
     settings = get_settings()
     mp.setattr(settings, "crm_enabled", True)
     for name in type(settings).model_fields:
-        if re.fullmatch(r"crm_\w*orgs", name) and not re.search("mirror|cutover", name):
+        if (re.fullmatch(r"(crm_\w*|company_map_|semantic_model_|app_home_)orgs", name)
+                and not re.search("mirror|cutover", name)):
             mp.setattr(settings, name, "*")
 
 
@@ -831,8 +834,8 @@ def test_a_table_without_rls_shows_as_a_leak(gateway, world):
     ("crm_contacts", "/crm/contacts/{record_id}"),
 ])
 def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
-    """The red proof for the routes with an id. The SQL of these routes names no
-    organization, so RLS is their only wall."""
+    """The red proof for the routes with an id. The read of each table here names
+    no organization, so RLS is its only wall."""
     def look() -> str:
         asks = _asks_by_id(world, path)
         got = _ask(gateway, world, [(o, p) for o, p, _ in asks])
