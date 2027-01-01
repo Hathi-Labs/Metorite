@@ -103,6 +103,15 @@ _GONE_SQL = (
 )
 
 
+#: The active members who can get a push, in lower case (NDG-5).
+_MEMBERS_SQL = (
+    "SELECT DISTINCT lower(p.member_email) AS member FROM push_subscriptions p "
+    "JOIN app_user u ON u.organization_id = p.organization_id "
+    "AND lower(u.email) = lower(p.member_email) AND u.status = 'active' "
+    f"WHERE p.organization_id = {_BOUND_ORG} ORDER BY 1"
+)
+
+
 @dataclass(frozen=True)
 class Subscription:
     """One device, as ``PushSubscription.toJSON()`` gives it."""
@@ -160,6 +169,12 @@ async def remove(org: str, member: str, endpoint: str) -> bool:
     async with tenant_session(org) as db:
         result: Any = await db.execute(text(_REMOVE_SQL), {"m": member, "e": endpoint})
     return bool(getattr(result, "rowcount", 0))
+
+
+async def members_with_device(org: str) -> list[str]:
+    """The active members of *org* with one device or more, in lower case."""
+    async with tenant_session(org) as db:
+        return [str(m) for m in (await db.execute(text(_MEMBERS_SQL))).scalars()]
 
 
 async def devices(org: str, member: str) -> list[Device]:

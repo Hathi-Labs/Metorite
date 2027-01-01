@@ -26,6 +26,10 @@ This module is the ONE reader of the ``REACH_*`` settings, and of
   (NDG-6, ``proactive_reach.md`` §19.4), or ``*`` for each org. Empty allows
   none. No other ``REACH_*`` switch gates it, because a pause also holds a web
   push.
+* ``REACH_CARD_PUSH_ORGS`` — the organization ids whose interrupt cards send a
+  web push (NDG-5, ``proactive_reach.md`` §19.1), or ``*`` for each org. Empty
+  allows none. No other ``REACH_*`` switch gates it, because it sends nothing on
+  WhatsApp.
 * ``REACH_SETTINGS_ORGS`` — the organization ids whose members can change how
   Reach reaches them (WN-2, §20.4), or ``*`` for each org. Empty allows none.
   A stored setting binds without it.
@@ -68,6 +72,20 @@ def pause_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse(str(getattr(get_settings(), "reach_pause_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def card_push_orgs() -> frozenset[str]:
+    """The organization ids in ``REACH_CARD_PUSH_ORGS``. ``*`` stays in the set."""
+    return _parse(str(getattr(get_settings(), "reach_card_push_orgs", "") or ""))
+
+
+def card_push_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_CARD_PUSH_ORGS`` holds the org, or holds ``*``. Default
+    OFF, and no org answers False. The org comes from the session or the loop."""
+    if not organization_id:
+        return False
+    listed = card_push_orgs()
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
