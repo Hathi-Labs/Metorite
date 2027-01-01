@@ -321,7 +321,7 @@ def _allowed(workflows: bool) -> frozenset[str]:
                                           "studio-look", "studio-logo", "studio-art", "studio-history",
                                           "studio-people",
                                           "agent-registry",
-                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
                                           *tp.CRM_SETUP_PACKS}
     if workflows:
         return every

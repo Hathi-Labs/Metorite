@@ -2114,12 +2114,14 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1c** | open, four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
 | **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
-| **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-3** | open, 1c-3b is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-3a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-31, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3a.md) |
+| **SHARE-1c-3b** | open, after 1c-3a (task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3b.md) |
 | **SHARE-1c-4** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 7267) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-4.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
-| **SHARE-1g** | open, 1g-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
+| **SHARE-1g** | 🔨 BUILT, two parts, dark (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
 | **SHARE-1g-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-1.md) |
 | **SHARE-1g-2** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-2.md) |
 | **SHARE-1h** | 🔨 BUILT, no flag (2026-12-25, task 6780) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1h.md) |
@@ -2127,9 +2129,9 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
 | **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
 | **SHARE-2c** | 🔨 BUILT, dark (2c-2d: 2026-12-28, task 6729) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
-| **SHARE-3a** | open, 3a-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3a** | open, the owner preview of 3a-2, 3a-4 and 3a-5 are left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
-| **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
+| **SHARE-3a-2** | open, three parts BUILT, the owner preview is left (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
 | **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
 | **SHARE-3a-2e** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-31, task 7211) | STANDARD | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2e.md) |
@@ -2485,7 +2487,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
 | **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
-| **BRAIN-12** | open, 12a and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30, tasks 6846 and 7258) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
+| **BRAIN-12** | open, 12a, 12b and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 

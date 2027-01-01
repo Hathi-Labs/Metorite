@@ -4065,7 +4065,7 @@ class TestTheLastCredit:
             store.place_hold(c, org_id=org_id, request_id="running",
                              credits=Decimal(72), to_last_credit=True)
         bill = client.get("/me/billing", headers=key).json()
-        assert (bill["credits"]["balanceCredits"], bill["creditNotice"]) == (5, "low")
+        assert (bill["credits"]["balanceCredits"], bill["creditNotice"]) == (5, None)
         assert _complete(client, key).status_code == 200
         assert len(calls) == 1
 

@@ -1891,7 +1891,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "to load when a turn asks about the agents of the organization. Each tool "
             "calls the routes as the member. The tools change the skills, the display "
             "name and the avatar of an agent, and register, pull or remove an agent, each "
-            "on one card. They reject, clear for a new try, delete or dismiss a row of "
+            "on one card. One tool sets a machine aside, on one card. They reject, clear for a new try, delete or dismiss a row of "
             "the self-mutation queue, each on one card. No tool approves a commit or reads "
             "a diff. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
@@ -1907,6 +1907,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",
+            "agent_registry_set_machine_in_use",
             "agent_registry_register",
             "agent_registry_pull",
             "agent_registry_remove",
@@ -2008,6 +2009,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_change_price",
             "crm_list_prices",
             "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX 10g-4 (task 7297): the two tools of the quotes of a deal. A dark pack, as
+    # ``crm-prices`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_QUOTES_ORGS, CRM_PRICES_ORGS
+    # and CRM_PRODUCTS_ORGS that already has ``crm-records``.
+    "crm-quotes": {
+        "label": "CRM quotes",
+        "summary": "See if a deal has a quote, and make a draft quote for it.",
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the quotes of a deal. One "
+            "reads them. One makes a draft from products and quantities, with the "
+            "prices of the CRM, and it asks the member first. A run loads a pack only "
+            "where tool packs are on, and this one only for a company on the quotes "
+            "switch."
+        ),
+        "tools": (
+            "crm_deal_quotes",
+            "crm_make_quote",
         ),
         "owner": "crm-assistant",
         "core": False,

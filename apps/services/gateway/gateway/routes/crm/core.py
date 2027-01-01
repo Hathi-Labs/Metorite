@@ -3249,6 +3249,7 @@ async def assert_writable(
     db: Any, organization_id: str | None, entity: Any,
     fields: dict[str, Any] | None = None, *,
     row: Any = None, record_id: str | None = None, creating: bool = False,
+    lock: bool = True,
 ) -> None:
     """Refuse a native write to data that a provider owns (CRM-Z6, Mirror mode).
 
@@ -3273,6 +3274,8 @@ async def assert_writable(
 
     It reads the mode ``FOR SHARE`` (CRM-Z10b), so the write that follows
     holds the mode until it commits, and the switch to Native waits for it.
+    ⚠️ ``lock=False`` is for a session that writes nothing. The session that writes
+    calls it again with the lock (``quotes.quote_pdf`` and ``quotes._issue``).
     """
     table = getattr(entity, "table", entity)
     guarded = (
@@ -3282,7 +3285,7 @@ async def assert_writable(
         or table in MIRROR_NATIVE_ONLY
         or table == CRM_QUOTES
     )
-    if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
+    if not guarded or not await is_mirror_mode(db, organization_id, lock=lock):
         return
     if table == CRM_QUOTES:
         raise _conflict(
@@ -4237,6 +4240,9 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_lead_assign_rules",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
+    # BRAIN-12b (task 7256): the ids of its old merges. ⚠️ After the bin, as the cleanup
+    # locks them. In the other order, a cleanup leaves new pairs behind.
+    "crm_merged_ids",
     # CRX 9c (task 6151): a target names the pipelines and the owners of the old
     # setup. A start over starts a new plan too.
     "crm_targets",

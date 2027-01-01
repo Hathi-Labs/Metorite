@@ -42,6 +42,9 @@ const src = (rel: string) => readFileSync(join(__dirname, "../..", rel), "utf8")
 describe("where each act lands (task 7135)", () => {
   it("opens the new-project form, not the Projects page", () => {
     expect(STEP_COPY.first_project.href).toBe(NEW_PROJECT_HREF);
+    // Task 7399: the row that opens makes a space, so the words of the step say so.
+    expect(STEP_COPY.first_project.act).toBe("New space");
+    expect(`${STEP_COPY.first_project.title} ${STEP_COPY.first_project.why}`).toMatch(/first space.*A space/);
     expect(src("app/projects/page.tsx")).toContain('id="new-project"');
   });
   it("opens the Branding tab for the logo", () => {
