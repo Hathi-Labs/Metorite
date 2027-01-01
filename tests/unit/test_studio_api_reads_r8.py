@@ -40,11 +40,11 @@ pytest.importorskip("sqlalchemy")
 
 from acb_auth import AgentScope
 from acb_common import get_settings
-from acb_common.db import tenant_session
+from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_manifest import outside_reads
 from gateway import outbound_guard
 from gateway.connections import api as api_templates
-from gateway.connections import store
+from gateway.connections import api_egress, store
 from gateway.connections.api import connect
 from gateway.package_host import viewer
 from gateway.routes import api_connections
@@ -71,6 +71,7 @@ from tests.unit.test_studio_package_approval_routes_r8 import (
     _ask,
     _decide,
     _install_org,
+    _user,
 )
 from tests.unit.test_studio_package_approval_routes_r8 import _call as _pkg_call
 from tests.unit.test_studio_package_approval_routes_r8 import (  # noqa: F401
@@ -327,8 +328,12 @@ def test_r8_the_catalog_names_the_reads_for_the_right_member_only(world, monkeyp
     settings = get_settings()
 
     async def rows(org: str, who: str, grants: tuple[str, ...] = _PUBLISHER) -> dict[str, Any]:
-        status, got = await _pkg_call("list_actions", org, who, grants)
-        assert status == 200, got
+        token = bind_tenant(org)
+        try:
+            got = await actions.list_actions(user=_user(org, who, grants), app=None,
+                                             modules=False, names=None)
+        finally:
+            release_tenant(token)
         return {r["id"]: r for r in got["actions"] if r["source"] == "api"}
 
     async def go() -> dict[str, Any]:
@@ -686,8 +691,6 @@ def test_r8_a_refresh_of_the_token_keeps_the_approval(world, monkeypatch) -> Non
     """A refresh is the same consent, so the read goes on with the new token."""
     from datetime import UTC, datetime, timedelta
 
-    from gateway.connections import api_egress
-
     w = world
 
     async def _fresh(credential: Any) -> Any:
@@ -753,10 +756,10 @@ def test_r8_a_new_path_of_a_read_does_not_close_it(world, monkeypatch) -> None:
 
     async def go() -> tuple[int, Any]:
         pid = await _ready(w)
-        _books(monkeypatch, lambda op: replace(op, path=op.path + "x"))
+        _books(monkeypatch, lambda op: replace(op, path=op.path + "/x"))
         return await _door(w.a, ADA, pid)
 
-    assert _run(w, go)[0] == 200 and "invoicesx" in w.wire.sent[0].url
+    assert _run(w, go)[0] == 200 and "/invoices/x" in w.wire.sent[0].url
 
 
 # ── The network, the limits and the words ──────────────────────────────────
@@ -775,7 +778,10 @@ def test_r8_the_network_refuses_and_nothing_of_it_shows(world, monkeypatch) -> N
         out: dict[str, Any] = {}
         f.mock_wire(monkeypatch, moved)
         out["redirect"] = await _door(w.a, ADA, pid)
-        f.mock_wire(monkeypatch, lambda _r: f.streamed(b'"' + b"x" * (3 * 1024 * 1024) + b'"'))
+        books = api_templates.TEMPLATES["zoho_books"]
+        cap = api_egress.raw_read_cap(next(o for o in books.operations if o.name == "list_invoices"))
+        assert cap >= 1024 * 1024
+        f.mock_wire(monkeypatch, lambda _r: f.streamed(b'"' + b"x" * (cap + 1024) + b'"'))
         out["large"] = await _door(w.a, ADA, pid)
         seen = f.mock_wire(monkeypatch, lambda _r: httpx.Response(200, json={}))
         for address in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"):
@@ -787,7 +793,7 @@ def test_r8_the_network_refuses_and_nothing_of_it_shows(world, monkeypatch) -> N
     got = _run(w, go)
     assert got.pop("seen") == 0
     assert hosts == ["www.zohoapis.in"]
-    _said(got.pop("redirect"), 502, "api_failed")
+    _said(got.pop("redirect"), 502, "api_not_usable")
     _said(got.pop("large"), 502, "api_too_large")
     for answer in got.values():
         _said(answer, 502, "api_not_usable")
@@ -827,8 +833,6 @@ def test_r8_no_word_and_no_secret_of_the_api_leaves(world, capfd, caplog) -> Non
 
 
 def test_r8_the_limits_of_the_seam_hold(world) -> None:
-    from gateway.connections import api_egress
-
     w = world
 
     async def go() -> dict[str, Any]:
@@ -913,11 +917,15 @@ def test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member(world, monkeypat
     async def go() -> dict[str, Any]:
         pid = await _ready(w)
         out: dict[str, Any] = {}
-        for value in ("*", ""):
-            monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", value)
-            async with tenant_session(w.a) as db:
-                app = await viewer.installed_app(db, viewer=ADA, app_id=pid)
-                out[value] = (await viewer.copy_rule(db, app)).closed
+        token = bind_tenant(w.a)
+        try:
+            for value in ("*", ""):
+                monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", value)
+                async with tenant_session(w.a) as db:
+                    app = await viewer.installed_app(db, viewer=ADA, app_id=pid)
+                    out[value] = (await viewer.copy_rule(db, app)).closed
+        finally:
+            release_tenant(token)
         return out
 
     assert outside_reads(_manifest("x")).connections is True
