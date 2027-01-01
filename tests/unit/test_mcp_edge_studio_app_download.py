@@ -452,8 +452,13 @@ def test_d5_a_stop_of_the_command_leaves_no_folder(served, tmp_path, shell, kind
     served.wait.clear()
     served.length = 100
     command = tools._pull_commands("mzl_link", FOLDER, served.url)["curl"]
-    run = subprocess.Popen([shell, "-c", command], cwd=tmp_path, start_new_session=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Under nohup the child inherits an ignored signal, and a shell cannot trap one.
+    before = signal.signal(kind, signal.SIG_DFL)
+    try:
+        run = subprocess.Popen([shell, "-c", command], cwd=tmp_path, start_new_session=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        signal.signal(kind, before)
     try:
         ends = time.monotonic() + 15
         while not served.seen and time.monotonic() < ends:

@@ -10520,7 +10520,7 @@ TEXT_PULL_PATH = "A path of this draft is not safe to unpack, so there is no zip
 #: edit, and an old file in it would go back into the draft with the next zip.
 PULL_FOLDER_STOP = (
     "{folder} exists already, so nothing was changed. Rename it, or run the command in another"
-    " folder. The new tree_sha is not the base of the files in the old one.")
+    " folder. Use the new tree_sha only for files that this command unpacks.")
 PULL_NOTE = (
     "Run curl in a POSIX shell, or powershell in PowerShell. It unpacks the app into the new"
     " folder that folder names. When it fails, it prints the reason and leaves no folder. The same"
