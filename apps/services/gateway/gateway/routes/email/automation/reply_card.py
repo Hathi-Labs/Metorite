@@ -336,6 +336,32 @@ def _addresses(value: Any) -> list[str]:
     return [a for a in (_address(v) for v in (value or [])) if a]
 
 
+def _showable(addrs: Sequence[str]) -> list[str]:
+    """The addresses that a card can show as they are (``held_card.address_problem``,
+    task 7477). Any sender can write an address with a hidden character. It must not
+    turn the card around, and it must not stop the whole reply."""
+    from acb_skills.held_card import address_problem
+
+    return [a for a in addrs if not address_problem(a)]
+
+
+#: The refusal of a mail with no answer address that a card can show.
+ANSWER_ADDRESS_REFUSED = (
+    "The address that a reply to this mail goes to holds a hidden character, or a space, or is "
+    "too long. No card can show it, so nothing was written. Check the address first.")
+
+
+def _left_out_notice(addrs: Iterable[str]) -> list[str]:
+    """The line of the card for the addresses that it does not show, or none."""
+    n = len({a.strip().lower() for a in addrs})
+    if not n:
+        return []
+    return [f"{n} address{'' if n == 1 else 'es'} of this conversation "
+            f"hold{'s' if n == 1 else ''} a hidden character, or a space, or "
+            f"{'is' if n == 1 else 'are'} too long, so {'it gets' if n == 1 else 'they get'} "
+            "no copy."]
+
+
 def _unique(addrs: Iterable[str], skip: set[str]) -> list[str]:
     """*addrs* in order, each once, less each address in *skip*. The
     compare is lower case, and *skip* grows with each kept address."""
@@ -509,6 +535,14 @@ class _Mail:
             own=self.own, reply_all=reply_all)
 
 
+def _card_recipients(mail: Any, reply_all: bool) -> tuple[list[str], list[str]]:
+    """``mail.recipients`` that a card can show (:func:`_showable`). The card and
+    each act of it use this one list, so the two agree. Another path of a reply
+    draws no form, so it keeps ``mail.recipients``."""
+    to, cc = mail.recipients(reply_all)
+    return _showable(to), _showable(cc)
+
+
 async def _load_mail(message_id: str, owner: str) -> _Mail:
     async with _tenant_session() as db:
         row = await _reply_row(db, message_id, owner)
@@ -578,10 +612,16 @@ async def reply_card(
     mail = await _load_mail(req.message_id, owner)
     # HRD-10d-3: the head of the thread BEFORE the drafter reads it.
     head = await _card_thread_head(mail, owner) if req.thread_head else {}
-    reply_to, reply_cc = mail.recipients(False)
-    all_to, all_cc = mail.recipients(True)
-    if not reply_to:
+    raw_to, _raw_cc = mail.recipients(False)
+    if not raw_to:
         raise HTTPException(status_code=422, detail="This mail has no one to reply to.")
+    reply_to, reply_cc = _card_recipients(mail, False)
+    all_to, all_cc = _card_recipients(mail, True)
+    if not reply_to:
+        # Task 7477: before the drafter, the record and the draft.
+        raise HTTPException(status_code=422, detail=ANSWER_ADDRESS_REFUSED)
+    shown = {*all_to, *all_cc}
+    left_out = [a for part in mail.recipients(True) for a in part if a not in shown]
     reply_all = (req.reply_all if req.reply_all is not None
                  else auto_reply_all(reply_to, reply_cc, all_to, all_cc))
     # The chat agreed a text with the member: the card shows that text, and
@@ -612,6 +652,8 @@ async def reply_card(
     # card (the owner's report of 2026-10-24, item 10): a new card used to
     # derive from the mail alone, so its Send dropped them.
     carried, draft_bcc = await _draft_people(mail)
+    left_out += [a for a in [*carried, *draft_bcc] if a not in _showable([a])]
+    carried, draft_bcc = _showable(carried), _showable(draft_bcc)
     # Final check P1: item 9 writes the people of the mail into the draft. A
     # person of the mail, or the member, is never "carried". Only a genuinely
     # extra address of the draft is.
@@ -623,7 +665,7 @@ async def reply_card(
     rule = await _rule_candidates(owner, mail, [mail.sender, *all_to, *all_cc],
                                   skip=on_mail | own)
     rule_match = {a.lower(): m for a, m in rule}
-    candidates = _unique([*asked, *carried, *(a for a, _m in rule), *usual],
+    candidates = _unique([*asked, *carried, *_showable([*(a for a, _m in rule), *usual])],
                          set(on_mail | own))[:MAX_ADDED]
     # §21.15: the Bcc of the card. A person on To or Cc is not a Bcc too.
     bcc_people = _unique([*asked_bcc, *draft_bcc],
@@ -753,7 +795,7 @@ async def reply_card(
         "message_id": str(_as_uuid(req.message_id) or req.message_id),
         # A file the drafter did not read is named, so the member checks the
         # reply against it (``draft_files``).
-        "notices": [*mail.notices(), *notices,
+        "notices": [*_left_out_notice(left_out), *mail.notices(), *notices,
                     *[str(n) for n in (drafted or {}).get("notices") or []]],
         "account_id": mail.account_id,
         "mailbox": mail.mailbox,
@@ -1463,7 +1505,7 @@ async def reply_card_bcc(
         raise HTTPException(status_code=409, detail=BCC_NO_RECORD)
     owner = user.email or "anonymous"
     mail = await _load_mail(req.message_id, owner)
-    all_to, all_cc = mail.recipients(True)
+    all_to, all_cc = _card_recipients(mail, True)
     taken = {a.lower() for a in [*all_to, *all_cc, *(rec.get("added") or []),
                                   *getattr(mail, "own", set())]}
     if addr.lower() in taken:
@@ -1586,7 +1628,7 @@ async def act_reply_card(
     # always, whatever ``reply_all`` the answer names, and the member's ticks
     # pick from it. The added people come from the server's record of THIS
     # card, read once, never from a request field.
-    derived_to, derived_cc = mail.recipients(True)
+    derived_to, derived_cc = _card_recipients(mail, True)
     card = await _take_reply_record(user, req.card_request_id, req.message_id,
                                     strict=strict)
     added, derived_bcc = card.added, card.bcc

@@ -3,12 +3,13 @@
 Spec: ``project-docs/specs/metorite_forge.md`` §21.1 to §21.5.
 
 :func:`place_ready` says if an agent can start on a machine now, for the
-conditions 1 to 4 of §21.1. Four callers ask it, and none of them has a rule
+conditions 1 to 4 of §21.1. Five callers ask it, and none of them has a rule
 of its own:
 
 * the list, ``agent_places.make_places``;
 * the press and the restart on another machine, ``agent_run_starts``;
-* the take of a waiting start, ``agent_run_starts._take_orders``.
+* the take of a waiting start, ``agent_run_starts._take_orders``;
+* the step of the setup dialog, :func:`setup_step` (task 7041).
 
 **Pure.** It reads no database and no clock. The caller passes the facts, and
 the caller holds condition 5 (the person, the task and the archived project).
@@ -173,6 +174,19 @@ def place_ready(
             row.get("takes_tasks") is True for row in clis):
         return Verdict(code, about=wanted, other=True)
     return Verdict(code, about=None if row is None else row["agent"])
+
+
+def setup_step(clis: Sequence[Mapping[str, Any]]) -> str | None:
+    """Task 7041. The step that a person still has on a machine with *clis*:
+    ``signed_out``, ``agent_missing``, or ``None``. It is the answer of
+    :func:`place_ready`, so the setup dialog and a press agree. A sign-in that
+    gave no answer needs a sign-in. A full account and no room pass with no
+    step. A report of an older Foreman gives the word of :func:`pick_agent`."""
+    code = place_ready(Machine(clis=clis)).code
+    if code == FOREMAN_OLD:
+        return pick_agent(None, clis)[1] or None
+    return {AGENT_MISSING: AGENT_MISSING, SIGNED_OUT: SIGNED_OUT,
+            SIGN_IN: SIGNED_OUT}.get(code or "")
 
 
 def words(code: str, machine: str, *, cli: str | None = None,

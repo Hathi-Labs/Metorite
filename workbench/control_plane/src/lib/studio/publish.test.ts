@@ -42,6 +42,9 @@ describe("publishDraft", () => {
       "Other apps can read «name», «site» in «pay», with the access of the person who uses them.",
       "Other apps can keep a copy of «name» in «pay». The owner of such an app can read the copy, and that app can give it to other apps.",
     ] });
+    // BRAIN-10g. Mutation: `openedLines` reads no `sent` -> red.
+    expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: { sent: [["pay", "name"], ["pay", "site"], ["odd"]] } }))).toMatchObject({ opened: [
+      "The text of «name», «site» in each record of «pay» goes to an outside AI service, so that search finds it by meaning."] });
     // Task 6886. Mutation: read no `chat_readers` in `openedLines` -> red.
     const chat = { chat_readers: [["pay", "hr", "iban"], ["pay", "+", "total"], ["bad"]] };
     expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: chat }))).toMatchObject({ opened: [

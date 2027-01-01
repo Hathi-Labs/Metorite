@@ -4426,7 +4426,8 @@ production is an owner act (work_plan §6).
 **Intent:** a member who has an id of another organization gets the same answer as for an id that exists nowhere.
 
 It is in the same test file and the same sweep. The table `IDS` gives each organization a project, a task, an app, a
-run, an agent, a person, a member and a mailbox. A GET route whose only input is one of these ids gets three requests
+run, an agent, a person, a member and a mailbox. It also gives a lead, a contact, a company, a deal, an activity, a
+form and a quote of the CRM. The CRM flags are on in the test, but for the mirror and the cutover. A GET route whose only input is one of these ids gets three requests
 in each direction: the own id, an id of the other organization, and an id that exists nowhere.
 
 **Done when:**
@@ -4442,8 +4443,8 @@ in each direction: the own id, an id of the other organization, and an id that e
 4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.
 5. A sweep that the time limit cuts fails.
 6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
-7. With RLS off on `agent_run` or `email_accounts`, a route that names no organization in its SQL reads LEAK. With RLS
-   on again it reads ISOLATED.
+7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route reads LEAK when its read of that table names
+   no organization. With RLS on again it reads ISOLATED.
 
 **Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
 `scripts/dev_db.sh`. A skip is not a pass.

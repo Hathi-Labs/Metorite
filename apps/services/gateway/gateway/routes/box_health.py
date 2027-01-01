@@ -1240,7 +1240,7 @@ def _agent_sign_ins(agents: Any) -> tuple[dict[str, Any], ...] | None:
     """The CLIs of a stored report, with the two keys that ``pick_agent`` reads.
     A row without a sign-in word reads ``unknown``, which refuses no start.
     FORGE-READY (§21.3) adds ``takes_tasks`` and ``blocked``, only when the
-    report has them. Only ``agent_place_ready.place_ready`` reads the two."""
+    report has them. Only the module ``agent_place_ready`` reads the two."""
     if not isinstance(agents, list):
         return None
     return tuple({

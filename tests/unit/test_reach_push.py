@@ -893,8 +893,8 @@ def test_r8_the_member_lock_stops_two_claims_from_passing_the_cap(world, monkeyp
     race = _ClaimRace(world, _member_lock_key(world, org, ALICE))
     real = push_channel.read_facts
 
-    async def read_then_wait(db: Any, row: Any, now: datetime) -> Any:
-        facts = await real(db, row, now)  # the cap count is in here
+    async def read_then_wait(db: Any, row: Any, now: datetime, cards: Any = None) -> Any:
+        facts = await real(db, row, now, cards)  # the cap count is in here
         await race.after_count()
         return facts
 

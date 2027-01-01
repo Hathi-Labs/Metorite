@@ -3381,6 +3381,15 @@ class FlagRegistry(BaseSettings):
     # calendar_events_reminders.md section 10.4.
     push_prompt_orgs: str = ""
 
+    # NDG-5 (task 7007): REACH_CARD_PUSH_ORGS lists the org ids whose interrupt
+    # cards of My Day send a web push. `*` opens every org. Empty opens none, the
+    # default. WEB_PUSH_ENABLED and CALENDAR_REMINDERS must be on too. It reaches a
+    # real person, so a flip in production is the owner's, for each org. Reader:
+    # `gateway.reach.flags.card_push_allowed`. A SIGHUP reload applies a change.
+    # Spec: proactive_reach.md section 19.1. Fence:
+    # tests/unit/test_reach_card_push_r8.py.
+    reach_card_push_orgs: str = ""
+
     # `reach_link_orgs` (WS-59 WN-4, task 7155, 2026-12-29) lists the
     # organization ids whose Reach messages link each item, or `*`
     # (`proactive_reach.md` §9.4). Empty, the default, keeps the text of before.
@@ -3798,6 +3807,8 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
     # the topic `studio-app`, from its own env file. A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    # CONN-3 (task 7440): with API_CONNECTIONS_ORGS too, it opens the reads of
+    # an "Add API" connection (`studio_flags.api_reads_on`).
     studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
@@ -4741,6 +4752,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     public_door_orgs
     push_interrupts_orgs
+    reach_card_push_orgs
     reach_link_orgs
     reach_pause_orgs
     reach_settings_orgs

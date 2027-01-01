@@ -2616,6 +2616,15 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
 
+`REACH_CARD_PUSH_ORGS` gives the interrupt cards of each listed org a web push
+(`proactive_reach.md` §19.1, NDG-5, task 7007). `*` lists every org, and the
+default is empty. Its one reader is `gateway.reach.flags.card_push_allowed`. The
+loop of `reach/card_push.py` asks it on each tick, and the send asks it again. So
+a reload applies at once, and a row that waits after a flip back sends nothing.
+The first pass of a member after the flip sends nothing, and so does the first
+pass after two days with no pass. The flip stays
+OWNER-GATE (`enforcement-flip`), for each org.
+
 `REACH_LINK_ORGS` puts the link of each item in a Reach message, and a last line
 that names the words LATER and FEWER (`proactive_reach.md` §9.4 and §20.9, WN-4).
 Empty, the default, keeps the text of before.
@@ -3040,6 +3049,14 @@ applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 The MCP edge asks the same reader for the topic `studio-app`. The part on a
 connected server is absent for an org off the list. `scripts/flag_flip.py`
 writes the edge env too, and it restarts the edge.
+
+CONN-3 (task 7440): with `API_CONNECTIONS_ORGS` too, the same flag opens the
+reads of an "Add API" connection (`ai_studio_rows/CONN-3.md`). Its reader is
+`studio_flags.api_reads_on`. An API that the company added itself also needs
+`API_DISCOVERY_ORGS`. ⚠️ `API_CONNECTIONS_ORGS` holds `*` on production, so a
+flip of `STUDIO_CONNECTION_READS_ORGS` opens both kinds of read. The edge env
+file does not hold `API_CONNECTIONS_ORGS`. Until it does, the guide of the edge
+has no part on an API connection.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,

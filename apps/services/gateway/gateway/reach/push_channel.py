@@ -317,10 +317,12 @@ async def reader_of(db: Any, member: str) -> tuple[str, bool]:
     return str(name or ""), hide
 
 
-async def read_item(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
+async def read_item(db: Any, row: outbox.PushRow, now: datetime,
+                    cards: dict[str, Any] | None = None) -> Facts:
     """The read of a summary row or an interrupt row: does the item still wait
     for the member, and which words does the push take? The batch of a pause
-    asks it for each held row too (``pause.end_batch``)."""
+    asks it for each held row too (``pause.end_batch``). *cards* is the feed of the
+    member now, for a card row (NDG-5)."""
     mine = await settings.read(db, row.member)
     if row.kind in push_message.SUMMARIES:
         from gateway.reach import due_push, groups_push
@@ -332,7 +334,10 @@ async def read_item(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
             return Facts("turned_off")
         source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
         return await source.read_facts(db, row, now, mine)
-    from gateway.reach import interrupt_push, mail_push
+    from gateway.reach import card_push, interrupt_push, mail_push
+
+    if card_push.is_card(row.key):
+        return Facts(card_push.still(row, cards, mine))
 
     if mail_push.is_mail(row.key):
         if not mine.app("needs_reply"):
@@ -343,7 +348,8 @@ async def read_item(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
     return await interrupt_push.read_facts(db, row, now, mine)
 
 
-async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
+async def read_facts(db: Any, row: outbox.PushRow, now: datetime,
+                     cards: dict[str, Any] | None = None) -> Facts:
     """The claim read: on the claim's own session, in its transaction. The
     TTL comes first, so an old row ends even when a later read fails. A pause
     comes next: it holds the row in the same transaction (NDG-6)."""
@@ -358,9 +364,14 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
             if until is not None:
                 await outbox.hold_push(db, row.id, until)
                 return Facts(outbox.PAUSED)
-        why = await _held_back(db, row, now, await settings.read(db, row.member))
+        mine = await settings.read(db, row.member)
+        why = await _held_back(db, row, now, mine)
         if why is not None:
             return Facts(why)
+        from gateway.reach import card_push
+
+        if card_push.is_card(row.key):
+            return await card_push.read_facts(db, row, now, mine, cards)
         return await read_item(db, row, now)
     ids = parse_key(row.key)
     if ids is None:
@@ -381,11 +392,18 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
                  org_name=org_name, hide=hide)
 
 
-async def _send_one(org: str, outbox_id: str, now: datetime) -> str:
+async def send_one(org: str, outbox_id: str, now: datetime, cards: dict[str, Any]) -> str:
+    """The send of one card row, for ``card_push.member_pass``. *cards* is the
+    feed of the member in this pass."""
+    return await _send_one(org, outbox_id, now, cards)
+
+
+async def _send_one(org: str, outbox_id: str, now: datetime,
+                    cards: dict[str, Any] | None = None) -> str:
     """Claim, check and send one planned row. Answers the outcome."""
 
     async def read(db: Any, row: outbox.PushRow) -> Facts:
-        return await read_facts(db, row, now)
+        return await read_facts(db, row, now, cards)
 
     got = await outbox.claim_push(org, outbox_id, read)
     if got is None:
@@ -393,6 +411,8 @@ async def _send_one(org: str, outbox_id: str, now: datetime) -> str:
     row, facts = got
     if facts.skip == outbox.PAUSED:  # the claim read held it: the row stays planned
         return outbox.PAUSED
+    if facts.skip == outbox.WAITS:  # the window or the feed: a later pass sends it
+        return outbox.WAITS
     if facts.skip is not None:
         await outbox.finish_push(org, row.id, state="skipped", reason=facts.skip)
         _log.info("reach.push.skipped", kind=row.kind, reason=facts.skip)
@@ -465,7 +485,10 @@ async def send_planned(org: str, clock: Callable[[], datetime],
             if kind == outbox.PAUSED:
                 # The pause of this member ended. Its held rows become one push,
                 # and the other held rows of the list are then closed (NDG-6).
-                batch = await pause.end_batch(org, outbox_id, clock())
+                from gateway.reach import card_push
+
+                cards = await card_push.look(org, outbox_id, clock())
+                batch = await pause.end_batch(org, outbox_id, clock(), cards)
                 outcome = "batched" if batch is None else await _send_one(org, batch, clock())
             else:
                 outcome = await _send_one(org, outbox_id, clock())

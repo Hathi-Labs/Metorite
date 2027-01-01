@@ -314,8 +314,9 @@ async def reads_outside(db: Any, app: InstalledApp) -> OutsideReads:
     outside the app: CRM records, tasks and exports. A tab can stay open on an old version
     after an upgrade, so each version counts.
 
-    CONN-1: a read of a connected server counts too, while ``STUDIO_CONNECTION_READS_ORGS``
-    holds the bound org. Off, no published app reads one, so the answer is that of before."""
+    CONN-1: a read of a connected server, or of an "Add API" connection (CONN-3), counts
+    too, while ``STUDIO_CONNECTION_READS_ORGS`` holds the bound org. Off, no published app
+    reads one, so the answer is that of before."""
     now = outside_reads(app.manifest)
     if not now.core:
         now = now | await ever_reads(db, app.id)
