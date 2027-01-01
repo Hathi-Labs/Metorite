@@ -125,7 +125,7 @@ SETUP_STEPS: dict[str, dict[str, str]] = {
     "invite_team": {
         "title": "Invite your team",
         "open": "/settings/organization?do=invite&fill.emails=<addresses>&fill.name=<name>"},
-    "first_project": {"title": "Start your first project",
+    "first_project": {"title": "Make your first space",
                       "open": "/projects?do=new-project&fill.by=chat&fill.name=<name>"},
     "ask_assistant": {"title": "Ask the assistant something", "open": "/chat"},
     "org_profile": {"title": "Add your logo and company details",

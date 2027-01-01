@@ -58,8 +58,9 @@ def test_the_registry_has_the_steps_of_the_spec() -> None:
     ids = [s.id for s in REGISTRY]
     assert ids == ["invite_team", "connect_email", "first_project", "ask_assistant",
                    "org_profile", "phone_push", "know_me", "connect_surfaces"]
-    # `phone_push` needs web push (task 7135). `connect_surfaces` is dark (OB-15a).
-    assert [s.id for s in REGISTRY if s.offered] == ["phone_push", "connect_surfaces"]
+    # `phone_push` needs web push (task 7135), and `know_me` needs the assistant
+    # profile (task 7399). `connect_surfaces` is dark (OB-15a).
+    assert [s.id for s in REGISTRY if s.offered] == ["phone_push", "know_me", "connect_surfaces"]
     assert "connect_calendar" not in ids  # waits on CE-10
     assert len(set(ids)) == len(ids)
 
@@ -78,10 +79,10 @@ def test_each_query_names_the_bound_tenant() -> None:
 def test_audience_filters_by_permission_and_feature() -> None:
     from gateway.setup_status import visible_steps
 
-    assert len(visible_steps()) == 6
+    assert len(visible_steps()) == 5
     member = visible_steps(permission=lambda p: False, feature=lambda f: True)
     assert [s.id for s in member] == [
-        "connect_email", "first_project", "ask_assistant", "know_me"]
+        "connect_email", "first_project", "ask_assistant"]
     no_features = visible_steps(permission=lambda p: True, feature=lambda f: False)
     assert [s.id for s in no_features] == ["invite_team", "org_profile"]
 
@@ -117,6 +118,31 @@ def test_phone_push_shows_only_where_web_push_serves(
     monkeypatch.setattr(flags, "subject", lambda: subject)
     ids = [s.id for s in visible_steps("org", "a@x.test", feature=lambda f: chat or f != "chat")]
     assert ("phone_push" in ids) is shows
+
+
+@pytest.mark.parametrize(
+    ("on", "orgs", "org", "chat", "shows"),
+    [
+        (True, "", "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a01", True, True),
+        (True, "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a01", "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a01", True, True),
+        (True, "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a01", "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a02", True, False),
+        (False, "", "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a01", True, False),
+        (True, "", "8c0f7a52-6d0e-4d0b-9a55-1f3f0c5b7a01", False, False),
+    ],
+)
+def test_know_me_shows_only_where_the_assistant_profile_is_on(
+    monkeypatch, on, orgs, org, chat, shows,
+) -> None:
+    """Task 7399: with the profile off, the page of the step has no interview."""
+    from types import SimpleNamespace
+
+    import acb_common
+    from gateway.setup_status import visible_steps
+
+    monkeypatch.setattr(acb_common, "get_settings", lambda: SimpleNamespace(
+        assistant_profile_enabled=on, assistant_profile_orgs=orgs))
+    ids = [s.id for s in visible_steps(org, "a@x.test", feature=lambda f: chat or f != "chat")]
+    assert ("know_me" in ids) is shows
 
 
 def test_the_close_of_the_chat_hint_is_not_a_question() -> None:

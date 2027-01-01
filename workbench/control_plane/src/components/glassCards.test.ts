@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The hello's chips go to the tour by the router (WS-BUD BUD-1). The static
 // render has no app router.
@@ -97,6 +97,15 @@ const GOLD: Record<string, string> = {
 };
 
 describe("GL-10a: classic markup of the AG-UI cards did not change", () => {
+  // The plan card writes no year for a date of this year, so the hash holds
+  // only in the year of the samples. Without this, it went red in 2027.
+  beforeAll(() => {
+    vi.useFakeTimers({ now: new Date("2026-10-18T12:00:00Z"), toFake: ["Date"] });
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   for (const [key, data] of Object.entries(SAMPLES)) {
     it(key, () => {
       const name = key === "chartDonut" ? "chart" : key;

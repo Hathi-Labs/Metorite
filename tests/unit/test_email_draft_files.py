@@ -33,6 +33,8 @@ import pytest
 from gateway.routes.email.automation import draft_files as df
 from gateway.routes.email.automation import drafting as dr
 
+from tests.unit._attachment_provider import put_saver
+
 USER = SimpleNamespace(email="dana@fracktal.test", organization_id="org-1")
 
 
@@ -347,6 +349,7 @@ async def test_a_saved_reply_draft_keeps_every_to(monkeypatch) -> None:
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
     monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", provider_session)
+    put_saver(monkeypatch)
     monkeypatch.setattr(dr, "_reply_to_list", two)
     monkeypatch.setattr(dr, "_upsert_local_draft", upsert)
 

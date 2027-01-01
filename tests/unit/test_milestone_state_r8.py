@@ -476,21 +476,40 @@ class TestTheState:
             assert await _states(call, w.alice, at.id) == {"Dropped": None}
 
     async def test_only_the_deepest_live_tasks_count(self, w):
+        """A task with subtasks is not one of the tasks that a line counts."""
         async with _session(w) as call:
             at = await _place(call, w)
-            # A parent is not a task of the milestone: its late date counts for nothing.
-            _m, ids = await _make(call, w, at, "Deep", "2027-02-10", {"Parent": "2027-05-01"})
-            mid = await _add(call, w.alice, at.id, "Mid", parent_task_id=ids["Parent"],
-                             due_at="2027-04-01")
+            _m, ids = await _make(call, w, at, "Deep", "2027-01-15", {"Parent": "2027-05-01"})
+            mid = await _add(call, w.alice, at.id, "Mid", parent_task_id=ids["Parent"])
             deep = await _add(call, w.alice, at.id, "Deep leaf", parent_task_id=mid)
-            assert await _states(call, w.alice, at.id) == {"Deep": ("on_track", None)}
-            _put(w, deep, due_at="2027-02-12T12:00:00Z")
-            assert await _states(call, w.alice, at.id) == {"Deep": (
-                "at_risk", "Deep leaf is due on 12 Feb, after the milestone date.")}
+            late = ("late", "The date was 15 Jan, and 1 task is still open.")
+            assert await _states(call, w.alice, at.id) == {"Deep": late}
             # With its one subtask archived, a task is a task of the milestone again.
             _put(w, deep, archived_at="2027-01-01T00:00:00Z")
-            assert await _states(call, w.alice, at.id) == {"Deep": (
-                "at_risk", "Mid is due on 1 Apr, after the milestone date.")}
+            assert await _states(call, w.alice, at.id) == {"Deep": late}
+            # All work is done, so the open parent holds nothing back, also with a late date.
+            _put(w, mid, status_id=_status(w, at.space, "done"))
+            assert await _states(call, w.alice, at.id) == {"Deep": ("met", None)}
+
+    async def test_an_open_task_with_subtasks_puts_the_milestone_at_risk(self, w):
+        """Task 7426. The date of a parent counts, also with no late subtask."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            _m, ids = await _make(call, w, at, "Beta", "2027-02-10", {"Loose one": "2027-02-18"})
+            sub = await _add(call, w.alice, at.id, "Step", parent_task_id=ids["Loose one"],
+                             due_at="2027-02-05")
+            assert await _states(call, w.alice, at.id) == {"Beta": (
+                "at_risk", "Loose one is due on 18 Feb, after the milestone date.")}
+            _put(w, sub, due_at="2027-02-12T12:00:00Z")
+            assert await _states(call, w.alice, at.id) == {"Beta": (
+                "at_risk",
+                "Loose one is due on 18 Feb, after the milestone date. 1 more like it.")}
+            # A closed parent counts for nothing, and its open subtask still counts.
+            _put(w, ids["Loose one"], status_id=_status(w, at.space, "done"))
+            assert await _states(call, w.alice, at.id) == {"Beta": (
+                "at_risk", "Step is due on 12 Feb, after the milestone date.")}
+            _put(w, sub, due_at="2027-02-05T12:00:00Z")
+            assert await _states(call, w.alice, at.id) == {"Beta": ("on_track", None)}
 
     async def test_an_archived_task_takes_its_branch_out_of_both_reads(self, w):
         """The count of the plan read and the state see the same tasks."""
