@@ -30,7 +30,7 @@ export function AttachmentChip({
         </a>
       ) : (
         // A picked file that a browser can run has no address yet (`pickedFileUrl`).
-        <span className="truncate" title={att.name}>{att.name}</span>
+        <span className="truncate" title={`${att.name}: you can open it after you save`}>{att.name}</span>
       )}
       {onRemove && (
         <button

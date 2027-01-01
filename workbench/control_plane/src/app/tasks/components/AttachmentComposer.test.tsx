@@ -14,6 +14,7 @@ describe("the chip of an attachment", () => {
     const html = draw("");
     expect(html).toContain("plan.html");
     expect(html).not.toContain("<a");
+    expect(html).toContain("you can open it after you save");
     expect(html).toContain("Remove plan.html");
   });
   it("a file with an address is a link", () => {

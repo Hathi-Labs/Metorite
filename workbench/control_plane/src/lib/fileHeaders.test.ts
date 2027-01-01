@@ -20,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const RUNS = [
   "text/html", "TEXT/HTML; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "text/xml",
-  "application/xml", "application/atom+xml", "text/xsl", "multipart/x-mixed-replace; boundary=a",
+  "application/xml", "application/atom+xml", "text/xsl", "text/rdf", "multipart/x-mixed-replace; boundary=a",
   "image/png, text/html", "image/png;a=b, text/html", "", "nonsense", null, undefined,
 ];
 const RESTS = [
@@ -66,31 +66,31 @@ describe("the address of a picked file", () => {
   });
 });
 
-/** Each file that makes a blob address, and why no script runs on our origin. */
-const BLOB_ADDRESSES: Record<string, string> = {
-  "app/build/apps/lib/ccBridge.ts": "a download, as octet-stream",
-  "app/email/components/EmailDetail.tsx": "a download, as message/rfc822",
-  "app/people/components/AvatarPicker.tsx": "JPEG, PNG or WebP only (`rejectReason`)",
-  "app/team-chats/lib/files.ts": "the gateway names only PNG, JPEG, GIF, WebP and PDF (`file_reads.py`)",
-  "components/ArtifactViewerModal.tsx": "`mayRun`, or a type that we write",
-  "components/studio/StudioFileControl.tsx": "PNG and JPEG only",
-  "lib/archiveDownload.ts": "a download",
-  "lib/export.ts": "a download",
-  "lib/fileHeaders.ts": "`mayRun`",
-  "lib/logoCanvas.ts": "an image in memory, dropped at once and never in the page",
-  "lib/studio/ReplaceAppPart.tsx": "a download, as application/zip",
-  "lib/studio/fileThumb.ts": "our own worker",
-  "lib/studio/frameBuild.ts": "our own worker, in the sandboxed frame",
-  "lib/studio/kit/app.tsx": "in the sandboxed frame",
+/** Each file that names `createObjectURL`, how many times, and why no script runs on our origin. */
+const BLOB_ADDRESSES: Record<string, [number, string]> = {
+  "app/build/apps/lib/ccBridge.ts": [1, "a download, as octet-stream"],
+  "app/email/components/EmailDetail.tsx": [1, "a download, as message/rfc822"],
+  "app/people/components/AvatarPicker.tsx": [1, "JPEG, PNG or WebP only (`rejectReason`)"],
+  "app/team-chats/lib/files.ts": [1, "only a picture is held: PNG, JPEG, GIF or WebP (`PICTURES`)"],
+  "components/ArtifactViewerModal.tsx": [2, "`mayRun`, or a type that we write"],
+  "components/studio/StudioFileControl.tsx": [2, "PNG and JPEG only"],
+  "lib/archiveDownload.ts": [1, "a download"],
+  "lib/export.ts": [1, "a download"],
+  "lib/fileHeaders.ts": [2, "`mayRun`"],
+  "lib/logoCanvas.ts": [1, "an image in memory, dropped at once and never in the page"],
+  "lib/studio/ReplaceAppPart.tsx": [1, "a download, as application/zip"],
+  "lib/studio/fileThumb.ts": [2, "our own worker"],
+  "lib/studio/frameBuild.ts": [1, "our own worker, in the sandboxed frame"],
+  "lib/studio/kit/app.tsx": [2, "in the sandboxed frame"],
 };
 
 it("knows each place that makes a blob address", () => {
   const made = (readdirSync(SRC, { recursive: true }) as string[])
-    .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
-    .filter((f) => /\bcreateObjectURL\s*\(/.test(code(readFileSync(join(SRC, f), "utf8"))))
-    .map((f) => f.replace(/\\/g, "/")).sort();
+    .filter((f) => /\.(?:tsx?|m?js)$/.test(f) && !/\.test\.tsx?$/.test(f))
+    .map((f) => [f.replace(/\\/g, "/"), code(readFileSync(join(SRC, f), "utf8")).match(/\bcreateObjectURL\b/g)?.length ?? 0] as const)
+    .filter(([, count]) => count > 0);
   // A new place: use `pickedFileUrl` for a file of a person. Else add it here with its reason.
-  expect(made).toEqual(Object.keys(BLOB_ADDRESSES).sort());
+  expect(Object.fromEntries(made)).toEqual(Object.fromEntries(Object.entries(BLOB_ADDRESSES).map(([f, [count]]) => [f, count])));
   expect(readFileSync(join(SRC, "components/studio/StudioFileControl.tsx"), "utf8"))
     .toContain("/^image\\/(?:png|jpeg)$/.test(picture.type)");
 });
