@@ -68,12 +68,15 @@ export function readJson(file, fallback = null) {
 
 export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(value, null, 2) + '\n');
 
+/** The yes of Metorite to the work log (worklog.mjs). */
+export const workLogYesFile = () => path.join(homeDir(), 'forge', 'worklog.json');
+
 const settingsFile = () => path.join(homeDir(), 'settings.json');
-/** The saved settings. A file that is there and does not read turns the updates of Foreman off, and the next save keeps that. @returns {any} */
+/** The saved settings. A file that is there and does not read turns the updates of Foreman and the work log off, and the next save keeps that. @returns {any} */
 function savedSettings() {
   const s = readJson(settingsFile(), null);
   if (s && typeof s === 'object' && !Array.isArray(s)) return s;
-  return fs.lstatSync(settingsFile(), { throwIfNoEntry: false }) ? { autoUpdate: false } : {};
+  return fs.lstatSync(settingsFile(), { throwIfNoEntry: false }) ? { autoUpdate: false, workLog: false } : {};
 }
 
 /**
@@ -84,11 +87,12 @@ function savedSettings() {
  * Claude Code one time in 24 hours. It is not the consent for an update that Metorite asks for.
  * `cliUpdates` (CLI-3c) is that consent, and it is off unless a person turns it on.
  * `autoUpdate` (APP-4c, §22.5 U13) is on unless somebody turns it off. Each other value than true reads as off.
- * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean,cliUpdates:boolean,autoUpdate:boolean}}
+ * `workLog` (SRV-5b, §23.5 F) has the same rule: this machine can say no to the work log, and only a person says yes again.
+ * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean,cliUpdates:boolean,autoUpdate:boolean,workLog:boolean}}
  */
 export function settings() {
   const saved = savedSettings();
-  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true, cliUpdates: saved.cliUpdates === true, autoUpdate: saved.autoUpdate === undefined || saved.autoUpdate === true };
+  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true, cliUpdates: saved.cliUpdates === true, autoUpdate: saved.autoUpdate === undefined || saved.autoUpdate === true, workLog: saved.workLog === undefined || saved.workLog === true };
   for (const k of Object.keys(DEFAULTS)) {
     if (Number.isInteger(saved[k]) && saved[k] > 0) out[k] = saved[k];
   }
@@ -101,12 +105,14 @@ export function setSetting(key, value) {
     writeJson(settingsFile(), { ...savedSettings(), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
     return;
   }
-  if (key === 'remoteControl' || key === 'dailyCliUpdate' || key === 'cliUpdates' || key === 'autoUpdate') {
+  if (key === 'remoteControl' || key === 'dailyCliUpdate' || key === 'cliUpdates' || key === 'autoUpdate' || key === 'workLog') {
     if (value !== 'on' && value !== 'off') throw new Error(`The value for ${key} must be on or off.`);
     writeJson(settingsFile(), { ...savedSettings(), [key]: value === 'on' });
+    // No text from before this moment goes, also when a person turns it on again at once (worklog.mjs).
+    if (key === 'workLog' && value === 'off') { try { fs.unlinkSync(workLogYesFile()); } catch { /* there is none */ } }
     return;
   }
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates', 'autoUpdate'].join(', ')}.`);
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates', 'autoUpdate', 'workLog'].join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
   writeJson(settingsFile(), { ...savedSettings(), [key]: n });

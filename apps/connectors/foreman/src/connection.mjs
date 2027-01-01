@@ -32,11 +32,11 @@ const METORITE_URL = 'https://mcp.metorite.com/mcp';
 /**
  * The fixed paths of Metorite. `sync` is `agent_oauth.FOREMAN_SYNC_ROUTE` of
  * FORGE-4a (metorite_forge.md §4.2). `map` is the one read of the Machines view
- * (FORGE-W12): a GET on the same host as the sync. The last four are the public files of an update of
+ * (FORGE-W12): a GET on the same host as the sync. `log` is `agent_oauth.FOREMAN_LOG_ROUTE`, the work log (§23.5 D). The last four are the public files of an update of
  * Foreman (agent_edge/foreman_update.py, §22.5 U7). No path comes from input.
  */
 export const ROUTES = Object.freeze({
-  mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map',
+  mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map', log: '/foreman/log',
   updatefile: '/foreman/update', updatesig: '/foreman/update.sig', updateengine: '/foreman/update/engine', updateapp: '/foreman/update/app-win32-x64',
 });
 /**
@@ -176,6 +176,9 @@ function stampOf(file) {
 
 /** The stamp of both sign-ins. It changes when a person connects, disconnects or saves a runner token. */
 export const seatStamp = () => `${stampOf(connectionFile())}|${stampOf(runnerFile())}`;
+
+/** The stamp of the runner token alone. A new one can be of another organization, and nothing here can see that. */
+export const runnerStamp = () => stampOf(runnerFile());
 
 /** The organization that `foreman connect` saved, or null for a sign-in of an older Foreman. @returns {string|null} */
 export function savedOrganization() {

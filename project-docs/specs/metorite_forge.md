@@ -3032,7 +3032,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-5a is merged (PR 5538, `4d7fc366ac`). SRV-1a and SRV-5b are built and not merged. SRV-5b sends nothing while `FORGE_LOG_ORGS` is empty.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -3138,6 +3138,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - Another CLI: no steps and no `said`. The card shows "This coding tool sends no steps."
 - Never sent: thinking, prompts, system text, tool results, lines of sub-agents, and a line that is not JSON.
 - Only a job with a start order of Metorite has a log.
+- **Source (audit of SRV-5b).** A line is of the main session only when `parent_tool_use_id` is there and is null. `said` never comes from a `result` event, a raw line or an error. Only turn 1 of an order job has a log, so `foreman tell` adds nothing.
 
 **B. Steps.** The machine sends `{k, n, failed}` and no words. The server and the card hold the words. An unknown `k` is refused.
 
@@ -3146,7 +3147,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 | `read` | Read | Read 1 file, Read n files |
 | `change` | Edit, Write, NotebookEdit | Changed 1 file, Changed n files |
 | `search` | Grep, Glob, ToolSearch | Searched 1 time, Searched n times |
-| `test` | Bash with a test runner of the closed list | Ran tests, Ran tests n times |
+| `test` | Bash that starts with a runner of the closed list below | Ran tests, Ran tests n times |
 | `git` | Bash that starts with `git` or `gh` | Used git 1 time, Used git n times |
 | `command` | each other Bash or PowerShell | Ran 1 command, Ran n commands |
 | `web` | WebFetch, WebSearch | Read 1 web page, Read n web pages |
@@ -3154,6 +3155,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 | `agent` | Agent, Task | Started 1 sub-agent, Started n sub-agents |
 | `other` | each other tool | Used 1 other tool, Used n other tools |
 
+- **Test runners.** `pytest`, `vitest`, `jest`, `playwright test`, `node --test`, `npm test`, `npm run test`, `pnpm test`, `yarn test`, `go test`, `cargo test`, `dotnet test`. `uv run`, `npx` and `python -m` may stand before one. Only the start of the command counts. `test` comes before `git`, and all else is `command`.
 - **A command line never leaves**, also not its program name, its arguments or its folder. Foreman reads it on the machine only to pick `test`, `git` or `command`.
 - `n` for files counts different files. The paths stay on the machine. `n` is 1 to 9,999.
 - When `failed` is above 0, the line adds ", n failed". No test count shows, because it comes from command output.
@@ -3165,6 +3167,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 3. Replace the forms of `REDACTION_SHAPES` and `REDACTION_BEARER`.
 4. Remove links, email addresses and absolute paths. A path in the project becomes relative.
 5. Make one line and cut it to 1,000 characters. The cut is last, so no half of a key stays.
+- **Mask (audit of SRV-5b).** The supervisor masks in memory, with the environment of the child, before any write. It first removes each invisible character, as `_clean` of the server does. Step 3 is a port of `mask_secrets`, `REDACTION_BEARER` and `REDACTION_SHAPES`. A secret name is one that `_is_pair_name` accepts. Tokens of Foreman go by their form, and the supervisor opens no token file. Step 4 takes each POSIX, drive and UNC path. The cut counts code points and leaves no lone surrogate. If a mask step throws, the text is dropped.
 - The server then runs `scrub_text(text, limit=1000, strict=True)`, only while the log is on. SRV-5a adds `strict`. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. The samples of `tests/fixtures/work_log_mask_cases.json` run through both, and a difference fails.
 - The mask also takes the tokens that Metorite makes: `mbt_`, `mlc_`, `mdl_`, `mul_`, `msbx_` and `cc_`. It takes a token of 43 characters with no prefix too. A setup code with no name before it stays.
 - **The promise on the admin screen:** "Metorite hides known forms of secrets. It cannot know each secret, and the agent can repeat a part of a file in its own words." Never write "no secret can leave".
@@ -3172,7 +3175,11 @@ A session of another CLI has no link today. Its results still come to the card, 
 **D. Wire.** A new call, `POST /foreman/log`. It never changes the sync and never delays it.
 - Body: `{instance, batches: [{start_id, seq, lines: [{at, said} or {at, k, n, failed}]}]}`. Unknown keys get 422, with no echo of the body.
 - Limits: 12 batches in a call, 50 lines and 8 KB in a batch, 96 KB in a body. One call a minute for each connection, and one each 20 seconds to catch up. That is 30 of the 120 writes in 10 minutes, which the sync shares.
-- **Text leaves only after a yes.** Foreman first sends `batches: []`. The answer is `{on, wait_s}`. While `on` is false, it sends no text and asks again after 15 minutes.
+- **Text leaves only after a yes.** Foreman first sends `batches: []`. The answer is `{on, wait_s, gone}`. While `on` is false, it sends no text and asks again after 15 minutes.
+- **Before the yes.** The sender saves the last answer with its organization. The supervisor collects only while that answer is `on: true` and `workLog` is on. `on: false`, a 404 or `workLog` off deletes each waiting batch. So no text from before the first yes leaves. After a no that Foreman heard, only text from after the next yes leaves. Part G names the no that it cannot hear.
+- **Organization.** The sender sends a batch only when `org` of its journal entry equals the organization of the sign-in. An entry with no `org` sends nothing.
+- **Answers.** A 200 with `on: true` ends each batch of the call. After a 400, 413 or 422, Foreman sends each batch of that call alone, and it drops one that is refused again. A 401, 403, 429, 5xx or no answer keeps the bytes. The next call waits for the longest of 60 s, `wait_s` and Retry-After. After a 200 it waits `wait_s`, and 20 s at least. A 401 of the log never counts as `revoked` for the sync.
+- **Loop.** One sender runs beside the sync, as `reportReach` does, and `--once` sends nothing.
 - One time: Foreman writes the masked batch to the job folder, sends the same bytes until an answer, and then deletes it. The key is `(start_id, seq)` with `ON CONFLICT DO NOTHING`. The order is `seq`. A gap shows "Some lines are missing."
 - The seat, the member and the organization come from the signed connection. The order must match the seat and the member, and `taken_by_instance` must not be null. The instance is not compared, because a restart of Foreman makes a new one and its jobs go on. If the order does not match, the answer lists it in `gone`, and Foreman drops its log. `gone` never names an order of this machine. The server drops a batch in silence when its newest line is older than the days of the organization.
 - `at` is display data. The server holds it between the order and now. The delete counts from the server time. The check of the days reads the held time, so a wrong clock loses no text of a new order.
@@ -3193,7 +3200,22 @@ A session of another CLI has no link today. Its results still come to the card, 
 **F. Switches.** Text leaves only when all three say yes.
 - `FORGE_LOG_ORGS`: default empty, in `flag_registry.py` and `env_guard.py`, with one reader in `agent_oauth.py`.
 - The organization: `org_settings` key `agent_work_log`, `{on: false, days: 30}`. `days` is 1, 3, 7, 14 or 30. Only an admin changes it, and the audit log records it. Off stops new lines and hides the log. The rows still end after their days, so On again shows the rows that are left. The switch says this. The log counts as on only while the daily delete can run. That means that the job worker is on and holds the delete of the log. If not, the setting says why, and On gets 409.
-- The machine: `workLog` in the settings of Foreman, default on, because rule 6 says that a machine can say no. Off works for anyone. On again needs a person, as other settings do. The status and the screen show "Work log: on" or "off".
+- The machine: `workLog` in the settings of Foreman, default on, because rule 6 says that a machine can say no. Any value but `true` or no key is off, and so is a settings file that does not read. Off works for anyone. On again needs a person, as other settings do. The status and the screen show "Work log: on" or "off".
+
+**G. What the build of SRV-5b settled.**
+- **The real stream.** Claude Code 2.1.358 writes `parent_tool_use_id: null` in each `assistant` and `user` line of the main session. A line of a sub-agent holds the id of its tool call. Each other line has no such key. A cleaned recording is in `test/fixtures/claude-stream-p.jsonl`.
+- **`is_error`.** A good result of Write, Read or Agent has no `is_error`. So a step failed only when the key is `true`.
+- **Links first.** The mask removes links before step 3, as `scrub_text` does. Else the shared case of a link gives another result than the server.
+- **A bare token over a line break.** Foreman also takes a token of 43 characters that a line break cuts, with no secret name near it. `mask_secrets` of the server does not, so the sample is in `worklogmask.test.mjs` and not in the shared cases.
+- **The yes has a number.** `forge/worklog.json` holds the organization, a stamp of the runner token and the number of the yes. Each waiting batch names that number, and a batch of another yes is deleted.
+- **A new runner token ends the yes.** Foreman cannot see the organization of a runner token. So a running job sends no more lines after a new token. After `foreman disconnect`, the supervisor also collects nothing. A new yes deletes each batch that waits.
+- **Off is at once.** `foreman config workLog off` deletes the saved yes. So a fast off and on lets no old text leave.
+- **At most 60 batches of a job wait.** The server keeps 60 rows, so the oldest batch goes first.
+- **A batch ends a step line.** Foreman writes one batch each minute, and the first one after 15 seconds. So a group of steps can show as two lines.
+- **A no that Foreman does not hear.** An admin can turn the log off and on again while Foreman is down, or between two calls. Foreman then hears only the yes. So text from that time can leave, and text from before it that still waits.
+- **An error of the API is no `said`.** Claude Code wraps it in a line of the main session. Foreman knows it by `error`, by `is_api_error_message`, by `isApiErrorMessage` or by the model `<synthetic>`.
+- **A path with a space.** Between two equal quotes or backticks, the whole path goes. With no quotes, Foreman cannot see where the path ends. So the words after its first space can stay.
+- **A line over 256 KB is cut before it is read.** So its text does not show, and its step does not count.
 
 ### 23.6 The slices
 
@@ -3208,7 +3230,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
 | SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`, `routes/admin/agent_work_log.py`. Changed: `agent_oauth.py`, `tool_refusals.py`, `secret_shapes.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
-| SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
+| SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs`, `connection.mjs`, `jobs.mjs`, `forge.mjs`, `watch.mjs`, `screen/state.mjs`, `screen/web/screen.js`, `README.md`, `AGENTS.md`, `test/safety.test.mjs`, `test/forge-wire.test.mjs`, `test/selfupdate-get.test.mjs`, `test/screen-look.test.mjs`, `test/fixtures/fake-metorite.mjs`, `test/fixtures/fake-claude-forge.cjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 | SRV-5c (7395) | The transcript of `claude --bg`: `bgsupervisor.mjs`, `worklog.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5b |
 | SRV-5d (7396) | The card (`AgentRunPanel.tsx`) and the admin switch | STANDARD | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 
@@ -3250,6 +3272,9 @@ Each slice is in rung 4 (§14.4).
 - 2027-01-01. A window that a person just closed could open again (task 7459, §22.4). `wish.rs` now knows if the window is open, and an answer from before the X counts for nothing. No test with a real window ran yet.
 - 2027-01-01. APP-3b (task 7339), after the review: an open session of another organization stops a new sign-in. The check holds the whole code, and a clipboard that does not read has its own sentence.
 - 2027-01-01. APP-3b (task 7339): the connection with no typed command is built. §22.3 holds B17 to B23, B2 holds six asks, and APP-Q3 is decided.
+- 2027-01-01. A review of SRV-5b changed the mask of a path, the error of the API and the yes after a disconnect (§23.5 G).
+- 2027-01-01. SRV-5b is built (task 7394). §23.5 holds what the build settled.
+- 2027-01-01. The audit of SRV-5b (task 7394) cleared its text: the source, the test runners, the mask, the yes, the organization, the answers and the loop (§23.5). The row of §23.6 names each file.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
 - 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.

@@ -6,6 +6,8 @@
 //   limit    : it ends at a limit, with the reset time of FAKE_RESET (a JSON value)
 //   stubborn : it and its grandchild ignore SIGTERM, and they run on
 //   polite   : it ends at SIGTERM, and its grandchild ignores SIGTERM
+//   stream   : it writes the files 1.jsonl, 2.jsonl, ... of the folder FAKE_STREAM when each one is there, and it ends
+//              when the file `end` is there. A resumed session writes tell.jsonl and ends.
 //   (none)   : it runs on, and SIGTERM ends it
 const fs = require('fs');
 const path = require('path');
@@ -27,6 +29,17 @@ process.stdin.on('end', () => {
     out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', ...(process.env.FAKE_RESET ? { resetsAt: JSON.parse(process.env.FAKE_RESET) } : {}) } });
     out({ type: 'result', is_error: true, result: 'Usage limit reached', session_id: 'sess-forge' });
     process.exit(1);
+  }
+  if (mode === 'stream') {
+    const at = (n) => path.join(process.env.FAKE_STREAM, n);
+    const write = (n) => { const buf = fs.readFileSync(at(n)); for (let i = 0; i < buf.length;) i += fs.writeSync(1, buf, i); };
+    if (a.includes('--resume')) { write('tell.jsonl'); process.exit(0); }
+    let n = 1;
+    setInterval(() => {
+      while (fs.existsSync(at(`${n}.jsonl`))) write(`${n++}.jsonl`);
+      if (fs.existsSync(at('end'))) process.exit(0);
+    }, 50);
+    return;
   }
   let grandchild = null;
   if (mode === 'stubborn' || mode === 'polite') {

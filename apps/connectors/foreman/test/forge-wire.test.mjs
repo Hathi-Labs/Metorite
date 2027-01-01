@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { CLI_KEY, JOB_REFUSALS, JOB_RESULTS, JOB_STATES, START_KEYS, STOP_KEYS, WIRE } from '../src/forge.mjs';
 import { UPDATE_CLI_KEYS, UPDATE_ORDER_KEYS, UPDATE_WORDS } from '../src/cliorder.mjs';
 import { ROUTES } from '../src/connection.mjs';
+import { LOG_WIRE, STEP_KINDS, WAITING_MAX } from '../src/worklog.mjs';
 import { NOT_YOUR_RUN_TEXT, RUNNER_TEXT } from '../src/metorite.mjs';
 import { adminCheck, compareStart, endAfterExit, endTree, isAdmin, makeStopper, politeEnd, procStart } from '../src/tree.mjs';
 
@@ -70,6 +71,20 @@ test('the wire of the Foreman is the wire of FORGE-4a', { skip: SKIP }, () => {
     assert.equal(value(oauth, `FOREMAN_${py}`), WIRE[js], py);
   }
   assert.equal(`/${value(read(CHECKS), 'CLI_KEY_PATTERN')}/`, String(CLI_KEY));
+});
+
+test('the wire of the work log is the wire of SRV-5a (§23.5 D)', () => {
+  const log = read(path.join(repo, 'apps', 'services', 'gateway', 'gateway', 'routes', 'foreman_log.py'));
+  assert.equal(value(oauth, 'FOREMAN_LOG_ROUTE'), ROUTES.log);
+  for (const [name, n] of Object.entries(LOG_WIRE)) {
+    const own = new RegExp(`^FOREMAN_LOG_${name}(?:[^=\n]*)= *([0-9_* ]+)`, 'm').exec(oauth);
+    assert.ok(own, name);
+    assert.equal(own[1].split('*').reduce((a, x) => a * Number(x.replace(/[_ ]/g, '')), 1), n, name);
+  }
+  const kinds = /^StepKind[^=]*= *Literal\[([^\]]*)\]/m.exec(log);
+  assert.ok(kinds, 'StepKind is in foreman_log.py');
+  assert.deepEqual([...kinds[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]), [...STEP_KINDS]);
+  assert.equal(value(log, 'ROWS_PER_START'), WAITING_MAX);
 });
 
 test('the wire of an update order is the wire of CLI-3b (§20.6)', () => {

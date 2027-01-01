@@ -119,6 +119,7 @@ Each command accepts `--json`.
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
 | `foreman config cliUpdates on` or `off` | Lets an admin of your organization ask for an update of Claude Code on this machine. The default is `off`. Only a person can turn it on. |
 | `foreman config autoUpdate on` or `off` | Turns the look for a signed update of Foreman itself on or off. The default is `on`. Only a person can turn it on. |
+| `foreman config workLog on` or `off` | Turns the work log of this machine on or off. The default is `on`. Anybody can turn it off, and only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -231,6 +232,27 @@ With this setting and a runner token, an admin of your organization can ask for 
 - `foreman watch --once` takes no update.
 - `foreman uninstall` keeps this setting. When you connect this machine to another organization, turn it off first if you do not agree there.
 
+### The work log
+
+An admin of your organization can turn on the work log. People who can open a task then see the work of its agent there. Until then, Foreman sends no text.
+
+With a yes of Metorite, Foreman sends two things from a job that Metorite started:
+
+- Each text that Claude Code writes in its main session, of 1,000 characters at most.
+- One line for each group of steps, such as "3 files changed" or "1 command, 1 failed".
+
+Foreman never sends a prompt, a thought, a file, a command line, the output of a command or the text of a sub-agent.
+
+- Foreman hides known forms of secrets before the text leaves this machine, and Metorite hides them again. It also removes links, email addresses and blocks of code. It removes each path outside the project. It cannot know each secret, and an agent can repeat a part of a file in its own words.
+- A path with a space and no quotes can lose only its first part. The words after the space can then stay in the text.
+- When an admin turns the log off and on again while Foreman is down, or between two calls, Foreman does not hear the no. Text from that time can then reach Metorite.
+- To say no on this machine, run `foreman config workLog off`. Foreman then deletes the text that waits. When `settings.json` does not read, the log is off too.
+- `foreman watch --status` and the page show "Work log: on" or "Work log: off". That is the word of this machine. The organization has its own switch.
+- A new runner token ends the log of the jobs that run then. Their later text stays here.
+- The log needs the sync, so it needs a runner token. `foreman watch --once` and a turn of `foreman tell` send nothing.
+- A session that Claude Code keeps open in the background (`remoteControl`) sends nothing yet.
+- The log never stops a job. When the disk is full or Metorite does not answer for a long time, some lines can be missing.
+
 ### When no agent could take a task
 
 Foreman tries a press three times. Then `foreman watch --status` names the task and the reason. Run `foreman watch --on` to try again.
@@ -305,6 +327,7 @@ The supervisor starts the agent with an argument list and never with a shell. It
 
 - `job.json`: the state. It holds a digest of the account and of its settings folder, and never an address or a token. The key of these digests is `login.key` in the Foreman home. Neither one leaves this machine.
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
+- `worklog/`: the masked lines of the work log that wait for Metorite. Foreman deletes each file when Metorite has it.
 - `result.json`: the short result, with the final text, the session id, an error, a limit with its reset time and a question.
 
 `foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.

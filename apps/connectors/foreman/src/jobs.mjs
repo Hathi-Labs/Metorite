@@ -73,8 +73,8 @@ export function runningCount() {
   return listJobIds().filter((id) => { try { return holdsSlot(loadJob(id).status); } catch { return false; } }).length;
 }
 
-/** Spawn one supervisor for one turn. Returns at once, with the pid of the supervisor. */
-function launchTurn(id, job, adapter, launch, vars) {
+/** Spawn one supervisor for one turn. Returns at once, with the pid of the supervisor. `log` is for turn 1 of an order job only. */
+function launchTurn(id, job, adapter, launch, vars, log = null) {
   const dir = jobDir(id);
   // A job of `foreman watch` holds an MCP file, with no token. Each turn uses it.
   const mcp = path.join(dir, 'mcp.json');
@@ -97,6 +97,7 @@ function launchTurn(id, job, adapter, launch, vars) {
     mode: (commands && adapter.commandsMode) || null,
     politeMs: Number.isInteger(job.politeMs) && job.politeMs > 0 ? job.politeMs : null,
     limits: { maxLogBytes: cfg.maxLogBytes, maxLineBytes: cfg.maxLineBytes },
+    ...(log ? { log } : {}),
   };
   const bgArgs = bg ? [...prefix, ...expand(adapter.bg.args, { ...vars, name: job.title || job.id })] : null;
   writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify(bg ? { ...spec, args: bgArgs, prefix, session: null, fallback: spec } : spec));
@@ -122,7 +123,8 @@ function checkLimit() {
  * `politeMs` (the sync loop of FORGE-7 only): a stop asks the child to end,
  * and ends its whole tree after that many milliseconds.
  * `background` (FORGE-STEER): start it so that a person can open it, under the session name `title`.
- * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any,politeMs?:number,background?:boolean,title?:string}} o
+ * `log` (SRV-5b): the start order of this job with its organization, so that its first turn has a work log (worklog.mjs).
+ * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any,politeMs?:number,background?:boolean,title?:string,log?:import('./worklog.mjs').LogOrder}} o
  */
 export function startJob(o) {
   const adapter = getAdapter(o.agent);
@@ -155,7 +157,7 @@ export function startJob(o) {
   const dir = jobDir(id);
   let supervisorPid;
   try {
-    supervisorPid = launchTurn(id, job, adapter, adapter.start, { job: o.job, folder: real, model: o.model, session });
+    supervisorPid = launchTurn(id, job, adapter, adapter.start, { job: o.job, folder: real, model: o.model, session }, o.log ?? null);
   } catch (e) {
     writeJson(path.join(dir, 'job.json'), { ...job, status: 'failed', endedAt: new Date().toISOString() });
     throw e;

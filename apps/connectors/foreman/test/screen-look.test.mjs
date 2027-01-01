@@ -81,9 +81,9 @@ function page(userAgent) {
   const js = web('screen.js').replace(/\r\n/g, '\n');
   assert.ok(js.trimEnd().endsWith('\ntick();'));
   const render = new Function('document', 'navigator', 'location', 'window', 'setTimeout', 'performance', `${js.trimEnd().slice(0, -'tick();'.length)}\nreturn render;`)(document, { userAgent }, location, {}, () => {}, { now: () => 1000 });
-  return (update) => {
+  return (update, more = {}) => {
     render({ version: '0.1.0', metorite: { connected: true, email: 'a', machine: 'b' }, watcher: { on: true, watching: true, refused: null, state: '' }, setup: [], machines: { status: 'off' }, account: { found: true, signedIn: 'yes' }, here: [], jobs: [], folders: [], tabs: [], maxRunning: 2, running: 0,
-      program: { installed: true, since: 'now', update: 'install it', open: 'foreman open', remove: 'foreman uninstall', agentsUrl: 'https://x.example' }, update });
+      program: { installed: true, since: 'now', update: 'install it', open: 'foreman open', remove: 'foreman uninstall', agentsUrl: 'https://x.example', logOn: 'foreman config workLog on', logOff: 'foreman config workLog off' }, update, ...more });
     const text = (id) => document.getElementById(id).textContent;
     return { program: text('program'), sub: text('sub'), bays: text('bays'), take: text('take'), button: document.getElementById('program').all().find((e) => e.dataset.key === 'ask-update') ?? null, location };
   };
@@ -99,6 +99,15 @@ test('U26 the page shows the line of the update, and the button only when the st
   assert.equal(app(null).button, null);
   const web2 = page('Mozilla')({ text: 'LINE', holds: false, ask: true, command: 'foreman update --now' });
   assert.equal(web2.button, null, 'a browser has no dialog'); assert.match(web2.program, /LINE.*foreman update --now/);
+});
+
+test('the settings say if the work log is on, with the command of the other word', () => {
+  const draw = page('Mozilla');
+  const on = draw(null, { workLog: true }).program;
+  assert.match(on, /Work log: on .*foreman config workLog off/); assert.doesNotMatch(on, /workLog on/);
+  const off = draw(null, { workLog: false }).program; // the same page draws it again
+  assert.match(off, /Work log: off .*foreman config workLog on/); assert.doesNotMatch(off, /workLog off/);
+  assert.doesNotMatch(draw(null).program, /Work log/, 'an older program gives no word');
 });
 
 test('U26 the first page says that new agents wait while an update holds them', () => {
