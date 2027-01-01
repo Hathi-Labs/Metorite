@@ -10,8 +10,8 @@ import { openAllRows } from "./railOpen";
  *
  *     npx playwright test e2e/projects-bulk-bar-phone.spec.ts --project=chromium
  *
- * Mutation: remove `flex-wrap` from the last group of `BulkBar.tsx` -> the
- * 390 px check is red. Remove it from a pair of fields -> the 768 px check is red.
+ * Mutations, each one red: remove `flex-wrap` from the last group of
+ * `BulkBar.tsx`, or from a pair of fields. Remove `overflow-y-auto` from the bar.
  */
 
 const PROJECT = { id: "p2", name: "Bar project", parent_project_id: "p1", kind: "project", children: [] };
@@ -45,7 +45,7 @@ const FIXTURES: Record<string, unknown> = {
 
 const LAST_GROUP = [/^Apply to/, /^Merge/, /^Archive$/, /^Restore$/, /^Delete$/, /^Clear$/];
 
-test("the bulk bar shows each button at 390 and 768 px, and one line at 1440 px", async ({ page }) => {
+test("the bulk bar shows each button at 390 px, scrolls on a small screen, and has one line at 1440 px", async ({ page }) => {
   test.setTimeout(120_000);
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api\//, "");
@@ -86,16 +86,26 @@ test("the bulk bar shows each button at 390 and 768 px, and one line at 1440 px"
       expect(box.x + box.width, `${LAST_GROUP[i]} ends in the page`).toBeLessThanOrEqual(390);
     }
   }).toPass({ timeout: 10_000 });
-  // A tablet beside the two side bars leaves less room than a phone.
-  await page.setViewportSize({ width: 768, height: 1024 });
-  await expect(async () => {
-    for (const box of await boxes()) expect(box.x + box.width).toBeLessThanOrEqual(768);
-    for (const name of ["Unassign…", "Remove tags…"]) {
-      const box = (await page.getByPlaceholder(name).boundingBox())!;
-      expect(box.x + box.width, `${name} ends in the page`).toBeLessThanOrEqual(768);
-    }
-  }).toPass({ timeout: 10_000 });
-  // A click proves that nothing covers the last one.
-  await clear.click();
+  // Here the bar is taller than the room that is left, so it scrolls inside
+  // itself. The wheel and the mouse do what a member does: `click()` of
+  // Playwright would also scroll an area that no member can scroll.
+  for (const size of [{ width: 768, height: 1024 }, { width: 360, height: 640 }]) {
+    await page.setViewportSize(size);
+    const bar = page.locator("[data-bulk-bar]");
+    const at = `${size.width} px`;
+    await expect(async () => {
+      const box = (await bar.boundingBox())!;
+      expect(box.y + box.height, `the bar ends in the page at ${at}`).toBeLessThanOrEqual(size.height);
+      const room = await bar.evaluate((el) => [el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth]);
+      expect(room[0], `the bar scrolls at ${at}`).toBeGreaterThan(0);
+      expect(room[1], `nothing is cut at the right at ${at}`).toBeLessThanOrEqual(0);
+    }).toPass({ timeout: 10_000 });
+    const box = (await bar.boundingBox())!;
+    await page.mouse.move(box.x + 4, box.y + box.height / 2);
+    await page.mouse.wheel(0, 2000);
+    await expect(clear, `Clear comes into view at ${at}`).toBeInViewport({ ratio: 1 });
+  }
+  const last = (await clear.boundingBox())!;
+  await page.mouse.click(last.x + last.width / 2, last.y + last.height / 2);
   await expect(clear).toBeHidden();
 });

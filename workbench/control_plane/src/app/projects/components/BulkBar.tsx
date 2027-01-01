@@ -136,7 +136,10 @@ export function BulkBar({
     setDraft((current) => ({ ...current, ...patch }));
 
   return (
-    <div className="border-b border-border bg-muted px-3 py-2">
+    // `overflow-y-auto` lets the bar shrink to the room that `<main>` has left,
+    // and scroll inside itself. `<main>` does not scroll, so on a small screen
+    // the last buttons stood below its edge (7501).
+    <div className="overflow-y-auto border-b border-border bg-muted px-3 py-2" data-bulk-bar>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="primary">{count} selected</Badge>
         {subtaskSummary ? (
