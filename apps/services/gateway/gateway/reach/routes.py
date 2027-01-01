@@ -274,6 +274,11 @@ TELL_ME_ANSWERS = {
     "sent": "Sent to your WhatsApp in about a minute.",
     "waits": (branded("It waits for your next WhatsApp message to Metorite "
               "(WhatsApp's 24-hour rule).")),
+    "number_waits": ("It waits until the WhatsApp number of your company can send "
+                     "again."),
+    # The service of the number holds limits for a day, so this promises no minute.
+    "number_sends": ("It goes to your WhatsApp as soon as the number of your company "
+                     "can send it."),
     "no_link": ("Your WhatsApp is not linked yet. Link it in My Profile, "
                 "then ask again."),
     "off": "Reach is not on for you yet.",
@@ -310,4 +315,7 @@ async def reach_tell_me(req: TellMeBody,
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except requests.RequestInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    waits = await channel.number_waits(org, email) if is_open else None
+    if waits is not None:
+        return tell_me_body("number_waits" if waits else "number_sends", rid)
     return tell_me_body("sent" if is_open else "waits", rid)

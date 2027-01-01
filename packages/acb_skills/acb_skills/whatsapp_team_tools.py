@@ -47,7 +47,8 @@ MAX_ROWS = 50
 
 OFF = "The WhatsApp invite is not on for your organization yet. Nothing changed."
 LINK_CLOSED = ("Members of your organization cannot link WhatsApp yet, so nobody was invited. "
-               "The WhatsApp chat and the page Notifications must be on first.")
+               "The page Notifications must be on, and so must the WhatsApp chat or the "
+               "switch \"Send to the team\" of the company number.")
 NO_TARGET = ("Say who to invite: send everyone true, or the email addresses of the members. "
              "Nothing changed.")
 TWO_TARGETS = "Send everyone, or a list of addresses, and not both. Nothing changed."
