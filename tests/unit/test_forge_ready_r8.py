@@ -446,6 +446,7 @@ class TestTheScopeOfTheList:
             # An older Foreman does not say which CLI takes a task.
             ([cli(signed_in="no", takes_tasks=None), cli("codex", takes_tasks=None)],
              None, "foreman_old"),
+            ([cli(signed_in="no", takes_tasks=None)], "signed_out", "foreman_old"),
         ):
             await sync(ws, **facts(ws, agents=agents))
             place = (await listed(ws))[seat]

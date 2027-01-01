@@ -210,6 +210,27 @@ describe("a caller with its own sign (FORGE-8d-1)", () => {
     expect(states).toEqual(["connected"]);
   });
 
+  it("a revoke at the ten minutes gets its second read, and a fault then ends the check (task 7041)", async () => {
+    // Mutation: end as `timeout` with one miss, or read again with no bound.
+    for (const [last, state, reads] of [["gone", "stopped", 3], ["fault", "timeout", 3]] as const) {
+      let hidden = false;
+      let n = 0;
+      const fetchRows = vi.fn(async () => {
+        n += 1;
+        if (n === 1) return [row({ last_used_at: T0 })];
+        if (n > 2 && last === "fault") throw new Error("no answer");
+        return [];
+      });
+      const { states } = start(fetchRows, { isSeen, isHidden: () => hidden });
+      await tick(0);
+      hidden = true;
+      await tick(BOX_SEEN_GIVE_UP_MS + 3 * BOX_SEEN_EVERY_MS);
+      expect(states).toEqual([state]);
+      expect(fetchRows).toHaveBeenCalledTimes(reads);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
   it("stop() ends it, and the ten minutes hold", async () => {
     const { stop } = start(answers([row()]), { isSeen });
     await tick(0);

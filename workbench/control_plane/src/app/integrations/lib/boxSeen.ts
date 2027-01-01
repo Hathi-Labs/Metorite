@@ -133,6 +133,7 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
   let missed = false;
   let hadRow = false;
   let misses = 0;
+  let extra = false;
 
   const finish = (state: BoxSeenState): void => {
     if (ended) return;
@@ -150,7 +151,8 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
     if (ended) return;
     const late = !first && now() - started >= giveUpMs;
     // One last read for a tab that was hidden: the member works on the machine then, and it can be there now.
-    if (late && !missed) return finish("timeout");
+    // One more read too when the newest one had no row: two in a row say "revoked", and not "timeout".
+    if (late && !missed && !extra && misses === 0) return finish("timeout");
     // The first read always runs: a rotation needs its reference.
     missed = !first && !late && isHidden();
     if (missed) return schedule();
@@ -182,7 +184,10 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
       if (status === 401 || status === 403) return finish("stopped");
       // Any other fault (network, 5xx) is silent. The next tick tries again.
     }
-    if (late) return finish("timeout");
+    if (late) {
+      if (misses === 0 || extra) return finish("timeout");
+      extra = true;
+    }
     schedule();
   }
 
