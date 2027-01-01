@@ -2424,6 +2424,7 @@ A place is **ready** for a project only when all five conditions hold. A place i
 
 - **One CLI must pass conditions 2 and 4 together.** A machine with Claude Code at its limit and with another ready CLI is ready.
 - **An order that names a CLI** is ready only when that CLI passes.
+- **A lease that ended picks again (task 7346).** The take writes its CLI into the order, and `agent_picked` (migration 929) says that no person named it. The next take then picks any ready CLI. A CLI that a person named stays, and the order waits for it. With the flag off, the order waits for the first CLI, as before.
 - **The order of the codes.** When more than one condition fails, the answer names one code. The order is: condition 5, 1, 3, 2, 4. So the next step is always the first one to do. `foreman_old` comes before `no_folder`.
 - **More than one CLI fails.** The code is then the one of the CLI that is nearest to ready: a condition 4 code first, then `signed_out`, then `agent_missing`.
 - **The take needs no test of condition 1.** A take happens only in a sync, so the machine is there. No sync means no take.

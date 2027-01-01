@@ -1283,7 +1283,8 @@ _TAKEABLE_SQL = (
 )
 
 _CANDIDATES_SQL = (
-    f"SELECT s.id, s.task_id, s.agent, {_TASK_BUSY_SQL} AS busy FROM pm_agent_run_starts s"
+    "SELECT s.id, s.task_id, s.agent, s.agent_picked,"
+    f" {_TASK_BUSY_SQL} AS busy FROM pm_agent_run_starts s"
     " JOIN pm_agent_runs r ON r.id = s.run_id"
     f" WHERE {_TAKEABLE_SQL}"
     f" ORDER BY s.made_at, s.id LIMIT {TAKE_READ_MAX}"
@@ -1291,7 +1292,8 @@ _CANDIDATES_SQL = (
 
 #: The take (§4.5, lock 3). It tests the whole rule again and locks the order
 #: and its run. ``SKIP LOCKED``: a second sync, or a claim that is in flight,
-#: gives no row and no wait.
+#: gives no row and no wait. ``agent_picked`` says that no person named the CLI
+#: (task 7346). The two reads of ``s`` see the row of before this take.
 _TAKE_SQL = (
     "WITH pick AS ("
     "SELECT s.id FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
@@ -1300,7 +1302,8 @@ _TAKE_SQL = (
     " FOR NO KEY UPDATE OF s, r SKIP LOCKED)"
     " UPDATE pm_agent_run_starts AS s SET state = 'taken', taken_at = now(),"
     f" lease_until = now() + interval '{TAKE_LEASE_S} seconds',"
-    " taken_by_instance = :instance, agent = :agent, folder = :folder, reason = NULL"
+    " taken_by_instance = :instance, agent = :agent, folder = :folder, reason = NULL,"
+    " agent_picked = (s.agent IS NULL OR s.agent_picked)"
     " FROM pick WHERE s.id = pick.id"
     " RETURNING s.id, s.run_id, s.task_id, s.kind"
 )
@@ -1469,7 +1472,8 @@ async def _take_orders(
 
     FORGE-READY (§21.7). With *ready*, ``agent_place_ready.place_ready`` tests
     the report of this sync, so an order waits with the code that the list and
-    the press give."""
+    the press give. An order whose lease ended keeps the CLI of its first take.
+    When the server picked that one, this take picks again (task 7346)."""
     out: list[dict[str, Any]] = []
     found = (await db.execute(text(_CANDIDATES_SQL), {**keys, "live": list(live)})
              ).fetchall() if room > 0 else []
@@ -1490,7 +1494,7 @@ async def _take_orders(
         if ready:
             verdict = place_ready(
                 Machine(clis=agents, projects={f["project_id"] for f in folders}),
-                (project,), row.agent)
+                (project,), None if row.agent_picked else row.agent)
             agent, why = verdict.cli, verdict.code
         else:
             agent, why = pick_agent(row.agent, agents)
