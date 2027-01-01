@@ -365,7 +365,48 @@ describe("the hooked notice, as the thread mounts it", () => {
     (view!.props as { onSwitch: () => void }).onSwitch();
     await vi.waitFor(() => expect(pick).toHaveBeenCalledTimes(1));
     expect(reload).toHaveBeenCalledWith(false);
-    expect(pick).toHaveBeenCalledWith(MOVED.others[1]);
+    // The notice asked about unsaved text before the read, so the switch does not ask again.
+    expect(pick).toHaveBeenCalledWith(MOVED.others[1], { asked: true });
+  });
+
+  // Mutation: `return press === "switched";` in the notice -> red.
+  it("a second press during the first one keeps its Leave, and a press with nothing to switch takes it back", async () => {
+    const m = mod;
+    // The copy that the notice uses, because `load` reset the modules.
+    const question = await import("@/lib/accountQuestion");
+    const unmount = question.mountQuestion();
+    const offForm = question.onUnsaved(() => true);
+    const answers: ((a: Accounts) => void)[] = [];
+    const pick = vi.fn(async () => {});
+    hooks.reload = () => new Promise((resolve) => answers.push(resolve));
+    hooks.pick = pick;
+    const view = findElement(m.OtherAccountNotice({ error: ERROR }), (p) => typeof p.onSwitch === "function");
+    const press = async () => {
+      (view!.props as { onSwitch: () => void }).onSwitch();
+      if (question.questionOpen()) question.answerLeave(true);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    try {
+      await press();
+      expect(answers).toHaveLength(1);
+      await press();
+      // The second press did nothing: no read, and the "Leave" of the first one stays.
+      expect(answers).toHaveLength(1);
+      expect(question.leaveAgreed()).toBe(true);
+      answers[0](ACCOUNTS);
+      await vi.waitFor(() => expect(pick).toHaveBeenCalledTimes(1));
+      expect(question.leaveAgreed()).toBe(true);
+      // The first press is over. The account is active now, so nothing switches and the page stays.
+      await new Promise((r) => setTimeout(r, 0));
+      await press();
+      answers[1]({ enabled: true, active: { email: "alice@a.test", name: null }, others: [] });
+      await vi.waitFor(() => expect(question.leaveAgreed()).toBe(false));
+      expect(pick).toHaveBeenCalledTimes(1);
+    } finally {
+      offForm();
+      unmount();
+      question.takeBackLeave();
+    }
   });
 
   it("does not write a second switch path", () => {
