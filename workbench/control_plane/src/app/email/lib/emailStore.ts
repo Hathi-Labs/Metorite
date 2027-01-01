@@ -590,7 +590,8 @@ interface EmailState {
      *  to Send, and Send tries again (UXD-2). */
     sendError?: string;
   } | null;
-  /** A message queued to send, shown with an "Undo" toast until the timer fires. */
+  /** The newest message queued to send, shown with an "Undo" toast until its
+   *  timer fires. An older one that still waits shows again after it. */
   pendingSend: api.SendEmailParams | null;
   /** A prompt handed from the Assistant's "Fix" flow to the AI chat panel, which
    *  consumes it into its input on the next render then clears it. */
@@ -858,8 +859,16 @@ function searchViewKey(s: EmailState): string {
 }
 
 let _debounceTimer: ReturnType<typeof setTimeout> | undefined;
-/** Pending "Undo send" timer — fires the real send after the undo window. */
-let _sendTimer: ReturnType<typeof setTimeout> | undefined;
+/** The sends in their undo window, oldest first. Each one has its own timer, so
+ *  a second send never replaces the first (task 7505). `pendingSend` shows the
+ *  newest one. */
+type WaitingSend = {
+  params: api.SendEmailParams;
+  timer: ReturnType<typeof setTimeout>;
+};
+let _waitingSends: WaitingSend[] = [];
+const newestWaiting = (): api.SendEmailParams | null =>
+  _waitingSends[_waitingSends.length - 1]?.params ?? null;
 /** Cooperative stop flag for the Assistant "Test/Run on all" sweep. Kept at
  *  module scope so it survives TestTab unmounting (run continues in the store). */
 let _stopTestRun = false;
@@ -887,6 +896,22 @@ const UNDO_SEND_MS = 5000;
 /** The kind that `POST /email/send` read from a message. */
 const sentKind = (p: api.SendEmailParams): MailKind =>
   p.kind ?? (p.replyToMessageId ? "reply" : "new");
+
+/** Keep a message in Drafts when the composer cannot take it. The draft takes
+ *  no reply id: a send can carry the provider's id, and the draft wants ours. */
+const keepInDrafts = (p: api.SendEmailParams) =>
+  api.saveDraft({
+    accountId: p.accountId,
+    to: p.to,
+    cc: p.cc ?? [],
+    bcc: p.bcc ?? [],
+    subject: p.subject,
+    body: p.bodyText,
+    // No reply id, so the save names what the mail is.
+    kind: sentKind(p),
+    attachments: p.attachments,
+    artifacts: p.artifacts,
+  });
 
 /** The composer fields that give a queued message back in full: Undo and a
  *  failed send both use it (UXD-2). The body splits back into the text that
@@ -2290,11 +2315,10 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       pendingSend: params,
       error: null,
     });
-    if (_sendTimer) clearTimeout(_sendTimer);
-    _sendTimer = setTimeout(async () => {
-      const p = get().pendingSend;
-      if (!p) return;
-      set({ pendingSend: null });
+    const p = params;
+    const timer = setTimeout(async () => {
+      _waitingSends = _waitingSends.filter((w) => w.timer !== timer);
+      set({ pendingSend: newestWaiting() });
       try {
         await api.sendEmail(p);
         get().fetchEmails(); // surface the sent item
@@ -2313,44 +2337,41 @@ export const useEmailStore = create<EmailState>((set, get) => ({
           return;
         }
         // The member opened another message in the wait, or the message has
-        // Bcc. Do not overwrite the composer: keep the failed one in Drafts. The draft takes no reply id:
-        // a send can carry the provider's id, and the draft wants ours.
+        // Bcc. Do not overwrite the composer: keep the failed one in Drafts.
         try {
-          await api.saveDraft({
-            accountId: p.accountId,
-            to: p.to,
-            cc: p.cc ?? [],
-            bcc: p.bcc ?? [],
-            subject: p.subject,
-            body: p.bodyText,
-            // No reply id, so the save names what the mail is.
-            kind: sentKind(p),
-            attachments: p.attachments,
-            artifacts: p.artifacts,
-          });
+          await keepInDrafts(p);
           set({ error: `${reason}. The message is in Drafts.` });
         } catch {
           set({ error: `${reason}. The message could not be saved.` });
         }
       }
     }, UNDO_SEND_MS);
+    _waitingSends.push({ params: p, timer });
   },
 
   undoSend: () => {
-    if (_sendTimer) {
-      clearTimeout(_sendTimer);
-      _sendTimer = undefined;
+    // The toast shows the newest send, so Undo takes that one. An older one
+    // that still waits shows next, with its own Undo.
+    const undone = _waitingSends.pop();
+    if (undone) clearTimeout(undone.timer);
+    set({ pendingSend: newestWaiting() });
+    if (!undone) return;
+    const p = undone.params;
+    if (get().composeOpen) {
+      // The composer reads its defaults only when it opens, so it cannot show
+      // this message. Drafts keeps it, and the open message stays.
+      keepInDrafts(p).then(
+        () => set({ error: "The message is in Drafts." }),
+        () => set({ error: "The message could not be saved." }),
+      );
+      return;
     }
-    const p = get().pendingSend;
-    set({ pendingSend: null });
     // Reopen the composer with the FULL message so it can be edited and re-sent.
     // p.bodyText is the combined body (new text + quoted chain); split it back so
     // the editable box holds only what the user wrote and the quote stays out of
     // reach (matching how the composer keeps them separate). Cc, attachments and
     // artifacts are restored too — dropping them was a silent data loss.
-    if (p) {
-      set({ composeOpen: true, composeDraftId: null, composeDefaults: reopenDefaults(p) });
-    }
+    set({ composeOpen: true, composeDraftId: null, composeDefaults: reopenDefaults(p) });
   },
 
   saveDraft: async (params) => {
