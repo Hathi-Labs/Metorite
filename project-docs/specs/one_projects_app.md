@@ -1569,9 +1569,11 @@ On 2026-11-08 the owner asked whether the archive design was settled. A review f
 4. **What does not change.** Archive still stamps projects and never tasks. Reports and automation still skip archived work. The rail keeps one Archived section (task 2325).
 5. **An archived task takes no new work (task 7325, BUILT 2027-01-01, not merged).** A new assignee or a new link on an archived task answers 409: "This task is archived. Unarchive it first."
    - An archived task is on no list, so the person who got it never saw it. A claim and the add to a cycle already refused it.
-   - The doors: the assignees of a task, a move that adds a person, a bulk assign and a new link at either end. A bulk act names each refused task, and the other tasks apply.
+   - The doors for a person: the assignees of a task, a move that adds a person, and a bulk assign. The doors for a link: a link that a member or an agent makes at either end. A merge into the task brings both, so it is refused too. A bulk act names each refused task, and the other tasks apply.
+   - A plan (`plan_apply.py`) refuses an archived task as a step to wait on, in its own words.
    - Allowed: to take a person or a link off, to send the same people again, and to comment. A note is a record, and an agent writes its evidence on a finished task.
-   - The panel, the table and the link form show the sentence. The chat and the MCP show it too.
+   - Exempt: the link that a text makes ("see #12"), because it is part of the text. Exempt too: an intake report marked as a duplicate of a filed task, and the importer, which copies what its source says.
+   - The panel, the table and the link form show the sentence. The bulk bar says how many tasks are archived. The chat and the MCP show the sentence too.
    - The one rule is `core.assert_task_takes_new_work`. Fence: `test_projects_archived_readonly_r8.py` (R8).
 
 ## 9c. The task card (D172, 2026-11-03)

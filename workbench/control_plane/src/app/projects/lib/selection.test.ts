@@ -17,6 +17,7 @@ import {
   MAX_BULK,
   allSelected,
   buildRequest,
+  ARCHIVED_TASK_REFUSED,
   describeOutcome,
   prune,
   range,
@@ -240,6 +241,16 @@ describe("describeOutcome", () => {
         failed: [{ task_id: "c", reason: "no status 'Done' in this project" }],
       })
     ).toContain("1 failed");
+  });
+
+  it("says why an archived task took nobody (task 7325)", () => {
+    const fail = (id: string) => ({ task_id: id, reason: ARCHIVED_TASK_REFUSED });
+    expect(describeOutcome({ ...base, applied: 2, failed: [fail("c")] })).toBe(
+      "2 of 3 updated, 1 failed. 1 task is archived. Unarchive it first."
+    );
+    expect(describeOutcome({ ...base, applied: 1, failed: [fail("b"), fail("c")] })).toBe(
+      "1 of 3 updated, 2 failed. 2 tasks are archived. Unarchive them first."
+    );
   });
 
   it("reports every category at once", () => {

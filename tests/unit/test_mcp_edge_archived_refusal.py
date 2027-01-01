@@ -6,6 +6,7 @@ Spec: ``project-docs/specs/one_projects_app.md`` 9b.6 rule 2.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,10 @@ def test_the_gateway_the_chat_and_the_edge_share_one_sentence() -> None:
     assert tool_refusals.ARCHIVED_TASK_REFUSAL == TASK_SENTENCE
     assert core.ARCHIVED_TASK_REFUSAL == TASK_SENTENCE
     assert tools.TEXT_TASK_ARCHIVED == TASK_SENTENCE
+    # The bulk bar of the web app matches the reason of a failed task by it.
+    bar = Path(__file__).parents[2].joinpath(
+        "workbench/control_plane/src/app/projects/lib/selection.ts").read_text(encoding="utf-8")
+    assert f'ARCHIVED_TASK_REFUSED = "{TASK_SENTENCE}"' in bar
 
     assert tool_refusals.ARCHIVED_PROJECT_REFUSAL == SENTENCE
     assert core.ARCHIVED_PROJECT_REFUSAL == SENTENCE

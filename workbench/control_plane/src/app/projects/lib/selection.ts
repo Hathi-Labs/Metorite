@@ -131,6 +131,11 @@ export function buildRequest(
   return asks ? request : null;
 }
 
+/** Task 7325. The server's sentence for new work on an archived task
+ * (`acb_common.tool_refusals.ARCHIVED_TASK_REFUSAL`, pinned by
+ * `test_mcp_edge_archived_refusal.py`). */
+export const ARCHIVED_TASK_REFUSED = "This task is archived. Unarchive it first.";
+
 export interface BulkOutcome {
   requested: number;
   applied: number;
@@ -160,7 +165,13 @@ export function describeOutcome(outcome: BulkOutcome): string {
   if (outcome.failed.length) parts.push(`${outcome.failed.length} failed`);
   // PJM-4: the one refusal that the member can act on, in the picker's words.
   const refused = outcome.failed.some((f) => f.reason.includes(ASSIGN_ADD_REFUSED));
-  return `${parts.join(", ")}.${refused ? ` ${ASSIGN_ADD_REFUSED}.` : ""}`;
+  const archived = outcome.failed.filter((f) => f.reason === ARCHIVED_TASK_REFUSED).length;
+  const why = [
+    refused ? `${ASSIGN_ADD_REFUSED}.` : "",
+    archived === 1 ? "1 task is archived. Unarchive it first." : "",
+    archived > 1 ? `${archived} tasks are archived. Unarchive them first.` : "",
+  ].filter(Boolean);
+  return [`${parts.join(", ")}.`, ...why].join(" ");
 }
 
 /** The one project of these tasks, or null when they span projects (PJM-4). */

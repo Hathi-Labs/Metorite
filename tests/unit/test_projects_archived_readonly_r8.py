@@ -21,8 +21,8 @@ fails on the ``PATCH /tasks/{id}`` row.
 
 Task 7325 (§9b.6 rule 5): ``core.assert_task_takes_new_work`` returns at once.
 ``test_r8_an_archived_task_takes_no_new_work`` goes red. Drop its call in
-``set_assignees``, ``create_link``, ``move_task_in`` or ``bulk._apply_to_one``,
-and the same test names the door.
+``set_assignees``, ``create_link``, ``move_task_in``, ``merge`` or
+``bulk._apply_to_one``, and the same test names the door.
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 pytestmark = _DB_GATE
 
 ALICE = "alice@arc2b-r8.test"
+#: The number of task ``l2`` in the fixture ``world``.
+NUMBER_L2 = 104
 ARCHIVED_TASK = "This task is archived. Unarchive it first."
 SENTENCE = "This project is archived. Restore it to change its work."
 
@@ -436,6 +438,8 @@ async def test_r8_an_archived_task_takes_no_new_work(world) -> None:
                        {"json": {"target_task_id": old, "link_type": "blocks"}}),
         "move with a new person": ("POST", f"/projects/tasks/{old}/move",
                                    {"json": {"assignees": [ALICE, bob]}}),
+        "merge into it": ("POST", f"/projects/tasks/{old}/merge",
+                          {"json": {"sources": [other]}}),
     }
     got = {name: (r.status_code, r.json().get("detail")) for name, r in zip(
         tries, await _calls(w, list(tries.values())), strict=True)}
@@ -450,10 +454,12 @@ async def test_r8_an_archived_task_takes_no_new_work(world) -> None:
                     "(source_task_id, target_task_id)", t=old) == []
     assert _rows(w, "SELECT 1 FROM pm_notifications WHERE task_id = CAST(:t AS uuid)"
                     " AND recipient = :b", t=old, b=bob) == []
-    # The same set again and a removal are no new work. A comment is a record.
+    assert _task(w, other).archived_at is None
+    # The same set again and a removal are no new work. A comment is a record,
+    # and so is the link that its text makes.
     after = await _calls(w, [
         ("PUT", people, {"json": {"assignees": [ALICE.upper()]}}),
-        ("POST", f"/projects/tasks/{old}/comments", {"json": {"body": "Why it is filed"}}),
+        ("POST", f"/projects/tasks/{old}/comments", {"json": {"body": f"Why it is filed: see #{NUMBER_L2}"}}),
         ("PUT", people, {"json": {"assignees": []}}),
     ])
     assert [r.status_code for r in after] == [200, 201, 200], [r.text for r in after]
