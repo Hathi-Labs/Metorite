@@ -158,11 +158,12 @@ async def test_a_chat_draft_from_the_drafter_sends_cleanly() -> None:
     with the signature in the text. The signature delimiter is "-- " with a
     line-end space, and a name can hold NBSP. The draft it saves passes the
     check of a chat send."""
+    from tests.unit._attachment_provider import write_reply_draft
     from tests.unit.test_email_reply_draft_upsert import ACC, THREAD, _Db, _Outlook
 
     db, provider = _Db(), _Outlook()
     drafted = "Hi Kim,  \n\nYes, Friday works.\n\n-- \nJane\u00a0Doe\u00a0"
-    wrote = await d._upsert_reply_draft(
+    wrote = await write_reply_draft(
         db, provider, ACC, thread_id=THREAD, reply_to_provider_id="pm-mail",
         owner_email=F.MEMBER, to=[F.KNOWN], subject="Re:\u00a0Quote", body=drafted)
     sent_text = provider.created[0]["body_text"]
@@ -179,11 +180,12 @@ async def test_a_drafter_body_with_blank_runs_is_saved_folded() -> None:
     """Each chat writer saves the form that the card shows: a run of blank
     lines is one blank line, and the edges are trimmed. Mutation: go back to
     ``strip_invisible_spacing`` in ``_upsert_reply_draft`` → red."""
+    from tests.unit._attachment_provider import write_reply_draft
     from tests.unit.test_email_reply_draft_upsert import ACC, THREAD, _Db, _Outlook
 
     db, provider = _Db(), _Outlook()
     drafted = "\n\nHi Kim,\n\n\n\n\nYes, Friday works.\n\n\n"
-    wrote = await d._upsert_reply_draft(
+    wrote = await write_reply_draft(
         db, provider, ACC, thread_id=THREAD, reply_to_provider_id="pm-mail",
         owner_email=F.MEMBER, to=[F.KNOWN], subject="Re: Quote", body=drafted)
     saved = provider.created[0]["body_text"]
