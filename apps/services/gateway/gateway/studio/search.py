@@ -90,6 +90,7 @@ from acb_common.studio_access import SURFACE_SEARCH, Viewer
 from acb_common.studio_flags import app_index_on
 from acb_common.studio_manifest import parse_uses, skill_rules
 from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
+from acb_common.studio_search_text import search_objects
 
 from gateway.db import tenant_session as _tenant_session
 from gateway.studio import app_index, objects_store
@@ -140,17 +141,6 @@ def chat_rules(org: str | None, manifest: Any) -> str:
     point 13, task 6984). ``studio_record_list`` gives them with a read, behind the same flag,
     ``STUDIO_APP_INDEX_ORGS``. A hit holds text fields of a record, so it carries them too."""
     return skill_rules(manifest) if app_index_on(org) else ""
-
-
-def search_objects(manifest: Any) -> list[str]:
-    """Each object name of ``shell.search`` of *manifest*, the author's yes to
-    a find. Fails closed. The graph asks it too (BRAIN-7), with no cut. ⚠️ Never
-    add the default of BRAIN-6 here, or the graph opens an app that said nothing."""
-    shell = manifest.get("shell") if isinstance(manifest, dict) else None
-    named = shell.get("search") if isinstance(shell, dict) else None
-    if not isinstance(named, list):
-        return []
-    return [n for n in named if isinstance(n, str)]
 
 
 def _says_nothing(manifest: Any) -> bool:

@@ -923,6 +923,70 @@ def test_the_card_names_each_action_of_a_table() -> None:
     assert rows["actions"] == [*(f"New: Step {n}" for n in range(20)), "New: Add and delete Estimates"]
 
 
+_GOES_OUT = "goes to an outside AI service, so that search finds it by meaning"
+
+
+def _sending(doc: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """*doc* whose estimates send the text of *keys* to the vendor of the embeddings."""
+    out = copy.deepcopy(doc)
+    out["objects"][0]["search"] = {"fields": list(keys), "semantic": True}
+    return out
+
+
+def test_the_card_names_the_text_that_goes_to_an_outside_ai_service() -> None:
+    """BRAIN-10h. The member reads it before the approval, with the label of the table and of each field.
+    Mutations, each red: drop ``_sent_rows`` of ``groups_of``, give it the live version as none, or drop its
+    ``reach``."""
+    base_doc = {**copy.deepcopy(FULL), "roles": []}
+    customer, both = _sending(base_doc, "customer"), _sending(base_doc, "customer", "total")
+    line = f"The text of Customer in each record of Estimates {_GOES_OUT}"
+    for old in (None, base_doc):
+        rows, text, _payload = _shown(customer, old)
+        assert rows["access"][0] == line and line in text, old
+    rows, _text, _payload = _shown(both, customer)
+    assert rows["access"] == [f"The text of Total in each record of Estimates {_GOES_OUT}"]
+    assert _shown(_sending(base_doc, "customer", "total"), None)[0]["access"][0].startswith(
+        "The text of Customer and Total in each record")
+    # No new text goes out: the same version, a stop, an object that ``shell.search`` does not name, and a "no".
+    quiet = {**customer, "shell": {}}
+    no = copy.deepcopy(customer)
+    no["objects"][0]["search"]["semantic"] = False
+    for old, new in ((customer, {**customer, "purpose": "Other."}), (both, customer), (base_doc, quiet), (base_doc, no)):
+        assert _GOES_OUT not in json.dumps(_shown(new, old)[2]), new
+
+
+def test_no_count_hides_the_text_that_goes_out_from_the_member() -> None:
+    """BRAIN-10h. A big card: the member's card holds each row, and the text for the model shows the line before
+    each other row of its group. Mutation: put ``_sent_rows`` after the rows of ``widens`` -> red."""
+    doc = _big(50, 2)
+    doc["objects"][0]["search"] = {"fields": ["name"], "semantic": True}
+    doc["shell"] = {"search": ["work_0"]}
+    rows, _text, payload = _shown(doc)
+    line = f"The text of Name in each record of Purchase requests of plant 0 {_GOES_OUT}"
+    assert rows["access"][0] == line and line in json.dumps(payload)
+
+
+async def test_the_publish_of_the_chat_shows_it_before_it_sends(gw, card) -> None:  # noqa: F811
+    """BRAIN-10h, through the tool: a member who says no to the line publishes nothing."""
+    doc = _visit()
+    obj = doc["objects"][0]
+    key = next(f["key"] for f in obj["fields"] if f["type"] == "text")
+    obj["search"] = {"fields": [key], "semantic": True}
+    doc["shell"] = {**doc.get("shell", {}), "search": [obj["name"]]}
+    card.answer = False
+    out = await st.studio_publish(_app(gw, doc))
+    assert out["decision"] == "stopped" and gw.posts() == [], out
+    [shown] = card.shown
+    assert _GOES_OUT in json.dumps(shown["plan"]["groups"]) and _GOES_OUT in shown["context"]
+
+
+@pytest.mark.parametrize("value", [None, 3, [], {"objects": 3}, {"shell": {"search": [["x"], "a"]}, "objects": [
+    {"name": ["x"], "search": {"fields": ["a"], "semantic": True}}, {"name": "a", "search": {"semantic": True}}]}])
+def test_no_shape_makes_the_line_fail(value: Any) -> None:
+    """Mutation: drop the test for a text name in ``opted_in`` -> red (a list is no key of a set)."""
+    assert pc._sent_rows({}, value, pc._Names(value)) == []
+
+
 def test_the_first_publish_names_the_team_and_the_kind() -> None:
     """P3 (c). Mutation: drop ``team`` or ``kind`` from ``_FIRST_KEYS`` -> red."""
     rows, _text, _payload = _shown({"name": "x", "team": "ops", "kind": "studio"})

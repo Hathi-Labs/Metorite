@@ -214,3 +214,14 @@ def test_first_mode_payload_uses_plain_words() -> None:
     old = plan_card_data(manifest, parts=3, tables="Fields: 12.", first=False)
     assert old["first"] is False and old["data"][0]["fields"] == ["Meal (choice)", "How to feed (long text)"]
     assert old["parts"] == 3 and old["cost"] == "Build cost: not priced yet."
+
+
+def test_the_text_of_the_plan_card_names_what_goes_to_an_outside_ai_service() -> None:
+    """BRAIN-10h. Off ``STUDIO_CODE_FIRST_ORGS`` the plan card is the approval of the publish, and the card of a
+    save and of a held publish use the same outline. Mutation: drop the line of ``outline_text`` -> red."""
+    doc = {"id": "claims", "name": "Claims", "shell": {"search": ["claim"]}, "objects": [
+        {"name": "claim", "fields": [{"key": "title", "type": "text"}],
+         "search": {"fields": ["title"], "semantic": True}}]}
+    line = "Text that goes to an outside AI service, so that search finds it by meaning (1): «claim.title»"
+    assert line in st.plan_card_text(doc) and line in st._outline_of(doc)
+    assert "outside AI service" not in st.plan_card_text({**doc, "shell": {}})

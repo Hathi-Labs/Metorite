@@ -152,6 +152,7 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
+from acb_common.studio_search_text import opted_in
 from acb_common.studio_sensitive_rules import SENSITIVE_EXAMPLE, SENSITIVE_RULES
 from acb_common.studio_sensitivity import (
     EVERY,
@@ -587,6 +588,10 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
         *([_line("Whose AI chat reads it too", [
             f"{_name(role, fence)} reads {_name(f'{obj}.{key}', fence)}" for obj, role, key in chat])]
           if (chat := raw_readers(held, SURFACE_CHAT)) else []),
+        # BRAIN-10h: this text leaves the company, so the card that a member approves names it.
+        *([_line("Text that goes to an outside AI service, so that search finds it by meaning", [
+            _name(f"{obj}.{key}", fence) for obj, key in sent])]
+          if (sent := [(obj, key) for obj, keys in opted_in(manifest).items() for key in keys]) else []),
         _line("Actions", _names(manifest.get("actions"), "id", fence)),
         _line("Views", _names(manifest.get("views"), "id", fence)),
         *_frame_lines(manifest, fence),
