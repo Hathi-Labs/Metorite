@@ -1977,16 +1977,15 @@ def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     wide = cv.inner - 200 * k  # The dates stand beside it, and the title ends 40 points further in.
     cv.row(cv.words(m, wide - 40, q["seller"]["name"], c["fg"], size=12, bold=True))
     cv.y = max(cv.y + 2, below)
-    # A long number of a quote takes two lines. Its label then gets an empty line under it,
-    # so the facts after it stay beside their own labels.
-    labels, values = [], []
-    for fact in q["facts"]:
-        lines = cv.wrap(fact["value"], 92 * k, size=8.5 * k)
-        labels += [fact["label"], *[""] * (len(lines) - 1)]
-        values += lines
-    cv.row(cv.words(m, wide, q["seller"]["text"], c["fg"]),
-           cv.words(right - 180 * k, 84 * k, "\n".join(labels), c["muted"]),
-           cv.words(right - 92 * k, 92 * k, "\n".join(values), c["fg"], right=True))
+    labels, values = ("\n".join(f[key] for f in q["facts"]) for key in ("label", "value"))
+    # A wide number of a quote gets more room. A break in it reads as another number, and
+    # it moves the facts after it away from their labels.
+    room = max([92 * k, *(cv.fonts[False].text_length(word, fontsize=8.5 * k) + 1
+                          for word in values.split())])
+    more = room - 92 * k
+    cv.row(cv.words(m, wide - more, q["seller"]["text"], c["fg"]),
+           cv.words(right - 180 * k - more, 84 * k, labels, c["muted"]),
+           cv.words(right - room, room, values, c["fg"], right=True))
     cv.skip(12)
     if not q["parties"]:
         return
@@ -2027,8 +2026,9 @@ def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         text = cv.words(m, cv.inner, block["text"], c["fg"])
         # ``row`` moves a text that is lower than half a page to the next page whole. So
         # the title goes with it. A longer text breaks, and two of its lines stay here.
+        # MuPDF breaks a shaped text in a box of its own height, so the room has a little more.
         high = cv.whole(text)
-        cv.ensure(max(48.0, title.lead + 2 * cv.look.gap + high) if high else 48.0)
+        cv.ensure(max(48.0, title.lead + 2 * cv.look.gap + high + 1) if high else 48.0)
         cv.row(title)
         cv.skip(2)
         cv.row(text)

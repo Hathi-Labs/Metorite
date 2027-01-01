@@ -498,6 +498,25 @@ def test_a_title_of_the_terms_never_ends_a_page(look: str) -> None:
             assert max(said)[1] not in titles, (lines, page.number)
 
 
+def test_a_shaped_text_keeps_its_title_in_the_last_room_of_a_page() -> None:
+    """The page ends just under the text. Mutation: no slack, and then MuPDF breaks the text
+    in a box of its own height."""
+    from gateway.pdf_render import QUOTE_LOOKS, _quote_foot, _QuoteCanvas, _Writer
+
+    text = "\n".join([TAMIL] * 3)
+    for step in range(60):
+        w = _Writer()
+        cv = _QuoteCanvas(w, "x", QUOTE_LOOKS["standard"])
+        title = cv.words(cv.MARGIN, cv.inner, "Bank", "#000000", size=9, bold=True)
+        high = cv.whole(cv.words(cv.MARGIN, cv.inner, text, "#000000"))
+        # 4 points over the totals, 10 over the title and 2 under it.
+        cv.y = cv.bottom - 16 - title.lead - high - step / 40
+        _quote_foot(cv, {"totals": [], "blocks": [{"title": "Bank", "text": text}]})
+        cv.flush()
+        page = next(p for p in w.doc if "Bank" in p.get_text())
+        assert page.number == w.doc.page_count - 1, step
+
+
 @pytest.mark.parametrize("name", ["Payment terms", "அச்சு"])
 def test_long_terms_break_over_pages_and_lose_no_word(name: str) -> None:
     """A text of more than half a page never moves whole. Mutation: it starts a new page."""
@@ -660,12 +679,13 @@ def test_the_number_is_on_each_page_and_in_the_name() -> None:
 
 
 @pytest.mark.parametrize("look", LOOKS)
-def test_a_long_number_keeps_each_fact_beside_its_label(look: str) -> None:
-    """The widest number takes two lines. Mutation: one text of labels beside one of values."""
-    page = _pdf(_quote(number="WWWWWWWWW-1000000"), _look(look))[0]
-    at = {w[4]: w[1] for w in page.get_text("words")}
-    words = [w for w in page.get_text("words") if w[4] == "2027"]
-    assert at["Date"] == pytest.approx(min(w[1] for w in words), abs=0.6)
-    assert at["Date"] > at["number"] + 15, "the number takes two lines"
-    assert "WWWWWWWWW-1000000" in "".join(w[4] for w in sorted(
-        (w for w in page.get_text("words") if w[0] > 440), key=lambda w: w[1]))
+def test_a_wide_number_stays_on_one_line(look: str) -> None:
+    """A cut number reads as another one. Mutation: the room of a usual number."""
+    for number in ("WWWWWWWWW-1000000", "COMMUNITY/1000000"):
+        doc = _pdf(_quote(number=number), _look(look, trade_name="A long name of a trade " * 8))
+        _is_clean(doc)
+        words = doc[0].get_text("words")
+        at = {w[4]: w[1] for w in words}
+        assert number in at, "the number is one word"
+        assert at[number] == pytest.approx(at["number"], abs=0.1)
+        assert at["Date"] == pytest.approx(min(w[1] for w in words if w[4] == "2027"), abs=0.1)

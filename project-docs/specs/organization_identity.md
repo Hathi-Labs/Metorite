@@ -310,7 +310,7 @@ logo contains that logo and not the fallback caption.
 7. Takers of one organization wait in turn for one lock. That lock is on no quote, so a save never waits for it and `updated_at` stays.
 8. The stored row holds `numbers` only when it is not the usual one. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `numbers` is 422.
 9. Limit: a first number that is too high cannot go back after a download used it.
-10. A number that is too wide for its place takes two lines, and each fact stays beside its label.
+10. The number never breaks over two lines, because a cut number reads as another one. A wide number gets more room.
 
 **Defaults that the owner can change.** One number for each deal. No prefix, start at 1, four digits, and no new start in April.
 
