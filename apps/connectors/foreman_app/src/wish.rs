@@ -90,15 +90,21 @@ impl Wish {
     /// The answer was `Go` or `Keep`, and the list of Tauri has no window: it went with no X. A person gets a new one.
     /// For a new screen alone, it counts as closed.
     pub fn gone(&mut self) -> Show {
-        if !self.open {
-            return Show::Nothing; // an X or its event came first
+        if self.open {
+            self.leaving += 1; // its event can still come
         }
-        self.leaving += 1; // its event can still come
+        // The event can come before this call, so `open` does not decide for a person. Only the X takes `served` back.
+        self.open = self.served;
         if self.served {
-            return Show::Build;
+            Show::Build
+        } else {
+            Show::Nothing
         }
-        self.open = false;
-        Show::Nothing
+    }
+
+    /// A window is there, or the app builds it now. A start of the app after an update must wait.
+    pub fn busy(&self) -> bool {
+        self.wanted || self.open
     }
 
     /// A window was destroyed. The event of a window that counts as closed already changes nothing, also when it comes after
@@ -129,6 +135,7 @@ impl Wish {
         self.wanted = false;
         self.old = self.left;
         self.person = false;
+        self.served = false;
     }
 
     /// The window that `Show::Build` asked for is not there.
@@ -340,6 +347,71 @@ mod tests {
         assert_eq!(w.opened(7), Show::Keep);
         w.closed();
         assert_eq!(w.gone(), Show::Nothing);
+    }
+
+    #[test]
+    fn an_event_between_the_answer_and_the_look_keeps_the_press() {
+        for (screen, first) in [(7, Show::Keep), (8, Show::Go)] {
+            let mut w = shows_7();
+            w.pressed(true);
+            assert_eq!(w.opened(screen), first);
+            w.destroyed();
+            assert_eq!(w.gone(), Show::Build);
+            assert!(the_app_asks(&mut w), "the new window counts as open");
+            w.destroyed(); // of that window, so no count was left over
+            assert!(!the_app_asks(&mut w));
+        }
+        // An X of the person at that moment ends the press, with its event before the look or after it.
+        for event_first in [true, false] {
+            let mut w = shows_7();
+            w.pressed(true);
+            assert_eq!(w.opened(7), Show::Keep);
+            w.closed();
+            if event_first {
+                w.destroyed();
+            }
+            assert_eq!(w.gone(), Show::Nothing);
+            assert!(!w.busy());
+        }
+    }
+
+    /// True when a new screen alone, after the window went with no X, builds nothing: no wish of a person is left over.
+    fn no_person_waits(mut w: Wish) -> bool {
+        assert!(the_app_asks(&mut w));
+        assert_eq!(w.opened(8), Show::Go);
+        w.gone() == Show::Nothing
+    }
+
+    #[test]
+    fn a_press_that_got_an_error_waits_no_more() {
+        let mut w = shows_7();
+        w.pressed(true);
+        assert!(w.failed());
+        assert!(no_person_waits(w));
+    }
+
+    #[test]
+    fn a_press_that_the_app_gave_up_waits_no_more() {
+        let mut w = shows_7();
+        w.pressed(false);
+        assert!(w.give_up());
+        assert!(no_person_waits(w));
+    }
+
+    #[test]
+    fn an_open_window_or_a_build_holds_back_a_start_after_an_update() {
+        let mut w = Wish::default();
+        assert!(!w.busy());
+        w.pressed(true);
+        assert!(w.busy(), "a person waits");
+        assert_eq!(w.opened(7), Show::Build);
+        assert!(w.busy(), "the build runs, and the list of Tauri has no window yet");
+        w.not_built();
+        assert!(!w.busy());
+        w.pressed(true);
+        assert_eq!(w.opened(7), Show::Build);
+        w.closed();
+        assert!(!w.busy());
     }
 
     #[test]

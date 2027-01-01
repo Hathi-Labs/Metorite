@@ -75,7 +75,7 @@ fn is_new(proven: Option<&str>, own: &str, renewed: Option<&str>) -> bool {
 fn renew(app: &AppHandle) {
     let s = app.state::<App>();
     let proven = s.proven.lock().unwrap().clone();
-    let busy = s.wish.lock().unwrap().wanted() || [&s.quitting, &s.ending].iter().any(|x| x.load(Ordering::SeqCst)) || s.asks.is_open() || TALKS.load(Ordering::SeqCst) > 0;
+    let busy = s.wish.lock().unwrap().busy() || [&s.quitting, &s.ending].iter().any(|x| x.load(Ordering::SeqCst)) || s.asks.is_open() || TALKS.load(Ordering::SeqCst) > 0;
     if busy || app.get_webview_window(WINDOW).is_some() || !is_new(proven.as_deref(), OWN, s.renewed.as_deref()) {
         return;
     }
@@ -308,11 +308,13 @@ fn follow(app: AppHandle, place: Place) {
         let began = Instant::now();
         let first = AtomicBool::new(true);
         let r = s.engine.run(&place, |said| {
-            let mut wish = s.wish.lock().unwrap();
-            if first.swap(false, Ordering::SeqCst) && wish.wanted() && !matches!(said, Said::Open { .. }) {
-                wish.asked(s.engine.say("start")); // the app asks, and no person: an install can have stopped the screen since
+            // This block ends the lock of the wish: `heard` takes it again.
+            {
+                let mut wish = s.wish.lock().unwrap();
+                if first.swap(false, Ordering::SeqCst) && wish.wanted() && !matches!(said, Said::Open { .. }) {
+                    wish.asked(s.engine.say("start")); // the app asks, and no person: an install can have stopped the screen since
+                }
             }
-            drop(wish);
             heard(&app, said);
         });
         s.wish.lock().unwrap().ended();

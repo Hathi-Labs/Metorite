@@ -147,7 +147,7 @@ def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None
     main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
     assert _rust().count("request_restart()") == 1
     body = main[main.index("fn renew(") : main.index("app.request_restart()")]
-    for word in ("s.wish.lock().unwrap().wanted()", "&s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
+    for word in ("s.wish.lock().unwrap().busy()", "&s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
         assert word in body, word
     # A new version can come while a dialog is open. The end of the last dialog asks again, and a "Quit anyway" stays a quit.
     end = main[main.index("TALKS.fetch_sub(1") : main.index("fn trouble(")]
@@ -207,7 +207,13 @@ def test_a_closed_window_stays_closed() -> None:
     assert "let mut wish" not in window and "= s.wish.lock().unwrap();" not in window
     # A window that is not there counts as closed: for a refused address and for a build that failed.
     assert window.count(".not_built()") == 2
-    assert window.index("Duration::from_secs(2)") < window.index("WebviewWindowBuilder::new(")
+    # The wait for the window of an X is a loop, and it ends before the builder.
+    assert "let end = Instant::now() + Duration::from_secs(2);" in window
+    wait = re.search(
+        r"while app\.get_webview_window\(WINDOW\)\.is_some\(\) && Instant::now\(\) < end \{\s*std::thread::sleep\(Duration::from_millis\(50\)\);\s*\}",
+        window,
+    )
+    assert wait and wait.end() < window.index("WebviewWindowBuilder::new(")
     events = main[main.index(".on_window_event(") : main.index(".build(tauri::generate_context!())")]
     destroyed, close = events.split("WindowEvent::CloseRequested")
     assert "s.wish.lock().unwrap().closed();" in close
@@ -216,6 +222,18 @@ def test_a_closed_window_stays_closed() -> None:
     assert "wish.lock().unwrap().destroyed();" in destroyed
     # The event of the old window can come after the new one counts as open.
     assert ".closed()" not in destroyed and main.count(".closed()") == 1
+
+
+def test_follow_ends_the_lock_of_the_wish_before_heard() -> None:
+    # `heard` takes the same lock on the same thread, so a lock that is still held there hangs the app.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    body = re.sub(r"//[^\n]*", "", main[main.index("fn follow(") : main.index("fn main(")])
+    assert body.count("heard(&app, said);") == 1
+    held = body[body.index("let mut wish = s.wish.lock().unwrap();") : body.index("heard(&app, said);")]
+    depth = [0]
+    for c in held:
+        depth.append(depth[-1] + {"{": 1, "}": -1}.get(c, 0))
+    assert min(depth) < 0, "the block of the lock ends before `heard`"
 
 
 def test_a_new_window_never_asks() -> None:
