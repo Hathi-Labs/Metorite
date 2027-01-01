@@ -235,8 +235,7 @@ def _rows(world) -> tuple[int, int]:
 
 def _audit_rows(world) -> list[Any]:
     return _all(world, "SELECT actor, action, target, payload, organization_id FROM audit_event"
-                       " WHERE action LIKE 'foreman_enroll.%' AND created_at >= :t"
-                       " ORDER BY created_at", t=world.audit_from)
+                       " WHERE action LIKE 'foreman_enroll.%' AND at >= :t ORDER BY at", t=world.audit_from)
 
 
 async def _works(world, code: str) -> None:
@@ -345,7 +344,7 @@ async def test_five_live_codes_at_most_and_a_person_ends_one(on) -> None:
     codes = [await _make(on, name=f"box-{i}") for i in range(5)]
     full = await _ask(on, _fields(on))
     assert full.status_code == 409 and full.json()["detail"]["error"] == "enroll_codes_full"
-    await _make(on, email=OTHER)  # the count is for each person
+    await _make(on, email=OTHER, project_id=on.hidden)  # the count is for each person
     one = f"{MAKE}/{codes[0]['id']}"
     assert (await br._as(on, OTHER, "DELETE", one)).status_code == 404
     assert (await br._as(on, MEMBER, "DELETE", one)).status_code == 204
