@@ -8132,6 +8132,10 @@ and one thing that cannot be written until a second person exists.
 > when it passes the same rule. The flag counts only while `FORGE_ORGS` holds
 > the org too. Off, the default, each answer is as before.
 >
+> Resume and "Ask for a change" follow the flag too (READY-4, task 7333). They
+> start a new agent on a ready machine, or they say why not. Resume then refuses
+> a person who is not the person of that agent.
+>
 > ⚠️ The flip needs READY-1a to READY-1d on production, and a Foreman that sends
 > `takes_tasks` on each machine in use. Else the picker is empty, and an old
 > Foreman gets no order. The flip is an owner act under
