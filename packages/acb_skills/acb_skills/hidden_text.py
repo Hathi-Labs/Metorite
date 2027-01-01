@@ -86,7 +86,7 @@ import unicodedata
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-__all__ = ["body_hidden_problem", "find_hidden", "first_hidden", "hidden_escaped",
+__all__ = ["body_hidden_problem", "find_hidden", "first_hidden", "hidden_marked",
            "hidden_problem", "strip_hidden"]
 
 #: A new line, a tab and a carriage return. Never hidden.
@@ -95,6 +95,8 @@ _LEGAL_CONTROLS = frozenset((chr(0x0A), chr(0x09), chr(0x0D)))
 _JOINERS = frozenset((chr(0x200C), chr(0x200D)))
 #: U+FE0E and U+FE0F, the text and the emoji presentation selectors.
 _SELECTORS = frozenset((chr(0xFE0E), chr(0xFE0F)))
+#: U+FFFD REPLACEMENT CHARACTER, the visible sign of :func:`hidden_marked`.
+_MARK = chr(0xFFFD)
 #: U+20E3 COMBINING ENCLOSING KEYCAP, the end of a keycap emoji.
 _KEYCAP = chr(0x20E3)
 _KEYCAP_BASES = frozenset("0123456789#*")
@@ -248,18 +250,18 @@ def strip_hidden(text: str) -> str:
     return "".join(ch for i, ch in enumerate(text) if i not in found)
 
 
-def hidden_escaped(text: str) -> str:
-    """*text* with each character that :func:`find_hidden` finds, in strict
-    mode, as its escape, such as ``\\u202e``. THE rule of an approval card
-    (task 7408): a direction mark in a name must not turn the rest of a line,
-    and the member must see that the name holds it. A new line, a tab and the
+def hidden_marked(text: str) -> str:
+    """*text* with a visible U+FFFD in the place of each character that
+    :func:`find_hidden` finds in strict mode. THE rule of an approval card (task
+    7408): a direction mark in a name must not turn the rest of a line, and the
+    member must see that the name holds something. One character becomes one
+    character, so a text that fits its card still fits. An escape would be
+    longer, and the card would then lose its end. A new line, a tab and the
     joiner of a real word or of an emoji stay. A second run changes nothing."""
-    from acb_common.card_body import unseen_escaped
-
     found = {at - 1 for at, _ in _hits(text, strict=True)}
     if not found:
         return text
-    return "".join(unseen_escaped(ch) if i in found else ch for i, ch in enumerate(text))
+    return "".join(_MARK if i in found else ch for i, ch in enumerate(text))
 
 
 def hidden_problem(value: object, path: str, *, strict: bool = False) -> str | None:

@@ -1226,10 +1226,10 @@ _ROW_HINT_MAX = 4000
 
 
 def _card_seen(text: Any) -> str:
-    """A text of a card with no hidden character (``hidden_text.hidden_escaped``)."""
-    from acb_skills.hidden_text import hidden_escaped
+    """A text of a card with no hidden character (``hidden_text.hidden_marked``)."""
+    from acb_skills.hidden_text import hidden_marked
 
-    return hidden_escaped(str(text or ""))
+    return hidden_marked(str(text or ""))
 
 
 def clean_card_rows(rows: list[dict] | None) -> list[dict] | None:
@@ -3609,8 +3609,9 @@ async def request_confirmation(
     _APPROVED_CARD.set(None)
     # CO-17: a new card ends the hold on the link slot of an earlier one.
     _LAST_APPROVED.set(None)
-    # Task 7408: a hidden character of a name shows as its escape on every
-    # card, before the clip, so it turns no line around.
+    # Task 7408: a hidden character of a name shows as U+FFFD on every card,
+    # so it turns no line around. The length stays, because each caller has
+    # measured its text before this line.
     title, detail, context = (_card_seen(t) for t in (title, detail, context))
     _title = str(title or "Confirm action").strip()[:120]
     # Task 3595: the title of this card, beside its outcome, on every way

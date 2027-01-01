@@ -1367,15 +1367,9 @@ def _fields_block(payload: dict[str, Any], note: str = _ZOHO_NOTE) -> str:
     RX-1: ``acb_common.card_body`` holds the rule. Each short field shows, only
     a free text may be cut, and a value holds one line, because a value with a
     newline can forge a line of the card.
-
-    Task 7408: a hidden character shows as its escape here, before the budget.
-    The card does the same later, and the longer text would then lose its end.
     """
-    from acb_skills.hidden_text import hidden_escaped
-
     return card_body(
-        note, [(key, hidden_escaped(f"{one_line(key)}: {one_line(value)}"))
-               for key, value in payload.items()])
+        note, [(key, f"{one_line(key)}: {one_line(value)}") for key, value in payload.items()])
 
 
 def _cut_refusal_words(body: object) -> str:

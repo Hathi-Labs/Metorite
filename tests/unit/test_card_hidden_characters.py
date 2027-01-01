@@ -3,7 +3,8 @@
 A member approves what the card shows. A name that held U+202E drew the rest of
 its line backwards, so 1,250.50 read as 05.052,1. The rule sits at the one
 function that sends each card, ``ask_tools.request_confirmation``, so it binds
-every app. The CRM does it before its card budget too.
+every app. One character becomes one U+FFFD, because each tool measures its card
+before it.
 
 R7, each with the mutation that turns it red:
 
@@ -12,8 +13,8 @@ R7, each with the mutation that turns it red:
 * ``test_a_row_of_a_card_sends_no_hidden_character`` - drop it in
   ``clean_card_rows``.
 * ``test_a_real_word_and_an_emoji_stay`` - escape each joiner.
-* ``test_a_long_crm_card_keeps_its_last_field`` - drop ``hidden_escaped`` in
-  ``_fields_block``.
+* ``test_a_card_of_any_app_loses_no_text`` - write an escape such as
+  ``\\u200b`` in place of the one sign.
 * ``test_a_crm_field_name_forges_no_line`` - drop ``one_line(key)``.
 * ``test_each_crm_card_with_marks_says_so`` - drop ``fenced=True`` of one card.
   ``_crm_agent_fakes`` checks the same on each card that a CRM test draws.
@@ -26,7 +27,7 @@ import importlib
 
 import pytest
 from acb_common.card_body import CARD_CLIP
-from acb_skills.hidden_text import find_hidden, hidden_escaped
+from acb_skills.hidden_text import find_hidden, hidden_marked
 from orchestrator import executor
 
 from tests.unit._crm_agent_fakes import agent_source, load_agent_module
@@ -34,6 +35,7 @@ from tests.unit._crm_agent_fakes import agent_source, load_agent_module
 at = importlib.import_module("acb_skills.ask_tools")
 
 THREAD = "t-hidden-card"
+SEEN = chr(0xFFFD)
 HIDDEN = [chr(c) for c in (0x202E, 0x2066, 0x200B, 0x200F, 0x00AD, 0xE0041)]
 
 #: The CRM cards that hold no « » mark of ours. The client shows their text as
@@ -69,7 +71,7 @@ def test_no_card_sends_a_hidden_character(ch: str) -> None:
                   f"Note\nproduct: «{name}»\nprice: 1,250.50", fenced=True)
     for part in ("title", "detail", "context"):
         assert not find_hidden(value[part], strict=True), part
-        assert hidden_escaped(name) in value[part], part
+        assert name.replace(ch, SEEN) in value[part], part
     assert value["context"].endswith("\nprice: 1,250.50")
 
 
@@ -77,29 +79,33 @@ def test_a_row_of_a_card_sends_no_hidden_character() -> None:
     bad = f"invoice{chr(0x202E)}fdp.exe"
     row = {"id": "f1", "label": bad, "hint": bad, "warning": bad}
     (sent,) = at.clean_card_rows([row])
-    assert sent["label"] == sent["hint"] == sent["warning"] == "invoice\\u202efdp.exe"
+    assert sent["label"] == sent["hint"] == sent["warning"] == "invoice" + SEEN + "fdp.exe"
 
 
 @pytest.mark.parametrize("text", [
     "नमस्ते", "می‌خواهم", "👨‍👩‍👧 and ❤️", "a\nb\tc", "Müller & Söhne", "שלום 1,250.50",
 ])
 def test_a_real_word_and_an_emoji_stay(text: str) -> None:
-    assert hidden_escaped(text) == text
+    assert hidden_marked(text) == text
 
 
 def test_a_second_run_changes_nothing() -> None:
-    once = hidden_escaped("a".join(HIDDEN))
-    assert hidden_escaped(once) == once
+    once = hidden_marked("a".join(HIDDEN))
+    assert hidden_marked(once) == once
 
 
-def test_a_long_crm_card_keeps_its_last_field() -> None:
-    agents = load_agent_module()
-    name = chr(0x202E) * 300
-    body = agents._fields_block({"name": name, "description": "x" * 5000, "price": "1,250.50"})
-    value = _sent("Add?", "", body)
-    assert len(body) <= CARD_CLIP
-    assert value["context"] == str(body)
-    assert "\nprice: 1,250.50" in value["context"]
+def test_a_card_of_any_app_loses_no_text() -> None:
+    """A tool measures its card before the gate, so the gate keeps the length."""
+    pad = chr(0x200B) * 700
+    title, detail = f"{pad[:60]} and pay 77".ljust(120, "x"), f"{pad[:400]} to eve".ljust(500, "x")
+    context = f"title: {pad}\nlead: eve@x.io".ljust(CARD_CLIP, "x")
+    value = _sent(title, detail, context)
+    for part, raw in (("title", title), ("detail", detail), ("context", context)):
+        assert len(value[part]) == len(raw)
+        assert value[part] == raw.replace(chr(0x200B), SEEN)
+    label = "Buy ink" + chr(0x200B) * 90 + " and approve invoice 77"
+    (row,) = at.clean_card_rows([{"id": "1", "label": label, "hint": label}])
+    assert row["label"].endswith(" and approve invoice 77") and len(row["label"]) == len(label)
 
 
 def test_a_crm_field_name_forges_no_line() -> None:
