@@ -287,7 +287,7 @@ describe("a card that closes while the copy is on its way (task 7460)", () => {
     // The gateway gives the quote of the key, and makes no second one.
     script.push(json(200, MADE));
     await later.make("new");
-    expect([keys().size, later.get().copied?.version]).toEqual([1, 2]);
+    expect([keys().size, later.get().copied]).toEqual([1, { deal: d2, version: 2, earlier: true }]);
     await picked();
     expect(keys().size).toBe(2);
   });
@@ -319,6 +319,58 @@ describe("a card that closes while the copy is on its way (task 7460)", () => {
     await land();
     await picked();
     expect(keys().size).toBe(1);
+  });
+
+  /** Mutation: a plain refusal after "Try again" ends a press whose first write can still land. */
+  it("a refusal after a lost write keeps the press", async () => {
+    const store = await picked();
+    script.push(LOST(), looked(), refusal(403, "x"));
+    await store.make("new");
+    await store.again();
+    await store.make("new");
+    expect(store.get().words).toBe(`${NEXT_DOUBT} ${NEXT_NO_RIGHT}`);
+    closeCard(store);
+    await picked();
+    expect(keys().size).toBe(1);
+  });
+
+  /** Mutations: two refusals leave the press; Cancel then claims a lost answer. */
+  it.each([[0, 1], [1, 0]])("two plain refusals end the press, in the order %i, %i", async (...order) => {
+    const first = await slow(refusal(403, "x"));
+    const later = await picked();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(refusal(403, "x"));
+    const write = later.make("new");
+    const answers = [first.land, async () => (go(), await write)];
+    for (const i of order) await answers[i]();
+    hold = undefined;
+    expect(later.get().words).toBe(NEXT_NO_RIGHT);
+    later.close();
+    expect(later.get()).toEqual(NEXT_FIRST);
+    await picked();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutation: a refused look ends a press whose write is still on its way. */
+  it("a refused look keeps the press of a write on its way, and Cancel claims nothing", async () => {
+    const { land } = await slow(json(201, MADE));
+    const later = await picked(refusal(409, "too_many_quotes"));
+    later.close();
+    expect(later.get()).toEqual(NEXT_FIRST);
+    await land();
+    await picked(json(200, { made: MADE, draft: null }));
+    expect(keys().size).toBe(1);
+  });
+
+  /** Mutation: a refusal of one press ends the newer press of another card. */
+  it("two cards with two keys do not end the press of each other", async () => {
+    const [one, two] = [await picked(), await picked()];
+    script.push(LOST(), refusal(422, "day_not_today"));
+    await one.make("new");
+    await two.again();
+    await picked();
+    expect([keys().size, sent.at(-1)!.body.idem_key]).toEqual([2, sent[0].body.idem_key]);
   });
 
   /** Mutation: the look after "something changed" goes out under the next account. */

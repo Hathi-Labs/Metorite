@@ -70,8 +70,13 @@ function refusalWords(error: CrmError): string {
   return failureWords(error, NEXT_FAILED);
 }
 
-/** The presses whose quote can be there with no word to the member, by the old quote and the deal that gets the new one. */
-let lost = new Map<string, NextPress>();
+/**
+ * A press that the page keeps. `out`: its writes with no answer yet. `doubt`: its quote can be there,
+ * and no card said so. `landed`: a write made the quote after its card closed.
+ */
+type Kept = { press: NextPress; out: number; doubt: boolean; landed: boolean };
+/** By the old quote and the deal that gets the new one. */
+let lost = new Map<string, Kept>();
 let owner = { member: "", org: "" };
 
 /**
@@ -110,12 +115,19 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
   let state = NEXT_FIRST;
   let press: NextPress | null = null;
   const target = (deal?: string) => `${quoteId}:${deal ?? ""}`;
-  /** An answer of a write got lost, so the quote of this press can be there. */
-  const inDoubt = () => press !== null && lost.has(target(press.deal_id));
-  /** Only the press with this key: another card can have a newer one for the same target. */
-  const sure = () => {
-    const at = press && target(press.deal_id);
-    if (press && at && lost.get(at)?.idem_key === press.idem_key) lost.delete(at);
+  const keptFor = (deal?: string) => lost.get(target(deal))?.press;
+  /** What the page keeps of this press. Another card can have a newer press for the same target. */
+  const kept = () => {
+    const found = press && lost.get(target(press.deal_id));
+    return found && found.press.idem_key === press?.idem_key ? found : undefined;
+  };
+  const inDoubt = () => kept()?.doubt === true;
+  const drop = () => press && kept() && lost.delete(target(press.deal_id));
+  /** The gateway said that this key made no quote. A write that is still on its way can make one. */
+  const madeNothing = () => {
+    const own = kept();
+    if (own && own.out > 0) own.doubt = false;
+    else drop();
   };
   /** An answer of an older look changes nothing. */
   let turn = 0;
@@ -129,21 +141,26 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
   /** *earlier*: a look found the quote, so an older press made it. */
   const done = (quote: Quote, earlier = false) => {
     const { deal } = state;
+    const own = kept();
+    if (listeners.size > 0) drop();
     // No card draws this store, so the member does not know of the quote yet.
-    if (listeners.size > 0) sure();
+    else if (own) own.doubt = own.landed = true;
     press = null;
     set({ ...NEXT_FIRST, copied: deal ? { deal, version: quote.version, earlier } : null });
     if (deal) told.copied();
     else told.arrived(quote);
   };
 
-  /** *undo* takes back the press that `make` kept, when this write made nothing. */
-  const failed = (error: unknown, undo?: () => void) => {
+  const failed = (error: unknown, writing = false) => {
+    const own = kept();
     if (!isClear(error) || error.status === 408) {
+      if (writing && own) own.doubt = true;
       return set({ busy: null, draft: null, words: inDoubt() ? NEXT_UNSURE : LOOK_FAILED, again: true });
     }
-    undo?.();
-    if (error.status === 422 || MADE_NOTHING.includes(error.code ?? "")) sure();
+    if (error.code === "idem_key_used") drop();
+    else if (error.status === 422 || MADE_NOTHING.includes(error.code ?? "")) madeNothing();
+    // A plain refusal proves nothing about an older write with this key.
+    else if (writing && own && own.out === 0 && !own.doubt) drop();
     if (error.code === "quote_replaced") {
       press = null;
       set(NEXT_FIRST);
@@ -184,14 +201,14 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
         set({ kind, copied: null });
         return void look();
       }
-      press = kind === "next" ? lost.get(target()) ?? fresh() : null;
+      press = kind === "next" ? keptFor() ?? fresh() : null;
       set({ ...NEXT_FIRST, kind });
       void look();
     },
     pick: (deal) => {
       if (state.busy === "make") return;
       turn++;
-      press = deal ? lost.get(target(deal.id)) ?? fresh(deal) : null;
+      press = deal ? keptFor(deal.id) ?? fresh(deal) : null;
       set({ deal, busy: null, draft: null, words: "", again: false });
       void look();
     },
@@ -200,23 +217,28 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
       if (!press || !draft || state.busy) return;
       if (accountHasLeft()) return set({ words: NEXT_LEFT, draft: null, again: false });
       // The map of this moment: the account can change before the answer.
-      const [mine, at, sent, before] = [lost, target(press.deal_id), press, inDoubt()];
-      mine.set(at, sent);
+      const mine = lost;
+      const own = kept() ?? { press, out: 0, doubt: false, landed: false };
+      mine.set(target(press.deal_id), own);
+      // The gateway gives the quote of the first write, so the prices of this answer are not in it.
+      const earlier = own.out > 0 || own.landed;
+      own.out++;
       set({ busy: "make", words: "" });
+      let made: Quote;
       try {
-        done(await makeNext(quoteId, sent, draft, prices));
+        made = await makeNext(quoteId, press, draft, prices);
       } catch (error) {
+        own.out--;
         // A look under the next account must not carry a key of this one.
         if (lost !== mine) return set({ busy: null, draft: null, words: NEXT_LEFT, again: false });
         if (error instanceof CrmError && error.code === "quote_not_as_shown") {
-          sure();
+          madeNothing();
           return look(NOT_AS_SHOWN);
         }
-        // An older write with this key keeps its doubt, and so does a newer one of another card.
-        failed(error, () => {
-          if (!before && mine.get(at) === sent) mine.delete(at);
-        });
+        return failed(error, true);
       }
+      own.out--;
+      done(made, earlier);
     },
     again: () => (state.busy ? Promise.resolve() : look()),
     close: () => {
