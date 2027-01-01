@@ -185,6 +185,10 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "member reads as not in Drafts. It writes nothing and calls no "
         "provider (R8: test_reply_card_left_drafts_r8.py)."
     ),
+    "draft_reply_smart": (
+        "_draft_reply_context calls _assert_account_owner at the send level "
+        "before it reads the mail (R8: test_email_draft_reply_no_session_r8.py)."
+    ),
     "compose_assist": (
         "A thin wrapper. _compose_assist_run calls _assert_account_owner "
         "before it reads the account."
@@ -577,6 +581,18 @@ class TestEveryEmailHandlerProvesOwnership:
             path.read_text(encoding="utf-8-sig"))}
         assert routes.get("download_attachment") is True
         assert routes.get("attachment_text") is True
+
+    def test_the_first_block_of_each_drafter_proves_ownership_itself(self):
+        """``draft_reply_smart`` and ``compose_assist`` are exempt above, because
+        the first block of each one holds the proof. So it must stay there."""
+        tree = ast.parse((_EMAIL / "automation" / "drafting.py").read_text(
+            encoding="utf-8-sig"))
+        blocks = {fn.name: _called_names(fn) for fn in ast.walk(tree)
+                  if isinstance(fn, ast.AsyncFunctionDef)
+                  and fn.name in ("_draft_reply_context", "block_1")}
+        assert len(blocks) == 2
+        for name, called in blocks.items():
+            assert "_assert_account_owner" in called, name
 
     def test_the_signature_writer_proves_mailbox_access_itself(self):
         """WS-17 SG-3a (§23.4, §23.3.10). The read and the write of the

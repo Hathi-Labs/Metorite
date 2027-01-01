@@ -64,6 +64,7 @@ from gateway.routes.projects.core import (
     _tenant_session,
     actor,
     assert_task_project_open,
+    assert_task_takes_new_work,
     emit,
     load_visible_task,
     now,
@@ -478,6 +479,8 @@ async def merge_tasks(
                     "Merge into the task it went to instead."
                 ),
             )
+        # Task 7325: the people and the links of each source land here.
+        assert_task_takes_new_work(target)
         sources = [await _load_mergeable(db, vis, t, target) for t in wanted]
 
         # SW-16a: `_move_links` takes this lock through the loop check. Taken

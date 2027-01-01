@@ -51,7 +51,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_common._log import get_logger
-from acb_common.secret_shapes import REDACTION_BEARER, REDACTION_SHAPES
+from acb_common.secret_shapes import REDACTION_BEARER, REDACTION_SHAPES, mask_secrets
 
 _log = get_logger("acb_common.tool_refusals")
 
@@ -343,15 +343,23 @@ def safe_detail(
     return scrub_text(text, member, limit=limit), named
 
 
-def scrub_text(text: str, member: str = "", *, limit: int = DETAIL_MAX) -> str:
+def scrub_text(
+    text: str, member: str = "", *, limit: int = DETAIL_MAX, strict: bool = False,
+) -> str:
     """*text* with each URL, DSN, bearer, key, JWT and absolute path removed,
     and each email address except *member*'s own. The text is then one line,
     cut to *limit* characters.
 
     The cut comes last, so it never leaves half of a key. :func:`safe_detail`
     uses it for the gateway's words. ``orchestrator._maf_mcp`` uses it for the
-    error text of an outside MCP server (task 3896)."""
+    error text of an outside MCP server (task 3896).
+
+    *strict* is for a text that an agent wrote (task 7391, the work log). It
+    also takes the value of each secret name (``client_secret=...``) and a
+    secret that a line break cuts (:func:`secret_shapes.mask_secrets`)."""
     text = _URL.sub("<link removed>", str(text or ""))
+    if strict:
+        text = mask_secrets(text)
     for _rx in _SECRETS:
         text = _rx.sub("<secret removed>", text)
     own = member.strip().lower()
@@ -479,6 +487,13 @@ ARCHIVED_PROJECT_NEXT = (
     "Ask the member to restore the project first, or work in a live project. "
     "Do not try the same write again."
 )
+#: Task 7325 (spec ``one_projects_app.md`` 9b.6 rule 5). The 409 detail of NEW
+#: work on an archived task: a new assignee or a new link. ONE source too.
+ARCHIVED_TASK_REFUSAL = "This task is archived. Restore it first."
+ARCHIVED_TASK_NEXT = (
+    "Ask the member if the task must come back. If yes, restore it from the archive first. "
+    "Do not try the same write again."
+)
 
 
 def refusal_text(exc: GatewayRefusal, voice: RefusalVoice) -> str:
@@ -516,6 +531,8 @@ def refusal_text(exc: GatewayRefusal, voice: RefusalVoice) -> str:
     detail = getattr(exc, "detail", "") or ""
     if status == 409 and detail == ARCHIVED_PROJECT_REFUSAL:
         nxt = ARCHIVED_PROJECT_NEXT
+    if status == 409 and detail == ARCHIVED_TASK_REFUSAL:
+        nxt = ARCHIVED_TASK_NEXT
     lines = [f"{REFUSED} {what}"]
     if detail:
         lines.append(f"Gateway said: {data(detail)}")

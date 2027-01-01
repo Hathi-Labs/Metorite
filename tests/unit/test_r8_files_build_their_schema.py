@@ -46,6 +46,7 @@ NO_SCHEMA_NEEDED: dict[str, str] = {
     "test_ci_pc.py": "renders workflow steps that name the variables",
     "test_ci_unit_guard.py": "reads skip reasons that name the variables",
     "test_console_dependency_boundary.py": "a structural fence, its docstring names the gate",
+    "test_customer_console_body_limit.py": "removes the variable, needs no schema",
     "test_db_engine_seam.py": "lists engine call sites, opens no database",
     "test_db_busy_closed_r8.py": "its cases read no table",
     "test_deploy_pipeline.py": "reads workflow text that names the variables",

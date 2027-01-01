@@ -1050,6 +1050,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "close_cycle",
             "create_cycle",
             "cycle_detail",
+            # LOG-6: the same reason as project_history.
+            "find_deleted_work",
             "list_cycles",
             "plan_cycle",
             # LOG-1: the other Projects packs are full. One tool more in them
@@ -2219,6 +2221,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "on the Connect WhatsApp switch."
         ),
         "tools": ("whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # FO-71b (whatsapp_assistant_channel.md §19.3, task 6764): what Mira answers in a linked
+    # group, for an admin. Two reads, and three writes that each show one card. A pack of its
+    # own, so that it is hidden for an org off TEAM_CHATS_REPLY_ORGS (tool_packs.hidden_packs)
+    # while whatsapp-groups is live. Fence: test_whatsapp_answer_tools.py.
+    "whatsapp-answers": {
+        "label": "Mira in WhatsApp groups",
+        "summary": (
+            "For an admin: let Mira answer in a linked WhatsApp group, pause her, choose what "
+            "she may share there, and say who each person is."
+        ),
+        "description": (
+            "A tool pack: what Mira answers in a linked WhatsApp group, for the main assistant "
+            "to load when an admin asks for it. The admin turns the answers on or off, picks "
+            "what she may share, pauses them, and says who each person of a group is. Each "
+            "change shows one card first, and the route checks the admin right. A run loads a "
+            "pack only where tool packs are on, and this one only for a company on the switch "
+            "of the answers."
+        ),
+        "tools": ("whatsapp_answers", "set_whatsapp_answers", "pause_whatsapp_answers",
+                  "whatsapp_people", "say_who_is"),
         "owner": "org-admin",
         "core": False,
         "scope_governed": True,

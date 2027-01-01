@@ -120,7 +120,7 @@ from acb_common.file_probe import agent_file_ending, agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from acb_common.priority import importance_for
 from acb_common.studio_limits import LIMIT_CODE, LIMIT_EXCEEDED, LIMIT_MANIFEST, source_limit_text
-from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
+from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL, ARCHIVED_TASK_REFUSAL
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
@@ -499,6 +499,8 @@ TASK_HELD_CODE = "task_held"
 #: ARC-2b. The 409 detail of a task write into an archived project. One source
 #: with the gateway and the chat: ``acb_common.tool_refusals``.
 TEXT_PROJECT_ARCHIVED = ARCHIVED_PROJECT_REFUSAL
+#: Task 7325. The 409 detail of a new assignee or a new link on an archived task.
+TEXT_TASK_ARCHIVED = ARCHIVED_TASK_REFUSAL
 #: SW-16b. The code of the gateway's 403 for a write outside the write fence
 #: of the session (``write_fence.WRITE_FENCE``). A pin test holds them equal.
 WRITE_FENCE_CODE = "outside_write_fence"
@@ -800,9 +802,9 @@ def _written(answer: Answer, not_found: str, *,
     CIV-14b: the file write of ``upload_task_image`` sends its own request
     and maps its answer here, so the edge holds one write mapping."""
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
-    if answer.status == 409 and detail == TEXT_PROJECT_ARCHIVED:
+    if answer.status == 409 and detail in (TEXT_PROJECT_ARCHIVED, TEXT_TASK_ARCHIVED):
         # ARC-2b: before `details` and `texts`, so no per-tool 409 text hides it.
-        raise ToolError(TEXT_PROJECT_ARCHIVED)
+        raise ToolError(detail)
     if (answer.status == 403 and isinstance(detail, dict)
             and detail.get("error") == WRITE_FENCE_CODE):
         # SW-16b: the write fence, in the same place, so no per-tool 403 text
@@ -7565,6 +7567,9 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
     body = await _get(ctx, LIST_TASKS_ROUTE, TEXT_PROJECT_NOT_FOUND, query=[
         ("assignee", email), ("status_category", MY_WORK_CATEGORIES),
+        # Task 7243: no open task of a done or a stopped project. A run row
+        # of such a task stays: its task comes from the task route below.
+        ("on_lists", "true"),
         ("page", "1"), ("page_size", str(MY_WORK_TASK_PAGE))])
     assigned = _rows_of(body)
 

@@ -315,6 +315,12 @@ def _one_row_per_machine(
         for d in twins:
             d["offer"], d["_covered"] = False, True
             taken.setdefault(d["id"], set()).update(stands)
+    # Task 7417. A token that was never used is no row, so the loop above skips it.
+    # Its machine has the row of the seat with the same name.
+    names = {d["name"].lower() for d in drafts if d["seat"]}
+    for d in drafts:
+        if d["box"] and not d["seat"] and not d["offer"] and d["name"].lower() in names:
+            d["_covered"] = True
     for d in drafts:
         if len(stands := taken.get(d["id"], set())) == 1:
             d["same_as"] = next(iter(stands))

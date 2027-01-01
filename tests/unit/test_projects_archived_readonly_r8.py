@@ -18,6 +18,11 @@ Run (a private ladder database, one R8 suite at a time)::
 **The mutation (R7).** Remove ``await assert_task_project_open(db, before)`` from
 ``tasks.patch_task``. ``test_r8_each_task_write_into_a_filed_project_is_refused``
 fails on the ``PATCH /tasks/{id}`` row.
+
+Task 7325 (§9b.6 rule 5): ``core.assert_task_takes_new_work`` returns at once.
+``test_r8_an_archived_task_takes_no_new_work`` goes red. Drop its call in
+``set_assignees``, ``create_link``, ``move_task_in``, ``merge`` or
+``bulk._apply_to_one``, and the same test names the door.
 """
 
 from __future__ import annotations
@@ -37,6 +42,9 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 pytestmark = _DB_GATE
 
 ALICE = "alice@arc2b-r8.test"
+#: The number of task ``l2`` in the fixture ``world``.
+NUMBER_L2 = 104
+ARCHIVED_TASK = "This task is archived. Restore it first."
 SENTENCE = "This project is archived. Restore it to change its work."
 
 
@@ -400,6 +408,70 @@ async def test_r8_a_filed_project_reads_and_restores_and_deletes(world) -> None:
     assert restored.status_code == 200, restored.text
     patch = await _one(w, "PATCH", f"/projects/tasks/{i['f1']}", json={"title": "Back"})
     assert patch.status_code == 200 and patch.json()["title"] == "Back", patch.text
+
+
+async def test_r8_an_archived_task_takes_no_new_work(world) -> None:
+    """Task 7325. Each door that puts a person or a link on an archived task
+    of a LIVE project refuses with one sentence, and writes nothing. A
+    removal and a comment pass, and so does each act after the unarchive."""
+    pytest.importorskip("asyncpg")
+    w = world
+    i = w.ids
+    old, other = i["l1"], i["l2"]
+    bob = "bob@arc2b-r8.test"
+    people = f"/projects/tasks/{old}/assignees"
+
+    def holders() -> list[str]:
+        return sorted(r.assignee for r in _rows(
+            w, "SELECT assignee FROM pm_task_assignees WHERE task_id = CAST(:t AS uuid)", t=old))
+
+    setup = await _calls(w, [
+        ("PUT", people, {"json": {"assignees": [ALICE]}}),
+        ("POST", f"/projects/tasks/{old}/archive", {}),
+    ])
+    assert [r.status_code for r in setup] == [200, 200], [r.text for r in setup]
+    tries = {
+        "assign": ("PUT", people, {"json": {"assignees": [ALICE, bob]}}),
+        "link from it": ("POST", f"/projects/tasks/{old}/links",
+                         {"json": {"target_task_id": other, "link_type": "relates_to"}}),
+        "link to it": ("POST", f"/projects/tasks/{other}/links",
+                       {"json": {"target_task_id": old, "link_type": "blocks"}}),
+        "move with a new person": ("POST", f"/projects/tasks/{old}/move",
+                                   {"json": {"assignees": [ALICE, bob]}}),
+        "merge into it": ("POST", f"/projects/tasks/{old}/merge",
+                          {"json": {"sources": [other]}}),
+    }
+    got = {name: (r.status_code, r.json().get("detail")) for name, r in zip(
+        tries, await _calls(w, list(tries.values())), strict=True)}
+    assert got == dict.fromkeys(tries, (409, ARCHIVED_TASK)), got
+    many = await _one(w, "POST", "/projects/tasks/bulk", json={
+        "task_ids": [old, other], "assignees_add": [bob]})
+    assert many.status_code == 200, many.text
+    assert many.json()["applied"] == 1
+    assert many.json()["failed"] == [{"task_id": old, "reason": ARCHIVED_TASK}]
+    assert holders() == [ALICE]
+    assert _rows(w, "SELECT 1 FROM pm_task_links WHERE CAST(:t AS uuid) IN "
+                    "(source_task_id, target_task_id)", t=old) == []
+    assert _rows(w, "SELECT 1 FROM pm_notifications WHERE task_id = CAST(:t AS uuid)"
+                    " AND recipient = :b", t=old, b=bob) == []
+    assert _task(w, other).archived_at is None
+    # The same set again and a removal are no new work. A comment is a record,
+    # and so is the link that its text makes.
+    after = await _calls(w, [
+        ("PUT", people, {"json": {"assignees": [ALICE.upper()]}}),
+        ("POST", f"/projects/tasks/{old}/comments", {"json": {"body": f"Why it is filed: see #{NUMBER_L2}"}}),
+        ("PUT", people, {"json": {"assignees": []}}),
+    ])
+    assert [r.status_code for r in after] == [200, 201, 200], [r.text for r in after]
+    made = _rows(w, "SELECT l.link_type, t.task_number FROM pm_task_links l JOIN pm_tasks t"
+                    " ON t.id = l.target_task_id WHERE l.source_task_id = CAST(:t AS uuid)", t=old)
+    assert [tuple(r) for r in made] == [("relates_to", NUMBER_L2)]
+    assert holders() == []
+    back = await _calls(w, [
+        ("POST", f"/projects/tasks/{old}/unarchive", {}),
+        ("PUT", people, {"json": {"assignees": [ALICE]}}),
+    ])
+    assert [r.status_code for r in back] == [200, 200], [r.text for r in back]
 
 
 async def test_r8_a_live_project_takes_the_same_writes(world) -> None:

@@ -200,7 +200,7 @@ export default function OrganizationAdmin() {
   // OI-6a: the same rule for the company details. The page holds the form, so a
   // look at another tab keeps what the admin typed. Its tab waits for the usage
   // check, so no tab moves, and never longer than the hold below.
-  const details = useDocumentDetails(hasCapability(access, DETAILS_CAPABILITY));
+  const details = useDocumentDetails(hasCapability(access, DETAILS_CAPABILITY), access.organization?.id ?? null);
   const shownTab =
     tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members")
     : tab === "company-details" && !details.shown ? (details.pending ? "company-details" : "members")

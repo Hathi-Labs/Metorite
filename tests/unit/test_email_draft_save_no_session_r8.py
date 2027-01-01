@@ -260,6 +260,34 @@ async def test_r8_the_pool_half_of_the_draft_fence_can_fail(w) -> None:
     assert w.sender.writes == []
 
 
+async def test_r8_the_count_is_the_one_of_the_task(w) -> None:
+    """With two writers, a session of the writer beside this one does not count
+    here. A session of the caller counts in the task that it starts."""
+    w.mail.together = True
+    opened, done = asyncio.Event(), asyncio.Event()
+
+    async def _beside() -> None:
+        async with drafting._tenant_session():
+            opened.set()
+            await done.wait()
+
+    async def _started() -> None:
+        _idle(w, "sign-in")
+
+    async with h.as_app(w.p, w.org):
+        other = asyncio.create_task(_beside())
+        await asyncio.wait_for(opened.wait(), 10)
+        _idle(w, "sign-in")
+        w.mail.together = False
+        assert w.mail.open_sessions == 1  # one writer: a session of any task counts
+        w.mail.together = True
+        done.set()
+        await other
+        async with drafting._tenant_session():
+            with pytest.raises(AssertionError, match="a session is open across"):
+                await asyncio.create_task(_started())
+
+
 # ── 3: the id of the draft moves ────────────────────────────────────────────
 
 
@@ -381,7 +409,7 @@ async def _two(w: Any, first: dict[str, Any], second: dict[str, Any]) -> list[An
             inside.set()
             await asyncio.sleep(0.3)
 
-    w.sender.during = _slow
+    w.sender.during, w.mail.together = _slow, True
     async with h.as_app(w.p, w.org):
         one = asyncio.create_task(w.raw(body="First.", **first))
         await asyncio.wait_for(inside.wait(), 10)
@@ -480,7 +508,7 @@ async def test_r8_the_wait_for_a_turn_counts_in_the_limit_of_a_save(w) -> None:
     async def _slow(_kw: Any) -> None:
         await asyncio.sleep(2.5)
 
-    w.sender.during = _slow
+    w.sender.during, w.mail.together = _slow, True
     async with h.as_app(w.p, w.org):
         got = await asyncio.gather(
             *(w.raw(draft_id=w.draft) for _ in range(2)), return_exceptions=True)

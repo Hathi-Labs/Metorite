@@ -22,6 +22,8 @@ export const screenFile = () => path.join(homeDir(), 'screen.json');
 /** A command stopped the screen. The app then starts no new one for a while, because an update can be at work. */
 const restFile = () => path.join(homeDir(), 'screen-stopped.json');
 const REST_MS = 5 * 60000;
+/** The time of the last stop, or null. Each stop writes a new one, and a new screen removes it. @returns {number|null} */
+export const stoppedAt = () => readJson(restFile(), null)?.at ?? null;
 export const restScreen = () => { try { writeJson(restFile(), { at: Date.now() }); } catch { /* disk */ } };
 export const screenRests = (now = Date.now()) => { const f = readJson(restFile(), null); return Boolean(f && Number.isFinite(f.at) && f.at <= now && now - f.at < REST_MS); };
 const COOKIE = 'foreman_screen';

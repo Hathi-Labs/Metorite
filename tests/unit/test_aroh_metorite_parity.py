@@ -164,8 +164,9 @@ def test_no_overlay_sets_an_outbound_switch_of_staging(name: str):
 
 
 # Agent access left this list: Ishaan turned it on for Aroh on 2026-12-29
-# (D270, task 7195). The two money lists stay. So does the route access of the
-# map: task 7196 owns it.
+# (D270, task 7195). The two money lists stay. MAPS_ROUTE_ORGS stays too: the
+# template ties it to the key, and an overlay line would turn it on with no key
+# (task 7196, tests/unit/test_aroh_map_routes.py).
 @pytest.mark.parametrize("name", ["metorite_flags.env", "agent_edge.env", "decide.env"])
 @pytest.mark.parametrize("flag", ["ASSISTANT_CHAT_SUMMARY_ORGS", "EMAIL_INSIGHTS_ORGS", "MAPS_ROUTE_ORGS"])
 def test_no_overlay_opens_an_owner_money_list_or_the_map_route(name: str, flag: str):
@@ -376,7 +377,6 @@ NOT_ON_AROH: dict[str, str] = {
     "AGENT_ACCESS_WRITES_ENABLED": (
         "agent access is reads only on Aroh (D270, task 7195). Writes wait for their own decision"
     ),
-    "WEB_PUSH_ENABLED": "Aroh has no VAPID keys yet",
     "CUSTOMER_CONSOLE_RESOLVE_ENABLED": "sign-in resolve through the Console: with sign-up, task 6336",
     "MEMBER_INVITE_EMAIL_ENABLED": "outbound mail to a real person, off as on staging",
     "WHATSAPP_SEMANTIC_SEARCH_ENABLED": "false on Metorite too",

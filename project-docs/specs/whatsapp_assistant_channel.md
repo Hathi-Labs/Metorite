@@ -445,7 +445,9 @@ different member email, and tells the sender why.
 `feature:chat`, because the run of WAC-3 is a Chat run. Both refuse when
 `WHATSAPP_ASSISTANT_ENABLED` is off or the bound org is not in
 `WHATSAPP_ASSISTANT_ORGS`. The org comes from the bound tenant, never from the
-request.
+request. WN-10 opens both routes too for an org of `WHATSAPP_TEAM_NUMBER_ORGS`.
+They then give the number of the company while it is healthy
+(`team_chats.md` §7.12.8).
 
 **A new code replaces the old one.** Issuing a code revokes the member's earlier
 `pending` row in the same org, so one member has at most one live code per org.
@@ -477,7 +479,8 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   once, so a copy of the database cannot be used to redeem one later.
 - **Uniqueness** *(amended 2026-10-09)*. A partial unique index on
   `(wa_id, organization_id)` where `status = 'active'`, and a second partial
-  unique index on `wa_id` where `is_current` is true. A column `is_current`
+  unique index on `wa_id` where `is_current` is true. From WN-10 (migration 925)
+  the second index binds the links of the bot only. A column `is_current`
   (boolean, default false) joins the column list.
 - **The cross-tenant read returns every active link of the phone**, each as
   `(organization_id, member_email, is_current)`. The org switcher needs the
@@ -623,7 +626,9 @@ before the first part of its reply goes out, and nothing runs it again.
   member is active in the link's org (a bound read of `app_user.status`). The
   member holds `feature:chat` there. The kill switch is on. The org allowlist
   still holds the org. Refuse a second live run on the same thread. WAC-3 refuses the
-  run of a removed member. WAC-8 revokes the link.
+  run of a removed member. WAC-8 revokes the link. A message to the number of a
+  company asks `WHATSAPP_TEAM_NUMBER_ORGS` and the switch of its admin, and not
+  the two switches of the bot (WN-10, `team_chats.md` §7.12.8).
 - **The scope rule.** The run carries a channel instruction: answer about this
   member's Metorite work only, and refuse other topics in one line. Keep replies
   short, and write plain text, because WhatsApp shows plain text and a little
@@ -3474,7 +3479,30 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
 - The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
 - A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
-- The chat tools for these acts are task 6764.
+
+**The chat tools of Part 5** (task 6764). Code: `acb_skills/whatsapp_answer_tools.py`. The pack is `whatsapp-answers`, of the owner `org-admin`. It is a pack of its own, because `whatsapp-groups` can be on while the answers are dark.
+
+| Tool | What |
+|---|---|
+| `whatsapp_answers` | If Mira answers in each linked group, and why she is silent. With one group: its settings, and what its team can share |
+| `set_whatsapp_answers` | Turns the answers of one group on or off, or changes what she may share, after one card |
+| `pause_whatsapp_answers` | Pauses one group or every group, or ends that pause, after one card |
+| `whatsapp_people` | Who is in the groups. It can ask WhatsApp again for one group |
+| `say_who_is` | Says that one person is a member, a guest or not known, after one card |
+
+1. The pack is hidden for an org off `TEAM_CHATS_REPLY_ORGS`. A sub-agent and a read-only turn hold none of the tools.
+2. Each tool calls the route of the page as the member. A member without the admin right gets a refusal and no card.
+3. The card is the consent. A turn-on shows the whole notice, and only Approve sends `notice_confirmed`.
+4. The tool reads the settings, the pause or the person again after Approve. When one changed, it sends nothing.
+5. No tool suggests a member from the name in WhatsApp. The card says that the name proves nothing.
+6. The model and the card get the last four digits of a phone number, and never the whole number. A name that is a phone number is masked. The title of a group stays as it is, because it names no person.
+7. A chat that read a message or a mail changes nothing. The tool says so.
+8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
+9. The list of people marks no chat, as the list of groups does (`team_chats.md` §7.12.7 item 5). Its names sit in one untrusted block, and each write shows a card. So an admin reads the list and says who a person is in the same chat.
+10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. A chat that read outside text cannot ask. When WhatsApp does not answer, Mira is silent in that group until an ask works.
+11. When two projects, two teams, two groups or two people of one group show the same words, the tool shows no card and sends the admin to the page.
+12. A fault of the server after the send is never "nothing changed". The tool says that the change may have worked.
+
 
 **Gate of Part 5.** The owner approves the page before the merge.
 

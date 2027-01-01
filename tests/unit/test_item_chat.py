@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from gateway.routes import chat
 from gateway.routes.shell import item_chat
@@ -49,6 +50,34 @@ def test_the_closed_line_says_who(by, want):
 ])
 def test_a_card_of_several_things_has_no_chat(signal_id, place):
     assert item_chat.other_place(signal_id) == place
+
+
+def _member(*features: str) -> UserContext:
+    return UserContext(email="a@x.test", role=UserRole.EMPLOYEE, organization_id="o1",
+                       access=build_access(list(features), roles=["member"]))
+
+
+_CARDS = [{"signal_id": s, "group": g} for s, g in (
+    ("tasks:t1", "needs_you"), ("email:a:t1", "now"), ("chat:s1", "needs_you"),
+    ("questions:mine", "needs_you"), ("reminders:r1", "needs_you"))]
+
+
+def test_only_an_item_of_needs_you_gets_the_act(monkeypatch):
+    monkeypatch.setattr(get_settings(), "item_chat_orgs", "o1")
+    before = [dict(c) for c in _CARDS]
+    got = {c["signal_id"]: c for c in item_chat.with_doors(_member("feature:chat"), _CARDS)}
+    assert {s for s, c in got.items() if "open_chat" in c} == {"tasks:t1", "chat:s1"}
+    # An open chat finds its card in each group. A question has no such row.
+    assert {s: c["chat_row"] for s, c in got.items() if "chat_row" in c} == {
+        s: item_chat.item_message_id(s) for s in ("tasks:t1", "email:a:t1")}
+    assert before == _CARDS  # the cards that came in do not change
+
+
+@pytest.mark.parametrize(("orgs", "features"), [("", ["feature:chat"]), ("o2", ["feature:chat"]),
+                                                ("o1", ["feature:tasks"])])
+def test_with_the_flag_off_or_no_chat_the_cards_stay(monkeypatch, orgs, features):
+    monkeypatch.setattr(get_settings(), "item_chat_orgs", orgs)
+    assert item_chat.with_doors(_member(*features), _CARDS) is _CARDS
 
 
 def test_the_row_id_has_the_shape_that_the_list_reads():

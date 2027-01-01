@@ -1,7 +1,8 @@
-"""A route that makes a key for staff reads the session after the write (WS-31, task 7109).
+"""A route that makes a key or an elevation window for staff reads the session after the
+write (WS-31, tasks 7109 and 7244).
 
 The rule is in ``apps/AGENTS.md``, at ``main._live_caller``. Each write of a
-credential in ``main.py`` has a call of ``main._live_caller`` after it, in the same
+credential or a window in ``main.py`` has a call of ``main._live_caller`` after it, in the same
 transaction. The last test is the time limit of an ask. This file reads the source and
 needs no database.
 """
@@ -18,13 +19,14 @@ _CONSOLE = _REPO / "apps" / "services" / "customer_console" / "customer_console"
 _MAIN, _STORE = _CONSOLE / "main.py", _CONSOLE / "store.py"
 _STAFF_APP = _REPO / "workbench" / "operator_console" / "src" / "lib" / "operatorTicket.ts"
 
-#: Each table that holds a credential of a route for staff.
+#: Each table that holds a credential of a route for staff, or the window of a person.
 TABLES = ("llm_api_key", "provider_credential", "discount_code", "deployment_key",
-          "app_connection")
+          "app_connection", "operator_elevation")
 
-#: Each function that writes a credential.
+#: Each function that writes a credential or a window.
 WRITERS = {"issue_key", "provider_credential_insert", "issue_discount_code",
-           "issue_deployment_key", "save_app_connection_settings", "deployment_keys.mint"}
+           "issue_deployment_key", "save_app_connection_settings", "deployment_keys.mint",
+           "operator_elevation_open"}
 
 #: A helper of ``main.py`` that writes a credential and does not read the session, with
 #: the reason. A call of the helper is then a write of a credential too.

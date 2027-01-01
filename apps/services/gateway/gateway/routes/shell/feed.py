@@ -147,7 +147,8 @@ FEED_PROVIDER_TIMEOUT_S = 2.0
 #: EMAXCONNSESSION 2026-09-20).
 FEED_CONCURRENCY = 2
 #: The same for the My Day pass of the loop (``read=False``). The loop runs
-#: three members at once, so it holds three of these connections at most.
+#: three members at once, so it holds three of these connections at most. The card
+#: push (``reach/card_push.py``) reads two more, in the background lane of the pool.
 FEED_PASS_CONCURRENCY = 1
 #: Seconds for all the feed-only providers, from the start of their run. A
 #: provider still queued or running then reads ``failed`` (MD-3b). The read's
@@ -2719,6 +2720,10 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     if joined.ok and taught is not None and taught.ok:
         cards = [{**c, "why_seen": feed_why.explain(c, taught, joined.acted, now)}
                  for c in cards]
+    # NDG-4: the marks of the item chat. Off for the org, the bytes stay.
+    from gateway.routes.shell import item_chat  # it reads this module
+
+    cards = item_chat.with_doors(user, cards)
     counts = {g: sum(1 for c in cards if c["group"] == g) for g in feed_rank.GROUPS}
     body = {
         "cards": cards,

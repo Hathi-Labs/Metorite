@@ -11,10 +11,11 @@ routes from the live route table, so a new route enters by itself.
 * The database is a phase-4 promoted catalog of its own, read as a role that
   cannot bypass RLS. ``generated/04`` runs after the ladder there, so this suite
   proves nothing about the catalog of production.
-* Each organization gets a marker in eight tables, and a colleague of the member
-  that signs in. The rows of ``email_accounts``, ``user_settings`` and
-  ``pm_task_assignees`` exist twice. The second row names the member of the OTHER
-  organization, so only the tenant wall can hide it.
+* Each organization gets a marker in each table of ``_seed`` and ``_seed_crm``, and
+  a colleague of the member that signs in. The rows of ``email_accounts``,
+  ``user_settings``, ``pm_task_assignees`` and ``crm_deals`` exist twice. The second
+  row names the member of the OTHER organization, so only the tenant wall can hide it.
+* The CRM flags are on for the test, but for the mirror and the cutover.
 * A Python socket and a psycopg connection reach the scratch database only. The
   files of the agents go to a temporary folder.
 
@@ -68,6 +69,7 @@ import socket
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -118,7 +120,11 @@ _GAP = Path(__file__).with_name("tenancy_ladder_gap.json")
 #: These routes must show their own marker to both organizations.
 MUST_PROVE = ("/observability/runs", "/observability/avatars",
               "/email/accounts", "/tasks/settings", "/projects/tasks",
-              "/projects/assigned-to-me")
+              "/projects/assigned-to-me",
+              "/crm/leads", "/crm/contacts", "/crm/organizations", "/crm/deals",
+              "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home",
+              "/crm/export/leads.csv", "/crm/export/contacts.csv",
+              "/crm/export/organizations.csv", "/crm/export/deals.csv")
 
 #: The ids that each organization has. The first part of the route path names the
 #: resource, because ``run_id`` and ``name`` mean another thing in another family.
@@ -136,7 +142,17 @@ IDS = (
     ("/people/{person_id}", "person_id", "person"),
     ("/admin/members/{email}", "email", "member"),
     ("/email/accounts/{account_id}", "account_id", "mailbox"),
+    ("/crm/leads/{record_id}", "record_id", "lead"),
+    ("/crm/contacts/{record_id}", "record_id", "contact"),
+    ("/crm/organizations/{record_id}", "record_id", "company"),
+    ("/crm/deals/{record_id}", "record_id", "deal"),
+    ("/crm/deals/{deal_id}", "deal_id", "deal"),
+    ("/crm/activities/{activity_id}", "activity_id", "activity"),
+    ("/crm/forms/{form_id}", "form_id", "form"),
+    ("/crm/quotes/{quote_id}", "quote_id", "quote"),
 )
+#: The rows of the CRM that have an id of their own.
+CRM_ROWS = ("lead", "contact", "company", "deal", "activity", "form", "quote")
 
 #: These routes with an id must read ISOLATED in both directions.
 MUST_PROVE_BY_ID = (
@@ -147,7 +163,12 @@ MUST_PROVE_BY_ID = (
     # A legal id, and then a list from a wider query.
     "/projects/nodes/{project_id}/members", "/projects/nodes/{project_id}/grants",
     "/projects/nodes/{project_id}/audience", "/projects/tasks/{task_id}/candidates",
-    "/people/{person_id}/work")
+    "/people/{person_id}/work",
+    "/crm/leads/{record_id}", "/crm/contacts/{record_id}",
+    "/crm/organizations/{record_id}", "/crm/deals/{record_id}",
+    "/crm/deals/{record_id}/timeline", "/crm/deals/{deal_id}/contacts",
+    "/crm/deals/{deal_id}/quotes", "/crm/activities/{activity_id}",
+    "/crm/forms/{form_id}", "/crm/forms/{form_id}/submissions", "/crm/quotes/{quote_id}")
 
 #: Routes that the sweep does not call, and why. A stale entry fails.
 EXCLUDED = {
@@ -263,7 +284,9 @@ class Org:
         self.mailbox = f"xorg-box-{tag}"
         self.model = f"xorg-model-{tag}"
         self.person = f"xorg-person-{tag}"
-        rows = ("project", "task", "person", "own box", "trap box")
+        self.crm = f"xorg-crm-{tag}"
+        self.stage = f"xorg-stage-{tag}"
+        rows = ("project", "task", "person", "own box", "trap box", "trap deal", *CRM_ROWS)
         self.row = {name: str(uuid.uuid4()) for name in rows}
 
     def ids(self) -> dict[str, str]:
@@ -271,7 +294,7 @@ class Org:
         return {"project": self.row["project"], "task": self.row["task"],
                 "person": self.row["person"], "mailbox": self.row["own box"],
                 "app": self.app, "run": self.run, "agent": self.dynamic,
-                "member": self.colleague}
+                "member": self.colleague, **{name: self.row[name] for name in CRM_ROWS}}
 
     def bait(self) -> dict[str, str]:
         """The ids that the other organization tries. Its owner is named on the trap
@@ -281,12 +304,14 @@ class Org:
     def seeded(self) -> list[str]:
         """Only a stored row can put one of these in an answer."""
         return [self.run, self.agent, self.app, self.dynamic, self.mailbox, self.model,
-                self.colleague, self.project, self.task, self.person, *self.row.values()]
+                self.colleague, self.project, self.task, self.person, self.crm,
+                *self.row.values()]
 
     def secrets(self) -> list[str]:
         """What the other organization must never see. The address of the owner is
-        not here: a trap row of the other organization names it on purpose."""
-        return [*self.seeded(), self.id, self.slug]
+        not here: a trap row of the other organization names it on purpose. The name
+        of a stage is no proof of its own, because a board without a deal shows it."""
+        return [*self.seeded(), self.id, self.slug, self.stage]
 
 
 def _seed(c, org: Org, other: Org) -> None:
@@ -342,6 +367,50 @@ def _seed(c, org: Org, other: Org) -> None:
         put("INSERT INTO pm_task_assignees (task_id, assignee, assigned_by, "
             "organization_id) VALUES (CAST(:t AS uuid), :u, :e, CAST(:o AS uuid))",
             t=task, u=member, e=org.colleague)
+    _seed_crm(put, org, other)
+
+
+def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
+    """One row of each kind in ``CRM_ROWS``, with the same marker in each name. The
+    second deal is the trap: its owner is the member of the OTHER organization."""
+    row, name = org.row, org.crm
+    lead_status, deal_status, tag = (str(uuid.uuid4()) for _ in range(3))
+    for table, status in (("crm_lead_statuses", lead_status), ("crm_deal_statuses", deal_status)):
+        put(f"INSERT INTO {table} (id, name, type, position, organization_id) VALUES "
+            "(CAST(:i AS uuid), :n, 'open', 90, CAST(:o AS uuid))", i=status, n=org.stage)
+    put("INSERT INTO crm_companies (id, name, owner_email, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, :e, CAST(:o AS uuid))", i=row["company"], n=name, e=org.email)
+    put("INSERT INTO crm_contacts (id, first_name, company_id, owner_email, organization_id) "
+        "VALUES (CAST(:i AS uuid), :n, CAST(:c AS uuid), :e, CAST(:o AS uuid))",
+        i=row["contact"], n=name, c=row["company"], e=org.email)
+    put("INSERT INTO crm_leads (id, lead_name, status_id, owner_email, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, CAST(:s AS uuid), :e, CAST(:o AS uuid))",
+        i=row["lead"], n=name, s=lead_status, e=org.email)
+    for deal, owner in (("deal", org.email), ("trap deal", other.email)):
+        put("INSERT INTO crm_deals (id, name, company_id, status_id, amount, owner_email, "
+            "organization_id) VALUES (CAST(:i AS uuid), :n, CAST(:c AS uuid), "
+            "CAST(:s AS uuid), 100, :e, CAST(:o AS uuid))",
+            i=row[deal], n=name, c=row["company"], s=deal_status, e=owner)
+    put("INSERT INTO crm_deal_contacts (deal_id, contact_id, organization_id) VALUES "
+        "(CAST(:d AS uuid), CAST(:c AS uuid), CAST(:o AS uuid))", d=row["deal"], c=row["contact"])
+    put("INSERT INTO crm_activities (id, type, subject, body, deal_id, created_by, due_at, "
+        "organization_id) VALUES (CAST(:i AS uuid), 'task', :n, :n, CAST(:d AS uuid), :e, "
+        "now(), CAST(:o AS uuid))", i=row["activity"], n=name, d=row["deal"], e=org.email)
+    put("INSERT INTO crm_tags (id, name, name_fold, created_by, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, :n, :e, CAST(:o AS uuid))", i=tag, n=name, e=org.email)
+    put("INSERT INTO crm_record_tags (entity, record_id, tag_id, organization_id) VALUES "
+        "('deals', CAST(:d AS uuid), CAST(:t AS uuid), CAST(:o AS uuid))", d=row["deal"], t=tag)
+    put("INSERT INTO crm_lost_reasons (label, organization_id) VALUES "
+        "(:n, CAST(:o AS uuid))", n=name)
+    put("INSERT INTO crm_forms (id, name, created_by, thank_you, owner_rule, organization_id) "
+        "VALUES (CAST(:i AS uuid), :n, :e, CAST(:t AS jsonb), CAST(:r AS jsonb), "
+        "CAST(:o AS uuid))", i=row["form"], n=name, e=org.email,
+        t=json.dumps({"kind": "message", "text": name}),
+        r=json.dumps({"kind": "member", "email": org.email}))
+    put("INSERT INTO crm_quotes (id, deal_id, version, currency, quote_date, idem_key, "
+        "created_by, updated_by, organization_id) VALUES (CAST(:i AS uuid), CAST(:d AS uuid), "
+        "1, 'INR', current_date, :i, :e, :e, CAST(:o AS uuid))",
+        i=row["quote"], d=row["deal"], e=org.email)
 
 
 @pytest.fixture(scope="module")
@@ -436,6 +505,17 @@ def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
     mp.setattr(psycopg.Connection, "connect", staticmethod(psycopg_connect))
 
 
+def _open_the_crm(mp: pytest.MonkeyPatch) -> None:
+    """Each flag of a CRM page on for each organization, in this process only. A flag
+    of the mirror or the cutover stays off: both need an outside CRM."""
+    settings = get_settings()
+    mp.setattr(settings, "crm_enabled", True)
+    for name in type(settings).model_fields:
+        if (re.fullmatch(r"(crm_\w*|company_map_|semantic_model_|app_home_)orgs", name)
+                and not re.search("mirror|cutover", name)):
+            mp.setattr(settings, name, "*")
+
+
 @pytest.fixture(scope="module")
 def gateway(world, tmp_path_factory):
     """The real app, warm. Its lifespan does not run, so no loop starts."""
@@ -452,6 +532,7 @@ def gateway(world, tmp_path_factory):
             # `GET /agent/artifacts` makes a folder for the member that asks.
             mp.setattr(get_settings(), "agents_clone_dir", str(files))
             mp.setattr(agent_routes, "_get_agents_file", lambda: files / "agents.json")
+            _open_the_crm(mp)
             mp.setenv("GATEWAY_INTERNAL_TOKEN", INTERNAL)
             mp.setenv("IDENTITY_CUTOVER", "1")
             mp.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
@@ -750,10 +831,11 @@ def test_a_table_without_rls_shows_as_a_leak(gateway, world):
 @pytest.mark.parametrize(("table", "path"), [
     ("agent_run", "/debug/runs/{run_id}"),
     ("email_accounts", "/email/accounts/{account_id}/hard-resync"),
+    ("crm_contacts", "/crm/contacts/{record_id}"),
 ])
 def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
-    """The red proof for the routes with an id. The SQL of both routes names no
-    organization, so RLS is their only wall."""
+    """The red proof for the routes with an id. The read of each table here names
+    no organization, so RLS is its only wall."""
     def look() -> str:
         asks = _asks_by_id(world, path)
         got = _ask(gateway, world, [(o, p) for o, p, _ in asks])

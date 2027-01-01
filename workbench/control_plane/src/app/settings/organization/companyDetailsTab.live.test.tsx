@@ -48,10 +48,10 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import OrganizationAdmin from "./OrganizationAdmin";
 import { WAITING_HOLD_MS } from "./lib/seatWaiting";
 import { MOVED_ON, REFUSED } from "./CompanyDetailsTab";
-import { FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, type DetailsDoc, type Group } from "./lib/documentDetails";
+import { ACCOUNT_CHANGED, EXPECTED_ORG, FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, type DetailsDoc, type Group } from "./lib/documentDetails";
 
 const RIGHTS = ["admin:members:read", "admin:settings:manage"];
-let access: { email: string; is_admin: boolean; capabilities: string[] };
+let access: { email: string; is_admin: boolean; capabilities: string[]; organization: { id?: string; display_name?: string } };
 
 const empty = (group: Group) => Object.fromEntries(FIELDS[group].map((f) => [f.name, ""]));
 const DOC: DetailsDoc = {
@@ -65,7 +65,9 @@ const DOC: DetailsDoc = {
 };
 const T1 = "2026-12-01T10:00:00+00:00";
 const T2 = "2026-12-02T10:00:00+00:00";
+const ORG = "11111111-1111-4111-8111-111111111111";
 const reply = (details: DetailsDoc, at = T1) => ({
+  organization_id: ORG,
   details,
   updated_by: "asha@example.com",
   updated_at: at,
@@ -85,7 +87,7 @@ let script: { status: number; body: unknown }[];
 let hold: Promise<void> | undefined;
 /** The answer of the usage check, which draws the Usage tab. */
 let usage: () => Promise<Response>;
-let sent: { method: string; ifMatch: string | undefined; body: DetailsDoc }[];
+let sent: { method: string; ifMatch: string | undefined; org: string | undefined; body: DetailsDoc }[];
 
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); });
 const text = () => miniDocument.body.textContent;
@@ -139,7 +141,7 @@ async function ctrlZ() {
 const reloadAsks = () => onWindow(new MiniEvent("beforeunload")).defaultPrevented;
 
 beforeEach(() => {
-  access = { email: "admin@example.com", is_admin: true, capabilities: RIGHTS };
+  access = { email: "admin@example.com", is_admin: true, capabilities: RIGHTS, organization: { id: ORG } };
   sent = [];
   hold = undefined;
   toasts = new Map();
@@ -149,7 +151,7 @@ beforeEach(() => {
     if (url !== "/api/settings/document-details") return new Response("[]", { status: 200 });
     if (init?.method === "PUT") {
       const headers = init.headers as Record<string, string>;
-      sent.push({ method: "PUT", ifMatch: headers["If-Match"], body: JSON.parse(String(init.body)) });
+      sent.push({ method: "PUT", ifMatch: headers["If-Match"], org: headers[EXPECTED_ORG], body: JSON.parse(String(init.body)) });
     }
     const next = script.shift();
     if (!next) throw new Error("no reply is scripted");
@@ -377,6 +379,129 @@ it("an offer of Undo goes away with the tab", async () => {
   expect(text()).not.toContain("Premises 2");
 });
 
+// Task 7249. Mutation: drop the `onScreen` check of `useOfferUndo` -> red.
+it("each offer of Undo stays on this tab", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 503, body: { detail: { code: "gateway_unreachable" } } });
+  await submit();
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  script.push({ status: 200, body: reply(DOC) });
+  await press("Discard changes");
+  await press("Email");
+  answer();
+  await settle();
+  expect(text()).toContain("the email tab");
+  expect(toasts.size).toBe(0);
+  // Ctrl+Z on the other tab has nothing of this form to put back.
+  await ctrlZ();
+  await press("Company details");
+  expect(field("details-company-phone").value).toBe("");
+});
+
+// Mutation: ask whether the tab that started the discard is gone -> red.
+it("a slow discard still offers Undo when the admin is back on the tab", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 503, body: { detail: { code: "gateway_unreachable" } } });
+  await submit();
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  script.push({ status: 200, body: reply(DOC) });
+  await press("Discard changes");
+  await press("Email");
+  await press("Company details");
+  answer();
+  await settle();
+  expect(field("details-company-phone").value).toBe("");
+  await pressUndo();
+  expect(field("details-company-phone").value).toBe("12");
+  await press("Discard changes");
+  expect(toasts.size).toBe(1);
+  await press("Email");
+  expect(toasts.size).toBe(0);
+});
+
+// Mutation: read before the page knows its organization, or only once -> red.
+it("draws only the details of the organization that the page shows", async () => {
+  const other = "22222222-2222-4222-8222-222222222222";
+  const show = async (organization: { id?: string }) => {
+    access = { ...access, organization };
+    await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
+    await settle();
+  };
+  access = { ...access, organization: {} };
+  await open({ status: 200, body: reply(DOC) });
+  expect(script).toHaveLength(1); // no read yet
+  await show({ id: other });
+  expect(script).toHaveLength(0);
+  expect(tabs()).not.toContain("Company details");
+  script.push({ status: 200, body: reply(DOC) });
+  await show({ id: ORG });
+  expect(tabs()).toContain("Company details");
+  // The page moves on, and the text stays in the form of the first organization.
+  await type("details-company-phone", "12");
+  await show({ id: other });
+  expect(script).toHaveLength(0);
+  expect(field("details-company-phone").value).toBe("12");
+  script.push({ status: 409, body: { detail: { code: "other_organization", message: "m" } } });
+  await submit();
+  expect(sent.at(-1)!.org).toBe(ORG);
+});
+
+/** The page shows another organization, or none for a moment, while the first read runs. */
+async function duringTheRead(then: string | undefined, ...replies: { status: number; body: unknown }[]) {
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  await open(...replies);
+  const show = async (id?: string) => {
+    access = { ...access, organization: { id } };
+    await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
+    await settle();
+  };
+  await show(then);
+  answer();
+  await settle();
+  return show;
+}
+const OTHER = "22222222-2222-4222-8222-222222222222";
+const ofOther = { status: 200, body: { ...reply(DOC), organization_id: OTHER } };
+
+// Mutation: read again although the first answer drew the form -> red.
+it("reads once when the first answer is of the organization that the page shows by then", async () => {
+  await duringTheRead(OTHER, ofOther, ofOther);
+  expect(tabs()).toContain("Company details");
+  expect(script).toHaveLength(1);
+});
+
+// Mutation: drop the loop of the first read -> red.
+it("reads again when the page moved on and the first answer drew nothing", async () => {
+  await duringTheRead(OTHER, { status: 200, body: reply(DOC) }, ofOther);
+  expect(tabs()).toContain("Company details");
+  expect(script).toHaveLength(0);
+});
+
+it("reads again when the organization of the page comes back", async () => {
+  const show = await duringTheRead(undefined, { status: 200, body: reply(DOC) }, { status: 200, body: reply(DOC) });
+  expect(tabs()).not.toContain("Company details");
+  await show(ORG);
+  expect(tabs()).toContain("Company details");
+});
+
+it("a save after the account changed keeps the text, says so, and offers no Try again", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 409, body: { detail: { code: "other_organization", message: "m" } } });
+  await submit();
+  expect(sent.map((s) => s.org)).toEqual([ORG]);
+  expect(text()).toContain(ACCOUNT_CHANGED);
+  expect(field("details-company-phone").value).toBe("12");
+  expect(button("Try again")).toBeUndefined();
+  // The text is still at risk, so a reload still asks.
+  expect(reloadAsks()).toBe(true);
+});
+
 it("a save keeps the focus in the field of a premises", async () => {
   await open({ status: 200, body: reply(DOC) });
   const address = named("Address");
@@ -423,7 +548,7 @@ it("brings the open tab into view", async () => {
 it("still asks before a reload when the session ends, and the page hides the form", async () => {
   await open({ status: 200, body: reply(DOC) });
   await type("details-company-phone", "12");
-  access = { email: "", is_admin: false, capabilities: [] };
+  access = { email: "", is_admin: false, capabilities: [], organization: {} };
   await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
   await settle();
   expect(text()).toContain("Organisation is admin-only");

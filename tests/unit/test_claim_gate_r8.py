@@ -975,6 +975,22 @@ class TestMyWork:
         assert not [r for r in other["structuredContent"]["rows"]
                     if r["reason"] == "land_your_pr"]
 
+    async def test_my_work_lists_the_pr_of_a_finished_project(self, clean, flags):
+        """Task 7243. A finished project takes its tasks off ``my_work``, but
+        an open PR is work in flight. The gate still counts it, so the row
+        must name it (``project_management_app.md`` §9.8.5a)."""
+        flags(refuse=True)
+        label = _label()
+        old = _old(clean, label, 704)
+        project = _project_of_its_own(clean, old)
+        clean.seeder.one("UPDATE pm_projects SET status = 'done'"
+                         " WHERE id = CAST(:p AS uuid) RETURNING id", p=project)
+        result = await tw._mcp(clean, "write", "my_work", {"limit": 25, "agent_label": label})
+        assert result["isError"] is False, result
+        assert [r["task_id"] for r in result["structuredContent"]["rows"]
+                if r["reason"] == "land_your_pr"] == [old]
+        _refused(await _claim(clean, _task(clean, "new work"), label))
+
     async def test_a_person_reads_no_row(self, clean, flags):
         flags(refuse=True)
         _old(clean, None, 703)

@@ -9,7 +9,7 @@ Two things in other suites need this module:
 
 * A suite that finds "its" migration by CONTENT (``FUNCTION public.<fn>``)
   now finds two files, its own and 550. :func:`is_definer_migration` lets it
-  skip 550.
+  skip 550, and each later file that replaces a lookup.
 * A suite that replays its old migration puts the old guard back on a
   function that ``acb_definer`` owns. The lookup then answers NULL, as on a
   box with no bypass. :func:`reapply` runs 550 again after the replay, as the
@@ -58,6 +58,14 @@ LATER_LOOKUPS: dict[str, tuple[str, ...]] = {
     "public_door_for_token(text)": ("public_doors",),
 }
 
+#: The lookups of 550 that a LATER file replaces as ``acb_definer``. A replay of
+#: 550 puts the old body back, so :func:`reapply` runs that file after it.
+REPLACED_LOOKUPS: tuple[str, ...] = (
+    # WN-10 (task 7171): the bot sees no link of the number of a company.
+    "whatsapp_member_links_for_phone(text)",
+    "whatsapp_member_link_for_code(text,text)",
+)
+
 #: The tables whose ``<table>_definer_read`` policy and ``SELECT`` grant a
 #: LATER lookup file adds, in the shape of 550 step 4 and step 5. A table of
 #: 550 never joins this list.
@@ -82,21 +90,21 @@ ALL_SELECT_TABLES: tuple[str, ...] = (*SELECT_TABLES, *LATER_POLICY_TABLES)
 
 
 def is_definer_migration(path: Path) -> bool:
-    """True for migration 550."""
-    return MARKER in path.read_text(encoding="utf-8")
+    """True for migration 550, and for a later file that replaces a lookup of it."""
+    return MARKER in path.read_text(encoding="utf-8") or path in later_migrations()
 
 
 def definer_migration() -> Path:
     """Migration 550, found by content."""
-    hits = [p for p in sorted(_LADDER.glob("*.sql")) if is_definer_migration(p)]
+    hits = [p for p in sorted(_LADDER.glob("*.sql")) if MARKER in p.read_text(encoding="utf-8")]
     assert len(hits) == 1, f"expected one acb_definer migration, found {hits}"
     return hits[0]
 
 
 def later_migrations() -> list[Path]:
-    """The files after 550 that create a lookup of :data:`LATER_LOOKUPS`, in
-    ladder order. Found by content."""
-    names = [sig.split("(", 1)[0] for sig in LATER_LOOKUPS]
+    """The files after 550 that create a lookup of :data:`LATER_LOOKUPS`, or replace
+    one of :data:`REPLACED_LOOKUPS`, in ladder order. Found by content."""
+    names = [sig.split("(", 1)[0] for sig in (*LATER_LOOKUPS, *REPLACED_LOOKUPS)]
     hits = []
     for p in sorted(_LADDER.glob("*.sql"), key=lambda q: int(q.name.split("_", 1)[0])
                     if q.name.split("_", 1)[0].isdigit() else -1):

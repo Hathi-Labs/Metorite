@@ -150,7 +150,7 @@ describe("rule 2: where a row goes", () => {
     expect(newChatRowAct(q, true)).toEqual({ open: "t-9" });
     expect(newChatRowAct(q, false)).toEqual({ href: "/chat?do=open-chat&fill.session=t-9" });
     for (const one of [true, false]) expect(newChatRowAct(task, one)).toEqual({ href: "/projects?task=1" });
-    expect(newChatRowAct({ href: "", sessionId: null }, true)).toBeNull();
+    expect(newChatRowAct({ href: "", sessionId: null, signalId: "tasks:1" }, true)).toBeNull();
   });
 
   it("only a chat question opens a chat, also when another card links to one", () => {
