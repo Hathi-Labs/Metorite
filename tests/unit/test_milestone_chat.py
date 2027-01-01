@@ -633,7 +633,7 @@ MANY = [{"title": f"T{i}"} for i in range(101)]
     (_call([_m()], [{"title": "T", "phase": "Setup"}]), "takes no phase"),
     (_call([_m(tasks=[{"title": "A", "after": ["x"]}])]), "no other task"),
     (_call([_m(tasks=[{"key": "a", "title": "A", "after": ["b"]},
-                      {"key": "b", "title": "B", "after": ["a"]}])]), "circle"),
+                      {"key": "b", "title": "B", "after": ["a"]}])]), "wait for each other"),
     (_call([_m(name="")]), "needs a name"),
     (_call([_m(date="next week")]), "YYYY-MM-DD"),
     (_call([_m(colour="red")]), "takes no"),

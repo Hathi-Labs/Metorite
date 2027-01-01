@@ -42,6 +42,15 @@ export function filenameFromDisposition(
   header: string | null,
   fallback: string
 ): string {
+  // RFC 6266: the UTF-8 name wins. The plain one has "_" for each letter that is not ASCII.
+  const wide = /filename\*=UTF-8''([^;]+)/i.exec(header ?? "");
+  if (wide) {
+    try {
+      return decodeURIComponent(wide[1].trim());
+    } catch {
+      // A broken escape. The plain name still stands.
+    }
+  }
   const quoted = /filename="([^"]+)"/.exec(header ?? "");
   if (quoted) return quoted[1];
   const bare = /filename=([^;]+)/.exec(header ?? "");
