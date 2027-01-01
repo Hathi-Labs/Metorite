@@ -269,6 +269,18 @@ describe("createUndoRunner — one step at a time, the toast included", () => {
     expect(h.stack).toEqual({ past: [older], future: [newest] });
   });
 
+  it("drops a step that was refused for good, both ways, and keeps the others", async () => {
+    const older = entry("older");
+    const spent = { ...entry("spent"), spent: () => true };
+    const back = host(record(record(EMPTY_UNDO, older), spent));
+    await createUndoRunner(back.host).undo();
+    expect(back.stack).toEqual({ past: [older], future: [] });
+
+    const forward = host({ past: [older], future: [spent] });
+    await createUndoRunner(forward.host).redo();
+    expect(forward.stack).toEqual({ past: [older], future: [] });
+  });
+
   it("the toast of an older entry runs it in place and leaves the stack", async () => {
     const older = { ...entry("older"), undo: vi.fn() };
     const newest = entry("newest");

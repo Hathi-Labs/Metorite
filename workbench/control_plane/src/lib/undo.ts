@@ -74,6 +74,20 @@ export interface UndoEntry {
   label: string;
   undo: () => Promise<void> | void;
   redo: () => Promise<void> | void;
+  /**
+   * True when the step was refused for good, so it can go neither back nor
+   * forward. The runner asks after each run, and then drops the entry. Else it
+   * stays as a step that does nothing, and one Ctrl+Z is lost on it (7427).
+   */
+  spent?: () => boolean;
+}
+
+/** The stack without *entry*. */
+export function without(stack: UndoStack, entry: UndoEntry): UndoStack {
+  return {
+    past: stack.past.filter((e) => e !== entry),
+    future: stack.future.filter((e) => e !== entry),
+  };
 }
 
 export interface UndoStack {
@@ -225,6 +239,8 @@ export function createUndoRunner(host: UndoHost): UndoRunner {
     host.write(step.stack);
     try {
       await (direction === "back" ? step.entry.undo() : step.entry.redo());
+      // The stack of NOW: a new step can have come in while this one ran.
+      if (step.entry.spent?.()) host.write(without(host.read(), step.entry));
     } catch (err) {
       host.write(before);
       throw err;

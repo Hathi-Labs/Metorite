@@ -469,6 +469,42 @@ describe("a network fault does not use up the Undo", () => {
     );
   });
 
+  it("keeps a Redo that a busy server stopped, and ends one that it refused", async () => {
+    const fault = (status: number) => Object.assign(new Error("Not now."), { status });
+    const { io, result } = await dropped();
+    const answer = await result.undo?.();
+    const put = io.put;
+    io.put = async () => { throw fault(503); };
+    await expect(answer?.redo?.()).rejects.toThrow("Not now.");
+    io.put = async () => { throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
+    io.put = put;
+    await expect(answer?.redo?.()).resolves.toMatchObject({ moved: true });
+
+    const other = await dropped();
+    const second = await other.result.undo?.();
+    other.io.put = async () => { throw fault(403); };
+    await expect(second?.redo?.()).resolves.toMatchObject({ moved: false, undo: null });
+  });
+
+  it.each([
+    [null, "success", "“Paint” is in “Handover” already. This step has no more Undo."],
+    [
+      { status_id: "s1" }, "error",
+      "“Paint” is in “Handover” already, but the status was not done again. This step has no more Undo.",
+    ],
+  ] as const)("says that a Redo is in when its first answer was lost (patch %j)", async (patch, variant, title) => {
+    const { io } = world();
+    const result = await dropIntoMilestone(plan({ patch }), io);
+    const answer = await result.undo?.();
+    const put = io.put;
+    io.put = async () => { await put(); throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
+    await expect(answer?.redo?.()).resolves.toEqual({
+      moved: true, message: { variant, title }, undo: null,
+    });
+  });
+
   it("names no text of the browser when a Redo cannot read the task", async () => {
     const { io, result } = await dropped();
     const answer = await result.undo?.();
