@@ -33,6 +33,9 @@
 --      account (OI-6a). It empties the change log of projects (LOG-3).
 --      It blanks the token of each public form and page, and it deletes the
 --      signature images and the webhook addresses of mail rules (task 7111).
+--      It takes each web address, and each key of a web step, out of the
+--      workflows, their versions and their modules. It empties each run and
+--      closes the open ones (task 7502).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
 --      `reviewed` below names the three columns that may hold a safe value.
@@ -51,6 +54,76 @@
 BEGIN;
 SET LOCAL session_replication_role = replica;
 SELECT set_config('staging.keep_slugs', :'keep_slugs', true);
+
+-- The JSON of a workflow with no web address and no key (task 7502). Step 5
+-- calls it.
+--   * A string keeps its text up to an http(s) address. The rest of it goes,
+--     because a `{{ref}}` in the address can have spaces.
+--   * `config` holds the settings of a step or a trigger. A setting keeps its
+--     text only when its name is in `known`: a choice, an id, or the words that
+--     a person reads, as one text or a list. Each other one keeps its shape and loses its text, and so
+--     does a new one from its first day. That takes the arguments of each
+--     action, also the ones that a changed step left behind.
+--   * A variable loses its text too, and so does each value whose name reads
+--     like a key. Lost text is '', but a value that is one `{{ref}}` stays.
+--   * A web step keeps its method and gets an address that goes nowhere. The
+--     runner strips each kind of white space from the name of the action, so
+--     the name only has to be in the text.
+--   * The sample answer of a step (`pin`) goes.
+-- `mode` is plain, config or blank. The shape stays, so the workflow opens.
+CREATE FUNCTION pg_temp.no_web_address(j jsonb, mode text DEFAULT 'plain') RETURNS jsonb
+LANGUAGE plpgsql AS $fn$
+DECLARE
+  gone  constant text := 'https://removed.invalid';
+  known constant text[] := ARRAY['action', 'agent', 'assignee', 'channel_id', 'connections',
+    'cron', 'description', 'digest', 'event_type', 'kind', 'message', 'model', 'module_id',
+    'module_name', 'op', 'package_id', 'record_id', 'refs', 'source', 'task_id', 'text',
+    'timezone', 'title', 'value'];
+  res   jsonb;
+BEGIN
+  CASE jsonb_typeof(j)
+    WHEN 'string' THEN
+      RETURN to_jsonb(CASE WHEN mode = 'blank' AND (j #>> '{}') !~ '^\{\{[^{}]*\}\}$' THEN ''
+                           ELSE regexp_replace(j #>> '{}', 'https?://.*', gone, 'i') END);
+    WHEN 'array' THEN
+      SELECT jsonb_agg(pg_temp.no_web_address(v, mode) ORDER BY i) INTO res
+        FROM jsonb_array_elements(j) WITH ORDINALITY AS e(v, i);
+      RETURN coalesce(res, '[]');
+    WHEN 'object' THEN
+      SELECT jsonb_object_agg(regexp_replace(k, 'https?://.*', gone, 'i'), pg_temp.no_web_address(
+               CASE WHEN k = 'data' AND (j ? 'id' OR j ? 'type') AND jsonb_typeof(v) = 'object'
+                    THEN v - 'pin' ELSE v END,
+               CASE WHEN mode = 'blank' OR k IN ('variables', 'args', 'assignments', 'inputs')
+                      OR k ~* '(secret|passw|token|api.?key|auth|credential|header|cookie)'
+                      OR (mode = 'config' AND (k <> ALL (known) OR jsonb_typeof(v) = 'object'))
+                      OR (k = 'config' AND jsonb_typeof(v) <> 'object') THEN 'blank'
+                    WHEN k = 'config' AND mode = 'plain' THEN 'config'
+                    ELSE 'plain' END))
+        INTO res FROM jsonb_each(j) AS e(k, v)
+       WHERE k <> 'pin' OR NOT (j ? 'config' OR j ? 'label');
+      IF (j ->> 'action') ~* 'http\.request' AND j ? 'args' THEN
+        res := res || jsonb_build_object('args', jsonb_build_object('url', gone, 'method',
+          CASE WHEN upper(j #>> '{args,method}') IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD')
+               THEN j #>> '{args,method}' ELSE 'GET' END));
+      END IF;
+      RETURN coalesce(res, '{}');
+    ELSE
+      RETURN j;
+  END CASE;
+END
+$fn$;
+
+-- The same, and a value that is nested too deep to read goes as a whole. So one
+-- such row does not stop the export.
+CREATE FUNCTION pg_temp.safe_workflow_json(j jsonb, mode text) RETURNS jsonb
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  RETURN pg_temp.no_web_address(j,
+    CASE WHEN mode = 'config' AND jsonb_typeof(j) <> 'object' THEN 'blank' ELSE mode END);
+EXCEPTION WHEN statement_too_complex THEN
+  RETURN CASE jsonb_typeof(j) WHEN 'array' THEN '[]'::jsonb ELSE '{}'::jsonb END;
+END
+$fn$;
 
 DO $minimise$
 DECLARE
@@ -170,6 +243,53 @@ BEGIN
   -- The address that a mail rule calls. Such an address often holds its key
   -- (task 7111). Step 6 does not match the name `url`.
   UPDATE public.email_actions           SET url = NULL WHERE url IS NOT NULL;
+  -- The same kind of address in a workflow (task 7502). First its history: what
+  -- a run was told, what each step answered and each error text can hold a key.
+  -- So a run keeps its row, its times and the status of each step. An open run
+  -- and its pause close, so the copy never goes on with one.
+  UPDATE public.workflow_runs
+     SET workflow_name = regexp_replace(workflow_name, 'https?://.*', 'https://removed.invalid', 'i'),
+         variables = '{}', trigger_payload = '{}', output = NULL,
+         error = CASE WHEN error IS NOT NULL THEN 'removed' END,
+         status = CASE WHEN status IN ('queued', 'running', 'paused') THEN 'cancelled' ELSE status END,
+         node_results = CASE WHEN jsonb_typeof(node_results) = 'object' THEN coalesce((
+           SELECT jsonb_object_agg(k, jsonb_build_object('status', v -> 'status'))
+             FROM jsonb_each(node_results) AS e(k, v)), '{}') ELSE '{}' END;
+  UPDATE public.workflow_run_pauses
+     SET snapshot = '{}', resolved_at = coalesce(resolved_at, now()),
+         status = CASE WHEN status = 'pending' THEN 'rejected' ELSE status END;
+  -- Then the workflow, its versions and its triggers. The loop reads the schema,
+  -- so a new JSON column of a workflow table is in it from its first day.
+  FOR t IN
+    SELECT c.relname, a.attname, format_type(a.atttypid, NULL) AS kind
+      FROM pg_attribute a
+      JOIN pg_class c ON c.oid = a.attrelid
+      JOIN pg_namespace ns ON ns.oid = c.relnamespace
+     WHERE ns.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+       AND c.relname ~ '^workflow' AND c.relname <> 'workflow_modules'
+       AND a.attnum > 0 AND NOT a.attisdropped
+       AND a.attgenerated = '' AND a.atttypid IN ('jsonb'::regtype, 'json'::regtype)
+  LOOP
+    EXECUTE format('UPDATE public.%1$I SET %2$I = pg_temp.safe_workflow_json(%2$I::jsonb, %3$L)::%4$s'
+                   ' WHERE %2$I IS NOT NULL',
+                   t.relname, t.attname, CASE t.attname WHEN 'variables' THEN 'blank'
+                                                        WHEN 'config' THEN 'config' ELSE 'plain' END, t.kind);
+  END LOOP;
+  -- A module is code and two JSON schemas. A schema names its fields, so only
+  -- an address goes from it, up to the end of its JSON string. Code can build an
+  -- address from parts, so a cut in it can leave the key, or break the code. So
+  -- code that holds an address goes as a whole. A key that stands in the code
+  -- with no address stays (staging_and_daily_release.md). The name is unique.
+  UPDATE public.workflows
+     SET name        = regexp_replace(name, 'https?://.*', 'https://removed.invalid', 'i'),
+         description = regexp_replace(description, 'https?://.*', 'https://removed.invalid', 'i');
+  UPDATE public.workflow_modules
+     SET name          = CASE WHEN name ~* 'https?://' THEN 'removed ' || id ELSE name END,
+         description   = regexp_replace(description, 'https?://.*', 'https://removed.invalid', 'i'),
+         code          = CASE WHEN code ~* 'https?://' THEN E'def run(inputs):\n    return {}\n' ELSE code END,
+         input_schema  = regexp_replace(input_schema::text, 'https?://([^"\\]|\\.)*', 'https://removed.invalid', 'gi')::jsonb,
+         output_schema = regexp_replace(output_schema::text, 'https?://([^"\\]|\\.)*', 'https://removed.invalid', 'gi')::jsonb,
+         provenance    = regexp_replace(provenance::text, 'https?://([^"\\]|\\.)*', 'https://removed.invalid', 'gi')::jsonb;
   -- The member's own words to the assistant (WS-63 PZ-9, personalization.md
   -- §7 point 5). No copy of the profile leaves production.
   UPDATE public.user_settings           SET assistant_profile = NULL;
