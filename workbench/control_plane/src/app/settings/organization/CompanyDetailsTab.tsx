@@ -26,12 +26,15 @@ import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
 import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
+import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
 import type { UndoEntry } from "@/lib/undo";
 import { IDLE_ACTION, useAction, type UseAction } from "@/lib/useAction";
 import {
   FIELDS,
+  HIDE,
   LOAD_FAILED,
+  SHOW,
   isDirty,
   type DetailsState,
   type DetailsStore,
@@ -277,6 +280,50 @@ function GroupCard({
   );
 }
 
+/** The columns of a quote that an admin can turn off (OI-6b-1, task 7492). */
+function ColumnsCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
+  return (
+    <section aria-labelledby="details-format" className={CARD}>
+      <h2 id="details-format" className="text-sm font-semibold text-foreground">
+        Columns of a quote
+      </h2>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Turn off a column that you do not use. The product, the quantity, the price and the amount always print.
+        A new download of an old quote also follows this choice.
+      </p>
+      <div className="mt-3 flex flex-col divide-y divide-border">
+        {FIELDS.format.map((f) => {
+          const id = `details-format-${f.name}`;
+          const error = state.errors[`format.${f.name}`];
+          return (
+            <div key={f.name} className="flex items-center justify-between gap-4 py-3 last:pb-0">
+              <div className="min-w-0">
+                <label htmlFor={id} className="text-xs font-medium text-foreground">
+                  {f.label}
+                </label>
+                <p
+                  id={`${id}-note`}
+                  className={`break-words text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}
+                >
+                  {error ?? f.help}
+                </p>
+              </div>
+              <Switch
+                id={id}
+                classic="compact"
+                describedBy={`${id}-note`}
+                className={CLEAR_OF_BAR}
+                checked={state.draft.format[f.name] !== HIDE}
+                onChange={(on) => store.setField("format", f.name, on ? SHOW : HIDE)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function PremisesRow({
   row,
   number,
@@ -506,6 +553,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
         state={state}
         store={store}
       />
+      <ColumnsCard state={state} store={store} />
 
       <div className={BAR}>
         {conflict ? (

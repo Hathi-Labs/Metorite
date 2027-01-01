@@ -1205,7 +1205,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
 - **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The quote opens on the deal screen, and it does not wait for the document editor (D280). The PDF comes from the one seam `gateway/pdf_render.py`. Its base is the record layout (`ai_studio_rows/D13a.md`), which holds a logo and a table of lines today.
 - **Added on 2026-12-29 (D287).** Sections and notes between the lines. An invoice address and a delivery address. An expiry date, from the validity days of OI-6. The unit of each product.
-- **The format.** The company details of OI-6a (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank and the terms. The number series, the three fixed layouts and the pick of the columns come from OI-6b, which is not built. There is no template designer.
+- **The format.** The company details of OI-6a (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank and the terms. An admin turns the columns HSN, unit and discount off (OI-6b-1, `organization_identity.md` §4a). The number series and the three fixed layouts come from OI-6b too, and they are not built. There is no template designer.
 - **One quote.** `crm_quotes` is the only quote of the product. The Studio template `quote_builder` stays a sample app. A mirrored Zoho quote stays read-only.
 - **Acceptance (R8):** a hand count of 20 quotes equals the code, to the paisa. A quote of one customer never reads a file of another. A changed price asks before the next version.
 - **Files:** `routes/crm/quotes.py`, `routes/crm/quote_money.py`, `RecordSheet.tsx`. **Fences:** `test_crm_quotes_r8.py`, `test_crm_quote_money.py`.
@@ -1219,7 +1219,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quote-pdf-2e912050`, dark |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-chat-405f6f1f`, dark |
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-next-6190e382`, dark |
-| 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
+| 10g-6 | 7299 | The tax sums. Blocked by OI-6b-4 (task 7493). It needs its own audit | HIGH, migration, R8 | 🔴 |
 
 #### The number of a printed or sent version
 A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.

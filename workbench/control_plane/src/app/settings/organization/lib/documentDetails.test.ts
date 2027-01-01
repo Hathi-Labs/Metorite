@@ -44,6 +44,7 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
+  format: { hsn_sac: "show", unit: "show", discount: "show" },
   ...over,
 });
 
@@ -90,6 +91,39 @@ const ok = (details = doc(), at = T1): Reply => ({ status: 200, body: answer(det
 const refusal = (status: number, code: string, more: object = {}): Reply => ({
   status,
   body: { detail: { code, message: "words of the gateway", ...more } },
+});
+
+describe("the columns of a quote", () => {
+  const off = (...names: string[]) =>
+    doc({ format: { ...doc().format, ...Object.fromEntries(names.map((n) => [n, "hide"])) } });
+
+  it("an edit counts as a change, goes out, and stays after the save", async () => {
+    const { store, calls } = make(ok(), ok(off("unit"), T2));
+    await store.load();
+    store.setField("format", "unit", "hide");
+    expect(isDirty(store.get())).toBe(true);
+    await store.save();
+    expect(calls[1].body?.format).toEqual(off("unit").format);
+    expect(store.get().draft.format.unit).toBe("hide");
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("a 412 names the column that the other admin changed", async () => {
+    const theirs = { ...answer(off("discount"), T2) };
+    const { store } = make(ok(), refusal(412, "precondition_failed", { current: theirs }));
+    await store.load();
+    store.setField("format", "unit", "hide");
+    await expect(store.save()).rejects.toThrow(CHANGED_BY_OTHER);
+    expect(store.get().conflict?.changed).toEqual(["Discount column"]);
+    expect(store.get().draft.format.unit).toBe("hide");
+    store.takeTheirs();
+    expect(store.get().draft.format).toEqual(off("discount").format);
+  });
+
+  it("an answer with no columns is a fault, so a save never sends a form without them", async () => {
+    const { format: _gone, ...rest } = doc();
+    expect(readSaved(answer(rest as DetailsDoc))).toBeNull();
+  });
 });
 
 describe("the first read", () => {
@@ -340,6 +374,7 @@ describe("a 412 on the own save of this page", () => {
       premises: [],
       payment: empty("payment"),
       defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
+      format: { hsn_sac: "show", unit: "show", discount: "show" },
       ...over,
     });
     expect(cases.fields.length).toBeGreaterThan(10);

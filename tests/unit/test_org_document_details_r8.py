@@ -76,13 +76,22 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
     return asyncio.run(go())
 
 
+def _whole(rows: Any) -> dict[str, Any]:
+    """The value of each org. A row leaves the columns of a quote out while each one
+    shows, so the usual ones fill that gap."""
+    stored = {str(o): v if isinstance(v, dict) else json.loads(v) for o, v in rows}
+    usual = store.empty_doc()["format"]
+    assert all(v.get("format") != usual for v in stored.values())
+    return {o: {"format": usual, **v} for o, v in stored.items()}
+
+
 def _rows(world: Any) -> dict[str, Any]:
     """The stored value of each org, read as the owner of the tables."""
     with world.p.admin_engine.connect() as c:
         rows = c.execute(text(
             "SELECT CAST(organization_id AS text), value FROM org_settings WHERE key = :k"),
             {"k": store.SETTING_KEY}).all()
-    return {o: v if isinstance(v, dict) else json.loads(v) for o, v in rows}
+    return _whole(rows)
 
 
 def _user(org: str, *grants: str, email: str | None = None) -> UserContext:
@@ -238,9 +247,9 @@ def test_r8_each_statement_names_the_bound_org_without_rls(world: Any) -> None:
             stamp = store.datetime.fromisoformat(first.details.updated_at)
             asyncio.run(store.save_details(
                 db, doc=_with_account(ACCOUNT_B + "9"), by="b@b.test", if_match=stamp))
-            rows = {str(o): v for o, v in c.execute(text(
+            rows = _whole(c.execute(text(
                 "SELECT organization_id, value FROM org_settings WHERE key = :k"),
-                {"k": store.SETTING_KEY}).all()}
+                {"k": store.SETTING_KEY}).all())
         finally:
             tx.rollback()
     assert before == store.Details()

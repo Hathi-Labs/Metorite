@@ -195,8 +195,8 @@ def test_a_blank_premises_goes_away() -> None:
 def test_each_text_field_has_a_length() -> None:
     for group, specs in store.GROUPS.items():
         for spec in specs:
-            if spec.name in {"gstin", "pan", "ifsc", "currency"}:
-                continue  # the pattern bounds these
+            if spec.picks or spec.name in {"gstin", "pan", "ifsc", "currency"}:
+                continue  # the pattern or the list of words bounds these
             ok = store.clean_doc(_doc(**{group: {spec.name: "a" * spec.max_chars}}))
             assert len(ok[group][spec.name]) == spec.max_chars
             got = _problems(_doc(**{group: {spec.name: "a" * (spec.max_chars + 1)}}))
@@ -251,7 +251,8 @@ def _without(doc: dict[str, Any], group: str, key: str | None = None) -> dict[st
 
 
 @pytest.mark.parametrize("bad", [
-    None, [], {}, _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
+    None, [], {}, _without(_doc(), "format"), _without(_doc(), "format", "unit"),
+    _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
     {**_doc(), "organization_id": OTHER_ORG}, {**_doc(), "premises": {}},
     {**_doc(), "premises": [{"name": "x"}]}, _doc(company={"legal_name": 7}),
 ])
@@ -265,7 +266,8 @@ def test_a_body_of_another_shape_is_refused(bad: Any) -> None:
 @pytest.mark.parametrize("value", [
     "not json", 7, [], {"premises": 7}, {"company": {"legal_name": 7}},
     {"company": {"new_field": "x"}}, {"new_group": {}}, {"premises": ["x"]},
-    {"defaults": {"validity_days": "x"}}, {"defaults": 7},
+    {"defaults": {"validity_days": "x"}}, {"defaults": 7}, {"format": {"unit": "no"}},
+    {"format": {"picture": "show"}},
 ])
 def test_a_stored_value_of_another_shape_raises(value: Any) -> None:
     row = SimpleNamespace(value=value, updated_by="a@b.c", updated_at=datetime.now(UTC))
@@ -279,6 +281,29 @@ def test_a_stored_value_with_a_missing_field_reads_it_as_empty() -> None:
     doc = store._parse(row).doc
     assert doc["company"]["legal_name"] == "Kite" and doc["company"]["pan"] == ""
     assert doc["premises"] == [] and doc["defaults"]["validity_days"] is None
+
+
+def test_a_column_shows_until_an_admin_turns_it_off() -> None:
+    shown = {"hsn_sac": "show", "unit": "show", "discount": "show"}
+    assert store.empty_doc()["format"] == shown
+    row = SimpleNamespace(value={"format": {"unit": "hide"}}, updated_by="a@b.c",
+                          updated_at=datetime.now(UTC))
+    assert store._parse(row).doc["format"] == {**shown, "unit": "hide"}
+    got = _problems(_doc(format={"unit": "no"}))
+    assert [(p.field, p.label) for p in got.values()] == [("format.unit", "Unit column")]
+
+
+def test_the_row_holds_the_columns_only_when_one_is_off(api: Any) -> None:
+    """A process before OI-6b-1 refuses the group, so a rollback must not meet it.
+    Mutation: write each group always."""
+    first = _put(api, _doc())
+    assert "format" not in api.db.row.value and first.json()["details"]["format"]["unit"] == "show"
+    off = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert api.db.row.value["format"] == {"hsn_sac": "show", "unit": "hide", "discount": "show"}
+    assert api.audits[-1].payload["fields"] == ["format.unit"]
+    assert api.client.get(PATH).json()["details"]["format"]["unit"] == "hide"
+    back = _put(api, _doc(), off.json()["updated_at"])
+    assert back.json()["changed"] and "format" not in api.db.row.value
 
 
 def test_the_changed_fields_are_names_only() -> None:

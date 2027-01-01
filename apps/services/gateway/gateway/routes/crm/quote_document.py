@@ -9,6 +9,10 @@ of ``quote_money.py``. :func:`_grouped` only puts the commas in that text.
 **The tax.** No tax settings exist (OI-6b), so the page says :data:`TAX_LINE` and shows
 no tax sum. ⚠️ Never read the ``gst_rate`` of a product here.
 
+**The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
+(OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
+prints while one line has a discount, because the amounts would not add up without it.
+
 **The seller.** *details* is ``document_details.printable_details``. The text has the
 bank account of the company, so no log line and no JSON answer holds it.
 
@@ -24,6 +28,7 @@ from typing import Any
 
 from acb_skills.hidden_text import strip_hidden
 from gateway import pdf_render
+from gateway.document_details import HIDE
 from gateway.places_data import STATE_NAME
 
 TAX_LINE = "Tax as applicable"
@@ -95,10 +100,22 @@ def _blocks(details: Mapping[str, Any]) -> list[dict[str, str]]:
     return [{"title": title, "text": text} for title, text in said if text]
 
 
+def _hidden(quote: Mapping[str, Any], details: Mapping[str, Any]) -> frozenset[str]:
+    """The columns that the page leaves out."""
+    off = {key for key, said in details["format"].items() if said == HIDE}
+    if any(x["kind"] == "item" and x["discount_bp"] for x in quote["lines"]):
+        off.discard("discount")
+    return frozenset(off)
+
+
 def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                  logo: bytes | None) -> dict[str, Any]:
     """The layout of *quote*, an answer of ``quotes.quote_out`` whose state is ``priced``."""
-    currency = quote["currency"]
+    currency, off = quote["currency"], _hidden(quote, details)
+
+    def shown(row: dict[str, str]) -> dict[str, str]:
+        return {key: text for key, text in row.items() if key not in off}
+
     lines: list[dict[str, str]] = []
     number = 0
     for x in quote["lines"]:
@@ -106,11 +123,11 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
             lines.append({"kind": x["kind"], "text": x["text"]})
             continue
         number += 1
-        lines.append({
+        lines.append(shown({
             "kind": "item", "no": str(number), "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
             "unit": x["unit"] or "", "price": _grouped(x["price"]),
-            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])})
+            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])}))
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
     facts = (("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
@@ -122,9 +139,9 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         "seller": _seller(details["company"]),
         "facts": [{"label": k, "value": v} for k, v in facts if v],
         "parties": [p for p in parties if p],
-        "heads": {"no": "No.", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
+        "heads": shown({"no": "No.", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
                   "unit": "Unit", "price": f"Price ({currency})", "discount": "Discount",
-                  "amount": f"Amount ({currency})"},
+                  "amount": f"Amount ({currency})"}),
         "lines": lines,
         "totals": [{"label": f"Subtotal ({currency})",
                     "value": _grouped(quote["subtotal"])},

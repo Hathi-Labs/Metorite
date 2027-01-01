@@ -221,6 +221,21 @@ async def test_r8_a_second_download_gives_the_same_page(pq, app_engine) -> None:
     assert "Osprey Private Limited" in text and "3,470.14" in text
 
 
+async def test_r8_each_org_prints_its_own_columns(pq, app_engine) -> None:
+    """Org A turns two columns off. Mutation: the format of another org."""
+    made = {}
+    for org in (pq.org_a, pq.org_b):
+        made[org] = await _quote(
+            pq, org, _make(pq, org, "crm_deals"), _item(await _product(pq, org, "1250.50")))
+    mine = _company("Kite", "27AAPFU0939F1ZV")
+    mine["format"].update(hsn_sac="hide", discount="hide")
+    _details(pq, pq.org_a, mine)
+    a = _text((await _pdf(pq, _member(pq.org_a), made[pq.org_a])).content)
+    b = _text((await _pdf(pq, _member(pq.org_b), made[pq.org_b])).content)
+    assert [w in a for w in ("HSN/SAC", "Discount", "Unit")] == [False, False, True]
+    assert [w in b for w in ("HSN/SAC", "Discount", "Unit")] == [True] * 3
+
+
 # ── 3. The money ────────────────────────────────────────────────────────────
 
 
