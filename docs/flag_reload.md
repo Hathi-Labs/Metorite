@@ -165,6 +165,15 @@ The one reader of `AGENT_NOTICES_ORGS` is
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_OAUTH_LIMIT_ENABLED` turns it on: the request counts of `/oauth/token`
+and `/oauth/revoke` on the agent edge (EA-7a, `external_agent_access.md` §15).
+The edge counts each request by its source address, and past a limit it answers
+429 with `Retry-After`. The database part of both routes runs in one turn, and
+a busy turn answers 503. An empty or unknown value is no boolean, so the edge
+does not start. Its one reader is `acb_auth.agent_oauth.oauth_limit_enabled`. It is not a `*_ORGS` or `*_MODES`
+key, so a reload does NOT apply it. Set it in the env file of the edge, then
+restart `acb-agent-edge`. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
 (`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
 `POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.
@@ -1845,6 +1854,19 @@ keeps the claim as before. Its one reader is
 `gateway.routes.projects.forge_checks.forge_fix_allowed`, and only the
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`FORGE_LOG_ORGS` lets an admin of a listed org turn on the work log of agent
+sessions (`metorite_forge.md` §23.5, SRV-5a). A Foreman then sends what its
+agents said and one line for each step (`POST /foreman/log`). A person who can
+open the task reads them (`GET /projects/agent-runs/{run_id}/log`). `*` lists
+every org, and the default is empty. Empty means that each route answers 404 and
+nothing is stored. The door also needs `AGENT_BOX_HEALTH_ORGS`.
+
+The flag alone stores nothing: the setting of the org (`/admin/agent-work-log`)
+is off by default. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. A
+reload applies a change on the gateway. The edge restarts through
+`scripts/flag_flip.py` (`EDGE_FLAGS`). The flip stays OWNER-GATE
+(`enforcement-flip`). The daily delete runs only while `JOB_QUEUE` is on.
 
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
@@ -3748,6 +3770,17 @@ answers 409.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.team_invite_on`, and a reload
 applies at the next call. The owner approves the flip, `enforcement-flip`.
+
+`WHATSAPP_TEAM_NUMBER_ORGS` lets the linked WhatsApp number of a company also
+write to its own team (`team_chats.md` §7.12.8, WN-10, D286). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. An admin of the org must
+then turn "Send to the team" on. Off, nothing goes through the number, and its
+door answers a signed 404. `*` lists every org, and the default is empty. The
+sweep of the waiting messages visits only an org that the list names.
+
+Its one reader is `gateway.team_channels.flags.team_number_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because WhatsApp can block the number.
 
 `WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
 allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each

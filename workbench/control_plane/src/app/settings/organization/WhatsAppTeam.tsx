@@ -72,7 +72,8 @@ export function WhatsAppTeamCard({ team, busy, done, error, onInvite }: {
       </div>
       {team.open ? null : (
         <p className="mt-2 text-xs text-muted-foreground">
-          Members cannot link WhatsApp yet, so you cannot invite them. The WhatsApp chat must be on first.
+          Members cannot link WhatsApp yet, so you cannot invite them. The WhatsApp chat must be on first, or your
+          company number must be allowed to write to the team.
         </p>
       )}
       <CollapsibleSection label="Members" count={rows.length} defaultOpen={false} className="mt-2">
