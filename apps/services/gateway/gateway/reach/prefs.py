@@ -78,7 +78,7 @@ async def write(db: Any, uid: str, patch: dict[str, Any]) -> dict[str, Any]:
 
     The caller holds the lock of the member (``outbox.lock_member``), so two
     writes never lose a key. The feed preferences write the same rows and do not
-    take that lock. So this write locks the rows in their one order first, and two
+    take that lock. So this write locks the rows in their order first, and the two
     writes never end in a deadlock (SH-12a). A member with no row, in any spelling,
     gets one with the calendar seed, as ``routes/shell/prefs._write`` does (D-PC-16)."""
     from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL

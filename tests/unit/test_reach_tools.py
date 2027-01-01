@@ -25,8 +25,8 @@ from gateway.reach import pause
 
 ORG = "aaaaaaaa-7008-4008-8008-aaaaaaaaaaaa"
 MEMBER = "ana@ndg6.test"
-#: 13:30 in Kolkata. The clock of the machine is no input: from 05:00 to 09:00, the
-#: cap of 24 hours ends "tomorrow" before 09:00.
+#: 13:30 in Kolkata. The clock of the machine is no input: before 05:00, "tomorrow"
+#: is the morning of the same day.
 NOW = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
 
 
