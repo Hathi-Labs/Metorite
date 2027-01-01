@@ -86,7 +86,8 @@ import unicodedata
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-__all__ = ["body_hidden_problem", "find_hidden", "first_hidden", "hidden_problem", "strip_hidden"]
+__all__ = ["body_hidden_problem", "find_hidden", "first_hidden", "hidden_escaped",
+           "hidden_problem", "strip_hidden"]
 
 #: A new line, a tab and a carriage return. Never hidden.
 _LEGAL_CONTROLS = frozenset((chr(0x0A), chr(0x09), chr(0x0D)))
@@ -245,6 +246,20 @@ def strip_hidden(text: str) -> str:
     if not found:
         return text
     return "".join(ch for i, ch in enumerate(text) if i not in found)
+
+
+def hidden_escaped(text: str) -> str:
+    """*text* with each character that :func:`find_hidden` finds, in strict
+    mode, as its escape, such as ``\\u202e``. THE rule of an approval card
+    (task 7408): a direction mark in a name must not turn the rest of a line,
+    and the member must see that the name holds it. A new line, a tab and the
+    joiner of a real word or of an emoji stay. A second run changes nothing."""
+    from acb_common.card_body import unseen_escaped
+
+    found = {at - 1 for at, _ in _hits(text, strict=True)}
+    if not found:
+        return text
+    return "".join(unseen_escaped(ch) if i in found else ch for i, ch in enumerate(text))
 
 
 def hidden_problem(value: object, path: str, *, strict: bool = False) -> str | None:

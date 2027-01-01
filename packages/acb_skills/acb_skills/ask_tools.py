@@ -1225,6 +1225,13 @@ ROW_LABEL_MAX = 500
 _ROW_HINT_MAX = 4000
 
 
+def _card_seen(text: Any) -> str:
+    """A text of a card with no hidden character (``hidden_text.hidden_escaped``)."""
+    from acb_skills.hidden_text import hidden_escaped
+
+    return hidden_escaped(str(text or ""))
+
+
 def clean_card_rows(rows: list[dict] | None) -> list[dict] | None:
     """The rows of a card, checked and clipped, or ``None`` for a card with none.
 
@@ -1245,8 +1252,8 @@ def clean_card_rows(rows: list[dict] | None) -> list[dict] | None:
         seen.add(rid)
         clean = {
             "id": rid,
-            "label": str(row.get("label") or rid).strip()[:ROW_LABEL_MAX],
-            "hint": str(row.get("hint") or "").strip()[:_ROW_HINT_MAX],
+            "label": _card_seen(row.get("label") or rid).strip()[:ROW_LABEL_MAX],
+            "hint": _card_seen(row.get("hint")).strip()[:_ROW_HINT_MAX],
             "checked": row.get("checked", True) is not False,
         }
         # A held send card (``email_app_master_plan.md`` §21) tells the client
@@ -1255,7 +1262,7 @@ def clean_card_rows(rows: list[dict] | None) -> list[dict] | None:
         for name in _ROW_EXTRA_KEYS:
             value = row.get(name)
             if isinstance(value, str) and value.strip():
-                clean[name] = value.strip()[:_ROW_EXTRA_MAX]
+                clean[name] = _card_seen(value).strip()[:_ROW_EXTRA_MAX]
         out.append(clean)
     return out
 
@@ -3602,6 +3609,9 @@ async def request_confirmation(
     _APPROVED_CARD.set(None)
     # CO-17: a new card ends the hold on the link slot of an earlier one.
     _LAST_APPROVED.set(None)
+    # Task 7408: a hidden character of a name shows as its escape on every
+    # card, before the clip, so it turns no line around.
+    title, detail, context = (_card_seen(t) for t in (title, detail, context))
     _title = str(title or "Confirm action").strip()[:120]
     # Task 3595: the title of this card, beside its outcome, on every way
     # out, and no proof yet that its act ran (:func:`act_ran`).
