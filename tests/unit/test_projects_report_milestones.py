@@ -319,6 +319,14 @@ def test_the_kept_report_keeps_the_lines_of_the_server_beside_twenty_rows() -> N
                 if s["heading"] == "What holds it up")
     assert [r[0] for r in part["visual"]["rows"]] == [f"Task {i}" for i in range(20)]
     assert part["text"] == "And 1 task more. 1 open task that you cannot see also holds it up."
+    # With more rows than a page, the count is of tasks only, and the lines stay.
+    holds["rows"] = [{**holds["rows"][0], "title": f"Task {i}"} for i in range(21)]
+    part = next(s for s in views._report_spec(body)["sections"]
+                if s["heading"] == "What holds it up")
+    assert [r[0] for r in part["visual"]["rows"]] == [f"Task {i}" for i in range(20)]
+    assert "20 of 21 rows" in part["text"]
+    for line in holds["lines"]:
+        assert line in part["text"]
 
 
 def test_the_chat_says_one_line_for_a_project_with_no_milestone() -> None:
