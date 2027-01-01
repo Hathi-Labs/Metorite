@@ -363,6 +363,73 @@ describe("a card that closes while the copy is on its way (task 7460)", () => {
     expect(keys().size).toBe(1);
   });
 
+  /** A second card writes while the first write is out. `go` lets its answer come. */
+  async function second(reply: Response) {
+    const store = await picked();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(reply);
+    const write = store.make("old");
+    hold = undefined;
+    return { store, land: async () => (go(), await write) };
+  }
+
+  /** Mutation: a plain refusal ends the press while another write is out. */
+  it("a refusal of the second write keeps the press of the first one", async () => {
+    const first = await slow(json(201, MADE));
+    const later = await second(refusal(403, "x"));
+    await later.land();
+    await first.land();
+    await picked(json(200, { made: MADE, draft: null }));
+    expect(keys().size).toBe(1);
+  });
+
+  /** Mutation: the prices of the second answer seem to be in the quote of the first one. */
+  it("a second write during the first one says that an earlier press made the quote", async () => {
+    const first = await slow(json(201, MADE));
+    const later = await second(json(200, MADE));
+    await later.land();
+    expect(later.store.get().copied).toEqual({ deal: d2, version: 2, earlier: true });
+    // The member knows of the quote, so the late answer of the first card keeps nothing.
+    await first.land();
+    await picked();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutations: a deleted quote still counts as made; a write with an answer still counts as on its way. */
+  it("a copy that somebody deleted leaves no words behind", async () => {
+    const { land } = await slow(json(201, MADE));
+    await land();
+    const later = await picked();
+    script.push(json(201, { ...MADE, version: 3 }));
+    await later.make("old");
+    expect(later.get().copied).toEqual({ deal: d2, version: 3, earlier: false });
+    const { land: again } = await slow(json(201, MADE));
+    await again();
+    const last = await picked();
+    last.close();
+    expect(last.get()).toEqual(NEXT_FIRST);
+    await picked();
+    expect(keys().size).toBe(3);
+  });
+
+  /** Mutations: a key of another quote stays; a proof that nothing was made leaves the doubt. */
+  it.each([["idem_key_used", 2], ["too_many_quotes", 1]])("a look with %s during a write", async (code, count) => {
+    await slow(json(201, MADE));
+    const lostOne = await second(json(200, MADE));
+    const third = await picked();
+    script.push(LOST(), refusal(409, code));
+    await third.make("new");
+    expect(third.get().words).toBe(NEXT_UNSURE);
+    await third.again();
+    expect(third.get().words).toBe("Words of the gateway.");
+    third.close();
+    expect(third.get()).toEqual(NEXT_FIRST);
+    await picked();
+    expect(keys().size).toBe(count);
+    await lostOne.land();
+  });
+
   /** Mutation: a refusal of one press ends the newer press of another card. */
   it("two cards with two keys do not end the press of each other", async () => {
     const [one, two] = [await picked(), await picked()];

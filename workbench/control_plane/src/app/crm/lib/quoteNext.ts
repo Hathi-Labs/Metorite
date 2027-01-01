@@ -126,7 +126,7 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
   /** The gateway said that this key made no quote. A write that is still on its way can make one. */
   const madeNothing = () => {
     const own = kept();
-    if (own && own.out > 0) own.doubt = false;
+    if (own && own.out > 0) own.doubt = own.landed = false;
     else drop();
   };
   /** An answer of an older look changes nothing. */
@@ -178,10 +178,13 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
     // A dialog can stay open over midnight, and the gateway takes the day of now only.
     press = { ...press, today: dayKey(new Date()) };
     set({ busy: "look", draft: null, words, again: false });
+    const landed = kept()?.landed;
     try {
       const { made, draft } = await lookNext(quoteId, press);
       if (turn !== mine) return;
       if (made) return done(made, true);
+      // The quote was there before this look, so somebody deleted it.
+      if (landed) madeNothing();
       set({ busy: null, draft });
     } catch (error) {
       if (turn === mine) failed(error);
