@@ -442,6 +442,20 @@ class TestAnAnswerMakesAnOrder:
         assert [r.id for r in _runs_of(f, run)] == [uuid.UUID(run)]
         assert _status(f, run) == "in_progress"
 
+    @pytest.mark.parametrize("picked", [True, False])
+    @pytest.mark.parametrize("work", [REFUSED, ENDED], ids=["same_run", "new_run"])
+    async def test_the_new_order_copies_the_mark_of_its_cli(self, f, work, picked) -> None:
+        """Task 7487. ``agent_picked`` says that no person named the CLI.
+        Mutation: one of the two inserts writes a fixed value."""
+        async with _session(f.p) as call:
+            run, _, _ = await _asked(
+                f, call, work=f"{work}, agent_picked = {str(picked).lower()}")
+            got = await _answer(call, f.alice, run)
+        assert got.status_code == 201, got.text
+        on = run if work == REFUSED else str(_new_run(f, run).id)
+        made = _orders_of(f, on)[-1]
+        assert (made.kind, made.agent, made.agent_picked) == ("answer", "claude", picked)
+
     async def test_a_replay_of_the_answer_makes_nothing(self, f) -> None:
         """K5. The first answer starts one new run. A hook on the replay
         would find the old run closed or start a second run. The replay

@@ -21,6 +21,9 @@ const nextConfig = {
   // `BRAND`. Next inlines it at `next build`. Unset means Metorite
   // (`src/lib/brand.ts`).
   env: { NEXT_PUBLIC_BRAND: process.env.BRAND ?? process.env.NEXT_PUBLIC_BRAND ?? "" },
+  // `src/proxy.ts` sees each request, and Next then cuts a body at 10 MB with no
+  // error. The voice test takes 10 MB of audio and the form around it.
+  experimental: { proxyClientMaxBodySize: 11 * 1024 * 1024 },
   // 307, never 308: a browser keeps a permanent redirect for ever.
   redirects: async () => moved.map(({ from, to }) => ({ source: from, destination: to, permanent: false })),
 };

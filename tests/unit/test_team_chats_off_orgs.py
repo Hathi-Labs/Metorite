@@ -46,7 +46,8 @@ ANSWER = "33333333-3333-4333-8333-333333333333"
 @pytest.fixture
 def lists(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """Team chats, Connect WhatsApp and the packs are on for everybody."""
-    for name in ("team_chats_orgs", "team_chats_connect_orgs", "tool_packs", "tool_packs_orgs"):
+    for name in ("team_chats_orgs", "team_chats_connect_orgs", "team_chats_reply_orgs", "tool_packs",
+                 "tool_packs_orgs"):
         monkeypatch.setattr(get_settings(), name, "*", raising=False)
     monkeypatch.setattr(get_settings(), "team_chats_off_orgs", "", raising=False)
     monkeypatch.setattr(routed, "routing_is_on", lambda: True)
@@ -76,6 +77,7 @@ async def _doors(org: str) -> dict[str, bool]:
         "run": egress._team_chats_on(org),
         "pack": "team-chats" in tp.packs_on(org),
         "pack of the groups": "whatsapp-groups" in tp.packs_on(org),
+        "pack of the answers": "whatsapp-answers" in tp.packs_on(org),
         "page": "ask-group" in {j.id for j in intent.held_jobs(_member(org))},
     }
 

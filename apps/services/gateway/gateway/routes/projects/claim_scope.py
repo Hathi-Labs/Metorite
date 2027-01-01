@@ -20,7 +20,8 @@ route answers no rows and the claim does not change. The policy key
 **The route.** Up to :data:`OWN_APP_FREE_MAX` tasks of the own apps that the
 member can see, that have no assignee, that no open run holds and that no
 open task blocks. The status category is ``backlog``, ``todo`` or
-``in_progress``, the categories of ``my_work``. The best priority comes
+``in_progress``, the categories of ``my_work``. A task in or below a done or
+a stopped project is not free (``core.on_lists_clause``, task 7243). The best priority comes
 first (``core.PRIORITY_RANK_SQL``), then the oldest. Each row is a task row
 with ``app_project``: the id and the name of the nearest own app above it.
 The MCP ``my_work`` lists them after the assigned rows, with the reason
@@ -62,6 +63,7 @@ from gateway.routes.projects.core import (
     PRIORITY_RANK_SQL,
     _tenant_session,
     actor,
+    on_lists_clause,
     record_activity,
     resolve_visibility,
     router,
@@ -104,6 +106,8 @@ def _free_sql(vis: Any) -> str:
         # the project, as `filters.build_task_filters` does (WS-27bg).
         "   AND EXISTS (SELECT 1 FROM pm_projects p"
         "               WHERE p.id = t.project_id AND p.archived_at IS NULL)"
+        # Task 7243: nor a task in or below a done or a stopped project.
+        f"  AND {on_lists_clause('t')}"
         f"  AND s.category IN ({categories})"
         "   AND NOT EXISTS (SELECT 1 FROM pm_task_assignees a WHERE a.task_id = t.id)"
         f"  AND {unheld_clause()}"

@@ -1115,6 +1115,74 @@ async def test_the_reset_takes_the_connect_lock_first(x0, app_engine) -> None:  
     assert r.status_code == 200, r.text
 
 
+@pytest.mark.parametrize("path", ["cleanup", "erase"])
+async def test_the_reset_beside_a_clean_up_of_the_bin_never_deadlocks(
+    x0, app_engine, monkeypatch, path,  # noqa: F811
+) -> None:
+    """Task 7428, made on purpose. The daily cleanup, or an erase, holds the bin row of an
+    old deal. A start over runs until it waits on a lock. Then the other one removes the
+    tags and the quote of that deal.
+
+    With the bin after the tags in ``RESET_TABLES``, the start over already holds the tags
+    and the quote while it waits on the bin. So each holds what the other wants (40P01)."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm import recycle, settings
+
+    _assert_non_priv(app_engine)
+    _seed_both(x0)
+    o = {"o": x0.org_a, "age": "31 days" if path == "cleanup" else "1 day"}
+    with x0.admin_engine.begin() as c:
+        entry, deal = map(str, c.execute(text(
+            "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+            "deleted_by, record, deleted_at) VALUES (CAST(:o AS uuid), 'deals', "
+            "gen_random_uuid(), 'Old', 'a@x.test', '{}'::jsonb, now() - CAST(:age AS interval)) "
+            "RETURNING id, record_id"), o).one())
+        for table, column in (("crm_record_tags", "record_id"), ("crm_quotes", "deal_id")):
+            assert c.execute(text(
+                f"UPDATE {table} SET {column} = CAST(:d AS uuid) "
+                "WHERE organization_id = CAST(:o AS uuid)"), {**o, "d": deal}).rowcount == 1
+    before_b = _counts(x0, x0.org_b)
+    holds, go_on, forget = asyncio.Event(), asyncio.Event(), recycle._forget_rest
+
+    async def late(db: Any, org: str | None, slug: str, ids: list[str]) -> None:
+        if slug == "deals":  # the bin rows are locked now
+            holds.set()
+            await go_on.wait()
+        await forget(db, org, slug, ids)
+
+    monkeypatch.setattr(recycle, "_forget_rest", late)
+
+    waited = False
+    async with tenant_engine_scope(_app_dsn(x0)):  # one engine for both
+        token = bind_tenant(x0.org_a)
+        try:
+            admin = _admin(x0.org_a)
+            cleaning = asyncio.create_task(
+                recycle.clean_up(x0.org_a) if path == "cleanup"
+                else recycle.erase_record(entry, admin))
+            await asyncio.wait_for(holds.wait(), 30)
+            reset = asyncio.create_task(
+                settings._start_over(mode=None, org=x0.org_a, user=admin))
+            for _ in range(300):
+                await asyncio.sleep(0.05)
+                waited = bool(_q(x0, "SELECT 1 FROM pg_stat_activity WHERE datname = "
+                                     "current_database() AND wait_event_type = 'Lock' AND "
+                                     "query LIKE 'DELETE FROM crm_deleted_records%'"))
+                if waited or reset.done():
+                    break
+            go_on.set()
+            cleaned, removed = await asyncio.gather(cleaning, reset, return_exceptions=True)
+        finally:
+            release_tenant(token)
+    assert waited, "the start over did not wait on the bin"
+    assert not isinstance(cleaned, BaseException), f"the clean-up deadlocked: {cleaned!r}"
+    assert not isinstance(removed, BaseException), f"the start over deadlocked: {removed!r}"
+    assert removed["deals"] == DEALS
+    after = _counts(x0, x0.org_a)
+    assert {t: after[t] for t in EMPTIED} == dict.fromkeys(EMPTIED, 0)
+    assert _counts(x0, x0.org_b) == before_b
+
+
 async def test_a_deadlock_in_the_reset_is_409(x0, app_engine, monkeypatch) -> None:  # noqa: F811
     _assert_non_priv(app_engine)
     from gateway.routes.crm import settings as mod

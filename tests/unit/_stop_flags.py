@@ -31,6 +31,7 @@ _PATHS = (
     "kb_sync/scheduler",
     "my_day_loop",
     "package_host/expiry_loop",
+    "reach/card_push",
     "reach/loop",
     "reminders/loop",
     "routes/crm/form_mail_job",

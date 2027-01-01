@@ -85,7 +85,7 @@ IMPORTERS[JOB_MODULE] = frozenset({
     "IDLE", "KIND", "TYPED_ROWS_MIN", "WORDS_MAX", "JobChat", "check_answer",
     "mark", "member_learning_on", "member_switch_on", "member_texts", "member_words",
     "prompt_rows",
-    "read", "read_job_chat", "rows_after", "seed", "write_marked",
+    "read", "read_job_chat", "rows_after", "seed", "unmark", "write_marked",
 })
 #: (c) PZ-34: the executor reads the member's recent chats for the briefing
 #: at the start of a chat (`_briefing_chats`). `recent` holds the flag, the

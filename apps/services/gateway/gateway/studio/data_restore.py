@@ -219,9 +219,9 @@ async def finish(db: Any, member: str, backup: data_backups.Backup, job_id: str,
                  if (opened := answer["sync"]["revealed"]) else {}),
               **({"chat_readers": [".".join(r) for r in chat][:MAX_AUDIT_NAMES]}
                  if (chat := answer["sync"].get("chat_readers")) else {}),
-              # Task 6900: what other apps can read and copy now.
+              # Task 6900: what other apps can read and copy now. BRAIN-10g: what goes to the vendor now.
               **{key: [".".join(r) for r in rows][:MAX_AUDIT_NAMES]
-                 for key in ("exported", "copied") if (rows := answer["sync"].get(key))},
+                 for key in ("exported", "copied", "sent") if (rows := answer["sync"].get(key))},
               **({"more_roles": [".".join(r) for r in more][:MAX_AUDIT_NAMES]}
                  if (more := answer["more_roles"]) else {}),
               **({"via": via} if via else {})}

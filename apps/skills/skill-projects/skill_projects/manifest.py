@@ -1252,6 +1252,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
             "WS-55 EA-14a: an outside agent skips a task that another agent holds. "
             "The chat does not claim tasks, and no screen sends it."
         ),
+        "on_lists": (
+            "Task 7243: the MCP my_work leaves out the work of a finished project. "
+            "The chat reads assigned-to-me, which always has the rule."
+        ),
         "include_descendants": (
             "MCP-G5: an outside agent reads a whole subtree in one call. The chat "
             "reads subtasks through task_detail, and no screen sends it."

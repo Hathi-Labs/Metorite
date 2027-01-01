@@ -582,6 +582,7 @@ from gateway.studio import (
     data_publish,
     layout_reports,
     objects_store,
+    record_vectors,
     screen_checks,
     views_store,
 )
@@ -1095,13 +1096,14 @@ async def _keep_install(db: Any, user: UserContext, pid: str,
 
 
 #: BRAIN-9d and BRAIN-9c. The lists of ``sync`` that name what other apps can read and copy now.
-GIVEN_KEYS = ("exported", "copied")
+#: BRAIN-10g: ``sent`` names the text that goes to the vendor of the embeddings now.
+GIVEN_KEYS = ("exported", "copied", "sent")
 
 
 def _sync_audit(version: int, result: objects_store.SyncResult,
                 sync: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The audit detail of a sync that changed rows: names and counts, no value. *sync* is the one of
-    the answer, for what other apps can read and copy now (task 6900)."""
+    the answer, for what other apps can read and copy now (task 6900), and what goes to the vendor now."""
     return {
         "op": "package.objects_sync", "version": version,
         "objects": list(result.objects_created)[:MAX_AUDIT_NAMES],
@@ -2533,14 +2535,19 @@ async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
     a copy of (BRAIN-9c). ``copy_blocked``: why a mark gives no copy (BRAIN-9e). With none, the
     answer of before, and an app with no export costs no read. *moved* is the installs that a
     migration moves, and their versions count too. *levels* is the ``copy_history`` of before the
-    sync, because a publish can protect a field that other apps copied until now."""
+    sync, because a publish can protect a field that other apps copied until now.
+    BRAIN-10g: ``sent`` names each field whose text goes to the vendor of the embeddings now."""
     manifest = version.manifest or {}
-    if not manifest.get("exports"):
+    given = bool(manifest.get("exports"))
+    if not given and not record_vectors.opted_in(manifest):
         return {}
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
+    sent = record_vectors.newly_sent(was, manifest)
+    if not given:
+        return sent
     history = await store.copy_history(db, pid, skip=version.version)
-    return await asyncio.to_thread(app_exports.newly_open, was, await _manifests_of(db, user, pid, moved), manifest, history, levels)
+    return {**await asyncio.to_thread(app_exports.newly_open, was, await _manifests_of(db, user, pid, moved), manifest, history, levels), **sent}
 
 
 @checks_apart

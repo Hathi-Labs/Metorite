@@ -137,7 +137,7 @@ async def test_the_door_asks_for_an_agent_before_it_reads_the_body(monkeypatch, 
 async def test_mira_reads_no_export(monkeypatch):
     """The chat tool of an app read takes a door op only, so it sends no call."""
     async def _get(_path):
-        return SimpleNamespace(ok=True)
+        return SimpleNamespace(ok=True, data={})
 
     async def _send(*_a, **_k):
         raise AssertionError("the tool sent a call")

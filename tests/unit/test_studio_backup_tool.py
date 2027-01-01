@@ -558,6 +558,20 @@ async def test_a_prepared_version_names_the_ai_chat_and_what_other_apps_can_read
     assert (await _call("prepared"))["ok"] is False
 
 
+async def test_a_prepared_version_and_a_restore_name_the_text_that_goes_out(gw, card) -> None:
+    """BRAIN-10g. Mutation: no ``sent`` in ``_bkp_change``, or no size for it -> red."""
+    sync = {"revealed": [], "lowered": [], "sent": [["visit", "title"], ["visit", "site"]]}
+    words = ("The text of «title», «site» in each record of «Visits» («visit») goes to an outside AI service, "
+             "so that search finds it by meaning.")
+    gw.prepared = _prepared(sync=sync)
+    assert words in _block((await _call("prepared"))["prepared"])
+    gw.prepared = _prepared(sync={**sync, "sent": [["visit"]]})
+    assert (await _call("prepared"))["ok"] is False
+    gw.answers = [(200, DONE)]
+    gw.opens |= {"sync": sync}
+    assert (await _call("restore"))["ok"] is True and words in card.shown[0]["context"]
+
+
 async def test_a_card_holds_the_export_of_a_whole_table(gw, card) -> None:
     """Task 6900. A table can hold 60 fields, and a card cuts no line. Mutation: a line for each field -> red."""
     rows = [["visit", f"field_{i:02}"] for i in range(60)]
@@ -603,13 +617,15 @@ def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
     """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
     key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""
     from gateway.routes.studio import backups
-    from gateway.studio import app_exports
+    from gateway.studio import app_exports, record_vectors
 
     asked = set(re.findall(r'sync\.get\("(\w+)"', inspect.getsource(st._bkp_change)))
     # What other apps get comes from ``newly_open``, so its keys count for the restore.
     [given] = re.findall(r"said = \{(.*)\}", inspect.getsource(app_exports.newly_open))
+    # What goes to the vendor comes from ``newly_sent`` (BRAIN-10g).
+    [goes] = re.findall(r"return \{(.*)\} if rows", inspect.getsource(record_vectors.newly_sent))
     # The restore and the prepared version each build their own ``sync``: read the whole of both.
-    for door, end, more in ((backups._opens, '"more_roles"', set(re.findall(r'"(\w+)":', given))),
+    for door, end, more in ((backups._opens, '"more_roles"', set(re.findall(r'"(\w+)":', f"{given} {goes}"))),
                             (backups.read_prepared, '"closed_objects"', set())):
         [block] = re.findall(r'"sync": \{(.*?)' + end, inspect.getsource(door), re.DOTALL)
         assert set(re.findall(r'"(\w+)"', block)) - {"answer", "sync"} | more == asked, door.__name__

@@ -644,6 +644,9 @@ async def _check_old_work(
             raise _refusal(409, TASK_REFUSED,
                            f"{found[tid].row.title} is in an archived project. "
                            "Restore the project first.")
+        # Task 7325: nor does an archived task take a link.
+        if found[tid].row.archived_at is not None:
+            raise _no(f"{found[tid].row.title} is archived. Restore it first.")
     return found
 
 

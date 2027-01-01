@@ -4869,7 +4869,8 @@ The build made these choices, which the list above does not name.
   The card and the stored numbers show the week.
 - One row holds each week. The step adds one to `tries` in the row in one
   statement before each request, and the statement stops at 3. A CHECK in
-  the migration holds the same cap. A text that fails the check is not
+  the migration holds the same cap. A refusal for credits (402) gives its
+  try back, because no model ran (task 7289). A text that fails the check is not
   stored, and the step writes again while a try is left. A row with no
   `body` is never served.
 - The number check is the ONE check of CRM-Q29,

@@ -328,8 +328,10 @@ async def test_a_asha_gets_the_bare_link_of_atlas_and_no_title(ns) -> None:
     assert set(verdict.removed) == {TypedRef("deals", ns.atlas), TypedRef(TASK_KIND, ns.t_asha)}
     assert out.asker == _email("asha")
     assert out.lines == (crm_href("deal", ns.atlas), f"/projects?task={ns.t_asha}")
+    # A random id can hold "7300", so the ids leave the text first.
+    said = out.text.replace(ns.atlas, "").replace(ns.t_asha, "")
     for word in ("Atlas", "7300", "Asha alone", "close", "own work"):
-        assert word not in out.text, word
+        assert word not in said, word
 
 
 @_DB_GATE
