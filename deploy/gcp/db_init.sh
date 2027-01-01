@@ -47,6 +47,7 @@ cc_db="$(sed -nE 's#^CUSTOMER_CONSOLE_DATABASE_URL=[^/]+//[^/]+/([A-Za-z0-9_]+).
 # The switch of the change record (task 7485, CHANGE_RECORD.md).
 # shellcheck source=deploy/gcp/change_record.sh
 . "$(dirname "${BASH_SOURCE[0]}")/change_record.sh"
+AROH_DEPLOY_PHASE="${1:-}"  # the phase of deploy.sh. With none, it acts as in a release
 
 q()  { psql -X -q -v ON_ERROR_STOP=1 -d "$db" "$@"; }
 qv() { psql -X -tA -v ON_ERROR_STOP=1 -d "$db" "$@" | tr -d '\r'; }

@@ -11,7 +11,7 @@ Runbook: ``deploy/gcp/CHANGE_RECORD.md``. The database half is
    line that says why, and no SQL runs.
 4. A busy lock tries again, five times at most. Another error stops at once.
 5. ⚠️ The release path gives its mark, ``AROH_DEPLOY_PHASE=build``, down to
-   ``db_init.sh``. Without it a wrong entry would not stop a release.
+   ``db_init.sh``, which takes it as its first word. So a release and a restart differ.
 6. An entry that must not be there stops a release and not a restart. A state that is
    not proven is tried two times, and then it stops both.
 7. The script removes no row, and Metorite does not use it.
@@ -174,8 +174,8 @@ def test_the_release_path_gives_its_mark() -> None:
     # release.sh -> deploy.sh -> db_init.sh, and nobody sets it again on the way.
     assert " AROH_DEPLOY_PHASE=build bash " in line("release.sh", "the build phase failed")
     assert line("deploy.sh", "phase=") == 'phase="${AROH_DEPLOY_PHASE:-all}"'
-    assert ' AROH_DEPLOY_PHASE="$phase" bash ' in line("deploy.sh", "/db_init.sh")
-    assert "AROH_DEPLOY_PHASE" not in (GCP / "db_init.sh").read_text(encoding="utf-8")
+    assert line("deploy.sh", "/db_init.sh").endswith('/db_init.sh" "$phase"')
+    assert line("db_init.sh", "AROH_DEPLOY_PHASE").startswith('AROH_DEPLOY_PHASE="${1:-}" ')
 
 
 #: A database that is a stub. ``STOP_IS``, ``TRIGGERS_ON`` and ``NEW``
