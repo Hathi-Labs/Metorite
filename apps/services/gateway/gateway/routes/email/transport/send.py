@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,7 +24,6 @@ from gateway.routes.email.core import (
     _log,
     _provider_for_account,
     _tenant_session,
-    provider_session,
     router,
     signed_in_provider,
 )
@@ -644,42 +644,70 @@ async def send_plain_as_owner(
         raise PlainSendNotStarted(_not_started_code(exc)) from exc
 
 
+@dataclass(frozen=True)
+class PlainMailbox:
+    """A mailbox that :func:`load_plain_mailbox` loaded for its owner. It is
+    not signed in. The credentials stay out of its repr."""
+
+    owner: str
+    account_id: str
+    provider: Any = field(repr=False)
+    store: Any = field(repr=False)
+
+
+async def load_plain_mailbox(db: Any, owner: str, account_id: str) -> PlainMailbox:
+    """Load the mailbox of :func:`send_plain_to_many_as_owner`, on the session
+    *db* of the checks (EM-T4a-4 slice 4d).
+
+    It loads with *owner*, never with no user (B1). A load that fails raises
+    :class:`PlainSendNotStarted`."""
+    if not str(owner or "").strip():
+        raise ValueError("a plain send needs the mailbox owner")
+    try:
+        provider, store, _address = await _provider_for_account(db, account_id, owner)
+    except Exception as exc:
+        raise PlainSendNotStarted(_not_started_code(exc)) from exc
+    return PlainMailbox(owner, account_id, provider, store)
+
+
 async def send_plain_to_many_as_owner(
-    db: object, owner: str, account_id: str, to: list[str], subject: str, body_text: str,
+    mailbox: PlainMailbox, to: list[str], subject: str, body_text: str,
 ) -> str:
-    """Send one plain-text mail to each address of *to*, from the private
-    mailbox of *owner*.
+    """Send one plain-text mail to each address of *to*, from *mailbox*.
 
     CH-TEAM-2a (task 6007, ``whatsapp_assistant_channel.md`` §19.3). The email
     adapter of a team channel (``team_channels/email_adapter.py``) is the one
     caller. It keeps each rule of :func:`send_plain_as_owner`: all addresses
     go in ``to``, with no Cc, no Bcc, no attachment, no signature and no HTML.
 
-    It opens :func:`provider_session` with *owner*, never with no user (B1).
-    A failure before the send call raises :class:`PlainSendNotStarted`. A
-    raise after the send call starts goes up as it is, and no code tries the
-    send again (B8).
+    The caller loaded *mailbox* with :func:`load_plain_mailbox`, and it closed
+    that session. NO session is open while the provider signs in and sends
+    (EM-T4a-4 slice 4d). A failure before the send call raises
+    :class:`PlainSendNotStarted`. A raise after the send call starts goes up
+    as it is, and no code tries the send again (B8). A token store that fails
+    or hangs after the send changes no answer.
 
     When the mail server refuses some addresses (``provider.last_refused``,
     as :func:`send_email` reads it), it raises :class:`PlainSendPartlyRefused`
-    after the session closes. Else it returns the provider id of the sent
+    after the token store. Else it returns the provider id of the sent
     mail."""
-    if not str(owner or "").strip():
-        raise ValueError("a plain send needs the mailbox owner")
+    provider = mailbox.provider
     addresses = [str(a).strip() for a in to if str(a or "").strip()]
     if not addresses:
         raise ValueError("a plain send needs one address or more")
     from gateway.routes.email.automation.drafting import _mail_too_large
 
-    await sent_mark.note_send(_bound_org(), owner, subject=subject, to=addresses)
+    await sent_mark.note_send(_bound_org(), mailbox.owner, subject=subject, to=addresses)
     started = False
     try:
-        async with provider_session(db, owner, account_id=account_id) as sess:
+        async with signed_in_provider(
+            provider, mailbox.store, mailbox.account_id, refused=SIGN_IN_REFUSED,
+        ):
             started = True
-            with _mail_too_large(), _mail_server_refused(sess.provider):
-                msg_id = await sess.provider.send_message(
+            with _mail_too_large(), _mail_server_refused(provider):
+                msg_id = await provider.send_message(
                     to=addresses, subject=subject, body_text=body_text, body_html=None)
-            refused = sorted(getattr(sess.provider, "last_refused", None) or ())
+            refused = sorted(getattr(provider, "last_refused", None) or ())
     except Exception as exc:
         if started:
             raise

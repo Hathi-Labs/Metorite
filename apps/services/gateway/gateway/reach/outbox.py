@@ -429,12 +429,14 @@ _BRIEF_SQL = (
 )
 
 #: A template brief went out for the date, and its full brief did not yet
-#: (RE-2a). The full brief has its own key, so the second EXISTS reads it.
+#: (RE-2a). The full brief has its own key, so the second EXISTS reads it. A free
+#: text brief with no clear answer may have arrived, so it calls for none (WN-10b).
 _FULL_DUE_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
     "AND kind = 'brief' AND local_date = :d "
-    "AND ((state = 'sent' AND regime = 'template') OR state = 'failed')) "
+    "AND ((state = 'sent' AND regime = 'template') OR (state = 'failed' "
+    "AND NOT (COALESCE(reason, '') = 'send_unsure' AND COALESCE(regime, '') = 'free_text')))) "
     "AND NOT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND dedupe_key = :key)"
 )

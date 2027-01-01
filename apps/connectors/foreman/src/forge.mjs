@@ -29,6 +29,7 @@ import { allAdapters, getAdapter, takesTasks } from './adapters.mjs';
 import { loadToken, mcpConfig, redact } from './connection.mjs';
 import { FINAL, agentsReport, listJobs, loadJob, holdsSlot, requestStop, runningCount, startJob, stopSessionOf } from './jobs.mjs';
 import { createReader, createSyncer, MetoriteError } from './metorite.mjs';
+import { needsUpdate } from './needsupdate.mjs';
 import { wantClose } from './bg.mjs';
 import { fullAccounts, limitOf } from './limits.mjs';
 import { closeOrders, closeSessionsOf, rememberRun, sessionWorks } from './reach.mjs';
@@ -92,6 +93,8 @@ export const AGENTS_EVERY_MS = 5 * 60 * 1000;
 
 /** The most that a start waits for the title of its task. */
 export const TITLE_TIMEOUT_MS = 10000;
+/** A server that refuses `needs_update` gets no such key for this long (§20.8). */
+export const NO_MARK_MS = 3600 * 1000;
 
 /** A folder label of the wire: 1 to 80 characters, no control character, and never a path. @param {unknown} v */
 export const LABEL_OK = (v) => typeof v === 'string' && v.length >= 1 && v.length <= WIRE.FOLDER_LABEL_MAX && !/[/\\]/.test(v) && !/[\p{C}]/u.test(v);
@@ -189,7 +192,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
  *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,answered:(word:string)=>void,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
- *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,saidAdmin?:string|null,adminAt?:number,limited?:Set<string>|null,notes:import('./cliorder.mjs').Notes}} Foreman
+ *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,saidAdmin?:string|null,adminAt?:number,limited?:Set<string>|null,noMarkAt?:number|null,notes:import('./cliorder.mjs').Notes}} Foreman
  */
 
 /**
@@ -422,7 +425,16 @@ export function blockedOf(row, adapter, facts) {
   return heldBy(row, facts);
 }
 
-/** The rows of `agents` in this report. `takes_tasks` and `blocked` are of this sync, and the rest is of the last read. @param {Foreman} f */
+/**
+ * The mark "needs an update" of a CLI (§20.8), or null. Only an adapter that knows the texts of its CLI has one.
+ * @param {Foreman} f @param {AgentRow} row @param {import('./adapters.mjs').Adapter|undefined} adapter
+ */
+function markOf(f, row, adapter) {
+  if (!adapter?.tooOld || (f.noMarkAt != null && Math.abs(f.now() - f.noMarkAt) < NO_MARK_MS)) return null;
+  return guard(() => needsUpdate(row.agent, row.version, listJobs({ all: true }), f.now()), null);
+}
+
+/** The rows of `agents` in this report. `takes_tasks`, `blocked` and `needs_update` are of this sync, and the rest is of the last read. @param {Foreman} f */
 function agentsNow(f) {
   const { adapters } = allAdapters();
   const facts = factsNow(f, true);
@@ -430,7 +442,8 @@ function agentsNow(f) {
   return f.agents.slice(0, WIRE.AGENTS_MAX).map((row) => {
     const adapter = adapters.find((a) => a.id === row.agent);
     const blocked = blockedOf(row, adapter, facts);
-    return { ...row, takes_tasks: !admin && takesTasks(adapter), ...(blocked ? { blocked } : {}) };
+    const needs = markOf(f, row, adapter);
+    return { ...row, takes_tasks: !admin && takesTasks(adapter), ...(blocked ? { blocked } : {}), ...(needs ? { needs_update: needs } : {}) };
   });
 }
 
@@ -636,6 +649,31 @@ export function backoffMs(f, e) {
 const guard = (fn, other) => { try { return fn(); } catch { return other; } };
 
 /**
+ * Send one report. A server of before CLI-4a refuses the whole report for `needs_update`, and then no start and no
+ * stop arrives. So the same report goes again with no such key, and the key stays away for NO_MARK_MS (§20.8).
+ * @param {Foreman} f @param {any} body
+ */
+async function send(f, body) {
+  try {
+    return await f.syncer(f.token()).sync(body);
+  } catch (e) {
+    const marked = body.agents.filter((a) => 'needs_update' in a);
+    if (!marked.length || !(e instanceof MetoriteError) || e.kind !== 'bad_body') throw e;
+    for (const a of marked) delete a.needs_update;
+    f.noMarkAt = f.now();
+    try {
+      const answer = await f.syncer(f.token()).sync(body);
+      f.say('Metorite does not take "needs an update" yet. Foreman sent the report with no such mark.');
+      return answer;
+    } catch (again) {
+      // The mark was not the cause, so the next report may hold it.
+      if (again instanceof MetoriteError && again.kind === 'bad_body') f.noMarkAt = null;
+      throw again;
+    }
+  }
+}
+
+/**
  * One sync: read the journal, send the report, act on the orders. Returns the
  * wait until the next one, in milliseconds.
  * @param {Foreman} f
@@ -664,7 +702,7 @@ export async function cycle(f) {
   const body = bodyOf(f, entries, await accountsOf(f), { updates: updatable(f.mayUpdate), update: guard(() => updateReport(f.org), null) });
   let answer;
   try {
-    answer = await f.syncer(f.token()).sync(body);
+    answer = await send(f, body);
   } catch (e) {
     f.answered(trialWord(e));
     f.fails += 1;

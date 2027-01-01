@@ -37,6 +37,9 @@ import {
   type LensSession,
   type LensState,
   LENS_STATES,
+  STOPPED_WORD,
+  inState,
+  stoppedCount,
   countStates,
   lensIcon,
   lensWord,
@@ -60,7 +63,7 @@ import { QuestionsView } from "./QuestionsView";
 
 /** One level of the phone view. An empty path is the first screen. */
 export type PhoneStep =
-  | { kind: "state"; state: LensState; key?: string; person?: string }
+  | { kind: "state"; state: PhoneState; key?: string; person?: string }
   | { kind: "person"; person: string }
   | { kind: "group"; person: string; key: string };
 
@@ -179,9 +182,19 @@ function Row({ onOpen, label, head, children }: { onOpen: () => void; label: str
 }
 
 const countLabel = (counts: LensCounts): string =>
-  LENS_STATES.filter((s) => counts[s] > 0)
-    .map((s) => `${counts[s]} ${lensWord(s).toLowerCase()}`)
-    .join(", ");
+  [
+    ...LENS_STATES.filter((s) => counts[s] > 0).map((s) => `${counts[s]} ${lensWord(s).toLowerCase()}`),
+    ...(counts.stopped ? [stoppedCount(counts.stopped)] : []),
+  ].join(", ");
+
+/** MCAP-6d: "stopped" holds the agents of a machine that is down. They count under no other state. */
+type PhoneState = LensState | "stopped";
+const inPhoneState = (s: LensSession, state: PhoneState): boolean => (state === "stopped" ? s.stopped === true : inState(s, state));
+const phoneWord = (state: PhoneState): string => (state === "stopped" ? STOPPED_WORD : lensWord(state));
+/** The quiet icon of Idle: the alarm is on the machine. */
+const phoneIcon = (state: PhoneState): string => lensIcon(state === "stopped" ? "idle" : state);
+/** The states that fold to one row, in order. */
+const FOLDED_STATES: readonly PhoneState[] = ["stopped", "idle", "done"];
 
 export function AgentsPhone(props: AgentsPhoneProps) {
   const { model, nowMs, nameOf, onOpenSession, find = "" } = props;
@@ -223,7 +236,7 @@ export function AgentsPhone(props: AgentsPhoneProps) {
 
   const stepWord = (s: PhoneStep | undefined): string => {
     if (!s) return "Agents";
-    if (s.kind === "state") return lensWord(s.state);
+    if (s.kind === "state") return phoneWord(s.state);
     if (s.kind === "person") return nameOf(s.person);
     const found = model.people.find((p) => p.person === s.person)?.groups.find((g) => g.key === s.key);
     return found ? groupName(found) : nameOf(s.person);
@@ -266,12 +279,12 @@ export function AgentsPhone(props: AgentsPhoneProps) {
             </Button>
           ))}
         </div>
-        {counts.idle + counts.done > 0 ? (
-          <div className="flex gap-3">
-            {(["idle", "done"] as const).map((state) =>
-              counts[state] > 0 ? (
-                <Button key={state} variant="text" size="sm" icon={lensIcon(state)} onClick={() => go({ kind: "state", state })}>
-                  {counts[state]} {lensWord(state).toLowerCase()}
+        {counts.idle + counts.done + (counts.stopped ?? 0) > 0 ? (
+          <div className="flex flex-wrap gap-3">
+            {FOLDED_STATES.map((state) =>
+              (counts[state] ?? 0) > 0 ? (
+                <Button key={state} variant="text" size="sm" icon={phoneIcon(state)} onClick={() => go({ kind: "state", state })}>
+                  {counts[state]} {phoneWord(state).toLowerCase()}
                 </Button>
               ) : null,
             )}
@@ -357,8 +370,8 @@ export function AgentsPhone(props: AgentsPhoneProps) {
     );
   } else if (step.kind === "state") {
     const base = group ? membersOf(group) : model.sessions;
-    const list = rankSessions(match(base).filter((s) => s.state === step.state));
-    title = group ? `${lensWord(step.state)} · ${groupName(group)}` : lensWord(step.state);
+    const list = rankSessions(match(base).filter((s) => inPhoneState(s, step.state)));
+    title = group ? `${phoneWord(step.state)} · ${groupName(group)}` : phoneWord(step.state);
     sub = sessionsWord(list.length);
     body = paged(list, `${step.key ?? ""}:${step.state}`);
   } else if (step.kind === "person" && person) {
@@ -419,7 +432,7 @@ export function AgentsPhone(props: AgentsPhoneProps) {
           </ul>
         ) : null}
         {PHONE_TILES.map((state) => {
-          const list = rest.filter((s) => s.state === state);
+          const list = rest.filter((s) => inState(s, state));
           if (list.length === 0) return null;
           return (
             <section key={state} aria-label={lensWord(state)} className="flex flex-col gap-2" data-agent-phone-section={state}>
@@ -432,19 +445,19 @@ export function AgentsPhone(props: AgentsPhoneProps) {
           );
         })}
         <ul className="flex flex-col gap-2">
-          {(["idle", "done"] as const).map((state) => {
-            const n = rest.filter((s) => s.state === state).length;
+          {FOLDED_STATES.map((state) => {
+            const n = rest.filter((s) => inPhoneState(s, state)).length;
             if (n === 0) return null;
             return (
               <Row
                 key={state}
-                label={`${n} ${lensWord(state).toLowerCase()}`}
+                label={`${n} ${phoneWord(state).toLowerCase()}`}
                 onOpen={() => go({ kind: "state", state, key: group.key, person: step.person })}
                 head={
                   <>
-                    <Icon name={lensIcon(state)} size={15} className="shrink-0 text-muted-foreground" aria-hidden />
+                    <Icon name={phoneIcon(state)} size={15} className="shrink-0 text-muted-foreground" aria-hidden />
                     <span className="text-sm text-foreground">
-                      {n} {lensWord(state).toLowerCase()}
+                      {n} {phoneWord(state).toLowerCase()}
                     </span>
                   </>
                 }

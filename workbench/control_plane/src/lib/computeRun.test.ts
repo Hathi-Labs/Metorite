@@ -48,7 +48,7 @@ describe("the trail header agrees with the step row", () => {
   it("draws the failed count in the header", () => {
     const html = (e: ToolEvent) =>
       renderToStaticMarkup(createElement(ThinkingContainer, { toolEvents: [e], progressLines: [], isActive: false }));
-    expect(html(ev(result({ exit_code: 1 })))).toContain("1 failed");
-    expect(html(ev(result()))).not.toContain("1 failed");
+    expect(html(ev(result({ exit_code: 1 })))).toContain("1 step didn&#x27;t work");
+    expect(html(ev(result()))).not.toContain("1 step didn&#x27;t work");
   });
 });

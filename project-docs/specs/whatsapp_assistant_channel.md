@@ -1,5 +1,7 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
+**A removal unlinks the phone, and a purge deletes it (2027-01-01, tasks 7246 and 7415).** §5.3 holds the rules. It has no flag.
+
 **CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
 
 **CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is merged (PR 4597, `ed283605b9`, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is merged (PR 4658, `ae0b7c814d`, task 6314)**: the chat tool that moves the level, dark, with no migration. **CH-TEAM-2d-2 is merged (PR 4713, `10744128cd`, task 6327)**: Mira's offer of the next level, with migration 791, dark. **CH-TEAM-2e is merged (PR 4729, `6484a118e3`, task 6332)**: the report at Act and report runs after the node, dark.
@@ -488,6 +490,21 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
 - **One person per phone.** The code redemption refuses a link when the phone
   already has an active link to a different `member_email`. This check runs in
   the same narrow read, so it needs no wider access.
+- **A purge deletes the phone** *(task 7246, 2027-01-01)*. "Delete permanently"
+  deletes each row of the member in that org from the three tables that hold the
+  number: `whatsapp_member_links`, `whatsapp_bot_messages` and
+  `whatsapp_pending_acts`. A link of the same phone in another org stays. Fence:
+  `tests/unit/test_member_purge_whatsapp_r8.py`.
+- **A removal unlinks the phone** *(task 7415, owner decision, 2027-01-01)*. Each
+  link and each open code of the member in that org becomes `revoked`. A member who
+  comes back links the phone again, and says yes to the nudges again. No stop is
+  written, because the member said no to nothing. A suspension keeps the link.
+  Fence: `tests/unit/test_member_remove_whatsapp_r8.py`.
+- **A member who leaves acts as nobody else** *(tasks 7246 and 7415)*. The link is
+  also the proof of who a person in a linked group is (§19.3). So a removal and a
+  purge first end each match and each guest mark that the link outvotes. The group
+  then pauses until an admin looks again. A person with no active member row gets no
+  new code. Fence: `tests/unit/test_member_leaves_group_r8.py`.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path
@@ -959,6 +976,9 @@ The org switcher stays in WAC-10, which this amendment renames WAC-10b.
 | Slider, rating, chart, poll | WhatsApp has none | A chart is an image. The rest has no native form |
 
 ### 12.2 The profile
+
+Since WN-10b, item 1 below and the web prompt blocks hold for each WhatsApp run, also
+with the profile off. The channel of the run decides (`team_chats.md` §7.12.8).
 
 `WHATSAPP_ASSISTANT_NATIVE_UI` (default OFF) switches the profile on. It adds
 to `WHATSAPP_ASSISTANT_ENABLED` and never replaces it. With the profile on,
@@ -2894,18 +2914,18 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - A sibling of `send_plain_as_owner` in `routes/email/transport/send.py` sends one plain mail to a list of addresses. It keeps each rule of its sibling: the owner session, no Cc, no attachment, no signature and no HTML. It does not try a send again after the send call starts (B8).
 - The sender is the reader. The mail goes from the reader's own private mailbox. The adapter refuses when the reader has no connected private mailbox, or more than one. Default, the owner may change it.
 - The addresses are the member addresses of the email channel, read at send time. `channel_audience` maps each one to an active member, and an outsider pauses the channel (CH-TEAM-1a).
-- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter opens no second session (R5). The registry keeps one path out, through the send check.
-- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` turns it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
-- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`.
+- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter makes each check and loads the mailbox on that session, and it opens no second one for them (R5). Then it returns a `ReadySend`. `adapters.finish_send` sends it after the session closes (EM-T4a-4 slice 4d). The registry keeps one path out, through the send check.
+- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` and `finish_send` turn it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
+- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`. `finish_send` adds `wrong_tenant`, for a send outside the org of the channel.
 - `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
 - The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
-- Just before the send, the adapter reads the audience again. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
+- Just before the session of the checks closes, the adapter reads the audience again. After that come only the mailbox load, the sent-mail mark, the sign-in and the send. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
 - The subject is the title of the channel. The body is the checked message.
 - The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
 
 **Done when.**
 
-1. DW1, through `send_to_channel`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
+1. DW1, through `send_to_channel` and then `finish_send`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
 2. DW2 as amended. A ref outside the policy of the channel comes out of the mail.
 3. An org that `TEAM_CHANNELS_ORGS` does not hold sends nothing, and the fake records no call.
 4. A reader who is not an active member sends nothing.
@@ -2954,7 +2974,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   2. It resolves the reader (decision 3).
   3. It locks the channel row, reads the pause key and counts the day's rows of the ledger.
   4. It writes a `sending` row. A row that exists for the same `(run, node)` stops the step, and nothing goes out again.
-  5. It calls `send_to_channel`, and it sets the row to `sent` or `failed`.
+  5. It calls `send_to_channel`, closes that session and calls `finish_send`. Then it sets the row to `sent`, `failed` or `unsure`.
 - A refusal writes a `refused` row with its reason. The node output names the reason, so the run console says why.
 - The post ledger, the pause key and its admin route (decision 6).
 - The palette gate (decision 7).

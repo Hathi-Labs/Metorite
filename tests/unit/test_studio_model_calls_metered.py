@@ -40,7 +40,8 @@ METERED_CLIENTS = {
 }
 
 STUDIO_DIRS = (f"{GW}/routes/studio", f"{GW}/studio", f"{GW}/package_host")
-STUDIO_FILES = ("packages/acb_skills/acb_skills/studio_tools.py",)
+STUDIO_FILES = ("packages/acb_skills/acb_skills/studio_tools.py",
+                "packages/acb_skills/acb_skills/studio_writer_tools.py")
 NO_MODEL_CALL = (f"{GW}/routes/studio/invoke.py", f"{GW}/routes/studio/actions.py")
 
 

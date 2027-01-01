@@ -294,6 +294,28 @@ async def stream(
             await response.aclose()
 
 
+#: STU-CAP-2 slice B1. A JSON body with more text than this is large: its JSON
+#: and its SHA-256 run in a thread, and so does the read of such an answer. A
+#: small one stays on the event loop, as before.
+LARGE_BODY_CHARS = 256 * 1024
+
+
+def encode_json(json_body: Mapping[str, Any]) -> bytes:
+    """The bytes that :func:`write` sends for *json_body*: compact JSON."""
+    return json.dumps(dict(json_body), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _is_large(json_body: Mapping[str, Any]) -> bool:
+    """True when the texts of *json_body*, and those of each map in it, hold
+    more than :data:`LARGE_BODY_CHARS` characters. ``files`` of a Studio push is
+    such a map."""
+    held = 0
+    for value in json_body.values():
+        texts = value.values() if isinstance(value, Mapping) else (value,)
+        held += sum(len(text) for text in texts if isinstance(text, str))
+    return held > LARGE_BODY_CHARS
+
+
 async def write(
     key: str,
     caller: TokenLookup,
@@ -317,18 +339,21 @@ async def write(
     in the shape of a timestamp. Nothing else of the client request goes out.
     MCP-G28a: *batch* is the signed batch key of a bulk call, or ``None``.
     *timeout_s* is the limit of this request, and ``None`` is
-    :data:`REQUEST_TIMEOUT_S`.
+    :data:`REQUEST_TIMEOUT_S`. A large body is built in a thread
+    (:data:`LARGE_BODY_CHARS`).
     """
     path = _path(template, path_params or {}, method)
     pairs = [(str(k), str(v)) for k, v in query]
     if if_match is not None and not _VERSION.fullmatch(if_match):
         raise RouteRefused("the version is not a timestamp")
+
+    def build() -> tuple[bytes, dict[str, str]]:
+        body = encode_json(json_body)
+        return body, signed_request_headers(key, caller, path, pairs, method=method, body=body,
+                                            session=session, batch=batch)
+
     try:
-        body = json.dumps(dict(json_body), ensure_ascii=False,
-                          separators=(",", ":")).encode("utf-8")
-        headers = signed_request_headers(key, caller, path, pairs,
-                                         method=method, body=body, session=session,
-                                         batch=batch)
+        body, headers = (await asyncio.to_thread(build) if _is_large(json_body) else build())
         headers["Content-Type"] = "application/json"
         if if_match is not None:
             headers["If-Match"] = if_match
@@ -524,7 +549,10 @@ async def _send(method: str, url: str, headers: Mapping[str, str], body: bytes,
                      error=type(exc).__name__)
         raise GatewayUnreachable(template) from None
     try:
-        parsed = response.json() if response.content else None
+        if len(response.content) > LARGE_BODY_CHARS:
+            parsed = await asyncio.to_thread(response.json)
+        else:
+            parsed = response.json() if response.content else None
     except ValueError:
         parsed = None
     return Answer(status=response.status_code, body=parsed,
@@ -534,12 +562,14 @@ async def _send(method: str, url: str, headers: Mapping[str, str], body: bytes,
 __all__ = [
     "FILE_FIELD",
     "FILE_WRITE_ROUTE",
+    "LARGE_BODY_CHARS",
     "REQUEST_TIMEOUT_S",
     "Answer",
     "GatewayNotSent",
     "GatewayUnreachable",
     "RouteRefused",
     "actor_via",
+    "encode_json",
     "get",
     "new_batch_key",
     "send_call",

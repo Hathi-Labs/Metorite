@@ -215,6 +215,7 @@ export function useMilestoneMove(
     // step then throws, so it stays on the stack.
     const entry = {
       label: `moved ${task.title}`,
+      spent: () => (applied ? !undo : !redo),
       undo: async () => {
         if (!applied || !undo) return;
         let answer: Awaited<ReturnType<NonNullable<typeof undo>>>;
@@ -239,10 +240,14 @@ export function useMilestoneMove(
           again = await redo();
         } catch (err) {
           toast.show({ key, variant: "error", title: (err as Error).message });
+          // The server can have the move, so the board reads again.
+          changed();
           throw err;
         }
         undo = again.undo;
         applied = again.moved;
+        // A refusal ends the step here too.
+        if (!again.moved) redo = undefined;
         toast.show({ key, ...again.message });
         changed();
       },

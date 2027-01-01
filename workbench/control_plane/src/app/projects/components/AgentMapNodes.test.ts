@@ -1301,7 +1301,7 @@ describe("MCAP-2 (task 4398): the host chip shows its machine's health", () => {
       MACHINE_NOT_REPORTED, MACHINE_NOT_REPORTED, MACHINE_NOT_REPORTED, MACHINE_NOT_REPORTED,
       MACHINE_NOT_REPORTED, "1 min ago", MACHINE_NOT_REPORTED,
     ]);
-    expect(machineRows(record({ offline: true, reported_at: at(12) }), NOW)[5].value).toBe("Offline since 12 min");
+    expect(machineRows(record({ offline: true, reported_at: at(12) }), NOW)[5].value).toBe("Offline for 12 min");
     expect(roomRowWords({ room_for: 1, room_limit: "offline" })).toBe("Room for 1 more agent");
   });
 

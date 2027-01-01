@@ -1096,6 +1096,59 @@ def test_a_destructive_tool_runs_with_no_card_for_a_member_end_to_end(monkeypatc
 
 
 @pytest.mark.usefixtures("_a_tenant")
+def test_a_stop_during_a_call_logs_stopped_before_the_run_ends_end_to_end(monkeypatch):
+    """Task 7411: the real ``run_agent_stream`` and a server that did the write and
+    holds its answer. A Stop cancels the task of the run, as ``stream_relay`` does.
+    The call logged ``error`` up to 30 s later, because nothing cancelled it. The
+    lines are read when the run ends, before ``asyncio.run`` cancels what is left."""
+    import threading
+    import time
+
+    lines: list[str] = []
+    at_end: list[list[str]] = []
+    answered: list[str] = []
+    real_log = _maf_mcp.log_mcp_call
+
+    def _log_call(**kw: Any) -> None:
+        lines.append(f"{kw['tool']}:{kw['outcome']}")
+        real_log(**kw)
+
+    async def _note(server: str) -> None:
+        answered.append(server)
+
+    monkeypatch.setattr(_maf_mcp, "log_mcp_call", _log_call)
+    monkeypatch.setattr(_maf_mcp, "note_server_answer", _note)
+    with local_mcp_server(slow_s=4) as srv:
+        model = ScriptedModel([
+            tool_turn("probe-srv_slow_write", '{"text": "w"}'), text_turn("done"),
+        ])
+        real_stream = executor.run_agent_stream
+
+        async def _stoppable(*args: Any, **kw: Any) -> Any:
+            run = asyncio.current_task()
+            loop = asyncio.get_running_loop()
+            assert run is not None
+            run.add_done_callback(lambda _t: at_end.append(list(lines)))
+
+            def _stop_when_the_write_ran() -> None:
+                deadline = time.monotonic() + 30
+                while not srv.calls and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                loop.call_soon_threadsafe(run.cancel)
+
+            threading.Thread(target=_stop_when_the_write_ran, daemon=True).start()
+            async for line in real_stream(*args, **kw):
+                yield line
+
+        monkeypatch.setattr(executor, "run_agent_stream", _stoppable)
+        with pytest.raises(asyncio.CancelledError):
+            _drive(monkeypatch, srv, model, payload=_a_member(monkeypatch))
+    assert srv.calls == ["slow:w"]
+    assert at_end == [["slow_write:stopped"]] and lines == at_end[0]
+    assert answered == []
+
+
+@pytest.mark.usefixtures("_a_tenant")
 def test_a_claimed_member_that_is_not_verified_keeps_mcp_confirm_end_to_end(monkeypatch):
     """A39, F2 of the MCP-NC1 review. A service caller can put a member in the
     body (``user_email``) with no session. The access check finds that member,

@@ -285,13 +285,22 @@ export function EmailDetail({ email }: EmailDetailProps) {
     return pend.length ? [...fetched, ...pend] : fetched;
   };
 
+  // Undo and a failed send: the reply did not go, so its card goes away.
+  const dropOptimisticSent = (card: Email | undefined) => {
+    if (!card) return;
+    optimisticSentRef.current = optimisticSentRef.current.filter((o) => o.id !== card.id);
+    setThread((cur) => cur?.filter((m) => m.id !== card.id) ?? cur);
+  };
+
   // After a reply is sent: show it instantly, then pull the real copy (sync +
   // a few staged thread/list refetches so the conversation and the Reply Zero
   // chip update within a couple of seconds, not on the next 20s tick).
   const refreshThreadAfterSend = (sent?: Email) => {
     if (sent) {
       optimisticSentRef.current = [...optimisticSentRef.current, sent];
-      setThread((cur) => mergeThread(cur ?? []));
+      // No merge here: an older card in `cur` is no synced copy, so a merge
+      // would take the card of a reply that still waits.
+      setThread((cur) => [...(cur ?? []), sent]);
     }
     const acct = mailboxId ?? undefined;
     // A reply from another mailbox lands there, so that mailbox syncs too.
@@ -1131,6 +1140,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
     setForwardUnsure(false);
     // The draft that this send sent, so it hides once the send ends.
     let sentDraftId: string | null = null;
+    // The card of this reply in the thread. An Undo in the wait takes it out.
+    let sentCard: Email | undefined;
     try {
       // The send carries the last edit, so each queued autosave goes. A save
       // that runs settles first: a first save gives its draft id, and no older
@@ -1256,7 +1267,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
           subject: replySubject(),
           bodyText: composedReply(replyBody),
           replyToMessageId: isForward || !sameConversation ? undefined : target.providerMessageId,
-        });
+        }, () => dropOptimisticSent(sentCard));
       }
     } catch (e) {
       // The reply shows its own words. The page shows them once it is gone.
@@ -1301,6 +1312,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             replyAttachments.length > 0 || replyArtifacts.length > 0,
         })
       : undefined;
+    sentCard = sent;
     // The member can open another reply while the send runs. That reply
     // stays open, and its drafts stay its own. Only the draft that went out
     // ends (review round 1, P2).

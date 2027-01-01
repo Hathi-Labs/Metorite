@@ -1,0 +1,37 @@
+{
+  "add": {
+    "title": "Let 3 people and groups write code?",
+    "detail": "They can then write code for Studio apps.",
+    "context": "Approve to let them write code. Reject to change nothing.\nPerson 1: «Ana Diaz», «ana@acme.test».\nPerson 2: «Ben Moss», «ben@acme.test».\nGroup 1: «Design», «group:design», 7 members.\nRight: A person on the list writes code for Studio apps. It counts only for a person who has AI Studio.\nLater: Each person who joins a group of this card later gets the right too.\nList after: 3 names.\nPaused: Code is paused now, so this counts only after an admin resumes code."
+  },
+  "remove": {
+    "title": "Take «Cat Lee» off the code list?",
+    "detail": "The rest of the list stays.",
+    "context": "Approve to take them off the list. Reject to change nothing.\nPerson 1: «Cat Lee», «cat@acme.test».\nStill: A person who is also in a group of the list, or on the list by address, keeps the right.\nList after: 1 name."
+  },
+  "restrict": {
+    "title": "Limit code to named people?",
+    "detail": "Each other person loses the right to write code.",
+    "context": "Approve to limit code to the names on this card. Reject to change nothing.\nWho loses it: Each person with AI Studio who is not on the list, by address or through a group.\nPerson 1: «Ana Diaz», «ana@acme.test».\nOn the list already: «cat@acme.test», «group:design».\nRight: A person on the list writes code for Studio apps. It counts only for a person who has AI Studio.\nLater: Each person who joins a group of the list later gets the right too.\nList after: 3 names."
+  },
+  "nobody": {
+    "title": "Limit code to named people?",
+    "detail": "Each other person loses the right to write code.",
+    "context": "Approve to limit code to the names on this card. Reject to change nothing.\nWho loses it: Each person with AI Studio who is not on the list, by address or through a group.\nRight: A person on the list writes code for Studio apps. It counts only for a person who has AI Studio.\nList after: 0 names. Nobody can write code then."
+  },
+  "open": {
+    "title": "Let everyone with AI Studio write code?",
+    "detail": "The list of names is kept, and it is not used.",
+    "context": "Approve to let everyone with AI Studio write code. Reject to change nothing.\nWho gets it: Each person who can use AI Studio, now and later.\nKept list: 2 names. It counts again when an admin limits code.\nDrafts: They stay private, and the approval rules do not change."
+  },
+  "pause": {
+    "title": "Pause code for the whole organization?",
+    "detail": "This is for everyone, also for admins.",
+    "context": "Approve to pause code for the whole organization. Reject to change nothing.\nStops: For everyone, each save of code files, and each custom screen. A version with code cannot be published, made live again or restored.\nGoes on: Server tools and the code steps of workflows still run. Apps with no code work as before.\nEnd date: None. It stays until an admin resumes code."
+  },
+  "resume": {
+    "title": "Turn code on again?",
+    "detail": "The pause ends for the whole organization.",
+    "context": "Approve to turn code on again. Reject to change nothing.\nPaused since: 2026-12-31 08:30 UTC, by «admin@acme.test».\nComes back: Custom screens open again. The people who may write code can save and publish it again.\nWho writes code: The 2 names on the list."
+  }
+}
