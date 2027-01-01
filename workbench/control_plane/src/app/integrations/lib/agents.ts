@@ -312,6 +312,8 @@ export interface MyAgents {
    * empty list never proves that the member has none.
    */
   cloudPlaces?: CloudPlaceRow[];
+  /** READY-4: `FORGE_READY_ORGS` holds the organization. Absent while it does not. */
+  readyMode?: true;
 }
 
 /** One cloud place, as the server names it (`metorite_forge.md` §19.1). It is no connection. */
@@ -341,6 +343,7 @@ async function readBody(res: Response): Promise<MyAgents | null> {
     change_access?: unknown;
     quick_start?: unknown;
     cloud_places?: unknown;
+    ready_mode?: unknown;
   };
   const cloudPlaces = cloudPlaceRows(body.cloud_places);
   return {
@@ -348,6 +351,7 @@ async function readBody(res: Response): Promise<MyAgents | null> {
     changeAccess: body.change_access === true,
     quickStart: body.quick_start === true,
     ...(cloudPlaces ? { cloudPlaces } : {}),
+    ...(body.ready_mode === true ? { readyMode: true as const } : {}),
   };
 }
 
