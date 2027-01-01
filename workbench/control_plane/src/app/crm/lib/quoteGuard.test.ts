@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { mayLeaveAccount, onAccountAsk } from "@/lib/accountLeave";
+import { answerLeave, askToLeave, mountQuestion, onUnsaved } from "@/lib/accountQuestion";
 
 import { pushOnPlainClick, pushView, replaceView } from "./history";
 import { holdQuote, leavesQuote, mayLeaveQuote, releaseQuote } from "./quoteGuard";
@@ -87,11 +87,15 @@ describe("the guard of a quote", () => {
 });
 
 describe("the ask before a change of account", () => {
-  it("stops at a no, and goes on after a throw", () => {
-    const stops = [onAccountAsk(() => { throw new Error("broken form"); }), onAccountAsk(() => false)];
-    expect(mayLeaveAccount()).toBe(false);
+  it("stops at a no, and goes on after a throw", async () => {
+    const unmount = mountQuestion();
+    const stops = [onUnsaved(() => { throw new Error("broken form"); }), onUnsaved(() => true)];
+    const asked = askToLeave();
+    answerLeave(false);
+    expect(await asked).toBe(false);
     stops[1]();
-    expect(mayLeaveAccount()).toBe(true);
+    expect(await askToLeave()).toBe(true);
     stops[0]();
+    unmount();
   });
 });

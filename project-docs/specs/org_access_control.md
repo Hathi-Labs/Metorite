@@ -424,6 +424,8 @@ It now requires an HMAC-SHA256 signature over the raw body in `X-CC-Signature`, 
 
 **It fails closed when unconfigured** — 503, naming the variable to set — unlike the bridge and bot-token checks elsewhere, which allow when unset. Those receive data; this one starts an agent run. Safe to make strict because nothing calls this path today: the provider receivers live in `ingestion/sources/*/webhook.py` and dispatch no agents (`FOUNDATION_AUDIT_REPORT.md`), so there is no working sender to break.
 
+**The organization of the run (task 6833).** The signature proves the secret of the deployment, and not a tenant. So the run is of the one organization that owns the deployment `agents.json` (`_agents_file_org`, from `AGENT_REGISTRY_ORGS`). With `*`, with several organizations or with none, no agent starts, and the log says `webhook.no_organization`. The organization never comes from the event. Fence: `tests/unit/test_webhook_run_org.py`.
+
 ---
 
 ## 8c. Default-deny authentication (BO-2 residual #1)
