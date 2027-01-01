@@ -502,7 +502,7 @@ NOT_SENT = {
     "smtp-not-started": ("imap", lambda: ConnectionRefusedError("no server")),
 }
 MAYBE_SENT = {
-    "no-answer": ("gmail", lambda: ProviderDidNotAnswer("Gmail")),
+    "no-answer": ("gmail", lambda: ProviderDidNotAnswer("Gmail", "send")),
     "dropped": ("outlook", lambda: httpx.ReadError("dropped")),
     "408": ("outlook", lambda: _status_error(408)),
     "502": ("outlook", lambda: _status_error(502)),

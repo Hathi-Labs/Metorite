@@ -45,7 +45,7 @@ from email_ingestion.providers.gmail import GmailProvider
 from gateway.routes.email.automation import drafting
 from gateway.routes.email.automation import reply_card as rc
 
-from tests.unit._attachment_provider import put_saver, write_reply_draft
+from tests.unit._attachment_provider import put_session, write_reply_draft
 from tests.unit._email_fakes import bind_db
 
 ACC = "acc-1"
@@ -430,8 +430,7 @@ async def test_a_failed_card_draft_still_shows_the_card(monkeypatch) -> None:
 
 def _wire_discard(monkeypatch, db: _Db, box: Any) -> None:
     monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
-    monkeypatch.setattr(drafting, "provider_session", _session(box))
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _session(box))
 
 
 async def _discard(monkeypatch, db: _Db, box: Any, draft_id: str) -> dict[str, Any]:
@@ -523,8 +522,7 @@ async def test_draft_reply_says_when_the_members_draft_stays(monkeypatch) -> Non
     monkeypatch.setattr(drafting, "_store_ai_draft", store)
     monkeypatch.setattr(drafting, "_reply_to_list",
                         AsyncMock(return_value=["kim@contoso.test"]))
-    monkeypatch.setattr(drafting, "provider_session", _session(box))
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _session(box))
 
     async def call() -> dict[str, Any]:
         return await drafting.draft_reply_smart(

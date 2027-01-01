@@ -73,8 +73,9 @@ from gateway.routes.email import draft_body
 from gateway.routes.email.automation import drafting
 from sqlalchemy import text
 
+from tests.unit import _attachment_provider
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_saver, put_session
 from tests.unit._draft_send_lock import draft_lock_answer
 
 # ``gmail``, ``outlook``, ``promoted``, ``app_engine`` and ``fake`` are
@@ -184,7 +185,7 @@ def _live(
     m: Any, *, fails: bool = False, imap: bool = False, new_id: str = "", html: str = LIVE_HTML
 ) -> None:
     """Each provider of the box answers its live read as asked."""
-    original = drafting.provider_session
+    original = _attachment_provider.draft_session
 
     async def _read(_pmid: str) -> Any:
         if fails:
@@ -201,7 +202,7 @@ def _live(
                 sess.provider.update_draft.return_value = new_id
             yield sess
 
-    m.monkeypatch.setattr(drafting, "provider_session", _session)
+    put_session(m.monkeypatch, _session)
 
 
 async def _seal(m: Any, local: str) -> dict[str, Any]:
@@ -460,7 +461,7 @@ def held(monkeypatch):
     from gateway.routes.email.automation import send_later
 
     monkeypatch.setattr(drafting, "_tenant_session", tenant)
-    monkeypatch.setattr(drafting, "provider_session", provider_session)
+    put_session(monkeypatch, provider_session)
     monkeypatch.setattr(drafting, "_assert_account_owner", owner)
     monkeypatch.setattr(hc, "_tenant_session", tenant)
     monkeypatch.setattr(core, "provider_session", provider_session)
@@ -622,7 +623,7 @@ async def _held_narrow_send(m: Any, local: str, monkeypatch: pytest.MonkeyPatch)
     from gateway.routes.email import core
     from gateway.routes.email.automation import held_card as hc
 
-    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
     async with _as_member(m):
         seal = await hc.seal_of(m.owner, m.aid, local)
         rec = {
@@ -920,7 +921,7 @@ class TestRealOutlookBodiesOnTheHeldCard:
 def _provider_draft(m: Any, state: dict[str, Any]) -> None:
     """Each provider of the box acts as one draft: an update stores the HTML
     that a read gives back, and the first send fails when ``fail`` is set."""
-    original = drafting.provider_session
+    original = _attachment_provider.draft_session
 
     @asynccontextmanager
     async def _session(*a: Any, **kw: Any) -> Any:
@@ -943,7 +944,7 @@ def _provider_draft(m: Any, state: dict[str, Any]) -> None:
             sess.provider.send_draft.side_effect = send
             yield sess
 
-    m.monkeypatch.setattr(drafting, "provider_session", _session)
+    put_session(m.monkeypatch, _session)
 
 
 @_DB_GATE
@@ -1168,7 +1169,7 @@ class TestOneTemplateSignature:
         _template_box(box, monkeypatch)
         body, html = build_signed_bodies(getattr(_template_forms(), form), "Hi Ravi,", None)
         _provider_draft(box, {"html": html, "sent": []})
-        monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+        monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
         local = _seed(box, body)
 
         card = await _seal(box, local)
@@ -1200,7 +1201,7 @@ class TestOneTemplateSignature:
         _sign(box, _BLOCK_SIG)
         _live(box, imap=True)
         monkeypatch.setattr(drafting, "signature_forms", _forms)
-        monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+        monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
         local = _seed(box, build_signed_bodies(forms.short, "Hi Ravi,", None)[0])
 
         card = await _seal(box, local)

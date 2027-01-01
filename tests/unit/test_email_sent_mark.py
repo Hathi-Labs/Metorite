@@ -29,7 +29,7 @@ from gateway.routes.email.transport import sent_mark
 from gateway.routes.email.transport.send import SendEmailRequest
 
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_sender, put_session
 
 TO = ["Kim@Contoso.test"]
 CC = ["lee@contoso.test"]
@@ -256,7 +256,7 @@ async def _draft_send(monkeypatch, redis: F.FakeRedis | None) -> list[dict[str, 
 
     monkeypatch.setattr(d, "_tenant_session", session)
     monkeypatch.setattr(d, "_assert_account_owner", nothing)
-    monkeypatch.setattr(d, "provider_session", provider_session)
+    put_session(monkeypatch, provider_session)
     monkeypatch.setattr(d, "signature_forms", forms)
     monkeypatch.setattr(d, "draft_form", lambda *_a, **_k: "")
     await d.send_draft_endpoint(

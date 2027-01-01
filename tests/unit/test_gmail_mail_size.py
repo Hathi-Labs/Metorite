@@ -521,8 +521,9 @@ class _ReplyRows(_Rows):
 
 
 def _local_writes(db: _Rows) -> list[str]:
-    return [s for s in db.statements
-            if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+    """Each write of a mail row. The claim of a send is no mail row."""
+    return [s for s in db.statements if "email_draft_sends" not in s
+            and s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
 
 
 @pytest.mark.parametrize("route", [

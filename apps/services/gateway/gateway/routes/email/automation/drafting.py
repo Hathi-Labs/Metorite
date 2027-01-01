@@ -4479,7 +4479,7 @@ _DRAFT_HTML_SQL = (
 
 
 def _is_gmail(provider: Any) -> bool:
-    """A Gmail mailbox (D-G3a-f7-5). ``provider_session`` builds the
+    """A Gmail mailbox (D-G3a-f7-5). ``core`` builds the
     provider from the ``provider`` column of the mailbox row."""
     return isinstance(provider, GmailProvider)
 

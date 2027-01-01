@@ -990,7 +990,7 @@ async def test_a_reply_card_never_auto_approves_with_no_channel() -> None:
 
 from contextlib import asynccontextmanager  # noqa: E402
 
-from tests.unit._attachment_provider import put_saver  # noqa: E402
+from tests.unit._attachment_provider import put_session  # noqa: E402
 from tests.unit.test_email_reply_draft_save import (  # noqa: E402
     _account,
     _drafts,
@@ -1037,8 +1037,7 @@ def reply_box(promoted, app_engine, monkeypatch):  # noqa: F811
         yield types.SimpleNamespace(provider=provider, account_id=aid, authed=True,
                                     provider_message_id="AAMk-in-r", owner_email=owner)
 
-    monkeypatch.setattr(drafting, "provider_session", _session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _session)
     box = types.SimpleNamespace(
         p=p, aid=aid, owner=owner, provider=provider,
         me=UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=p.org_b),
@@ -1453,7 +1452,6 @@ def test_the_email_agent_card_text_reads_the_same_rule() -> None:
 
 
 async def test_a_saved_draft_takes_the_derived_to(monkeypatch) -> None:
-    from gateway.routes.email.automation import drafting
 
     async def derived(message_id: str, owner: str, *, reply_all: bool = False):
         assert (message_id, owner, reply_all) == (MAIL, MEMBER, False)
@@ -1465,7 +1463,6 @@ async def test_a_saved_draft_takes_the_derived_to(monkeypatch) -> None:
 
 
 async def test_a_saved_draft_falls_back_to_the_sender(monkeypatch) -> None:
-    from gateway.routes.email.automation import drafting
 
     async def broken(message_id: str, owner: str, *, reply_all: bool = False):
         raise RuntimeError("provider down")
