@@ -866,6 +866,14 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(text()).toContain("No computer can take this now");
   });
 
+  it("one task with an agent at work: the press writes to it, so the button says no Start (task 7417)", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    world.runs = [theRun({ status: "in_progress", state: "working" })];
+    await openDialog();
+    expect(button("Send to agent")).toBeDefined();
+    expect(button("Start")).toBeUndefined();
+  });
+
   it("after a refused bulk ask, the list goes and the typed words stay", async () => {
     world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
     await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });

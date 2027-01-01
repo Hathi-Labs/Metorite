@@ -1220,7 +1220,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   ) : null;
 
   // The refusal of Cancel has the words of the "taken" state, which shows them already.
-  const saidAbove = live.status === "created" && live.agent_has_it === true && error?.startsWith(BLOCK_COPY.taken.split(".")[0]);
+  const saidAbove = blk === "starting" && !lost && !silent && live.status === "created" && live.agent_has_it === true && error?.startsWith(BLOCK_COPY.taken.split(".")[0]);
   const errorLine = error && !saidAbove ? (
     <p role="alert" className="text-xs text-destructive">
       {error}

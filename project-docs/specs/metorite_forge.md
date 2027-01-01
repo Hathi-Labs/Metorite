@@ -2578,7 +2578,7 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **The card says what the old start does.** An order waits 24 hours from the request. So one line says that the agent can still start there. The line shows only for a machine that stopped calling or whose program is old (`offline`, `foreman_old`). A `no_foreman` machine has no order. A start that an agent took shows its own words (task 7383), and no move. With another code the machine itself can have refused, and a refusal is final. A read of the run has `start_refused` after a refusal, so the line also goes when that machine is offline later (task 7417).
 - **An open card and an open dialog read the list each minute** while a start waits, or while one computer is not ready. So a computer that a person repaired shows. A hidden tab reads nothing.
 - **"No computer can take this now" has the link "Connect a machine".** It opens Integrations, where a person connects or repairs a computer.
-- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later. The button says "Start", as in the dialog of one task (task 7417).
+- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later. The button says "Start", as in the short dialog of one task. The long dialog of one task keeps "Send to agent", because its press writes to an agent that can already work (task 7417).
 - **Tasks of different projects.** One computer can have a folder for only some of them. The dialog then says to ask for each project separately.
 
 ### 21.8 The chat and the MCP
