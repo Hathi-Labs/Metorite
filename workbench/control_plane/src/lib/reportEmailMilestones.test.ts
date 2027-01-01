@@ -78,20 +78,22 @@ describe("the project status report as a message", () => {
       "Milestones belong to one project. Choose a project for this report.",
     ]) {
       const none = { ...BODY, sections: { milestones: { ...PLAN, total: 0, answer, summary: "", milestones: [] } } };
-      expect(reportEmail(none).text).toContain(answer);
-      expect(reportDocument(none).markdown).toContain(answer);
+      for (const said of [reportEmail(none).text, reportEmail(none).html, reportDocument(none).markdown]) {
+        expect(said).toContain(answer);
+        expect(said).not.toMatch(/All clear|Nothing needs attention/i);
+      }
     }
   });
 
   it("cuts a long list in the email and says so, and the file keeps every row", () => {
-    const row = PLAN.holds_up.rows[0];
+    const row = PLAN.changed.rows[0];
     const long: RenderedReport = {
       ...BODY,
       sections: {
         milestones: {
           ...PLAN,
-          holds_up: {
-            ...PLAN.holds_up,
+          changed: {
+            ...PLAN.changed,
             rows: Array.from({ length: 14 }, (_, i) => ({ ...row, title: `Task ${i}` })),
           },
         },
@@ -100,5 +102,20 @@ describe("the project status report as a message", () => {
     expect(reportEmail(long).text).toContain("…and 4 more rows");
     expect(reportEmail(long).text).not.toContain("Task 13");
     expect(reportDocument(long).markdown).toContain("Task 13");
+  });
+
+  it("keeps each row of what holds it up, so the task that a state names stays", () => {
+    const [late, risk] = PLAN.holds_up.rows;
+    const rows = [
+      ...Array.from({ length: 19 }, (_, i) => ({ ...late, title: `Late ${i}` })),
+      { ...risk, title: "The task of the state" },
+    ];
+    const { text } = reportEmail({
+      ...BODY,
+      sections: { milestones: { ...PLAN, holds_up: { ...PLAN.holds_up, rows } } },
+    });
+    expect(text).toContain("The task of the state: Due 28 Jan 2027");
+    for (const r of rows) expect(text).toContain(`${r.title}: `);
+    expect(text).not.toContain("more row");
   });
 });

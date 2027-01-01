@@ -860,7 +860,8 @@ says the state as a word. The chat fences the answer, because it holds titles.
 keeps at least one row. One at risk keeps the task that its state line names.
 The other rows fill the list in its order. With more than 20 such milestones,
 the first ones of the plan get the rows, and the line "And 5 tasks more." counts
-the rest.
+the rest. The email prints each of these rows. Its cap of 10 binds each other
+part.
 
 **Met has one meaning.** It is the state Met of
 `project_management_app.md` §13.10.8, in the answer and in "What changed". A
@@ -886,7 +887,9 @@ edit. The report then draws the classic parts, also when the section stands
 alone in it. A new report with the section gets 422.
 
 **A report that keeps the section** and has no plan prints the answer of the
-server. The app, the email, the download and the chat say the same words.
+server. The app, the email, the download and the chat say the same words. A
+report with this section alone shows them in the empty state, and never under
+"All clear".
 
 **A project with no milestone** draws the four classic panels, and the builder
 ticks only the tile "Milestones". Decision, 2027-01-01: the tick stays, and one

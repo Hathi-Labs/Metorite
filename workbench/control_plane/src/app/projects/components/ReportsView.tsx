@@ -43,6 +43,7 @@ import { displayRowProject } from "../lib/personalTree";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import { personDisplayName } from "@/lib/personName";
 import { usePersonNames } from "../lib/usePersonNames";
@@ -616,7 +617,10 @@ export function RenderedBody({
 
       {noPlan ? <p className="text-xs text-muted-foreground">{noPlan}</p> : null}
 
-      {clear.clear ? (
+      {clear.clear && clear.keys.join() === "milestones" ? (
+        // EM-13a. A report with no plan is not "All clear". The server says why.
+        <EmptyState icon="Diamond" message={clearLine("milestones", sections.milestones)} />
+      ) : clear.clear ? (
         <AllClear
           keys={clear.keys}
           scope={line.split(" · ").find((p) => !p.startsWith("About ")) ?? ""}

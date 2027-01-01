@@ -126,6 +126,28 @@ describe("a project with no milestone", () => {
     expect(words(renderToStaticMarkup(createElement(RenderedBody, { body: alone })))).toContain(answer);
   });
 
+  it("never says All clear for a report that holds only an empty plan", () => {
+    const show = (sections: object) =>
+      words(
+        renderToStaticMarkup(
+          createElement(RenderedBody, {
+            body: { ...body(["milestones"]), sections } as unknown as RenderedReportBody,
+          }),
+        ),
+      );
+    for (const answer of [
+      "This project has no milestone yet.",
+      "Milestones belong to one project. Choose a project for this report.",
+    ]) {
+      const milestones = { ...PLAN, total: 0, answer, milestones: [] };
+      const alone = show({ milestones });
+      expect(alone.split(answer)).toHaveLength(2);
+      expect(alone).not.toMatch(/All clear|Nothing needs attention/);
+      // Each other report keeps its card.
+      expect(show({ milestones, conflicts: { total: 0, rows: [] } })).toContain("All clear");
+    }
+  });
+
   it("stands above the parts on screen, one time, and only with the flag on", () => {
     const page = () =>
       words(renderToStaticMarkup(createElement(RenderedBody, { body: body(["milestones"]) })));

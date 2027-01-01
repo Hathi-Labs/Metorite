@@ -518,10 +518,16 @@ function milestoneParts(plan: MilestoneReportWords, maxRows: number): ReportPart
     items: [],
     notes: plan.summary ? [plan.summary] : [],
   };
-  const part = (lead: string, rows: string[], lines: string[], extra?: string): ReportPart => ({
+  const part = (
+    lead: string,
+    rows: string[],
+    lines: string[],
+    extra?: string,
+    cap: number = maxRows,
+  ): ReportPart => ({
     head: { lead, strong: true, extra },
-    items: rows.slice(0, maxRows),
-    notes: [...moreNote(rows.length, Math.min(rows.length, maxRows), "rows"), ...lines],
+    items: rows.slice(0, cap),
+    notes: [...moreNote(rows.length, Math.min(rows.length, cap), "rows"), ...lines],
   });
   const { holds_up: holds, changed, effort } = plan;
   return [
@@ -535,6 +541,10 @@ function milestoneParts(plan: MilestoneReportWords, maxRows: number): ReportPart
       MILESTONE_PARTS.holds,
       holds.rows.map((t) => `${t.title}: ${t.note} · ${t.milestone_words} · ${t.owner}`),
       holds.lines,
+      undefined,
+      // The server sends 20 rows at most, and the last one can be the task that
+      // a state names. So this part has no second cut.
+      Infinity,
     ),
     part(
       MILESTONE_PARTS.changed,
