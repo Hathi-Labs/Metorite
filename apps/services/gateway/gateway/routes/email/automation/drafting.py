@@ -67,7 +67,6 @@ from gateway.routes.email.core import (
     SIGN_IN_REFUSED,
     BodyFetch,
     SignInRefused,
-    mail_refused,
     _account_scope,
     _assert_account_owner,
     _attachment_summaries,
@@ -82,6 +81,7 @@ from gateway.routes.email.core import (
     _tenant_session,
     body_fetch_times,
     email_memory_scope,
+    mail_refused,
     provider_session,
     router,
     signed_in_provider,
@@ -2619,7 +2619,8 @@ class _PhasedReply:
     """The reply context of ``_compose_assist_run`` in phases, so no session
     is open across the provider, the embed or the model (WS-17 EM-T17 PR-A1,
     ``email_app_master_plan.md`` §17.3.7). The reply draft of the rules job
-    uses it too (``rule_draft.SplitDraft``, §10.4.6).
+    uses it too (``rule_draft.SplitDraft``, §10.4.6), and so does
+    ``POST /email/draft-reply`` (:func:`_draft_reply_context`).
 
     1. Block 1: ``_build_reply_context(..., phased=self)`` reads the target
        row, self, the domains, the files, the thread and the sender examples.
@@ -2703,7 +2704,7 @@ async def _build_reply_context(
     memories and the few-shot examples here, and the voice profile and the
     signature that the caller loads for ``account_id``.
 
-    ``phased`` is for compose-assist and the rules job (EM-T17 PR-A1). The call is then
+    ``phased`` is for compose-assist, the rules job and ``/draft-reply``. The call is then
     block 1 of :class:`_PhasedReply`: it loads the provider in place of the
     hydrate, and it returns before the reads that need the body. With no
     ``phased``, one session runs each step, as before."""
@@ -2821,6 +2822,47 @@ async def _reply_to_list(message_id: str, owner: str, fallback: str) -> list[str
     return [fallback] if fallback else []
 
 
+async def _draft_reply_context(
+    req: DraftReplyRequest, owner: str,
+) -> tuple[dict[str, Any], str, SignatureForms]:
+    """The reply context, the voice and the signature forms of
+    :func:`draft_reply_smart`, by the phases of :class:`_PhasedReply`.
+
+    🔴 EM-T4a-4 slice 4c-3: no session is open across the body fetch or the
+    embed, and none is open when it returns. So the model call holds none.
+    Fence: ``tests/unit/test_email_draft_reply_no_session_r8.py``."""
+    parts = _PhasedReply(req.account_id)
+    async with _tenant_session() as db:
+        await _assert_account_owner(db, req.account_id, owner, level="send")
+        email = await _build_reply_context(
+            db, req.account_id, req.message_id, owner, phased=parts)
+    if email is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    await parts.fetch_and_embed(bound_s=BODY_FETCH_TIMEOUT_S)
+    fetch = parts.fetch
+    if fetch is not None:
+        # Microsoft revokes the old refresh token on use. So the rotated one
+        # is stored before anything below can fail (task 3541, review P1).
+        if fetch.needs_store():
+            try:
+                async with _tenant_session() as db:
+                    await fetch.store(db)
+            except Exception as exc:  # the draft goes on with the fetched body
+                _log.warning("email.draft_body_store_failed",
+                             account_id=req.account_id, error_type=type(exc).__name__)
+        if fetch.refused is not None:
+            # Nothing proves which mail the mailbox holds (task 6066).
+            raise mail_refused(fetch.refused)
+    async with _tenant_session() as db:
+        if parts.row is not None:
+            await parts.read_side(db)
+        # Rank the KB by relevance to THIS message, not recency (3.5).
+        about, forms = await _load_assistant_about(
+            db, req.account_id,
+            query=f"{email.get('subject', '')} {email.get('body', '')}")
+    return email, about, forms
+
+
 @router.post("/draft-reply")
 async def draft_reply_smart(
     req: DraftReplyRequest,
@@ -2829,57 +2871,39 @@ async def draft_reply_smart(
     """Draft a context-aware reply with the orchestrating drafter (memory +
     sales/task-manager). Returns the draft text; optionally also creates a
     provider draft in the user's Drafts."""
-    async with _tenant_session() as db:
-        await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
-        email = await _build_reply_context(
-            db, req.account_id, req.message_id, user.email or "anonymous")
-        if email is None:
-            raise HTTPException(status_code=404, detail="Message not found")
-        # The files of the mail: their text, and the images when a model
-        # that reads them serves the call (``draft_files``).
-        files = await load_draft_files(db, req.message_id, user)
-        email["_files"] = files
-        # Rank the KB by relevance to THIS message, not recency (3.5).
-        about, forms = await _load_assistant_about(
-            db, req.account_id,
-            query=f"{email.get('subject', '')} {email.get('body', '')}")
-        # Synchronous request → keep the orchestration budget under the proxy
-        # timeout (one specialist agent, short timeout). Interactive → the
-        # COMPOSE tier, not the background one. Our code chooses it, and no
-        # stored choice changes it (D-EM-61).
-        try:
-            draft = await _agent_draft_reply(
-                email, about, forms.of("reply"), user.email or "",
-                max_agents=1, agent_timeout=18.0, follow_up=req.follow_up,
-                model=EMAIL_TASK_TIERS["compose"], account_id=req.account_id,
-                interactive_fallback=True, extra_instructions=req.instruction,
-                remember=req.remember,
-            )
-        except HTTPException:
-            # Task 3541, review P1. A failed model raises here, inside this
-            # session. The body fetch above can rotate an Outlook refresh
-            # token in this same session, and the session rolls back on an
-            # exception. Microsoft revokes the old token on use, so a rollback
-            # would cut the mailbox off. So the session commits first.
-            await db.commit()
-            raise
-
-        # Confidence gate (defense-in-depth): if the drafter declined, never
-        # persist or surface a literal "NO_DRAFT" body. (Sync requests default to
-        # ALL_EMAILS so this rarely fires, but keeps the gate consistent.)
-        if _is_no_draft(draft):
-            return {"draft": "", "created": False, "skipped": "low_confidence",
-                    "files_read": files.read_names(), "notices": files.notices()}
-
-        # The signature lives IN the draft body, so the provider draft shows it
-        # upstream (Gmail/Outlook) too — it used to be added only at send time,
-        # leaving synced drafts looking unsigned. Idempotent; send re-signing
-        # dedups against this same text. SG-5b: the form of a reply.
-        draft = _signed_draft(forms, draft, "reply")
-
-    # No session is open from here on (EM-T4a-4 slice 4c-2). The block above
-    # committed a token that the body fetch rotated.
     owner = user.email or "anonymous"
+    email, about, forms = await _draft_reply_context(req, owner)
+    # No session is open from here on (EM-T4a-4 slices 4c-2 and 4c-3).
+    #
+    # The files of the mail: their text, and the images when a model that
+    # reads them serves the call (``draft_files``). Each read has its own
+    # short session.
+    files = await load_draft_files(None, req.message_id, user)
+    email["_files"] = files
+    # Synchronous request → keep the orchestration budget under the proxy
+    # timeout (one specialist agent, short timeout). Interactive → the
+    # COMPOSE tier, not the background one. Our code chooses it, and no
+    # stored choice changes it (D-EM-61).
+    draft = await _agent_draft_reply(
+        email, about, forms.of("reply"), user.email or "",
+        max_agents=1, agent_timeout=18.0, follow_up=req.follow_up,
+        model=EMAIL_TASK_TIERS["compose"], account_id=req.account_id,
+        interactive_fallback=True, extra_instructions=req.instruction,
+        remember=req.remember,
+    )
+
+    # Confidence gate (defense-in-depth): if the drafter declined, never
+    # persist or surface a literal "NO_DRAFT" body. (Sync requests default to
+    # ALL_EMAILS so this rarely fires, but keeps the gate consistent.)
+    if _is_no_draft(draft):
+        return {"draft": "", "created": False, "skipped": "low_confidence",
+                "files_read": files.read_names(), "notices": files.notices()}
+
+    # The signature lives IN the draft body, so the provider draft shows it
+    # upstream (Gmail/Outlook) too — it used to be added only at send time,
+    # leaving synced drafts looking unsigned. Idempotent; send re-signing
+    # dedups against this same text. SG-5b: the form of a reply.
+    draft = _signed_draft(forms, draft, "reply")
     created = False
     kept_draft = False
     # §22 gap 2: the chat finds the draft again by its id and subject.

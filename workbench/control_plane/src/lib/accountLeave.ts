@@ -14,7 +14,8 @@
  * (fix round 1, measured). The page reloads anyway, and the reload is the one
  * reset that misses nothing (`accountSwitch.ts`, rule 3).
  *
- * Listeners today: the state queue of My Day's feed (`lib/shell/feedState.ts`).
+ * Listeners today: the state queue of My Day's feed (`lib/shell/feedState.ts`)
+ * and the lost presses of a quote (`app/crm/lib/quoteNext.ts`).
  * Fence: `accountLeave.test.ts` and `accountSwitchLeave.test.ts`.
  */
 

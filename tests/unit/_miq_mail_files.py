@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -127,8 +128,25 @@ class Mailbox:
     calls: list[str] = field(default_factory=list)
     signed_in: bool = True
     dirty: bool = False
-    #: The sessions of the counted modules that are open now.
-    open_sessions: int = 0
+    #: True in a test that runs two writers at one time. Each check then reads the
+    #: sessions of its own task, because a session of the other writer is no fault.
+    together: bool = False
+    _all: int = 0
+    _own: ContextVar[int] = field(
+        default_factory=lambda: ContextVar("own_sessions", default=0))
+
+    @property
+    def open_sessions(self) -> int:
+        """The sessions of the counted modules that are open now, in all tasks.
+        With ``together``, only the ones of THIS task and of the task that
+        started it."""
+        return self._own.get() if self.together else self._all
+
+    @open_sessions.setter
+    def open_sessions(self, count: int) -> None:
+        step = count - self.open_sessions
+        self._all += step
+        self._own.set(self._own.get() + step)
 
     async def authenticate(self) -> bool:
         assert self.open_sessions == 0, "a session is open across the sign-in"

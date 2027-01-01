@@ -223,6 +223,30 @@ if [ "${wa_link:-off}" = on ]; then
     note "!! aroh-wa-link is on, but wa_link.sh gave no secret. The door of the gateway stays shut."
   fi
 fi
+# Web push (task 7123). The metadata key aroh-web-push is `on` or `off`, and a
+# missing key is OFF. `on` renders the key pair of the VM (web_push.sh), the
+# subject, WEB_PUSH_ENABLED and CALENDAR_REMINDERS. The one tick of the
+# reminders sends each push (gateway/reach/push_channel.py push_on), so one
+# key turns both switches. A failure there never stops the render: both stay
+# off, and a note says so.
+web_push_key="$(md_key instance/attributes/aroh-web-push)" || exit 1
+case "${web_push_key:-off}" in on|off) ;; *) fail "aroh-web-push must be on or off" ;; esac
+web_push=false
+vapid_private=""
+vapid_public=""
+vapid_subject=""
+if [ "${web_push_key:-off}" = on ]; then
+  if vapid_pair="$(bash "$GCP_DIR/web_push.sh" keys)" && [[ "$vapid_pair" =~ ^([A-Za-z0-9_-]{43})\ (B[A-Za-z0-9_-]{86})$ ]]; then
+    vapid_private="${BASH_REMATCH[1]}"
+    vapid_public="${BASH_REMATCH[2]}"
+    vapid_subject="https://app.$base"
+    web_push=true
+    note "aroh-web-push is on: the gateway gets the web push keys of this VM"
+  else
+    note "!! aroh-web-push is on, but web_push.sh gave no key pair. Web push and the calendar reminders stay off."
+  fi
+  unset vapid_pair
+fi
 # The deployment-key arm of the Router (task 5999). The metadata key
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
@@ -749,6 +773,10 @@ declare -A var=(
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"
+  [WEB_PUSH]="${web_push:-false}"
+  [VAPID_PRIVATE_KEY]="${vapid_private:-}"
+  [VAPID_PUBLIC_KEY]="${vapid_public:-}"
+  [VAPID_SUBJECT]="${vapid_subject:-}"
 )
 
 # render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each

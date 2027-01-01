@@ -14121,13 +14121,27 @@ def _quote_state(row: dict[str, Any]) -> str:
     """The subtotal of a quote, or why it has none."""
     if row.get("subtotal") is not None:
         return f"subtotal {_quote_money(row.get('currency'), row['subtotal'])}"
+    if _quote_fixed(row):
+        return ("no product, so no subtotal" if row.get("state") == "empty"
+                else "a product has no price, so no subtotal")
     return ("no product yet, so no subtotal" if row.get("state") == "empty"
             else "a product needs a price, so no subtotal yet")
 
 
+def _quote_fixed(row: dict[str, Any]) -> str:
+    """Why nobody can change this quote now, or an empty text for a draft."""
+    newer = row.get("replaced_by")
+    why = [*(["downloaded"] if row.get("issued_at") else []),
+           *([f"replaced by version {newer.get('version')}"] if isinstance(newer, dict) else [])]
+    return " and ".join(why)
+
+
 def _quote_row(row: dict[str, Any]) -> str:
+    """One quote in words. ⚠️ Only a quote that a member can still change is "a draft"."""
+    fixed = _quote_fixed(row)
+    what = f"{fixed}, so it does not change now" if fixed else "a draft"
     until = f", valid until {_quote_day(row['valid_until'])}" if row.get("valid_until") else ""
-    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, a draft{until}: "
+    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, {what}{until}: "
             f"{_quote_state(row)}")
 
 
@@ -14205,7 +14219,7 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         return _quote_refusal(refused, _QUOTE_NOTHING)
     who = _quote_seen(row.get("name"))
     if look.get("made"):
-        return (f"This request made a draft quote on {who} already, so nothing new was made. "
+        return (f"This request made a quote on {who} already, so nothing new was made. "
                 f"It is {_quote_row(look['made'])} (id={look['made'].get('id')}). The member "
                 "adds another one like it on the deal.")
     draft = look["draft"]
@@ -14250,8 +14264,8 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     if whose != "new":
         there = (f"The deal {who} had a quote of this request already, so nothing new was made."
                  if whose == "old" else f"The quote of this request is on {who}.")
-        alike = ("It is the draft of the card." if _as_shown(made, draft) else
-                 "It is NOT the draft of the card: a price, a day, an address or a line is different. "
+        alike = ("It is the quote of the card." if _as_shown(made, draft) else
+                 "It is NOT the quote of the card: a price, a day, an address or a line is different. "
                  "Tell the member, with the subtotal of this quote.")
         return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."
     tail = (f" Line {missing} needs a price, which a member adds in Products." if missing else "")
