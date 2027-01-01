@@ -22,6 +22,8 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
 * A6. ``invoke._held_connection_read``: give no pin check (``pins = True``).
   ``test_r8_an_installed_app_reads_after_the_approval`` goes red.
 * A7. ``studio_manifest.outside_reads``: count ``mcp`` only. The no-save test goes red.
+* A8. ``invoke._connection_call``: drop ``_api_open``. ``test_r8_each_flag_closes_the_read``
+  and ``test_r8_a_name_of_a_workflow_tool_closes_the_read`` go red.
 
 Without the database every test here SKIPS. A skip is not a pass.
 """
