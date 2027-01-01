@@ -233,7 +233,7 @@ _MH, _KA = "27AAPFU0939F1ZV", "29AAGCB7383J1Z4"
     # One address, or two in one state.
     ({"state_code": "MH"}, {}, "Maharashtra"),
     ({}, {"state_code": "KA"}, "Karnataka"),
-    ({}, {"state_code": "KA", "gstin": _KA}, "Karnataka"),
+    ({}, {"state_code": "KA", "gstin": _KA}, None),
     ({"name": "Asha", "state_code": "KA"}, {"name": "Meena", "state_code": "KA"}, "Karnataka"),
     # The goods go to the buyer in another state.
     ({"state_code": "MH"}, {"state_code": "KA"}, "Karnataka"),

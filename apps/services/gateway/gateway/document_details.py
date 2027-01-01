@@ -224,6 +224,11 @@ class DetailsCorrupt(RuntimeError):
     """The stored value does not have the shape of the details."""
 
 
+class SellerGone(DetailsCorrupt):
+    """The stored value is readable, and the GSTIN that sells has no place in it. An admin
+    can repair it in the form. For each other :class:`DetailsCorrupt` the form is shut."""
+
+
 class DetailsStale(RuntimeError):
     """Another admin saved after the read that this write edits.
     :attr:`current` is what is stored now."""
@@ -556,7 +561,7 @@ async def printable_details(db: Any) -> dict[str, Any]:
     may make a quote, and only an admin reads the bank details on their own."""
     doc = (await read_details(db)).doc
     if _tax_problem(doc) is not None:
-        raise DetailsCorrupt("the GSTIN that sells has no place in the stored details")
+        raise SellerGone("the GSTIN that sells has no place in the stored details")
     premises = [{**one, "state_name": STATE_NAME.get(one["state"], "")}
                 for one in doc["premises"]]
     return {**doc, "premises": premises}

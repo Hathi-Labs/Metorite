@@ -89,10 +89,10 @@ GOOD = (("100.00", "18"), ("50.00", "5"))
 @pytest.mark.parametrize(("lines", "more", "why"), [
     (GOOD, {"off": True}, qt.OFF),
     (GOOD, {"currency": "USD"}, qt.OTHER_CURRENCY),
-    (GOOD, {"seller": None}, qt.NO_SELLER),
+    *[(GOOD, {"seller": x}, qt.NO_SELLER) for x in (None, "", "ka", "97")],
     ((*GOOD, (None, "18")), {}, qt.NEEDS_PRICE),
     ((), {}, qt.NEEDS_PRICE),
-    (GOOD, {"place": None}, qt.NO_PLACE),
+    *[(GOOD, {"place": x}, qt.NO_PLACE) for x in (None, "", "ka", "97")],
     *[(GOOD, {"seller": x, "place": x}, qt.UNION_TERRITORY) for x in ("AN", "CH", "DH", "LA", "LD")],
     ((*GOOD, ("1.00", None)), {}, qt.NO_RATE),
     ((*GOOD, ("0.00", None)), {}, qt.NO_RATE),
@@ -152,13 +152,22 @@ def test_each_gstin_names_its_state_and_97_none() -> None:
     ({"state_code": "MH"}, {"name": "Meena"}, ("8485",), None),
     # A name alone is no address, so the one address settles it.
     ({"name": "Asha"}, {"state_code": "KA"}, ("8485",), "KA"),
-    # A service, or a line with no code, with two states. With one state, each is fine.
+    # ⚠️ A name or a GSTIN on the delivery side alone can be another person.
+    ({}, {"state_code": "KA"}, ("8485",), "KA"),
+    ({}, {"state_code": "KA", "name": "Meena"}, ("8485",), None),
+    ({}, {"state_code": "KA", "gstin": KA}, ("8485",), None),
+    ({"state_code": "MH"}, {"state_code": "KA", "name": "Meena"}, ("8485",), None),
+    ({"name": "Meena"}, {"state_code": "KA", "name": " meena "}, ("8485",), "KA"),
+    # A service, or a line with no code, never settles it: 9954 is work on a building.
+    ({"state_code": "KA"}, {}, ("995411",), None),
+    ({}, {"state_code": "KA"}, ("995411",), None),
     ({"state_code": "MH"}, {"state_code": "KA"}, ("8485",), "KA"),
     ({"state_code": "MH"}, {"state_code": "KA"}, ("8485", "998713"), None),
     ({"state_code": "MH"}, {"state_code": "KA"}, ("8485", None), None),
     ({"state_code": "MH"}, {"state_code": "KA"}, ("",), None),
-    ({"state_code": "MH"}, {"state_code": "MH"}, ("998713", None), "MH"),
-    ({"state_code": "MH"}, {}, ("998713", None), "MH"),
+    ({"state_code": "MH"}, {"state_code": "MH"}, ("998713",), None),
+    ({"state_code": "MH"}, {}, (None,), None),
+    ({"state_code": "MH"}, {"state_code": "MH", "name": "Meena"}, ("8485",), "MH"),
     ({}, {}, ("8485",), None),
 ])
 def test_the_place_of_supply(bill: Any, ship: Any, codes: Any, place: str | None) -> None:

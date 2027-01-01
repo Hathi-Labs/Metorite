@@ -248,7 +248,7 @@ async def test_r8_each_org_prints_its_own_seller(pq, app_engine) -> None:
     for org in (pq.org_a, pq.org_b):
         quote = await _quote(pq, org, _make(pq, org, "crm_deals"),
                              _item(await _product(pq, org, "1250.50")),
-                             ship_to={**blank, "name": "Asha", "state_code": "MH"})
+                             bill_to={**blank, "name": "Asha", "state_code": "MH"})
         said[org] = _text((await _pdf(pq, _member(org), quote)).content)
     a, b = said[pq.org_a], said[pq.org_b]
     for word in ("9 Works Road", "GSTIN 29AAPFU0939F1ZR", "Place of supply", "Tax as applicable"):
@@ -580,7 +580,12 @@ async def test_r8_each_refusal_says_what_to_do_and_sets_nothing(
         await refused(good, 409, "company_details_missing")
     _details(pq, o, {"company": "KiteACCOUNT"})
     await refused(good, 503, "company_details_unread")
-    assert "Ask an admin" in answers[-1] and "Try again" not in answers[-1]
+    assert "Contact support" in answers[-1] and "Try again" not in answers[-1]
+    gone = _company("Kite", "27AAPFU0939F1ZV")
+    gone["tax"].update(mode="gst", seller_gstin="29AAGCB7383J1Z4")
+    _details(pq, o, gone)
+    await refused(good, 503, "company_details_unread")
+    assert "An admin corrects it" in answers[-1] and "29AAGCB" not in answers[-1]
     _details(pq, o, _company("Kite", "27AAPFU0939F1ZV"))
     with monkeypatch.context() as broken:
         broken.setattr(document_details, "_READ_SQL",

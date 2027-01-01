@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple
 
-from gateway.places_data import GSTIN_STATES
+from gateway.places_data import GSTIN_STATES, STATE_NAME
 
 #: The one currency of a GST sum.
 CURRENCY = "INR"
@@ -92,21 +92,23 @@ def place_of_supply(bill: Mapping[str, str], ship: Mapping[str, str],
 
     Goods that go to the buyer are supplied where they arrive (IGST Act, section
     10(1)(a)). Goods that go to another person for the buyer are supplied at the place of
-    the buyer (section 10(1)(b)). Two GSTINs show two persons. ⚠️ Two names alone can be
-    two offices of one buyer, so then there is no place. A service follows section 12 and
-    not the delivery. So with two states, a service or a line with no code gives none."""
+    the buyer (section 10(1)(b)). Two GSTINs in two states show two persons. ⚠️ A name or a
+    GSTIN on the delivery side alone can be another person, so then there is no place.
+
+    ⚠️ **A service gives no place**, also with one address. Work on a building follows the
+    building (section 12(3)), and no field of a quote names it. A line with no code can be
+    a service."""
     if not (_clear(bill) and _clear(ship)):
         return None
-    of_bill, of_ship = bill["state_code"], ship["state_code"]
-    if not of_ship or of_ship == of_bill or not any(bill.values()):
-        # ⚠️ A name alone on the delivery side can be another person in another state.
-        return (of_ship or (None if any(ship.values()) else of_bill)) or None
     if any(not code or code.startswith(_SERVICE) for code in codes):
         return None
-    if ship["gstin"] and bill["gstin"] and ship["gstin"] != bill["gstin"]:
+    of_bill, of_ship = bill["state_code"], ship["state_code"]
+    if of_ship == of_bill or not any(ship.values()):
+        return of_bill or None
+    if bill["gstin"] and ship["gstin"]:
         return of_bill
-    names = {" ".join(x["name"].split()).casefold() for x in (bill, ship)} - {""}
-    return of_ship if len(names) < 2 and ship["gstin"] in ("", bill["gstin"]) else None
+    buyer, taker = (" ".join(x["name"].split()).casefold() for x in (bill, ship))
+    return (of_ship or None) if taker in ("", buyer) and not ship["gstin"] else None
 
 
 def _percent(bp: int, parts: int) -> str:
@@ -124,7 +126,7 @@ def work_out(lines: Sequence[Line], *, currency: str, seller: str | None, place:
         return OFF
     if currency != CURRENCY:
         return OTHER_CURRENCY
-    if seller is None:
+    if seller not in STATE_NAME:
         return NO_SELLER
     groups: dict[int | None, int] = {}
     for line in lines:
@@ -133,7 +135,7 @@ def work_out(lines: Sequence[Line], *, currency: str, seller: str | None, place:
         groups[line.gst_bp] = groups.get(line.gst_bp, 0) + line.amount
     if not groups:
         return NEEDS_PRICE
-    if place is None:
+    if place not in STATE_NAME:
         return NO_PLACE
     if seller == place and place in UTGST:
         return UNION_TERRITORY

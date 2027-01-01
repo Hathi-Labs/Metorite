@@ -92,6 +92,7 @@ from gateway import pdf_render
 from gateway.document_details import (
     DetailsCorrupt,
     FieldSpec,
+    SellerGone,
     clean_field,
     details_allowed,
     printable_details,
@@ -186,11 +187,14 @@ EMPTY_TEXT = "This quote has no products. Add one and save, then download the qu
 DETAILS_OFF_TEXT = ("Your organization does not have the company details yet, and a quote needs "
                     "them. So no quote can be downloaded now.")
 NO_COMPANY_TEXT = ("The company details have no legal name, and a quote needs it. An admin adds "
-                   "it in Settings, under Company details.")
+                   "it in Settings, Organization, Company details.")
 DETAILS_UNREAD_TEXT = "We could not read your company details. Nothing was downloaded. Try again."
-#: A stored value with a fault. A second try gives the same answer.
-DETAILS_CORRUPT_TEXT = ("Your company details have a fault, so nothing was downloaded. Ask an admin to "
-                        "check them in Settings, Organization, Company details.")
+#: The form opens, and an admin can repair it there.
+SELLER_GONE_TEXT = ("The GSTIN that sells has no address in your company details. Nothing was "
+                    "downloaded. An admin corrects it in Settings, Organization, Company details.")
+#: The form does not open for these, and a second try gives the same answer.
+DETAILS_CORRUPT_TEXT = ("This version of Metorite cannot read your company details. Nothing was "
+                        "downloaded. Contact support.")
 
 
 # ── The bodies ──────────────────────────────────────────────────────────────
@@ -1090,8 +1094,10 @@ async def _company(db: Any) -> dict[str, Any]:
     except Exception as exc:
         # The text of a database fault can hold the stored value.
         _log.warning("crm.quotes.details_unread", error=type(exc).__name__)
-        raise _refused(503, "company_details_unread", DETAILS_CORRUPT_TEXT if isinstance(
-            exc, DetailsCorrupt) else DETAILS_UNREAD_TEXT) from None
+        said = (SELLER_GONE_TEXT if isinstance(exc, SellerGone)
+                else DETAILS_CORRUPT_TEXT if isinstance(exc, DetailsCorrupt)
+                else DETAILS_UNREAD_TEXT)
+        raise _refused(503, "company_details_unread", said) from None
     if not details["company"]["legal_name"]:
         raise _refused(409, "company_details_missing", NO_COMPANY_TEXT)
     return details

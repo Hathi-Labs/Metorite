@@ -1223,7 +1223,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-6 | 7299 | The tax sums, in the four slices below. The audit of 2027-01-01 cut them | HIGH, R8 | ◐ |
 | 10g-6a | 7507 | A line keeps the GST rate of its product. No sum | HIGH, migration, R8 | ◐ built 2027-01-01 on branch `quote-rate-4a245644`, dark |
 | 10g-6b | 7508 | The tax rule alone, with 20 quotes counted by hand, and the cases that give no sum. After OI-6b-4 (task 7493) | HIGH (money) | ◐ built 2027-01-01 on branch `quote-tax-rule-81b10714`, dark |
-| 10g-6c | 7509 | The quote keeps the state of the seller and the place of supply, never the GSTIN of the seller. Flag `CRM_QUOTE_TAX_ORGS` | HIGH, migration, R8 | 🔴 |
+| 10g-6c | 7509 | The quote keeps the state of the seller and the place of supply, never the GSTIN of the seller. Flag `CRM_QUOTE_TAX_ORGS`. Read "Before 10g-6c" below | HIGH, migration, R8 | 🔴 |
 | 10g-6d | 7510 | The screen, the PDF, the chat and the CSV show one tax and one total | HIGH, R8 | 🔴 |
 
 #### The number of a printed or sent version
@@ -1369,6 +1369,15 @@ Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
   7. The migration runs two times, and an INSERT of old code works (`test_r8_the_column_of_the_rate_runs_again_and_takes_an_old_insert`).
   8. The screen names each rate (`components/recordQuotes.live.test.tsx`).
 
+#### Before 10g-6c
+The reviewer of 10g-6b gave these points. Each one can give a wrong tax.
+1. The list of quotes reads `_SUM_KEYS`. Add `gst_bp`, or each quote in the list says `no_rate`.
+2. The place depends on the two addresses and on the codes of the lines. Work it out again at each save, next version and copy.
+3. An old process can save a new address and leave the old stored place. Keep a mark that the stored states fit this state of the quote, and give no sum when it does not.
+4. The PDF reads the seller of today. Give no sum when the state of that GSTIN is not the stored state. Print the stored place.
+5. "The member turned the sum off" needs its own column.
+6. A null place does not say why. The page of one quote can read the addresses and give the detail. The list says only that it has no tax.
+
 #### The tax rule (10g-6b, as built)
 Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. Only the place of supply on the PDF uses it now. No screen shows a tax sum before 10g-6d.
 
@@ -1381,10 +1390,16 @@ Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. Onl
 
 The two ways can differ by one paisa. For 3,703.62 at 18%, CGST and SGST give 666.66, and IGST gives 666.65. Both are correct. A quote is no tax invoice, so the rounding is a choice of this spec. The owner can change it.
 
-**The place of supply** is point 3 of OI-6b-4 (`organization_identity.md` §4a). In three more cases the quote names no place:
-- A state does not agree with its GSTIN, or the GSTIN has the code 97.
+**The place of supply.** `place_of_supply` is the one place of this rule. The page prints its answer too.
+- One address, or two in one state: that state.
+- Two states, and the goods go to the buyer: the state of the delivery address. The delivery address then has no GSTIN, and no name or the name of the invoice address.
+- Two states with a GSTIN on each address: the state of the invoice address. The goods go to another person for the buyer.
+
+In each other case the quote names no place:
+- A line is a service (SAC 99), or it has no code. ⚠️ This is also so with one address. Work on a building, a room or a rent follows the building (IGST Act, section 12(3)), and no field of a quote names it. An accountant can confirm the services that follow the buyer.
+- The delivery address has a name or a GSTIN that the invoice address does not have, and the invoice address has no state or another state.
 - An address has text and no state.
-- The two addresses have two states, and a line is a service (SAC 99) or has no code. A service follows section 12 of the IGST Act, and not the delivery.
+- A GSTIN has the code 97, or an address with a GSTIN has no state or another state.
 
 **No sum, and the reason.** `work_out` gives the first reason that is true. The quote then says "Tax as applicable".
 
@@ -1392,14 +1407,14 @@ The two ways can differ by one paisa. For 3,703.62 at 18%, CGST and SGST give 66
 |---|---|
 | `off` | A member turned the sum off, for example for an SEZ buyer |
 | `other_currency` | The currency is not INR |
-| `no_seller` | GST is off, or the GSTIN that sells names no state |
+| `no_seller` | GST is off, or the GSTIN that sells names no known state |
 | `needs_price` | A product has no price, or the quote has no product |
-| `no_place` | The quote does not settle the place of supply |
+| `no_place` | The quote does not settle the place of supply, for example because a line is a service |
 | `union_territory` | The sale is inside one union territory with UTGST. The owner did not confirm its words |
 | `no_rate` | A line has no GST rate |
 | `old_rate` | A line has 12% or 28%. The GST Council removed most uses of both in September 2025. An accountant confirms them first |
 
-- **Limits.** An accountant did not check this rule. The code cannot see an SEZ buyer, so a member turns the sum off (10g-6c). Cess has no place in it.
+- **Limits.** An accountant did not check this rule. The code cannot see these cases, and a member then turns the sum off (10g-6c): a buyer or a seller in an SEZ, and a supply with reverse charge. Cess has no place in it. Two GSTINs of one PAN count as two persons.
 - **Fences:** `test_crm_quote_tax.py` with the 20 quotes of `_crm_quote_tax_sums.py`, counted by hand, `test_crm_quote_document.py` for the page, and `test_no_float_is_in_the_money_code`.
 
 **Verify with** the scratch databases up.
