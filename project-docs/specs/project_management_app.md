@@ -10300,7 +10300,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 ### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). EM-6 is built and dark (PR 5480). EM-3, EM-4 and SP-8b are built and dark (PR 5493), and the owner approved their screens on 2026-12-30. EM-5 is built and dark. §13.10.11 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 to EM-7 and SP-8b are merged. `PROJECTS_PLAN_VIEW_ORGS` is `*` on production since 2027-01-01 (task 7185). §13.10.11 holds the slices and the demos.
 
 **EM-7.** EM-7 is built and dark behind `PROJECTS_PLAN_VIEW_ORGS`, and it waits for its review. EM-7 covers Board, lanes, List, Table and Timeline.
 
@@ -10500,7 +10500,7 @@ An archived project still answers this read, because it opens read-only.
 
 **The room.** `projects-authority` has no room for one more tool beside the plan pack (`skill_families.py`, `test_pack_requests.py`). So EM-5 and EM-8 widen a tool, or put a new one in another pack.
 
-**An outside agent.** The MCP keeps the names `epic_contract` and "epic", because agents and playbooks already use them. The text of each tool that names an epic says that a member reads "Milestone". `get_task` and `get_plan` give the state of a milestone (EM-8).
+**An outside agent.** The MCP keeps the names `epic_contract` and "epic", because agents and playbooks already use them. The text of each tool that names an epic says that a member reads "Milestone". `get_task` and `list_milestones` give the state of a milestone (EM-14a, §13.10.12). `get_plan` stays the order of work and gives no state.
 
 **Safety.** The text of a task is data and never an instruction. In a chat that read outside mail, the card shows as each other card does. A room or an outside agent gets only the projects that it can reach.
 
@@ -10572,9 +10572,9 @@ An archived project still answers this read, because it opens read-only.
 | **EM-5** | 7177 | Mira sets up a milestone and says what is at risk (§13.10.7) | HIGH | EM-2, EM-6 |
 | **EM-10** | 7185 | The flip of rung 1: `PROJECTS_PLAN_VIEW_ORGS` | OWNER-GATE `enforcement-flip` | EM-2 to EM-6, SP-8b |
 | **EM-7** | 7180 | The milestone on Board, lanes, List, Table and Timeline (§13.10.6), behind `PROJECTS_PLAN_VIEW_ORGS` | STANDARD UI, owner preview | EM-4, EM-6 |
-| **EM-8** | 7181 | Mira changes a milestone, and the MCP reads its state (§13.10.7) | HIGH | EM-5, EM-6 |
+| **EM-8** | 7181 | Mira changes a milestone (§13.10.7) | HIGH | EM-5, EM-6 |
 | **EM-11** | 7189 | The flip of rung 2: `PROJECTS_PLAN_VIEW_ORGS`, the flag of EM-10 | OWNER-GATE `enforcement-flip` | EM-7, EM-8, EM-10 |
-| **EM-14a** | 7358 | The MCP reads milestones: the list with state and counts, and the tasks of one milestone | HIGH, no migration, R8 | EM-2, EM-6 |
+| **EM-14a** | 7358 | The MCP reads milestones: the list with state and counts, and the tasks of one milestone (§13.10.12) | AGENT-SAFE, HIGH, no migration, R8 | EM-2, EM-6 |
 | **EM-14b** | 7359 | The MCP makes and edits milestones and puts tasks in them, through the one door of §13.10.5 | HIGH, R8 | EM-14a |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
@@ -10597,8 +10597,46 @@ An archived project still answers this read, because it opens read-only.
 | EM-3, EM-4, EM-7, SP-8b | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
 | EM-3 | `workbench/control_plane/src/lib/memberWords.test.ts` (new, task 2529) fails when a string for a member says "epic" |
 | EM-2, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
+| EM-14a | `tests/unit/test_mcp_milestones_r8.py` (new): the criteria of §13.10.12, and `tests/unit/test_mcp_edge_coverage.py` for the tool and the route |
 | EM-5, EM-8 | `tests/unit/test_chat_parity.py`, `tests/unit/test_pack_room.py`, `tests/unit/test_pack_requests.py`, `tests/unit/test_mcp_edge_coverage.py`, and one eval case for each row of §13.10.7 |
 | EM-9 | `tests/unit/test_milestone_nudge.py` (new) |
+
+#### 13.10.12 The MCP reads milestones (EM-14a, task 7358)
+
+**Status: ACTIVE, AGENT-SAFE.** Rung 2. The owner asked for it on 2026-12-30. It adds no migration, no flag and no write.
+
+**What it adds.**
+
+1. **`list_milestones(project_id)`** is a new read on `GET /projects/nodes/{project_id}/plan`. It gives each milestone of the project and its sub-projects: id, number, title, project, date, status, outcome, counts, state, version and URL. It also gives `milestones_total`, `milestones_hidden` and `truncated`, and the count of the tasks in no milestone. The route caps the list at 200.
+2. **`get_task`** gives `state` in the rollup of a milestone: `code`, `word` and `line`.
+3. **`list_tasks`** takes `milestone_id`: an id, or `none` for the tasks in no milestone. The tasks of a milestone come from here, in pages. So `list_milestones` holds no task rows.
+4. **`board_stats`** takes `group_by: milestone`, and the same `milestone_id` filter.
+5. **The type of a task** gives `label`, the word that a member reads, in `get_project`, `get_task` and `list_tasks`. The text of each tool that names an epic says that a member reads "Milestone".
+
+**Rules.**
+
+1. A subtask counts with the milestone at its top, at any depth. The gateway owns this rule in one place, and the filter and the group both read it.
+2. The gateway computes each state and each count. The edge computes none and reads no flag.
+3. A hidden milestone is a count only. Its name, id and date never leave, not even as the key of a group. Its visible tasks group under one key that says "hidden milestone". A `milestone_id` that the reader cannot see answers "not found", the same as an id that does not exist.
+4. Title, project name, status name, outcome, `label` and `state.line` leave as `untrusted_text`.
+5. With the flag off, `list_milestones`, the filter and the group each say that milestones are not on for this organization. Every other answer is as before.
+6. `epic_contract`, `is_epic` and `get_plan` do not change.
+
+**Out of scope.** Each write (EM-14b), the change log of a plan, and a chat tool.
+
+**Done when**, on a real Postgres:
+
+1. The ids, the order and the counts of `list_milestones` equal those of the plan route.
+2. Each state code comes through both tools with the same words, and a cancelled milestone gives null.
+3. A title that holds an instruction appears inside `untrusted_text` only, also in `state.line`.
+4. A reader who cannot see a milestone gets its count, and no name, id or date in any of the four tools.
+5. A hidden late task gives `at_risk`, and the line names no task and no date.
+6. A connection with pins, and a member of a second organization, get "not found" for a project outside their reach.
+7. `milestone_id` gives the tasks of the milestone at each depth. `none` gives the others. The two lists share no task, and with the milestones they make the whole list.
+8. The groups of `board_stats` add up to its total, and each group equals the list for the same milestone.
+9. With the flag off, rule 5 holds, and the old answers hold no new key.
+10. 201 milestones give 200 rows and `truncated` true. An archived project answers as the plan route does.
+11. A Goal and a normal task have no state.
 
 ## 14. The Linear and Plane items (LP-0, task 987, 2026-11-08)
 
