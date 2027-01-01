@@ -269,6 +269,53 @@ describe("createUndoRunner — one step at a time, the toast included", () => {
     expect(h.stack).toEqual({ past: [older], future: [newest] });
   });
 
+  it("drops a step that was refused for good, both ways, and keeps the others", async () => {
+    const older = entry("older");
+    const spent = { ...entry("spent"), spent: () => true };
+    const back = host(record(record(EMPTY_UNDO, older), spent));
+    await createUndoRunner(back.host).undo();
+    expect(back.stack).toEqual({ past: [older], future: [] });
+
+    const forward = host({ past: [older], future: [spent] });
+    await createUndoRunner(forward.host).redo();
+    expect(forward.stack).toEqual({ past: [older], future: [] });
+  });
+
+  it("the toast of an older entry runs it in place and leaves the stack", async () => {
+    const older = { ...entry("older"), undo: vi.fn() };
+    const newest = entry("newest");
+    const start = record(record(EMPTY_UNDO, older), newest);
+    const h = host(start);
+    await createUndoRunner(h.host).undoEntry(older);
+    expect(older.undo).toHaveBeenCalledTimes(1);
+    expect(h.stack).toBe(start);
+  });
+
+  it("the toast of an entry that Ctrl+Z undid already does nothing", async () => {
+    const done = { ...entry("done"), undo: vi.fn() };
+    const h = host({ past: [], future: [done] });
+    await createUndoRunner(h.host).undoEntry(done);
+    expect(done.undo).not.toHaveBeenCalled();
+  });
+
+  it("a step that throws puts the stack back and rejects to the caller", async () => {
+    const bad = { ...entry("bad"), undo: () => Promise.reject(new Error("offline")) };
+    const start = record(EMPTY_UNDO, bad);
+    const h = host(start);
+    await expect(createUndoRunner(h.host).undoEntry(bad)).rejects.toThrow("offline");
+    expect(h.stack).toBe(start);
+    expect(h.busy).toEqual([true, false]);
+  });
+
+  it("stepBackTo picks the step for each case", () => {
+    const a = entry("a");
+    const b = entry("b");
+    const stack = { past: [a, b], future: [] };
+    expect(stepBackTo(stack, b)).toEqual({ entry: b, stack: { past: [a], future: [b] } });
+    expect(stepBackTo(stack, a)).toEqual({ entry: a, stack });
+    expect(stepBackTo({ past: [a], future: [b] }, b)).toBeNull();
+  });
+
   const failing = (label: string) => {
     let fail = () => {};
     const io = () => new Promise<void>((_ok, no) => { fail = () => no(new Error("busy")); });
@@ -333,51 +380,4 @@ describe("createUndoRunner — one step at a time, the toast included", () => {
       expect(h.stack).toEqual(EMPTY_UNDO);
     });
   }
-
-  it("drops a step that was refused for good, both ways, and keeps the others", async () => {
-    const older = entry("older");
-    const spent = { ...entry("spent"), spent: () => true };
-    const back = host(record(record(EMPTY_UNDO, older), spent));
-    await createUndoRunner(back.host).undo();
-    expect(back.stack).toEqual({ past: [older], future: [] });
-
-    const forward = host({ past: [older], future: [spent] });
-    await createUndoRunner(forward.host).redo();
-    expect(forward.stack).toEqual({ past: [older], future: [] });
-  });
-
-  it("the toast of an older entry runs it in place and leaves the stack", async () => {
-    const older = { ...entry("older"), undo: vi.fn() };
-    const newest = entry("newest");
-    const start = record(record(EMPTY_UNDO, older), newest);
-    const h = host(start);
-    await createUndoRunner(h.host).undoEntry(older);
-    expect(older.undo).toHaveBeenCalledTimes(1);
-    expect(h.stack).toBe(start);
-  });
-
-  it("the toast of an entry that Ctrl+Z undid already does nothing", async () => {
-    const done = { ...entry("done"), undo: vi.fn() };
-    const h = host({ past: [], future: [done] });
-    await createUndoRunner(h.host).undoEntry(done);
-    expect(done.undo).not.toHaveBeenCalled();
-  });
-
-  it("a step that throws puts the stack back and rejects to the caller", async () => {
-    const bad = { ...entry("bad"), undo: () => Promise.reject(new Error("offline")) };
-    const start = record(EMPTY_UNDO, bad);
-    const h = host(start);
-    await expect(createUndoRunner(h.host).undoEntry(bad)).rejects.toThrow("offline");
-    expect(h.stack).toBe(start);
-    expect(h.busy).toEqual([true, false]);
-  });
-
-  it("stepBackTo picks the step for each case", () => {
-    const a = entry("a");
-    const b = entry("b");
-    const stack = { past: [a, b], future: [] };
-    expect(stepBackTo(stack, b)).toEqual({ entry: b, stack: { past: [a], future: [b] } });
-    expect(stepBackTo(stack, a)).toEqual({ entry: a, stack });
-    expect(stepBackTo({ past: [a], future: [b] }, b)).toBeNull();
-  });
 });
