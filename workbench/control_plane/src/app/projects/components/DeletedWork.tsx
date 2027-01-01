@@ -165,10 +165,10 @@ export function DeletedListView({
                 onClick={() => onOpen(row)}
                 className="flex min-h-11 w-full min-w-0 flex-col gap-0.5 px-4 py-2.5 text-left tech-transition hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
               >
-                <span className="flex w-full min-w-0 items-center gap-2">
+                <span className="flex w-full min-w-0 items-baseline gap-2">
                   <Badge className="shrink-0">{row.kind === "project" ? "Project" : "Task"}</Badge>
                   {row.ref ? <span className="shrink-0 text-xs text-muted-foreground">{row.ref}</span> : null}
-                  <span className="min-w-0 truncate text-sm font-medium text-foreground">{deletedName(row)}</span>
+                  <span className="min-w-0 break-words text-sm font-medium text-foreground">{deletedName(row)}</span>
                 </span>
                 <span className="w-full break-words text-xs text-muted-foreground">
                   {deletedLine(row)}
