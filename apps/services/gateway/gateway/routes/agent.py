@@ -1253,21 +1253,27 @@ def _registry_tenant() -> str | None:
     return org or None
 
 
-def _agents_file_owner(organization_id: str | None) -> bool:
-    """True when *organization_id* owns the deployment ``agents.json``.
+def _agents_file_org() -> str | None:
+    """The one org that owns the deployment ``agents.json``, or ``None``.
 
     Task 2956. Only a registry operator org could write the file
     (``_require_registry_operator``), so its entries are data of that org.
     The file has one owner only when ``AGENT_REGISTRY_ORGS`` names exactly
-    one org. With ``*``, with several orgs or with none, no org owns it, and
-    no tenant reads or imports it (fail closed).
+    one org. With ``*``, with several orgs or with none, no org owns it
+    (fail closed).
+    """
+    allowed = _registry_orgs()
+    return next(iter(allowed)) if len(allowed) == 1 and "*" not in allowed else None
+
+
+def _agents_file_owner(organization_id: str | None) -> bool:
+    """True when *organization_id* owns the deployment ``agents.json``.
+
+    No other tenant reads or imports the file (task 2956).
     """
     if not organization_id:
         return False
-    allowed = _registry_orgs()
-    return len(allowed) == 1 and "*" not in allowed and (
-        organization_id.strip().lower() in allowed
-    )
+    return organization_id.strip().lower() == _agents_file_org()
 
 
 _FILE_NOT_SERVED_LOGGED = False
@@ -7669,6 +7675,12 @@ async def receive_webhook(
        a matching ``webhook_routes`` entry.
     3. Dispatch to the MAF executor (the sole agent execution runtime; the
        Copilot SDK is used only for self-mutation containers).
+
+    **The organization of the run** (task 6833). Both routing tables belong to
+    the deployment, so the run is of the one org that owns ``agents.json``
+    (:func:`_agents_file_org`). With no such org, no agent starts. The org
+    never comes from the event (R5), because the signature proves a shared
+    secret and not a tenant.
     """
     verify_webhook_signature(source, await request.body(), x_cc_signature)
 
@@ -7723,6 +7735,21 @@ async def receive_webhook(
             "known_routes": [f"{s}/{et}" for s, et in _WEBHOOK_ROUTES],
         }
 
+    org = _agents_file_org()
+    if org is None:
+        _log.warning(
+            "webhook.no_organization",
+            source=source,
+            event_type=event.event_type,
+            agent=agent_name,
+        )
+        return {
+            "status": "no_organization",
+            "source": source,
+            "event_type": event.event_type,
+            "workflow_runs": workflow_runs,
+        }
+
     run_id = str(uuid.uuid4())
 
     # MAF is the sole agent execution runtime (Copilot SDK is mutation-only).
@@ -7734,6 +7761,7 @@ async def receive_webhook(
                 agent_name,
                 _webhook_run_payload(source, event.event_type, event.payload),
                 run_id=run_id,
+                organization_id=org,
             )
         except Exception as exc:  # noqa: BLE001
             _log.error(

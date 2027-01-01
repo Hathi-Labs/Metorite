@@ -33,6 +33,9 @@ A's address onto a task of a finished project of their own.
 * M10. ``personal.led_projects_for`` drops ``closed``. ``test_a_project_i_lead_*``.
 * M11. ``tree.portfolio_counts_sql`` drops the clause. ``test_the_home_*``.
 
+* M12. ``tasks._task_scope`` drops the ``on_lists`` arm.
+  ``test_the_task_read_takes_the_rule_only_on_request``.
+
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass.
 """
 from __future__ import annotations
@@ -533,6 +536,24 @@ async def test_the_project_and_the_archive_still_show_the_work(armed):
     filed = await _call(armed, A, "GET", "/projects/tasks", scope="mine",
                         archived_only="true", page_size=100)
     assert _keys(armed, filed["rows"]) == {"filed"}
+
+
+@pytest.mark.parametrize("state", ["done", "stopped"])
+async def test_the_task_read_takes_the_rule_only_on_request(armed, state):
+    """Task 7243. ``on_lists`` is the word of the MCP ``my_work``. Without it
+    the read by assignee keeps its answer, because a board sends that too."""
+    async def read(**more: Any) -> tuple[set[str], int]:
+        body = await _call(armed, A, "GET", "/projects/tasks", assignee=A,
+                           page_size=100, **more)
+        return _keys(armed, body["rows"]), body["total"]
+
+    every = WEB_A | (REST_A - {"own"}) | {"finished"}
+    assert await read(on_lists="true") == (every, len(every))
+    await _state(armed, armed.n.web, state)
+    # `web` and its child `sub` are off the lists. The finished task stays.
+    left = (REST_A - {"own"}) | {"finished"}
+    assert await read(on_lists="true") == (left, len(left))
+    assert await read() == (every, len(every))
 
 
 async def test_the_answer_of_the_act_holds_the_count_and_the_state_before(armed):

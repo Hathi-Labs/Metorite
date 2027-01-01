@@ -342,6 +342,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                         "who changed the project Acme North last week?",
                         "who archived this project?", "who changed the project lead?",
                         "show the project history of Website Relaunch"),
+    # WS-39 LOG-6: deleted work sits beside it.
+    "find_deleted_work": ("who deleted the Launch project?", "who deleted the task Steel order?",
+                          "who deleted my task?", "find the deleted tasks of last week"),
     "post_project_update": ("post a project update: the vendor slipped a week",),
     "delete_project_update": ("remove my last project update",),
     # WS-39 TPL-1a: the project templates of the organization.
@@ -672,6 +675,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),
     "unlink_whatsapp_group": ("unlink the WhatsApp group Dispatch",),
+    # -- whatsapp-answers: what Mira answers in a linked group (task 6764) --
+    "whatsapp_answers": ("does Mira answer in the WhatsApp group Dispatch?",),
+    "set_whatsapp_answers": ("let Mira answer in the WhatsApp group Dispatch",),
+    "pause_whatsapp_answers": ("pause Mira in every WhatsApp group",),
+    "whatsapp_people": ("who is in the WhatsApp group Dispatch?",),
+    "say_who_is": ("approve the guest in the WhatsApp group Dispatch",),
     # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
     "show_map": ("show our customers on a map", "sales by state for this quarter",
                  "where are our customer sites?"),
@@ -878,6 +887,8 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # LOG-1: a question about a thing in a project, or of one, is no history of it.
     ("who created the task in the Launch project?", ("projects",)),
     ("who created the project report?", ("projects-reports",)),
+    ("who deleted the deal for the Acme project?", ()),
+    ("who deleted the comment on the task?", ("projects",)),
     ("who created the project template?", ("projects-structure",)),
     ("who created the project Launch report?", ()),
     ("who created the deal for the Acme project?", ()),
@@ -904,7 +915,7 @@ def _chosen(words: str) -> tuple[str, ...]:
     # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
     # MAPS-1b-i: and with the one that MAPS_ORGS hides.
     return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
-                                              tp.WA_GROUPS_PACK},
+                                              tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK},
                      base_tools=BASE).slugs
 
 

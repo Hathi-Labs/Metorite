@@ -59,6 +59,7 @@ from gateway.routes.projects.authority import (
     refuse_removed,
     removed_among,
 )
+from gateway.routes.projects.change_log import lookup_allowed
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
@@ -771,6 +772,10 @@ async def get_tree(
     # dark org gets no key, and so the answer that it got before.
     if history_allowed(getattr(user, "organization_id", None)):
         facts = {**facts, "history": True}
+    # LOG-7 (§3.8a.10): the key opens the section "Deleted work". Each member gets
+    # it, and the route says who may read.
+    if lookup_allowed(getattr(user, "organization_id", None)):
+        facts = {**facts, "deleted_lookup": True}
     # WS-64 PJM-2 and PJM-3: `members_on`, and `scope` for a person who can see
     # each project. Empty with the flag off.
     return {"rows": roots, "total": len(nodes), "personal": personal_roots, **facts}

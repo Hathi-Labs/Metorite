@@ -676,6 +676,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.reminder_loop_skipped", error=str(exc))
 
+    # Start the card push loop (gateway/reach/card_push.py; spec
+    # proactive_reach.md §19.1, NDG-5). Every 60 s it sends the interrupt cards of
+    # My Day by web push. Dark by default: with REACH_CARD_PUSH_ORGS empty, a tick
+    # runs no statement. Fence: test_reach_card_push_r8.py.
+    try:
+        from gateway.reach.card_push import start_card_push_loop
+        _log.info("gateway.card_push_loop", started=await start_card_push_loop())
+    except Exception as exc:
+        _log.warning("gateway.card_push_loop_skipped", error=str(exc))
+
     # Start the shared job worker (gateway/jobs/worker.py; reference
     # docs/job_queue.md, WS-BRIEF BR-1a). Every 15 s it claims and runs the
     # due jobs of each org. Dark by default: with JOB_QUEUE off it starts no
@@ -716,6 +726,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import member_action_prune as _member_action_prune  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
+    try:
+        # The year of the change log of projects registers its prune hook at import
+        # (WS-39 LOG-8, gateway/change_log_prune.py). Its own try, as above.
+        from gateway import change_log_prune as _change_log_prune  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.change_log_prune_skipped", error=type(exc).__name__)
     try:
         # The retention of the work log of agent sessions registers its prune
         # hook at import (SRV-5a, gateway/agent_log_prune.py). Its own try.
@@ -1126,6 +1142,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.reminders.loop import stop_reminder_loop
         await stop_reminder_loop()
+    except Exception:
+        pass
+
+    # Stop the card push loop and wait for a send in progress.
+    try:
+        from gateway.reach.card_push import stop_card_push_loop
+        await stop_card_push_loop()
     except Exception:
         pass
 

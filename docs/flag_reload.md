@@ -2158,7 +2158,7 @@ reload applies a change. A place comes from the table of the gateway, and
 nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`). One
 flip opens the chat and the screens, so the owner preview shows both.
 
-`MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
+`MAPS_ROUTE_ORGS` turns on the road route of a Studio screen, and the chat tool `map_route` (STU-MAPS MAPS-2
 D1, task 6250). For each listed org that also has the tiles on, `POST
 /maps/route` answers. The shell read says `studio_maps_route: true` when
 `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` hold the org too. `*` lists every org,
@@ -2170,7 +2170,9 @@ openrouteservice (HeiGIT), a third party. So the flip is owner-only, and the
 privacy notice names the processor first.
 
 The key of the router, `MAPS_ORS_API_KEY`, is not a per-org list. It goes to the
-box through the secrets drop (`app-env`), and a change needs a restart.
+box through the secrets drop (`app-env`), and a change needs a restart. On Aroh,
+do not flip this flag by hand. The render writes `*` when Secret Manager holds a good
+key, and else an empty list (`deploy/gcp/MAP_ROUTES.md`).
 
 `MCP_CALL_PACE_ORGS` sets the pace of the chat's calls to each MCP server
 (`chat_connected_systems.md` §3.5, task 7193). For each listed org, at most 4
@@ -2527,6 +2529,14 @@ SQL, and the screens keep the controls of today. Its one reader is
 call and needs no other flag. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`, task 6580).
 
+`PROJECTS_DELETED_LOOKUP_ORGS` opens the lookup of deleted work
+(`project_management_app.md` §3.8a.9, LOG-6). For each listed org, an admin
+finds a deleted project or task, and reads who deleted it and how it was. `*`
+lists every org, and the default is empty. Empty means that `GET /projects/deleted`
+and `GET /projects/deleted/{kind}/{item_id}` answer 404. Its one reader is
+`gateway.routes.projects.change_log.lookup_allowed`. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
@@ -2606,8 +2616,18 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
 
-`REACH_LINK_ORGS` puts the link of each item in a Reach message
-(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+`REACH_CARD_PUSH_ORGS` gives the interrupt cards of each listed org a web push
+(`proactive_reach.md` §19.1, NDG-5, task 7007). `*` lists every org, and the
+default is empty. Its one reader is `gateway.reach.flags.card_push_allowed`. The
+loop of `reach/card_push.py` asks it on each tick, and the send asks it again. So
+a reload applies at once, and a row that waits after a flip back sends nothing.
+The first pass of a member after the flip sends nothing, and so does the first
+pass after two days with no pass. The flip stays
+OWNER-GATE (`enforcement-flip`), for each org.
+
+`REACH_LINK_ORGS` puts the link of each item in a Reach message, and a last line
+that names the words LATER and FEWER (`proactive_reach.md` §9.4 and §20.9, WN-4).
+Empty, the default, keeps the text of before.
 Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
 message, so a reload applies at once. The flip stays OWNER-GATE
 (`enforcement-flip`).

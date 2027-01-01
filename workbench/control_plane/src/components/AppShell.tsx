@@ -46,6 +46,7 @@ import { runBadge } from "@/lib/runActivity";
 import { bindIdentity } from "@/lib/dataCache";
 import { isChromeless, visibleSections } from "@/lib/nav";
 import AccessGate from "@/components/AccessGate";
+import AccountLeaveQuestion from "@/components/AccountLeaveQuestion";
 import AccountStateBanner from "@/components/AccountStateBanner";
 import CreditNotice from "@/components/CreditNotice";
 import WelcomeDialog from "@/components/WelcomeDialog";
@@ -375,6 +376,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <SubtaskPromptHost />
       {/* OB-16c: the plain panel before the page of a provider. Any app may ask. */}
       <ConsentPanelHost />
+      {/* Task 7249: unsaved text asks before a switch of the account or a sign-out. */}
+      <AccountLeaveQuestion />
       {/* Live recording dock — on a phone it sits above the bottom nav (and
           above the Focus pill when both are up), so the menu bar never clips it. */}
       <RecordingDock />

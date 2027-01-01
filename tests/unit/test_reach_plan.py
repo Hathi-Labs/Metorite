@@ -155,7 +155,8 @@ class TestThePushRules:
 def test_the_push_adds_no_session_site():
     """R5 (WS-66 RE-9b): the plan step takes the loop's own session, and the
     send step opens its sessions in ``reach/outbox.py`` only. The push channel
-    opens none, the loop keeps its two, and ``push/`` keeps its five."""
+    opens none, the loop keeps its two, and ``push/`` keeps its six: NDG-5
+    added the read of the members with a device."""
     import ast
     from pathlib import Path
 
@@ -180,7 +181,7 @@ def test_the_push_adds_no_session_site():
 
     assert sites("reach/push_channel.py") == 0
     assert sites("reminders/loop.py") == 2
-    assert sum(sites(f"push/{f.name}") for f in (gw / "push").glob("*.py")) == 5
+    assert sum(sites(f"push/{f.name}") for f in (gw / "push").glob("*.py")) == 6
     # The channel reaches the network through the one sender only.
     assert not names("reach/push_channel.py") & {"outbound_guard", "acb_common.db", "httpx"}
 

@@ -206,11 +206,14 @@ paying org past its grace. The owner accepted the same for `tier-embed`
 (`work_plan.md` §6, row A2). A gate that skips an absorbed card changes the
 money gate, so only the owner can choose it.
 
-For that org, the pass gives up with `OutOfCredits`, as the built job does.
-The mark and the dedupe key (`summary:<session_id>:<through>`) stay. So the
-seed does not try those rows again, and no retry storm starts. The chat gets
-no title, no topic and no digest until a new typed row comes, and the org has
-credits.
+For that org, the pass gives up with `OutOfCredits`. Its mark and its dedupe key
+(`summary:<session_id>:<through>`) stay. So the seed does not try those rows
+again, and no retry storm starts. The chat gets no title, no topic and no digest
+until a new typed row comes, and the org has credits.
+
+The built summary job differs since task 7289. After a 402 it puts its earlier
+mark back and makes no request for that org for 15 minutes. A later pass then
+makes the summary, with no new typed row.
 
 **The test.** A Console test asserts that a served call on the hidden tier
 writes one usage row with `billed_credits` 0, and no `credit_ledger` row. A

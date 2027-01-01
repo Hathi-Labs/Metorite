@@ -260,7 +260,7 @@ export function dropRefusal(
 ): string | null {
   // A task the server has archived is read-only history; the board should
   // never be dragging one, but a stale row is not impossible.
-  if (task?.archived_at) return "This task is archived — unarchive it first.";
+  if (task?.archived_at) return "This task is archived — restore it first.";
 
   const REASONS: Record<string, string> = {
     assignee:

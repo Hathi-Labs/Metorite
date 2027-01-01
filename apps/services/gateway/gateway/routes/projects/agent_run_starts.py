@@ -136,7 +136,7 @@ from acb_common.brand import branded
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway import agent_places
-from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, words
+from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, setup_step, words
 from gateway.routes.projects import agent_runs
 from gateway.routes.projects.agent_runs import (
     _HOLDER_SQL,
@@ -278,9 +278,9 @@ _COLUMNS_SQL = (
 _INSERT_SQL = (
     "INSERT INTO pm_agent_run_starts AS s"
     " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state,"
-    "  reason)"
+    "  reason, agent_picked)"
     " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :me, :by, CAST(:seat AS uuid),"
-    "         :agent, :kind, 'waiting', CAST(:reason AS text))"
+    "         :agent, :kind, 'waiting', CAST(:reason AS text), :picked)"
     f" RETURNING {_COLUMNS_SQL}"
 )
 
@@ -406,15 +406,23 @@ async def ready_target(user: UserContext, task_ids: Sequence[str],
 
 
 def seat_uses(seen: Mapping[str, Any],
-              agents: Mapping[str, frozenset[str]]) -> dict[str, agent_places.SeatUse]:
+              agents: Mapping[str, frozenset[str]], *,
+              ready: bool = False) -> dict[str, agent_places.SeatUse]:
     """What ``agent_places.make_places`` reads of each own machine with a
     Foreman. *seen* is of ``box_health.own_seats``, and *agents* is of
     :func:`seat_agents`. ``agent_left`` is the word of :func:`pick_agent`, the
     rule that gives a start order its CLI. A report with no list of CLIs says
-    nothing, so nothing is left."""
+    nothing, so nothing is left. With *ready* (``FORGE_READY_ORGS``, task 7041),
+    it is the word of :func:`setup_step`, which counts only a CLI that can take a
+    task."""
+    def left(clis: Sequence[Mapping[str, Any]] | None) -> str | None:
+        if clis is None:
+            return None
+        return setup_step(clis) if ready else pick_agent(None, clis)[1] or None
+
     return {cid: agent_places.SeatUse(
                 s.seen, agents.get(cid, frozenset()), s.projects,
-                None if s.agents is None else pick_agent(None, s.agents)[1] or None,
+                left(s.agents),
                 silent=s.silent, clis=s.agents)
             for cid, s in seen.items()}
 
@@ -437,7 +445,7 @@ async def _place_left(db: Any, me: str, seat: str, target: Target) -> dict[str, 
         if facts and seat in others else {}
     place = agent_places.make_places(
         rows, {}, now, ready=target,
-        seats=seat_uses({cid: f.own for cid, f in facts.items()}, agents)).get(seat)
+        seats=seat_uses({cid: f.own for cid, f in facts.items()}, agents, ready=True)).get(seat)
     if place is None:
         raise HTTPException(status_code=422, detail=NOT_OWN_CONNECTION)
     return place.get("left")
@@ -524,16 +532,19 @@ async def skips_prompt(db: Any, run: Any, payload: StartIn, *, on: bool) -> bool
 
 async def write_order(db: Any, *, on: bool, run_id: str, task_id: str, me: str,
                       seat: str, agent: str | None,
-                      kind: str = "work", reason: str | None = None) -> dict[str, Any] | None:
+                      kind: str = "work", reason: str | None = None,
+                      picked: bool = False) -> dict[str, Any] | None:
     """Write the order of a new run in *db*, the transaction of the run. An
     error rolls back both. ``None`` and no write when *on* is false. *kind*
     is a word of §4.4. A member start writes ``work``. *reason* is a closed
-    word: only the recover step writes one here (:data:`RESTARTED`)."""
+    word: only the recover step writes one here (:data:`RESTARTED`). *picked* says
+    that no person named *agent*."""
     if not on:
         return None
     row = (await db.execute(text(_INSERT_SQL), {
         "rid": run_id, "tid": task_id, "me": me, "by": ORDERED_BY_MEMBER,
         "seat": seat, "agent": agent, "kind": kind, "reason": reason,
+        "picked": picked,
     })).fetchone()
     return start_out(row)
 
@@ -795,7 +806,8 @@ _OPEN_STATES_SQL = ", ".join(f"'{s}'" for s in OPEN_STATES)
 #: kind. An answer order takes the seat and the CLI from here, never from a
 #: request body. FORGE-6b reads the state and the kind.
 _LAST_ORDER_SQL = (
-    "SELECT s.seat_connection_id, s.agent, s.state, s.kind FROM pm_agent_run_starts s"
+    "SELECT s.seat_connection_id, s.agent, s.state, s.kind, s.agent_picked"
+    " FROM pm_agent_run_starts s"
     " WHERE s.run_id = CAST(:rid AS uuid)"
     " ORDER BY s.made_at DESC, s.id LIMIT 1"
 )
@@ -806,9 +818,10 @@ _LAST_ORDER_SQL = (
 #: gets no second one, and the answer gets no 500.
 _ANSWER_INSERT_SQL = (
     "INSERT INTO pm_agent_run_starts AS s"
-    " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state)"
+    " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state,"
+    "  agent_picked)"
     " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :me, :by, CAST(:seat AS uuid),"
-    "         :agent, :kind, 'waiting')"
+    "         :agent, :kind, 'waiting', :picked)"
     f" ON CONFLICT (run_id) WHERE state IN ({_OPEN_STATES_SQL}) DO NOTHING"
     " RETURNING s.id"
 )
@@ -905,7 +918,7 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
     made =(await db.execute(text(_ANSWER_INSERT_SQL), {
         "rid": rid, "tid": str(run.task_id), "me": _member(user),
         "by": ORDERED_BY_MEMBER, "seat": str(last.seat_connection_id),
-        "agent": last.agent, "kind": KIND_ANSWER,
+        "agent": last.agent, "kind": KIND_ANSWER, "picked": last.agent_picked,
     })).fetchone()
     if made is None:
         _log.info("forge.answer_order_skipped", run_id=rid, reason="open_order")
@@ -1102,8 +1115,12 @@ async def _hand_over(db: Any, run: Any, *, seat: str, via: str, agent: str | Non
         "rid": new, "tid": tid, "actor": run.member_email,
         "content": json.dumps({"body": f"{HANDOFF_MARKER} {rid}", "system": True}),
     })
+    # Task 7487. The new order copies the CLI of the newest order. It copies the
+    # mark too, so a CLI that no person named never reads as a named one.
+    last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": rid})).fetchone()
+    picked = agent is not None and last is not None and last.agent == agent and last.agent_picked
     await write_order(db, on=True, run_id=new, task_id=tid, me=run.member_email,
-                      seat=seat, agent=agent, kind=kind, reason=reason)
+                      seat=seat, agent=agent, kind=kind, reason=reason, picked=picked)
     return new
 
 
@@ -1283,7 +1300,8 @@ _TAKEABLE_SQL = (
 )
 
 _CANDIDATES_SQL = (
-    f"SELECT s.id, s.task_id, s.agent, {_TASK_BUSY_SQL} AS busy FROM pm_agent_run_starts s"
+    "SELECT s.id, s.task_id, s.agent, s.agent_picked,"
+    f" {_TASK_BUSY_SQL} AS busy FROM pm_agent_run_starts s"
     " JOIN pm_agent_runs r ON r.id = s.run_id"
     f" WHERE {_TAKEABLE_SQL}"
     f" ORDER BY s.made_at, s.id LIMIT {TAKE_READ_MAX}"
@@ -1291,7 +1309,8 @@ _CANDIDATES_SQL = (
 
 #: The take (§4.5, lock 3). It tests the whole rule again and locks the order
 #: and its run. ``SKIP LOCKED``: a second sync, or a claim that is in flight,
-#: gives no row and no wait.
+#: gives no row and no wait. ``agent_picked`` says that no person named the CLI
+#: (task 7346). The two reads of ``s`` see the row of before this take.
 _TAKE_SQL = (
     "WITH pick AS ("
     "SELECT s.id FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
@@ -1300,7 +1319,8 @@ _TAKE_SQL = (
     " FOR NO KEY UPDATE OF s, r SKIP LOCKED)"
     " UPDATE pm_agent_run_starts AS s SET state = 'taken', taken_at = now(),"
     f" lease_until = now() + interval '{TAKE_LEASE_S} seconds',"
-    " taken_by_instance = :instance, agent = :agent, folder = :folder, reason = NULL"
+    " taken_by_instance = :instance, agent = :agent, folder = :folder, reason = NULL,"
+    " agent_picked = (s.agent IS NULL OR s.agent_picked)"
     " FROM pick WHERE s.id = pick.id"
     " RETURNING s.id, s.run_id, s.task_id, s.kind"
 )
@@ -1469,7 +1489,9 @@ async def _take_orders(
 
     FORGE-READY (§21.7). With *ready*, ``agent_place_ready.place_ready`` tests
     the report of this sync, so an order waits with the code that the list and
-    the press give."""
+    the press give. An order can hold the CLI of an earlier take: its lease ended,
+    or it goes on with the work of another order. When no person named that CLI and
+    it is not ready, this take picks again (tasks 7346 and 7487)."""
     out: list[dict[str, Any]] = []
     found = (await db.execute(text(_CANDIDATES_SQL), {**keys, "live": list(live)})
              ).fetchall() if room > 0 else []
@@ -1488,9 +1510,10 @@ async def _take_orders(
         if project is None:
             continue
         if ready:
-            verdict = place_ready(
-                Machine(clis=agents, projects={f["project_id"] for f in folders}),
-                (project,), row.agent)
+            machine = Machine(clis=agents, projects={f["project_id"] for f in folders})
+            verdict = place_ready(machine, (project,), row.agent)
+            if verdict.cli is None and row.agent_picked:
+                verdict = place_ready(machine, (project,))
             agent, why = verdict.cli, verdict.code
         else:
             agent, why = pick_agent(row.agent, agents)

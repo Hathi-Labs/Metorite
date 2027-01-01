@@ -38,6 +38,8 @@ from typing import Any
 import pytest
 import structlog
 from acb_common.settings import Settings, get_settings
+from acb_llm import decide_policy
+from acb_llm.routed import RoutedRefusal
 from gateway.crm_sync import digest as dg
 from gateway.crm_sync import note_labels as nl
 from gateway.crm_sync import scheduler
@@ -68,10 +70,12 @@ def _clean(monkeypatch):
         monkeypatch.setenv(name, "")
     get_settings.cache_clear()
     scheduler._digesting.clear()
+    decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA].clear()
     yield
     monkeypatch.undo()
     get_settings.cache_clear()
     scheduler._digesting.clear()
+    decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA].clear()
 
 
 def _listed(monkeypatch, orgs: str = ORG) -> None:
@@ -671,6 +675,10 @@ def _step_fakes(monkeypatch, *, member: str | None = MEMBER, left: str | None = 
     async def failed(_org, _week, rid):
         state["failed"].append(rid)
 
+    async def give_back(_org, _week):
+        state["tries"] -= 1
+        return state["tries"]
+
     import gateway.routes.crm.field_sql as field_sql
 
     monkeypatch.setattr(field_sql, "crm_zone", crm_zone)
@@ -682,6 +690,7 @@ def _step_fakes(monkeypatch, *, member: str | None = MEMBER, left: str | None = 
     monkeypatch.setattr(dg, "_complete", complete)
     monkeypatch.setattr(dg, "_store", store)
     monkeypatch.setattr(dg, "_failed", failed)
+    monkeypatch.setattr(dg, "return_try", give_back)
     return state
 
 
@@ -764,6 +773,45 @@ class TestTheStep:
         monkeypatch.setattr(dg, "_complete", broken)
         got = await dg.digest_after_run(ORG, now=NOW)
         assert got.reason == "no_answer" and got.requests == 1 and state["tries"] == 1
+
+    @pytest.mark.parametrize(("status", "reason", "tries", "paused"), [
+        (402, "no_credits", 0, True),
+        (403, "no_answer", 1, False),
+        (429, "no_answer", 1, False),
+        (503, "no_answer", 1, False),
+    ])
+    async def test_only_a_refusal_for_credits_gives_the_try_back(
+            self, monkeypatch, status, reason, tries, paused):
+        """Task 7289: a 402 is free and pauses the jobs of this org only."""
+        state = _step_fakes(monkeypatch)
+
+        async def refused(_messages):
+            state["calls"].append(1)
+            raise RoutedRefusal(status, "no")
+
+        monkeypatch.setattr(dg, "_complete", refused)
+        got = await dg.digest_after_run(ORG, now=NOW)
+        assert (got.reason, got.requests, got.tries, state["tries"]) == (reason, 1, tries, tries)
+        area = decide_policy.JOBS_AREA
+        assert decide_policy.cooling(ORG, area=area) is paused
+        assert not decide_policy.cooling(OTHER, area=area)
+        assert not decide_policy.cooling(ORG), "a feature of a person never waits for it"
+
+    async def test_a_paused_org_sends_no_request_and_counts_no_try(self, monkeypatch):
+        state = _step_fakes(monkeypatch)
+        decide_policy.start_cooldown(ORG, area=decide_policy.JOBS_AREA)
+        got = await dg.digest_after_run(ORG, now=NOW)
+        assert got.reason == "no_credits" and got.requests == 0
+        assert state["calls"] == [] and state["tries"] == 0
+
+    async def test_the_pause_of_a_mail_feature_does_not_stop_the_digest(self, monkeypatch):
+        _step_fakes(monkeypatch)
+        decide_policy.start_cooldown(ORG)
+        try:
+            got = await dg.digest_after_run(ORG, now=NOW)
+        finally:
+            decide_policy.COOLDOWN_UNTIL.pop(ORG, None)
+        assert got.reason == "stored"
 
     async def test_no_numbers_send_no_request(self, monkeypatch):
         state = _step_fakes(monkeypatch)
