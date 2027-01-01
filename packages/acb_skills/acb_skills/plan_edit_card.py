@@ -208,6 +208,12 @@ def clean_plan_form(form: Any) -> dict[str, Any]:
     keys = {t["key"] for t in rows}
     if any(set(t["after"]) - keys for t in rows):
         raise bad
+    from acb_skills.hidden_text import holds_hidden
+
+    if holds_hidden([form["project"], milestones, tasks]):
+        # Task 7477: the answer sends the texts back, so the form can show no sign
+        # in the place of a hidden character. The plain card shows it.
+        raise bad
     return {"kind": PLAN, "project": form["project"], "contract": form["contract"],
             "milestones": milestones, "tasks": tasks}
 
