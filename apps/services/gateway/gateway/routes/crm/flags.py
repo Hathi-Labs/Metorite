@@ -1168,6 +1168,26 @@ def quotes_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_quote_tax_orgs() -> frozenset[str]:
+    """The organization ids whose quotes keep their tax (CRX 10g-6c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_quote_tax_orgs or ""))
+
+
+def quote_tax_allowed(organization_id: str | None) -> bool:
+    """True when a write of a quote of this org keeps the state that sells and the place of
+    supply (CRX 10g-6c, task 7509).
+
+    It needs the quotes (:func:`quotes_allowed`) AND a place on ``CRM_QUOTE_TAX_ORGS``, or
+    ``*`` there. Only a write asks it. A quote that has a tax keeps it after a flip back,
+    until the next save. It reads the settings and nothing else, so a SIGHUP reload applies
+    a flip (``docs/flag_reload.md``)."""
+    if not quotes_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_quote_tax_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_recycle_bin_orgs() -> frozenset[str]:
     """The organization ids with a Recycle bin (CRX 6d). Empty means none."""
     return _parse_orgs(str(get_settings().crm_recycle_bin_orgs or ""))

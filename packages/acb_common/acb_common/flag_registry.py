@@ -1841,6 +1841,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_quote_tax_orgs` (CRX rung 10g-6c, task 7509, 2027-01-01) lists the
+    # organization ids whose quotes keep the state that sells and the place of supply
+    # (`crm_complete.md` 10g), in the grammar of `crm_orgs`. An org needs a place on
+    # `crm_quotes_orgs` too, and a tax sum also needs `org_document_details_orgs` with
+    # GST on. Default empty means NO organization (fail closed): the columns stay NULL,
+    # and no answer holds `tax`. Only a write of a quote reads it. The one reader is
+    # `gateway.routes.crm.flags.quote_tax_allowed`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). A wrong tax costs a customer money, so an
+    # accountant checks the rule before the flip, and a flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_quote_tax_r8.py.
+    crm_quote_tax_orgs: str = ""
+
     # `crm_quotes_orgs` (CRX rung 10g-1, task 7089, 2026-12-30) lists the
     # organization ids whose members make a quote on a deal (`crm_complete.md`
     # 10g), in the grammar of `crm_orgs`. An org needs a place on

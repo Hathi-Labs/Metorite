@@ -1375,6 +1375,16 @@ so a reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`. The owner approves the flip first (D218). Name organizations,
 and do not write `*`. A company that still makes its quotes in Odoo stays off.
 
+`CRM_QUOTE_TAX_ORGS` makes each quote keep the state that sells and the place of supply
+(`crm_complete.md` §16, slice 10g-6c). The org must also be on `CRM_QUOTES_ORGS`. A tax
+sum needs GST on in the company details too (`ORG_DOCUMENT_DETAILS_ORGS`). Then the
+answer of a quote holds `tax`. `*` lists every org, and the default is empty.
+⚠️ Only a write of a quote reads it. A quote that was there before the flip gets its tax
+at its next save. After a flip back, a quote keeps its tax until its next save.
+
+Its one reader is `gateway.routes.crm.flags.quote_tax_allowed`. A reload applies a
+change. The flip is `enforcement-flip`, and an accountant checks the tax rule first.
+
 `CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
 §12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
 CRM admin puts it back in CRM settings. `*` lists every org, and the default is

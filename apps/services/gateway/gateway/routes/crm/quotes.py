@@ -48,6 +48,11 @@ its quote, and a printed version never gives its number again. :func:`quote_pdf`
 the page out with no lock. Then it locks the quote, checks that nobody changed it, commits,
 and only then sends the first byte.
 
+**The tax** (10g-6c, task 7509). Behind ``CRM_QUOTE_TAX_ORGS`` each write keeps the state that
+sells and the place of supply, and ``quote_tax.py`` works the sum out from them. So a later
+change of the GST settings changes no quote, and its download is then 409
+``quote_tax_changed``. ⚠️ The two states count only while ``tax_at`` is ``updated_at``.
+
 **When a version is read-only** (10g-5, task 7298). A version is read-only when somebody
 downloaded it (``issued_at``), or when a newer version takes its place (``replaces_id`` of
 that one). :func:`_still_draft` is the one check. A save and a delete are then 409, and so
@@ -90,6 +95,7 @@ from fastapi import Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from gateway import pdf_render
 from gateway.document_details import (
+    CHARGE_GST,
     DetailsCorrupt,
     FieldSpec,
     SellerGone,
@@ -99,7 +105,7 @@ from gateway.document_details import (
     usual_validity_days,
 )
 from gateway.file_headers import type_guard
-from gateway.routes.crm import flags, prices, quote_document, quote_money
+from gateway.routes.crm import flags, prices, quote_document, quote_money, quote_tax
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CRM_QUOTES,
@@ -170,6 +176,10 @@ NOT_SHOWN_TEXT = ("A price, a detail, a day or the deal changed after this quote
 DAYS_TEXT = "A quote ends on its own date or later."
 QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
 DISCOUNT_TEXT = "A discount above 10% needs an admin. Ask one to save this quote."
+TAX_MOVED_TEXT = ("The GST settings of the company changed after the last save of this quote. "
+                  "Save the quote again, and check its tax. Then download it.")
+TAX_FIXED_TEXT = ("The GST settings of the company changed after this version was made, and this "
+                  "version does not change. Make the next version, or open the newest one.")
 NO_TODAY_TEXT = ("This product has no price today in the currency of the quote. "
                  "Add one in Products.")
 LINE_GONE_TEXT = "This line is not in the quote now. Read the quote again."
@@ -264,8 +274,9 @@ class QuoteIn(BaseModel):
 
 
 class QuoteSave(BaseModel):
-    """The body of a save: the whole quote. No key has a default, so a client that
-    forgets one is a 422 and wipes nothing. The currency never changes."""
+    """The body of a save: the whole quote. A client that forgets a key is a 422 and wipes
+    nothing. The currency never changes. ``tax_off`` turns the tax sum off (CRX 10g-6c).
+    A client of before does not know it, so a body without it keeps the stored answer."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -275,6 +286,7 @@ class QuoteSave(BaseModel):
     bill_to: PartyIn
     ship_to: PartyIn
     lines: list[LineIn]
+    tax_off: StrictBool | None = None
 
 
 class QuoteDownload(BaseModel):
@@ -427,10 +439,10 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 
 #: What a sum needs of an item, and the rest of a line.
 _SUM_KEYS = ("'kind', l.kind, 'qty', CAST(l.qty * 1000 AS bigint), "
-             "'price_minor', l.price_minor, 'discount_bp', l.discount_bp")
+             "'price_minor', l.price_minor, 'discount_bp', l.discount_bp, 'gst_bp', l.gst_bp")
 _LINE_KEYS = (_SUM_KEYS + ", 'id', l.id, 'product_id', l.product_id, 'sku', l.sku, "
               "'name', l.name, 'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
-              "'price_id', l.price_id, 'price_day', l.price_day, 'gst_bp', l.gst_bp")
+              "'price_id', l.price_id, 'price_day', l.price_day")
 
 
 def _select(fields: str, keys: str, only: str = "") -> str:
@@ -440,6 +452,8 @@ def _select(fields: str, keys: str, only: str = "") -> str:
         "(SELECT jsonb_build_object('id', n.id, 'version', n.version) FROM crm_quotes n "
         "WHERE n.organization_id = q.organization_id AND n.replaces_id = q.id "
         "ORDER BY n.version DESC LIMIT 1) AS replaced_by, "
+        "q.tax_seller_state, q.tax_place_state, q.tax_off, "
+        "COALESCE(q.tax_at = q.updated_at, false) AS tax_fits, "
         f"q.valid_until, q.issued_at, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
         f"COALESCE((SELECT jsonb_agg(jsonb_build_object({keys}) ORDER BY l.position) "
         "FROM crm_quote_lines l WHERE l.organization_id = q.organization_id "
@@ -455,17 +469,24 @@ _LIST_SQL = _select("", _SUM_KEYS, _ITEMS)
 _COPY_SQL = _select("q.bill_to, q.ship_to, ", _SUM_KEYS, _ITEMS)
 _INSERT_SQL = (
     "INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, replaces_id, currency, "
-    "quote_date, valid_until, bill_to, ship_to, created_by, updated_by) VALUES "
+    "quote_date, valid_until, bill_to, ship_to, created_by, updated_by, "
+    "tax_seller_state, tax_place_state, tax_off, tax_at) VALUES "
     "(CAST(:org AS uuid), CAST(:deal AS uuid), CAST(:key AS uuid), :version, "
     "CAST(:replaces AS uuid), :currency, "
     "CAST(:day AS date), CAST(:until AS date), CAST(:bill AS jsonb), CAST(:ship AS jsonb), "
-    ":who, :who) ON CONFLICT ON CONSTRAINT crm_quotes_one_idem DO NOTHING RETURNING id"
+    # ``updated_at`` has the default ``now()``, so the two times agree.
+    ":who, :who, CAST(:tax_seller AS text), CAST(:tax_place AS text), :tax_off, "
+    "CASE WHEN CAST(:tax_on AS boolean) THEN now() END) ON CONFLICT ON CONSTRAINT crm_quotes_one_idem DO NOTHING RETURNING id"
 )
-#: The new time is always later than the old one, so a stale save never agrees.
+#: The new time is always later than the old one, so a stale save never agrees. ``tax_at``
+#: gets the same time, or NULL off ``CRM_QUOTE_TAX_ORGS``. The clock runs one time only.
 _UPDATE_SQL = (
     "UPDATE crm_quotes SET quote_date = CAST(:day AS date), valid_until = CAST(:until AS date), "
     "bill_to = CAST(:bill AS jsonb), ship_to = CAST(:ship AS jsonb), updated_by = :who, "
-    "updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond') "
+    "tax_seller_state = CAST(:tax_seller AS text), tax_place_state = CAST(:tax_place AS text), "
+    "tax_off = :tax_off, (updated_at, tax_at) = (SELECT t.at, "
+    "CASE WHEN CAST(:tax_on AS boolean) THEN t.at END FROM (SELECT GREATEST(clock_timestamp(), "
+    "crm_quotes.updated_at + interval '1 microsecond') AS at) t) "
     f"WHERE {_MINE} AND id = CAST(:id AS uuid)"
 )
 #: The first download only. A later one keeps the time.
@@ -633,6 +654,73 @@ async def forget(
         {"org": org or _org(), "ids": [str(i) for i in record_ids]})
 
 
+# ── The tax (CRX 10g-6c) ────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _TaxKept:
+    """What a quote keeps for its tax. ``on`` is false off ``CRM_QUOTE_TAX_ORGS``. The quote
+    then has no tax in its answer, and ``off`` is the one thing that it keeps."""
+
+    on: bool
+    seller: str | None
+    place: str | None
+    off: bool
+
+    def args(self) -> dict[str, Any]:
+        return {"tax_on": self.on, "tax_seller": self.seller, "tax_place": self.place,
+                "tax_off": self.off}
+
+
+def _selling_state(details: Mapping[str, Any]) -> str | None:
+    """The state of the GSTIN that sells, or None while GST is off."""
+    tax = details["tax"]
+    return quote_tax.seller_state(tax["seller_gstin"]) if tax["mode"] == CHARGE_GST else None
+
+
+async def _seller_now(db: Any) -> str | None:
+    """The state that sells now, for a write of a quote. It never raises: with a fault the
+    quote has no tax sum, and it still saves. The log names the class of the fault only."""
+    if not flags.quote_tax_allowed(_org()) or not details_allowed(_org()):
+        return None
+    try:
+        async with db.begin_nested():
+            return _selling_state(await printable_details(db))
+    except Exception as exc:
+        _log.warning("crm.quotes.seller_unread", error=type(exc).__name__)
+        return None
+
+
+def _tax_kept(seller: str | None, bill: Mapping[str, str], ship: Mapping[str, str],
+              lines: Iterable[_Line], *, off: bool) -> _TaxKept:
+    """The tax of a write with these addresses and lines. Each write works it out again."""
+    if not flags.quote_tax_allowed(_org()):
+        return _TaxKept(False, None, None, off)
+    codes = [x.hsn_sac for x in lines if x.kind == "item"]
+    return _TaxKept(True, seller, quote_tax.place_of_supply(bill, ship, codes), off)
+
+
+def _tax_out(kept: _TaxKept, currency: str, items: Sequence[_Line],
+             amounts: Sequence[int | None]) -> dict[str, Any]:
+    """``{"tax": …}`` for an answer, or nothing with no tax on record. ``reason`` is null, or
+    it says why there is no sum (``quote_tax.REASONS``). This is the one caller of the rule,
+    so the list, the quote, the draft and the copy have one total."""
+    if not kept.on:
+        return {}
+    got = quote_tax.work_out(
+        [quote_tax.Line(n, x.gst_bp) for x, n in zip(items, amounts, strict=True)],
+        currency=currency, seller=kept.seller, place=kept.place, off=kept.off)
+    out: dict[str, Any] = {"seller_state": kept.seller, "place_state": kept.place,
+                           "off": kept.off, "reason": None, "rows": [], "amount": None,
+                           "total": None}
+    if isinstance(got, str):
+        return {"tax": {**out, "reason": got}}
+    rows = [{"name": x.name, "rate": x.rate, "value": _money(x.value),
+             "amount": _money(x.amount)} for x in got.rows]
+    return {"tax": {**out, "rows": rows, "amount": _money(sum(x.amount for x in got.rows)),
+                    "total": _money(got.total)}}
+
+
 # ── The answers ─────────────────────────────────────────────────────────────
 
 
@@ -667,6 +755,9 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
         "state": sums.state, "subtotal": _money(sums.subtotal), "item_count": len(items),
         "created_by": row.created_by, "created_at": wire(row.created_at),
         "updated_by": row.updated_by, "updated_at": wire(row.updated_at),
+        # ⚠️ Old code can save a new address and keep the old states. Then they do not fit.
+        **_tax_out(_TaxKept(bool(row.tax_fits), row.tax_seller_state, row.tax_place_state,
+                            bool(row.tax_off)), row.currency, items, sums.lines),
     }
     if lines:
         for key in ("bill_to", "ship_to"):
@@ -684,7 +775,7 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
 
 async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date | None,
                      bill: dict[str, Any], ship: dict[str, Any],
-                     lines: Sequence[_Line]) -> dict[str, Any]:
+                     lines: Sequence[_Line], tax: _TaxKept) -> dict[str, Any]:
     """The quote that a create would make now, as the chat card shows it (CRX 10g-4).
 
     ``seen`` is the hash of all of it, with the two addresses. No line id, ``price_id`` or
@@ -702,6 +793,7 @@ async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date |
         "bill_to": {k: bill.get(k, "") for k in _PARTY},
         "ship_to": {k: ship.get(k, "") for k in _PARTY},
         "state": sums.state, "subtotal": _money(sums.subtotal),
+        **_tax_out(tax, currency, items, sums.lines),
         "lines": [{k: v for k, v in _line_out(x, amounts.get(x.id)).items()
                    if k not in ("id", "price_id", "price_day")} for x in lines],
     }
@@ -716,7 +808,8 @@ _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_dat
                "updated_by", "updated_at")
 _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
                    "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp")
-COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY))
+COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY),
+               "tax", "total")
 COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
 #: Quotes read at a time. 25 quotes hold at most 2,500 lines.
 COPY_PAGE = 25
@@ -748,7 +841,8 @@ async def copy_pages(
             out = quote_out(row, lines=False)
             parties = [from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)]
             page.append([*(out[k] for k in _QUOTE_KEYS),
-                         *(p.get(k, "") for p in parties for k in _PARTY)])
+                         *(p.get(k, "") for p in parties for k in _PARTY),
+                         *((out.get("tax") or {}).get(k) for k in ("amount", "total"))])
         yield page
         if len(rows) < COPY_PAGE:
             return
@@ -832,8 +926,9 @@ async def create_quote(
             _check_size(lines)
             until = (body.valid_until if "valid_until" in body.model_fields_set
                      else await _usual_end(db, day))
+            tax = _tax_kept(await _seller_now(db), bill, ship, lines, off=False)
             if look or body.seen is not None:
-                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines)
+                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines, tax)
                 if look:
                     response.status_code = 200
                     return {"made": None, "draft": draft}
@@ -842,7 +937,7 @@ async def create_quote(
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
-                "who": actor(user).lower(), "replaces": None})).scalar()
+                "who": actor(user).lower(), "replaces": None, **tax.args()})).scalar()
         if made is None and (old is None or str(old.deal_id) != found):
             raise _refused(409, "idem_key_used", "This key made a quote of another deal. "
                            "Send a new key.", "idem_key")
@@ -886,7 +981,10 @@ async def save_quote(
         lines = await _fill(db, user, row.currency, checked, body.lines,
                             {x.id: x for x in _stored(row)})
         _check_size(lines)
+        tax = _tax_kept(await _seller_now(db), bill, ship, lines,
+                        off=bool(row.tax_off) if body.tax_off is None else body.tax_off)
         await db.execute(text(_UPDATE_SQL), {
+            **tax.args(),
             "org": _org(), "id": str(row.id), "day": body.quote_date, "until": body.valid_until,
             "bill": json.dumps(bill), "ship": json.dumps(ship), "who": actor(user).lower()})
         await _put_lines(db, str(row.id), lines)
@@ -1026,11 +1124,16 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
             bill, ship = ((from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)) if own
                           else ({}, {}))
             bill, ship = ({k: p.get(k, "") for k in _PARTY} for p in (bill, ship))
+            seller = await _seller_now(db)
+            # A member who turned the sum off did it for this buyer. A copy has another one.
+            taxes = {side: _tax_kept(seller, bill, ship, lines, off=own and bool(row.tax_off))
+                     for side, lines in (("old", both.old), ("new", both.new))}
             draft: dict[str, Any] = {
                 "version": n.last + 1, "ended": wire(row.valid_until) if own and ended else None,
                 "asks": any(x["changed"] or x["gone"] for x in both.notes),
                 "notes": both.notes,
-                **{side: await _draft_out(db, deal, row.currency, day, until, bill, ship, lines)
+                **{side: await _draft_out(db, deal, row.currency, day, until, bill, ship, lines,
+                                          taxes[side])
                    for side, lines in (("old", both.old), ("new", both.new))}}
             # The number is no part of it: another new quote of the deal changes no money.
             draft["seen"] = hashlib.sha256(json.dumps(
@@ -1044,12 +1147,14 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
             if (shown and body.seen != draft["seen"]) or (
                     (draft["asks"] or draft["ended"]) and not told):
                 raise _refused(409, "quote_not_as_shown", NOT_SHOWN_TEXT)
-            lines = both.old if body.prices == "old" else both.new
+            side = "old" if body.prices == "old" else "new"
+            lines = getattr(both, side)
             _check_size(lines)
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": row.currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
-                "who": actor(user).lower(), "replaces": replaces})).scalar()
+                "who": actor(user).lower(), "replaces": replaces,
+                **taxes[side].args()})).scalar()
             if made is None:
                 raise _refused(409, "idem_key_used", "This key made another quote. "
                                "Send a new key.", "idem_key")
@@ -1144,6 +1249,12 @@ async def quote_pdf(
                 if out["state"] != quote_money.PRICED:
                     raise _refused(409, "quote_needs_price", NEEDS_PRICE_TEXT)
                 details = await _company(db)
+                # ⚠️ The page prints the GSTIN of today. Another state would sell with a tax
+                # that is not its own. A quote with no sum has nothing to contradict.
+                tax = out.get("tax")
+                if tax and tax["reason"] is None and tax["seller_state"] != _selling_state(details):
+                    raise _refused(409, "quote_tax_changed", TAX_FIXED_TEXT
+                                   if out["issued_at"] or out["replaced_by"] else TAX_MOVED_TEXT)
                 deal = await load_row(db, DEALS.table, out["deal_id"])
             pdf = await lay_out("document", pdf_render.quote_source(
                 quote_document.quote_layout(out, details, await org_logo())))
