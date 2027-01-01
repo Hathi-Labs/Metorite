@@ -6,7 +6,7 @@ reason, after its draft was saved.
 
 R7, each with the mutation that turns it red:
 
-* ``test_a_bad_cc_*`` - take ``_showable`` out of ``card_recipients``, or the notice out
+* ``test_a_bad_cc_*`` - take ``_showable`` out of ``_card_recipients``, or the notice out
   of ``reply_card``.
 * ``test_a_bad_sender_or_reply_to_*`` - drop ``ANSWER_ADDRESS_REFUSED`` in ``reply_card``.
 * ``test_a_bad_address_of_the_draft_*`` - drop ``_showable(carried)`` in ``reply_card``.

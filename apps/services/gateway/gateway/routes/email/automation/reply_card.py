@@ -534,12 +534,13 @@ class _Mail:
             sender=self.sender, reply_to=self.reply_to, to=self.to, cc=self.cc,
             own=self.own, reply_all=reply_all)
 
-    def card_recipients(self, reply_all: bool) -> tuple[list[str], list[str]]:
-        """:meth:`recipients` that a card can show (:func:`_showable`). The card and
-        each act of it use this one list, so the two agree. Another path of a reply
-        draws no form, so it keeps :meth:`recipients`."""
-        to, cc = self.recipients(reply_all)
-        return _showable(to), _showable(cc)
+
+def _card_recipients(mail: Any, reply_all: bool) -> tuple[list[str], list[str]]:
+    """``mail.recipients`` that a card can show (:func:`_showable`). The card and
+    each act of it use this one list, so the two agree. Another path of a reply
+    draws no form, so it keeps ``mail.recipients``."""
+    to, cc = mail.recipients(reply_all)
+    return _showable(to), _showable(cc)
 
 
 async def _load_mail(message_id: str, owner: str) -> _Mail:
@@ -614,8 +615,8 @@ async def reply_card(
     raw_to, _raw_cc = mail.recipients(False)
     if not raw_to:
         raise HTTPException(status_code=422, detail="This mail has no one to reply to.")
-    reply_to, reply_cc = mail.card_recipients(False)
-    all_to, all_cc = mail.card_recipients(True)
+    reply_to, reply_cc = _card_recipients(mail, False)
+    all_to, all_cc = _card_recipients(mail, True)
     if not reply_to:
         # Task 7477: before the drafter, the record and the draft.
         raise HTTPException(status_code=422, detail=ANSWER_ADDRESS_REFUSED)
@@ -1504,7 +1505,7 @@ async def reply_card_bcc(
         raise HTTPException(status_code=409, detail=BCC_NO_RECORD)
     owner = user.email or "anonymous"
     mail = await _load_mail(req.message_id, owner)
-    all_to, all_cc = mail.card_recipients(True)
+    all_to, all_cc = _card_recipients(mail, True)
     taken = {a.lower() for a in [*all_to, *all_cc, *(rec.get("added") or []),
                                   *getattr(mail, "own", set())]}
     if addr.lower() in taken:
@@ -1627,7 +1628,7 @@ async def act_reply_card(
     # always, whatever ``reply_all`` the answer names, and the member's ticks
     # pick from it. The added people come from the server's record of THIS
     # card, read once, never from a request field.
-    derived_to, derived_cc = mail.card_recipients(True)
+    derived_to, derived_cc = _card_recipients(mail, True)
     card = await _take_reply_record(user, req.card_request_id, req.message_id,
                                     strict=strict)
     added, derived_bcc = card.added, card.bcc
