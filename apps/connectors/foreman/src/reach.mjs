@@ -30,6 +30,16 @@ export function rememberRun(job, o) {
 /** The background jobs of this machine that have a session. */
 const sessions = () => listJobs({ all: true }).filter((j) => j.bgId && !sessionClosed(j.id));
 
+/**
+ * Refuse a new sign-in while a session of another organization is open, also an idle one: it reads the saved token at each
+ * connect, so it would get the token of the new one. A session with no known organization counts as one of another.
+ * It closes nothing, because a person can still use the session. @param {string|null} org the organization of the new sign-in
+ */
+export function noOtherSession(org) {
+  const open = sessions().filter((j) => { const was = readJson(runFile(j.id), null)?.org ?? null; return was === null || was !== org; });
+  if (open.length) throw new Error(`An agent session that is not of this organization is still open on this PC, so nothing changed. To close it, run: ${open.slice(0, 5).map((j) => `foreman stop ${j.id}`).join(', and: ')}. Then try again.`);
+}
+
 /** True when a person wrote to the session of a finished job, and it works again. @param {{status?:string,bgId?:string}} job */
 export function sessionWorks(job) {
   if (job.status !== 'done' || !job.bgId) return false;

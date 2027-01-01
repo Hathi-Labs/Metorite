@@ -36,7 +36,7 @@ function command(text, label) {
 
 /** The app shows this page under its own name. A browser has no dialog for an ask, so there the page shows the command. */
 const IN_APP = navigator.userAgent === 'MetoriteForeman';
-const ASKS = ['folder', 'folder-remove', 'resume', 'service', 'update'];
+const ASKS = ['folder', 'folder-remove', 'resume', 'service', 'update', 'connect'];
 /** The end of the hold of each button. A redraw makes a new button, and that one keeps the rest of the hold. */
 const held = {};
 /** A button that asks the app for its dialog. The page itself changes nothing. */

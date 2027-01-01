@@ -1,13 +1,15 @@
 // @ts-check
 /**
  * `foreman connect`, `foreman connect --runner` and `foreman disconnect`: the sign-in of this machine.
- * Each token comes from the hidden prompt of a terminal, and from nowhere else.
+ * Each token comes from the hidden prompt of a terminal. The one other way is `connect --clipboard` of the Foreman app
+ * (clipboard.mjs), and it takes a whole setup code only.
  */
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { TOKEN_RE, connectionInfo, forgetConnection, forgetRunner, hasRunner, redact, saveConnection, savePair, saveRunner, savedOrganization } from './connection.mjs';
-import { serviceFile } from './store.mjs';
+import { noOtherSession } from './reach.mjs';
+import { serviceFile, withLock } from './store.mjs';
 import { MetoriteError, createReader } from './metorite.mjs';
 
 /** The string of a field, from its `untrusted_text` wrapper or a bare string, else null. @param {any} v */
@@ -195,7 +197,7 @@ export async function connect({ readSecret = readHidden } = {}) {
 }
 
 /** Prove the first token with one `whoami`. It saves nothing. @param {string} token */
-async function checkAgent(token) {
+export async function checkAgent(token) {
   const who = await whoIs(createReader(token));
   if (!who.machine) throw new Error('Metorite gave no name for this machine. Make a new box token with a short name, such as "My PC". Foreman saved nothing.');
   if (!who.scopes.includes('projects:read') || !who.scopes.includes('projects:write')) {
@@ -225,7 +227,7 @@ async function askRunner(readSecret) {
 }
 
 /** Prove that a token is live, and that it is a runner token. It saves nothing. @param {string} token */
-async function checkRunner(token) {
+export async function checkRunner(token) {
   let runner = false;
   try {
     await createReader(token).read('whoami');
@@ -238,7 +240,7 @@ async function checkRunner(token) {
 }
 
 /** A refused half of a code. The usual sentence names `foreman connect`, and that takes no code and can make a mixed pair. @param {unknown} e @returns {never} */
-function newCode(e) {
+export function newCode(e) {
   if (e instanceof MetoriteError && ['signin', 'revoked', 'refused'].includes(e.kind)) {
     throw new Error('Metorite did not accept what you pasted. In Metorite, set up this machine again and copy the new code. Foreman saved nothing.');
   }
@@ -260,15 +262,17 @@ export async function connectCode({ readSecret = readHidden } = {}) {
   const who = await checkAgent(code.agent).catch(newCode);
   const runner = alone ? await askRunner(readSecret) : code.runner;
   await checkRunner(runner).catch(newCode);
-  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId, projectId: code.projectId });
+  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId, projectId: code.projectId }, (write) => withLock(() => { noOtherSession(who.organizationId); write(); }));
   return { email: who.email, machine: who.machine, projectId: code.projectId };
 }
 
 /**
- * The four commands. The token is never an argument, so any other word is refused and not repeated.
+ * The commands of the sign-in. The token is never an argument, so any other word is refused and not repeated.
  * @param {string} cmd @param {string[]} argv @param {(data:any,text:string)=>void} out
  */
 export async function connectCommand(cmd, argv, out) {
+  // Loaded here only, because its modules import this file.
+  if (cmd === 'connect' && argv.includes('--clipboard')) return (await import('./clipboard.mjs')).clipboardCommand(argv, out);
   const runner = cmd === 'connect' && argv.includes('--runner');
   const code = cmd === 'connect' && !runner && argv.includes('--code');
   if (argv.some((a) => a !== cmd && a !== '--json' && !(runner && a === '--runner') && !(code && a === '--code'))) {

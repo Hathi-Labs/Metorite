@@ -22,6 +22,7 @@ pub enum Ask {
     Resume,
     Service,
     Update,
+    Connect,
 }
 
 /// The whole address is compared, so no word of the page goes any further.
@@ -32,6 +33,7 @@ fn ask(to: &Url) -> Option<Ask> {
         "foreman-ask:resume" => Some(Ask::Resume),
         "foreman-ask:service" => Some(Ask::Service),
         "foreman-ask:update" => Some(Ask::Update),
+        "foreman-ask:connect" => Some(Ask::Connect),
         _ => None,
     }
 }
@@ -76,12 +78,12 @@ mod tests {
     #[test]
     fn an_ask_is_one_whole_word_of_the_list() {
         let home = u("http://127.0.0.1:47821/");
-        for (word, it) in [("folder", Ask::Folder), ("folder-remove", Ask::FolderRemove), ("resume", Ask::Resume), ("service", Ask::Service), ("update", Ask::Update)] {
+        for (word, it) in [("folder", Ask::Folder), ("folder-remove", Ask::FolderRemove), ("resume", Ask::Resume), ("service", Ask::Service), ("update", Ask::Update), ("connect", Ask::Connect)] {
             assert_eq!(gate(&home, &u(&format!("foreman-ask:{word}"))), Go::Ask(it));
         }
         for bad in [
             "foreman-ask:", "foreman-ask:folders", "foreman-ask:Folder", "foreman-ask:folder?C:/x", "foreman-ask:folder#x", "foreman-ask:folder/", "foreman-ask://folder",
-            "foreman-ask:folder%20", "foreman-ask:connect", "foreman-ask:update?0.2.0", "foreman-asks:folder", "http://foreman-ask/folder",
+            "foreman-ask:folder%20", "foreman-ask:connect?x", "foreman-ask:connects", "foreman-ask:update?0.2.0", "foreman-asks:folder", "http://foreman-ask/folder",
         ] {
             assert_eq!(gate(&home, &u(bad)), Go::No, "{bad}");
         }

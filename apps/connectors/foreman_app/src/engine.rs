@@ -22,7 +22,8 @@ pub enum Said {
     /// `screen` names the running screen. A new number means that the open window needs a new address.
     /// `app` is the version that this app should have. None while a new version has no proof yet.
     Tray { tray: Tray, line: String, paused: bool, screen: u64, app: Option<String> },
-    Open(String),
+    /// An address that opens the screen one time. `screen` names it, as in `Tray`. An older engine gives no name, so it is 0.
+    Open { url: String, screen: u64 },
     OpenFailed(String),
     /// No new agent starts now, so the app can end.
     Quit,
@@ -32,6 +33,7 @@ pub enum Said {
 pub fn parse(line: &str) -> Option<Said> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     let text = |k: &str| v.get(k).and_then(|x| x.as_str());
+    let number = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
     match text("type")? {
         "tray" => Some(Said::Tray {
             tray: match text("tray")? {
@@ -42,11 +44,11 @@ pub fn parse(line: &str) -> Option<Said> {
             },
             line: text("line").unwrap_or_default().chars().take(100).collect(),
             paused: v.get("paused").and_then(|x| x.as_bool()).unwrap_or(false),
-            screen: v.get("screen").and_then(|x| x.as_u64()).unwrap_or(0),
+            screen: number("screen"),
             app: text("app").map(String::from),
         }),
         "open" => Some(match (text("url"), text("error")) {
-            (Some(u), _) => Said::Open(u.to_string()),
+            (Some(u), _) => Said::Open { url: u.to_string(), screen: number("screen") },
             (None, e) => Said::OpenFailed(e.unwrap_or("The screen did not open.").to_string()),
         }),
         "quit" => Some(Said::Quit),
@@ -198,7 +200,9 @@ mod tests {
         );
         let Some(Said::Tray { app, .. }) = parse(r#"{"type":"tray","tray":"ready","app":"0.2.0"}"#) else { panic!() };
         assert_eq!(app.as_deref(), Some("0.2.0"));
-        assert_eq!(parse(r#"{"type":"open","url":"http://127.0.0.1:1/?c=x"}"#), Some(Said::Open("http://127.0.0.1:1/?c=x".into())));
+        let url = String::from("http://127.0.0.1:1/?c=x");
+        assert_eq!(parse(r#"{"type":"open","url":"http://127.0.0.1:1/?c=x"}"#), Some(Said::Open { url: url.clone(), screen: 0 }));
+        assert_eq!(parse(r#"{"type":"open","url":"http://127.0.0.1:1/?c=x","screen":7}"#), Some(Said::Open { url, screen: 7 }));
         assert_eq!(parse(r#"{"type":"open","error":"No."}"#), Some(Said::OpenFailed("No.".into())));
         assert_eq!(parse(r#"{"type":"quit"}"#), Some(Said::Quit));
         for bad in ["", "text", "{}", r#"{"type":"run","cmd":"x"}"#] {

@@ -48,6 +48,7 @@ foreman config [key value]              Show or set maxRunning, maxLogBytes, max
                                         With autoUpdate on, the service looks for a signed update of Foreman itself.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman connect --code                  Save both tokens of the setup code from Metorite, at one hidden prompt.
+foreman connect --clipboard             The Foreman app runs this after a person said yes. It takes the setup code from the clipboard.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
