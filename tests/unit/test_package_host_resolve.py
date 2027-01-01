@@ -698,7 +698,7 @@ def test_the_met_read_names_no_blob_and_no_other_member() -> None:
 
 
 def test_i1d_both_reads_of_the_met_set_hold_the_mcp_proof() -> None:
-    """WS-STU I1d (R7). The two reads of the met set append ``_MCP_PROVEN_SQL``,
+    """WS-STU I1d (R7). The three reads of the met set append ``_MCP_PROVEN_SQL``,
     and store.py has no other SELECT that reads ``connected`` rows. A new
     reader of the met set must take the predicate, or this test goes red."""
     from gateway.connections import store as connections
@@ -710,11 +710,13 @@ def test_i1d_both_reads_of_the_met_set_hold_the_mcp_proof() -> None:
         assert term in proof
     assert f"AND {proof}" in connections._MET_SQL
     assert f"AND {proof}" in connections._ORG_ACCOUNT_SQL
+    # CONN-2 (task 7421): the accounts that an admin can choose from.
+    assert f"AND {proof}" in connections._ORG_ACCOUNTS_SQL
     readers = sorted(
         name for name, value in vars(connections).items()
         if isinstance(value, str) and value.lstrip().upper().startswith("SELECT")
         and f"status = '{connections.STATUS_CONNECTED}'" in value)
-    assert readers == ["_MET_SQL", "_ORG_ACCOUNT_SQL"], readers
+    assert readers == ["_MET_SQL", "_ORG_ACCOUNTS_SQL", "_ORG_ACCOUNT_SQL"], readers
 
 
 # ── ii. Whose account a connection need uses (WS-STU I9a) ─────────────────

@@ -471,6 +471,7 @@ FRAME_LABELS: frozenset[str] = frozenset({
     # Task 6764: whatsapp_answers and whatsapp_people.
     "WHATSAPP ANSWERS",
     "WHATSAPP PEOPLE",
+    "WHATSAPP TEAM",
     "WORK SCHEDULE", "WORKFLOW CARD", "WORKFLOW HELPER", "WORKFLOW MODULE",
     "WORKFLOW PARTS", "WORKFLOW PROBLEMS", "WORKFLOW RUN", "WORKFLOW RUNS",
     "WORKFLOW STEPS",

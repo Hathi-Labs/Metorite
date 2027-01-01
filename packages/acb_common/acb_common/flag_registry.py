@@ -3360,6 +3360,24 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # NDG-6 (task 7008): REACH_PAUSE_ORGS lists the org ids whose members can
+    # pause Reach, from the chat header, the menu of the Chat row and the chat.
+    # `*` opens every org. Empty opens none, the default. A pause only holds
+    # messages back. After it, one push says what waits, so a flip in
+    # production is the owner's. Reader: `gateway.reach.flags.pause_allowed`.
+    # A SIGHUP reload applies a change. Spec: proactive_reach.md section 19.4.
+    # Fence: tests/unit/test_reach_pause_r8.py.
+    reach_pause_orgs: str = ""
+
+    # WN-2 (task 7153): REACH_SETTINGS_ORGS lists the org ids whose members can
+    # change the Reach settings: the channel of each group, the limit, quiet
+    # hours, the brief and "hide details". It also turns on the rule that a card
+    # seen in My Day sends no WhatsApp interrupt. `*` opens every org. Empty opens
+    # none, the default. A stored setting binds after a flip back too. Reader:
+    # `gateway.reach.flags.settings_allowed`. A SIGHUP reload applies a change.
+    # Spec: proactive_reach.md section 20.4. Fence: test_reach_settings_r8.py.
+    reach_settings_orgs: str = ""
+
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
     # §24.2c) lists the organization ids whose Salesforce store the hourly
     # health check reads, with a comma between ids, or `*`. Empty: off, the
@@ -3737,6 +3755,19 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
+
+    # STU-CONN-1 (task 7421): STUDIO_CONNECTION_READS_ORGS lists the org ids
+    # where an INSTALLED Studio app reads a class A `mcp:` action live. The
+    # read uses the org account that an admin approved for the version, and
+    # the credential never reaches the app. `*` opens every org. Empty opens
+    # none, and the door then answers `source_not_open` for each `mcp:` action
+    # of a published app, as before CONN-1. It is not STUDIO_LIVE_PREVIEW_ORGS,
+    # which opens the preview of a draft only. Reader:
+    # `acb_common.studio_flags.connection_reads_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
+    # the topic `studio-app`, from its own env file. A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
     # the Studio action door names a relation to a CRM record (`crm.lead`,
@@ -4502,6 +4533,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_reauth_r8.py.
     whatsapp_reauth_orgs: str = ""
 
+    # WN-6 (task 7157): WHATSAPP_TEAM_INVITE_ORGS lists the org ids where an admin
+    # can invite the team to link WhatsApp, on the Members tab and from the chat.
+    # An invite is one bell row for the member, for 7 days. It sends no mail, no
+    # push and no WhatsApp message. `*` opens every org. Empty opens none, the
+    # default. The flip is the owner's. Reader: `gateway.routes.whatsapp_channel.
+    # flags.team_invite_on`. A SIGHUP reload applies a change. Spec:
+    # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
+    whatsapp_team_invite_orgs: str = ""
+
     # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
     # step `http.request` calls only a host on the list of the org. An empty
     # list refuses each host, so an admin fills the list before the flip. `*`
@@ -4656,6 +4696,8 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     public_door_orgs
     push_interrupts_orgs
     reach_link_orgs
+    reach_pause_orgs
+    reach_settings_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs
@@ -4692,6 +4734,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
+    whatsapp_team_invite_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
 

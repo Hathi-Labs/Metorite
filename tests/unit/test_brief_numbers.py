@@ -122,9 +122,9 @@ def test_the_snapshot_names_the_cut_sources(monkeypatch):
     from gateway import my_day_loop
     from gateway.routes.shell import feed
 
-    found = {"email": SimpleNamespace(total=40, rows=[1] * 15),
-             "projects": SimpleNamespace(total=1, rows=[1]),
-             "tasks": SimpleNamespace(total=15, rows=[1] * 15)}
+    found = {"email": SimpleNamespace(total=40, rows=[1] * 15, partial=False),
+             "projects": SimpleNamespace(total=1, rows=[1], partial=False),
+             "tasks": SimpleNamespace(total=15, rows=[1] * 15, partial=False)}
     day = SimpleNamespace(feed_day=lambda now: date(2026, 10, 15))
 
     async def cards(user, now=None, **kw):

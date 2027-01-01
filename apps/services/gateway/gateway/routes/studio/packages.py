@@ -535,7 +535,7 @@ from acb_common.db import BackgroundSlotTimeout, mark_background, release_backgr
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_fields import NORMAL
-from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
+from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on, connection_reads_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
@@ -575,6 +575,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
     account_approvals,
+    account_queue,
     app_exports,
     app_index,
     data_backups,
@@ -1516,10 +1517,15 @@ async def get_package(
     that the member sees (``package_host/viewer.py``), while
     ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
     ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
-    member may do on each object."""
+    member may do on each object.
+
+    CONN-1: ``connection_reads`` is True while ``STUDIO_CONNECTION_READS_ORGS``
+    holds the org, and the key is absent for each other org. The page sends the
+    read of a connection only with it, so with the flag off it sends nothing."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
+    opens = {"connection_reads": True} if connection_reads_on(user.organization_id) else {}
     async with _tenant_session() as db:
         package = await store.get_package(db, user.email, pid)
         if package is None:
@@ -1534,16 +1540,17 @@ async def get_package(
             shown = [app.project(o) for o in rows if o.name in names]
             # With the roles flag off, ``can`` is None. The pack of the chat asks the same function.
             can, core = await viewer.rights_of(db, app, user.email, user.organization_id, rows)
-            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
+            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown],
+                    **opens}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
-                return found
+                return {**found, **opens}
         objects = await objects_store.list_objects(db, pid)
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects],
             # STU-MCP S3h: the words of the page for a live field.
             **({"can_edit_live_fields": True}
-               if flags.data_migrate_allowed(user.organization_id) else {})}
+               if flags.data_migrate_allowed(user.organization_id) else {}), **opens}
 
 
 @checks_apart
@@ -5087,6 +5094,22 @@ def _pending_out(found: store.PendingVersion) -> dict[str, Any]:
             "manifest": found.manifest, "manifest_hash": manifest_hash(found.manifest)}
 
 
+async def _with_accounts(db: Any, org: str, rows: list[store.PendingVersion],
+                         can: bool) -> dict[str, Any]:
+    """CONN-2. The rows of the list with the org accounts of each version, and
+    the approved versions whose account waits. Only an org on
+    ``STUDIO_CONNECTION_READS_ORGS`` gets these keys."""
+    needs = await account_queue.needs_of(
+        db, org, [(r.package_id, r.version, r.manifest) for r in rows])
+    waiting, more = await account_queue.waiting(db, org, can_publish=can)
+    return {
+        "approvals": [{**_pending_out(r), "accounts": [
+            n.out() for n in needs.get((r.package_id, r.version), [])]} for r in rows],
+        "account_approvals": [{**_pending_out(r), "accounts": [n.out() for n in found]}
+                              for r, found in waiting],
+        "accounts_truncated": more}
+
+
 @router.post("/packages/{package_id}/versions/{version}/approval", status_code=202)
 async def request_approval(
     package_id: str,
@@ -5129,7 +5152,12 @@ async def list_approvals(
     """The versions of the bound org that wait for the approval for the org
     (J2b-1), oldest first, each with its full manifest. Only a holder of
     ``studio:publish`` reads it, and each other caller gets 403. ``truncated``
-    is True when more rows wait past the page. A read: no audit row."""
+    is True when more rows wait past the page. A read: no audit row.
+
+    CONN-2 (task 7421): while ``STUDIO_CONNECTION_READS_ORGS`` holds the org,
+    each row has ``accounts``: the org connections that the version names, and
+    whose account each one is. ``account_approvals`` holds the approved
+    versions whose account waits (:func:`_with_accounts`)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -5143,7 +5171,10 @@ async def list_approvals(
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
             rows, more = await store.list_pending_versions(db, can_publish=can)
-    return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more}
+            named = (await _with_accounts(db, str(user.organization_id), rows, can)
+                     if connection_reads_on(user.organization_id) else {})
+    return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more,
+            **named}
 
 
 def _review_read_out(found: store.VersionForReview) -> dict[str, Any]:

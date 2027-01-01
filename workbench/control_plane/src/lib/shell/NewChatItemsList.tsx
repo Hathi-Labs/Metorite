@@ -58,7 +58,7 @@ function RowBody({ item }: { item: NewChatItem }) {
           {item.title}
         </span>
         {tip}
-        {/* Each chat question has the same title, so its reason tells two of them apart. */}
+        {/* The reason names the chat of a question, so two of them differ (WAIT-2). */}
         {item.why ? <span className={`block truncate text-xs text-muted-foreground ${item.sessionId ? "" : "sm:hidden"}`}>{item.why}</span> : null}
       </span>
     </>
@@ -101,7 +101,7 @@ function AskAgain({ of: { card, act } }: { of: NonNullable<NewChatItem["askAgain
       icon={tapIcon(act)}
       className="mr-1 shrink-0"
       data-new-chat-ask-again=""
-      aria-label={`${act.label}: ${card.title}`}
+      aria-label={`${act.label}: ${card.chat ?? card.title}`}
       onClick={(e) => {
         if (isSecondPress(e)) return;
         // The chat of the question takes the place of this empty chat, so the list hides nothing itself.

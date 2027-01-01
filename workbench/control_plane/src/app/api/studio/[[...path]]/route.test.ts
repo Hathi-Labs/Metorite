@@ -303,6 +303,14 @@ POST
     expect(Object.keys(seen[0].init.headers as Record<string, string>)).not.toContain("X-Studio-Direct");
   });
 
+  // CONN-1 (task 7421). A read of a connected server needs the proof, and the gateway reads the mark in the query.
+  it("signs a read of a connected server, and forwards its mark (CONN-1)", async () => {
+    await POST(req("http://x/api/studio/a?connection=1", { method: "POST", body: "{}", headers: SAME_ORIGIN }),
+      ctx(["apps", APP, "actions", "peek"]));
+    expect(Object.keys(seen[0].init.headers as Record<string, string>)).toContain("X-Studio-Direct");
+    expect(seen[0].url).toBe(`http://gw.test/studio/apps/${APP}/actions/peek?connection=1`);
+  });
+
   it("forwards Retry-After on a 503", async () => {
     reply = () =>
       new Response(JSON.stringify({ detail: { code: "store_busy" } }), {
