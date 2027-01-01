@@ -8,7 +8,7 @@ Gate: AGENT-SAFE to build dark. The flip of `STUDIO_APP_ROLES_ORGS` is OWNER-GAT
 
 ## What
 
-🔨 **BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-31, task 6698).** It is the server half. No screen and no chat tool calls it yet.
+🔨 **BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-31, task 6698).** It is the server half. The chat tool of SHARE-1c-3b calls it. No screen does.
 
 **The check of a role change.** `POST /studio/packages/{id}/install/roles/check` says what one change of the roles does, before it happens. It adds no flag and no migration.
 
@@ -33,6 +33,7 @@ Gate: AGENT-SAFE to build dark. The flip of `STUDIO_APP_ROLES_ORGS` is OWNER-GAT
 | `changes` | False when each entry has that state already |
 | `dropped` | Each old role that the save drops, with its count |
 | `reveals` | The sensitive fields that the role reads, by object |
+| `reads_apps` | The installed version reads the records of another app (added by SHARE-1c-3b) |
 | `people` | One row for each subject of the act |
 | `roles_hash` | The hash of all that a card shows |
 
@@ -43,7 +44,7 @@ Each row of `people` has the `subject`, its `kind` and its `name`. `kind` is `pe
 - `guest` is true for a person with the guest role alone.
 - `in_scope` is false for a person without the app: no share, or not in the team. It stands beside the reason, because a pause hides the reason. It is null for an account that is not active.
 - `core` is true when no role changes a record for this person. An app can read another app, and an older install of that app closes the save for one person only (`viewer.core_app`).
-- ⚠️ `core` is null for a team and for everyone, because the check asks no person of them. So one member can still be refused. It is also null for an account that is not active, and in a pause.
+- ⚠️ `core` is null for a team and for everyone, because the check asks no person of them. With `reads_apps` true, one member can still be refused. It is also null for an account that is not active, and while the app is paused. With only the install paused it has a value, and `reach` says the pause.
 - `reach` is the row of SHARE-1g-1: if the role counts now, and why not. A team and everyone have a count. A taken subject has it too.
 
 **The hash.** `roles_hash` is null unless each entry names one subject. It covers the act, the stored map, the rights of the role and each row of `people`. It does not cover a role or a subject that the card does not name. It covers the counts of a team, and not its members. The docstring of `role_check.py` lists each part.

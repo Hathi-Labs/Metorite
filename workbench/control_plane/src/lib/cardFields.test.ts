@@ -300,5 +300,15 @@ describe("the cards of a share of an app (SHARE-3a-3b)", () => {
       for (const f of body.fields) expect(f.label).not.toMatch(/\d/);
     }
     expect(fieldSpec("Person 1").label).toBe("Person");
+    expect(fieldSpec("Team 1").label).toBe("Team");
+  });
+
+  // SHARE-1c-3b. Mutation: drop the `Team N` or the `Opens N` line of the map -> "Team 2s" -> red.
+  it("draws the card of a role with its teams as one list", () => {
+    const body = parseCardBody(cards.give_role_team.context);
+    expect(body.fields.map((f) => f.label)).toEqual([
+      "App", "Version", "List", "Role", "Opens", "Records", "Teams", "Everyone", "Message"]);
+    expect(body.fields.find((f) => f.label === "Teams")?.values).toHaveLength(2);
+    expect(parseCardBody(cards.take_role.context).fields.map((f) => f.label)).toContain("People");
   });
 });
