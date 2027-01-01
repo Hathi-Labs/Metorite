@@ -9382,6 +9382,8 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
         detail = f"Version {version}. The organization cannot install it, and it stays rejected."
         # Each row is short and capped, so the card fits for any manifest (about
         # 3,100 of 4,000 characters at the caps). A reject is never refused for room.
+        # It sends no text out, so it has no BRAIN-10h lines: their number has no cap.
+        card = [row for row in card if row[0] != "sent"]
         context = await _card(note, card, _APV_WONT_FIT.format(act=act))
     decision = await _decide(title, detail, context)
     if decision != "approved":
