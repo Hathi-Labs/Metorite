@@ -5,11 +5,12 @@
  * The app starts it as a child. It writes one JSON line for each change of the tray. In an installed Foreman with no open
  * trial, the line holds `app`, the version of this program: an older app then starts itself again (§22.5 U26). With no
  * key for an update, no line holds it. It writes nothing else, and it reads one word in each line:
- *   open    a person asks: answer with an address that opens the screen one time
+ *   open    a person asks: answer with an address that opens the screen one time, and with the `screen` that gave it
  *   start   the same, but the app asks by itself: after a stop since the start of this program, it starts no screen
  *   pause   start no new agent here
  *   resume  take new agents again
  *   quit    the app ends: start no new agent until the app opens again, say so, then end
+ * Each `open` and each `start` gets one answer, in order: the app counts them.
  * The end of the input ends this program too, and that changes no setting: a crash of the app must not pause the PC.
  *
  * The app never gets the secret of the screen. Only a person at the tray sends a word: the page has no way to this input.
@@ -103,7 +104,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   const open = async (/** @type {number|null} */ before) => {
     if (ended) return;
     let answer;
-    try { const c = await openCode(before); if (!c) throw new Error('The screen gave no code.'); answer = { url: `${url()}?c=${c}` }; }
+    try { const c = await openCode(before); if (!c) throw new Error('The screen gave no code.'); answer = { url: `${url()}?c=${c}`, screen: savedScreen()?.pid ?? 0 }; }
     catch (e) { answer = { error: String(e && /** @type {any} */ (e).message) }; }
     if (!ended) say({ type: 'open', ...answer });
   };

@@ -171,10 +171,12 @@ export function browser(c = context(), target = url(), app = false) {
   return b;
 }
 
-/** Start the server that stays, with no window. Returns at once. */
-export function spawnScreen() {
+/** Carries `before` to a new screen. */
+const BEFORE = 'FOREMAN_SCREEN_BEFORE';
+/** Start the server that stays, with no window. Returns at once. After a newer stop than `before`, the new screen ends itself. @param {number|null} [before] */
+export function spawnScreen(before = stoppedAt()) {
   const foreman = fs.realpathSync(fileURLToPath(new URL('../../foreman.mjs', import.meta.url)));
-  const child = spawn(process.execPath, [foreman, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: process.env });
+  const child = spawn(process.execPath, [foreman, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, [BEFORE]: String(before ?? '') } });
   child.unref();
   return child;
 }
@@ -207,7 +209,7 @@ export async function openScreen({ show = true, app = false, before = stoppedAt(
         answers = await screenAnswers();
         if (!started && !stopped() && (answers === false || (answers === null && !savedScreen()))) {
           started = true; alone = null; until = performance.now() + START_WAIT_MS;
-          const child = spawnScreen();
+          const child = spawnScreen(before);
           const end = () => { alone ??= performance.now(); };
           child.on('exit', end); child.on('error', end);
         } else last = (answers === false && !stopped()) || (!savedScreen() && performance.now() - alone > OTHER_MS); // waiting longer cannot help
@@ -250,8 +252,10 @@ export function widePath(now, home = os.homedir(), node = process.execPath) {
 /** `foreman screen`: the server. It stays until it is stopped. Exits 0 when a Foreman screen already runs. */
 export async function runScreen({ log = () => {} } = {}) {
   if (process.platform !== 'win32') process.env.PATH = widePath(process.env.PATH);
+  const text = process.env[BEFORE];
+  delete process.env[BEFORE]; // no program that this screen starts may get it
   try {
-    const s = await startScreen();
+    const s = await startScreen({ before: text === undefined ? undefined : text === '' ? null : Number(text) });
     log(`The Foreman screen is at ${url(s.port)}`);
     await new Promise((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
     await s.close();
@@ -260,6 +264,7 @@ export async function runScreen({ log = () => {} } = {}) {
       if (await ownScreen()) { log('The Foreman screen already runs.'); return 0; }
       throw new Error(`Port ${PORT} is in use by another program. Set FOREMAN_SCREEN_PORT to another port.`);
     }
+    if (e && /** @type {any} */ (e).code === 'STOPPED') { log(/** @type {any} */ (e).message); return 0; }
     throw e;
   }
   return 0;
@@ -277,15 +282,18 @@ export const staysText = (command = 'foreman') => `The Foreman screen gives no a
  */
 export async function stopScreen(ms = BUSY_MS) {
   // screen.json can stay after a crash, and then its pid can be another program. Only our own screen knows the secret.
-  const f = savedScreen();
-  if (!f) { restScreen(); return false; }
+  let f = savedScreen();
+  if (!f) { restScreen(); f = savedScreen(); } // the mark first: a screen that starts now sees it, or we see its file
+  if (!f) return false;
   const until = performance.now() + ms; // one limit for all the steps
   const left = () => Math.max(500, until - performance.now());
   const answers = await screenAnswers(f.port, left());
   const code = answers && await launchCode(f, left());
   if (answers === null || code === undefined) return null;
-  if (!code) return false;
   restScreen();
+  const now = savedScreen();
+  if (now && now.secret !== f.secret) return stopScreen(left()); // a new screen took the place of that one before our mark
+  if (!code) return false;
   try { process.kill(f.pid, 'SIGTERM'); } catch (e) { return /** @type {any} */ (e)?.code === 'ESRCH' ? false : null; }
   // The port must be free before a new screen starts. A busy screen reads the signal after its call.
   do {
