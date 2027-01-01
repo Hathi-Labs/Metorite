@@ -17,7 +17,12 @@ use crate::{browser, renew, App, NAME, WINDOW};
 
 const LIMIT: Duration = Duration::from_secs(180);
 /// The save of a connection. An end in the middle leaves a saved sign-in, a full clipboard and no answer. So this is more than
-/// the sum of its parts: the clipboard, the saved and the new tokens in PowerShell, the lock, and each call to Metorite.
+/// the sum of the limits of its parts, and that sum is 800 seconds:
+/// - the clipboard, read and emptied: 2 x 10
+/// - the two saved tokens that open and the two new ones that are sealed: 4 x 30
+/// - the two looks for work, which can ask Windows for the start time of a process: 2 x 15
+/// - the lock of the store: 30
+/// - Metorite: 5 readers (two saved tokens, two new ones, the project), 6 calls each when it ends a session one time: 30 x 20
 const SAVE_LIMIT: Duration = Duration::from_secs(900);
 const REST: Duration = Duration::from_secs(3); // The page holds its button for the same time.
 /// The second press of a double click must not land on a button of the new dialog.

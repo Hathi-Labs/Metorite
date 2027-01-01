@@ -36,16 +36,18 @@ export const CLIP_MS = 10000;
  * @typedef {{read:()=>string|null,clear:(code:string)=>boolean}} Clipboard
  */
 
-/** The clipboard of Windows. A test never gets it. @param {(script:string,input:string,timeout:number)=>string|null} [run] @returns {Clipboard} */
+/** The clipboard of Windows. A test never gets it. @param {(script:string,input:string,timeout:number)=>string|null|undefined} [run] @returns {Clipboard} */
 export function windowsClipboard(run) {
   if (!run && testOn()) throw new Error('A test must give its own clipboard.');
   const ps = run ?? powershell;
-  return { read: () => ps(PS_READ, '', CLIP_MS), clear: (code) => ['emptied', 'other'].includes(ps(PS_CLEAR, code, CLIP_MS) ?? '') };
+  return { read: () => ps(PS_READ, '', CLIP_MS) ?? null, clear: (code) => ['emptied', 'other'].includes(ps(PS_CLEAR, code, CLIP_MS) ?? '') };
 }
 
 const NO_CODE = 'Foreman found no setup code on the clipboard. In Metorite, press Copy beside the code, then try again. Nothing changed.';
 const UNREAD = 'Foreman could not read the clipboard. Try again, or run: foreman connect --code';
 const LATER = 'Foreman got no clear answer from Metorite, so nothing changed. Try again in some minutes.';
+const SLOW = 'Windows did not open the saved sign-in of this PC in time, so nothing changed. Try again in some minutes.';
+const NO_PROJECT = 'Metorite does not let you open the project of this setup code, so nothing changed. In Metorite, set up this machine again with a project that you can open.';
 const LIVE = 'This PC is connected to Metorite already, so nothing changed. To connect it again, first open PowerShell and run: foreman disconnect. The setup code can still be on the clipboard. Copy another text to remove it.';
 const BUSY = 'An agent or an update still works on this PC, so nothing changed. Wait for its end, then try again.';
 const CHANGED = 'The setup code or this PC changed after the question, so Foreman saved nothing. Try again.';
@@ -77,16 +79,25 @@ async function refused(token) {
 /**
  * Stop when Metorite takes the saved sign-in. Only one that it refuses, or that does not open, gives its place to a new one.
  * A person can revoke the runner token alone. Then no agent starts here, and the page shows the button, so that counts too.
+ * A time limit of Windows proves nothing, so the sign-in then stays. @param {() => string} open
  */
-async function notLive() {
+async function notLive(open) {
   if (connectionInfo() === null) return;
   let token;
-  try { token = loadToken(); } catch { return; }
+  try { token = open(); } catch (e) { if (/** @type {any} */ (e).slow) throw new Error(SLOW); return; }
   if (await refused(token)) return;
   let runner = null;
   try { runner = hasRunner() ? loadRunner() : null; } catch { /* it does not open, and the sign-in is live */ }
   if (runner && await refused(runner)) return;
   throw new Error(LIVE);
+}
+
+/** The name of the project. A wait does not help when Metorite refuses the project itself. @param {string} token @param {string} id */
+async function nameOf(token, id) {
+  try { return show(await projectName(createReader(token), id), 80); } catch (e) {
+    if (e instanceof MetoriteError && (e.answered || e.kind === 'refused')) throw new Error(NO_PROJECT);
+    throw e;
+  }
 }
 
 /** True when this PC worked for another organization before. After a disconnect, only its folders still say so. @param {string} org */
@@ -101,9 +112,10 @@ const show = (s, max) => shown(s, max).replace(HIDDEN, ' ').trim();
 /**
  * With no `who`, it answers the plan and saves nothing. With `who`, it does each check again, and it saves both tokens
  * only when the check is the one of the question.
- * @param {{who?:string,clipboard?:Clipboard,platform?:string}} [o]
+ * `open` reads the saved sign-in, and it is a parameter for a test only.
+ * @param {{who?:string,clipboard?:Clipboard,platform?:string,open?:()=>string}} [o]
  */
-export async function connectClipboard({ who, clipboard, platform = process.platform } = {}) {
+export async function connectClipboard({ who, clipboard, platform = process.platform, open = loadToken } = {}) {
   if (inAgent()) throw new Error('A person must connect this PC, so Foreman did not read the clipboard. Nothing changed.');
   if (platform !== 'win32') throw new Error('Foreman reads the clipboard on Windows only. Nothing changed. Run: foreman connect --code');
   const clip = clipboard ?? windowsClipboard();
@@ -111,14 +123,14 @@ export async function connectClipboard({ who, clipboard, platform = process.plat
   const seat = seatStamp();
   const code = codeOf(clip);
   try {
-    await notLive();
+    await notLive(open);
     const c = await checkAgent(code.agent).catch(newCode);
     await checkRunner(code.runner).catch(newCode);
     const org = c.organizationId;
     const machine = show(c.machine, 120);
     if (!org || !machine) throw new Error(LATER);
     noOtherSession(org);
-    const project = { id: code.projectId, name: show(await projectName(createReader(code.agent), code.projectId), 80) };
+    const project = { id: code.projectId, name: await nameOf(code.agent, code.projectId) };
     // The hash of the whole code is in it, so another half of a code is another check. No token comes back from a hash.
     const sha = (/** @type {string} */ t) => crypto.createHash('sha256').update(t).digest('hex');
     const check = sha(JSON.stringify([c.email, c.machine, org, project.id, sha(code.text)]));
@@ -143,7 +155,7 @@ function emptied(clip, text) { try { return clip.clear(text) === true; } catch {
 
 /**
  * The two commands of the app: `--plan`, and `--who=<check>`. Each other word is refused, and it is not repeated.
- * @param {string[]} argv @param {(data:any,text:string)=>void} out @param {{clipboard?:Clipboard,platform?:string}} [o] for a test
+ * @param {string[]} argv @param {(data:any,text:string)=>void} out @param {{clipboard?:Clipboard,platform?:string,open?:()=>string}} [o] for a test
  */
 export async function clipboardCommand(argv, out, o = {}) {
   const words = argv.filter((a) => !['connect', '--clipboard', '--json'].includes(a));

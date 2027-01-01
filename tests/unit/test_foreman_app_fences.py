@@ -107,7 +107,10 @@ def test_nothing_is_saved_before_the_person_said_yes_to_the_question() -> None:
     steps = ("Open Metorite", "browser(&u)", "I copied the code", '"--plan"', "who(&plan)", '"Connect this PC"', '"--who={check}"', "connected(&done)")
     places = [body.index(x) for x in steps]
     assert places == sorted(places)
-    assert body.count("return End::No;") == 3, "each of the three questions can end it"
+    # A question without its `!` would save after a Cancel, so the whole shape counts.
+    ends = re.findall(r'(?m)^    if !agree\(w, "([^"]+)", [^\n]*\) \{\n        return End::No;\n    \}$', body.replace("\r\n", "\n"))
+    assert ends == ["Connect this PC to Metorite?", "Copy the setup code", "Connect this PC?"]
+    assert body.count("agree(") == 3 and body.count("return End::No;") == 3, "each of the three questions can end it"
     for word in ("Person: {email}", "Machine: {machine}", "Project in Metorite: {project}"):
         assert word in asks, word
     assert "Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there." in asks
@@ -132,6 +135,7 @@ def test_the_app_waits_longer_for_the_save_than_its_parts_can_take() -> None:
     # Five readers, and each one makes six calls when the server ends its session one time.
     parts = 2 * clip + 4 * seal + 2 * look + lock + 5 * 6 * call
     asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    assert f"that sum is {parts} seconds" in asks
     limit = re.search(r"const SAVE_LIMIT: Duration = Duration::from_secs\((\d+)\);", asks)
     assert limit and int(limit[1]) > parts
     assert '&format!("--who={check}")], None, SAVE_LIMIT)' in asks

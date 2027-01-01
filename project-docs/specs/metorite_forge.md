@@ -2777,13 +2777,13 @@ It is done when:
 - **B20.** On a PC with Foreman installed and Claude Code signed in, the person connects, chooses a folder and starts the service, with no typed command. With Claude Code signed out, the page shows that step first, with its command. A new PC with no typed command waits for APP-5.
 - **B21, a PC that has a connection.** The page shows the button only when this PC is not connected, or when a person revoked it or its runner token. The engine decides again at both calls:
   - Metorite accepts the saved sign-in: Foreman refuses, and names `foreman disconnect`. This is so for the same organization and for another one.
-  - Metorite refuses the sign-in or the saved runner token (`signin` or `revoked`), or the file of the sign-in does not open: the new code can replace it.
+  - Metorite refuses the sign-in or the saved runner token (`signin` or `revoked`), or the file of the sign-in does not open: the new code can replace it. When Windows reaches its time limit at that file, nothing changes, and the sentence says to try later.
   - Metorite does not answer: nothing changes, and the sentence says to try later.
   - An agent still works on this PC: Foreman refuses, so no agent of one organization gets the token of another.
   - A session of another organization, or of one that is not known, is still open: Foreman refuses and names `foreman stop <id>`. This is so for an idle session too, because it reads the saved token at each connect. Foreman closes no session here. `connect --code` refuses in the same way.
   - When the organization is another one, step 4 says so. It also says that the folders of before do not count there.
   - A limit: the dialog shows no name of the organization, because `whoami` gives only its id.
-- **B22, the question holds.** `<check>` is the sha256 of the email, the machine name, the organization, the project and the sha256 of the whole code. So a change of one half of the code gives another check. No token comes back from a hash. When the second read gives another check, nothing is saved. The email, the machine and the project show with no hidden character and no token. The name of the project comes from `get_project`. When that read fails, Foreman asks nothing and saves nothing.
+- **B22, the question holds.** `<check>` is the sha256 of the email, the machine name, the organization, the project and the sha256 of the whole code. So a change of one half of the code gives another check. No token comes back from a hash. When the second read gives another check, nothing is saved. The email, the machine and the project show with no hidden character and no token. The name of the project comes from `get_project`. When that read fails, Foreman asks nothing and saves nothing. When Metorite refuses the project itself, the sentence says to set up the machine again with a project that the person can open.
 - **B23, a browser.** The step shows `foreman connect --code` with the link to Metorite, and no button.
 
 Not in APP-3b: an Allow button in the browser, a one-time code, macOS and Linux, a change of a live connection, the sign-in of Claude Code, and the installer.

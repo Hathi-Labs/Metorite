@@ -92,7 +92,11 @@ const PS_HEAD = "$ErrorActionPreference='Stop';[void][Reflection.Assembly]::Load
 const PS_PROTECT = `${PS_HEAD}[Console]::Out.Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($t),$null,'CurrentUser')))`;
 const PS_UNPROTECT = `${PS_HEAD}[Console]::Out.Write([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t),$null,'CurrentUser')))`;
 
-/** Run one fixed PowerShell text. Returns its stdout, or null. It never passes on an error text. A busy PC can need many seconds. */
+/**
+ * Run one fixed PowerShell text. Returns its stdout, or null when it failed. It is undefined when the text did not come to
+ * its end, such as at the time limit: that says nothing about the input. It never passes on an error text. A busy PC can
+ * need many seconds.
+ */
 export function powershell(script, input, timeout = 30000) {
   const root = process.env.SystemRoot || 'C:\\Windows';
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -101,7 +105,8 @@ export function powershell(script, input, timeout = 30000) {
   const r = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
     input: `${input}\n`, env, encoding: 'utf8', shell: false, windowsHide: true, timeout, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1024 * 1024,
   });
-  return r.status === 0 && !r.error && r.stdout ? r.stdout : null;
+  if (r.error || r.status === null) return undefined;
+  return r.status === 0 && r.stdout ? r.stdout : null;
 }
 
 // ---- The store ----
@@ -229,6 +234,8 @@ function openToken(file, timeoutMs, kind, none, bad) {
     if (WIN) token = /^[A-Za-z0-9+/=]{40,}$/.test(secret) ? powershell(PS_UNPROTECT, secret, timeoutMs) : null;
     else token = secret;
   } catch { token = null; }
+  // The same sentence, with a mark for a caller that must not read a slow PC as a bad file.
+  if (token === undefined) throw Object.assign(new Error(bad), { slow: true });
   if (!token || !TOKEN_RE.test(token)) throw new Error(bad);
   return token;
 }

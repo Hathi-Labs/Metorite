@@ -37,13 +37,14 @@ const at = (name, body) => world(name, { connected: false }, async (f) => {
   await body(f);
 });
 /** Run the command as `connect --json` does, and give its answer and all that it wrote. */
-async function app(clipboard, ...words) {
+async function app(clipboard, ...words) { return appWith({ clipboard }, ...words); }
+async function appWith(o, ...words) {
   const said = [];
   const was = [console.log, console.error];
   console.log = (...a) => said.push(a.join(' ')); console.error = console.log;
   let r = null; let error = null;
   try {
-    await clipboardCommand(['connect', '--clipboard', ...words, '--json'], (data, text) => { r = data; said.push(JSON.stringify(data), text); }, { clipboard, platform: 'win32' });
+    await clipboardCommand(['connect', '--clipboard', ...words, '--json'], (data, text) => { r = data; said.push(JSON.stringify(data), text); }, { platform: 'win32', ...o });
   } catch (e) { error = e.message; said.push(String(e.stack), JSON.stringify(e)); } finally { [console.log, console.error] = was; }
   return { r, error, said: said.join('\n') };
 }
@@ -245,6 +246,53 @@ at('B21 a sign-in that Metorite refuses, or that does not open, gives its place 
   }
 });
 
+at('B21 a saved sign-in that Windows did not open in time stays, and one that does not open goes', async (f) => {
+  savePair({ token: f.token, runner: f.runner, email: ME, machine: 'Old name', organizationId: ORG });
+  const c = clip(f.code); const was = seat();
+  const slow = () => { throw Object.assign(new Error('x'), { slow: true }); };
+  for (const words of ['--plan', `--who=${'a'.repeat(64)}`]) assert.match((await appWith({ clipboard: c, open: slow }, words)).error, /did not open the saved sign-in of this PC in time, so nothing changed\. Try again/);
+  assert.deepEqual(seat(), was);
+  assert.ok((await appWith({ clipboard: c, open: () => { throw new Error('x'); } }, '--plan')).r.check);
+});
+
+/** Run with an answer of ours for each program that starts. @param {any} answer */
+function withPrograms(answer, body) {
+  const real = cp.spawnSync; cp.spawnSync = /** @type {any} */ (() => answer); syncBuiltinESMExports();
+  try { return body(); } finally { cp.spawnSync = real; syncBuiltinESMExports(); }
+}
+
+test('B21 a time limit of PowerShell is no answer, and a failure of it is one', () => {
+  const run = (answer) => withPrograms(answer, () => powershell('x', ''));
+  assert.deepEqual([run({ status: null, error: new Error('ETIMEDOUT'), stdout: '' }), run({ status: null, signal: 'SIGTERM', stdout: 'half' }), run({ status: 1, stdout: '' }), run({ status: 0, stdout: 'x' })], [undefined, undefined, null, 'x']);
+});
+
+at('B21 the reader of the file keeps the two apart', async (f) => {
+  saveConnection({ token: f.token, email: ME, machine: MACHINE, organizationId: ORG });
+  const c = JSON.parse(fs.readFileSync(connectionFile(), 'utf8'));
+  const open = (answer) => withPrograms(answer, () => { try { loadToken(); } catch (e) { return [e.slow === true, e.message]; } return null; });
+  if (!WIN) { assert.equal(c.protection, 'file-0600'); return; } // only Windows starts a program here
+  const [late, bad] = [open({ status: null, error: new Error('ETIMEDOUT') }), open({ status: 1, stdout: '' })];
+  assert.deepEqual([late[0], bad[0], late[1]], [true, false, bad[1]]);
+});
+
+at('B21 each write of the two files stands inside the lock of the store, for both ways', async (f) => {
+  const lock = path.join(f.home, 'lock'); const files = [connectionFile(), runnerFile()];
+  const real = { renameSync: fs.renameSync, rmSync: fs.rmSync, unlinkSync: fs.unlinkSync }; let seen = [];
+  const note = (p) => { if (files.includes(String(p))) seen.push(fs.existsSync(lock)); };
+  fs.renameSync = (a, b) => { note(b); return real.renameSync(a, b); };
+  fs.rmSync = (p, o) => { note(p); return real.rmSync(p, o); };
+  fs.unlinkSync = (p) => { note(p); return real.unlinkSync(p); };
+  try {
+    const c = clip(f.code); const p = (await plan(c)).r;
+    for (const way of [() => save(c, p.check), () => connectCode({ readSecret: async () => f.code })]) {
+      seen = []; await way();
+      assert.ok(seen.length >= 4, 'the old two go, and the new two come');
+      assert.ok(seen.every(Boolean), 'a change with no lock');
+    }
+  } finally { Object.assign(fs, real); }
+  assert.equal(loadToken(), f.token);
+});
+
 at('B21 a live sign-in with a revoked runner token gives its place, because the page shows the button then', async (f) => {
   savePair({ token: f.token, runner: newToken(), email: ME, machine: MACHINE, organizationId: ORG });
   const c = clip(f.code); const p = await plan(c);
@@ -351,6 +399,21 @@ at('B22 with no name of the project there is no question and no save', async (f)
   f.set({ who: { organization_id: ORG, connection_name: { untrusted_text: '\u200b\u202e' } } });
   assert.match((await plan(c)).error, /nothing changed/, 'a machine with no name to show');
   assert.deepEqual(seat(), [null, null]);
+});
+
+at('B22 a project that Metorite refuses has its own sentence, and a busy Metorite does not get it', async (f) => {
+  const c = clip(f.code); const p = (await plan(c)).r;
+  for (const words of ['--plan', `--who=${p.check}`]) {
+    await during(() => f.set({ toolError: { code: 'x' } }), async () => assert.match((await app(c, words)).error, /does not let you open the project of this setup code, so nothing changed\. .*set up this machine again/));
+    f.set({ toolError: undefined });
+    await during(() => f.set({ status: 403 }), async () => assert.match((await app(c, words)).error, /does not let you open the project/));
+    f.set({ status: undefined });
+    for (const patch of [{ toolError: { retry_after: 5 } }, { status: 500 }]) {
+      await during(() => f.set(patch), async () => assert.match((await app(c, words)).error, /Try again in some minutes/));
+      f.set({ toolError: undefined, status: undefined });
+    }
+  }
+  assert.deepEqual([seat(), c.text], [[null, null], f.code]);
 });
 
 at('B22 the question shows no hidden character, no row of spaces and no token', async (f) => {
