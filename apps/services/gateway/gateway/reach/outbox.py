@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from acb_common.db import tenant_session
@@ -230,6 +230,81 @@ _MAIL_TAKEN_SQL = (
     "AND dedupe_key <> :key AND state IN ('planned', 'sent')"
 )
 
+# ── The rows of an interrupt card (NDG-5, ``reach/card_push.py``) ───────────
+
+_KNOWN_KEYS_SQL = (
+    "SELECT dedupe_key FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND dedupe_key = ANY(CAST(:keys AS text[]))"
+)
+
+#: A card that sends nothing, so that no later pass plans it.
+_NOTE_PUSH_SQL = (
+    "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
+    "signal_ids, dedupe_key, body, state, reason, local_date) VALUES "
+    f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
+    "'skipped', :r, :d) ON CONFLICT (organization_id, dedupe_key) DO NOTHING"
+)
+
+#: The row of the first pass of a member. ``local_date`` is the day of the last
+#: pass, and ``created_at`` is the time from which a card counts as new.
+_START_SQL = (
+    "SELECT created_at, local_date FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND dedupe_key = :key"
+)
+_TOUCH_START_SQL = (
+    "UPDATE reach_outbox SET local_date = :d, "
+    "created_at = CASE WHEN CAST(:fresh AS boolean) THEN now() ELSE created_at END "
+    f"WHERE organization_id = {_BOUND_ORG} AND dedupe_key = :key"
+)
+
+#: The items that an email rule already pushed to the member ("Notify me").
+_MAILED_SQL = (
+    "SELECT DISTINCT s.id FROM reach_outbox o CROSS JOIN LATERAL unnest(o.signal_ids) AS s(id) "
+    f"WHERE o.organization_id = {_BOUND_ORG} AND o.member_email = :m "
+    "AND o.channel = 'web_push' AND o.dedupe_key LIKE 'mail:%' "
+    "AND o.state IN ('planned', 'sent') AND s.id = ANY(CAST(:ids AS text[]))"
+)
+
+#: A card row that no pass read for a day: the member left, or has no device now.
+_EXPIRE_CARDS_SQL = (
+    "UPDATE reach_outbox SET state = 'skipped', reason = 'expired', sent_at = NULL "
+    f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' AND state = 'planned' "
+    "AND dedupe_key LIKE 'card:%' AND reason IS DISTINCT FROM 'paused' "
+    f"AND NOT {_HELD} AND created_at < now() - interval '1 day'"
+)
+
+#: When the last interrupt push of the member went, plus the window, while that
+#: time is still to come. A push that another step sends now counts, and its
+#: ``sent_at`` is the claim. The push of an email rule is the member's own ask, so
+#: it opens no window. On the clock of the database, as ``not_before`` is.
+_WINDOW_ENDS_SQL = (
+    "SELECT max(sent_at) + make_interval(secs => :w) FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
+    "AND channel = 'web_push' AND kind = 'interrupt' AND id <> CAST(:self AS uuid) "
+    f"AND (state = 'sent' OR (state = 'planned' AND {_HELD})) "
+    "AND dedupe_key NOT LIKE 'mail:%' "
+    "AND sent_at > now() - make_interval(secs => :w)"
+)
+
+_WAIT_SQL = (
+    "UPDATE reach_outbox SET reason = 'window', sent_at = NULL, not_before = :until "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) "
+    "AND channel = 'web_push' AND state = 'planned'"
+)
+
+_JOIN_SQL = (
+    "UPDATE reach_outbox SET signal_ids = CAST(:ids AS text[]) "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) "
+    "AND channel = 'web_push' AND state = 'planned'"
+)
+
+_CLOSE_JOINED_SQL = (
+    "UPDATE reach_outbox SET state = 'skipped', reason = 'batched', sent_at = NULL "
+    f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
+    "AND state = 'planned' AND dedupe_key LIKE 'card:%' "
+    "AND id = ANY(CAST(:ids AS uuid[]))"
+)
+
 #: A row before its ``not_before`` waits, so it takes no place in a batch.
 _DUE = "(not_before IS NULL OR not_before <= now())"
 
@@ -237,6 +312,8 @@ _DUE = "(not_before IS NULL OR not_before <= now())"
 #: Its ``not_before`` is the end of the pause. No send step ever claims one:
 #: the batch closes it.
 PAUSED = "paused"
+#: The outcome of a claim that gives its row back for a later pass (NDG-5).
+WAITS = "waits"
 
 #: The planned push rows that no send step holds, one member after another,
 #: the oldest first. A row that a pause held gives the kind :data:`PAUSED`.
@@ -247,14 +324,26 @@ PAUSED = "paused"
 #: summary (TC-9d), because their read is the heavier one. A morning of
 #: summaries is a long queue, and a reminder that fires at an exact time must
 #: never wait behind it (RX-5).
+#: The rows of an interrupt card (NDG-5) are not here, because ``card_push`` sends
+#: them in a loop of its own. One that a pause held is here, for the batch.
 _PLANNED_PUSHES_SQL = (
     "SELECT id::text, CASE WHEN reason = 'paused' THEN 'paused' ELSE kind END AS kind "
     "FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
     f"AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
+    "AND (dedupe_key NOT LIKE 'card:%' OR reason IS NOT DISTINCT FROM 'paused') "
     "ORDER BY CASE WHEN reason = 'paused' THEN 1 WHEN reach_outbox.kind = 'due_summary' THEN 2 "
     "WHEN reach_outbox.kind = 'groups_summary' THEN 3 ELSE 0 END, "
     "member_email, created_at, id LIMIT :n"
+)
+
+#: The card rows of one member that a send step may take now, the oldest first.
+_DUE_CARDS_SQL = (
+    "SELECT id::text, dedupe_key FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
+    f"AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
+    "AND reason IS DISTINCT FROM 'paused' AND dedupe_key LIKE 'card:%' "
+    "AND member_email = :m ORDER BY created_at, id"
 )
 
 #: The claim. One statement, so two workers never both hold the row. The age
@@ -265,7 +354,8 @@ _CLAIM_PUSH_SQL = (
     f"AND channel = 'web_push' AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
     "AND reason IS DISTINCT FROM 'paused' "
     "RETURNING id::text, member_email, kind, dedupe_key, local_date, "
-    "EXTRACT(EPOCH FROM now() - COALESCE(not_before, created_at)) AS age_s"
+    "EXTRACT(EPOCH FROM now() - COALESCE(not_before, created_at)) AS age_s, "
+    "signal_ids, EXTRACT(EPOCH FROM now() - created_at) AS total_s"
 )
 
 #: One member's claims wait for each other until the commit, so the count of
@@ -295,6 +385,15 @@ _MOVE_HELD_SQL = (
 
 _HELD_MEMBER_SQL = (
     f"SELECT member_email FROM reach_outbox {_HELD_ROWS}AND id = CAST(:id AS uuid)"
+)
+
+#: The member of the held row :id, when a pause holds a card row of theirs.
+_HELD_CARD_MEMBER_SQL = (
+    "SELECT o.member_email FROM reach_outbox o "
+    f"WHERE o.organization_id = {_BOUND_ORG} AND o.id = CAST(:id AS uuid) "
+    f"AND EXISTS (SELECT 1 FROM reach_outbox c WHERE c.organization_id = {_BOUND_ORG} "
+    "AND c.channel = 'web_push' AND c.state = 'planned' AND c.reason = 'paused' "
+    "AND c.dedupe_key LIKE 'card:%' AND lower(c.member_email) = lower(o.member_email))"
 )
 
 _HELD_LIST_SQL = (
@@ -637,6 +736,93 @@ class PushRow:
     #: Seconds since the row was planned, on the database clock.
     age_s: float
     signal_ids: tuple[str, ...] = ()
+    #: Seconds since the plan, also when the row waited for a later time.
+    total_s: float = 0.0
+
+
+async def known_keys(db: Any, keys: list[str]) -> set[str]:
+    """The ones of *keys* that already hold a row, in any state."""
+    return {str(k) for k in (await db.execute(text(_KNOWN_KEYS_SQL), {"keys": keys})).scalars()}
+
+
+async def note_push(db: Any, member: str, *, kind: str, signal_ids: list[str], key: str,
+                    body: str, reason: str, local_date: date | None) -> None:
+    """Write one push row that ends at once, so its key is taken (NDG-5)."""
+    await db.execute(text(_NOTE_PUSH_SQL), {
+        "m": member, "k": kind, "ids": signal_ids, "key": key, "body": body,
+        "r": reason, "d": local_date})
+
+
+async def due_cards(org: str, member: str) -> list[str]:
+    """The ids of the card rows of *member* that may go now (NDG-5)."""
+    async with tenant_session(org) as db:
+        rows = (await db.execute(text(_DUE_CARDS_SQL),
+                                 {"m": member, "lease": PUSH_LEASE_S})).all()
+    return [str(r[0]) for r in rows]
+
+
+async def waiting_cards(db: Any, member: str, self_id: str) -> list[tuple[str, str]]:
+    """The id and the key of each other card row of *member* that may go now."""
+    rows = (await db.execute(text(_DUE_CARDS_SQL),
+                             {"m": member, "lease": PUSH_LEASE_S})).all()
+    return [(str(r[0]), str(r[1])) for r in rows if str(r[0]) != self_id]
+
+
+async def card_start(db: Any, key: str) -> tuple[datetime, date | None] | None:
+    """When the cards of a member began to count as new, and the day of the last
+    pass. None when no pass ran (NDG-5)."""
+    got = (await db.execute(text(_START_SQL), {"key": key})).first()
+    return None if got is None else (got[0], got[1])
+
+
+async def touch_card_start(db: Any, key: str, day: date, *, fresh: bool) -> None:
+    """Note a pass on *day*. *fresh* starts the count of new cards again."""
+    await db.execute(text(_TOUCH_START_SQL), {"key": key, "d": day, "fresh": fresh})
+
+
+async def mailed_signals(db: Any, member: str, ids: list[str]) -> set[str]:
+    """The ones of *ids* that an email rule already pushed to *member*."""
+    if not ids:
+        return set()
+    return {str(s) for s in (await db.execute(text(_MAILED_SQL),
+                                              {"m": member, "ids": ids})).scalars()}
+
+
+async def expire_cards(org: str) -> None:
+    """End each card row that no pass read for a day (NDG-5)."""
+    async with tenant_session(org) as db:
+        await db.execute(text(_EXPIRE_CARDS_SQL), {"lease": PUSH_LEASE_S})
+
+
+async def window_ends(db: Any, member: str, window: timedelta, *,
+                      self_id: str) -> datetime | None:
+    """The end of the batch window of *member*, or None when no other interrupt
+    push went inside it (NDG-5, D-RE-4). *self_id* is the caller's own row."""
+    got = (await db.execute(text(_WINDOW_ENDS_SQL), {
+        "m": member, "w": window.total_seconds(), "self": self_id,
+        "lease": PUSH_LEASE_S})).scalar()
+    return got if isinstance(got, datetime) else None
+
+
+async def wait_push(db: Any, outbox_id: str, until: datetime) -> None:
+    """Give a claimed row back until *until*, in the transaction of the claim."""
+    await db.execute(text(_WAIT_SQL), {"id": outbox_id, "until": until})
+
+
+async def join_pushes(db: Any, outbox_id: str, signal_ids: list[str],
+                      others: list[str]) -> None:
+    """The claimed row takes *signal_ids*, and the rows *others* end: the one
+    push takes their place."""
+    await db.execute(text(_JOIN_SQL), {"id": outbox_id, "ids": signal_ids})
+    if others:
+        await db.execute(text(_CLOSE_JOINED_SQL), {"ids": others})
+
+
+async def held_card_member(org: str, outbox_id: str) -> str | None:
+    """The member of a held row when a pause holds a card row of theirs, or None."""
+    async with tenant_session(org) as db:
+        got = (await db.execute(text(_HELD_CARD_MEMBER_SQL), {"id": outbox_id})).scalar()
+    return None if got is None else str(got)
 
 
 async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], key: str,
@@ -697,7 +883,9 @@ async def claim_push[T](org: str, outbox_id: str,
         if got is None:
             return None
         row = PushRow(id=str(got[0]), member=str(got[1]), kind=str(got[2]),
-                      key=str(got[3]), local_date=got[4], age_s=float(got[5] or 0))
+                      key=str(got[3]), local_date=got[4], age_s=float(got[5] or 0),
+                      signal_ids=tuple(str(s) for s in got[6] or ()),
+                      total_s=float(got[7] or 0))
         await lock_member(db, row.member)
         facts = await read(db, row)
     return row, facts

@@ -226,6 +226,10 @@ NOT_ON_THE_CALENDAR = {
     # no other AI session holds. The board never sends it, so the calendar
     # cannot drop it silently.
     "unheld",
+    # Task 7243. An AGENT's word: the MCP `my_work` sends it, so a session gets
+    # no task of a finished project. The board never sends it. The calendar of
+    # a member takes the same rule through `scope=mine`.
+    "on_lists",
     # Task #986. The board's agent filters (the strip's focus and "Agent
     # work"). They were browser filters over the loaded board rows, and the
     # calendar never applied them. Moving them to SQL leaves the calendar as it
