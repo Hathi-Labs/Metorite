@@ -935,8 +935,7 @@ def _sending(doc: dict[str, Any], *keys: str) -> dict[str, Any]:
 
 def test_the_card_names_the_text_that_goes_to_an_outside_ai_service() -> None:
     """BRAIN-10h. The member reads it before the approval, with the label of the table and of each field.
-    Mutations, each red: drop ``_sent_rows`` of ``groups_of``, give it the live version as none, or drop its
-    ``reach``."""
+    Mutations, each red: drop ``_sent_rows`` of ``groups_of``, or give it the live version as none."""
     base_doc = {**copy.deepcopy(FULL), "roles": []}
     customer, both = _sending(base_doc, "customer"), _sending(base_doc, "customer", "total")
     line = f"The text of Customer in each record of Estimates {_GOES_OUT}"
@@ -957,13 +956,17 @@ def test_the_card_names_the_text_that_goes_to_an_outside_ai_service() -> None:
 
 def test_no_count_hides_the_text_that_goes_out_from_the_member() -> None:
     """BRAIN-10h. A big card: the member's card holds each row, and the text for the model shows the line before
-    each other row of its group. Mutation: put ``_sent_rows`` after the rows of ``widens`` -> red."""
+    each other row of its group. Mutations, each red: put ``_sent_rows`` after the rows of ``widens``, or
+    drop its ``reach``."""
     doc = _big(50, 2)
     doc["objects"][0]["search"] = {"fields": ["name"], "semantic": True}
     doc["shell"] = {"search": ["work_0"]}
     rows, _text, payload = _shown(doc)
     line = f"The text of Name in each record of Purchase requests of plant 0 {_GOES_OUT}"
     assert rows["access"][0] == line and line in json.dumps(payload)
+    # A text that counts each row that widens nothing still holds the line whole.
+    data = pc.publish_card_data(doc | {"shell": {}}, doc, {}, {}, version=2, replaces=1)
+    assert line in pc.card_text(data, manifest_hash="a", files_hash=None, most=0)
 
 
 async def test_the_publish_of_the_chat_shows_it_before_it_sends(gw, card) -> None:  # noqa: F811
