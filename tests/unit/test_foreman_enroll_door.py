@@ -46,7 +46,8 @@ from structlog.testing import capture_logs
 REPO = Path(__file__).resolve().parents[2]
 ORG = "00000000-0000-4000-8000-00000000000a"
 OTHER = "00000000-0000-4000-8000-00000000000b"
-CODE = foreman_enroll.new_code()
+#: A made-up code of the right shape. A test id needs a fixed value.
+CODE = "mec_" + "Ab3-_x7Z" * 5 + "Q9w"
 SETUP = "one.two.three"
 MADE = foreman_enroll.Traded(
     setup_code=SETUP, code_id="c", organization_id=ORG,
