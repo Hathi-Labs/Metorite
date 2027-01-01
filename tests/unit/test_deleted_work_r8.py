@@ -323,6 +323,29 @@ async def test_1_a_project_counts_its_tasks_and_a_task_names_its_project(admin) 
 
 
 @_DB
+async def test_1_the_person_and_the_time_of_an_agent_delete(admin) -> None:
+    """A delete by an agent for a person shows for that person, in any case of the
+    letters. `since` is in the range, and `until` is not. Mutations: read the actor
+    only, compare the letters as stored, `>` for `>=`, `<=` for `<`."""
+    live, one = admin, str(uuid.uuid4())
+    sam, at = f"Log6-{uuid.uuid4().hex[:8]}@X.test", "2026-12-02T10:00:00+00:00"
+    _sql(live, "INSERT INTO pm_change_log (organization_id, entity, entity_id, task_id, action,"
+               " at, actor, on_behalf_of, channel, before, labels, is_private) VALUES"
+               " (CAST(:o AS uuid), 'task', CAST(:t AS uuid), CAST(:t AS uuid), 'delete',"
+               " CAST(:at AS timestamptz), 'agent:Coder', :sam, 'agent', '{}',"
+               " jsonb_build_object('title', 'By an agent'), false)",
+         o=live.org, t=one, at=datetime.fromisoformat(at), sam=sam)
+    for by in (sam.lower(), sam.upper()):
+        [row] = (await _list(live, by=by))["rows"]
+        assert row["id"] == one and row["on_behalf_of"]["address"].lower() == sam.lower()
+        assert row["deleted_by"]["address"].lower() == "agent:coder"
+    later = "2026-12-02T10:00:01+00:00"
+    assert [r["id"] for r in (await _list(live, by=sam, since=at, until=later))["rows"]] == [one]
+    assert (await _list(live, by=sam, since=later))["rows"] == []
+    assert (await _list(live, by=sam, until=at))["rows"] == []
+
+
+@_DB
 async def test_2_a_member_gets_403_in_words(live) -> None:
     invalidate(MEMBER)
     for path in ("", f"/task/{uuid.uuid4()}"):

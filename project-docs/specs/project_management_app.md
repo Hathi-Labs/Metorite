@@ -770,7 +770,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - ⚠️ Turn the flag on only after LOG-5 is live. Its index serves the link half of the story of a task. Without it, each open of a task can read the whole log of the organization.
 - The cursor holds a time and a count, and never `seq`, because `seq` counts the private rows too.
 
-All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).
+All three are reads, so no write contract exists. A dispatched run gets 404 on the two lookup routes. An outside agent gets the 401 of each route that is not on its list. The one reader of the table is `routes/projects/change_log.py` (new).
 
 **The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Neither is open at the MCP door (`off_door`), because nobody asked for them there. Names and text go to the model as `untrusted_text`.
 
