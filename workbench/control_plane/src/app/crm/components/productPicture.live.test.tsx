@@ -8,11 +8,16 @@
 import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 // Base UI's dialog asks the DOM for more than the small one has. The words and the press stay.
+/** Where the dialog gives the focus when it closes: a ref, and null is the button that opened it. */
+const focus = vi.hoisted(() => ({ after: undefined as { current: unknown } | undefined }));
+
 vi.mock("@/components/ui/ConfirmDialog", () => ({
-  default: (p: { open: boolean; title: string; subject: string; body: string; confirmLabel: string; onConfirm: () => void }) =>
-    p.open
+  default: (p: { open: boolean; title: string; subject: string; body: string; confirmLabel: string; onConfirm: () => void; finalFocus?: { current: unknown } }) => {
+    focus.after = p.finalFocus;
+    return p.open
       ? createElement("div", null, p.title, p.subject, p.body, createElement("button", { onClick: p.onConfirm }, p.confirmLabel))
-      : null,
+      : null;
+  },
 }));
 
 import { act as reactAct, createElement } from "react";
@@ -135,7 +140,10 @@ describe("OI-6b-5a: the picture of a product", () => {
     await press("Remove");
     expect(sent).toEqual([]);
     expect(text()).toContain("This cannot be undone.");
+    expect(focus.after?.current).toBeNull();
     await press("Remove picture");
+    // The button "Remove" goes, so the focus goes to the card.
+    expect(focus.after?.current).toBeTruthy();
     expect(sent).toEqual([{ method: "DELETE", url: "/api/crm/products/p1/picture", body: null }]);
     expect(text()).toContain("This product has no picture.");
   });

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -500,6 +501,21 @@ def test_a_section_keeps_a_product_with_a_picture(look: str) -> None:
             assert "Shown" in page, (before, lines)
 
 
+@pytest.mark.parametrize("shown", [False, True], ids=["words", "pictures"])
+@pytest.mark.parametrize("look", ["standard", "spacious"])
+def test_the_table_head_keeps_its_first_product(look: str, shown: bool) -> None:
+    """A long address moves the table down, and a long section stands first. Mutation: the
+    room of the head without the section."""
+    art = {"p": _art(64, 64)}
+    for words in (30, 80):
+        for lines in range(24, 46):
+            buyer = {**BLANK, "name": "Asha", "address": "\n".join("x" * lines)}
+            doc = _pdf(_quote(_note("Machines " * words, "section"), _item("Shown", product_id="p"),
+                              bill_to=buyer), _pictured(look) if shown else _look(look), None, art)
+            page = next(p.get_text() for p in doc if "Amount (INR)" in p.get_text())
+            assert "Shown" in page, (words, lines)
+
+
 @pytest.mark.parametrize("look", LOOKS)
 def test_a_title_of_the_terms_never_ends_a_page(look: str) -> None:
     """Task 7537. The bank has four lines, and a page can end at each place of the foot.
@@ -657,6 +673,19 @@ def _art(width: int, height: int, colour: tuple[int, ...] = (200, 30, 30), *, cl
     return pix.tobytes("png") if clear else pix.tobytes("jpeg")
 
 
+def _dots(colours: int) -> bytes:
+    """256 x 256 pixels of noise in a few colours, with one clear pixel, as a PNG."""
+    from PIL import Image
+
+    shades = [(220, 0, 0), (0, 0, 220), (0, 200, 0), (230, 220, 0)][:colours]
+    image = Image.new("P", (256, 256))
+    image.putpalette([v for c in [(255, 255, 255), *shades] for v in c])
+    image.putdata([0, *(1 + b % colours for b in os.urandom(256 * 256 - 1))])
+    out = io.BytesIO()
+    image.save(out, "PNG", transparency=0, optimize=True)
+    return out.getvalue()
+
+
 def _pictured(look: str = "standard") -> dict[str, Any]:
     details = _look(look)
     details["format"]["picture"] = SHOW
@@ -701,7 +730,7 @@ def test_a_picture_stands_in_the_row_of_its_product(look: str) -> None:
 
 
 def test_ten_lines_of_one_product_hold_one_image() -> None:
-    """Also over two pages. Mutation: put the bytes at each line."""
+    """Also over two pages. MuPDF joins equal bytes too, so this fences the file alone."""
     lines = [_item(f"Part {n}", product_id="p") for n in range(30)]
     doc = _pdf(_quote(*lines), _pictured(), None, {"p": _art(200, 200)})
     assert doc.page_count > 1 and len(_images(doc)) == 1
@@ -734,23 +763,24 @@ def test_the_pictures_go_when_the_name_has_no_room(look: str) -> None:
 
 
 @pytest.mark.parametrize("look", LOOKS)
-@pytest.mark.parametrize("clear", [False, True], ids=["jpeg", "png"])
-def test_a_hundred_pictures_stay_in_the_limits(look: str, clear: bool) -> None:
-    """The largest pictures that the store takes: 32 KiB of noise each. The limits are 10 MB
-    and 13 s. Mutation: put a PNG in as it is."""
+@pytest.mark.parametrize("kind", ["jpeg", "two", "four"])
+def test_a_hundred_pictures_stay_in_the_limits(look: str, kind: str) -> None:
+    """The worst pictures that the store takes: 32 KiB of noise each, and a PNG of 256 pixels
+    with two or four colours. The limits are 10 MB and 13 s. Mutation: one quality for each
+    JPEG that the page makes."""
     from gateway.routes.crm import product_pictures
 
-    side = 88 if clear else 118
-    art = {f"p{n}": _art(side, side, clear=clear, noise=True) for n in range(100)}
+    art = {f"p{n}": _art(118, 118, noise=True) if kind == "jpeg" else
+           _dots({"two": 2, "four": 4}[kind]) for n in range(100)}
     sizes = [len(x) for x in art.values()]
-    assert 20_000 < max(sizes) <= product_pictures.MOST, max(sizes)
+    assert 8_000 < max(sizes) <= product_pictures.MOST, max(sizes)
     start = time.process_time()
     layout = quote_document.quote_layout(
         _quote(*[_item(f"Part {n}", product_id=f"p{n}") for n in range(100)]), _pictured(look),
         None, art)
     pdf = document_to_pdf(quote_source(layout))
     assert time.process_time() - start < 8
-    assert len(pdf) < pdf_render.MAX_DOCUMENT_PDF_BYTES / 2
+    assert len(pdf) < pdf_render.MAX_DOCUMENT_PDF_BYTES * 0.8
     doc = pymupdf.open("pdf", pdf)
     assert len(_images(doc)) == 100
     for page in doc:

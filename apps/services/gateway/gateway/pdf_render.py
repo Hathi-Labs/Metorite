@@ -1590,6 +1590,9 @@ _QUOTE_NAME_WIDTH = 150.0
 #: three lines of a name, so beside it a name needs less width.
 _QUOTE_PICTURE = 40.0
 _QUOTE_NAME_BESIDE = 100.0
+#: The most bytes of one picture on the page. A PNG of two colours can be a JPEG of four
+#: times its size, and 100 pictures stay under :data:`MAX_DOCUMENT_PDF_BYTES`.
+_QUOTE_PICTURE_BYTES = 64 * 1024
 _QUOTE_SIZES = (8.5, 8.0, 7.5, 7.0, 6.5, 6.0)
 #: The longest text of a quote. The longest one of a product name has 2,000.
 _QUOTE_CHARS = 4000
@@ -1657,7 +1660,10 @@ def _quote_pictures(raw: Any, lines: list[dict[str, str]]) -> dict[str, bytes]:
                 page.insert_image(page.rect, pixmap=pix)
                 pix = page.get_pixmap(alpha=False)
                 sheet.close()
-            data = pix.tobytes("jpeg", jpg_quality=88)
+            for quality in (88, 70, 50, 30, 10):
+                data = pix.tobytes("jpeg", jpg_quality=quality)
+                if len(data) <= _QUOTE_PICTURE_BYTES:
+                    break
         out[key] = data
     return out
 
@@ -2022,18 +2028,24 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         cv.skip(5)
 
     cv.skip(10)
-    # A row with a picture needs the height of the picture under a head and a section.
-    picture = _QUOTE_PICTURE if "picture" in places else 0.0
-    cv.ensure(cv.room(70) + picture)
-    head()
-    cv.head = head
     name_x = places["name"][0]
     wide = cv.width - cv.MARGIN - name_x
+
+    def section(text: str) -> tuple[Any, float]:
+        t = cv.words(name_x, wide, text, c["fg"], size=9, bold=True)
+        return t, sum(h for h, _ in cv.pieces(t, 700, 700))
+
+    # A section that stands first stays with the head and its product, also when it is long.
+    picture = _QUOTE_PICTURE if "picture" in places else 0.0
+    opening = q["lines"][0] if q["lines"] else {"kind": ""}
+    cv.ensure(cv.room(70) + (section(opening["text"])[1] if opening["kind"] == "section" else 0.0))
+    head()
+    cv.head = head
     for line in q["lines"]:
         if line["kind"] == "section":
             # A section never ends a page: it keeps the room of its first line.
-            t = cv.words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
-            high = sum(h for h, _ in cv.pieces(t, 700, 700))
+            t, high = section(line["text"])
+            # A row with a picture needs the height of the picture.
             cv.ensure(high + max(cv.room(40), picture + 4 + 5 * cv.look.gap))
             # Two sections in a row keep a white line between them.
             above = min(3.0, 5 * cv.look.gap - 1)

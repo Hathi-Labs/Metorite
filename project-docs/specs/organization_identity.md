@@ -347,7 +347,7 @@ logo contains that logo and not the fallback caption.
 3. **Whose pictures.** `quotes.py` reads the picture of each product of the quote in one statement, in the session of the organization that reads the quote. The renderer takes bytes only, and never a path or a link.
 4. **A failed read** is 503 `pictures_unread`, before the layout. Nothing is frozen and no file goes out. A page with no picture would say that the product has none.
 5. **The room.** A picture is at most 40 points on each side, and it keeps its shape. The name needs 100 points beside it. The column goes away when the name has less in the smallest text of the table. The quote then prints without the pictures.
-6. **The size.** Ten lines of one product hold one image object. A PNG with clear parts becomes a JPEG on white, because MuPDF packs its pixels badly. 100 lines with 100 pictures of noise took less than 1 second and stayed under 5 MB in each layout (2027-01-01, `aroh-dev-1`). The limits are 13 seconds and 10 MB.
+6. **The size.** Ten lines of one product hold one image object. A PNG with clear parts becomes a JPEG on white, because MuPDF packs its pixels badly. That JPEG is at most 64 KiB, so a picture of pure noise loses some quality. 100 lines with 100 pictures of noise took less than 8 seconds and stayed under 8 MB in each layout (2027-01-01, `aroh-dev-1`). The limits are 13 seconds and 10 MB.
 7. **Limits.** An old quote shows the picture of today, and none after the delete of the product. No chat tool turns the column on, and the quote on the deal screen shows no picture.
 
 **Fences of OI-6b-5b:** the same files as OI-6b-1.
