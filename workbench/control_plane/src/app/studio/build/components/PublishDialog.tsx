@@ -78,6 +78,8 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
   /** The offer to back up the data and publish, after a publish that the live data refused (STU-MCP S2b). */
   const [move, setMove] = useState<MoveOffer | null>(null);
   const turn = useRef(0);
+  const refusal = useRef<HTMLDivElement>(null);
+  const offerBox = useRef<HTMLElement>(null);
   // The draft the member saw when the box opened. A later poll never swaps it, so Publish sends THIS
   // hash and a draft that changed meanwhile gets 409.
   const [snap, setSnap] = useState<{ hash: string | null; manifest: unknown; liveVersion: number | null; files: FilesSeen } | null>(null);
@@ -103,6 +105,13 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
     // A publish moves `liveVersion`, and the box must keep its result, so only an open or a new app reads again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, pkg]);
+
+  // The body scrolls, and a refusal is its last part. With a long list the member would see nothing after
+  // the press. The message comes last, so it wins when the offer below it does not fit too.
+  useEffect(() => {
+    offerBox.current?.scrollIntoView?.({ block: "nearest" });
+    refusal.current?.scrollIntoView?.({ block: "nearest" });
+  }, [result, move]);
 
   const seen = snap ?? { hash: p.hash, manifest: p.manifest, liveVersion, files: p.files };
   const seenLive = seen.liveVersion;
@@ -204,7 +213,7 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
           </div>
         ) : null}
         {result && result.kind !== "published" && result.kind !== "prepared" ? (
-          <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
+          <div ref={refusal} role="alert" className="scroll-mb-3 flex flex-wrap items-center gap-2 text-destructive">
             <span className="min-w-0 break-words">{result.message}</span>
             {result.kind === "stale" || result.kind === "unknown" ? (
               <Button size="sm" variant="secondary" icon="RefreshCw" onClick={() => { p.onReload(); p.onClose(); }}>Reload</Button>
@@ -212,7 +221,7 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
           </div>
         ) : null}
         {move && !done ? (
-          <section aria-label="Move the data" className="space-y-1.5 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-foreground" data-publish-move>
+          <section ref={offerBox} aria-label="Move the data" className="scroll-mb-3 space-y-1.5 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-foreground" data-publish-move>
             {moveLines(move, labels).map((line) => <p key={line} className="break-words">{line}</p>)}
           </section>
         ) : null}

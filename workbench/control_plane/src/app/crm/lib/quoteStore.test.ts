@@ -11,17 +11,17 @@ vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: 
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, GONE, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, GONE, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
 import { DOWNLOAD_GONE, DOWNLOAD_LEFT, DOWNLOAD_UNSURE, MAKE_UNSURE, MAX_LINES, SAVE_FIRST, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
 const item = (id: string, more: Partial<ItemLine> = {}): ItemLine => ({
   id, kind: "item", product_id: `p-${id}`, sku: `SKU-${id}`, name: `Printer ${id}`, hsn_sac: "8485", unit: "NOS",
-  qty: "1", price: "100.00", price_day: "2027-03-10", discount_bp: 0, amount: "100.00", needs_price: false, ...more,
+  qty: "1", price: "100.00", price_day: "2027-03-10", old_price: false, discount_bp: 0, amount: "100.00", needs_price: false, ...more,
 });
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, state: "priced",
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
   subtotal: "200.00", item_count: 2, updated_by: "asha@example.com", updated_at: "T1", bill_to: NONE, ship_to: NONE,
   lines: [item("a"), item("b")], ...more,
 });
@@ -925,6 +925,31 @@ describe("a download", () => {
     script.push(refusal(409, "quote_issued", "This quote was downloaded."), json(200, quote({ issued_at: WHEN })));
     expect(await failed(store.save())).toBe(ISSUED);
     expect([store.get().draft!.lines[0].qty, store.get().refusal, store.get().conflict, isDirty(store.get())]).toEqual(["7", "blocked", null, true]);
+  });
+
+  /** CRX 10g-5. Mutation: the 409 of a replaced version reads as a plain refusal, with no name of the newer one. */
+  it("a next version of somebody else stops the save, keeps the typed words, and names it", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(refusal(409, "quote_replaced", "No."), json(200, quote({ replaced_by: { id: "q4", version: 4 } })));
+    expect(await failed(store.save())).toBe(replacedWords(4));
+    expect(replacedWords(4)).toContain("Copy what you need, then open version 4 in the list.");
+    expect([store.get().draft!.lines[0].qty, store.get().refusal, store.get().conflict, isDirty(store.get())]).toEqual(["7", "blocked", null, true]);
+  });
+
+  it("a next version takes the place of the open quote, and waits in the list when the member left", async () => {
+    const store = await opened();
+    const next = quote({ id: "q2", version: 2 });
+    store.arrive(next, "q1");
+    expect([store.get().openId, store.get().saved?.version, store.get().loads]).toEqual(["q2", 2, 1]);
+    store.close();
+    store.arrive(quote({ id: "q3", version: 3 }), "q2");
+    expect([store.get().openId, store.get().ready]).toEqual([null, { id: "q3", version: 3, made: true, form: false, failed: null }]);
+    // A form with unsaved words stays.
+    const other = await opened();
+    other.setLine(keys(other)[0], { qty: "7" });
+    other.arrive(next, "q1");
+    expect([other.get().openId, other.get().draft!.lines[0].qty, other.get().ready?.id]).toEqual(["q1", "7", "q2"]);
   });
 
   it("after a lost save shows that the save landed", async () => {

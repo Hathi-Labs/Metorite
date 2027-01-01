@@ -26,13 +26,26 @@
 export const FILE_SANDBOX = "sandbox allow-scripts allow-forms";
 
 const ONE_TYPE = /^\s*([a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+)\s*(?:;[^,]*)?$/i;
-const RUNS = /^(?:text\/(?:html|xml|xsl)|application\/(?:xml|xslt|xhtml)|multipart\/.*|.*\+xml|.*svg.*|.*html.*)$/;
+const RUNS = /^(?:text\/(?:html|xml|xsl|rdf)|application\/(?:xml|xslt|xhtml)|multipart\/.*|.*\+xml|.*svg.*|.*html.*)$/;
 
 /** True when a browser can run a body of *type* as a page, or when *type* is
  *  not one clean type. */
 export function mayRun(type: string | null | undefined): boolean {
   const base = ONE_TYPE.exec(type ?? "")?.[1]?.toLowerCase();
   return base === undefined || RUNS.test(base);
+}
+
+/**
+ * The `blob:` address of a file that a member picked, or undefined when a
+ * browser can run it (task 7268). A blob address has our origin and no policy,
+ * so an HTML or SVG file that opens from one has the session of the member.
+ * The browser draws the file by the type that is on the blob, and that is the
+ * type that this reads. The pickers that take a short list of picture types make
+ * their own address, and `fileHeaders.test.ts` names each one.
+ */
+export function pickedFileUrl(file: Blob): string | undefined {
+  if (mayRun(file.type) || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return undefined;
+  return URL.createObjectURL(file);
 }
 
 /** *init* with the guard on it. See the top of this file. */

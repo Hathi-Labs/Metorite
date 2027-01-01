@@ -459,6 +459,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    (task 7262). A file comes from a member, a sender or a model, and an HTML or an SVG file opens as
    a page on our origin. The guard adds `nosniff` and the `sandbox` policy. Never add
    `allow-same-origin` to it. Fence: `src/lib/fileHeaders.test.ts`, which reads each `route.ts`.
+   **A `blob:` address of a file that a person picked comes from `pickedFileUrl`** of the same file
+   (task 7268), or after a check on a short list of picture types. A blob address has our origin and
+   no policy, so a file that a browser can run gets none. The same test lists each place that names
+   `createObjectURL`, with its reason.
 
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in

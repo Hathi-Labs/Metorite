@@ -24,6 +24,8 @@
 
 **FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 909. It is dark behind the same flag.
 
+**The FO-76 half of FO-71b part 6 is built (2026-12-24, task 5109)**: a request for a task waits on a card of the asker. It has no migration, and it is dark behind the same flag.
+
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
 **FILES-5a is merged (2026-12-29, PR 5284, `f71d016024`, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 875. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`.
@@ -3426,7 +3428,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 10. The caps hold: 6 answers in a minute for one group, 60 in an hour for one org, and one answer at a time for one org. A tag that comes while another answer goes out writes nothing, so its run can ask again. When an admin removes a group and links it again, the count for the group starts again, and the count for the org goes on. Past a cap Mira stays silent. An `unsure` answer counts, and a refused one does not. Part 5 shows the words on the page of the group.
 11. An admin pauses the answers of the org or of one group. The pause applies to the next send, also when the claim stands already. So does an unlink, the flag, the switch of the group and a device that is away. Part 5 adds the two controls.
 12. Each post leaves an audit row with no text. The stored message of Mira has `from_bot` and the chosen id. A fault of that store never undoes `sent`. No insight comes from a message of Mira.
-13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and nothing cuts a longer one: it is refused.
+13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and the send refuses a longer one. Part 6 makes the words of Mira shorter, so that its link fits.
 14. Two orgs can link one group. Each org reads and counts only its own answers.
 15. No log line holds the text, a name, a phone, a JID or an id of WhatsApp.
 
@@ -3478,6 +3480,20 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 **Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task.
 
 FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
+
+**What is built here:** the FO-76 row, with task 5109.
+
+**How part 6 works** (task 5109). It needs no migration.
+
+- `acts.park_act` and the settle ask the flag of the channel. A linked WhatsApp group asks `TEAM_CHATS_REPLY_ORGS`, and each other channel asks `TEAM_CHANNELS_ORGS`. Both also need `DECISIONS_ORGS`.
+- An admin lets people ask for a task on the page of the group ("What may people ask Mira to do?"). The start is off. The choice shares no project.
+- The bell row of the decision plans the push (`reach/interrupt_push.py`, `PUSH_INTERRUPTS_ORGS`). Part 6 adds no second path.
+- The run of a tag holds the task tool only when the admin lets people ask for a task (`tag_run._task_tools`). Its prompt then says that a card waits for a Yes, and that no task is made. A run that makes a card still posts its line when it writes no word, fails or runs out of time. When the send check or a pause refuses the answer, the group gets no line. The card then waits in My Day of the asker.
+- The run keeps each card in `ChannelRun.parked`, 5 at most. `send_check` adds one line for each card after the check, and only for the answer to a tag. The line holds the name of the asker and the link, and no title. The words of Mira become shorter when the answer is too long.
+- The link opens a private task of the asker. Another member gets a 404, and so does an owner of the org.
+- A Yes counts also after an unlink, a remove, a pause, or a change of the settings. The task is private, and nothing more goes to the group. A removed group does not say its kind, so either flag settles its act.
+- The line holds a name, and never an address, a link of its own or a sign that WhatsApp formats. A card that a rollback took gets no line.
+- Mira posts no second message after the Yes. One tag gets one answer (part 3), so the task link does not go to the group. A later slice can add it.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group. `tests/unit/test_wac_group_tag_run_r8.py` (R8) holds the run of Part 4.
 
