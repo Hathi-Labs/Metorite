@@ -429,6 +429,24 @@ class TestAStartThatWasCutOffOnARealDatabase:
         assert new.trigger_payload[record_loss.CUTS] == 1 and _open(v, wid) == 0
         assert queue._sweep(v) == 1 and _open(v, wid) == 1
 
+    def test_the_third_cut_with_no_stored_pause_is_told(self, v, monkeypatch):  # noqa: F811
+        """No restart comes, so the run must not stay ``running`` with no word."""
+        wid = self._wf(v)
+        with monkeypatch.context() as m:
+            m.setattr(service, "_finish_run", _dead)
+            m.setattr(record_again, "_TAKE_SQL", record_again._TAKE_SQL.replace(
+                "AND (NOT CAST(:cut AS boolean) OR", "AND (NOT CAST(:cut AS boolean) OR false AND"))
+            loss._match(v)
+        [run] = loss._rows(v, wid)
+        assert (run.status, run.error) == ("cancelled", record_write.STILL_RUNNING)
+        assert loss._told(v) == 1
+
+    def test_a_person_who_watches_the_run_reads_that_it_waits(self, v, monkeypatch):  # noqa: F811
+        said: list[dict[str, Any]] = []
+        monkeypatch.setattr(service, "_hub_emit", lambda _run, e: said.append(e))
+        self._full(v, monkeypatch)
+        assert said[-1]["error"] == record_again.FULL
+
     # ── A person who knows already ──────────────────────────────────────
 
     def test_a_run_that_was_told_never_comes_again(self, v, monkeypatch):  # noqa: F811
@@ -447,6 +465,10 @@ class TestAStartThatWasCutOffOnARealDatabase:
         self._old(v, wid, 11)
         assert _on_app_role(v, lambda: record_again.stuck(v.org_a)) == 1
         assert queue._states(v, wid) == {"cancelled": 1, "queued": 1}
+        [old], [new] = _by(v, wid, "cancelled"), _by(v, wid, "queued")
+        assert record_loss.SINCE in old.trigger_payload
+        assert record_loss.MARKS & set(new.trigger_payload) == {
+            record_loss.CUTS, record_loss.FIRST}
         assert loss._told(v) == 0 and loss._tasks(v) == []
 
     # ── Two approvals in one run ────────────────────────────────────────
@@ -522,6 +544,16 @@ class TestAStartThatWasCutOffOnARealDatabase:
         _sql(v, "UPDATE workflow_runs SET finished_at = now() - interval '11 minutes'")
         assert loss._told(v) == 1
 
+    def test_a_pass_locks_no_workflow_that_may_not_wait(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        _add_step(v, wid, "http")
+        _cut(v, monkeypatch, "_hold_at_gate")
+        _on_app_role(v, lambda: record_again.stuck(v.org_a))
+        self._old(v, wid)
+        with cond._statements() as seen:
+            assert _on_app_role(v, lambda: record_again.stuck(v.org_a)) == 0
+        assert seen and not [s for s in seen if "FOR NO KEY UPDATE" in s]
+
     def test_a_workflow_with_another_step_counts_open_cards_only(self, v, monkeypatch):  # noqa: F811
         monkeypatch.setattr(record_write, "OPEN_CARDS_MAX", 1)
         wid, _ = self._after_yes(v, monkeypatch, "answered")
@@ -543,7 +575,7 @@ class TestAStartThatWasCutOffOnARealDatabase:
         _sql(v, sql, **({"wid": wid} if ":wid" in sql else {}))
         assert _boot(v) == 1 and queue._states(v, wid) == {"failed": 1}
 
-    @pytest.mark.parametrize("kind", ["manual", "webhook"])
+    @pytest.mark.parametrize("kind", ["manual", "webhook", "safe"])
     def test_a_typed_mark_stops_no_end_of_a_run(self, v, monkeypatch, kind):  # noqa: F811
         wid = self._wf(v)
         typed = {record_loss.CAME: True, record_loss.CUTS: 1, "x": 1}
@@ -555,7 +587,8 @@ class TestAStartThatWasCutOffOnARealDatabase:
                     "nodes": [base._node("start", "trigger", config={"kind": "manual"}),
                               base._node("done", "output", config={"value": "end"})],
                     "edges": base._edges(("start", "done"))}),
-                trigger_kind=kind, trigger_payload=typed, organization_id=v.org_a,
+                trigger_kind="manual" if kind == "safe" else kind, trigger_payload=typed,
+                run_mode=service.RUN_MODE_SAFE if kind == "safe" else None, organization_id=v.org_a,
                 started_by=OWNER_A)
             await _drain_runs()
             return run
@@ -564,7 +597,18 @@ class TestAStartThatWasCutOffOnARealDatabase:
         [row] = [r for r in loss._rows(v, wid) if str(r.id) == run]
         assert (row.status, row.error) == ("succeeded", None) and row.trigger_payload == typed
 
-    def test_run_again_takes_the_marks_out_of_an_event_only(self, v, monkeypatch):  # noqa: F811
+    def test_run_again_keeps_the_payload_of_a_sender(self, v):  # noqa: F811
+        """An event with no record link can hold any key."""
+        sent = {"source": "erp", record_loss.FIRST: "x", record_loss.TOLD: "y"}
+        row = SimpleNamespace(trigger_payload=sent, trigger_kind="event", package_id=None,
+                              started_by="event:erp")
+
+        async def read() -> Any:
+            return await runs.input_for(row, cond._user(OWNER_A, v.org_a))
+
+        assert _on_app_role(v, read) == sent
+
+    def test_run_again_takes_the_marks_out_of_a_record_event(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
         _cut(v, monkeypatch)
         _boot(v)
@@ -593,6 +637,8 @@ class TestAStartThatWasCutOffOnARealDatabase:
             assert _boot(v) == 1
             conn.rollback()
         assert queue._states(v, wid) == {"failed": 1}
+        _sql(v, "UPDATE workflow_runs SET finished_at = now() - interval '11 minutes'")
+        assert loss._told(v) == 1 and len(loss._tasks(v)) == 1
 
     def test_a_deadline_at_the_start_fails_the_runs_that_are_left(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)

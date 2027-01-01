@@ -89,8 +89,10 @@ _BACK_SQL = (
     "CAST(:chg AS bigint), CAST(CAST(:first AS text) AS timestamptz)) RETURNING id::text AS id"
 )
 _RUNS = (
-    "SELECT r.id::text AS id, r.workflow_id::text AS wid, r.version{} FROM workflow_runs r "
-    f"WHERE r.status = :status AND {_OPEN} AND {_ONCE_MORE} ORDER BY r.started_at, r.id"
+    "SELECT r.id::text AS id, r.workflow_id::text AS wid, r.version, "
+    "r.package_id::text AS package_id, r.record_id::text AS record_id, r.change_id{} "
+    f"FROM workflow_runs r WHERE r.status = :status AND {_OPEN} AND {_ONCE_MORE} "
+    "AND r.started_at > now() - interval '30 days' ORDER BY r.started_at, r.id"
 )
 _CUT_OFF_SQL = _RUNS.format("")
 #: :data:`_OPEN` comes first in the CASE, so the text of another run is never cast.
@@ -148,24 +150,26 @@ async def _again(
     return str(new.id)
 
 
-async def at_gate(org: str, run_id: str, workflow_id: str, serialized: Any, error: str) -> bool:
-    """True when the change of a run that ``record_write.hold`` refused with *error* waits again.
-    Only a full gate, a pause and a run that lost its own status come again. Never raises."""
+async def at_gate(
+    org: str, run_id: str, workflow_id: str, serialized: Any, error: str,
+) -> str | None:
+    """The words of a run that ``record_write.hold`` refused with *error*, when its change waits
+    again. None when it does not. Only a full gate, a pause and a run that lost its own status come again. Never raises."""
     found = {record_write.CAP_REASON: ("paused", False, FULL),
              record_write.words(record_write.WORKFLOW_PAUSED): ("paused", False, PAUSED),
              record_write.STILL_RUNNING: ("running", True, CUT)}.get(error)
     if found is None:
-        return False
+        return None
     status, cut, why = found
     try:
         new = await _again(org, run_id, workflow_id, serialized, status=status, cut=cut, why=why)
     except Exception as exc:
         _log.warning("workflows.record_change_not_again", run_id=run_id, error=type(exc).__name__)
-        return False
+        return None
     if new is not None and why == PAUSED:
         # A check that fails now and then must not start the change in each pass.
         record_queue.ask_later(new)
-    return new is not None
+    return None if new is None else why
 
 
 async def _each(org: str, rows: list[Any], status: str, end: float) -> int:
@@ -183,6 +187,10 @@ async def _each(org: str, rows: list[Any], status: str, end: float) -> int:
                 if at not in graphs:
                     async with _tenant_session(org) as db:
                         graphs[at] = await load_version_serialized(db, *at)
+                # Asked before the lock too: a run that may never come again is here in each pass.
+                if not record_queue.can_wait(
+                        org, graphs[at], (row.package_id, row.record_id, row.change_id)):
+                    continue
                 back += await _again(
                     org, row.id, row.wid, graphs[at], status=status, cut=True, why=CUT) is not None
         except Exception as exc:  # one run must not hide the others

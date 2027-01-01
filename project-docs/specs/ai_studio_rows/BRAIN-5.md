@@ -516,8 +516,8 @@ Task 6856. Design of 2027-01-01, with the corrections of its audit. `routes/work
    - **A conflict or a fault** rolls back both steps. The INSERT has no `ON CONFLICT`.
    - **The marks.** The new row takes the payload with no mark of `record_loss.MARKS`. Only `cuts` and `first_at` are written again. The engine gets a payload with no mark.
 3. **A new row, not the old one.** A second gateway can still run the old start. Its run id then names an ended run. It can write no card and no status there, and it cannot touch the new start.
-4. **The fence at the card.** `record_write.hold` locks the row of the workflow, and then it locks the row of its run. The run must be `paused`. If it is not, no card is made. So either the card exists and no new row comes, or the new row exists and no old card comes. A run that is still `running` there lost its own status to a database fault. It comes again as one cut.
-5. **The fence at the end of a start.** `service._finish_run` writes nothing to a run that came again. The guard is in the WHERE of its one UPDATE, and it does not ask the flag. The row must be `cancelled`, have a `package_id`, have no `delivery_key` and hold the mark. The mark alone never decides, because a member can type any payload. `runs.input_for` takes out each mark of `record_loss.MARKS`.
+4. **The fence at the card.** `record_write.hold` locks the row of the workflow, and then it locks the row of its run. The run must be `paused`. If it is not, no card is made. So either the card exists and no new row comes, or the new row exists and no old card comes. A run that is still `running` there lost its own status to a database fault. It comes again as one cut. When it may not, it ends and the owner is told.
+5. **The fence at the end of a start.** `service._finish_run` writes nothing to a run that came again. The guard is in the WHERE of its one UPDATE, and it does not ask the flag. The row must be `cancelled`, have a `package_id`, have no `delivery_key` and hold the mark. The mark alone never decides, because a member can type any payload. `runs.input_for` takes out each mark of `record_loss.MARKS`, for a run with a record link only.
 6. **Three causes.**
 
 | The cause | Who sees it | Result |
@@ -526,7 +526,7 @@ Task 6856. Design of 2027-01-01, with the corrections of its audit. `routes/work
 | The run is `running` when the gateway starts | `service.reconcile_orphaned_runs`, before it fails such runs | Back in the line. It counts as one cut |
 | The run is `paused` with no pause row for 2 minutes | `record_queue.scan`. It writes the time itself in each pass (`no_card_since`) | Back in the line. It counts as one cut |
 
-   - **The startup sweep cannot hang the gateway.** The sweep commits `repark_unwritten` first. Then each run comes again in a transaction of its own, with a `lock_timeout` of 2 seconds. All runs of one organization have 10 seconds together. A run that a fault, a lock or the deadline stops is failed by the old UPDATE, and the owner is told.
+   - **The startup sweep cannot hang the gateway.** Each run comes again in a transaction of its own, with a `lock_timeout` of 2 seconds. The old step comes after that, in one transaction as before. All runs of one organization have 10 seconds together. A run that a fault, a lock or the deadline stops is failed by the old UPDATE, and the owner is told.
    - A run with no stored version, a broken version or a deleted workflow behaves as today.
    - A change that came back for a pause is asked again after 10 minutes.
 7. **Three cuts.** The third cut does not come again. The run keeps the state of 5f-3a, and the owner is told.

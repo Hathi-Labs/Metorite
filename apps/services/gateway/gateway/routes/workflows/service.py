@@ -1655,11 +1655,10 @@ async def reconcile_orphaned_runs() -> int:
         if not unattended.org_allowed(org):
             continue
         try:
-            async with _run_session(org) as db:
-                await record_write.repark_unwritten(db, org)
-            # Not in the session above: each run has a transaction of its own.
+            # Not in the session below: each run has a transaction of its own.
             await record_again.at_start(org)
             async with _run_session(org) as db:
+                await record_write.repark_unwritten(db, org)
                 result = await db.execute(
                     text(
                         """UPDATE workflow_runs SET
@@ -1886,10 +1885,16 @@ async def _hold_at_gate(
             snapshot=snapshot_with(), organization_id=organization_id,
             owner_of=_workflow_owner, session=_run_session,
         )
-        if ended is not None and not await record_again.at_gate(
-                str(organization_id or ""), run_id, workflow_id, serialized, ended[1]):
-            await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0],
-                                   lost=record_loss.at_gate(ended[1]))
+        if ended is None:
+            return None
+        again = await record_again.at_gate(
+            str(organization_id or ""), run_id, workflow_id, serialized, ended[1])
+        if again is not None:
+            return ended[0], again
+        await _fail_paused_run(
+            run_id, organization_id, ended[1], status=ended[0],
+            lost=record_loss.at_gate(ended[1]),
+            stored="running" if ended[1] == record_write.STILL_RUNNING else "paused")
         return ended
     if not is_wait and await _park_with_decision(
         run_id=run_id,
@@ -2058,21 +2063,22 @@ async def _end_skipped_run(
 
 async def _fail_paused_run(
     run_id: str, organization_id: str | None, error: str, *, status: str = "failed",
-    lost: str | None = None,
+    lost: str | None = None, stored: str = "paused",
 ) -> None:
     """End a paused run as ``failed`` with a plain *error* (STU-E4), or as
     ``cancelled`` when the platform skipped it (*status*, BRAIN-5b). The guard
     on ``paused`` changes no other state. *lost* is the reason for the owner when
-    a record change met a condition (``record_loss``). Each other run ignores it."""
+    a record change met a condition (``record_loss``). Each other run ignores it.
+    *stored* is ``running`` only when the pause itself was never written (BRAIN-5f-3c)."""
     mark = "" if lost is None else record_loss.MARK
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
                 text(
                     f"UPDATE workflow_runs r SET status = :status, error = :error{mark}, "
-                    "finished_at = now() WHERE id = CAST(:id AS uuid) AND status = 'paused'"
+                    "finished_at = now() WHERE id = CAST(:id AS uuid) AND status = :stored"
                 ),
-                {"id": run_id, "error": error[:500], "status": status,
+                {"id": run_id, "error": error[:500], "status": status, "stored": stored,
                  **({"lost": lost} if mark else {})},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
