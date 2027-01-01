@@ -284,6 +284,16 @@ each('F2 the installer asks the folder and the command right, and binds the fold
   assert.doesNotMatch(m.said.at(-1), /One step is left/);
 });
 
+test('F2 at a first install, a folder that will hold the program of Foreman is refused, and the question comes again', { skip }, () => world('linux', async ({ root, home, m, o }) => {
+  const from = program(root);
+  const work = path.join(root, 'work'); fs.mkdirSync(work); fs.mkdirSync(path.join(home, '.local', 'share'), { recursive: true });
+  const link = path.join(root, 'link'); fs.symlinkSync(path.join(home, '.local'), link);
+  m.lines = [home, link, work, ''];
+  await install({ ...o, from });
+  assert.equal(m.said.filter((t) => t.includes(path.join(fs.realpathSync(home), '.local', 'share', 'metorite-foreman')) && /its updates will live there/.test(t)).length, 2, m.said.join('\n'));
+  assert.deepEqual(allows(m).map((a) => a[0]), [work]);
+}));
+
 test('F2 a service that fails keeps the folder and the project, and the next run ends ready', { skip }, () => world('linux', async ({ root, m, o }) => {
   const from = program(root);
   const work = path.join(root, 'work');

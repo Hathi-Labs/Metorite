@@ -60,3 +60,52 @@ test('a new page with an old engine says so, and draws nothing from a state with
   const js = web('screen.js').replace(/\r\n/g, '\n');
   assert.match(js, /if \(!s\.setup \|\| !s\.program \|\| !s\.here\) \{ \$\('stale'\)\.textContent = .*; setTimeout\(tick, next\); return; \}\n\s*window\.__state = s; render\(s\);/);
 });
+
+/** The real script of the page, on elements that hold only what it uses. It answers a function that draws one state. */
+function page(userAgent) {
+  class El {
+    constructor(tag) { Object.assign(this, { tagName: tag.toUpperCase(), kids: [], own: '', className: '', dataset: {}, style: {}, attrs: {}, hidden: false, disabled: false, isConnected: true }); }
+    append(...k) { this.kids.push(...k); }
+    replaceChildren(...k) { this.kids = k; }
+    setAttribute(n, v) { this.attrs[n] = v; }
+    getAttribute(n) { return this.attrs[n] ?? null; }
+    removeAttribute(n) { delete this.attrs[n]; }
+    get children() { return this.kids; }
+    get lastChild() { return this.kids.at(-1); }
+    get textContent() { return this.own + this.kids.map((k) => k.textContent).join(' '); }
+    set textContent(t) { this.kids = []; this.own = String(t); }
+    all() { return [this, ...this.kids.flatMap((k) => k.all())]; }
+  }
+  const ids = new Map(); const location = {};
+  const document = { createElement: (t) => new El(t), getElementById: (id) => { if (!ids.has(id)) ids.set(id, new El('div')); return ids.get(id); }, querySelectorAll: () => [], activeElement: null };
+  const js = web('screen.js').replace(/\r\n/g, '\n');
+  assert.ok(js.trimEnd().endsWith('\ntick();'));
+  const render = new Function('document', 'navigator', 'location', 'window', 'setTimeout', 'performance', `${js.trimEnd().slice(0, -'tick();'.length)}\nreturn render;`)(document, { userAgent }, location, {}, () => {}, { now: () => 1000 });
+  return (update) => {
+    render({ version: '0.1.0', metorite: { connected: true, email: 'a', machine: 'b' }, watcher: { on: true, watching: true, refused: null, state: '' }, setup: [], machines: { status: 'off' }, account: { found: true, signedIn: 'yes' }, here: [], jobs: [], folders: [], tabs: [], maxRunning: 2, running: 0,
+      program: { installed: true, since: 'now', update: 'install it', open: 'foreman open', remove: 'foreman uninstall', agentsUrl: 'https://x.example' }, update });
+    const text = (id) => document.getElementById(id).textContent;
+    return { program: text('program'), sub: text('sub'), bays: text('bays'), take: text('take'), button: document.getElementById('program').all().find((e) => e.dataset.key === 'ask-update') ?? null, location };
+  };
+}
+
+test('U26 the page shows the line of the update, and the button only when the state asks for it', () => {
+  const app = page('MetoriteForeman');
+  const yes = app({ text: 'LINE', holds: false, ask: true, command: 'foreman update --now' });
+  assert.match(yes.program, /Version 0\.1\.0 .*LINE/); assert.equal(yes.button.textContent, 'Update now');
+  yes.button.onclick(); assert.equal(yes.location.href, 'foreman-ask:update');
+  const no = app({ text: 'LINE', holds: false, ask: false, command: null });
+  assert.match(no.program, /LINE/); assert.equal(no.button, null); assert.doesNotMatch(no.program, /Update now|update --now/);
+  assert.equal(app(null).button, null);
+  const web2 = page('Mozilla')({ text: 'LINE', holds: false, ask: true, command: 'foreman update --now' });
+  assert.equal(web2.button, null, 'a browser has no dialog'); assert.match(web2.program, /LINE.*foreman update --now/);
+});
+
+test('U26 the first page says that new agents wait while an update holds them', () => {
+  const draw = page('MetoriteForeman');
+  const waits = draw({ text: 'LINE', holds: true, ask: false, command: null });
+  assert.equal(waits.sub, 'New agents wait, because Foreman changes its version.');
+  assert.match(waits.bays, /^Waits LINE/); assert.equal(waits.take, 'New agents wait');
+  const free = draw({ text: 'LINE', holds: false, ask: true, command: null });
+  assert.match(free.bays, /Free/); assert.doesNotMatch(free.sub + free.bays + free.take, /wait/i);
+});

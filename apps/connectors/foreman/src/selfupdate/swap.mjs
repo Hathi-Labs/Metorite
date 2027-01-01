@@ -19,9 +19,9 @@ import { homeDir, inHome, installedBase, readJson, updateRuns, withLock, writeJs
 import { alive } from '../tree.mjs';
 import { launcherOf, startGuard } from './first.mjs';
 import { readyVersion } from './get.mjs';
-import { aside, move, ownStart, step, there, versionIn } from './guard.mjs';
+import { aside, bootMark, move, ownStart, step, there, versionIn } from './guard.mjs';
 import { guardLives, lockUpdate } from './lock.mjs';
-import { DAY_MS, GAP_MS, closeTrial, places, readState, refusedWith, saveState } from './state.mjs';
+import { DAY_MS, GAP_MS, closeTrial, places, readPress, readState, refusedWith, saveState } from './state.mjs';
 
 /** `quiet`: two looks for work. `sync`: the age of the last good sync. `move`: a rename that fails. `limit`: the trial. */
 const TIMES = { quiet: 60000, sync: 5 * 60000, move: 5000, guard: 30000, limit: 180000 };
@@ -61,8 +61,10 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
   /** The first result of this process, for the count of a return. @type {string|null} */ let first = null;
   /** The last good answer, on two clocks: a PC that slept has an old one. */ let good = { mono: -Infinity, wall: -Infinity };
   /** The first of two looks that found no work. @type {number|null} */ let quiet = null;
-  let askAt = -Infinity; let swapAt = -Infinity; let cleanAt = -Infinity; let told = '';
+  let askAt = -Infinity; let swapAt = -Infinity; let nobodyAt = -Infinity; let cleanAt = -Infinity; let told = '';
   /** Is this the watcher of the service? Only that one writes (U15). @type {boolean|null} */ let ours = null;
+  /** The last word of a sync, for a proof that begins late. @type {string|null} */ let word = null;
+  /** The last "Update now" that this process used, also when no state can be saved (U26). @type {number|null} */ let used = null;
   /** The state did not read yet, so `begin` still has to look. */ let begun = false;
   /** The last state that did read. One read that fails must not start a job in a trial. @type {import('./state.mjs').State|null} */ let seen = null;
   const state = () => { const s = base === null ? null : readState(base); seen = s ?? seen; return s; };
@@ -132,7 +134,7 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
   }
 
   /** The last act of the old program (U20). It returns only when it swapped nothing. @returns {Promise<void>} */
-  async function swap() {
+  async function swap(/** @type {number|null} */ press) {
     const b = /** @type {string} */ (base);
     const a = /** @type {NonNullable<typeof at>} */ (at);
     const release = lockUpdate(b);
@@ -142,14 +144,15 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
     try {
       // A start reads our lock inside the store lock. So each job that this does not see is held.
       if (homes().some((h) => inHome(h, () => withLock(works), false))) { quiet = null; return; }
+      used = press; // one press skips one wait
       const s = state();
       if (s?.phase !== 'ready') return;
       version = readyVersion({ base: b, keys, current, ...(platform ? { platform } : {}), ...(node ? { node } : {}) }) ?? '';
-      if (!version) { saveState(b, s, { phase: 'none', nextTry: Date.now() }); say('The new Foreman that waited here does not count any more. Foreman looks again.'); return; }
+      if (!version) { saveState(b, s, { phase: 'none', nextTry: Date.now(), pressUsed: press }); say('The new Foreman that waited here does not count any more. Foreman looks again.'); return; }
       const unitFile = unit();
       if (!unitFile) return;
-      const trial = { id: crypto.randomBytes(8).toString('hex'), version, from: current, by: `${process.pid}\n${ownStart()}`, at: Date.now(), home: homeDir(), limit: t.limit, service: unitFile, outcome: null };
-      saveState(b, s, { phase: 'trial', waits: null, trial });
+      const trial = { id: crypto.randomBytes(8).toString('hex'), version, from: current, by: `${process.pid}\n${ownStart()}`, boot: bootMark(), at: Date.now(), home: homeDir(), limit: t.limit, service: unitFile, outcome: null };
+      saveState(b, s, { phase: 'trial', waits: null, pressUsed: press, trial });
       step('trial');
       aside(a.old, b, t.move);
       step('aside');
@@ -186,8 +189,9 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
     proof = { trial: s.trial.id, version: current, pid: process.pid, start: ownStart() ?? '', result: null, good: was?.trial === s.trial.id && was.version === current && was.good === true };
     prove();
   }
-  /** @param {string} word */
-  const result = (word) => {
+  /** @param {string} said */
+  const result = (said) => {
+    word = said;
     first ??= word;
     if (word === 'good') good = { mono: performance.now(), wall: Date.now() };
     show();
@@ -213,7 +217,7 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
     /** What the window says of an update, or null. */
     note() {
       const s = state();
-      if (s?.phase === 'trial' && s.trial?.outcome === 'back' && s.trial.version === current) return 'Foreman goes back to its version before. If this line stays, run the install command again.';
+      if (s?.phase === 'trial' && s.trial?.outcome === 'back' && s.trial.version === current) return 'Foreman goes back to its version before. New agents wait until then. If this line stays, run the install command again.';
       if (held()) return 'Foreman checks its new version. New agents wait a few minutes.';
       if (s?.trial?.outcome === 'stays' && s.trial.version === current) return 'The last update of Foreman did not finish. Run the install command again.';
       return s?.phase === 'ready' && typeof s.waits === 'number' && Date.now() - s.waits > 7 * DAY_MS ? 'A new Foreman is ready. It waits for a moment when no agent works here.' : null;
@@ -227,16 +231,23 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
         if (now !== null && now !== current) { say(`Version ${now} of Foreman is here now, so this watcher of version ${current} ends.`); return true; }
         const s = state();
         if (!s) return false;
-        if (s.phase === 'trial') { await inTrial(); return false; }
+        if (s.phase === 'trial') {
+          // One wrong "no" at the start would leave no proof for ever. So this asks again before each sync.
+          if (ours === false && s.trial?.version === current) { ours = await ask(); show(); if (proof && word) result(word); }
+          await inTrial();
+          return false;
+        }
         if (await mine()) after(s);
         const fresh = Math.max(performance.now() - good.mono, Math.abs(Date.now() - good.wall)) <= t.sync;
         const next = s.swaps && s.swaps.version === versionIn(at.next) ? s.swaps.next - Date.now() : 0; // the wait of this version alone (U20)
-        const waits = next > 0 && next <= DAY_MS;
+        const press = readPress(base);
+        const pressed = press !== null && press !== used && press !== s.pressUsed; // a person asked, so the wait does not count (U26)
+        const waits = !pressed && next > 0 && next <= DAY_MS;
         if (s.phase !== 'ready' || waits || !fresh || !hasRunner() || homes().some((h) => inHome(h, works, false))) { quiet = null; return false; }
         quiet ??= performance.now();
-        if (performance.now() - quiet < t.quiet || performance.now() < swapAt) return false;
-        if (await ask() !== true) { swapAt = performance.now() + GAP_MS; return false; }
-        await swap();
+        if (performance.now() - quiet < t.quiet || (!pressed && performance.now() < swapAt) || performance.now() < nobodyAt) return false;
+        if (await ask() !== true) { nobodyAt = performance.now() + GAP_MS; return false; }
+        await swap(press);
       } catch (e) { // a file did not read or a disk is full: the watcher goes on, and it says so one time
         const why = String(/** @type {any} */ (e)?.code ?? /** @type {any} */ (e)?.name);
         if (why !== told) say(`The update of Foreman could not use a file: ${why}. Foreman goes on.`);
