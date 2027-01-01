@@ -853,6 +853,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ready, for each member of an org. A tenant must not change it for another
     # org, so only the owner writes it.
     "FORGE_READY_ORGS",
+    # SRV-5a: FORGE_LOG_ORGS lets the text of an agent session leave its
+    # machine, for each org whose admin agrees. A tenant must not open it for
+    # another org, so only the owner writes it.
+    "FORGE_LOG_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.

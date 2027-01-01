@@ -395,6 +395,13 @@ _RUN_SEEN = (
     "person sends it, dark behind AGENT_READY_ORGS. The route refuses an agent "
     "caller, and the chat has no card to mark."
 )
+#: SRV-5a (task 7391). The work log of an agent session.
+_WORK_LOG = (
+    "SRV-5a (task 7391): the work log of an agent session is display data for "
+    "the task card (metorite_forge.md §23.5 E). An agent wrote its text, so no "
+    "chat tool, MCP tool or prompt reads it, ever. The route answers 404 to a "
+    "caller that is no person, dark behind FORGE_LOG_ORGS."
+)
 #: FORGE-STEER (task 6526). How to reach a live session.
 _SESSION_REACH = (
     "The typed tool report_session_reach of §9 serves this route. Only a signed "
@@ -1071,6 +1078,8 @@ PROJECTS_DOOR = App(
               off_door=LATER),
         # FORGE-W8 (task 6065): a member marks the end of a run as seen.
         Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
+        # SRV-5a (task 7391): the card reads the work log of a run. Never a tool.
+        Route("GET", "/projects/agent-runs/{run_id}/log", "", "X", reason=_WORK_LOG),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
         # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
         # names it as the one class X pair that the edge may hold (§9.5).
