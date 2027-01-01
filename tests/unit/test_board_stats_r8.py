@@ -94,7 +94,7 @@ class TestTheToolRecords:
         assert rule["maxItems"] == 2
         assert set(rule["items"]["enum"]) == {
             "project", "status_category", "is_epic", "assignee", "holder",
-            "updated_age"}
+            "updated_age", "milestone"}
 
     def test_the_compact_cap_matches_the_gateway(self):
         from gateway.routes.projects import tasks as gateway_tasks

@@ -10574,7 +10574,7 @@ An archived project still answers this read, because it opens read-only.
 | **EM-7** | 7180 | The milestone on Board, lanes, List, Table and Timeline (§13.10.6), behind `PROJECTS_PLAN_VIEW_ORGS` | STANDARD UI, owner preview | EM-4, EM-6 |
 | **EM-8** | 7181 | Mira changes a milestone (§13.10.7) | HIGH | EM-5, EM-6 |
 | **EM-11** | 7189 | The flip of rung 2: `PROJECTS_PLAN_VIEW_ORGS`, the flag of EM-10 | OWNER-GATE `enforcement-flip` | EM-7, EM-8, EM-10 |
-| **EM-14a** | 7358 | The MCP reads milestones: the list with state and counts, and the tasks of one milestone (§13.10.12) | AGENT-SAFE, HIGH, no migration, R8 | EM-2, EM-6 |
+| **EM-14a** | 7358 | Built, not merged. The MCP reads milestones: the list with state and counts, and the tasks of one milestone (§13.10.12) | AGENT-SAFE, HIGH, no migration, R8 | EM-2, EM-6 |
 | **EM-14b** | 7359 | The MCP makes and edits milestones and puts tasks in them, through the one door of §13.10.5 | HIGH, R8 | EM-14a |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
@@ -10603,7 +10603,7 @@ An archived project still answers this read, because it opens read-only.
 
 #### 13.10.12 The MCP reads milestones (EM-14a, task 7358)
 
-**Status: ACTIVE, AGENT-SAFE.** Rung 2. The owner asked for it on 2026-12-30. It adds no migration, no flag and no write.
+**Status: ACTIVE, AGENT-SAFE. BUILT 2027-01-01 and not merged** (branch `mt-4e97c69f-mcp-milestones`). Rung 2. The owner asked for it on 2026-12-30. It adds no migration, no flag and no write. Fence: `tests/unit/test_mcp_milestones_r8.py`.
 
 **What it adds.**
 
@@ -10621,6 +10621,16 @@ An archived project still answers this read, because it opens read-only.
 4. Title, project name, status name, outcome, `label` and `state.line` leave as `untrusted_text`.
 5. With the flag off, `list_milestones`, the filter and the group each say that milestones are not on for this organization. Every other answer is as before.
 6. `epic_contract`, `is_epic` and `get_plan` do not change.
+
+**What the build fixed.** The code made these points clear.
+
+1. **One walk.** `milestone_rows.milestone_key_sql` gives the milestone of a task as one SQL value. The filter compares it, and the group groups by it. It shares the walk of the `milestone` key of a task row (EM-7). A hidden or an archived task between a task and its milestone does not stop the walk.
+2. **Four kinds of key.** A group has the id of a milestone, null for a task in no milestone, `hidden milestone`, or `is a milestone` for the milestones themselves. Neither form of `milestone_id` lists a milestone.
+3. **An archived milestone.** Its live tasks are in no milestone, as the screens draw them (§13.10.6). Its id answers "not found", and so does the id of a task that is not a milestone.
+4. **The parent of a task.** A task row carried the id of its parent, also when the reader cannot see that parent. For an outside agent, `parent_task_id` is now null when the parent is a hidden milestone. With the flag off, it is as before.
+5. **`label`.** The gateway sends it with the flag off too, equal to the name. So the edge sends `label` only when it is another word than the name.
+6. **Two counts.** `list_milestones` counts the top-level tasks in no milestone, as the plan route does, with no Goal. `list_tasks` with `none` also gives subtasks and Goals. The key is `top_level_tasks_in_no_milestone`, so no reader compares the two.
+7. **Work below an archived task.** The counts of a milestone stop at an archived task, and the walk of point 1 does not. So a live task below an archived one is in the list and not in the counts.
 
 **Out of scope.** Each write (EM-14b), the change log of a plan, and a chat tool.
 

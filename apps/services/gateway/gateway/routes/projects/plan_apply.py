@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Annotated, Any
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common.priority import importance_for
 from fastapi import Depends, HTTPException, Query, Response
 from gateway.routes.projects.authority import admit_assignees, assign_scope, lock_grants
@@ -1015,7 +1015,7 @@ async def _tell(user: UserContext, project_id: str, done: Done) -> None:
 async def require_plan_view(user: UserContext = Depends(get_current_user)) -> None:
     """404 while the flag does not hold the org. It runs before the body is read."""
     if not plan_view_allowed(getattr(user, "organization_id", None)):
-        raise HTTPException(status_code=404, detail="Not Found")
+        raise HTTPException(status_code=404, detail=agent_oauth.PLAN_VIEW_OFF)
 
 
 _ENABLED = [Depends(require_plan_view)]

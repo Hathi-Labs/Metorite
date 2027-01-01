@@ -86,6 +86,7 @@ from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     DIRECTIONS,
+    EPIC_TYPE_NAME,
     MAX_PAGE_SIZE,
     STARTED_CATEGORY,
     TASK_SORTS,
@@ -190,7 +191,15 @@ from gateway.routes.projects.landing import (
     record_drops,
     resolve_field_map,
 )
-from gateway.routes.projects.milestone_rows import attach_milestone, milestone_status_counts
+from gateway.routes.projects.milestone_rows import (
+    attach_milestone,
+    attach_milestone_for_agent,
+    check_milestone_filter,
+    milestone_filter,
+    milestone_key_sql,
+    milestone_status_counts,
+    require_milestones,
+)
 from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from gateway.routes.projects.notifications import (
     deliverable,
@@ -763,6 +772,7 @@ async def _task_scope(
     agent_clauses: list[str], agent_params: dict[str, Any],
     filters: dict[str, Any],
     team: TeamScope | TeamsReach | None = None,
+    milestone_id: str | None = None,
 ) -> tuple[str, str, str, dict[str, Any]]:
     """``(walk_cte, walk_join, where, params)`` of one task read.
 
@@ -823,6 +833,12 @@ async def _task_scope(
         else:
             clauses.append("t.project_id = CAST(:pid AS uuid)")
         params["pid"] = project_id
+    if milestone_id is not None:
+        # WS-39 EM-14a. Here and not in `build_task_filters`: it asks the
+        # database, and it is dark behind a flag, so a saved view cannot pin it.
+        clause, more = await milestone_filter(db, vis, milestone_id)
+        clauses.append(clause)
+        params.update(more)
     # Every filter but the project scoping above comes from ONE pure
     # builder, shared with saved views — two implementations would let a
     # saved view show a different set of tasks than the same filters typed
@@ -956,6 +972,10 @@ async def list_tasks(
     # GitHub repository that links to that project (`check_issue_filter`).
     # Dark behind `GITHUB_APP_ENABLED` and `GITHUB_APP_ORGS`.
     from_issues: bool = False,
+    # WS-39 EM-14a (§13.10.12). The tasks of one milestone at any depth, or
+    # `none` for the tasks in no milestone (`milestone_rows.milestone_filter`).
+    # Dark behind `PROJECTS_PLAN_VIEW_ORGS`.
+    milestone_id: str | None = None,
 ) -> TaskListResponse:
     """The one task-list endpoint every surface reads through.
 
@@ -980,6 +1000,7 @@ async def list_tasks(
             detail=f"Unknown sort direction '{direction}'. One of: asc, desc.",
         )
 
+    milestone_id = check_milestone_filter(milestone_id, user)
     if include_descendants and not parent_task_id:
         raise HTTPException(
             status_code=422,
@@ -1051,6 +1072,7 @@ async def list_tasks(
                 task_number=task_number,
             ),
             team=await resolve_team_scope(db, user, vis, team),
+            milestone_id=milestone_id,
         )
         total = (await db.execute(
             text(f"{walk_cte}SELECT count(*) FROM pm_tasks t{walk_join}{where}"),
@@ -1114,6 +1136,8 @@ async def list_tasks(
         if compact:
             # MCP-G19c. The name of the type of each row, in one read.
             await attach_type_name(db, vis, page_rows)
+            # EM-14a: the full rows carry the key for each reader.
+            await attach_milestone_for_agent(db, vis, page_rows)
         counts: dict[str, int] | None = None
         categories: dict[str, str | None] | None = None
         milestones: dict[str, int] | None = None
@@ -1148,8 +1172,12 @@ async def list_tasks(
 #: expression of each, over the task alias ``t``, plus the join it needs.
 #: ``assignee`` is the one axis that repeats a task: a task with two
 #: assignees counts once under each, and a task with none counts under null.
+#: ``milestone`` (WS-39 EM-14a) is dark behind ``PROJECTS_PLAN_VIEW_ORGS``. Its
+#: key is ``milestone_rows.milestone_key_sql``, the value that the filter
+#: ``milestone_id`` compares.
 STATS_GROUP_BY: tuple[str, ...] = (
     "project", "status_category", "is_epic", "assignee", "holder", "updated_age",
+    "milestone",
 )
 STATS_MAX_GROUPS = 2000
 
@@ -1160,7 +1188,7 @@ _STATS_JOINS: dict[str, str] = {
 }
 
 
-def _stats_expr(axis: str) -> str:
+def _stats_expr(axis: str, vis: Any) -> str:
     if axis == "project":
         return "CAST(t.project_id AS text)"
     if axis == "status_category":
@@ -1172,6 +1200,8 @@ def _stats_expr(axis: str) -> str:
         return "lower(ga.assignee)"
     if axis == "holder":
         return holder_sql()
+    if axis == "milestone":
+        return milestone_key_sql(vis)
     return UPDATED_AGE_SQL
 
 
@@ -1200,6 +1230,8 @@ async def task_stats(
     # WS-39 T-1. The team scope of `GET /projects/tasks`, so a count and the
     # list read the same set under a team too.
     team: str | None = None,
+    # WS-39 EM-14a. The filter of `GET /projects/tasks`, on the same scope.
+    milestone_id: str | None = None,
 ) -> dict:
     """Counts of the tasks this caller can see (MCP-G19a).
 
@@ -1215,6 +1247,9 @@ async def task_stats(
             status_code=422,
             detail=f"group_by takes one or two of: {list(STATS_GROUP_BY)}.",
         )
+    if "milestone" in axes:
+        require_milestones(user)
+    milestone_id = check_milestone_filter(milestone_id, user)
     if parent_task_id:
         try:
             parent_task_id = str(uuid.UUID(parent_task_id))
@@ -1239,6 +1274,7 @@ async def task_stats(
                 title_prefix=title_prefix,
             ),
             team=await resolve_team_scope(db, user, vis, team),
+            milestone_id=milestone_id,
         )
         total = (await db.execute(
             text(f"{walk_cte}SELECT count(*) FROM pm_tasks t{walk_join}{where}"),
@@ -1248,7 +1284,9 @@ async def task_stats(
         truncated = False
         if axes:
             joins = "".join(_STATS_JOINS[a] for a in axes if a in _STATS_JOINS)
-            exprs = [_stats_expr(a) for a in axes]
+            exprs = [_stats_expr(a, vis) for a in axes]
+            if "milestone" in axes:
+                params["milestone_type"] = EPIC_TYPE_NAME
             select = ", ".join(f"{e} AS g{i}" for i, e in enumerate(exprs))
             keys = ", ".join(f"g{i}" for i in range(len(exprs)))
             found = (await db.execute(
@@ -1407,6 +1445,12 @@ async def get_task(
 
         await attach_work_stage(db, [result],
                                 organization_id=getattr(user, "organization_id", None))
+        # WS-39 EM-14a — for the MCP `get_task`: the type with the word that a
+        # member reads, and the mark of `attach_milestone_for_agent`. Only for
+        # an outside agent, and no key while the plan flag is off.
+        if vis.agent is not None and plan_view_allowed(vis.organization_id):
+            await attach_type_name(db, vis, [result])
+            await attach_milestone_for_agent(db, vis, [result])
         # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
         await hide_run_parents(db, vis, [result])
         return result

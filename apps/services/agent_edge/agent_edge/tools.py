@@ -726,7 +726,11 @@ def _body_of(answer: Answer, not_found: str, *, write: bool = False) -> Any:
 async def _get(ctx: Context, template: str, not_found: str, *,
                path_params: Mapping[str, str] | None = None,
                query: list[tuple[str, str]] | None = None,
-               timeout_s: float | None = None) -> Any:
+               timeout_s: float | None = None,
+               details: Mapping[str, str] | None = None) -> Any:
+    """The body of one read. *details* (EM-14a) maps the gateway's own
+    ``detail`` of a 404 to a fixed text, for a route whose 404 has more than
+    one meaning. The edge never sends the detail."""
     try:
         answer = await gateway_get(
             ctx.key, ctx.caller.lookup, template,
@@ -736,6 +740,10 @@ async def _get(ctx: Context, template: str, not_found: str, *,
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(not_found) from None
+    if details and answer.status == 404 and isinstance(answer.body, dict):
+        detail = answer.body.get("detail")
+        if isinstance(detail, str) and detail in details:
+            raise ToolError(details[detail])
     return _body_of(answer, not_found)
 
 
@@ -1720,7 +1728,26 @@ STATS_ROUTE = "/projects/tasks/stats"
 #: The group axes of ``board_stats``, as the gateway names them.
 STATS_GROUP_BY: tuple[str, ...] = (
     "project", "status_category", "is_epic", "assignee", "holder", "updated_age",
+    "milestone",
 )
+#: WS-39 EM-14a (``project_management_app.md`` §13.10.12). The two words of the
+#: milestone axis that are not an id.
+MILESTONE_GROUP_WORDS: tuple[str, ...] = (
+    agent_oauth.MILESTONE_HIDDEN_KEY, agent_oauth.MILESTONE_ITSELF_KEY)
+TEXT_MILESTONES_OFF = "Milestones are not on for this organization."
+TEXT_MILESTONE_NOT_FOUND = (
+    "Milestone not found. Send the id of a milestone from list_milestones, or none.")
+#: The 404 of ``milestone_id`` and of the milestone axis, by its detail.
+_MILESTONE_DETAILS: Mapping[str, str] = {
+    agent_oauth.MILESTONES_OFF: TEXT_MILESTONES_OFF,
+    agent_oauth.MILESTONE_NOT_FOUND: TEXT_MILESTONE_NOT_FOUND,
+}
+_MILESTONE_ID_PROPERTY: dict[str, Any] = {
+    "type": "string", "pattern": f"^none$|{_UUID_PATTERN}",
+    "description": "Only tasks in this milestone, at any depth. An id from"
+                   " list_milestones. Send none for the tasks in no milestone."
+                   " A milestone is in no milestone itself, so neither form"
+                   " lists it. A task of an archived milestone is in none."}
 STATUS_CATEGORIES: tuple[str, ...] = (
     "backlog", "todo", "in_progress", "done", "cancelled",
 )
@@ -1810,6 +1837,7 @@ _LIST_TASKS_INPUT: dict[str, Any] = {
                   "default": LIST_LIMIT_DEFAULT,
                   "description": "Rows on one page. At most 100, or 500 with compact."
                                  " Ignored when a cursor is sent."},
+        "milestone_id": _MILESTONE_ID_PROPERTY,
         "cursor": {"type": "string", "minLength": 1, "maxLength": cursor_mod.MAX_CHARS,
                    "description": "The nextCursor of the page before."},
     },
@@ -1823,9 +1851,11 @@ COMPACT_TASK_KEYS: tuple[str, ...] = (
     "parent_task_id", "updated_at", "due_at", "type", "tags", "created_at",
 )
 #: MCP-G19c. The type of a compact row: its id and name, or null for no type.
+#: EM-14a adds ``label``, only when a member reads another word than the name.
 _COMPACT_TYPE_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "null"}, {
     "type": "object",
-    "properties": {"id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL},
+    "properties": {"id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL,
+                   "label": _UNTRUSTED_SCHEMA},
     "required": ["id", "name"],
     "additionalProperties": False,
 }]}
@@ -1903,6 +1933,7 @@ _LIST_TASKS_PARAMS: dict[str, str] = {
     "type_id": "type_id",
     "type_name": "type_name",
     "task_number": "task_number",
+    "milestone_id": "milestone_id",
     "compact": "compact",
     "limit": "page_size",
     "cursor": "page",
@@ -1961,6 +1992,17 @@ def _distinct_projects(rows: list[dict[str, Any]]) -> list[str]:
     return list(seen)
 
 
+def _shown_parent(row: Mapping[str, Any]) -> str | None:
+    """The ``parent_task_id`` of a task row, or ``None`` when the parent is a
+    milestone that the member cannot see (EM-14a, rule 3). The gateway marks
+    that row: ``milestone`` is ``{"hidden": true, "direct": true}``."""
+    above = row.get("milestone")
+    if (isinstance(above, dict) and above.get("hidden") is True
+            and above.get("direct") is True):
+        return None
+    return _str_or_none(row.get("parent_task_id"))
+
+
 def _list_task_row(
     row: dict[str, Any], names_by_project: Mapping[str, Mapping[str, str]],
 ) -> dict[str, Any]:
@@ -1980,8 +2022,7 @@ def _list_task_row(
         "due_at": row.get("due_at"),
         "version": row.get("updated_at"),
         "held_by": _held_by(row.get("held_by")),
-        "parent_task_id": (
-            str(row["parent_task_id"]) if row.get("parent_task_id") is not None else None),
+        "parent_task_id": _shown_parent(row),
         "depth": row["depth"] if isinstance(row.get("depth"), int) else None,
     }
 
@@ -2000,8 +2041,7 @@ def _compact_row(
         "project_id": str(row.get("project_id")),
         "status_category": category if isinstance(category, str) else None,
         "status_name": untrusted(names.get(str(status_id))) if status_id is not None else None,
-        "parent_task_id": (
-            str(row["parent_task_id"]) if row.get("parent_task_id") is not None else None),
+        "parent_task_id": _shown_parent(row),
         "updated_at": row.get("updated_at"),
         "due_at": row.get("due_at"),
         "type": _compact_type(row),
@@ -2012,12 +2052,24 @@ def _compact_row(
 
 def _compact_type(row: Mapping[str, Any]) -> dict[str, Any] | None:
     """MCP-G19c. ``{id, name}`` of the type of a compact row, or ``None``.
-    A type name is free text, so it is (U)."""
+    A type name is free text, so it is (U). EM-14a: ``get_task`` uses it too,
+    and ``label`` follows :func:`_label_of`."""
     type_id = row.get("type_id")
     if type_id is None:
         return None
     name = row.get("type_name")
-    return {"id": str(type_id), "name": untrusted(name) if isinstance(name, str) else None}
+    return {"id": str(type_id), "name": untrusted(name) if isinstance(name, str) else None,
+            **_label_of(name, row.get("type_label"))}
+
+
+def _label_of(name: Any, label: Any) -> dict[str, Any]:
+    """``{"label": ...}`` when a member reads another word than the name of the
+    type, and no key when the two are the same (EM-14a). The gateway always
+    sends a label, and it is the name while the plan flag is off. So the answer
+    then holds no new key, and the edge reads no flag."""
+    if not isinstance(label, str) or not label or label == name:
+        return {}
+    return {"label": untrusted(label)}
 
 
 def _audit_query(args: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -2045,7 +2097,7 @@ async def _list_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
     query: list[tuple[str, str]] = []
     for name in ("project_id", "status_id", "tag", "assignee", "text", "parent_task_id",
-                 "type_id", "type_name", "task_number"):
+                 "type_id", "type_name", "task_number", "milestone_id"):
         if name in args:
             query.append((_LIST_TASKS_PARAMS[name], str(args[name])))
     if "project_id" in args:
@@ -2070,7 +2122,8 @@ async def _list_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     missing = (TEXT_TASK_NOT_FOUND
                if args.get("include_descendants") is True and "project_id" not in args
                else TEXT_PROJECT_NOT_FOUND)
-    body = await _get(ctx, LIST_TASKS_ROUTE, missing, query=query)
+    body = await _get(ctx, LIST_TASKS_ROUTE, missing, query=query,
+                      details=_MILESTONE_DETAILS)
     rows = body.get("rows") if isinstance(body, dict) else None
     total = body.get("total") if isinstance(body, dict) else None
     if not isinstance(rows, list) or not isinstance(total, int):
@@ -2093,7 +2146,7 @@ LIST_TASKS = Tool(
         "List the tasks this member can see, newest first, one page at a time."
         " Filter by project, status, status stage, tag, assignee, text, title"
         " prefix, dates (updated, created, due), parent, epic type, type (type_id"
-        " or type_name), task number or assigned."
+        " or type_name), task number, milestone or assigned."
         f"{EPIC_IS_MILESTONE}"
         " Send task_number to read one task"
         " by its number in one call. Send compact true for small rows with the"
@@ -2105,7 +2158,9 @@ LIST_TASKS = Tool(
         " get every task under it, down to 10 levels, with the top level first."
         " Then each row has a depth, and 1 is a direct subtask. A subtask that"
         " this member cannot see is not shown, and neither are the tasks under"
-        " it. Each row has the"
+        " it. Send milestone_id to get the tasks of one milestone. The"
+        " parent_task_id is null when the parent is a milestone that this"
+        " member cannot see. Each row has the"
         " task id, number, title, project, status, assignees, due date,"
         " version, held_by, parent_task_id and depth. depth is null unless you"
         " send include_descendants. held_by is null for a free task. Never claim a"
@@ -2135,7 +2190,11 @@ _BOARD_STATS_INPUT: dict[str, Any] = {
             "items": {"type": "string", "enum": list(STATS_GROUP_BY)},
             "description": "One or two axes to count by. updated_age bands are"
                            " <1d, 1-3d, 3-7d, 7-30d and >30d. With assignee, a task"
-                           " with two assignees counts once under each."},
+                           " with two assignees counts once under each. With"
+                           " milestone, the key is the id of the milestone, or null"
+                           " for a task in no milestone. 'hidden milestone' is the one"
+                           " key for the tasks of each milestone that this member"
+                           " cannot see. 'is a milestone' counts the milestones."},
         "project_id": {"type": "string", "pattern": _UUID_PATTERN,
                        "description": "Only tasks of this project. An id from list_projects."},
         "include_subtree": {"type": "boolean", "default": True,
@@ -2153,6 +2212,7 @@ _BOARD_STATS_INPUT: dict[str, Any] = {
                    "description": "True: only tasks that no AI session holds now."},
         "parent_task_id": {"type": "string", "pattern": _UUID_PATTERN,
                            "description": "Only the direct subtasks of this task."},
+        "milestone_id": _MILESTONE_ID_PROPERTY,
         **_AUDIT_FILTER_PROPERTIES,
     },
     "additionalProperties": False,
@@ -2200,13 +2260,19 @@ _BOARD_STATS_PARAMS: dict[str, str] = {
     "is_epic": "is_epic",
     "assigned": "assigned",
     "title_prefix": "title_prefix",
+    "milestone_id": "milestone_id",
 }
 
 
 def _stats_key(axis: str, value: Any) -> Any:
     """One group key. A member address is shaped (S). A project id and a stage
-    are plain. A bool and a null stay as they are."""
+    are plain. A bool and a null stay as they are. A milestone key is an id or
+    one of :data:`MILESTONE_GROUP_WORDS`, and any other value ends the call."""
     if value is None or isinstance(value, bool):
+        return value
+    if axis == "milestone":
+        if value not in MILESTONE_GROUP_WORDS and _id(value) is None:
+            raise ToolError(TEXT_BUSY)
         return value
     if axis in ("assignee", "holder"):
         return assignee(value)
@@ -2215,7 +2281,8 @@ def _stats_key(axis: str, value: Any) -> Any:
 
 async def _board_stats(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     query: list[tuple[str, str]] = []
-    for name in ("project_id", "status_id", "tag", "assignee", "text", "parent_task_id"):
+    for name in ("project_id", "status_id", "tag", "assignee", "text", "parent_task_id",
+                 "milestone_id"):
         if name in args:
             query.append((_BOARD_STATS_PARAMS[name], str(args[name])))
     if "project_id" in args:
@@ -2226,7 +2293,8 @@ async def _board_stats(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if args.get("group_by"):
         query.append(("group_by", ",".join(args["group_by"])))
     query += _audit_query(args)
-    body = await _get(ctx, STATS_ROUTE, TEXT_PROJECT_NOT_FOUND, query=query)
+    body = await _get(ctx, STATS_ROUTE, TEXT_PROJECT_NOT_FOUND, query=query,
+                      details=_MILESTONE_DETAILS)
     total = body.get("total") if isinstance(body, dict) else None
     groups = body.get("groups") if isinstance(body, dict) else None
     axes = body.get("group_by") if isinstance(body, dict) else None
@@ -2252,7 +2320,8 @@ BOARD_STATS = Tool(
         "Count the tasks this member can see, with no rows. total is the number"
         " of tasks that list_tasks returns for the same filters. Send group_by"
         " with one or two of project, status_category, is_epic,"
-        " assignee, holder and updated_age to get a count for each group. A group key"
+        " assignee, holder, updated_age and milestone to get a count for each group."
+        " A group key"
         " is null when the task has no value. It takes the filters of list_tasks."
         " Use it to audit a large board before you read rows." + _UNTRUSTED_NOTE
         + EPIC_IS_MILESTONE
@@ -3309,7 +3378,10 @@ _PROJECT_STATUS_SCHEMA = _object({
 })
 _TYPE_SCHEMA = _object({
     "id": {"type": "string"}, "name": _UNTRUSTED_SCHEMA, "is_epic": {"type": "boolean"},
+    "label": _UNTRUSTED_SCHEMA,
 })
+# EM-14a: present only when a member reads another word than the name.
+_TYPE_SCHEMA["required"].remove("label")
 _FIELD_SCHEMA = _object({
     "id": {"type": "string"}, "field_key": _NULLABLE_STRING, "name": _UNTRUSTED_SCHEMA,
     "description": _UNTRUSTED_OR_NULL, "field_type": _NULLABLE_STRING,
@@ -3384,7 +3456,8 @@ def _project_status(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _task_type(row: Mapping[str, Any]) -> dict[str, Any]:
     return {"id": str(row.get("id")), "name": untrusted(row.get("name") or ""),
-            "is_epic": _bool(row.get("is_epic"))}
+            "is_epic": _bool(row.get("is_epic")),
+            **_label_of(row.get("name"), row.get("label"))}
 
 
 def _field_definition(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -3441,7 +3514,9 @@ GET_PROJECT = Tool(
         " task types, custom field definitions and tags. Use the status ids"
         " and tags to filter list_tasks. Send compact true to get only the"
         " project, its statuses and its task types, with no fields and no tags."
-        " An archived project still answers, with archived_at set." + _UNTRUSTED_NOTE
+        " An archived project still answers, with archived_at set. A type has a"
+        " label when this member reads another word than its name: the type Epic"
+        " can have the label Milestone." + _UNTRUSTED_NOTE + EPIC_IS_MILESTONE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_GET_PROJECT_INPUT,
@@ -4635,6 +4710,32 @@ _GOAL_EPIC_SCHEMA = _object({
     "waits": {"type": "integer"}, "hidden": {"type": "integer"},
     "health": _HEALTH_SCHEMA,
 })
+#: WS-39 EM-14a. The state of a milestone: the codes and the word of each, a copy
+#: of ``rollup.STATE_WORDS`` of the gateway, which the edge may not import.
+#: ``test_mcp_milestones_r8.py`` pins the two equal. The gateway decides the
+#: state, and the edge never computes one.
+MILESTONE_STATE_WORDS: Mapping[str, str] = {
+    "met": "Met", "no_tasks": "No tasks yet", "ready_to_check": "Ready to check",
+    "late": "Late", "at_risk": "At risk", "on_track": "On track",
+}
+_MILESTONE_STATE_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "null"}, _object({
+    "code": {"type": "string", "enum": list(MILESTONE_STATE_WORDS)},
+    "word": {"type": "string"},
+    "line": _UNTRUSTED_OR_NULL,
+})]}
+
+
+def milestone_state(raw: Any) -> dict[str, Any] | None:
+    """``{code, word, line}`` of a state of the gateway, or ``None`` for no state
+    and for a code that is not known. ``line`` can hold the title of a task, so
+    it is (U)."""
+    code = raw.get("code") if isinstance(raw, dict) else None
+    if not isinstance(code, str) or code not in MILESTONE_STATE_WORDS:
+        return None
+    return {"code": code, "word": MILESTONE_STATE_WORDS[code],
+            "line": untrusted(raw.get("line"))}
+
+
 _ROLLUP_SCHEMA = _object({
     "slices": _DONE_TOTAL_SCHEMA,
     "estimate_mins": _DONE_TOTAL_SCHEMA,
@@ -4648,8 +4749,10 @@ _ROLLUP_SCHEMA = _object({
     "epics": {"type": "array", "items": _GOAL_EPIC_SCHEMA},
     "epics_total": {"type": "integer"},
     "truncated": {"type": "boolean"},
+    "state": _MILESTONE_STATE_SCHEMA,
 })
-# The four Goal keys are present for a Goal only.
+# The four Goal keys are present for a Goal only, and ``state`` only for an epic
+# while the gateway sends one.
 _ROLLUP_SCHEMA["required"] = list(ROLLUP_KEYS)
 
 
@@ -4693,6 +4796,9 @@ def rollup(raw: Any) -> dict[str, Any] | None:
         return None
     shaped_rollup = _epic_rollup(raw)
     if raw.get("kind") != "goal":
+        # EM-14a: the key is there only while the gateway sends it.
+        if "state" in raw:
+            shaped_rollup["state"] = milestone_state(raw["state"])
         return shaped_rollup
     epics = raw.get("epics")
     shaped_rollup["health"] = _health(raw.get("health"))
@@ -4876,7 +4982,9 @@ def linked_email_of(row: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 _GET_TASK_OUTPUT: dict[str, Any] = _object({
-    "task": _TASK_SCHEMA,
+    # EM-14a: `type` is present only while the gateway sends the name.
+    "task": {**_TASK_SCHEMA, "properties": {
+        **_TASK_SCHEMA["properties"], "type": _COMPACT_TYPE_SCHEMA}},
     "subtasks": {"type": "array", "items": _SUBTASK_SCHEMA},
     "links": {"type": "array", "items": _LINK_SCHEMA},
     "refs": {"type": "array", "items": _REF_SCHEMA},
@@ -4950,7 +5058,7 @@ def _task(row: Mapping[str, Any], names: Mapping[str, str],
         "task_number": _int_or_none(row.get("task_number")),
         "project_id": str(row.get("project_id")),
         "root_project_id": _str_or_none(row.get("root_project_id")),
-        "parent_task_id": _str_or_none(row.get("parent_task_id")),
+        "parent_task_id": _shown_parent(row),
         "type_id": _str_or_none(row.get("type_id")),
         "title": untrusted(row.get("title") or ""),
         "description": untrusted(row.get("description")),
@@ -5051,6 +5159,9 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     }
     # SP-9. The same read, the same visibility: the gateway counted for this
     # member, and a pin of the agent narrowed it there.
+    if "type_name" in row:
+        # EM-14a: the type with the word that a member reads, or null.
+        out["task"]["type"] = _compact_type(row)
     shaped_rollup = rollup(row.get("rollup"))
     if shaped_rollup is not None:
         out["rollup"] = shaped_rollup
@@ -5074,7 +5185,12 @@ GET_TASK = Tool(
         " short form for a branch name. For an epic, rollup counts the slices and"
         " the estimate done and total over every level below it, lists the"
         " questions that wait on a person, and gives hidden, the number of"
-        " tasks left out because this member cannot see them."
+        " tasks left out because this member cannot see them. state is where the"
+        " milestone stands (code, word and line), or null when it has no state."
+        " It is absent while milestones are not on for this organization."
+        " type holds the type of the task, with a label when this member reads"
+        " another word than its name. parent_task_id is null when the parent is"
+        " a milestone that this member cannot see."
         ) + EPIC_IS_MILESTONE + branded(
         " cycle is the open"
         " cycle (sprint) of the task, with its id, name, state and dates. It is"
@@ -9752,6 +9868,121 @@ DELETE_COMMENT = Tool(
     method="DELETE",
     edge_inputs=frozenset({"idempotency_key"}),
     annotations=dict(COMMENT_CHANGE_ANNOTATIONS),
+)
+
+
+# ── list_milestones (WS-39 EM-14a) ──────────────────────────────────────────
+#
+# Spec: ``project_management_app.md`` §13.10.12, ``external_agent_access.md``
+# §9.1. One read of the plan of a project. The gateway computes each count and
+# each state. A hidden milestone is a count only. The task rows of the route
+# stay behind: ``list_tasks`` with ``milestone_id`` gives them in pages.
+
+MILESTONES_ROUTE = "/projects/nodes/{project_id}/plan"
+
+#: The keys of one ``list_milestones`` row.
+MILESTONE_KEYS: tuple[str, ...] = (
+    "id", "task_number", "title", "project", "due_at", "status", "outcome",
+    "slices", "estimate_mins", "hidden", "state", "version", "url",
+)
+_MILESTONE_SCHEMA = _object({
+    "id": {"type": "string"}, "task_number": _NULLABLE_INTEGER,
+    "title": _UNTRUSTED_SCHEMA,
+    "project": _object({"id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL}),
+    "due_at": _NULLABLE_STRING,
+    "status": _object({"name": _UNTRUSTED_OR_NULL, "category": _NULLABLE_STRING}),
+    "outcome": _UNTRUSTED_OR_NULL,
+    "slices": _DONE_TOTAL_SCHEMA, "estimate_mins": _DONE_TOTAL_SCHEMA,
+    "hidden": {"type": "integer"},
+    "state": _MILESTONE_STATE_SCHEMA,
+    "version": _NULLABLE_STRING, "url": {"type": "string"},
+})
+_LIST_MILESTONES_OUTPUT = _object({
+    "project_id": {"type": "string"},
+    "archived": {"type": "boolean"},
+    "milestones": {"type": "array", "items": _MILESTONE_SCHEMA},
+    "milestones_total": {"type": "integer"},
+    "milestones_hidden": {"type": "integer"},
+    "truncated": {"type": "boolean"},
+    "top_level_tasks_in_no_milestone": {"type": "integer"},
+    "top_level_tasks_in_no_milestone_hidden": {"type": "integer"},
+})
+
+
+def _milestone(row: Mapping[str, Any], organization_id: object) -> dict[str, Any]:
+    """The :data:`MILESTONE_KEYS` of one milestone of the plan, and no other."""
+    category = row.get("category")
+    return {
+        "id": str(row.get("id")),
+        "task_number": _int_or_none(row.get("task_number")),
+        "title": untrusted(row.get("title") or ""),
+        "project": {"id": str(row.get("project_id")),
+                    "name": untrusted(row.get("project_name"))},
+        "due_at": _str_or_none(row.get("due_at")),
+        "status": {"name": untrusted(row.get("status")),
+                   "category": category if category in STATUS_CATEGORIES else None},
+        "outcome": untrusted(row.get("outcome")),
+        "slices": _done_total(row.get("slices")),
+        "estimate_mins": _done_total(row.get("estimate_mins")),
+        "hidden": _rollup_count(row.get("hidden")),
+        "state": milestone_state(row.get("state")),
+        "version": _str_or_none(row.get("updated_at")),
+        "url": task_url(str(row.get("id")), organization_id),
+    }
+
+
+async def _list_milestones(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    project_id = str(args["project_id"])
+    body = await _get(ctx, MILESTONES_ROUTE, TEXT_PROJECT_NOT_FOUND,
+                      path_params={"project_id": project_id},
+                      details={agent_oauth.PLAN_VIEW_OFF: TEXT_MILESTONES_OFF})
+    rows = body.get("milestones") if isinstance(body, dict) else None
+    total = body.get("milestones_total") if isinstance(body, dict) else None
+    if not isinstance(rows, list) or not isinstance(total, int):
+        raise ToolError(TEXT_BUSY)
+    org = ctx.caller.lookup.organization_id
+    shown = [_milestone(r, org) for r in rows if isinstance(r, dict)]
+    return {
+        "project_id": project_id,
+        "archived": body.get("archived") is True,
+        "milestones": shown,
+        "milestones_total": total,
+        "milestones_hidden": _rollup_count(body.get("milestones_hidden")),
+        "truncated": total > len(shown),
+        "top_level_tasks_in_no_milestone": _rollup_count(body.get("tasks_total")),
+        "top_level_tasks_in_no_milestone_hidden": _rollup_count(body.get("tasks_hidden")),
+    }
+
+
+LIST_MILESTONES = Tool(
+    name="list_milestones",
+    title="List the milestones of a project",
+    description=(
+        "Read the milestones of one project and of each project under it, the"
+        " first date first and no date last. Use it to say what comes next, what"
+        " is late and what is at risk. A milestone is a task of an epic type."
+        f"{EPIC_IS_MILESTONE}"
+        " Each row has the title, project, date (due_at), status, outcome, the"
+        " slices and the estimate done and total, and hidden, the number of its"
+        " tasks that this member cannot see. state has a code (met, no_tasks,"
+        " ready_to_check, late, at_risk or on_track), a word and a line that says"
+        " why. It is null for a cancelled milestone and for one with open tasks"
+        " and no date. Metorite computes it, so do not compute it again."
+        " milestones_hidden counts the milestones that this member cannot see,"
+        " and nothing else says which they are. truncated is true when a project"
+        " has more than 200, and milestones_total is then the real number."
+        " top_level_tasks_in_no_milestone counts no subtask and no goal. Send"
+        " milestone_id to list_tasks to read the tasks of one milestone."
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_PROJECT_ID_INPUT,
+    output_schema=_LIST_MILESTONES_OUTPUT,
+    route=MILESTONES_ROUTE,
+    params={"project_id": "project_id"},
+    not_found=TEXT_PROJECT_NOT_FOUND,
+    run=_list_milestones,
+    routes=(MILESTONES_ROUTE,),
 )
 
 
@@ -18413,7 +18644,10 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # EA-5: the company context follows whoami. It needs context:read and
     # shows only for an organization of agent_resources_orgs.
     WHOAMI, GET_COMPANY_CONTEXT, LIST_PROJECTS, GET_PROJECT, LIST_MEMBERS, LIST_TAGS, LIST_TASKS,
-    BOARD_STATS, GET_PLAN, GET_TASK, GET_TASK_TIMELINE,
+    BOARD_STATS, GET_PLAN,
+    # WS-39 EM-14a: the milestones of a project with their state. A read.
+    LIST_MILESTONES,
+    GET_TASK, GET_TASK_TIMELINE,
     # WS-SF SF-2: the tasks most like a report. A read of projects:read.
     SEARCH_TASKS, FIND_SIMILAR_TASKS, GET_TASK_CONTEXT, MY_WORK, GET_ATTACHMENT,
     LIST_PROJECT_UPDATES,
@@ -18968,6 +19202,7 @@ __all__ = [
     "LINK_SELF_DETAIL",
     "LIST_AGENT_RUNS",
     "LIST_APPS",
+    "LIST_MILESTONES",
     "LIST_PROJECTS",
     "LIST_TASKS",
     "LIST_TASK_KEYS",
@@ -18989,6 +19224,10 @@ __all__ = [
     "MAX_PROJECT_NAME",
     "MAX_STATUS_READS",
     "MAX_WAIT_SECONDS",
+    "MILESTONES_ROUTE",
+    "MILESTONE_GROUP_WORDS",
+    "MILESTONE_KEYS",
+    "MILESTONE_STATE_WORDS",
     "MOVED_KEYS",
     "MOVE_ANNOTATIONS",
     "MOVE_BLOCKED_TEXTS",
