@@ -59,7 +59,6 @@ from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email.automation.drafting import (
     FORMATTING_TEXT_ONLY,
     DraftReplyRequest,
-    _store_ai_draft,
     _upsert_reply_draft,
     chat_draft_record,
     draft_reply_smart,
@@ -71,7 +70,6 @@ from gateway.routes.email.core import (
     _log,
     _provider_for_message,
     _tenant_session,
-    provider_session,
     router,
     signed_in_provider,
 )
@@ -1705,25 +1703,19 @@ async def _write_draft(
     part of ``markdown_mail.mail_bodies``, the same string. A plain text
     does not change."""
     body = draft_text(body)[0]
-    async with _tenant_session() as db:
-        async with provider_session(db, owner, account_id=mail.account_id) as sess:
-            wrote = await _upsert_reply_draft(
-                db, sess.provider, mail.account_id, thread_id=mail.thread_id,
-                reply_to_provider_id=mail.provider_message_id,
-                owner_email=mail.address, to=to, cc=cc, subject=subject,
-                # Item 9 (owner, 2026-10-24): the draft names exactly the
-                # people that the card starts ticked. The card carries the Cc
-                # of the thread's draft as added people, so no Cc is lost.
-                body=body, exact_to=True, prior=prior, exact_cc=True,
-                # §21.15: a card with a Bcc writes the ticked Bcc. A card with
-                # none keeps the Bcc of the draft, as before.
-                **({"bcc": bcc, "exact_bcc": True} if bcc is not None else {}),
-            )
-            if progress is not None:
-                progress["provider"] = True
-        if chat_wrote and mail.thread_id:
-            await _store_ai_draft(db, mail.account_id, mail.thread_id, body,
-                                  commit=False)
+    wrote = await _upsert_reply_draft(
+        owner, mail.account_id, thread_id=mail.thread_id,
+        reply_to_provider_id=mail.provider_message_id,
+        owner_email=mail.address, to=to, cc=cc, subject=subject,
+        # Item 9 (owner, 2026-10-24): the draft names exactly the
+        # people that the card starts ticked. The card carries the Cc
+        # of the thread's draft as added people, so no Cc is lost.
+        body=body, exact_to=True, prior=prior, exact_cc=True,
+        record=body if chat_wrote else None, progress=progress,
+        # §21.15: a card with a Bcc writes the ticked Bcc. A card with
+        # none keeps the Bcc of the draft, as before.
+        **({"bcc": bcc, "exact_bcc": True} if bcc is not None else {}),
+    )
     return wrote.local_id, wrote.kept_draft
 
 

@@ -49,7 +49,7 @@ from typing import Any
 from acb_common.db import current_tenant, tenant_session
 from sqlalchemy import text
 
-from gateway.reach import outbox, push_message
+from gateway.reach import outbox, push_message, settings
 
 KIND = push_message.INTERRUPT
 #: The value of the action's ``label`` that asks for a web push.
@@ -64,6 +64,7 @@ DAILY_CAP = 30
 OFF = "Notifications are not on for this mailbox owner yet"
 NO_DEVICE = "Turn on notifications in My Profile, on the phone or browser that you use"
 QUIET = "No notification was sent, because it is your quiet hours"
+TURNED_OFF = "You turned off email notifications in Settings"
 OLD = "No notification was sent, because the email arrived hours ago"
 NOT_YOURS = "No notification was sent, because this is not your own mailbox"
 CAPPED = f"No notification was sent, because you had {DAILY_CAP} email notifications today"
@@ -168,13 +169,16 @@ async def plan(org: str, member: str, *, message_id: str, rule_id: str) -> str |
         raise CannotNotify(NO_DEVICE)
     at = _now()
     async with tenant_session(org) as db:
-        day = await member_day(db, email)
+        day, mine = await member_day(db, email), await settings.read(db, email)
+        if not mine.app("needs_reply"):
+            raise CannotNotify(TURNED_OFF)
         waits = None
-        if push_channel.quiet_blocks(KIND, day, at):
+        if push_channel.quiet_blocks(KIND, day, at, mine):
             if not (await db.execute(text(_ONCE_SQL), {"r": rule_id})).scalar():
                 raise CannotNotify(QUIET)
             # A one-time rule rings once, so its push waits for the morning.
-            waits = day.at(day.feed_day(at) + timedelta(days=1), day.start_hour)
+            waits = mine.quiet_ends(day, at) or day.at(
+                day.feed_day(at) + timedelta(days=1), day.start_hour)
         mail = (await db.execute(text(_MAIL_SQL), {"id": message_id, "m": email})).first()
         if mail is None:
             raise CannotNotify(NOT_YOURS)

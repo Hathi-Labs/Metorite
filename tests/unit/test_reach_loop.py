@@ -34,7 +34,7 @@ from acb_auth.permissions import EffectiveAccess
 from acb_common.settings import get_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from gateway.reach import consent, loop, outbox, plan, requests
+from gateway.reach import consent, loop, outbox, plan, requests, settings
 from gateway.reach import whatsapp as channel
 from gateway.routes.shell import state
 
@@ -177,7 +177,7 @@ def world(monkeypatch):
     monkeypatch.setattr(s, "reach_template_language", "en")
     w = SimpleNamespace(outbox=fake, sent=sent, cards=[], now=NOW, working=True,
                         complete=True, wa_id="919800000001", open=True, asks=[], yes=True,
-                        stopped=None)
+                        stopped=None, mine=settings.DEFAULT)
 
     async def undelivered(org, member):
         # The real read: the member's requests that no log row closed (RE-5).
@@ -200,6 +200,10 @@ def world(monkeypatch):
     async def stopped_at(org, member, wa_id):
         return w.stopped
 
+    async def settings_of(org, member):
+        return w.mine
+
+    monkeypatch.setattr(settings, "of", settings_of)
     monkeypatch.setattr(consent, "consented", consented)
     monkeypatch.setattr(consent, "stopped_at", stopped_at)
     monkeypatch.setattr(channel, "reach_state", reach_state)

@@ -39,6 +39,7 @@ import { writeFailure } from "../lib/agentRuns";
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import {
   ACTION_HINT,
+  RESUME_ELSEWHERE,
   ACTION_ICON,
   ACTION_LABEL,
   type AttentionAction,
@@ -58,6 +59,8 @@ import {
   rowTitle,
   runActBlocked,
 } from "../lib/needsAttention";
+import { leftText } from "../lib/agentPlaces";
+import { notReadyOf } from "../lib/askAgent";
 import { NO_ROWS, errorFor, isPending, rowsReducer } from "../lib/rowState";
 
 /** The deep link of a task: the shape the board and the bell read. */
@@ -145,8 +148,20 @@ export function NeedsAttentionList({
       setClosing(null);
       onChanged();
     } catch (err) {
+      // READY-4: no agent can start there now. The server wrote nothing, so the
+      // list is not old. The row says why, and the way to another computer.
+      const left = action === "resume" ? notReadyOf(err) : null;
+      if (left) {
+        dispatch({ kind: "failed", id, message: `${leftText(left)} ${RESUME_ELSEWHERE}` });
+        return;
+      }
       const status = err instanceof ProjectsApiError ? err.status : undefined;
       const message = err instanceof Error ? err.message : undefined;
+      // READY-4: another person never starts this agent, so "Try again" is wrong here.
+      if (action === "resume" && status === 403 && message) {
+        dispatch({ kind: "failed", id, message });
+        return;
+      }
       const failure =
         action === "resume" ? "Could not resume the run." : "Could not close the run.";
       const said = writeFailure(status, message, failure);

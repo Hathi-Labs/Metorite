@@ -2628,7 +2628,7 @@ ATTENTION_DIGEST_RUNS = 10
 #: either write yet (`resume_agent_run` and `release_agent_run` are PLANNED).
 ATTENTION_ACTIONS = {
     "resume": (
-        "Resume (asks the same agent client to continue, and the run keeps the task)"
+        "Resume (asks an agent to continue, and an agent run keeps the task)"
         " or Close the run (frees the task for anyone)"
     ),
     "close_run": "Close the run (frees the task for anyone, and the task moves to its lane)",
