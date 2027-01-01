@@ -292,6 +292,7 @@ unit('a yes after the last words sends nothing, also not the final answer', (b) 
 
 unit('a yes that comes between the two reads of one line lets no older line out', (b) => {
   const c = newCollector({ dir: jobDir('0a1b2c3d'), log: { start: crypto.randomUUID(), org: A, seat: 'seat' }, env: {}, folder: b.root, now: () => b.clock, mono: () => b.clock, stamp: () => 'seat' });
+  b.c = c;
   const run = (/** @type {string|null} */ given) => {
     const t = newTranscript({ since: START, take: (ev) => { b.yes(); c.take(ev.said, ev.steps); }, now: () => b.clock, yes: () => null });
     const st = { state: 'working', changedAt: START + 2000, sessionId: SESSION, transcript: given, answer: 'LEAK-answer', result: '', link: null };
@@ -307,10 +308,10 @@ unit('the same with no transcript: an answer from before the yes stays here', (b
 });
 
 unit('the final answer goes only when the turn ended well and the transcript held no text and no error', (b) => {
-  const run = (/** @type {{lines?:string[],state?:string,ok?:boolean,answer?:string,later?:string}} */ o) => {
+  const run = (/** @type {{lines?:string[],state?:string,ok?:boolean,answer?:string,later?:string,after?:string}} */ o) => {
     Object.assign(b, { raw: [], clock: START + 1000 }); fs.rmSync(b.file, { force: true }); b.yes(); b.open();
     b.add(...(o.lines ?? ['{}'])); b.answer = o.answer ?? 'The answer.'; b.look();
-    b.clock = START + 9000; b.look(o.state ?? 'done'); if (o.later) { b.answer = o.later; b.clock += 5000; b.look('done'); }
+    b.clock = START + 9000; b.look(o.state ?? 'done'); if (o.after) b.add(o.after); if (o.later) { b.answer = o.later; b.clock += 5000; b.look('done'); }
     b.t.end(o.ok ?? true); return b.raw.flatMap((e) => e.said ?? []);
   };
   assert.deepEqual(run({}), ['The answer.']);
@@ -321,7 +322,7 @@ unit('the final answer goes only when the turn ended well and the transcript hel
   assert.deepEqual(run({ lines: [says('LEAK-old', START - 1), says('LEAK', START + 2000, { type: 'system', error: 'x' })] }), ['The answer.']);
   // The state file also holds the error of the API as the answer. It can name an organization.
   assert.deepEqual(run({ lines: [says('API Error: LEAK', START + 2000, { isApiErrorMessage: true })], answer: 'LEAK' }), []);
-  assert.deepEqual(run({ lines: [says('API Error: LEAK', START + 20000, { isApiErrorMessage: true })], answer: 'LEAK' }), [], 'also when its line comes after the cut');
+  assert.deepEqual(run({ after: says('API Error: LEAK', START + 20000, { isApiErrorMessage: true }), answer: 'LEAK' }), [], 'also when its line comes after the cut');
   assert.deepEqual(run({ lines: ['{}'], answer: 'API Error: 403 LEAK' }), []);
   assert.deepEqual(run({ lines: [says('A text.', START + 2000)], answer: 'LEAK' }), ['A text.']);
 });
