@@ -86,7 +86,7 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { connectionServer, isApiRead, isCompanyRead, isConnectionRead, isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
+import { connectionServer, isApiRead, isCompanyRead, isConnectionFault, isConnectionRead, isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
 import { UNSURE_SENTENCE } from "./screenMemberWords";
 import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
@@ -566,8 +566,7 @@ export const CONNECTION_QUERY = "connection=1";
  */
 export function connectionRefusal(status: number, body: unknown, retryAfter?: string | null): string {
   const d = detailOf(body);
-  const own = d.code === "needs_connection" || d.code === "connection_not_open"
-    || (typeof d.code === "string" && /^(?:mcp|api)_/.test(d.code));
+  const own = d.code === "needs_connection" || d.code === "connection_not_open" || isConnectionFault(d.code);
   return (own ? text(d.message) : undefined) ?? mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
 }
 
@@ -682,9 +681,12 @@ export function doorAnswer(status: number, body: unknown, retryAfter?: string | 
   return { ...mapAnswer(status, body, retryAfter), status, ...(typeof code === "string" ? { code } : {}) };
 }
 
-/** A read that failed. The message is a plain sentence, and `status` is the HTTP status. */
+/**
+ * A read that failed. The message is a plain sentence, and `status` is the HTTP status. `code` is the refusal code of the
+ * gateway, for a read of a connection of the company only (CONN-1).
+ */
 export class DoorReadError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
     this.name = "DoorReadError";
   }
@@ -821,7 +823,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
   async function connectionRead(action: string, id: string, args: Record<string, unknown> | undefined): Promise<Row[]> {
     const out = await post(id, args ?? {}, undefined, CONNECTION_QUERY);
     if (out.status < 200 || out.status >= 300) {
-      throw new DoorReadError(connectionRefusal(out.status, out.body, out.wait), out.status);
+      const code = detailOf(out.body).code;
+      throw new DoorReadError(connectionRefusal(out.status, out.body, out.wait), out.status, isConnectionFault(code) ? code : undefined);
     }
     const from = isObject(out.body) && isObject(out.body.live_from) ? out.body.live_from.server : undefined;
     // The gateway resolves the live version. An answer of another server is not the answer of this source.

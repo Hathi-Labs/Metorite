@@ -116,8 +116,9 @@ async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
 async def waiting(db: Any, org: str, *, can_publish: bool,
                   ) -> tuple[list[tuple[packages_store.PendingVersion, list[AccountNeed]]], bool]:
     """The approved versions whose account waits: a new account, a changed one,
-    or one that is not connected now. Oldest publish first, one page. The
-    second value is True when more rows wait.
+    or one that is not connected now. One page. A row that an admin can approve
+    comes first, so the rows with no connection never fill the page. Each part
+    has the oldest publish first. The second value is True when more rows wait.
 
     They are the versions of the live ORG installs, and each live version that
     another member approved. The second part holds an app that nobody installed
@@ -132,9 +133,15 @@ async def waiting(db: Any, org: str, *, can_publish: bool,
     live = await packages_store.approved_live_with_needs(db, can_publish=can_publish)
     needs = await needs_of(db, org, [(i.app_id, int(i.version), i.manifest) for i in installs
                                      if i.version is not None] + live)
-    open_ = [key for key, found in needs.items()
-             if any(n.state in WAITING or n.state == NOT_CONNECTED for n in found)]
-    rows, more = await packages_store.approved_versions(db, open_, can_publish=can_publish)
+    first = [key for key, found in needs.items() if any(n.state in WAITING for n in found)]
+    rest = [key for key, found in needs.items() if key not in set(first)
+            and any(n.state == NOT_CONNECTED for n in found)]
+    rows, more = await packages_store.approved_versions(db, first, can_publish=can_publish)
+    if rest and not more:
+        room = packages_store.MAX_PENDING_PAGE - len(rows)
+        later, cut = await packages_store.approved_versions(
+            db, rest, can_publish=can_publish, limit=max(room, 1))
+        rows, more = [*rows, *later[:room]], cut or len(later) > room
     return [(r, needs[(r.package_id, r.version)]) for r in rows], more
 
 

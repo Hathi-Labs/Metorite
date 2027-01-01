@@ -16,6 +16,8 @@ a redirect, a private address and an answer over the cap.
   ``test_refusal_for_opens_a_direct_class_a_read_only`` goes red.
 * H4. ``invoke._run_live_read``: map ``LIVE_NO_SERVER`` as ``LIVE_CHANGED``.
   ``test_only_a_changed_account_asks_an_admin`` goes red.
+* H6. ``account_queue.waiting``: send both parts in one call.
+  ``test_a_row_that_an_admin_can_approve_comes_first`` goes red.
 * H5. ``invoke._run_connection_read``: drop ``out.fail`` from the first test.
   ``test_a_call_that_a_form_view_refused_reads_no_body`` goes red.
 """
@@ -40,6 +42,7 @@ from gateway import outbound_guard
 from gateway.connections import mcp as mcp_registry
 from gateway.connections import mcp_tools
 from gateway.routes.studio import connection_read, invoke
+from gateway.studio import account_queue
 
 from tests.unit.test_studio_action_door import ANA, BEN, ORG
 from tests.unit.test_studio_live_preview import (
@@ -253,6 +256,44 @@ async def test_an_answer_over_one_mebibyte_is_an_error_and_not_a_part(monkeypatc
 
     got, _ = await _pinned_read(monkeypatch, call)
     assert isinstance(got, mcp_tools.ListFailed) and got.reason == mcp_tools.REASON_TOO_LARGE
+
+
+# ── The approval list ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("ready", "gone", "shown", "more"), [
+    (2, 3, (2, 3), False), (2, 30, (2, 18), True), (20, 0, (20, 0), False),
+    (20, 1, (20, 0), True), (25, 5, (20, 0), True), (0, 2, (0, 2), False)])
+async def test_a_row_that_an_admin_can_approve_comes_first(
+        monkeypatch, ready: int, gone: int, shown: tuple[int, int], more: bool) -> None:
+    """Follow-up of PR 5559. The rows with no connection are the OLDEST here, and they
+    still leave the page to the rows that an admin can end."""
+    def key(kind: str, i: int) -> tuple[str, int]:
+        return f"{kind}{i:02}", 1
+
+    need = {"new": account_queue.NEW, "gone": account_queue.NOT_CONNECTED}
+    wanted = [*(key("gone", i) for i in range(gone)), *(key("new", i) for i in range(ready))]
+    needs = {k: [account_queue.AccountNeed(provider="mcp:erp", label="erp",
+                                           state=need[k[0].rstrip("0123456789")], accounts=())]
+             for k in wanted}
+
+    async def _none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def _needs(*_a: Any, **_k: Any) -> Any:
+        return needs
+
+    async def _rows(_db: Any, versions: Any, *, can_publish: bool, limit: int = 20) -> Any:
+        found = [SimpleNamespace(package_id=a, version=v) for a, v in sorted(versions)]
+        return found[:limit], len(found) > limit
+
+    monkeypatch.setattr(account_queue.resolve, "org_installs_with_needs", _none)
+    monkeypatch.setattr(account_queue.packages_store, "approved_live_with_needs", _none)
+    monkeypatch.setattr(account_queue, "needs_of", _needs)
+    monkeypatch.setattr(account_queue.packages_store, "approved_versions", _rows)
+    rows, cut = await account_queue.waiting(None, ORG, can_publish=True)
+    kinds = [r.package_id.rstrip("0123456789") for r, _ in rows]
+    assert kinds == ["new"] * shown[0] + ["gone"] * shown[1] and cut is more
 
 
 # ── The words ──────────────────────────────────────────────────────────────

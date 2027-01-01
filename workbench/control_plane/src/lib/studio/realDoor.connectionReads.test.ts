@@ -83,6 +83,8 @@ describe("the reads of a connected server", () => {
       const { door, calls } = doorOver({ status, body: { detail: { code, message: said } }, wait: "7" });
       const err = await failOf(door.read({ action: MOLDS }));
       expect([err.message, err.status], code).toEqual([said, status]);
+      // The bridge of a code screen asks the code of a 503 (`doorRefusal`).
+      expect(err.code, code).toBe(code.startsWith("mcp_") ? code : undefined);
       expect(calls, code).toHaveLength(1);
       expect(isMemberReason(err.message), code).toBe(true);
     }

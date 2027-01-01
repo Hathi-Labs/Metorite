@@ -100,6 +100,14 @@ export function connectionServer(action: string): string {
   return api ? `api:${api[1]}` : CONNECTION_READ.exec(action)?.[1] ?? "";
 }
 
+/** CONN-1 and CONN-3. The start of each code of the gateway for a read of a connection that failed. */
+const CONNECTION_FAULT = /^(?:mcp|api)_/;
+
+/** Is `code` a fault of a connection of the company? Its sentence says what to do, and the app itself is not busy. */
+export function isConnectionFault(code: unknown): code is string {
+  return typeof code === "string" && CONNECTION_FAULT.test(code);
+}
+
 export interface DoorContext {
   /** The names of the objects that the app declares. Absent: the test does not check the object. */
   objects?: Iterable<string>;
