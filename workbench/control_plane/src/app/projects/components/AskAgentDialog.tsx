@@ -491,7 +491,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           {none || stuck || listFailed || outcomes || handoff ? null : (
             <Button
               size="sm"
-              icon={quick && !waits ? "Play" : "Send"}
+              icon={(quick || readyOn) && !waits ? "Play" : "Send"}
               disabled={!ready || busy}
               onClick={() => void send()}
             >
@@ -501,9 +501,13 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
                   : waits
                     ? BLOCK_COPY.sendRequest
                     : BLOCK_COPY.start
-                : busy
-                  ? ASK_COPY.sending
-                  : ASK_COPY.send}
+                : readyOn && !waits
+                  ? busy
+                    ? BLOCK_COPY.starting
+                    : BLOCK_COPY.start
+                  : busy
+                    ? ASK_COPY.sending
+                    : ASK_COPY.send}
             </Button>
           )}
         </div>
