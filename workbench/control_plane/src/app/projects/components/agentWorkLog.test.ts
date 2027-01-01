@@ -7,7 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { readWorkLog, type WorkLogLine, type WorkLogRow, workLogItems, foldedItems } from "../lib/workLog";
+import { readWorkLog, sendsNoSteps, type WorkLogLine, type WorkLogRow, workLogItems, foldedItems } from "../lib/workLog";
 import { AgentWorkLog } from "./AgentWorkLog";
 
 const row = (seq: number, lines: WorkLogLine[], start_id = "s-1"): WorkLogRow => ({ start_id, seq, lines });
@@ -69,6 +69,8 @@ describe("a gap in the numbers of the batches", () => {
       [row(7, [said("a")])],
       [row(0, [said("a")]), row(1, [said("b")])],
       [row(5, [said("a")], "s-1"), row(0, [said("b")], "s-2")],
+      // A higher number of another order is no gap either.
+      [row(0, [said("a")], "s-1"), row(3, [said("b")], "s-2")],
       [row(0, [said("a")]), row(1, []), row(2, [said("b")])],
     ]) {
       expect(draw(rows)).not.toContain(MISSING);
@@ -81,6 +83,22 @@ describe("a gap in the numbers of the batches", () => {
     expect(html).toContain(MISSING);
     expect(html).not.toContain(">old<");
     expect(foldedItems(workLogItems(rows)).map((i) => i.kind)).toEqual(["gap", "said", "said", "said", "said", "said"]);
+  });
+});
+
+describe("a coding tool that sends no steps (§23.5 A)", () => {
+  const NONE = "This coding tool sends no steps.";
+
+  it("says it for each tool but Claude Code, and for no key", () => {
+    expect([null, "claude", "codex", "gemini", "custom"].map(sendsNoSteps)).toEqual([false, false, true, true, true]);
+  });
+
+  it("says it with no line, and below the lines that there are", () => {
+    const bare = createElement(AgentWorkLog, { rows: [], failed: false, noSteps: true, onRetry: () => undefined });
+    expect(words(renderToStaticMarkup(bare))).toBe(`Work log${NONE}`);
+    const both = createElement(AgentWorkLog, { rows: [row(0, [said("a")])], failed: false, noSteps: true, onRetry: () => undefined });
+    expect(words(renderToStaticMarkup(both))).toBe(`Work loga${NONE}`);
+    expect(draw([row(0, [said("a")])])).not.toContain(NONE);
   });
 });
 

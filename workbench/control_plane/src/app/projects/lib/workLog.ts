@@ -30,6 +30,8 @@ export interface WorkLogPage {
   /** The value of `after` for the next read. */
   next: string | null;
   more: boolean;
+  /** The key of the coding tool of the newest start order. Null before the take. */
+  tool: string | null;
 }
 
 /** One line that the card draws. */
@@ -41,6 +43,7 @@ export type WorkLogItem =
 export const WORK_LOG_COPY = {
   title: "Work log",
   missing: "Some lines are missing.",
+  noSteps: "This coding tool sends no steps.",
   showAll: (n: number) => `Show all ${n} lines`,
   showLess: "Show fewer lines",
   loadFailed: "The work log did not load.",
@@ -85,7 +88,13 @@ export function readWorkLog(raw: unknown): WorkLogPage | null {
     rows: body.rows.filter((r) => r && Array.isArray(r.lines)),
     next: typeof body.next === "string" ? body.next : null,
     more: body.more === true,
+    tool: typeof body.tool === "string" ? body.tool : null,
   };
+}
+
+/** §23.5 A: only Claude Code sends steps. With no key, the card says nothing. */
+export function sendsNoSteps(tool: string | null): boolean {
+  return tool !== null && tool !== "claude";
 }
 
 /** The held rows, then each row of `next` that is not held. */

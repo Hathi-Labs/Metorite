@@ -811,6 +811,37 @@ describe("the work log on the card (SRV-5d)", () => {
     expect(html).toContain("I read the runner first.");
   });
 
+  it("says that a coding tool sends no steps, with no line in the log", async () => {
+    world.log = answer([], { tool: "codex" });
+    expect(await openCard()).toContain("This coding tool sends no steps.");
+  });
+
+  it.each([null, "claude"])("does not say it for the tool %s", async (tool) => {
+    world.log = answer([batch(0, "one")], { tool });
+    const html = await openCard();
+    expect(html).toContain("one");
+    expect(html).not.toContain("sends no steps");
+  });
+
+  // Mutation caught: the card draws first, and the log pushes it down later.
+  it("draws the card with the log, and never without it first", async () => {
+    let answerLog: () => void = () => undefined;
+    const held = new Promise<void>((done) => (answerLog = done));
+    world.log = answer([batch(0, "the log line")]);
+    const ask = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (/\/log(\?|$)/.test(String(url))) await held;
+      return ask(url, init);
+    });
+    const early = await openCard();
+    expect(early).toContain("data-ask-agent-placeholder");
+    expect(early).not.toContain("Claude Code works on it");
+    answerLog();
+    const html = await openCard();
+    expect(html).toContain("Claude Code works on it");
+    expect(html).toContain("the log line");
+  });
+
   it.each([
     ["the flag off", 404],
     ["the log of the organization off", { on: false, rows: [{ start_id: "o-1", seq: 0, lines: [{ at: "2026-12-28T08:10:00Z", said: "held back" }] }], next: null, more: false }],

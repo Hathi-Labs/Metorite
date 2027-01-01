@@ -355,7 +355,7 @@ class TestTheDoor:
         off = {"on": False, "wait_s": 900, "gone": []}
         switch(lg, on=False)
         assert await stored(lg, batch(made, 1)) == off
-        assert await shown(lg, made) == {"on": False, "rows": [], "next": None, "more": False}
+        assert await shown(lg, made) == {"on": False, "rows": [], "next": None, "more": False, "tool": None}
         _sql(lg, "DELETE FROM org_settings WHERE key = 'agent_work_log'")
         assert await stored(lg, batch(made, 1)) == off, "the default is off"
         switch(lg)
@@ -373,7 +373,7 @@ class TestTheDoor:
         await stored(lg, batch(made))
         monkeypatch.setattr(get_settings(), "job_queue", False)
         assert await stored(lg, batch(made, 1)) == {"on": False, "wait_s": 900, "gone": []}
-        assert await shown(lg, made) == {"on": False, "rows": [], "next": None, "more": False}
+        assert await shown(lg, made) == {"on": False, "rows": [], "next": None, "more": False, "tool": None}
         assert [r.seq for r in rows(lg)] == [0]
         out = (await person(lg, "GET", SETTING, email=ADMIN)).json()
         assert (out["on"], out["works"]) == (True, False) and "daily job" in out["why"]
@@ -595,7 +595,7 @@ class TestTheRead:
         made = await taken(lg)
         await stored(lg, batch(made), batch(made, 2, said("Done.")))
         out = await shown(lg, made)
-        assert set(out) == {"on", "rows", "next", "more"} and out["on"] and not out["more"]
+        assert set(out) == {"on", "rows", "next", "more", "tool"} and out["on"] and not out["more"]
         assert [(r["start_id"], r["seq"]) for r in out["rows"]] == [
             (made["id"], 0), (made["id"], 2)]
         assert set(out["rows"][0]) == {"start_id", "seq", "created_at", "lines"}
@@ -606,6 +606,29 @@ class TestTheRead:
         more = await shown(lg, made, f"?after={out['next']}")
         assert [r["seq"] for r in more["rows"]] == [3]
         assert (await read(lg, made, query="?after=x")).status_code == 422
+
+    async def test_the_read_names_the_coding_tool_of_the_newest_start(self, lg) -> None:
+        """Only a word of the closed list leaves, also with no line in the log.
+        Mutations caught: the stored key as it is, the tool of the log rows (a
+        tool with no steps has none), and the tool of an older order."""
+        made = await taken(lg)
+        name = "UPDATE pm_agent_run_starts SET agent = :a WHERE id = CAST(:s AS uuid)"
+        for stored_key, word in (
+                ("codex", "codex"), ("claude", "claude"), ("custom:secret-name", "custom"),
+                ("strange", None), (None, None)):
+            _sql(lg, name, a=stored_key, s=made["id"])
+            out = await shown(lg, made)
+            assert out["tool"] == word and out["rows"] == [], stored_key
+        # A newer order of the same run, which no machine took yet.
+        _sql(lg, name, a="codex", s=made["id"])
+        _sql(lg, "UPDATE pm_agent_run_starts SET state = 'ended' WHERE id = CAST(:s AS uuid)",
+             s=made["id"])
+        _sql(lg, "INSERT INTO pm_agent_run_starts SELECT (jsonb_populate_record("
+                 "NULL::pm_agent_run_starts, to_jsonb(s) || jsonb_build_object("
+                 "'id', gen_random_uuid(), 'made_at', now() + interval '1 second',"
+                 " 'agent', NULL, 'state', 'waiting'))).*"
+                 " FROM pm_agent_run_starts s WHERE s.id = CAST(:s AS uuid)", s=made["id"])
+        assert (await shown(lg, made))["tool"] is None
 
     async def test_a_read_never_shows_another_run(self, lg) -> None:
         """Two runs of one organization, and one is private. The place in

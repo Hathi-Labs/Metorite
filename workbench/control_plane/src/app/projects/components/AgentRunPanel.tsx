@@ -161,6 +161,7 @@ import { useAgentPlaces } from "./useAgentPlaces";
 import { useHandoffWatch } from "./useHandoffWatch";
 import { useRunGone, useRunReport } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
+import { sendsNoSteps } from "../lib/workLog";
 import { AgentWorkLog } from "./AgentWorkLog";
 import { useWorkLog } from "./useWorkLog";
 import { AgentPill } from "./AgentPill";
@@ -511,7 +512,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       ? run
       : null;
   // SRV-5d. The work log of the session that shows.
-  const workLog = useWorkLog(enabled === true ? (shownRun?.id ?? null) : null, shownRun !== null && isOpenRun(shownRun), AGENT_RUN_POLL_MS);
+  const workLog = useWorkLog(enabled === true ? (shownRun?.id ?? null) : null, shownRun !== null && isOpenRun(shownRun), AGENT_RUN_POLL_MS, task.id, readFor === task.id);
   const startPlace = placesState.places?.find((p) => p.id === run?.connection_id) ?? null;
   // FORGE-READY (§21.7): the machine of a start can go away after the press. So
   // the card reads the machines each minute while a start waits, and also while
@@ -567,7 +568,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setHandedOffFor(null);
     started({ run: found, created: false });
   });
-  if (enabled === null) return placeholder;
+  // SRV-5d, M1: the first draw also waits for the first read of the log.
+  if (enabled === null || (enabled && workLog.waiting)) return placeholder;
   if (!enabled) return null;
 
   // EA-12d: the caller may ask an agent while they have no open run here.
@@ -1125,7 +1127,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </AgentBlockDetails>
   );
   // SRV-5d: the work log shows above the fold, in each state of the block.
-  const logNode = <AgentWorkLog key={shownRunId} rows={workLog.rows} failed={workLog.failed} onRetry={workLog.retry} />;
+  const logNode = <AgentWorkLog key={shownRunId} rows={workLog.rows} failed={workLog.failed} noSteps={sendsNoSteps(workLog.tool)} onRetry={workLog.retry} />;
   const details = (
     <>
       {logNode}

@@ -3131,7 +3131,9 @@ A session of another CLI has no link today. Its results still come to the card, 
 - The machine: `workLog` in the settings of Foreman, default on, because rule 6 says that a machine can say no. Off works for anyone. On again needs a person, as other settings do. The status and the screen show "Work log: on" or "off".
 
 **What the build of SRV-5d settled.**
-- **"This coding tool sends no steps." is not on the card yet.** The read of a run and of its log names no coding tool. The read must give the tool of the start order first.
+- **The read of the log also gives `tool`.** It is the key of the coding tool of the newest start order, from the closed list, or `custom`. It is null before the take. The card shows "This coding tool sends no steps." for each key that is not `claude`.
+- **The reads.** With the log off, the card reads no more until it opens again. After a failed read it waits longer each time, up to 2 minutes. The failure shows only after an answer said that the log is on.
+- **The first draw** of the card waits for the first read, for 800 ms at most, so the block moves nothing when it arrives (M1).
 - **A gap** is a jump in `seq` between two batches of one order. The first batch shows no gap, because the server deletes and hides old batches.
 
 ### 23.6 The slices

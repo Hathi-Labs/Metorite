@@ -8,8 +8,13 @@
  *   run panel. A hidden page reads nothing.
  * - When the run ends, it waits `WORK_LOG_LATE_MS` and reads the whole log
  *   again, because a late batch can sit below the cursor.
- * - A 404 means off: it stops, and it holds no line. "Off" of the
- *   organization (`on: false`) also drops the lines.
+ * - A 404 means off, and so does `on: false` of the organization: it holds no
+ *   line, and it reads no more until the card opens again.
+ * - Each other failed read waits longer than the one before it, up to
+ *   `WORK_LOG_RETRY_MAX_MS`. A failure shows only after an answer said `on`.
+ * - The card draws first with the first answer, so the block moves nothing
+ *   when it arrives (DESIGN_SYSTEM.md M1). `waiting` says that, for at most
+ *   `WORK_LOG_HOLD_MS`.
  * - The panel closes, and each timer ends.
  */
 
@@ -22,33 +27,56 @@ import { mergeLogRows, type WorkLogRow } from "../lib/workLog";
 const DEFAULT_POLL_MS = 5_000;
 /** §23.5 D: a Foreman sends one call a minute, so a late batch needs that long. */
 export const WORK_LOG_LATE_MS = 60_000;
+/** The longest wait between two reads that failed. */
+export const WORK_LOG_RETRY_MAX_MS = 120_000;
+/** The longest time that the first draw of the card waits for the first read. */
+export const WORK_LOG_HOLD_MS = 800;
 /** A stop for a server that always says `more`. One run holds far fewer. */
 const MAX_PAGES = 50;
 
 interface Held {
   runId: string;
   rows: WorkLogRow[];
+  tool: string | null;
   /** The `after` of the next read. */
   after: string | null;
 }
 
 const NONE: WorkLogRow[] = [];
 
-export function useWorkLog(runId: string | null, open: boolean, pollMs: number = DEFAULT_POLL_MS) {
+export function useWorkLog(
+  runId: string | null,
+  open: boolean,
+  pollMs: number = DEFAULT_POLL_MS,
+  /** The task of the card. The wait of the first draw starts anew for each. */
+  card = "",
+  /** The card knows its runs, so with no `runId` it draws with no log. */
+  cardReady = false,
+) {
   const held = useRef<Held | null>(null);
-  const [shown, setShown] = useState<{ runId: string; rows: WorkLogRow[] } | null>(null);
+  /** The run whose last good answer said `on`. */
+  const on = useRef<string | null>(null);
+  const [shown, setShown] = useState<{ runId: string; rows: WorkLogRow[]; tool: string | null } | null>(null);
+  /** The card drew once, so nothing waits for a read any more. */
+  const [drawn, setDrawn] = useState<string | null>(null);
   const [failedFor, setFailedFor] = useState<string | null>(null);
   /** A press of "Try again" starts the reads anew. */
   const [attempt, setAttempt] = useState(0);
+
+  // Set in the render, as React asks for a value that follows from the props.
+  if (cardReady && !runId && drawn !== card) setDrawn(card);
 
   useEffect(() => {
     if (!runId) return;
     let live = true;
     let off = false;
     let busy = false;
-    let interval: ReturnType<typeof setInterval> | undefined;
     let late: ReturnType<typeof setTimeout> | undefined;
     let waiting: (() => void) | undefined;
+    /** Reads that failed in a row, and the ticks of the poll to let pass. */
+    let fails = 0;
+    let skip = 0;
+    const hold = setTimeout(() => setDrawn(card), WORK_LOG_HOLD_MS);
     const hidden = () => typeof document !== "undefined" && document.hidden;
     const stop = () => {
       off = true;
@@ -57,7 +85,7 @@ export function useWorkLog(runId: string | null, open: boolean, pollMs: number =
     };
     const keep = (next: Held) => {
       held.current = next;
-      setShown({ runId, rows: next.rows });
+      setShown({ runId, rows: next.rows, tool: next.tool });
       setFailedFor(null);
     };
 
@@ -69,21 +97,32 @@ export function useWorkLog(runId: string | null, open: boolean, pollMs: number =
         const have = !whole && held.current?.runId === runId ? held.current : null;
         let after = have?.after ?? null;
         let rows = have?.rows ?? [];
+        let tool = have?.tool ?? null;
         for (let i = 0; i < MAX_PAGES; i++) {
           const page = await agentRunsApi.log(runId, after ?? undefined);
           if (!live) return;
-          if (!page) stop();
-          if (!page?.on) return keep({ runId, rows: [], after: null });
+          if (!page?.on) {
+            stop();
+            on.current = null;
+            return keep({ runId, rows: [], tool: null, after: null });
+          }
+          on.current = runId;
+          tool = page.tool;
           rows = mergeLogRows(rows, page.rows);
           after = page.next ?? after;
           if (!page.more) break;
         }
-        keep({ runId, rows, after });
+        fails = 0;
+        keep({ runId, rows, tool, after });
       } catch {
-        // A failed read keeps the lines that show. The next read tries again.
-        if (live) setFailedFor(runId);
+        // A failed read keeps the lines that show. A later read tries again.
+        if (!live) return;
+        fails += 1;
+        skip = Math.min(2 ** fails, Math.floor(WORK_LOG_RETRY_MAX_MS / pollMs)) - 1;
+        if (on.current === runId) setFailedFor(runId);
       } finally {
         busy = false;
+        if (live) setDrawn(card);
       }
     };
 
@@ -99,23 +138,25 @@ export function useWorkLog(runId: string | null, open: boolean, pollMs: number =
     };
 
     void read(!open);
-    if (open) {
-      interval = setInterval(() => {
-        if (!hidden()) void read(false);
-      }, pollMs);
-    } else {
-      late = setTimeout(readLate, WORK_LOG_LATE_MS);
-    }
+    // An ended run polls only to try a failed read again.
+    const interval = setInterval(() => {
+      if (hidden() || (!open && fails === 0)) return;
+      if (skip > 0) skip -= 1;
+      else void read(!open);
+    }, pollMs);
+    if (!open) late = setTimeout(readLate, WORK_LOG_LATE_MS);
     return () => {
       live = false;
+      clearTimeout(hold);
       stop();
       if (waiting) document.removeEventListener("visibilitychange", waiting);
     };
-  }, [runId, open, pollMs, attempt]);
+  }, [runId, open, pollMs, attempt, card]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  const rows = runId && shown?.runId === runId ? shown.rows : NONE;
+  const mine = runId && shown?.runId === runId ? shown : null;
+  const rows = mine?.rows ?? NONE;
   // A failure shows only while there is no line to show.
   const failed = runId !== null && failedFor === runId && rows.length === 0;
-  return { rows, failed, retry };
+  return { rows, tool: mine?.tool ?? null, failed, retry, waiting: runId !== null && drawn !== card };
 }

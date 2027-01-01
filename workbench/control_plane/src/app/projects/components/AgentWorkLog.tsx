@@ -5,7 +5,8 @@
  *
  * A reader of the task sees the newest lines of what the agent said and did.
  * "Show all" opens the whole log in place, so the task panel stays the one
- * thing that scrolls. With no line, it draws nothing.
+ * thing that scrolls. With no line, it draws nothing, unless the coding tool
+ * of the session sends no steps: then it says that.
  *
  * ⚠️ **Plain text only.** An agent wrote each `said` line. Never draw it with
  * `MarkdownBody` or as HTML (§23.5 E).
@@ -40,30 +41,44 @@ function Line({ item }: { item: WorkLogItem }) {
   );
 }
 
-export function AgentWorkLog({ rows, failed, onRetry }: { rows: readonly WorkLogRow[]; failed: boolean; onRetry: () => void }) {
+export function AgentWorkLog({ rows, failed, noSteps = false, onRetry }: {
+  rows: readonly WorkLogRow[];
+  failed: boolean;
+  /** The coding tool of the session sends no step and no text. */
+  noSteps?: boolean;
+  onRetry: () => void;
+}) {
   const [all, setAll] = useState(false);
   const items = workLogItems(rows);
-  if (items.length === 0) {
-    return failed ? (
+  if (items.length === 0 && failed) {
+    return (
       <div className="flex items-center gap-2 text-xs text-muted-foreground" role="alert" data-work-log="failed">
         <span className="min-w-0 flex-1">{WORK_LOG_COPY.loadFailed}</span>
         <Button size="sm" variant="secondary" onClick={onRetry}>
           {WORK_LOG_COPY.tryAgain}
         </Button>
       </div>
-    ) : null;
+    );
   }
+  if (items.length === 0 && !noSteps) return null;
   const lines = items.filter((i) => i.kind !== "gap").length;
   const folded = foldedItems(items);
   const long = folded.length < items.length;
   return (
     <div className="space-y-1 border-t border-border pt-2 text-xs" data-work-log="">
       <p className="font-medium text-foreground">{WORK_LOG_COPY.title}</p>
-      <ul className="space-y-0.5">
-        {(all ? items : folded).map((item) => (
-          <Line key={item.key} item={item} />
-        ))}
-      </ul>
+      {items.length ? (
+        <ul className="space-y-0.5">
+          {(all ? items : folded).map((item) => (
+            <Line key={item.key} item={item} />
+          ))}
+        </ul>
+      ) : null}
+      {noSteps ? (
+        <p className="text-muted-foreground" data-work-log-no-steps="">
+          {WORK_LOG_COPY.noSteps}
+        </p>
+      ) : null}
       {long ? (
         <Button
           variant="text"

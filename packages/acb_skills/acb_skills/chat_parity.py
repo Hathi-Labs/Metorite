@@ -2080,6 +2080,8 @@ DEBT: dict[str, str] = {
     # SRV-5d (task 7396): the switch of the work log of agent sessions, dark
     # behind FORGE_LOG_ORGS. No chat tool reads or sets it. The write takes a
     # person only on the server. Neither row reads the text of a log.
+    # ⚠️ No tool may pay these two rows (metorite_forge.md §23.5 E). Their right
+    # kind is a member-only exemption, and they wait for that ruling of the owner.
     "GET /api/admin/agent-work-log": "P-8",
     "PUT /api/admin/agent-work-log": "P-8",
     "GET /api/admin/integration-access": "P-8",
