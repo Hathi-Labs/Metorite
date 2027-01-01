@@ -902,52 +902,6 @@ const UNDO_SEND_MS = 5000;
 const sentKind = (p: api.SendEmailParams): MailKind =>
   p.kind ?? (p.replyToMessageId ? "reply" : "new");
 
-/** Keep a message that did not go in Drafts, because the composer cannot take
- *  it. The draft takes no reply id: a send can carry the provider's id, and the
- *  draft wants ours. When Drafts refuses, the composer shows the message. */
-async function keepInDrafts(p: api.SendEmailParams, reason?: string): Promise<void> {
-  const why = reason ? `${reason}. ` : "";
-  try {
-    await api.saveDraft({
-      accountId: p.accountId,
-      to: p.to,
-      cc: p.cc ?? [],
-      bcc: p.bcc ?? [],
-      subject: p.subject,
-      body: p.bodyText,
-      // No reply id, so the save names what the mail is.
-      kind: sentKind(p),
-      attachments: p.attachments,
-      artifacts: p.artifacts,
-    });
-    const text = `${why}The message is in Drafts.`;
-    // Another send that works reads the list, and a read clears `error`. The
-    // notice stays until the member closes it.
-    useEmailStore.setState((s) => ({
-      error: text, sentDraftNotice: s.sentDraftNotice ?? text }));
-  } catch {
-    const text = `${why}The message could not be saved.`;
-    _unsavedSends.push({ params: p, reason: text });
-    useEmailStore.setState({ error: text });
-    showUnsavedSend();
-  }
-}
-
-/** Open the composer with the next message that Drafts refused. An open
- *  composer keeps its own text, and its close runs this again. */
-function showUnsavedSend(): void {
-  if (useEmailStore.getState().composeOpen) return;
-  const next = _unsavedSends.shift();
-  if (!next) return;
-  useEmailStore.setState({
-    composeOpen: true,
-    composeDraftId: null,
-    // `unsavedEdit`: no copy of this text exists, so the composer saves it.
-    composeDefaults: {
-      ...reopenDefaults(next.params), unsavedEdit: true, sendError: next.reason },
-  });
-}
-
 /** The composer fields that give a queued message back in full: Undo and a
  *  failed send both use it (UXD-2). The body splits back into the text that
  *  the member wrote and the quoted chain, as the composer keeps them. */
@@ -967,6 +921,60 @@ function reopenDefaults(p: api.SendEmailParams) {
     attachments: p.attachments,
     artifacts: p.artifacts,
   };
+}
+
+/** Say what became of a message that did not go. Another send that works reads
+ *  the list, and a read clears `error`, so the notice keeps the words until the
+ *  member closes it. A notice that is still open keeps its words too: each
+ *  message has its own sentence. */
+function keepNotice(text: string): void {
+  useEmailStore.setState((s) => {
+    const open = s.sentDraftNotice;
+    const all = open && open !== text ? `${open} ${text}` : text;
+    return { error: all, sentDraftNotice: all };
+  });
+}
+
+/** Keep a message that did not go in Drafts, because the composer cannot take
+ *  it. The draft takes no reply id: a send can carry the provider's id, and the
+ *  draft wants ours. When Drafts refuses, the composer shows the message. */
+async function keepInDrafts(p: api.SendEmailParams, reason?: string): Promise<void> {
+  const why = reason ? `${reason}. ` : "";
+  try {
+    await api.saveDraft({
+      accountId: p.accountId,
+      to: p.to,
+      cc: p.cc ?? [],
+      bcc: p.bcc ?? [],
+      subject: p.subject,
+      body: p.bodyText,
+      // No reply id, so the save names what the mail is.
+      kind: sentKind(p),
+      attachments: p.attachments,
+      artifacts: p.artifacts,
+    });
+    keepNotice(`${why}The message is in Drafts.`);
+  } catch {
+    const text = `${why}The message could not be saved.`;
+    _unsavedSends.push({ params: p, reason: text });
+    keepNotice(text);
+    showUnsavedSend();
+  }
+}
+
+/** Open the composer with the next message that Drafts refused. An open
+ *  composer keeps its own text, and its close runs this again. */
+function showUnsavedSend(): void {
+  if (useEmailStore.getState().composeOpen) return;
+  const next = _unsavedSends.shift();
+  if (!next) return;
+  useEmailStore.setState({
+    composeOpen: true,
+    composeDraftId: null,
+    // `unsavedEdit`: no copy of this text exists, so the composer saves it.
+    composeDefaults: {
+      ...reopenDefaults(next.params), unsavedEdit: true, sendError: next.reason },
+  });
 }
 
 /** The set of pooled mailbox ids, as one key. A read that started under

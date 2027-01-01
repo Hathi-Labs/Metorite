@@ -263,8 +263,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // Undo and a failed send: the reply did not go, so its card goes away.
   const dropOptimisticSent = (card: Email | undefined) => {
     if (!card) return;
-    optimisticSentRef.current = optimisticSentRef.current.filter((o) => o !== card);
-    setThread((cur) => cur?.filter((m) => m !== card) ?? cur);
+    optimisticSentRef.current = optimisticSentRef.current.filter((o) => o.id !== card.id);
+    setThread((cur) => cur?.filter((m) => m.id !== card.id) ?? cur);
   };
 
   // After a reply is sent: show it instantly, then pull the real copy (sync +
@@ -273,7 +273,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const refreshThreadAfterSend = (sent?: Email) => {
     if (sent) {
       optimisticSentRef.current = [...optimisticSentRef.current, sent];
-      setThread((cur) => mergeThread(cur ?? []));
+      // No merge here: an older card in `cur` is no synced copy, so a merge
+      // would take the card of a reply that still waits.
+      setThread((cur) => [...(cur ?? []), sent]);
     }
     const acct = mailboxId ?? undefined;
     // A reply from another mailbox lands there, so that mailbox syncs too.
