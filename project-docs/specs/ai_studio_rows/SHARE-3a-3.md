@@ -70,7 +70,7 @@ Paths: `studio_tools.py::studio_app_people`, the pack `studio-people` in `tool_p
 - `gets` says how each person gets the app after the share. When its `through` is not `share`, another copy still wins.
 - `user_id`, `active`, `roles_back` and `named_role` stand on each person of an unshare. The hash covers each one.
 
-**No parity row.** No screen sends the check, the share or the unshare yet, so `chat_parity.py` can name none of them. SHARE-3a-2 adds the rows with its screen.
+**The parity rows.** `chat_parity.py` holds four rows for `studio_app_people`: the audience, the share, the check and the unshare. SHARE-1g-2 and SHARE-3a-2a added them with their screens.
 
 **What the owner of Metorite confirms before the flip.** The flip is one `TOOL_PACKS` line with `studio-people`.
 

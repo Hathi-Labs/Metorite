@@ -23,6 +23,8 @@ import {
   NO_READER_LINE,
   POLL_MS,
   RISK_WORDS,
+  askDisconnect,
+  countsAgain,
   disconnectWords,
   entryLabel,
   entryShows,
@@ -41,7 +43,9 @@ import {
   stateTone,
   allReaders,
   stayingReaders,
-  unlinkWords,
+  UNLINK_LINE,
+  unlinkLineShows,
+  unlinkQuestion,
 } from "./connect";
 import { COPIES_STAY, ERROR_CODES, errorWords, groupNotice } from "./words";
 
@@ -187,7 +191,7 @@ describe("the requests", () => {
     await connectWhatsApp();
     await cancelWhatsApp();
     answer = () => json({ groups: [] });
-    await readWhatsAppGroups();
+    expect(await readWhatsAppGroups()).toEqual({ groups: [], filesOn: false });
     answer = () => json({ chat: {}, joined: false });
     await linkWhatsAppGroup({ group_id: "1@g.us", title: "T", readers: ["a@x.test"], keep_days: 90, notice_confirmed: true });
     answer = () => json({ status: "unlinked" });
@@ -237,7 +241,7 @@ describe("what a Disconnect and an Unlink do to the files (team_chats.md §7.15.
     expect(disconnectWords(false)).toBe(
       "The number stops bringing in new messages. The messages that are here stay. You can connect again later.",
     );
-    expect(unlinkWords(false)).toBe(
+    expect(UNLINK_LINE).toBe(
       "Unlink stops new messages. The messages that are here stay until you remove the group.",
     );
   });
@@ -248,12 +252,80 @@ describe("what a Disconnect and an Unlink do to the files (team_chats.md §7.15.
         "The photos and files that the number brought in are deleted. The ones from an exported file stay. " +
         "Copies of files that a person saved stay with that person. You can connect again later.",
     );
-    expect(unlinkWords(true)).toBe(
-      "Unlink stops new messages. The messages that are here stay until you remove the group. " +
+  });
+
+  it("a Disconnect names the files that exist, also for a company that left the flag", () => {
+    for (const on of [false, true]) {
+      expect(disconnectWords(on, 1204)).toBe(
+        "The number stops bringing in new messages. The messages that are here stay. " +
+          "The 1,204 photos and files that the number brought in are deleted. The ones from an exported file stay. " +
+          "Copies of files that a person saved stay with that person. You can connect again later.",
+      );
+      expect(disconnectWords(on, 1)).toContain("The photo or file that the number brought in is deleted.");
+    }
+    expect(disconnectWords(false, 0)).toBe(disconnectWords(false));
+  });
+
+  it("the question of an Unlink says how many go, what stays, and what the button does", () => {
+    expect(unlinkQuestion(3)).toEqual({
+      body:
+        "New messages stop coming in. The messages that are here stay. " +
+        "The 3 photos and files that the number brought to the group are deleted. The ones from an exported file stay. " +
+        "Copies of files that a person saved stay with that person. A new link does not bring back a deleted file.",
+      button: "Unlink and delete 3 files",
+    });
+    expect(unlinkQuestion(1).body).toContain("The photo or file that the number brought to the group is deleted.");
+    expect(unlinkQuestion(1).button).toBe("Unlink and delete 1 file");
+    expect(unlinkQuestion(3).body).toContain(COPIES_STAY);
+  });
+
+  it("an Unlink of a group that the number left says so, and gives no number", () => {
+    expect(unlinkQuestion(null)).toEqual({
+      body:
+        "This group is not in the list any more. New messages stop coming in. The messages that are here stay. " +
         "The photos and files that the number brought to the group are deleted. The ones from an exported file stay. " +
-        "Copies of files that a person saved stay with that person.",
-    );
-    for (const words of [disconnectWords(true), unlinkWords(true)]) expect(words).toContain(COPIES_STAY);
+        "Copies of files that a person saved stay with that person. A new link does not bring back a deleted file.",
+      button: "Unlink",
+    });
+  });
+
+  it("a press counts again on the flag, and while any group has files", () => {
+    const g = (live_files?: number) => ({ id: "g", title: "t", size: 2, linked: true, file_channel_id: null, live_files });
+    expect([countsAgain(true, []), countsAgain(false, [g(), g(2)])]).toEqual([true, true]);
+    expect([countsAgain(false, []), countsAgain(false, [g(), g(0)])]).toEqual([false, false]);
+  });
+
+  it("a press on Disconnect reads the count, and names the files with no number when nothing answers", async () => {
+    const read = vi.fn<() => Promise<WaStatus>>();
+    const known = status({ state: "connected", live_files: 3 });
+    // No flag and no file: no request, and the words of before.
+    expect(await askDisconnect(false, status({ state: "connected" }), read)).toEqual({ words: disconnectWords(false), next: null });
+    expect(read).not.toHaveBeenCalled();
+    // The new count wins over the known one.
+    const next = status({ state: "connected", live_files: 5 });
+    read.mockResolvedValueOnce(next);
+    expect(await askDisconnect(false, known, read)).toEqual({ words: disconnectWords(false, 5), next });
+    // The read fails. The question still opens, and the 3 of before is not in it.
+    for (const on of [false, true]) {
+      read.mockRejectedValueOnce(new Error("no answer"));
+      const { words, next: none } = await askDisconnect(on, known, read);
+      expect(none).toBeNull();
+      expect(words).toContain("The photos and files that the number brought in are deleted.");
+      expect(words).not.toMatch(/\d/);
+    }
+    // The number is out already, so there is nothing to ask.
+    const out = status({ state: "logged_out" });
+    read.mockResolvedValueOnce(out);
+    expect(await askDisconnect(true, known, read)).toEqual({ words: null, next: out });
+  });
+
+  it("the line under the list goes when each linked group asks, and stays for the others", () => {
+    const g = (linked: boolean, live_files?: number) => ({
+      id: "g", title: "t", size: 2, linked, file_channel_id: null, ...(live_files ? { live_files } : {}),
+    });
+    for (const today of [null, [], [g(false)], [g(true)], [g(true), g(false)]]) expect(unlinkLineShows(today)).toBe(true);
+    expect(unlinkLineShows([g(true, 3), g(true)])).toBe(true);
+    expect(unlinkLineShows([g(true, 3), g(false)])).toBe(false);
   });
 });
 

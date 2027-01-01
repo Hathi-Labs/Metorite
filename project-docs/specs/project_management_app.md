@@ -717,6 +717,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - **Left out of the other tables:** `updated_at`, `position` and the ClickUp sync columns. On `pm_projects` those are `clickup_id` and `clickup_kind`.
 - An update that changes only left-out columns writes no row. A comment moves only `updated_at`, so it writes none.
 - **Secrets.** No logged table has a credential column, and no such column may be added to the log. The log cannot see a password that a person types in a task. That text is in the log for a year, as it was in the task.
+- **An approval card of a workflow is a task.** So the log keeps the text of the card, with each record value that the card shows. The card is a private task of the owner of the workflow, so its row is private and no screen shows it. The row stays for a year, also after a delete of the card.
 - **Size.** A text value keeps its first 100,000 characters. A JSON value over 100,000 characters keeps its keys only. `cut` names the column and its full length.
 - **The reduced copy of production.** `infra/staging/minimise.sql` empties `pm_change_log` before its first delete and again before its token check. Without that, one token in a task text stops the nightly export.
 
