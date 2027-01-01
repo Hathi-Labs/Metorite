@@ -831,6 +831,33 @@ def test_all_tools_of_one_request_share_one_limit(monkeypatch) -> None:
     assert schema_budget._request.get() is None
 
 
+@pytest.mark.parametrize("held", ["tools", "response_format"])
+@pytest.mark.parametrize(("vendor", "model"), _VENDORS)
+def test_a_second_try_maps_what_the_caller_sent(vendor: str, model: str, held: str) -> None:
+    import litellm
+
+    schema_budget.install_litellm_bound()
+    fields = {f"p{i}": {"type": ["string", "integer", "null"], "description": "A field."}
+              for i in range(5)}
+    schema = {"type": "object", "$defs": {"A": {"type": "string"}},
+              "properties": {**fields, "a": {"$ref": "#/$defs/A"}}}
+    given: dict[str, Any] = {"tools": {"tools": [_tool(schema)]}, "response_format": {
+        "response_format": {"type": "json_schema",
+                            "json_schema": {"name": "x", "schema": schema}}}}[held]
+    sent = copy.deepcopy(given)
+    tries = [json.dumps(litellm.utils.get_optional_params(
+        model=model, custom_llm_provider=vendor, drop_params=True, **given),
+        default=str, sort_keys=True) for _ in range(3)]
+    assert given == sent
+    assert len(set(map(len, tries))) == 1
+
+
+def test_a_value_that_does_not_copy_stays() -> None:
+    held = [object(), (x for x in ())]
+    assert schema_budget._own_copy(held) is held
+    assert schema_budget._own_copy(dict) is dict
+
+
 def test_a_step_that_nobody_listed_ends_in_an_error(monkeypatch) -> None:
     schema_budget.install_litellm_bound()
     grown = {"tools": [_tool({"description": "x" * (schema_budget._REQUEST_BYTES + 1)})]}
@@ -1019,6 +1046,172 @@ class TestTheCountRunsOnce:
                 and "dict" in str(typing.get_type_hints(model).get("response_format"))))
         )
         assert carriers == ["CompletionRequest"]
+
+
+def _objects_after(schema: dict[str, Any]) -> int:
+    """The objects and lists of *schema* after litellm's own ``unpack_defs``."""
+    work = copy.deepcopy(schema)
+    getattr(unpack_defs, "original", unpack_defs)(work, work.pop("$defs", {}))
+    return schema_budget._json_size(work, _BIG, schema_budget._OBJECTS)
+
+
+def _uses(definition: dict[str, Any], times: int) -> dict[str, Any]:
+    return {"type": "object", "$defs": {"D": definition},
+            "properties": {f"p{i}": {"$ref": "#/$defs/D"} for i in range(times)}}
+
+
+#: 100 objects and lists for each use. The root of a schema has 2 more.
+_HUNDRED: dict[str, Any] = {"anyOf": [{}] * 98}
+
+
+class TestTheNumberOfObjects:
+    """A schema has a limit for its objects too, below the limit of its bytes."""
+
+    def test_one_use_more_is_refused(self):
+        most = schema_budget._MOST_OBJECTS
+        schema = _uses(_HUNDRED, most // 100)
+        assert _objects_after(schema) == most + 2
+        assert expanded_size(schema) < CAP_BYTES
+        assert budget_rule([_tool(schema)], None) == RULE
+        schema["properties"].popitem()
+        assert budget_rule([_tool(schema)], None) is None
+
+    def test_the_schemas_of_one_request_count_together(self):
+        half = _tool(_uses(_HUNDRED, 260))
+        assert budget_rule([half], None) is None
+        assert budget_rule([half, half], None) == RULE
+        answer = {"json_schema": {"schema": half["function"]["parameters"]}}
+        assert budget_rule([half], answer) == RULE
+
+    @pytest.mark.parametrize("seed", range(40))
+    def test_the_count_is_that_of_litellm(self, seed):
+        schema = _random_graph(random.Random(7080_000 + seed))
+        if expanded_size(schema) > CAP_BYTES:
+            return
+        view = schema_budget._view_size(schema, _BIG, by=schema_budget._OBJECTS)
+        assert view == _objects_after(schema)
+
+    @pytest.mark.parametrize(("kinds", "objects"), [
+        (["string"], 1), (["string", "null"], 1), (["string", "integer"], 3),
+        (["string", "integer", "null"], 4)])
+    def test_a_list_of_types_counts_as_what_it_becomes(self, kinds, objects):
+        assert schema_budget._json_size({"type": kinds}, 99, schema_budget._OBJECTS) == objects + 1
+
+    def test_a_list_of_types_has_the_limit_in_each_step(self):
+        schema = _uses({"type": ["string"] * 1_000}, 60)
+        assert expanded_size(schema) < CAP_BYTES
+        assert budget_rule([_tool(schema)], None) == RULE
+        wide = {"properties": {str(i): {"type": ["string"] * 1_000} for i in range(101)}}
+        with pytest.raises(schema_budget._Over):
+            schema_budget._convert_work(wide, CAP_BYTES)
+        wide["properties"].popitem()
+        wide["properties"].popitem()
+        schema_budget._convert_work(wide, CAP_BYTES)
+
+    @pytest.mark.parametrize(("name", "hidden"), [("additionalProperties", False), ("A", None)])
+    def test_each_view_has_the_limit(self, name, hidden):
+        """The first table hides an entry of the second one in the raw view only."""
+        schema = {"$defs": {name: _HUNDRED}, "definitions": {name: hidden},
+                  "properties": {str(i): {"$ref": f"#/$defs/{name}"} for i in range(500)}}
+        assert schema_budget._view_size(schema, _BIG, by=schema_budget._OBJECTS) < 1_000
+        assert expanded_size(schema) < CAP_BYTES
+        assert budget_rule([_tool(schema)], None) == RULE
+
+    def test_a_schema_that_is_a_list_has_the_limit(self):
+        assert budget_rule([_tool([{}] * schema_budget._MOST_OBJECTS)], None) == RULE
+
+    def test_a_recursive_table_still_passes(self):
+        """The work of the replica is in bytes for both counts."""
+        node = {"type": "object", "description": "x" * 2_000, "properties": {
+            "next": {"$ref": "#/definitions/Node"}, "text": {"type": "string"}}}
+        schema = {"definitions": {"Node": node}, "properties": {
+            str(i): {"$ref": "#/definitions/Node"} for i in range(20)}, "type": "object"}
+        assert 2 * schema_budget._MOST_OBJECTS < expanded_size(schema) * 5 < 5 * CAP_BYTES
+        assert not schema_budget._too_many_objects([_tool(schema)], None)
+        assert budget_rule([_tool(schema)], None) is None
+
+    def test_the_steps_of_one_request_count_together(self):
+        part = [{}] * (schema_budget._MOST_OBJECTS * 3 // 2)
+        schema_budget._measure("unpack", part)
+        with schema_budget._one_request():
+            schema_budget._measure("unpack", part)
+            schema_budget._measure("vertex", part)
+            with pytest.raises(schema_budget.SchemaTooLarge):
+                schema_budget._measure("unpack", part)
+
+    def test_the_refusal_names_each_limit(self):
+        for limit in (CAP_BYTES, schema_budget._MOST_OBJECTS, schema_budget._MOST_BRANCHES):
+            assert f"{limit:,}" in RULE
+
+    def test_the_copies_count_as_objects(self):
+        """Each of the two types keeps its own copy of what is below it."""
+        node = {"type": ["object", "array"], "properties": {
+            str(i): {"properties": {}} for i in range(30_000)}}
+        with pytest.raises(schema_budget._Over):
+            schema_budget._convert_work(node, 100 * CAP_BYTES)
+        del node["type"]
+        schema_budget._convert_work(node, 100 * CAP_BYTES)
+
+    @pytest.mark.parametrize("limit", ["bytes", "objects"])
+    def test_the_schemas_of_one_request_share_the_work(self, limit):
+        """Three schemas that each pass alone do not pass together."""
+        kinds = ["object", "array"]
+        node = ({"type": kinds, "additionalProperties": {"description": "x" * 400_000}}
+                if limit == "bytes" else
+                {"type": kinds, "additionalProperties": {"enum": [{}] * 20_000}})
+        for _ in range(3):
+            schema_budget._bounded_convert_schema_types(json.loads(json.dumps(node)))
+        with schema_budget._one_request():
+            for _ in range(2):
+                schema_budget._bounded_convert_schema_types(json.loads(json.dumps(node)))
+            with pytest.raises(schema_budget.SchemaTooLarge):
+                schema_budget._bounded_convert_schema_types(json.loads(json.dumps(node)))
+
+    @pytest.mark.parametrize("seed", range(40))
+    def test_the_sum_is_near_the_number_of_objects_in_the_result(self, seed):
+        """Nested copies count one time. The rule of ``_objects_of`` leaves out the list
+        around the types, so the sum may be a little lower."""
+        rng = random.Random(seed)
+
+        def make(depth: int) -> dict[str, Any]:
+            node: dict[str, Any] = {"type": rng.choice(
+                ["object", "array", ["object", "array"], ["object", "string"],
+                 ["array", "object", "string", "null"], ["string", "integer"]])}
+            if depth:
+                for key in rng.sample(["properties", "items", "additionalProperties", "enum",
+                                       "anyOf"], 3):
+                    if key == "properties":
+                        node[key] = {str(i): make(depth - 1) for i in range(rng.randrange(1, 4))}
+                    elif key in ("enum", "anyOf"):
+                        node[key] = [{"title": "x"} for _ in range(rng.randrange(1, 5))]
+                    else:
+                        node[key] = make(depth - 1)
+            return node
+
+        schema = make(4)
+        sums: dict[str, int] = {}
+        schema_budget._convert_work(schema, 100 * CAP_BYTES, sums)
+        schema_budget._bounded_convert_schema_types(schema)
+        written = schema_budget._json_size(schema, 100 * CAP_BYTES, schema_budget._OBJECTS)
+        assert 0.85 * written - 5 <= sums["convert objects"] <= 1.1 * written + 5, (written, sums)
+
+    def test_many_usual_tools_share_the_work(self):
+        fields = {f"f{i}": {"type": ["object", "array", "string", "null"], "description": "x" * 40,
+                            "additionalProperties": {"type": "string"}} for i in range(20)}
+        with schema_budget._one_request():
+            for _ in range(200):
+                schema_budget._bounded_convert_schema_types(
+                    json.loads(json.dumps({"type": "object", "properties": fields})))
+
+    def test_a_list_below_the_limit_passes(self):
+        """A list as a schema counts its objects, not its bytes."""
+        assert not schema_budget._too_many_objects([_tool([{}] * 20_000)], None)
+
+    def test_the_expansion_has_the_limit_too(self):
+        """For a caller that has no ``budget_rule`` in front."""
+        schema = _uses(_HUNDRED, 2 * schema_budget._MOST_OBJECTS // 100 + 1)
+        with pytest.raises(schema_budget.SchemaTooLarge):
+            schema_budget._bounded_unpack_defs(schema, schema.pop("$defs"))
 
 
 class TestNormalSchemasPass:
