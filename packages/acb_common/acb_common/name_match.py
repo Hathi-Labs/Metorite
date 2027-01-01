@@ -159,35 +159,42 @@ def words(text: Any) -> list[str]:
     return list(_words(str(text or "")))
 
 
-#: The Latin accents, each as its own character after NFKD. A vowel sign of Hindi is not one.
-ACCENTS = "[\u0300-\u036f]"
-_ACCENTS = re.compile(ACCENTS)
+#: The accents and the format characters (such as a zero-width space) that a search by a part of
+#: a name ignores. Each accent is its own character after NFKD. A vowel sign of Hindi is not one.
+MARKS = "[\u0300-\u036f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+_MARKS = re.compile(MARKS)
 
 
 def bare_text(text: str) -> str:
-    """*text* in lower case with no Latin accent: "Díaz" gives "diaz". A search by a part of a
-    name compares this on both sides. :func:`bare_sql` is its SQL half."""
-    return _ACCENTS.sub("", unicodedata.normalize("NFKD", text)).lower()
+    """*text* in lower case with none of :data:`MARKS`, and "ß" as "ss": "Díaz" gives "diaz". A
+    search by a part of a name compares this on both sides. :func:`bare_sql` is its SQL half."""
+    return _MARKS.sub("", unicodedata.normalize("NFKD", text)).lower().replace("ß", "ss")
 
 
 def bare_sql(expr: str) -> str:
     """The SQL of :func:`bare_text` for the column *expr*, which is never text of a caller. The
-    ladder has no ``unaccent``. It needs no index, so use it on the rows of one company."""
-    return f"lower(regexp_replace(normalize({expr}, NFKD), '{ACCENTS}', '', 'g'))"
+    ladder has no ``unaccent``. It uses no index, so use it on the rows of one company."""
+    return f"replace(lower(regexp_replace(normalize({expr}, NFKD), '{MARKS}', '', 'g')), 'ß', 'ss')"
+
+
+def name_parts(name: str) -> list[str]:
+    """The words of *name* in order, with their case. A sign such as an apostrophe ends a word. An
+    accent and a format character do not count. It keeps each mark of a script, such as a vowel
+    sign of Hindi."""
+    out = []
+    for ch in unicodedata.normalize("NFKD", name):
+        kind = unicodedata.category(ch)
+        if "\u0300" <= ch <= "\u036f" or kind == "Cf":
+            continue
+        out.append(ch if kind[0] in "LMN" else " ")
+    return "".join(out).split()
 
 
 def exact_words(name: str) -> frozenset[str]:
-    """The folded words of *name*, for a match of WHOLE words. Case, a Latin accent and a
-    format character do not count. It keeps each mark of a script, such as a vowel sign of
-    Hindi. It is not :func:`fold`, which also joins near spellings. Two callers give or take
-    access by it: ``package_host/share_check`` and ``acb_skills/studio_writer_tools``."""
-    out = []
-    for ch in unicodedata.normalize("NFKD", name.casefold()):
-        kind = unicodedata.category(ch)
-        if kind == "Cf" or _ACCENTS.match(ch):
-            continue
-        out.append(ch if kind[0] in "LMN" else " ")
-    return frozenset("".join(out).casefold().split())
+    """The folded :func:`name_parts` of *name*, for a match of WHOLE words. Case does not count. It
+    is not :func:`fold`, which also joins near spellings. Two callers give or take access by it:
+    ``package_host/share_check`` and ``acb_skills/studio_writer_tools``."""
+    return frozenset(" ".join(name_parts(name.casefold())).casefold().split())
 
 
 def holds_letter(text: Any) -> bool:

@@ -955,7 +955,7 @@ def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
     from acb_graph import tenant_session
     from sqlalchemy import text
 
-    # An accent never hides a person: "diaz" finds "Díaz", and "Díaz" finds "diaz" (task 7520).
+    # An accent never hides a name: "diaz" finds "Díaz", and "Díaz" finds "diaz" (task 7520).
     like = f"%{bare_text(q)}%" if q else "%"
     shown = bare_sql("COALESCE(display_name, '')")
     with tenant_session(organization_id) as s:

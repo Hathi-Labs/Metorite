@@ -178,7 +178,8 @@ def test_1_an_accent_hides_no_person_and_no_group(teams, monkeypatch, name: str,
         assert _listed(alice, q) == [(f"group:{_SLUG}", name, 2)]
         people = alice.get("/chat/directory", params={"q": q}).json()["people"]
         assert [(p["subject"], p["displayName"]) for p in people] == [(_BOB, name)]
-        assert _listed(_client(_CAROL, teams.org_b, monkeypatch), q) == []
+        carol = _client(_CAROL, teams.org_b, monkeypatch).get("/chat/directory", params={"q": q}).json()
+        assert carol == {"people": [], "groups": []}
     finally:
         with teams.admin_engine.begin() as c:
             c.execute(text("UPDATE app_user SET display_name = :n WHERE email = :e"), {"n": old, "e": _BOB})

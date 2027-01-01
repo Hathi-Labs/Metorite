@@ -28,7 +28,7 @@ from typing import Any
 from urllib.parse import quote
 
 from acb_common.card_body import one_line
-from acb_common.name_match import exact_words
+from acb_common.name_match import exact_words, name_parts
 
 from acb_skills import studio_tools as st
 from acb_skills.tool_annotations import annotate
@@ -280,10 +280,10 @@ async def _by_name(entry: str, listed: frozenset[str] | None) -> Who:
     wanted = exact_words(entry)
     if not wanted:
         raise _Unclear(_NONE_NAME)
-    # The route finds one part of the text, and an accent does not count (task 7520). The other
-    # words find a name that holds a format character. The longest word alone refuses a fit when
-    # its answer was full, because a short word such as "de" fills a page in a large company.
-    first, *more = sorted(dict.fromkeys(entry.split()), key=len, reverse=True)[:MAX_NAME_WORDS]
+    # The route finds one part of the text, and an accent does not count (task 7520). A word of
+    # ``name_parts`` holds no apostrophe, so each way to write "O'Brien" is found. The longest word
+    # alone refuses a fit when its answer was full, because "de" fills a page in a large company.
+    first, *more = sorted(dict.fromkeys(name_parts(entry)), key=len, reverse=True)[:MAX_NAME_WORDS]
     rows, full = await _directory(first)
     cut = full
     for word in more:

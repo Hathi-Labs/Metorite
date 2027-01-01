@@ -365,9 +365,21 @@ async def test_an_accent_and_a_format_character_do_not_hide_a_name(gw, card) -> 
 
 async def test_a_full_page_of_a_short_word_never_says_nobody(gw, card) -> None:
     """Mutation: drop ``cut`` -> "nobody and no group has this name" -> red."""
-    gw.people = [_person(f"De{n}", f"d{n}@acme.test") for n in range(100)] + [_person("De Sil\u200bva", "s@acme.test")]
-    out = await wt.studio_code_writers("add", ["de silva"])
+    gw.people = [_person(f"De{n}", f"d{n}@acme.test") for n in range(100)] + [_person("De Søva", "s@acme.test")]
+    out = await wt.studio_code_writers("add", ["de sova"])
     assert _said(out) == f"Entry 1: {wt._TOO_MANY}" and card.shown == [] and gw.writes == []
+
+
+@pytest.mark.parametrize(("one", "two", "words"), [
+    ("Kim O'Brien", "Pat O\u2019Brien", "O'Brien"), ("Kim O'Brien", "Pat O\u2019Brien", "o\u2019brien"),
+    ("Jan Strauss", "Jan Strauß", "strauss"), ("Jan Strauss", "Jan Strauß", "Strauß"),
+    ("Jo Garcia-Lopez", "Jo García López", "jo garcia-lopez"), ("Ana Diaz", "Ana Di\u200baz", "diaz"),
+    ("Νίκος Λ", "ΝΙΚΟΣ Δ", "Νίκος"), ("Ana Diaz", "Ana Díaz", "Diaz, Ana")])
+async def test_each_near_twin_gives_choices(gw, card, one: str, two: str, words: str) -> None:
+    """Mutation: send ``entry.split()`` -> one card for "O'Brien" -> red."""
+    gw.people = [_person(one, "p1@acme.test"), _person(two, "p2@acme.test")]
+    out = await wt.studio_code_writers("add", [words])
+    assert _said(out) == f"Entry 1: {wt._MANY}" and card.shown == [] and gw.writes == []
 
 
 @pytest.mark.parametrize("twin", ["Ana Díaz", "Ána Díaz", "Ana Di\u0301az"])
