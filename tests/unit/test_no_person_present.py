@@ -1036,6 +1036,8 @@ def test_no_tool_or_request_field_names_the_mark() -> None:
 #: that acts as the member, so only a person makes, rotates or revokes one
 #: (``external_agent_access.md`` §10.9). A tool that names them would mint a
 #: secret with no person present.
+#: SRV-2a adds the one-time code of a machine. A code gives two such secrets
+#: (``metorite_forge.md`` §23.3).
 #: SW-43c adds the two routes of the member's own answer to an agent. A
 #: replace writes a new answer, and a withdraw opens the question again, each
 #: as the member.
@@ -1045,6 +1047,7 @@ _APPROVAL_ROUTES = ("/actions/pending", "/respond-input", "/archive-approval",
                     "/agent-runs/{}/activities", "/agent-runs/{}/resume",
                     "/decisions/{}/answer", "/agent-runs/{}/outside-decision",
                     "/requests/{}/decision", "/agent-access/box-tokens",
+                    "/agent-access/enroll-codes",
                     "/agent-runs/{}/answer/withdraw", "/agent-runs/{}/answer/replace",
                     "/tasks/{}/agent-review")
 _TOOL_ROOTS = ("apps/agents", "apps/skills", "packages/acb_skills", "skills")
@@ -1156,6 +1159,7 @@ def test_the_route_scan_reads_an_f_string() -> None:
     assert _routes_in('u = "/agent-access/box-tokens/check"') == ["/agent-access/box-tokens"]
     assert _routes_in('u = "/api/agent-access/box-tokens/revoke-all"') == [
         "/agent-access/box-tokens"]
+    assert _routes_in('u = "/agent-access/enroll-codes/check"') == ["/agent-access/enroll-codes"]
     # SW-18c: the review of agent work.
     assert _routes_in('u = f"/projects/tasks/{tid}/agent-review"') == [
         "/tasks/{}/agent-review"]
