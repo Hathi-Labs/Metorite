@@ -24,17 +24,12 @@ def git(cwd, *args):
                    env={**os.environ, **GIT_ENV}, check=True, capture_output=True)
 
 
-def own_priority():
-    return os.getpriority(os.PRIO_PROCESS, 0) if hasattr(os, "getpriority") else None
-
-
 @pytest.fixture
 def box(tmp_path, monkeypatch):
     """An origin with a job script, and a checkout of it that is one commit old.
 
     ``run_job`` lowers the priority of its own process, and nothing can raise it again. Here
     that process is the test run, so ``lowered`` records the call (task 7462)."""
-    before = own_priority()
     origin, repo = tmp_path / "origin", tmp_path / "Metorite"
     (origin / "scripts" / "home_server").mkdir(parents=True)
     (origin / "scripts" / "home_server" / "maint.py").write_bytes(SCRIPT.read_bytes())
@@ -61,8 +56,10 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setattr(mod.time, "sleep", lambda s: None)
     mod.lowered = []
     monkeypatch.setattr(mod, "low_priority", lambda: mod.lowered.append(True))
+    nice = []
+    monkeypatch.setattr(os, "nice", nice.append, raising=False)  # Windows has none
     yield mod
-    assert own_priority() == before, "a test changed the priority of the whole test run"
+    assert nice == [], "a test lowers the priority of the whole test run"
 
 
 def test_a_run_uses_the_code_of_origin_main_and_not_the_checkout(box):
