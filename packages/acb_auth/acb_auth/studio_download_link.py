@@ -56,8 +56,9 @@ def read_link(link: object, keys: Iterable[str]) -> AppLink | None:
     named = open_seal(link, keys, prefix=PREFIX, label=_LABEL, size=_NAMED_BYTES)
     if named is None:
         return None
-    ids = (str(uuid.UUID(bytes=named[i:i + 16])) for i in (0, 16, 32))
-    return AppLink(*ids, tree_sha=named[48:].hex())
+    organization_id, connection_id, package_id = (
+        str(uuid.UUID(bytes=named[at:at + 16])) for at in (0, 16, 32))
+    return AppLink(organization_id, connection_id, package_id, named[48:].hex())
 
 
 __all__ = ["LINK_TTL_S", "PREFIX", "AppLink", "new_link", "read_link"]
