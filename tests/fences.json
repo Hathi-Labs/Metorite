@@ -735,6 +735,7 @@
       "tests/unit/test_people_not_reachable_r8.py",
       "tests/unit/test_pm_agent_review_r8.py",
       "tests/unit/test_pm_change_log_coverage_r8.py",
+      "tests/unit/test_pm_change_log_privacy_r8.py",
       "tests/unit/test_pm_change_log_r8.py",
       "tests/unit/test_pm_fk_same_org_r8.py",
       "tests/unit/test_pm_org_from_parent_r8.py",
