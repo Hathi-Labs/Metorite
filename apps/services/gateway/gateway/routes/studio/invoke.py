@@ -5492,13 +5492,14 @@ def _api_open(ref: UsesRef, org: str | None) -> bool:
 
 
 async def _run_api_read(user: UserContext, ref: UsesRef, raw: bytes, out: _Outcome,
-                        pin: mcp_tools.ReadPin) -> None:
+                        pin: mcp_tools.ReadPin, app: str) -> None:
     """The read of one operation of an "Add API" connection for a published app
     (CONN-3). It is the sibling of :func:`_run_live_read`.
 
     The caller holds no session. ``api_connections.read_for`` is the ONE seam:
     it checks the grant, the class, the limits, the arguments, the *pin* and the
-    host, and it sends the request. This function copies no step of it. Each
+    host, and it sends the request. This function copies no step of it. *app* is
+    the id of the app, and the seam counts its daily share (CONN-3b). Each
     refusal goes through the closed table of ``connection_read.api_refusal``,
     because the detail of one can hold the words of the API."""
     from gateway.routes import api_connections
@@ -5510,7 +5511,8 @@ async def _run_api_read(user: UserContext, ref: UsesRef, raw: bytes, out: _Outco
     provider = str(ref.connection)
     try:
         read = await api_connections.read_for(
-            user, str(ref.api), api_connections.chat_body(ref.op, args, False), pin=pin)
+            user, str(ref.api), api_connections.chat_body(ref.op, args, False), pin=pin,
+            app=app)
     except HTTPException as refused:
         out.live_note = connection_read.api_note(refused.detail)
         if out.live_note == connection_read.ACCOUNT_CHANGED:
@@ -5639,7 +5641,7 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
     if ref.source == "mcp":
         await _run_live_read(org, member, ref, raw, out, user.has_permission, pin)
     else:
-        await _run_api_read(user, ref, raw, out, pin)
+        await _run_api_read(user, ref, raw, out, pin, str(package.id))
 
 
 async def _run_viewer_write(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,

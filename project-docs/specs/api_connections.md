@@ -464,6 +464,8 @@ build follows these decisions.
   and the UTC day. One MULTI block does the INCR and an EXPIREAT at the end of
   that day, so no key lives without a time limit. When Redis does not answer,
   the call fails closed with 503.
+  A Studio app has a share of its own, `api_egress.app_budget`: half of the
+  share of one member (`ai_studio_rows/CONN-3b.md`).
 - **(d) The total.** The gateway reads the pages of the list op, up to
   `MAX_TOTAL_PAGES` (10), the limiter and the daily budget. It adds only plain
   numbers: a JSON number, or a text of ASCII digits with an optional minus
@@ -2095,6 +2097,8 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 4. The answer fits a closed JSON shape: the draft keys and `openapi_url`. Each op goes through the checks of S4a. The draft has `source` `ai` and no `source_url`.
 5. A valid `openapi_url` goes back as `suggested_document_url`. The gateway never fetches it. The admin can send it as `document_url`.
 6. `guessed` is True. S5 tells the admin that each op is a guess of the model, and that the test read checks one op only.
+
+**The warning of S5.** S5 shows `ADDED_API_WARNING` of `approvalsModel.ts` before the admin approves an operation (`ai_studio_rows/CONN-3b.md`).
 
 **The limits (S4a and S4b).** Each draft spends one call of `mcp_tools._spend` in the namespace `api-discover`. It also spends one call of `api_egress.spend_day` in that namespace, with the counter `org` and the cap `DISCOVER_DAILY_CAP` (30). Both run before the fetch or the model call. Over a limit, the route answers 429 with `Retry-After`. When the cache does not answer, the route answers 503, and nothing goes out.
 

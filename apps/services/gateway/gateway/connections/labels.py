@@ -25,3 +25,13 @@ def provider_label(name: str) -> str:
         return name[len(MCP_PREFIX):]
     row = connector(name)
     return str(row["label"]) if row else name.removeprefix(API_PREFIX)
+
+
+def provider_kind(name: str) -> str:
+    """The kind of *name* for an approver (WS-STU CONN-3b): ``mcp`` for an MCP
+    server, ``api`` for an "Add API" connection, and ``account`` for each other
+    provider. ``mcp:acme`` and ``api:acme`` have one label, so the screen shows
+    the kind beside it. Pure."""
+    if name.startswith(MCP_PREFIX):
+        return "mcp"
+    return "api" if name.startswith(API_PREFIX) else "account"

@@ -413,6 +413,22 @@ def test_the_edge_reads_the_link_connector_flag_through_acb_auth():
     assert "LINK_CONNECTOR_ORGS" in ff.EDGE_FLAGS
 
 
+def test_the_edge_reads_the_api_flag_through_studio_flags(box):
+    """CONN-3b (task 7475): the guide of the edge holds the part on an API connection only
+    while its own env file holds API_CONNECTIONS_ORGS. The production root .env holds the
+    flag already, so a flip must add it to the edge file and restart the edge."""
+    gate = (REPO / "apps/services/agent_edge/agent_edge/playbook_gate.py").read_text(encoding="utf-8")
+    assert "api_reads_on" in gate, "the edge reads the flag no more: take it out of EDGE_FLAGS"
+    box.root.write_text(box.root.read_text() + f"API_CONNECTIONS_ORGS={ORG1}\n")
+    box.reload_line("flags.reloaded applied=['API_CONNECTIONS_ORGS']")
+    both = f"{ORG1},{ORG2}"
+    (box.fake / "environ.after").write_text(f"X=1\0API_CONNECTIONS_ORGS={both}\0")
+    assert flip("API_CONNECTIONS_ORGS", "--add", ORG2, "--task", "1", "--no-smoke") == 0
+    for env in (box.root, box.app / EDGE):
+        assert f"API_CONNECTIONS_ORGS={both}\n" in env.read_text()
+    assert "restart acb-agent-edge" in box.calls()
+
+
 OWNER_MARK = re.compile(
     r"owner-only|owner only|only the owner|billed|credit|is the owner's|flip is the owner|does not cover"
     r"|real person|vendor money|spends? model|\bpays\b|H-166",

@@ -22,6 +22,14 @@ and its words.
   ``test_a_connection_of_the_company_has_no_member_account`` goes red.
 * B8. ``studio_manifest.outside_reads``: count each ref with a ``connection``.
   ``test_a_tool_of_a_workflow_is_no_read`` goes red.
+* B9 (CONN-3b). ``labels.provider_kind``: answer ``account`` for ``api:``.
+  ``test_the_kind_tells_two_connections_with_one_name_apart`` goes red.
+* B10 (CONN-3b). ``api_egress.app_budget``: give the whole share of a member.
+  ``test_the_share_of_an_app_is_half_of_the_share_of_a_member`` goes red.
+* B11 (CONN-3b). ``invoke._run_api_read``: pass no ``app``.
+  ``test_the_door_names_the_app_to_the_seam`` goes red.
+* B12 (CONN-3b). ``invoke._run_api_read``: answer ``read["data"] or {}``.
+  ``test_a_text_a_number_and_null_reach_the_app`` goes red.
 """
 
 from __future__ import annotations
@@ -55,6 +63,7 @@ USES = "integration:acme.list_orders"
 REF = parse_uses(USES)
 ROW = "11111111-1111-1111-1111-111111111111"
 CONSENT = "22222222-2222-2222-2222-222222222222"
+APP = "33333333-3333-4333-8333-333333333333"
 
 
 # ── The grammar ────────────────────────────────────────────────────────────
@@ -213,7 +222,7 @@ def _codes() -> set[str]:
     """Each code that ``read_for`` can answer, from the source of the seam."""
     found: set[str] = set()
     for module in (api_connections.read_for, api_connections._resolve, api_connections._spend_limiter,
-                   api_connections._spend_day, api_connections.chat_body):
+                   api_connections._spend_app, api_connections._spend_day, api_connections.chat_body):
         for node in ast.walk(ast.parse(inspect.getsource(module).lstrip())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id in ("_refused", "_limited"):
@@ -227,7 +236,7 @@ def _codes() -> set[str]:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                 and node.func.id == "AnswerRefused" and isinstance(node.args[0], ast.Constant):
             found.add(node.args[0].value)
-    return found | {"daily_budget", "member_budget"}
+    return found | {"daily_budget", "member_budget", "app_budget"}
 
 
 #: The codes that say "the API answered with something that we cannot use", and the codes of
@@ -293,7 +302,7 @@ async def _run(monkeypatch, detail: Any, headers: dict[str, str] | None = None) 
     monkeypatch.setattr(api_connections, "read_for", _raise)
     out = invoke._Outcome(action="peek", uses=USES)
     await invoke._run_api_read(SimpleNamespace(), REF, b"", out,  # type: ignore[arg-type]
-                               mcp_tools.ReadPin(ROW, CONSENT))
+                               mcp_tools.ReadPin(ROW, CONSENT), APP)
     return out
 
 
@@ -325,11 +334,81 @@ async def test_a_body_that_is_no_object_calls_nothing(monkeypatch) -> None:
     monkeypatch.setattr(api_connections, "read_for", _never)
     out = invoke._Outcome(action="peek", uses=USES)
     await invoke._run_api_read(SimpleNamespace(), REF, b"[1]", out,  # type: ignore[arg-type]
-                               mcp_tools.ReadPin(ROW, CONSENT))
+                               mcp_tools.ReadPin(ROW, CONSENT), APP)
     assert out.fail is not None and out.fail.error.status_code == 422
 
 
+# ── The share of one app and the plain answers (CONN-3b) ───────────────────
+
+
+def test_the_share_of_an_app_is_half_of_the_share_of_a_member() -> None:
+    from gateway.connections.api import TEMPLATES
+
+    books = TEMPLATES["zoho_books"]
+    assert (api_egress.app_budget(books), api_egress.member_budget(books),
+            api_egress.members_budget(books)) == (125, 250, 375)
+    for template in TEMPLATES.values():
+        # One app that loops leaves each member the other half.
+        assert 1 <= api_egress.app_budget(template) * 2 <= api_egress.member_budget(template)
+
+
+async def test_the_door_names_the_app_to_the_seam(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def _read(*_a: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return {"data": [1]}
+
+    monkeypatch.setattr(api_connections, "read_for", _read)
+    out = invoke._Outcome(action="peek", uses=USES)
+    pin = mcp_tools.ReadPin(ROW, CONSENT)
+    await invoke._run_api_read(SimpleNamespace(), REF, b"", out, pin, APP)  # type: ignore[arg-type]
+    assert seen == [{"pin": pin, "app": APP}] and out.live_result["result"] == [1]
+
+
+@pytest.mark.parametrize(("body", "value"), [
+    (b'"OK"', "OK"), (b"3", 3), (b"0", 0), (b"false", False), (b"null", None), (b'""', "")])
+async def test_a_text_a_number_and_null_reach_the_app(monkeypatch, body: bytes, value: Any) -> None:
+    """The seam gives the plain JSON, and the door answers it with the key ``result``."""
+    from gateway import outbound_guard
+
+    from tests.unit import _api_call_fakes as f
+
+    _, wire, _ = f.hermetic(monkeypatch)
+    wire.answer = lambda _s: outbound_guard.Answer(status_code=200, body=body)
+    ref = parse_uses("integration:zoho_books.get_invoice")
+    out = invoke._Outcome(action="peek", uses="integration:zoho_books.get_invoice")
+    assert ref is not None
+    real = api_connections.read_for
+
+    async def _no_pin(*a: Any, **kw: Any) -> Any:
+        return await real(*a, **{**kw, "pin": None})
+
+    monkeypatch.setattr(api_connections, "read_for", _no_pin)
+    await invoke._run_api_read(f.user(), ref, b'{"invoice_id": "1000"}', out,
+                               mcp_tools.ReadPin(ROW, CONSENT), APP)
+    assert out.fail is None and out.refusal is None, (out.fail, out.refusal)
+    answer = invoke._answer(out)
+    assert "result" in answer and answer["result"] == value and answer["truncated"] is False
+
+
 # ── The names on a screen ──────────────────────────────────────────────────
+
+
+def test_the_kind_tells_two_connections_with_one_name_apart() -> None:
+    from gateway.connections.labels import provider_kind
+
+    assert provider_label("api:acme") == provider_label("mcp:acme") == "acme"
+    assert [provider_kind(n) for n in ("api:acme", "mcp:acme", "google", "api:zoho_books")] == [
+        "api", "mcp", "account", "api"]
+    need = account_queue.AccountNeed(provider="api:acme", label="acme", state="new", accounts=(),
+                                     kind="api", added_api=True)
+    assert need.out() == {"provider": "api:acme", "label": "acme", "kind": "api",
+                          "added_api": True, "state": "new", "accounts": []}
+    # Only an API with no template of ours was added by the company.
+    assert [account_queue._added_api(n) for n in (
+        "api:acme", "api:zoho_books", "api:salesforce", "mcp:acme", "google")] == [
+        True, False, False, False, False]
 
 
 def test_the_name_and_the_sign_in_of_an_api_on_a_screen() -> None:

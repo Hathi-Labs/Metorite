@@ -327,7 +327,8 @@ function accountNote(row: Pick<PendingApproval, "accounts">, chosen: Chosen): st
   return openNeeds(row)
     .flatMap((n) => {
       const a = chosenAccount(n, chosen);
-      return a ? [`${clip(n.label, 80)}: ${accountLine(a)}`] : [];
+      const kind = kindWord(n);
+      return a ? [`${clip(n.label, 80)}${kind ? ` (${kind})` : ""}: ${accountLine(a)}`] : [];
     })
     .join("\n");
 }
@@ -351,17 +352,20 @@ export function confirmCopy(
     return {
       title: row.account_only ? "Approve this account?" : "Approve this version and its account?",
       body: `${first}${app} can then read with this account, for each member who may use the connection.\n\n${accounts}${stillClosed(row) ? `\n\n${STILL_CLOSED}` : ""}`,
+      note: addedApiWarning(row),
       confirmLabel: row.account_only ? "Approve account" : "Approve",
     };
   }
   return move === "approve"
     ? {
         title: "Approve this version?",
+        note: null,
         body: `${app}, version ${row.version}, can then install for the organization.`,
         confirmLabel: "Approve",
       }
     : {
         title: "Reject this version?",
+        note: null,
         body: `${app}, version ${row.version}, will not install for the organization.`,
         confirmLabel: "Reject",
       };
@@ -518,6 +522,10 @@ export interface AccountChoice {
 export interface AccountNeed {
   provider: string;
   label: string;
+  /** `api`, `mcp` or `account` (CONN-3b). Absent from an older server, and then no kind shows. */
+  kind?: string;
+  /** True for an API that the company added itself (CONN-3b). */
+  added_api?: boolean;
   /** `approved`, `new`, `changed`, `not_connected` or `fewer_rights`. */
   state: string;
   accounts: AccountChoice[];
@@ -595,6 +603,26 @@ export function accountName(a: AccountChoice, all: readonly AccountChoice[]): st
     `${clip(x.connected_by) || "A member"}, ${x.sign_in === "account" ? "own sign-in" : "shared connection"}`;
   const twin = all.some((x) => x.connection_id !== a.connection_id && base(x) === base(a));
   return twin ? `${base(a)} (${a.connection_id.slice(-4)})` : base(a);
+}
+
+/** The kind of a connection, beside its name (CONN-3b). An MCP server and an API can have one name. */
+export function kindWord(need: Pick<AccountNeed, "kind">): string | null {
+  if (need.kind === "api") return "API";
+  if (need.kind === "mcp") return "MCP server";
+  return need.kind === "account" ? "Account" : null;
+}
+
+/**
+ * The one warning before the approve of an API that the company added (CONN-3b).
+ * Nobody reviewed its operations, and a GET can change data at some services.
+ * The review screen of such an API (API-8a S5) shows this same sentence.
+ */
+export const ADDED_API_WARNING =
+  "Your company added this API. At some services, reading data can also change it. Approve it only when you know that this API does not do that.";
+
+/** {@link ADDED_API_WARNING} when this approve opens an API that the company added, else null. */
+export function addedApiWarning(row: Pick<PendingApproval, "accounts">): string | null {
+  return openNeeds(row).some((n) => n.added_api === true) ? ADDED_API_WARNING : null;
 }
 
 /** The state of one need, as one sentence. */

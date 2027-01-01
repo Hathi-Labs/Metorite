@@ -108,6 +108,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypeAlias
+from uuid import UUID
 
 from acb_auth import UserContext, get_current_user
 from acb_auth.permissions import integration_use_permission
@@ -422,9 +423,44 @@ async def _spend_day(found: _Found) -> None:
         raise _http(exc) from None
 
 
-async def _spend(found: _Found) -> None:
-    await _spend_limiter(found)
-    await _spend_day(found)
+async def _spend_app(found: _Found, app: str, now: datetime, *, back: bool = False) -> None:
+    """One call of the daily share of the Studio app *app* (WS-STU CONN-3b), or
+    with *back* the same call given back.
+
+    The counter names the id of the app and the id of the connection row, and
+    nothing else. So a new version, a new install, another member and another
+    spelling of a name all meet the same counter. ``UUID`` gives one spelling
+    of the id. When Redis does not answer, the call fails closed with 503, as
+    each other counter of ``api_egress.spend_day`` does."""
+    counter = f"{found.row.id}:{UUID(app)}"
+    if back:
+        await api_egress.refund_day(found.org, _redis, now, counter=counter,
+                                    namespace=api_egress.APP_BUDGET_NAMESPACE)
+        return
+    try:
+        await api_egress.spend_day(
+            found.org, _redis, now, namespace=api_egress.APP_BUDGET_NAMESPACE, counter=counter,
+            cap=api_egress.app_budget(found.template), code="app_budget")
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
+
+
+async def _spend(found: _Found, app: str | None = None) -> None:
+    """One call of our own limits. *app* is the Studio app that reads (CONN-3b).
+
+    The share of the app counts FIRST. So an app past its share spends nothing
+    of the minute limiter and nothing of the day, which the chat and the other
+    apps use. A later step that refuses gives the call of the app back."""
+    now = _utcnow()
+    if app is not None:
+        await _spend_app(found, app, now)
+    try:
+        await _spend_limiter(found)
+        await _spend_day(found)
+    except HTTPException:
+        if app is not None:
+            await _spend_app(found, app, now, back=True)
+        raise
 
 
 # ── Steps 5 to 9: the shared egress seam (API-10b) ──────────────────────────
@@ -928,7 +964,8 @@ async def read_for(user: Caller, name: str,
                    rows_out: list[dict[str, Any]] | None = None,
                    walk_seconds: float | None = None,
                    on_wait: OnWait | None = None,
-                   pin: mcp_tools.ReadPin | None = None) -> dict[str, Any]:
+                   pin: mcp_tools.ReadPin | None = None,
+                   app: str | None = None) -> dict[str, Any]:
     """The body of the read route (§2.3), for a route user or a chat caller.
 
     WS-STU CONN-3: the action door of Studio calls it too, for a published app,
@@ -936,6 +973,10 @@ async def read_for(user: Caller, name: str,
     the row and again under the lock of the credential. ⚠️ This function does
     not read ``API_CONNECTIONS_ORGS``. The router and the chat check it, and
     the door checks it (``studio_flags.api_reads_on``).
+
+    CONN-3b: *app* is the id of the Studio app that reads, from its row in the
+    database. It spends the daily share of that app too (:func:`_spend`). A
+    later page of a walk does not count there, and the door asks for no walk.
 
     *body_of* gives the body AFTER the grant and the row, so a dark or
     refused name is the one 404 for any body. The route reads the request
@@ -954,7 +995,7 @@ async def read_for(user: Caller, name: str,
     op_name = ""
     try:
         found = this = await _resolve(user, name, **({} if pin is None else {"pin": pin}))
-        patience = _patience(on_wait, lambda: _spend(this))
+        patience = _patience(on_wait, lambda: _spend(this, app))
         body = await body_of()
         op_name = body.op
         # A hidden op (class B or C while writes are off) is the same 404 as
@@ -970,7 +1011,7 @@ async def read_for(user: Caller, name: str,
             raise _refused(422, "total_or_summary")
         if body.summary is not None:
             _summary_of(op, body.summary)
-        await _spend(found)
+        await _spend(found, app)
         args = dict(body.args)
         walks = body.total or body.summary is not None
         if walks and op.paging is not None:

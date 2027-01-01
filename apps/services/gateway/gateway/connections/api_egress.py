@@ -121,6 +121,10 @@ BUDGET_NAMESPACE = "api-budget"
 #: connection (API-10c-P).
 MEMBER_BUDGET_NAMESPACE = "api-budget-member"
 
+#: The namespace of the share of each Studio app of the daily budget of a
+#: connection (WS-STU CONN-3b). All members of the app share one counter.
+APP_BUDGET_NAMESPACE = "api-budget-app"
+
 # ── The limits of an API call (owner, task 5428) ────────────────────────────
 #
 # The limiter of ``mcp_tools._spend`` takes these values for the namespace
@@ -143,6 +147,9 @@ API_ORG_CALLS_PER_MINUTE = 300
 ORG_READ_RESERVE = 4
 #: One member spends at most ``budget // MEMBER_BUDGET_PART`` calls in a day.
 MEMBER_BUDGET_PART = 2
+#: One Studio app spends at most ``member_budget // APP_BUDGET_PART`` calls in a
+#: day, for all its members together (WS-STU CONN-3b): 125 of 500.
+APP_BUDGET_PART = 2
 #: One walk spends at most ``budget // WALK_BUDGET_PART`` calls.
 WALK_BUDGET_PART = 4
 
@@ -150,6 +157,13 @@ WALK_BUDGET_PART = 4
 def member_budget(template: Template) -> int:
     """The most calls of the connection's day that one member spends."""
     return max(1, call.daily_budget(template) // MEMBER_BUDGET_PART)
+
+
+def app_budget(template: Template) -> int:
+    """The most calls of the connection's day that one Studio app spends, for
+    all its members together. It is a part of the share of one member, so an
+    app that loops leaves the chat of each member its own reads (CONN-3b)."""
+    return max(1, member_budget(template) // APP_BUDGET_PART)
 
 
 def members_budget(template: Template) -> int:
@@ -785,6 +799,8 @@ __all__ = [
     "API_MEMBER_CALLS_PER_MINUTE",
     "API_NAMESPACE",
     "API_ORG_CALLS_PER_MINUTE",
+    "APP_BUDGET_NAMESPACE",
+    "APP_BUDGET_PART",
     "BUDGET_NAMESPACE",
     "MAX_ARGS",
     "MEMBER_BUDGET_NAMESPACE",
@@ -800,6 +816,7 @@ __all__ = [
     "Ready",
     "Record",
     "Refused",
+    "app_budget",
     "check_args",
     "client_token",
     "fetch",

@@ -3036,7 +3036,8 @@ reads of an "Add API" connection (`ai_studio_rows/CONN-3.md`). Its reader is
 `API_DISCOVERY_ORGS`. ⚠️ `API_CONNECTIONS_ORGS` holds `*` on production, so a
 flip of `STUDIO_CONNECTION_READS_ORGS` opens both kinds of read. The edge env
 file does not hold `API_CONNECTIONS_ORGS`. Until it does, the guide of the edge
-has no part on an API connection.
+has no part on an API connection. A flip of that flag with
+`scripts/flag_flip.py` writes the edge env file too (CONN-3b).
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,

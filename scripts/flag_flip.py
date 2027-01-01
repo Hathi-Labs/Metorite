@@ -87,10 +87,12 @@ EDGE_ENV = "apps/services/agent_edge/.env"
 #: acb_auth.agent_oauth.studio_folder_allowed, which reads STUDIO_FOLDER_ORGS
 #: and STUDIO_ORGS. CONN-1: the playbook topic studio-app holds the part on a
 #: connected server through acb_common.studio_flags.connection_reads_on.
+#: CONN-3b: its part on an API connection also needs API_CONNECTIONS_ORGS,
+#: through studio_flags.api_reads_on.
 EDGE_FLAGS = frozenset({
     "AGENT_ACCESS_ORGS", "AGENT_BOX_HEALTH_ORGS", "AGENT_DISPATCH_RECORD_ORGS",
     "AGENT_PROTOCOL_ORGS",
-    "AGENT_RESOURCES_ORGS",
+    "AGENT_RESOURCES_ORGS", "API_CONNECTIONS_ORGS",
     "FLEET_PLAYBOOK_ORGS", "FOREMAN_MAP_ORGS", "FORGE_LOG_ORGS", "FORGE_PLAYBOOK_ORGS",
     "FORGE_STEER_ORGS", "LINK_CONNECTOR_ORGS",
     "MCP_FILE_UPLOAD_ORGS", "MCP_IMAGE_UPLOAD_ORGS", "PLAYBOOK_ORGS",

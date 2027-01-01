@@ -6,6 +6,7 @@
  * 1. Call only the account route in `approveRow`. "approves the code first" turns red.
  * 2. Show the plain server sentence for a half-done approve. "says that the version is approved" turns red.
  * 3. Drop the reload after a failed account. "says that the version is approved" turns red.
+ * 4. Drop `note` of the dialog (CONN-3b). "warns before the approve of an added API" turns red.
  */
 import { miniDocument } from "@/lib/testing/miniDom";
 
@@ -22,8 +23,8 @@ vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { email: 
 vi.mock("@/components/AppTopBar", () => ({ AppTopBar: () => null }));
 // The dialog asks the DOM for more than the small one has. The words and the press stay.
 vi.mock("@/components/ui/ConfirmDialog", () => ({
-  default: (p: { title: string; body: string; confirmLabel: string; onConfirm: () => void }) =>
-    createElement("div", { "data-dialog": "" }, p.title, p.body, createElement("button", { onClick: p.onConfirm }, `Yes: ${p.confirmLabel}`)),
+  default: (p: { title: string; body: string; note?: string | null; confirmLabel: string; onConfirm: () => void }) =>
+    createElement("div", { "data-dialog": "" }, p.title, p.body, p.note, createElement("button", { onClick: p.onConfirm }, `Yes: ${p.confirmLabel}`)),
 }));
 
 import ApprovalsPage from "./page";
@@ -35,13 +36,15 @@ let sent: { path: string; body: Record<string, unknown> | null }[];
 let version: "pending" | "approved";
 let account: "waits" | "approved";
 let consent: string;
+/** More facts of the one connection. */
+let extra: Record<string, unknown>;
 /** The next account call: the server says no once. */
 let refuse: boolean;
 
 const row = () => ({
   package_id: PKG, name: "Mold board", owner_email: "owen@example.com", version: 2, published_by: "owen@example.com",
   published_at: null, requested_by: "owen@example.com", requested_at: null, manifest: { studio: 1 },
-  accounts: [{ provider: "mcp:erp", label: "ERP", state: account === "approved" ? "approved" : "new",
+  accounts: [{ provider: "mcp:erp", label: "ERP", ...extra, state: account === "approved" ? "approved" : "new",
     accounts: [{ connection_id: "c1", consent_id: consent, connected_by: "asha@example.com", sign_in: "account" }] }],
 });
 const no = (code: string, message: string) => Response.json({ detail: { code, message } }, { status: 409 });
@@ -95,6 +98,7 @@ beforeEach(async () => {
   account = "waits";
   consent = OLD;
   refuse = false;
+  extra = { kind: "api", added_api: true };
   replace.mockClear();
   vi.stubGlobal("fetch", gateway);
   const box = miniDocument.createElement("div");
@@ -118,6 +122,16 @@ it("approves the code first, with the hash on screen, and then its account", asy
   expect([version, account]).toEqual(["approved", "approved"]);
   expect(text()).toContain("Mold board, version 2: approved.");
   expect(replace).toHaveBeenCalledWith("/studio/approvals");
+});
+
+it("warns before the approve of an added API, and sends nothing until the second press (CONN-3b)", async () => {
+  const warning = "Your company added this API.";
+  expect(text()).not.toContain(warning);
+  await press("Approve");
+  expect(text()).toContain(warning);
+  expect(sent).toEqual([]);
+  await press("Yes: Approve");
+  expect(sent).toHaveLength(2);
 });
 
 it("says that the version is approved when its account failed, and the row stays with a next step", async () => {

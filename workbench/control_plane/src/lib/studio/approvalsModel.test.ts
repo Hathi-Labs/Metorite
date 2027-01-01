@@ -16,6 +16,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ADDED_API_WARNING,
+  kindWord,
   accountBlock,
   accountLine,
   accountName,
@@ -488,6 +490,29 @@ describe("the accounts that an app reads with (CONN-2)", () => {
     expect(both.title).toBe("Approve this version and its account?");
     expect(both.body).toContain("can then install for the organization");
     expect(confirmCopy("reject", { ...base, accounts: [need("new")] }).title).toBe("Reject this version?");
+  });
+  // CONN-3b mutations, each run once on 2027-01-01:
+  //  - `kindWord` answers null for `api`            -> "names the kind beside the connection" fails.
+  //  - `addedApiWarning` reads no `added_api`       -> "warns one time before the approve" fails.
+  it("names the kind beside the connection (CONN-3b)", () => {
+    expect(["api", "mcp", "account", undefined, "later"].map((kind) => kindWord({ kind })))
+      .toEqual(["API", "MCP server", "Account", null, null]);
+    const twins = [{ ...need("new", [acc("1")], "api:acme"), label: "acme", kind: "api" }, { ...need("new", [acc("2")], "mcp:acme"), label: "acme", kind: "mcp" }];
+    const copy = confirmCopy("approve", { ...base, account_only: true, accounts: twins });
+    expect(copy.body).toContain("acme (API): The account of ada@x.io.");
+    expect(copy.body).toContain("acme (MCP server): The account of ada@x.io.");
+  });
+  it("warns one time before the approve of an API that the company added (CONN-3b)", () => {
+    const api = (added: boolean, state = "new", id = "api:acme") => ({ ...need(state, [acc("1")], id), kind: "api", added_api: added });
+    const note = (...accounts: ReturnType<typeof api>[]) => confirmCopy("approve", { ...base, accounts }).note;
+    expect(note(api(true))).toBe(ADDED_API_WARNING);
+    expect(note(api(true), api(true, "changed", "api:other"))).toBe(ADDED_API_WARNING);
+    // A reviewed API, one that is approved already, a server and a reject have none.
+    expect(note(api(false))).toBeNull();
+    expect(note(api(true, "approved"))).toBeNull();
+    expect(confirmCopy("approve", { ...base, accounts: [need("new")] }).note).toBeNull();
+    expect(confirmCopy("reject", { ...base, accounts: [api(true)] }).note).toBeNull();
+    expect(ADDED_API_WARNING).not.toMatch(/Metorite|GET|class/);
   });
   it("tells a sign-in from a key, and two accounts of one person apart", () => {
     expect(accountLine(acc("1", "ada@x.io", "key"))).toContain("A shared connection that ada@x.io added");

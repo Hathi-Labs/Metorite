@@ -194,6 +194,14 @@ describe("ApprovalDetail, the accounts of an app (CONN-2)", () => {
     expect(html).toContain("The account of ada@x.io.");
     expect(html).toContain("Not approved");
   });
+  // CONN-3b mutation: drop the kind Badge -> "shows the kind beside the name" turns red.
+  it("shows the kind beside the name, and none for an older server", () => {
+    const of = (kind?: string) => draw(row({ accounts: [{ ...erp("new")[0], label: "acme", kind }] }));
+    for (const [kind, word] of [["api", "API"], ["mcp", "MCP server"], ["account", "Account"]]) {
+      expect(of(kind)).toMatch(new RegExp(`>acme</span><span[^>]*>${word}</span>`));
+    }
+    expect(of()).toMatch(/>acme<\/span><span[^>]*>(?!API|MCP server|Account)/);
+  });
   it("draws nothing new when the server names no account", () => {
     expect(draw(row())).not.toContain("Accounts this app uses");
   });

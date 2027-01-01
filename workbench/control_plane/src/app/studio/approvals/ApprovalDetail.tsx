@@ -16,7 +16,7 @@
  * (`toolBlock`).
  *
  * CONN-2: a version that reads from a connection of the company shows each
- * connection and whose account it is (`Accounts`), and the approve covers
+ * connection, its kind and whose account it is (`Accounts`), and the approve covers
  * them. A version that is approved already, whose account waits, has "Approve
  * account" and no Reject.
  *
@@ -43,6 +43,7 @@ import {
   chosenAccount,
   clipSummary,
   holdsCode,
+  kindWord,
   manifestText,
   moreLine,
   needChip,
@@ -154,10 +155,12 @@ function Accounts({ needs, chosen, onChoose, act }: {
           const ok = n.state === "approved";
           const picked = chosenAccount(n, chosen);
           const choice = act && !ok && n.accounts.length > 1;
+          const kind = kindWord(n);
           return (
             <li key={n.provider} className="flex flex-col items-start gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-words text-sm font-medium text-foreground">{clipSummary(n.label)}</span>
+                {kind ? <Badge>{kind}</Badge> : null}
                 <Badge tone={ok ? "success" : "warning"} icon={ok ? "Check" : "Clock"}>{needChip(n)}</Badge>
               </div>
               {!ok ? <p className="text-xs text-foreground">{needSentence(n)}</p> : null}

@@ -28,7 +28,7 @@ from typing import Any
 
 from gateway.connections import api as api_templates
 from gateway.connections import store as connections_store
-from gateway.connections.labels import provider_label
+from gateway.connections.labels import API_PREFIX, provider_kind, provider_label
 from gateway.package_host import resolve
 from gateway.studio import account_approvals, packages_store
 
@@ -50,10 +50,16 @@ class AccountNeed:
     label: str
     state: str
     accounts: tuple[connections_store.OrgAccountFacts, ...]
+    #: CONN-3b. ``api``, ``mcp`` or ``account`` (``labels.provider_kind``).
+    kind: str = "account"
+    #: CONN-3b. True for an API that the company added itself. Nobody of us
+    #: reviewed its operations, and a GET can change data at some services.
+    added_api: bool = False
 
     def out(self) -> dict[str, Any]:
         """The JSON of the screen."""
-        return {"provider": self.provider, "label": self.label, "state": self.state,
+        return {"provider": self.provider, "label": self.label, "kind": self.kind,
+                "added_api": self.added_api, "state": self.state,
                 "accounts": [{"connection_id": a.id, "consent_id": a.consent_id,
                               "connected_by": a.connected_by, "sign_in": a.sign_in}
                              for a in self.accounts if a.consent_id]}
@@ -94,6 +100,13 @@ def _sign_in(name: str, facts: tuple[connections_store.OrgAccountFacts, ...],
     return tuple(replace(f, sign_in="account") for f in facts)
 
 
+def _added_api(name: str) -> bool:
+    """CONN-3b. True for an "Add API" connection with no template of ours, so its
+    operations come from the company (``api_org_templates``)."""
+    return (name.startswith(API_PREFIX)
+            and name.removeprefix(API_PREFIX) not in api_templates.TEMPLATES)
+
+
 async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
                    ) -> dict[tuple[str, int], list[AccountNeed]]:
     """The org account needs of each ``(app_id, version, manifest)`` of
@@ -108,7 +121,8 @@ async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
     facts = await connections_store.org_accounts(db, org, names & set(met.org))
     return {key: [AccountNeed(provider=name, label=provider_label(name),
                               state=_state(name, scopes, met, pins.get(key, {})),
-                              accounts=_sign_in(name, facts.get(name, ())))
+                              accounts=_sign_in(name, facts.get(name, ())),
+                              kind=provider_kind(name), added_api=_added_api(name))
                   for name, scopes in needs]
             for key, needs in wanted.items()}
 

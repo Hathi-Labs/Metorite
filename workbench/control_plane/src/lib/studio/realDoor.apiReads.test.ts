@@ -6,6 +6,8 @@
  * Mutation: drop `CONNECTION_QUERY` of `connectionRead` -> "reads one row" turns red.
  * Mutation: give `isConnectionRead` the pattern of an API -> "the live preview sends no read of an API" turns red.
  * Mutation: drop `api` from the codes of `connectionRefusal` -> "shows the sentence of the gateway" turns red.
+ * Mutation (CONN-3b): take an object or a list only as the answer of an API -> "gives a text, a number or null" turns red.
+ * Mutation (CONN-3b): take any `result` of an `mcp:` read -> "a read of a server still gives an object" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -77,10 +79,25 @@ describe("the reads of an API connection", () => {
     expect((await failOf(off.door.read({ action: INVOICES }))).message).toBe(NOT_OPEN_SENTENCE);
   });
 
+  it("gives a text, a number or null as the result, and not as a failure (CONN-3b)", async () => {
+    for (const result of ["OK", "", 42, 0, false, null, []]) {
+      expect(await doorOver({ ...GOOD, result }).door.read({ action: INVOICES }), JSON.stringify(result))
+        .toEqual([{ result, truncated: false }]);
+    }
+  });
+
+  it("a read of a server still gives an object (CONN-3b)", async () => {
+    const spy = vi.fn(async () => new Response(JSON.stringify({ result: null, live_from: { server: "erp" } }))) as unknown as typeof fetch;
+    const door = createRealDoor({ packageId: PKG, actions: [{ id: "peek", uses: "mcp:erp.x" }], connectionReads: true, fetchImpl: spy });
+    expect((await failOf(door.read({ action: "mcp:erp.x" }))).message).toBe(ACTION_FAILED);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses the answer of another connection, and an answer with no result", async () => {
+    const { result: _gone, ...none } = GOOD;
     for (const body of [
       { ...GOOD, live_from: { server: "api:salesforce" } }, { ...GOOD, live_from: { server: "zoho_books" } },
-      { ...GOOD, result: null }, { ...GOOD, result: "text" }, [],
+      none, { ...GOOD, result: null, live_from: undefined }, [],
     ]) {
       expect((await failOf(doorOver(body).door.read({ action: INVOICES }))).message, JSON.stringify(body)).toBe(ACTION_FAILED);
     }

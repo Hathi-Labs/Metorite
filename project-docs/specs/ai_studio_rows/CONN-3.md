@@ -24,7 +24,7 @@ The auditor asked for six decisions. Each one takes the strict default.
 1. **B1, the right of the viewer.** The door uses `granted()` of `routes/api_connections.py` with no change. The viewer needs `integrations:use:api-<name>`, and `integrations:manage` while the connection says `grant = admin`. Each connect flow writes `grant = admin`. So today only an admin sees rows. Another member gets one plain sentence. A wider grant is a slice of `api_connections.md`, not of Studio.
 2. **B2, the pin.** The admin approved one connection and one consent (I9b-2). The door passes `connection_id` and `consent_id` to `read_for`. The read compares both in the row, and again under the lock of the credential. `connect.ops_approved` runs at each read too. The pin needs no migration.
    **The limit, D-API-10.** A template with scopes, such as Zoho Books, closes only when a write operation changes. A release that moves a class A operation to another path of a known scope does not close the read.
-3. **B3, the limits.** The counters are those of the API seam: 60 calls a minute for a member, and 300 for an org. The daily budget of the connection counts each read too. The chat and the apps share these counters. The door keeps no answer, so each read is one call.
+3. **B3, the limits.** The counters are those of the API seam: 60 calls a minute for a member, and 300 for an org. The daily budget of the connection counts each read too. The chat and the apps share these counters. Each app also has its own daily share (CONN-3b). The door keeps no answer, so each read is one call.
 4. **B4, the answer.** The answer is `{result: <data>, truncated: false}`. An answer over the cap is a 502 `api_too_large`, and never a part. An operation with kept fields answers a table, `{<items>: {columns, rows}}`.
 5. **B5, the flags.** `STUDIO_CONNECTION_READS_ORGS` and `API_CONNECTIONS_ORGS` must both hold the org. An org template also needs `API_DISCOVERY_ORGS`. The door checks `API_CONNECTIONS_ORGS` itself, because `read_for` does not.
 6. **B6, the non-goals.** See below.
@@ -46,7 +46,7 @@ A write. A `total` or a `summary` of an operation. A live read in a draft previe
 
 ## Known limits
 
-- The MCP edge reads its own env file, as in CONN-1. The guide needs both flags there too. `API_CONNECTIONS_ORGS` is not in `EDGE_FLAGS` of `scripts/flag_flip.py` yet, so the edge shows no part on an API.
+- The MCP edge reads its own env file, as in CONN-1. The guide needs both flags there too. A flip with `scripts/flag_flip.py` writes both there (CONN-3b).
 - A viewer with no grant and a connection that is gone give one sentence, because the seam gives one answer for both.
 - The queue of approvals says "account" or "key" from the template. It does not name the person who signed in.
 

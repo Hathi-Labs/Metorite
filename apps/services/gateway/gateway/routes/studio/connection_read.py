@@ -147,6 +147,8 @@ _API: dict[str, tuple[str, int, str]] = {
     "daily_budget": ("api_daily_limit", 429, _DAY),
     "member_budget": ("api_daily_limit", 429, (
         "You reached your limit for {label} for today, so try again tomorrow.")),
+    "app_budget": ("api_daily_limit", 429, (
+        "This app used its part of {label} for today, so try again tomorrow.")),
     "limiter_unavailable": ("api_unavailable", 503, _LATER),
     "budget_unavailable": ("api_unavailable", 503, _LATER),
     "refresh_failed": ("api_unavailable", 503, _LATER),

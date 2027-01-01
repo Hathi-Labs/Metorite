@@ -845,8 +845,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     }
     const from = isObject(out.body) && isObject(out.body.live_from) ? out.body.live_from.server : undefined;
     // The gateway resolves the live version. An answer of another server is not the answer of this source.
-    // CONN-3: the answer of an API is its JSON, so it can be a list.
-    const whole = isObject(out.body) && (isObject(out.body.result) || (isApiRead(action) && Array.isArray(out.body.result)));
+    // CONN-3b: the answer of an API is its JSON, so it can be a list, a text, a number or null. Only an answer with no
+    // `result` at all is a failure.
+    const whole = isObject(out.body) && (isApiRead(action) ? out.body.result !== undefined : isObject(out.body.result));
     if (!isObject(out.body) || !whole || from !== connectionServer(action)) {
       throw new DoorReadError(ACTION_FAILED, 502);
     }

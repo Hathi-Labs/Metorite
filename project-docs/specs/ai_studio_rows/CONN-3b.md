@@ -1,0 +1,60 @@
+# CONN-3b
+
+Tier: HIGH
+
+Gate: AGENT-SAFE. After CONN-3. Dark behind `STUDIO_CONNECTION_READS_ORGS`. A flip is the `enforcement-flip` act. No new flag and no migration.
+
+🔨 **BUILT, dark (2027-01-01, task 7475).** Demo: an app that reads in a loop stops with one sentence, and the chat still reads the same API.
+
+The name CONN-3b in this file means task 7475. `integrations_console.md` §3.8.16 uses the same name for other work.
+
+## What
+
+Five repairs of CONN-3, from its security review.
+
+1. **Each app has its own daily share of an API connection.**
+2. `API_CONNECTIONS_ORGS` is in `EDGE_FLAGS`, so a flip writes the edge env file too.
+3. A text, a number, a boolean or null from an API is an answer, and not a failure.
+4. The approval screen shows the kind beside the name of a connection.
+5. The approve of an API that the company added shows one warning.
+
+## The share of an app
+
+**The number is half of the share of one member.** `api_egress.app_budget` gives it, for all members of the app together. With a budget of 500 calls, all members spend 375, one member spends 250, and one app spends 125.
+
+1. **The key** holds the organization, the id of the connection row and the id of the app. Both ids come from the database. So a new version, a new install, another member, a reconnect and another spelling all meet one counter.
+2. **The share counts first**, before the minute limit and the two counters of the day. An app past its share then spends nothing that the chat or another app uses.
+3. **A call that a later limit refuses is given back**, as for each other counter of the day.
+4. **When Redis does not answer, the read fails closed** with 503, as for each other counter.
+5. The app shows: "This app used its part of Zoho Books for today, so try again tomorrow." The code is `api_daily_limit`.
+
+## The warning
+
+A GET can change data at some services. We reviewed the operations of Zoho Books and Salesforce, and nobody of us reviewed those of an added API. So the dialog of the approve shows `ADDED_API_WARNING` for an added API only.
+
+The review screen of an added API is API-8a S5 (task 4740), and it is not built. S5 shows the same sentence.
+
+## Known limits
+
+- Two apps that loop can spend the day of one member. Three apps that loop can spend the day of all members. The nightly read keeps its reserve.
+- Before an app reaches its share, its loop can fill the minute limit of its member.
+- A copy of an app is another app. An admin approves its account first.
+
+## FILES
+
+- `apps/services/gateway/gateway/connections/api_egress.py`, `connections/labels.py`
+- `apps/services/gateway/gateway/routes/api_connections.py`, `routes/studio/invoke.py`, `routes/studio/connection_read.py`
+- `apps/services/gateway/gateway/studio/account_queue.py`
+- `scripts/flag_flip.py`
+- `workbench/control_plane/src/lib/studio/realDoor.ts`, `approvalsModel.ts`
+- `workbench/control_plane/src/app/studio/approvals/ApprovalDetail.tsx`, `page.tsx`
+
+## VERIFY
+
+- `uv run pytest tests/unit/test_studio_api_reads.py tests/unit/test_flag_flip.py tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py`
+- `uv run pytest tests/unit/test_studio_api_reads_r8.py` on a real Postgres, with 0 skips
+- `npx vitest run src/lib/studio src/app/studio` in `workbench/control_plane`
+
+## Done when
+
+An app that loops ends its own reads only. Each of the five points has a test that fails without the change.

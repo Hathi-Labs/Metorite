@@ -29,6 +29,19 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
 * A10. ``studio_manifest.outside_reads``: count each ref with a ``connection``.
   ``test_r8_an_app_with_a_tool_of_a_workflow_still_saves`` goes red.
 
+**CONN-3b (task 7475), the daily share of one app.**
+
+* A11. ``api_connections._spend``: drop ``_spend_app``.
+  ``test_r8_an_app_that_loops_leaves_the_reads_of_the_chat_and_of_other_apps`` goes red.
+* A12. ``api_connections._spend``: count the app after the limiter. The same test goes red,
+  because a refused loop then spends the minute of the member.
+* A13. ``api_connections._spend_app``: put the member in the counter, or use the text of the
+  id. ``test_r8_nothing_resets_the_share_of_an_app`` goes red.
+* A14. ``api_connections._spend``: give no call back.
+  ``test_r8_a_read_that_a_later_limit_refused_costs_the_app_nothing`` goes red.
+* A15. ``account_queue._added_api``: answer False.
+  ``test_r8_an_org_template_reads_as_a_list`` goes red.
+
 Without the database every test here SKIPS. A skip is not a pass.
 """
 
@@ -255,7 +268,7 @@ def test_r8_an_org_template_reads_as_a_list(world, monkeypatch) -> None:
             f.org_draft("key_header"), key=f.S_KEY))
         assert made.status_code == 200, made.text
         pid = await _installed(w.a, OWEN, uses=acme, name="api:jsonplaceholder")
-        out = {"before": await _door(w.a, ADA, pid)}
+        out = {"before": await _door(w.a, ADA, pid), "queue": await conn1._queue(w.a)}
         await _approved(w, pid, provider="api:jsonplaceholder")
         w.wire.sent.clear()
         out["read"] = await _door(w.a, ADA, pid, body={"limit": "1"})
@@ -283,6 +296,10 @@ def test_r8_an_org_template_reads_as_a_list(world, monkeypatch) -> None:
     got = _run(w, go)
     _unapproved(got["before"], provider="api:jsonplaceholder")
     assert "jsonplaceholder" in got["before"][1]["message"]
+    # CONN-3b: the approver reads the kind, and the mark of an API that nobody of us reviewed.
+    (waits,) = [n for r in got["queue"]["account_approvals"] for n in r["accounts"]
+                if n["provider"] == "api:jsonplaceholder"]
+    assert (waits["label"], waits["kind"], waits["added_api"]) == ("jsonplaceholder", "api", True)
     assert "api:" not in got["before"][1]["message"]
     assert got["read"][0] == 200, got["read"]
     assert got["read"][1]["result"] == [{"id": 1, "title": "one"}]
@@ -869,6 +886,172 @@ def test_r8_the_limits_of_the_seam_hold(world) -> None:
     assert got["sent"] == 0
 
 
+# ── The daily share of one app (CONN-3b) ───────────────────────────────────
+
+
+def _small_day(monkeypatch: Any) -> int:
+    """Zoho Books with a day of 24 calls: 12 for a member, 18 for all, and the share of an app."""
+    books = api_templates.TEMPLATES["zoho_books"]
+    small = replace(books, limits=replace(books.limits, per_day=48))
+    monkeypatch.setattr(api_templates, "TEMPLATES",
+                        {**api_templates.TEMPLATES, "zoho_books": small})
+    assert (api_egress.member_budget(small), api_egress.members_budget(small)) == (12, 18)
+    return api_egress.app_budget(small)
+
+
+def _spent(w: Any, org: str, namespace: str) -> dict[str, int]:
+    """The daily counters of *namespace* of *org*, from the keys of the prefix wrapper."""
+    return {k: int(v) for k, v in w.redis.data.items() if k.startswith(f"cc:{org}:{namespace}:")}
+
+
+def _app_is_done(got: tuple[int, Any]) -> None:
+    assert got == (429, {"code": "api_daily_limit", "message": (
+        "This app used its part of Zoho Books for today, so try again tomorrow.")})
+
+
+async def _chat(org: str, who: str) -> dict[str, Any]:
+    return await api_connections.read_for(
+        f.user(email=who, org=org), "zoho_books",
+        api_connections.chat_body("list_invoices", {}, False))
+
+
+def test_r8_an_app_that_loops_leaves_the_reads_of_the_chat_and_of_other_apps(
+        world, monkeypatch) -> None:
+    """A11 and A12. The loop spends its own share, and then it spends nothing that others use."""
+    w = world
+    cap = _small_day(monkeypatch)
+
+    async def go() -> dict[str, Any]:
+        pid = await _ready(w)
+        other = await _installed(w.a, OWEN)
+        await _approved(w, other)
+        out: dict[str, Any] = {"ran": [await _door(w.a, ADA, pid) for _ in range(cap)]}
+        held = dict(w.redis.data)
+        # Far more tries than the 60 calls of a minute and the 24 calls of the day.
+        out["loop"] = [await _door(w.a, ADA, pid) for _ in range(90)]
+        out["moved"] = {k: v for k, v in w.redis.data.items() if held.get(k) != v}
+        out["sent"] = len(w.wire.sent)
+        out["other_app"] = await _door(w.a, ADA, other)
+        out["chat"] = (await _chat(w.a, ADA))["status"]
+        out["audit"] = conn1._audit(w, pid)[-1]
+        return out
+
+    got = _run(w, go)
+    assert cap == 6 and {s for s, _ in got["ran"]} == {200}
+    for answer in got["loop"]:
+        _app_is_done(answer)
+    assert got["moved"] == {} and got["sent"] == cap
+    assert got["other_app"][0] == 200 and got["chat"] == 200
+    assert got["audit"]["live"] == "app_budget"
+    shares = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+    assert sorted(shares.values()) == [1, cap], shares
+    assert not [k for k in w.redis.data if not k.startswith(f"cc:{w.a}:")]
+    for key in shares:
+        assert key in w.redis.ends, "the counter has no end"
+
+
+def test_r8_nothing_resets_the_share_of_an_app(world, monkeypatch) -> None:
+    """A13. One counter for the app and the connection row, whoever reads and however."""
+    w = world
+    cap = _small_day(monkeypatch)
+
+    async def go() -> dict[str, Any]:
+        await _seed(w.a)
+        pid, mid = await _published(w.a, OWEN)
+        assert (await _ask(w.a, pid, 1))[0] == 202
+        await _approved(w, pid)
+        assert (await _install_org(w.a, pid))[0] == 201
+        out: dict[str, Any] = {}
+        # Two members, and the id of the app in capital letters. Each call counts once.
+        readers = [(ADA, pid), (OWEN, pid), (ADA, pid.upper()), (OWEN, pid.upper())]
+        out["ran"] = []
+        for i in range(cap + 4):
+            who, spelled = readers[i % len(readers)]
+            out["ran"].append(await _door(w.a, who, spelled))
+        out["each"] = [await _door(w.a, who, spelled) for who, spelled in readers]
+        # A new install of the same version.
+        with w.p.admin_engine.begin() as c:
+            assert c.execute(text("DELETE FROM package_install WHERE app_id = CAST(:p AS uuid)"),
+                             {"p": pid}).rowcount == 1
+        assert (await _install_org(w.a, pid))[0] == 201
+        out["reinstall"] = await _door(w.a, ADA, pid)
+        # A new version, approved and installed.
+        saved = await _pkg_call("save_draft", w.a, OWEN, _PUBLISHER, package_id=pid,
+                                payload=_manifest(mid, purpose="Wider."))
+        assert saved[0] == 200, saved
+        assert (await _pkg_call("publish", w.a, OWEN, _PUBLISHER, package_id=pid,
+                                payload={}))[0] == 200
+        assert (await _install_org(w.a, pid))[0] == 202
+        assert (await _decide("approve", w.a, pid, 2))[0] == 200
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE package_install SET version = 2 "
+                           "WHERE app_id = CAST(:p AS uuid) AND scope_kind = 'org'"), {"p": pid})
+        await _approved(w, pid, 2)
+        out["version 2"] = await _door(w.a, ADA, pid)
+        # Another account on the same connection.
+        await _reconnect(w)
+        await _approved(w, pid, 2)
+        out["reconnect"] = await _door(w.a, ADA, pid)
+        out["sent"] = len(w.wire.sent)
+        return out
+
+    got = _run(w, go)
+    statuses = [s for s, _ in got["ran"]]
+    # An id in capital letters reads as the same app, or the app is not found.
+    assert set(statuses) <= {200, 404, 429} and statuses.count(200) <= cap, statuses
+    assert got["each"][0][0] == got["each"][1][0] == 429, got["each"]
+    assert all(s in (404, 429) for s, _ in got["each"]), got["each"]
+    for case in ("reinstall", "version 2", "reconnect"):
+        _app_is_done(got[case])
+    shares = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+    assert list(shares.values()) == [cap] and got["sent"] == cap, shares
+
+
+def test_r8_a_read_that_a_later_limit_refused_costs_the_app_nothing(world, monkeypatch) -> None:
+    """A14. A call that did not go is given back, as for each other counter of the day."""
+    w = world
+    _small_day(monkeypatch)
+
+    async def go() -> dict[str, Any]:
+        pid = await _ready(w)
+        assert (await _door(w.a, ADA, pid))[0] == 200
+        out: dict[str, Any] = {"one": _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)}
+        for key in _spent(w, w.a, api_egress.BUDGET_NAMESPACE):
+            w.redis.data[key] = 18
+        out["day"] = await _door(w.a, ADA, pid)
+        for key in [k for k in w.redis.data if f":{api_egress.API_NAMESPACE}:" in k]:
+            w.redis.data[key] = 10**6
+        out["minute"] = await _door(w.a, ADA, pid)
+        out["after"] = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+        return out
+
+    got = _run(w, go)
+    _said(got["day"], 429, "api_daily_limit")
+    _said(got["minute"], 429, "api_rate_limited")
+    assert list(got["one"].values()) == [1] and got["after"] == got["one"]
+
+
+def test_r8_a_share_that_cannot_count_sends_nothing(world, monkeypatch) -> None:
+    """Redis answers for each other counter, and not for the share of the app. The read fails
+    closed with the answer of the other counters (``spend_day``)."""
+    w = world
+    real = f.FakeRedis.incr
+
+    async def _broken(self: Any, key: str, amount: int = 1) -> int:
+        if f":{api_egress.APP_BUDGET_NAMESPACE}:" in key:
+            raise ConnectionError("redis is down")
+        return await real(self, key, amount)
+
+    async def go() -> dict[str, Any]:
+        pid = await _ready(w)
+        monkeypatch.setattr(f.FakeRedis, "incr", _broken)
+        return {"down": await _door(w.a, ADA, pid), "chat": (await _chat(w.a, ADA))["status"]}
+
+    got = _run(w, go)
+    _said(got["down"], 503, "api_unavailable")
+    assert got["chat"] == 200 and len(w.wire.sent) == 1
+
+
 def test_r8_a_missing_scope_and_bad_arguments_get_no_request(world) -> None:
     w = world
 
@@ -989,6 +1172,7 @@ def test_r8_the_queue_and_needs_you_name_the_api(world) -> None:
 
     first = need(got["waits"])
     assert (first["provider"], first["label"], first["state"]) == (BOOKS, "Zoho Books", "new")
+    assert (first["kind"], first["added_api"]) == ("api", False)
     (account,) = first["accounts"]
     assert (account["connected_by"], account["sign_in"]) == (ADA, "account")
     assert [r for r in got["needs"] if pid in r["id"] and "Zoho Books" in r["detail"]]
