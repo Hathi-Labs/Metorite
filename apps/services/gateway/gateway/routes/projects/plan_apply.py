@@ -692,7 +692,7 @@ async def _need_access(db: Any, unconfirmed: list[str]) -> None:
     )
 
 
-async def _milestone_type(db: Any, root: str, *, personal: bool = False) -> str:
+async def _milestone_type(db: Any, root: str) -> str:
     """The system type of the space, else its oldest milestone type."""
     rows = (await db.execute(
         text(f"SELECT * FROM pm_task_types WHERE {vocabulary_scope()} ORDER BY created_at, id"),
@@ -703,7 +703,13 @@ async def _milestone_type(db: Any, root: str, *, personal: bool = False) -> str:
         if row.is_system:
             return str(row.id)
     if not kinds:
-        raise _refusal(422, NO_MILESTONE_TYPE, PERSONAL_TEXT if personal else NO_TYPE_TEXT)
+        # The ROOT owns the types, so its owner gives the reason. A project in a
+        # personal tree can have no owner of its own.
+        owner = (await db.execute(
+            text("SELECT personal_owner FROM pm_projects WHERE id = CAST(:root AS uuid)"),
+            {"root": root},
+        )).scalar()
+        raise _refusal(422, NO_MILESTONE_TYPE, PERSONAL_TEXT if owner else NO_TYPE_TEXT)
     return str(kinds[0].id)
 
 
@@ -824,8 +830,7 @@ async def _prepare(user: UserContext, plan: Plan) -> Prepared | dict[str, Any]:
         found = await _check_old_work(db, vis, user, plan, plan.project_id)
         root = str(await root_project_id(db, plan.project_id))
         if any(m.id is None for m in plan.milestones):
-            await _milestone_type(
-                db, root, personal=bool(getattr(project, "personal_owner", None)))
+            await _milestone_type(db, root)
         await _check_people(db, vis, user, plan)
         # A count of 0 raises, so a plan of old work skips the reserve.
         first = await reserve_task_numbers(db, root, plan.numbers) if plan.numbers else 0
