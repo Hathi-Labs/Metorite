@@ -10,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from acb_common.studio_manifest import validate_manifest
 from acb_skills import studio_tools as st
 from acb_skills.studio_plan_card import MAX_GAP_CHARS, plan_card_data, readable
 
@@ -216,12 +217,51 @@ def test_first_mode_payload_uses_plain_words() -> None:
     assert old["parts"] == 3 and old["cost"] == "Build cost: not priced yet."
 
 
-def test_the_text_of_the_plan_card_names_what_goes_to_an_outside_ai_service() -> None:
-    """BRAIN-10h. Off ``STUDIO_CODE_FIRST_ORGS`` the plan card is the approval of the publish, and the card of a
-    save and of a held publish use the same outline. Mutation: drop the line of ``outline_text`` -> red."""
-    doc = {"id": "claims", "name": "Claims", "shell": {"search": ["claim"]}, "objects": [
-        {"name": "claim", "fields": [{"key": "title", "type": "text"}],
-         "search": {"fields": ["title"], "semantic": True}}]}
-    line = "Text that goes to an outside AI service, so that search finds it by meaning (1): «claim.title»"
-    assert line in st.plan_card_text(doc) and line in st._outline_of(doc)
+def _sending(objects: int) -> dict[str, Any]:
+    """An app whose *objects* objects each send the text of 4 fields. Each name is as long as the rules allow."""
+    keys = [f"{letter * 47}{letter}" for letter in "abcd"]
+    names = [f"t{n:02}_{'x' * 44}" for n in range(objects)]
+    return {"studio": 1, "id": "claims", "name": "Claims", "purpose": "Track claims.", "shell": {"search": names},
+            "objects": [{"name": n, "fields": [{"key": k, "type": "text"} for k in keys],
+                         "search": {"fields": keys, "semantic": True}} for n in names]}
+
+
+def test_each_card_that_a_member_approves_names_all_text_that_goes_out() -> None:
+    """BRAIN-10h. Off ``STUDIO_CODE_FIRST_ORGS`` the plan card is the approval of the publish. Mutations, each red:
+    drop ``sent_lines`` of ``plan_card_text`` or of ``_package_rows``, or count the names with ``_line``."""
+    doc = _sending(6)
+    assert validate_manifest(doc) == []
+    rows = "\n".join(text for _key, text in st._package_rows(doc, "a" * 64))
+    for text in (st.plan_card_text(doc)[: st.CARD_CLIP], rows):
+        for obj in doc["objects"]:
+            names = ", ".join(f"«{k}»" for k in obj["search"]["fields"])
+            assert (f"The text of {names} in each record of «{obj['name']}» goes to an outside AI service, "
+                    "so that search finds it by meaning.") in text, obj["name"]
     assert "outside AI service" not in st.plan_card_text({**doc, "shell": {}})
+
+
+async def test_a_plan_whose_text_that_goes_out_does_not_fit_shows_no_card(monkeypatch) -> None:
+    """Mutation: drop the refusal in ``studio_plan`` -> red (a cut card shows, and a yes approves what it hides)."""
+    from acb_skills import ask_tools
+
+    async def checked(doc: Any, _diff: Any) -> dict[str, Any]:
+        return {"ok": True, "manifest": doc}
+
+    async def nothing(*_a: Any) -> Any:
+        return {}, []
+
+    async def no_files(*_a: Any) -> Any:
+        return [], None
+
+    async def no_hold() -> bool:
+        return False
+
+    async def shown(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("a card shows")
+
+    for name, new in (("_checked", checked), ("_plan_app", nothing), ("_plan_files", no_files), ("_must_ask", no_hold)):
+        monkeypatch.setattr(st, name, new)
+    monkeypatch.setattr(st, "_code_first", lambda: False)
+    monkeypatch.setattr(ask_tools, "request_confirmation", shown)
+    out = await st.studio_plan(_sending(20))
+    assert out["ok"] is False and out["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT, out

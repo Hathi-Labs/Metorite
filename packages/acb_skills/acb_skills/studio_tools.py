@@ -590,10 +590,6 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
         *([_line("Whose AI chat reads it too", [
             f"{_name(role, fence)} reads {_name(f'{obj}.{key}', fence)}" for obj, role, key in chat])]
           if (chat := raw_readers(held, SURFACE_CHAT)) else []),
-        # BRAIN-10h: this text leaves the company, so the card that a member approves names it.
-        *([_line("Text that goes to an outside AI service, so that search finds it by meaning", [
-            _name(f"{obj}.{key}", fence) for obj, key in sent])]
-          if (sent := [(obj, key) for obj, keys in opted_in(manifest).items() for key in keys]) else []),
         _line("Actions", _names(manifest.get("actions"), "id", fence)),
         _line("Views", _names(manifest.get("views"), "id", fence)),
         *_frame_lines(manifest, fence),
@@ -601,6 +597,14 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
         skill_line,
         _line("Connections", conn_names),
     ])
+
+
+def sent_lines(manifest: Any) -> list[str]:
+    """BRAIN-10h. One line for each object whose text goes to the vendor of the embeddings with *manifest*, for
+    each card that a member approves. It names EVERY field and never counts one, because this text leaves the
+    company. Each name is inside « »."""
+    return [_sent_line(", ".join(_name(k, True) for k in keys), _name(obj, True))
+            for obj, keys in opted_in(manifest).items() if keys]
 
 
 # ── The draft (pure) ────────────────────────────────────────────────────────
@@ -1225,6 +1229,7 @@ def plan_card_text(manifest: Any, held: bool = False,
     note = added_actions_line(added or [], skipped)
     changed = [f"- «{line}»" for line in since]
     return "\n".join([
+        *sent_lines(manifest),  # first, so the clip of the card never reaches them
         outline_text(manifest, fence=True, levels=levels),
         *(f"{_name(name, True)}: {NO_ROLE_LOSES}." for name in closes),
         f"Parts: {parts_count(manifest)}",
@@ -1239,6 +1244,17 @@ def plan_card_text(manifest: Any, held: bool = False,
         PLAN_APPROVE_FIRST if first else _in_words(PLAN_APPROVE_HELD) if held
         else PLAN_APPROVE_CLEAR,
     ])
+
+
+def _plan_unfit(doc: Any, context: str, files: list[str], pid: str | None, first: bool) -> dict[str, Any] | None:
+    """The refusal of a plan card that the channel cuts where it must not, or None. The cut could hide the text
+    that leaves the company (BRAIN-10h). With *first* the publish has its own card, which names it. It could
+    hide a code file too (G16b decision B)."""
+    if not first and "\n".join(sent_lines(doc)) not in context[:CARD_CLIP]:
+        return _refusal(_PLAN_SENT_WONT_FIT)
+    if files and len(context) > CARD_CLIP:
+        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
+    return None
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
@@ -1308,9 +1324,9 @@ async def studio_plan(manifest: dict[str, Any],
     context = plan_card_text(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                              audience=audience, files=lines, first=first, since=card.since,
                              levels=levels, closes=closes)
-    if lines and len(context) > CARD_CLIP:
-        # G16b decision B: a card that the channel cuts could hide a file.
-        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
+    unfit = _plan_unfit(doc, context, lines, pid, first)
+    if unfit is not None:
+        return unfit
     from acb_skills import ask_tools, stored_call, whatsapp_acts
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -3909,6 +3925,8 @@ _PLAN_OTHER_APP = ("The package_id names a package with another manifest id. No 
 _PLAN_FILES_WONT_FIT = (f"The code files of this draft do not fit on one plan card (at most "
                         f"{MAX_PLAN_FILE_ROWS} files), so no card was shown and nothing was "
                         "approved. Remove files or shorten their paths, then plan again.")
+_PLAN_SENT_WONT_FIT = ("The fields whose text goes to an outside AI service do not fit on one plan card, so no "
+                       "card was shown. Remove `search` from some objects, or publish in the Studio editor.")
 _PLAN_NOT_WITHDRAWN = ("An earlier approval of this app could not be withdrawn, and it can last "
                        "2 hours. Do not publish this app until the member approves a new plan "
                        "card.")
@@ -5091,11 +5109,12 @@ def _hash_line(digest: str) -> str:
 def _package_rows(manifest: dict[str, Any], digest: str,
                   head: list[tuple[str, str]] | None = None,
                   levels: Levels | None = None) -> list[tuple[str, str]]:
-    """The rows of a package card: *head*, the outline (each name inside « »),
+    """The rows of a package card: *head*, the text that leaves the company (:func:`sent_lines`), the outline (each name inside « »),
     the count of parts, the size and the hash. Each row is short, so nothing
     cuts it. The hash binds the summary to the exact manifest."""
     return [
         *(head or []),
+        *(("sent", _visible(line)) for line in sent_lines(manifest)),
         *(("outline", line) for line in _outline_of(manifest, levels).splitlines()),
         ("parts", f"Parts: {parts_count(manifest)}"),
         ("structure", structure_line(manifest)),
