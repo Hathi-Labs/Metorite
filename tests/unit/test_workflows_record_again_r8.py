@@ -36,6 +36,7 @@ from tests.unit import test_studio_workflow_write_r8 as base
 from tests.unit import test_workflows_record_condition_r8 as cond
 from tests.unit import test_workflows_record_loss_r8 as loss
 from tests.unit import test_workflows_record_queue_r8 as queue
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
     _DB_GATE,
     OWNER_A,
@@ -516,8 +517,8 @@ class TestAStartThatWasCutOffOnARealDatabase:
         monkeypatch.setattr(record_write, "OPEN_CARDS_MAX", 1)
         wid, _ = self._after_yes(v, monkeypatch, "answered")
         assert _on_app_role(v, lambda: record_queue.no_place(v.org_a, wid))
-        with v.admin_engine.begin() as conn:  # a guard of the table lets nobody move an answer
-            conn.execute(text("SET LOCAL session_replication_role = replica"))
+        # A guard of the table lets nobody move an answer.
+        with v.admin_engine.begin() as conn, triggers_off(conn, "pm_decisions"):
             conn.execute(text("UPDATE pm_decisions SET answered_at = now() - interval "
                               "'61 minutes' WHERE answered_at IS NOT NULL"))
         assert not _on_app_role(v, lambda: record_queue.no_place(v.org_a, wid))
