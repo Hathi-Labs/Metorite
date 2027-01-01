@@ -38,7 +38,8 @@ class Topic:
     body: str
 
 
-def parse_topic(text: str, *, expected_slug: str | None = None, connections: bool = False) -> Topic:
+def parse_topic(text: str, *, expected_slug: str | None = None, connections: bool = False,
+                apis: bool = False) -> Topic:
     lines = text.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].strip() != "---":
         raise PlaybookError("the file must start with a header line of three dashes")
@@ -78,19 +79,21 @@ def parse_topic(text: str, *, expected_slug: str | None = None, connections: boo
     from acb_common.studio_connection_rules import put_section
     from acb_common.studio_sensitive_rules import SENSITIVE_MARKER, sensitive_section
 
-    body = put_section(body.replace(SENSITIVE_MARKER, sensitive_section()), connections)
+    body = put_section(body.replace(SENSITIVE_MARKER, sensitive_section()), connections, apis)
     return Topic(header["slug"], version, header["title"], header["summary"], header["audience"], body)
 
 
-def load_all(root: Path | None = None, *, connections: bool = False) -> list[Topic]:
+def load_all(root: Path | None = None, *, connections: bool = False, apis: bool = False) -> list[Topic]:
     """Every topic, sorted by slug. A bad file raises PlaybookError with its path.
-    *connections* is ``studio_flags.connection_reads_on`` of the org (CONN-1)."""
+    *connections* is ``studio_flags.connection_reads_on`` of the org (CONN-1). *apis* is
+    ``studio_flags.api_reads_on`` of it (CONN-3)."""
     base = root or CONTENT_DIR
     topics: list[Topic] = []
     found = {p.relative_to(base).with_suffix("").as_posix(): p for p in base.rglob("*.md")}
     for slug, path in sorted(found.items()):  # sort by slug text, so a capital letter sorts alike on every OS
         try:
-            topics.append(parse_topic(path.read_text(encoding="utf-8"), expected_slug=slug, connections=connections))
+            topics.append(parse_topic(path.read_text(encoding="utf-8"), expected_slug=slug, connections=connections,
+                                      apis=apis))
         except PlaybookError as exc:
             raise PlaybookError(f"{slug}: {exc}") from exc
     return topics

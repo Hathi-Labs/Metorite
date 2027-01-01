@@ -38,6 +38,7 @@ import {
   type LensSession,
   type SubRow,
   countStates,
+  stoppedCount,
   hasDown,
   jobTally,
   matchesFind,
@@ -363,6 +364,7 @@ export function rollupParts(sessions: readonly LensSession[], opts: { machines?:
     plural(sessions.length, "agent", "agents"),
     subs > 0 ? plural(subs, "subagent", "subagents") : "",
     counts.working > 0 ? `${counts.working} working` : "",
+    counts.stopped ? stoppedCount(counts.stopped) : "",
   ].filter(Boolean);
 }
 

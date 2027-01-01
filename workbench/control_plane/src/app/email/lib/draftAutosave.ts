@@ -525,6 +525,46 @@ export function draftsToDiscard(
   return ids;
 }
 
+/** What a composer records when a send starts. */
+export interface SendPress {
+  session: number;
+  from: string;
+  draftId: string | null;
+  /** The list of the session, not a copy: a change of From adds to it. */
+  stale: readonly string[];
+  /** The From that the member picked last, before the start or after it. */
+  picked?: string;
+  /** The member discarded the mail since the start. */
+  discarded?: boolean;
+}
+
+/** True while the From of a send is the one that it started with. */
+export function sameFrom(press: SendPress): boolean {
+  return (press.picked ?? press.from) === press.from;
+}
+
+/** The words of a send that stopped. */
+export const NOTHING_SENT = "Nothing was sent.";
+
+/** A send keeps the draft of its session. */
+export function draftToSend(
+  press: SendPress,
+  now: { session: number; draftId: string | null },
+  last: SavedDraft | null,
+): { changed: boolean; draftId: string | null } {
+  const ended = now.session !== press.session;
+  const saved = last && last.session === press.session && last.from === press.from
+    && !press.stale.includes(last.id) ? last.id : null;
+  const own = ended ? saved ?? press.draftId : now.draftId;
+  const taken = ended && own !== null && own === now.draftId;
+  const moved = !sameFrom(press)
+    || (press.draftId !== null && press.stale.includes(press.draftId));
+  return {
+    changed: moved || Boolean(press.discarded) || (taken && press.draftId !== null),
+    draftId: taken ? null : moved ? own ?? press.draftId : own,
+  };
+}
+
 /**
  * The draft of the old mailbox that a save of an ended session makes stale,
  * or null (EM-G3c-3 item 4, EM-G3c-2-f5).
@@ -616,6 +656,8 @@ export interface DraftEditors {
   composeOpen: boolean;
   /** The draft that the full composer saved or took over, or null. */
   composeDraftId: string | null;
+  /** The drafts that a send holds now. */
+  sendingDraftIds?: readonly string[];
 }
 
 /**
@@ -633,7 +675,7 @@ export function threadWithoutComposerDrafts<T extends { id: string }>(
   editors: DraftEditors,
   isDraft: (m: T) => boolean,
 ): T[] {
-  const hidden = new Set(drafts.gone);
+  const hidden = new Set([...drafts.gone, ...(editors.sendingDraftIds ?? [])]);
   if (editors.replyOpen || editors.composeOpen) for (const id of drafts.own) hidden.add(id);
   if (editors.composeOpen && editors.composeDraftId) hidden.add(editors.composeDraftId);
   if (hidden.size === 0) return [...messages];

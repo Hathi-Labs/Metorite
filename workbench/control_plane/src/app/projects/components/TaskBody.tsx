@@ -1125,6 +1125,8 @@ export function TaskBody({
     milestonePage?.contract.status === "loading";
   if (gate.id !== task.id) {
     setGate({ id: task.id, on: !task.parent_task_id && knownMilestoneType(task.type_id) });
+    // The answer of an earlier visit to this task is no answer now.
+    setAgentFor(null);
   } else if (gate.on && (!late || unread?.id === task.id)) {
     setGate({ id: task.id, on: false });
   }

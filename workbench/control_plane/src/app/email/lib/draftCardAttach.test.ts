@@ -17,7 +17,7 @@ describe("DraftCard attach", () => {
     expect(src).toMatch(/artifacts: freshArt\.length \? freshArt : undefined/);
   });
   it("keeps the files out of the autosave, which would double them", () => {
-    expect(src).toContain("}, [body, quote, to, cc, bcc]);");
+    expect(src).toContain("}, [body, quote, to, cc, bcc, resave]);");
   });
 });
 

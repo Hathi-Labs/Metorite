@@ -57,6 +57,7 @@ import Badge from "@/components/ui/Badge";
 import { useToast } from "@/components/ui/Toast";
 import { StatusChip } from "@/components/StatusChip";
 import { EditableTaskTitle, TaskHeaderRow, type TaskWhere } from "@/components/TaskPanelHeader";
+import { shouldIntercept, taskOfPlainLink } from "@/lib/controlLink";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { lensMyOverlay } from "@/app/tasks/lib/lens";
@@ -126,6 +127,12 @@ interface Props {
    */
   onOpenTask?: (taskId: string) => void;
   /**
+   * Task 7023 — a plain click on a task link INSIDE the panel: a `#123` pill
+   * in the title, the description or a comment, and a written in-app link.
+   * Absent, the link navigates as it does everywhere else.
+   */
+  onTaskLink?: (taskId: string) => void;
+  /**
    * WS-27ab — how much room the panel takes. The page owns it because the page
    * decides where a `full` panel is MOUNTED (over the board rather than docked
    * beside it) and because the choice is persisted per user, which is a page
@@ -189,6 +196,7 @@ export function TaskPanel({
   fields = [],
   tags = [],
   onOpenTask,
+  onTaskLink,
   mode = "side",
   onMode,
   personLabels,
@@ -378,6 +386,20 @@ export function TaskPanel({
     // through (owner, 2026-11-01).
     <aside
       className={`flex h-full w-full ${PANEL_WIDTH_CLASS[mode]} flex-col border-l border-border bg-background glass:bg-card`}
+      // Before the link's own handler, which would push the route and lose
+      // the way back. One place, so each link of the panel does the same. A
+      // modified click still opens a new tab, and a control inside a link
+      // keeps its own click.
+      onClickCapture={(event) => {
+        if (!onTaskLink || !shouldIntercept(event)) return;
+        const hit = (event.target as HTMLElement | null)?.closest?.("a[href], button, input");
+        if (!hit || !event.currentTarget.contains(hit)) return;
+        const id = taskOfPlainLink(hit.getAttribute("href"));
+        if (!id || id === task.id) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onTaskLink(id);
+      }}
       // Escape belongs to the panel, not to the window: a global listener
       // would also fire for the search palette and the four dialogs that can
       // be open over it, closing two things with one key.

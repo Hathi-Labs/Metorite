@@ -90,9 +90,9 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
-def _body(path: Path, *, connections: bool = False) -> str:
+def _body(path: Path, *, connections: bool = False, apis: bool = False) -> str:
     """A topic file without its playbook header block."""
-    return parse_topic(_text(path), connections=connections).body.rstrip() + "\n"
+    return parse_topic(_text(path), connections=connections, apis=apis).body.rstrip() + "\n"
 
 
 def kit_version() -> int:
@@ -397,10 +397,11 @@ def libraries_section(imports: dict | None = None, *, maps: bool = False, maps_p
 
 
 def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False,
-                     connections: bool = False) -> str:
+                     connections: bool = False, apis: bool = False) -> str:
     """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker.
-    *connections* adds the part "Read from a connected server" (CONN-1)."""
-    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md", connections=connections)
+    *connections* adds the part "Read from a connected server" (CONN-1). *apis* adds the part
+    on an API connection (CONN-3)."""
+    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md", connections=connections, apis=apis)
     if body.count(LIBRARIES_MARKER) != 1:
         raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold the line {LIBRARIES_MARKER} once")
     return body.replace(LIBRARIES_MARKER, libraries_section(imports, maps=maps, maps_place=maps_place))
@@ -485,7 +486,7 @@ def studio_stamp(code_first: bool, *, maps: bool = False, maps_route: bool = Fal
 
 def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool = False,
                        maps_route: bool = False, maps_place: bool = False,
-                       connections: bool = False) -> dict[str, bytes]:
+                       connections: bool = False, apis: bool = False) -> dict[str, bytes]:
     """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
 
     *live* replaces the live manifest schema, for a test only. *code_first* is
@@ -498,14 +499,15 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
     ``place_on`` of the org (MAPS-3b). It needs the maps and not the routes, and it adds the place rule.
 
     *connections* is ``studio_flags.connection_reads_on`` of the same org (CONN-1). Off, no file of the kit
-    names the read of a connected server.
+    names the read of a connected server. *apis* is ``studio_flags.api_reads_on`` of it (CONN-3).
     """
     maps = bool(code_first and maps)
     maps_route = bool(maps and maps_route)
     maps_place = bool(maps and maps_place)
     imports = screen_imports()
     text: dict[str, str] = {
-        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place, connections=connections),
+        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place, connections=connections,
+                                      apis=apis),
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
@@ -529,7 +531,7 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 
 def build_studio_kit_zip(live: dict | None = None, *, code_first: bool, maps: bool = False,
                          maps_route: bool = False, maps_place: bool = False,
-                         connections: bool = False) -> bytes:
+                         connections: bool = False, apis: bool = False) -> bytes:
     """The zip of the Studio app kit, with the stamp of the facts of the org. Deterministic: fixed times, sorted entries."""
     return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place,
-                                   connections=connections))
+                                   connections=connections, apis=apis))

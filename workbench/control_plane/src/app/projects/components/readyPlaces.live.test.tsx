@@ -325,6 +325,35 @@ describe("the picker of the task card (Y10)", () => {
     expect(urls("connections").map((c) => c.url.split("?")[1])).toEqual(["task_id=task-1", "task_id=task-2"]);
   });
 
+  // Task 7427. Mutation: drop `!read.failed` from `stands`.
+  it("a failed read of one task says nothing about the next task", async () => {
+    world.lists = { "task_id=task-1": 503, "task_id=task-2": [ready("a", "metorite-home")] };
+    await openPanel();
+    const failed = text();
+    const answered = holdBack("connections");
+    await openPanel(task("task-2", "p-2"));
+    expect(text()).not.toBe(failed);
+    await answered();
+    expect(button("Start")!.disabled).toBe(false);
+  });
+
+  // Task 7427. Mutation: drop the reset of `readFor` at the draw.
+  it("a task that comes back is settled by its new read only", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    const settled: string[] = [];
+    const show = async (id: string) => {
+      await act(async () => root.render(createElement(AgentRunPanel, { task: task(id) as never, onSettled: (of: string) => settled.push(of) })));
+      await settle();
+    };
+    await show("task-1");
+    const answered = holdBack("agent-runs");
+    await show("task-2");
+    await show("task-1");
+    expect(settled).toEqual(["task-1"]);
+    await answered();
+    expect(settled).toEqual(["task-1", "task-1"]);
+  });
+
   it("a refusal shows the sentence and the step, reads the list again and keeps the words", async () => {
     world.lists[""] = [ready("a", "metorite-home"), ready("b", "aroh-dev-1", 1)];
     world.refusals = [{ error: "room", message: "metorite-home is packed.", step: "Come back later." }];

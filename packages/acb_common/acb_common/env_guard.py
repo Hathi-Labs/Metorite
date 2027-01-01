@@ -743,6 +743,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # that another Studio app of the org exports. A tenant must not open it for
     # another org, so only the operator writes it.
     "STUDIO_APP_EXPORTS_ORGS",
+    # WS-STU SHARE-1c-5 (task 7316): STUDIO_SHARED_TEXT_ASK_ORGS adds a card
+    # before a Studio write of the chat. It changes when a member is asked, so
+    # only the operator writes it.
+    "STUDIO_SHARED_TEXT_ASK_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.

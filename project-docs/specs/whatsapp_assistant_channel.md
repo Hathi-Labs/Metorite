@@ -960,6 +960,9 @@ The org switcher stays in WAC-10, which this amendment renames WAC-10b.
 
 ### 12.2 The profile
 
+Since WN-10b, item 1 below and the web prompt blocks hold for each WhatsApp run, also
+with the profile off. The channel of the run decides (`team_chats.md` §7.12.8).
+
 `WHATSAPP_ASSISTANT_NATIVE_UI` (default OFF) switches the profile on. It adds
 to `WHATSAPP_ASSISTANT_ENABLED` and never replaces it. With the profile on,
 `bot_run` opens `acb_skills.whatsapp_ui.whatsapp_run` around the run, and the
@@ -2894,18 +2897,18 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - A sibling of `send_plain_as_owner` in `routes/email/transport/send.py` sends one plain mail to a list of addresses. It keeps each rule of its sibling: the owner session, no Cc, no attachment, no signature and no HTML. It does not try a send again after the send call starts (B8).
 - The sender is the reader. The mail goes from the reader's own private mailbox. The adapter refuses when the reader has no connected private mailbox, or more than one. Default, the owner may change it.
 - The addresses are the member addresses of the email channel, read at send time. `channel_audience` maps each one to an active member, and an outsider pauses the channel (CH-TEAM-1a).
-- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter opens no second session (R5). The registry keeps one path out, through the send check.
-- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` turns it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
-- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`.
+- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter makes each check and loads the mailbox on that session, and it opens no second one for them (R5). Then it returns a `ReadySend`. `adapters.finish_send` sends it after the session closes (EM-T4a-4 slice 4d). The registry keeps one path out, through the send check.
+- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` and `finish_send` turn it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
+- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`. `finish_send` adds `wrong_tenant`, for a send outside the org of the channel.
 - `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
 - The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
-- Just before the send, the adapter reads the audience again. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
+- Just before the session of the checks closes, the adapter reads the audience again. After that come only the mailbox load, the sent-mail mark, the sign-in and the send. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
 - The subject is the title of the channel. The body is the checked message.
 - The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
 
 **Done when.**
 
-1. DW1, through `send_to_channel`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
+1. DW1, through `send_to_channel` and then `finish_send`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
 2. DW2 as amended. A ref outside the policy of the channel comes out of the mail.
 3. An org that `TEAM_CHANNELS_ORGS` does not hold sends nothing, and the fake records no call.
 4. A reader who is not an active member sends nothing.
@@ -2954,7 +2957,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   2. It resolves the reader (decision 3).
   3. It locks the channel row, reads the pause key and counts the day's rows of the ledger.
   4. It writes a `sending` row. A row that exists for the same `(run, node)` stops the step, and nothing goes out again.
-  5. It calls `send_to_channel`, and it sets the row to `sent` or `failed`.
+  5. It calls `send_to_channel`, closes that session and calls `finish_send`. Then it sets the row to `sent`, `failed` or `unsure`.
 - A refusal writes a `refused` row with its reason. The node output names the reason, so the run console says why.
 - The post ledger, the pause key and its admin route (decision 6).
 - The palette gate (decision 7).

@@ -1190,6 +1190,26 @@ def _after_query(line: str) -> str:
     return rest[close + 1:] if close > 0 else ""
 
 
+def _mark_other_apps(body: Any) -> None:
+    """SHARE-1c-5. Mark the run when *body* holds a record of a Studio app that the
+    member does not own (``acb_skills.shared_app_text``). The gateway says it with
+    ``other_member`` on each Studio hit. A Studio hit with no such key marks too, and
+    a hit of another source never does. The key is not in the text of an answer.
+
+    It reads each list of records: the hits, the related records, the rows of a name
+    and the linked records of its card."""
+    data = body if isinstance(body, dict) else {}
+    card = data.get("card")
+    lists = [data.get("hits"), data.get("related"), data.get("rows"),
+             card.get("related") if isinstance(card, dict) else None]
+    if any(isinstance(hit, dict) and hit.get("app") == "studio"
+           and hit.get("other_member") is not False
+           for found in lists if isinstance(found, list) for hit in found):
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()
+
+
 def _no_record(body: Any) -> bool:
     """True when the route's answer holds no record."""
     return not isinstance(body, dict) or not (body.get("hits") or body.get("related"))
@@ -1224,6 +1244,7 @@ async def search_company(query: str, apps: str | None = None) -> str:
     async with _team_chat_look(words, narrowed=bool(apps)) as look:
         body = await _get("/search/company",
                           _with_current_chat({"q": words, "apps": apps or None}))
+        _mark_other_apps(body)
         return await look.add(format_answer(body), room=ANSWER_MAX, zero=_no_record(body))
 
 
@@ -1278,6 +1299,7 @@ async def _search_company_dated(
         body = await _get("/search/company", params)
         if explain and isinstance(body, dict) and isinstance(body.get("trace"), dict):
             return format_trace(body)
+        _mark_other_apps(body)
         return await look.add(format_answer(body, dated=True), room=ANSWER_MAX,
                               zero=_no_record(body))
 
@@ -1603,6 +1625,7 @@ async def resolve_name(name: str, kinds: str | None = None) -> str:
     # run's profile writes close BEFORE the answer reaches the model.
     _close_profile_writes()
     body = await _names_get(headers, {"name": asked, "kinds": str(kinds or "").strip() or None})
+    _mark_other_apps(body)
     return format_names(body)
 
 
@@ -1729,6 +1752,7 @@ async def _resolve_name_card(name: str, kinds: str | None = None, card: bool = F
     if card is True:
         params["card"] = "true"
     body = await _names_get(headers, params)
+    _mark_other_apps(body)
     return format_card(body) if card is True else format_names(body)
 
 

@@ -104,6 +104,7 @@ import {
   hasDown,
   jobTotal,
   lensWord,
+  sessionWord,
   machineWord,
   mapEdge,
   subRowWords,
@@ -672,7 +673,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${sessionWord(s)}.${s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : ""}${fact && !s.stopped ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}

@@ -44,7 +44,7 @@ export function afterRead(prev: MachinesRead, next: MachinesRead): MachinesRead 
   return { kind: "ready", data: { ...prev.data, machines } };
 }
 
-/** True when the server speaks of limits (a `limits` key on a row) or of machine states (MCAP-6). */
+/** True when the server speaks of limits (a `limits` key on a row) or of machine states (MCAP-6). `states: null` is a failed read of the states, so it reads again too. */
 export function readsAgain(read: MachinesRead): boolean {
   return read.kind === "ready" && (read.data.states !== undefined || read.data.machines.some((m) => "limits" in m));
 }

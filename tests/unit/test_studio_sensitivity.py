@@ -873,6 +873,11 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
         "Other apps can read «name», «site» in «pay», with the access of the person who uses them.",
         "Other apps can keep a copy of «name» in «pay». The owner of such an app can read the copy, and that app can "
         "give it to other apps."]
+    # BRAIN-10g. Mutation: ``_opened`` reads no ``sent``, or ``GIVEN_KEYS`` leaves it out -> red.
+    assert _opened({"sent": [["pay", "name"], ["pay", "site"], ["odd"]]})["opened"] == [
+        "The text of «name», «site» in each record of «pay» goes to an outside AI service, so that search finds "
+        "it by meaning."]
+    assert packages._sync_audit(1, one, {"sent": [["pay", "name"]]})["sent"] == ["pay.name"]
 
 
 def _case_of(*grants: dict[str, Any]) -> dict[str, Any]:

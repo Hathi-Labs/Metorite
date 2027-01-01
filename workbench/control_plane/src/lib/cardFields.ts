@@ -254,6 +254,9 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "person": { label: "Person" },
   // SHARE-3a-3b: one row for each person of a share or an unshare of a Studio app.
   "Person N": { label: "Person", plural: "People" },
+  // SHARE-1c-3b: the card of a role in a Studio app, with what the role opens.
+  "Team N": { label: "Team", plural: "Teams" },
+  "Opens N": { label: "Opens", plural: "Opens" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
   // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,

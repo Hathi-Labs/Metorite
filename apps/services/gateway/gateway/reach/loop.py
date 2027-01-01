@@ -218,7 +218,8 @@ async def _send(org: str, member: str, *, kind: str, cards: list[dict[str, Any]]
                 reach: tuple[str | None, bool] | None = None,
                 record: str | None = None, own_act: bool = False,
                 mine: settings.Settings | None = None,
-                shown: list[dict[str, Any]] | None = None) -> str:
+                shown: list[dict[str, Any]] | None = None,
+                named: list[dict[str, Any]] | None = None) -> str:
     """Plan one message, send it, and close its row. Answers the outcome.
 
     Shielded: the member timeout must not cut between the send and the log,
@@ -227,12 +228,14 @@ async def _send(org: str, member: str, *, kind: str, cards: list[dict[str, Any]]
     *own_act* is True when the member asked for this message now (WN-1). *mine*
     holds the settings that the caller planned with. When the member changed one
     since, nothing goes and nothing is logged, so the next pass plans again (WN-2).
-    *shown* is the part of *cards* that the text names, when it is not all of them."""
+    *shown* is the part of *cards* that the text names, when it is not all of them.
+    *named* holds the interrupts that a free-text brief takes the place of. They are
+    logged here, so the member timeout cannot send them as a second message (WN-10b)."""
     return await asyncio.shield(_send_now(org, member, kind=kind, cards=cards, key=key,
                                           body=body, local_date=local_date,
                                           template=template, reach=reach,
                                           record=record, own_act=own_act, mine=mine,
-                                          shown=shown))
+                                          shown=shown, named=named))
 
 
 async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, Any]],
@@ -241,7 +244,8 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
                     reach: tuple[str | None, bool] | None,
                     record: str | None = None, own_act: bool = False,
                     mine: settings.Settings | None = None,
-                    shown: list[dict[str, Any]] | None = None) -> str:
+                    shown: list[dict[str, Any]] | None = None,
+                    named: list[dict[str, Any]] | None = None) -> str:
     if mine is not None and await settings.of(org, member) != mine:
         _log.info("reach.settings_changed", kind=kind)
         return "settings_changed"
@@ -261,6 +265,12 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
                                 reach=reach, record=record, own_act=own_act)
     await outbox.finish(org, outbox_id, state=got.state, regime=got.regime,
                         reason=got.reason, provider_message_id=got.provider_message_id)
+    if named and got.state == "sent":
+        # Not for an unsure send: a brief that got lost must not hide an urgent card.
+        try:
+            await outbox.log(org, member, map(plan.entry, named), "deferred")
+        except Exception as exc:  # the brief went, so its run did not fail
+            _log.warning("reach.defer_failed", error_class=type(exc).__name__)
     outcome = "sent" if got.state == "sent" else "skipped"
     if kind in ("interrupt", "request") and not (template is not None and got.state != "sent"):
         # A template that Meta refused logs nothing: the cards stay held, and
@@ -298,7 +308,8 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
                      reach: tuple[str | None, bool] | None = None,
                      record_empty: bool = False, own_act: bool = False,
                      mine: settings.Settings = settings.DEFAULT,
-                     on: date | None = None) -> str:
+                     on: date | None = None,
+                     named: list[dict[str, Any]] | None = None) -> str:
     """Compose and send one brief. Answers what happened.
 
     *template* is the brief template the channel uses when the window is
@@ -306,7 +317,8 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
     when it chose the template itself. *own_act* is True for ``POST
     /reach/brief`` only, and the loop never sets it (WN-1). Only the cards that may go on
     WhatsApp are in it (``plan.on_whatsapp``, D114.7), and only the groups that
-    the settings *mine* let through (``Settings.brief_card``). *on* is the local date of the brief."""
+    the settings *mine* let through (``Settings.brief_card``). *on* is the local date
+    of the brief. *named* is as in :func:`_send`."""
     day = on or snap.local_date
     cards = [c for c in plan.on_whatsapp(snap.cards) if mine.brief_card(c)]
     body = plan.compose_brief(cards, app_url(), day, now=snap.now, hide=mine.hide,
@@ -328,7 +340,8 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
                                                      hide=mine.hide))
     return await _send(org, member, kind="brief", cards=plan.brief_items(cards),
                        key=key, body=body, local_date=day,
-                       template=sends, reach=reach, own_act=own_act, mine=mine)
+                       template=sends, reach=reach, own_act=own_act, mine=mine,
+                       named=named)
 
 
 def brief_outcome(got: str) -> tuple[str, str | None]:
@@ -423,10 +436,12 @@ async def _brief_due(org: str, user: Any, snap: Snapshot,
 async def _brief_step(org: str, member: str, snap: Snapshot,
                       reach: tuple[str | None, bool], *, user: Any = None,
                       mine: settings.Settings = settings.DEFAULT,
+                      named: list[dict[str, Any]] | None = None,
                       ) -> tuple[str | None, str]:
     """The brief of this pass. Answers what it did, or None, and how the
     brief went: ``free_text`` (its cards need not interrupt), ``template``
-    (its cards wait for the full brief) or ``none``."""
+    (its cards wait for the full brief) or ``none``. The send of a free-text brief
+    logs *named*, the interrupts of this pass."""
     due, morning = await _brief_due(org, user, snap, mine)
     if due is None:
         return None, "none"
@@ -443,7 +458,7 @@ async def _brief_step(org: str, member: str, snap: Snapshot,
             # Free text, or the channel skips no_link, as before RE-2a.
             got = await _ledgered(org, key, snap, lambda: send_brief(
                 org, member, snap, key=key, reach=reach, record_empty=True,
-                mine=mine, on=due))
+                mine=mine, on=due, named=named))
             return f"brief:{got}", "free_text" if got == "sent" else "none"
         if template and morning:
             got = await _ledgered(org, key, snap, lambda: send_brief(
@@ -466,7 +481,7 @@ async def _brief_step(org: str, member: str, snap: Snapshot,
             return None, "none"
         got = await _ledgered(org, full_key, snap, lambda: _send(
             org, member, kind="brief", cards=plan.brief_items(cards), key=full_key,
-            body=body, local_date=due, reach=reach, mine=mine))
+            body=body, local_date=due, reach=reach, mine=mine, named=named))
         return f"brief_full:{got}", "free_text" if got == "sent" else "none"
     return None, "none"
 
@@ -526,7 +541,8 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         await outbox.log(org, member, map(plan.entry, stay), "skipped")
         did.append(f"stay:{len(stay)}")
 
-    brief, how = await _brief_step(org, member, snap, reach, user=user, mine=mine)
+    brief, how = await _brief_step(org, member, snap, reach, user=user, mine=mine,
+                                   named=candidates)
     if brief is not None:
         did.append(brief)
     if how == "template" and candidates:
@@ -534,8 +550,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         did.append("held")
         candidates = []
     if how == "free_text" and candidates:
-        # The brief already named them. One message, not two.
-        await outbox.log(org, member, map(plan.entry, candidates), "deferred")
+        # The brief already named them, and its send logged them. One message, not two.
         candidates = []
 
     # The requests of "Tell me on WhatsApp" (RE-5). A pass that sent a brief

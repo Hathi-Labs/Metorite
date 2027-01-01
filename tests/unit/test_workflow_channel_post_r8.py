@@ -230,14 +230,24 @@ class _Provider:
         self.blob = blob
         self.last_refused: list[str] = []
 
+    def _look(self) -> None:
+        """Keep the count of the connections that are out of the pool now."""
+        from acb_common.db import get_engine
+
+        self.state["open"].append(get_engine().sync_engine.pool.checkedout())
+
     async def authenticate(self) -> bool:
+        self._look()
         return True
 
     def credentials_dirty(self) -> bool:
         return False
 
     async def send_message(self, **kw: Any) -> str:
+        self._look()
         self.state["sends"].append((self.blob, kw))
+        if self.state["during"] is not None:
+            await self.state["during"]()
         return f"provider-{len(self.state['sends'])}"
 
 
@@ -256,7 +266,7 @@ def w(world, monkeypatch):
     world.listed = world.a
     monkeypatch.setattr(unattended, "get_settings",
                         lambda: SimpleNamespace(workflow_unattended_orgs=world.listed))
-    world.state = {"sends": []}
+    world.state = {"sends": [], "open": [], "during": None}
     monkeypatch.setattr(core, "_decrypt_credentials", lambda blob: ({"blob": blob}, None))
     monkeypatch.setattr(core, "_instantiate_provider",
                         lambda name, creds: _Provider(world.state, creds["blob"]))
@@ -646,6 +656,43 @@ async def test_two_claims_at_once_make_one_post_past_nine(w) -> None:
         ("refused", posts.CAP_REACHED), ("sending", "")]
     assert sorted(r.state for r in _posts(w)) == ["refused", "sending"] + ["sent"] * 9
     assert await _count_today(w) == 10
+
+
+# ── EM-T4a-4 slice 4d: the real adapter, with no session at the send ────────
+
+async def test_4d_the_step_holds_no_session_while_the_mailbox_sends(w) -> None:
+    """Through the whole run: the ledger row is ``sending`` and committed, and
+    the pool has zero connections out at the sign-in and at the send."""
+    seen: list[str] = []
+
+    async def _during() -> None:
+        seen.extend(r.state for r in _posts(w))
+
+    w.state["during"] = _during
+    run_id = await _park_yes_scan(w)
+    assert _run(w, run_id).status == "succeeded", _run(w, run_id)
+    assert w.state["open"] == [0, 0] and seen == [posts.SENDING]
+    assert [(r.state, r.reason) for r in _posts(w)] == [("sent", "")]
+
+
+async def test_4d_a_drop_or_a_cancel_during_the_real_send_ends_unsure(w, monkeypatch) -> None:
+    """The mail may have gone. The row counts, and nothing sends again."""
+    from gateway.routes.workflows.engine import handlers
+
+    async def _drop() -> None:
+        raise ConnectionError("the line dropped")
+
+    async def _hang() -> None:
+        await asyncio.sleep(30)
+
+    w.state["during"] = _drop
+    assert _run(w, await _park_yes_scan(w)).status == "failed"
+    w.state["during"] = _hang
+    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 3.0)
+    assert _run(w, await _park_yes_scan(w)).status == "failed"
+    assert [(r.state, r.reason) for r in _posts(w)] == [
+        ("unsure", "send_error:ConnectionError"), ("unsure", posts.CANCELLED)]
+    assert len(w.state["sends"]) == 2 and await _count_today(w) == 2
 
 
 class _FakeAdapter:

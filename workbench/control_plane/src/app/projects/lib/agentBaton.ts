@@ -94,9 +94,11 @@ function personTone(ageS: number | null): BatonTone {
  * agent wait to `waitedAgent`. A failed job (SW-116) draws the baton red.
  * With no run that waits, a session that needs a person gives the person, and
  * a session with a working sub-agent gives the sub-agent. `inScope`: the
- * sessions that a line can reach (`waitedAgent`).
+ * sessions that a line can reach (`waitedAgent`). A session that stopped with
+ * its machine (MCAP-6d) waits on nothing, so no station counts it.
  */
 export function batonOf(s: LensSession, nowMs: number, inScope?: ReadonlySet<string> | null): Baton | null {
+  if (s.stopped) return null;
   const failed = s.failedJobs > 0;
   const pick = batonRun(s, nowMs);
   if (pick) {

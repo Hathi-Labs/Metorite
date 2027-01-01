@@ -77,9 +77,35 @@ export function isConnectionRead(action: unknown): boolean {
   return typeof action === "string" && CONNECTION_READ.test(action);
 }
 
-/** CONN-1. The server of an action of a connected server, or "" for each other action. */
+/**
+ * CONN-3 (task 7440). A read of an "Add API" connection: `integration:<name>.<op>`, as `_USES_RE` of
+ * `acb_common/studio_manifest.py` names it. A tool of a workflow can have the same shape. The gateway tells them apart,
+ * and the mark `connection=1` lets it run the read of an API only. Fence: `realDoor.apiReads.test.ts`.
+ */
+const API_READ = /^integration:([a-z][a-z0-9_]{0,47})\.[a-z][a-z0-9_]{0,47}$/;
+
+/** CONN-3. Does `action` have the shape of a read of an "Add API" connection? */
+export function isApiRead(action: unknown): boolean {
+  return typeof action === "string" && API_READ.test(action);
+}
+
+/** CONN-1 and CONN-3. A read of a connection of the company, of either kind. The live preview takes the first kind only. */
+export function isCompanyRead(action: unknown): boolean {
+  return isConnectionRead(action) || isApiRead(action);
+}
+
+/** CONN-1. The server of an action of a connected server, or "" for each other action. CONN-3: `api:<name>` for an API. */
 export function connectionServer(action: string): string {
-  return CONNECTION_READ.exec(action)?.[1] ?? "";
+  const api = API_READ.exec(action);
+  return api ? `api:${api[1]}` : CONNECTION_READ.exec(action)?.[1] ?? "";
+}
+
+/** CONN-1 and CONN-3. The start of each code of the gateway for a read of a connection that failed. */
+const CONNECTION_FAULT = /^(?:mcp|api)_/;
+
+/** Is `code` a fault of a connection of the company? Its sentence says what to do, and the app itself is not busy. */
+export function isConnectionFault(code: unknown): code is string {
+  return typeof code === "string" && CONNECTION_FAULT.test(code);
 }
 
 export interface DoorContext {
