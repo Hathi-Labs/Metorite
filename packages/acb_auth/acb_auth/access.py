@@ -2084,25 +2084,32 @@ if _ACCESS_IN_ORG_SQL == _ACCESS_SQL:  # pragma: no cover - import-time guard
     raise RuntimeError("_ACCESS_IN_ORG_SQL: the org predicate did not apply")
 
 
-async def active_member_in(session: Any, email: str, org_id: str) -> bool:
+async def active_member_in(
+    session: Any, email: str, org_id: str, *, both: bool = False,
+) -> bool:
     """The read of :func:`is_active_member` on an open *session* that is bound
     to *org_id*. A read error goes up, so the caller can roll back.
 
     For a caller that holds a transaction already (``foreman_enroll.trade``,
     SRV-2a). The agent edge has ONE database connection, so a second session
     there would wait for the first one.
+
+    With *both*, the ``app_user`` row of the organization must be active too
+    while ``IDENTITY_CUTOVER`` is on. An admin writes that row, and the identity
+    tables are a copy of it. So a copy that is late lets nobody in. The roles of
+    a person come from the same row, so a person with no such row has no access
+    here (:data:`_ACCESS_IN_ORG_SQL`).
     """
     from sqlalchemy import text
 
-    sql = (
-        _MEMBER_OF_ORG_IDENTITY_SQL if identity_cutover_enabled()
-        else _MEMBER_OF_ORG_APP_USER_SQL
-    )
-    row = (
-        await session.execute(
-            text(sql), {"email": email.lower().strip(), "org": str(org_id).strip()})
-    ).first()
-    return row is not None
+    reads = [_MEMBER_OF_ORG_APP_USER_SQL]
+    if identity_cutover_enabled():
+        reads = [_MEMBER_OF_ORG_IDENTITY_SQL, *(reads if both else ())]
+    params = {"email": email.lower().strip(), "org": str(org_id).strip()}
+    for sql in reads:
+        if (await session.execute(text(sql), params)).first() is None:
+            return False
+    return True
 
 
 async def is_active_member(

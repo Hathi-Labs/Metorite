@@ -3069,6 +3069,9 @@ A new VPS can set itself up from cloud-init or a script. Metorite makes a one-ti
 - A live code that Metorite refuses at the trade gets the same 400, and it stays good. An outage gets 503 with `Retry-After`.
 - The trade does not check the reach of the project again. Each read and write of the agent token checks it.
 - The edge reads `FORGE_ORGS` for the trade only. So both env files need it before the flip (`work_plan.md` §6).
+- The flag counts only while `AGENT_OAUTH_LIMIT_ENABLED` is on too. Without it, the public route has no limit. So the route answers 404, and nobody can make a code.
+- "Revoke all box tokens" ends each live code of the organization first, in the same transaction.
+- The trade reads the `app_user` status with each value of `IDENTITY_CUTOVER`.
 - The daily delete is a hook of the prune job, so it needs `JOB_QUEUE`.
 - The mask of Foreman (`worklogmask.mjs`) is in SRV-5b. It learns the form there or in SRV-2b.
 

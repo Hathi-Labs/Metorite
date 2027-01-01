@@ -7,7 +7,8 @@ and maps the answer. It holds no SQL.
 A new server sends ``{code}`` and gets ``{setup_code}``. The route is public,
 because the machine has no credential yet. The code is the credential.
 
-**The checks, in order.** The flag (404 while ``FORGE_ENROLL_ORGS`` is empty),
+**The checks, in order.** The flag (404 while ``FORGE_ENROLL_ORGS`` is empty, and
+while ``AGENT_OAUTH_LIMIT_ENABLED`` is off, because then no limit works),
 the request count of its source, no query string, the type
 ``application/json``, a body of :data:`MAX_BODY_BYTES` bytes at most, and the one
 key ``code``. The count comes before the body, as on the sign-in routes.

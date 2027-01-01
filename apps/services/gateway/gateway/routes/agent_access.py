@@ -170,6 +170,7 @@ The public half (metadata, ``token``, ``revoke``) is the edge unit
     ``agent_oauth.forge_enroll_allowed`` refuses the organization, both answer
     404. ``DELETE /agent-access/enroll-codes/{code_id}`` ends one live code of
     the member. It only removes access, so it takes no flag and no ticket.
+    "Revoke all box tokens" ends each live code of the organization too.
     The answer shows the code ONCE, with ``no-store``, and no log line or audit
     row holds it. The store is ``acb_auth.foreman_enroll``, and the trade is the
     edge's. Fence: ``tests/unit/test_foreman_enroll_r8.py``.
@@ -2106,13 +2107,16 @@ async def revoke_all_box_tokens(
     admin revokes before an operator turns the flag on again (spec §10.9
     question 5). The reason is ``flag_off``. Each revoked connection writes
     the revoke audit row of an admin. The answer is the count.
+
+    It ends each live one-time code of the organization first, in the same
+    transaction (rule 16). Else a code that leaked gives two new tokens.
     """
     email = _member(user)
     if user.agent is not None:
         raise _not_found()
     org = str(current_tenant())
     ids = await agent_tokens.revoke_box_connections(
-        org, reason=agent_tokens.REVOKE_FLAG_OFF)
+        org, reason=agent_tokens.REVOKE_FLAG_OFF, first=foreman_enroll.end_codes_in)
     for connection_id in ids:
         audit_revoke(email, org, connection_id, admin=True)
     _audit_box(email, org, BOX_REVOKE_ALL_ACTION, f"organization:{org}",

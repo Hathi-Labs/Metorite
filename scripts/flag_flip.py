@@ -646,19 +646,38 @@ def current_value(app: Path, key: str, files: list[Path], allow_drift: bool = Fa
 #: STU-MCP S1: STUDIO_MCP_PUBLISH_ORGS needs STUDIO_FOLDER_ORGS in the same way.
 #: STU-MCP S3a: STUDIO_DATA_HANDOVER_ORGS needs STUDIO_MCP_PUBLISH_ORGS.
 #: STU-MCP S3b: STUDIO_DATA_MIGRATE_ORGS needs STUDIO_DATA_HANDOVER_ORGS.
+#: SRV-2a: the trade of a one-time code at the edge needs FORGE_ORGS there.
 PAIRED_EDGE_FLAGS = {"STUDIO_FOLDER_ORGS": "STUDIO_ORGS",
                      "STUDIO_MCP_PUBLISH_ORGS": "STUDIO_FOLDER_ORGS",
                      "STUDIO_DATA_HANDOVER_ORGS": "STUDIO_MCP_PUBLISH_ORGS",
-                     "STUDIO_DATA_MIGRATE_ORGS": "STUDIO_DATA_HANDOVER_ORGS"}
+                     "STUDIO_DATA_MIGRATE_ORGS": "STUDIO_DATA_HANDOVER_ORGS",
+                     "FORGE_ENROLL_ORGS": "FORGE_ORGS"}
+
+#: SRV-2a: the switches that a flag needs on in BOTH env files. They are no
+#: per-org flags, so this tool cannot set them. With one off in the gateway,
+#: nobody can make a code. With one off at the edge, each code is refused.
+NEEDED_SWITCHES = {"FORGE_ENROLL_ORGS": ("AGENT_ACCESS_WRITES_ENABLED",
+                                         "AGENT_BOX_TOKENS_ENABLED",
+                                         "AGENT_OAUTH_LIMIT_ENABLED")}
+#: The words that pydantic reads as true.
+TRUE_WORDS = frozenset({"1", "on", "t", "true", "y", "yes"})
 
 
 def check_paired(app: Path, key: str, closing: bool) -> None:
     """Refuse a flip that opens *key* while the edge env does not hold the
     value of the flag that *key* needs (:data:`PAIRED_EDGE_FLAGS`) that the
-    root env holds. A flip that only closes *key* is fail-safe, so it goes on."""
+    root env holds, or while a switch of :data:`NEEDED_SWITCHES` is off in one of
+    the two files. A flip that only closes *key* is fail-safe, so it goes on."""
     need = PAIRED_EDGE_FLAGS.get(key)
     if need is None or closing:
         return
+    for rel in (ROOT_ENV, EDGE_ENV):
+        path = app / rel
+        off = [s for s in NEEDED_SWITCHES.get(key, ())
+               if ((read_key(path, s) if path.is_file() else None) or "").lower() not in TRUE_WORDS]
+        if off:
+            raise Refused(f"{key} needs {', '.join(off)} on in {rel}. Set each one to true, "
+                          "restart acb-gateway and acb-agent-edge, then flip again")
     root_value = read_key(app / ROOT_ENV, need) or ""
     edge = app / EDGE_ENV
     edge_value = (read_key(edge, need) if edge.is_file() else None) or ""

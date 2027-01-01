@@ -8121,14 +8121,19 @@ and one thing that cannot be written until a second person exists.
 > answers 404. The flag counts only while `FORGE_ORGS`,
 > `AGENT_BOX_HEALTH_ORGS` and the box tokens are on for the org too.
 >
-> ⚠️ Before the flip, the edge env file must hold the same `FORGE_ORGS` and the
-> same `IDENTITY_CUTOVER` as the gateway. With no `FORGE_ORGS` there, each
-> trade answers 400. With another `IDENTITY_CUTOVER`, the edge reads the other
-> member table. The daily delete of the old rows needs `JOB_QUEUE` on. The flip
-> is an owner act
-> under `specs/metorite_forge.md` §23.3. The fences are
-> `tests/unit/test_foreman_enroll_r8.py` and
-> `tests/unit/test_foreman_enroll_door.py`.
+> ⚠️ The gateway and the edge each read their own env file. Before the flip,
+> both files must hold the same `FORGE_ORGS`. Both must also have
+> `AGENT_BOX_TOKENS_ENABLED`, `AGENT_ACCESS_WRITES_ENABLED` and
+> `AGENT_OAUTH_LIMIT_ENABLED` on. With the limit off, the public route answers
+> 404 and nobody can make a code. `scripts/flag_flip.py` refuses the flip while
+> one of these four is missing.
+>
+> The edge can run with another `IDENTITY_CUTOVER` than the gateway. The trade
+> reads the `app_user` status in each case, so a person who left gets the 400.
+> The daily delete of the old rows needs `JOB_QUEUE` on. The flip is an owner
+> act under `specs/metorite_forge.md` §23.3. The fences are
+> `tests/unit/test_foreman_enroll_r8.py`,
+> `tests/unit/test_foreman_enroll_door.py` and `tests/unit/test_flag_flip.py`.
 >
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*

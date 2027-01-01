@@ -2393,8 +2393,8 @@ class FlagRegistry(BaseSettings):
     # the default. On, a member makes a code that lives 10 minutes, and a new
     # server trades it one time for the two tokens of a machine
     # (`POST /foreman/enroll` of the agent edge). Off, the routes of the code
-    # answer 404. It counts only while `forge_orgs`, `agent_box_health_orgs` and
-    # the box tokens are on for the org too. The one reader is
+    # answer 404. It counts only while `forge_orgs`, `agent_box_health_orgs`, the
+    # box tokens and `agent_oauth_limit_enabled` are on for the org too. The one reader is
     # `acb_auth.agent_oauth.forge_enroll_allowed`, with `forge_enroll_any` for
     # the public route. The gateway and the edge both read it, so both units
     # need the same value of this flag AND of `forge_orgs`. A SIGHUP reload

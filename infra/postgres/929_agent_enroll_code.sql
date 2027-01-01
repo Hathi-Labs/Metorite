@@ -1,13 +1,13 @@
 -- ============================================================================
--- 928_agent_enroll_code.sql - the one-time code that connects a machine with
+-- 929_agent_enroll_code.sql - the one-time code that connects a machine with
 -- nobody at a terminal (SRV-2a, Metorite task 7469)
 -- ============================================================================
 -- Spec: project-docs/specs/metorite_forge.md §23.3 A and B · R1 · R5 · R6 ·
 --   R7 · R8.
 --
--- R1: on 2027-01-01 main held 926, and an open pull request held 927. Check
---   the number again at merge (scripts/premerge.sh). The tests find this file
---   by CONTENT, never by number.
+-- R1: on 2027-01-01 main held 926, and two other branches held 927 and 928.
+--   Check the number again at merge (scripts/premerge.sh). The tests find this
+--   file by CONTENT, never by number.
 --
 -- What: one new table, `agent_enroll_code`. A row is one code that a person
 --   made: who made it, the name of the machine, one project, and the days of

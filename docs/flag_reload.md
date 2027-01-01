@@ -173,6 +173,8 @@ a busy turn answers 503. An empty or unknown value is no boolean, so the edge
 does not start. Its one reader is `acb_auth.agent_oauth.oauth_limit_enabled`. It is not a `*_ORGS` or `*_MODES`
 key, so a reload does NOT apply it. Set it in the env file of the edge, then
 restart `acb-agent-edge`. The flip stays OWNER-GATE (`enforcement-flip`).
+The one-time code of a machine (`FORGE_ENROLL_ORGS`) needs it on in the env file
+of the gateway too.
 
 `AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
 (`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
@@ -1845,11 +1847,13 @@ OWNER-GATE (`enforcement-flip`).
 the machine trade it for its two tokens (`metorite_forge.md` §23.3, SRV-2a).
 The default is empty, and then the routes of the code and
 `POST /foreman/enroll` answer 404. `*` lists every org. The flag counts only
-while `FORGE_ORGS`, `AGENT_BOX_HEALTH_ORGS` and `AGENT_BOX_TOKENS_ENABLED` are
-on too. Its one reader is `acb_auth.agent_oauth.forge_enroll_allowed`.
+while `FORGE_ORGS`, `AGENT_BOX_HEALTH_ORGS`, `AGENT_BOX_TOKENS_ENABLED` and
+`AGENT_OAUTH_LIMIT_ENABLED` are on too. Its one reader is `acb_auth.agent_oauth.forge_enroll_allowed`.
 
 The gateway and the edge both read it, so set it and `FORGE_ORGS` in both env
-files. A reload applies a change in the gateway. The edge has no reload, so
+files. The flip tool refuses while the two `FORGE_ORGS` differ, or while
+`AGENT_BOX_TOKENS_ENABLED`, `AGENT_ACCESS_WRITES_ENABLED` or
+`AGENT_OAUTH_LIMIT_ENABLED` is off in one file. A reload applies a change in the gateway. The edge has no reload, so
 restart `acb-agent-edge`. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`

@@ -201,7 +201,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -2892,7 +2892,10 @@ SELECT CAST(id AS TEXT) AS id
 _BOX_ADDRESS_EVENT_NS = uuid.UUID("5d0f3c51-8f8e-4a5c-9b7e-19c0ad0e5519")
 
 
-async def revoke_box_connections(organization_id: str, *, reason: str) -> list[str]:
+async def revoke_box_connections(
+    organization_id: str, *, reason: str,
+    first: Callable[[Any, str], Awaitable[None]] | None = None,
+) -> list[str]:
     """Revoke every box connection of *organization_id*, and every token of
     each, in one transaction. Answer the ids that it revoked (EA-19c).
 
@@ -2901,6 +2904,10 @@ async def revoke_box_connections(organization_id: str, *, reason: str) -> list[s
     caller passes the bound tenant, never request input (R11). It does not
     read the flag, because a revoke only removes access. An OAuth
     connection never changes.
+
+    *first* runs on the same bound session before the revoke, with the
+    organization. The admin's route passes ``foreman_enroll.end_codes_in``
+    (SRV-2a). This module cannot import that one, because that one imports this.
     """
     from sqlalchemy import text
 
@@ -2909,6 +2916,8 @@ async def revoke_box_connections(organization_id: str, *, reason: str) -> list[s
     if org is None:
         return []
     async with _tenant_session(org) as db:
+        if first is not None:
+            await first(db, org)
         ids = [
             row.id for row in (
                 await db.execute(

@@ -661,7 +661,8 @@ def oauth_limit_enabled() -> bool:
     """True when ``agent_oauth_limit_enabled`` is on (EA-7a, spec §15).
 
     The ONE reader of the setting. ``agent_edge.oauth_limit`` and
-    ``agent_edge.oauth_turn`` call it, and nothing else does.
+    ``agent_edge.oauth_turn`` call it, and so do :func:`forge_enroll_allowed`
+    and :func:`forge_enroll_any` (SRV-2a).
     """
     return bool(get_settings().agent_oauth_limit_enabled)
 
@@ -1003,6 +1004,11 @@ def forge_enroll_allowed(organization_id: object) -> bool:
     and ``FORGE_ORGS`` are on for the organization too, because the trade makes
     the two tokens that they serve. The default is empty. The caller passes the
     organization of the session or of the code row, never request input.
+
+    ⚠️ It counts only while :func:`oauth_limit_enabled` is on too. Without it the
+    public door has no limit and no turn, and a flood takes the one database
+    connection of the edge. Each unit reads its own env file, so both files hold
+    that setting. ``scripts/flag_flip.py`` checks it before a flip.
     """
     org = _canonical_org(organization_id)
     if org is None:
@@ -1010,14 +1016,15 @@ def forge_enroll_allowed(organization_id: object) -> bool:
     orgs = _enroll_orgs()
     if ALL_ORGS not in orgs and org not in orgs:
         return False
-    return box_tokens_enabled() and box_health_allowed(org) and forge_allowed(org)
+    return (oauth_limit_enabled() and box_tokens_enabled()
+            and box_health_allowed(org) and forge_allowed(org))
 
 
 def forge_enroll_any() -> bool:
-    """True when ``forge_enroll_orgs`` names any organization. The public route
-    of the trade answers 404 while it is empty, because it knows no organization
-    yet."""
-    return bool(_enroll_orgs())
+    """True when ``forge_enroll_orgs`` names any organization and
+    :func:`oauth_limit_enabled` is on. Else the public route of the trade answers
+    404. It asks no organization, because it knows none yet."""
+    return oauth_limit_enabled() and bool(_enroll_orgs())
 
 
 def limit_alerts_allowed(organization_id: object) -> bool:

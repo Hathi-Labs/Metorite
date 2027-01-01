@@ -65,6 +65,7 @@ from acb_auth import (
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from agent_edge import app as edge_app_module
+from agent_edge import oauth_limit
 from fastapi import HTTPException
 from gateway.routes import agent_access
 from gateway.routes.admin import members
@@ -138,6 +139,7 @@ def world():
     a, b = w._Seeder(eng, org), w._Seeder(eng, org_b)
     a.member(MEMBER, ["feature:projects"])
     a.member(OTHER, ["feature:projects"])
+    a.member(br.ADMIN, ["feature:projects", "feature:integrations", "integrations:manage"])
     b.member(B_MEMBER, ["feature:projects"])
     team = a.project("Team")
     hidden = str(a.one(
@@ -166,8 +168,14 @@ live = br.live
 def on(live, monkeypatch):
     """The four flags on, and an empty table of codes and audit rows."""
     for name, value in (("forge_enroll_orgs", "*"), ("forge_orgs", "*"),
-                        ("agent_box_health_orgs", "*")):
+                        ("agent_box_health_orgs", "*"), ("agent_oauth_limit_enabled", True)):
         monkeypatch.setattr(get_settings(), name, value)
+
+    async def no_wait(counts: Any) -> int:
+        return 0
+
+    # The real count has its test in test_agent_oauth_limit.py.
+    monkeypatch.setattr(oauth_limit, "_seconds_to_wait", no_wait)
     with live.admin.begin() as c:
         c.execute(text("DELETE FROM agent_enroll_code"))
         c.execute(text("DELETE FROM agent_token"
@@ -328,7 +336,7 @@ async def test_the_reach_the_allowlist_and_the_form_bind_the_making(on, monkeypa
 async def test_with_the_flag_off_only_the_end_of_a_code_stays(on, monkeypatch) -> None:
     made = await _make(on)
     for off in ({"forge_enroll_orgs": ""}, {"forge_enroll_orgs": on.org_b}, {"forge_orgs": ""},
-                {"agent_box_health_orgs": ""}):
+                {"agent_box_health_orgs": ""}, {"agent_oauth_limit_enabled": False}):
         with monkeypatch.context() as m:
             for name, value in off.items():
                 m.setattr(get_settings(), name, value)
@@ -578,8 +586,12 @@ async def test_a_code_of_one_organization_makes_rows_of_it_only(on) -> None:
     assert {str(a.organization_id) for a in _audit_rows(on)} == {on.org}
 
 
-@pytest.mark.parametrize("cutover", ["1", "0"])
-async def test_a_person_who_left_the_organization_gets_the_400(on, monkeypatch, cutover) -> None:
+@pytest.mark.parametrize(("cutover", "tables"), [
+    ("1", ("org_membership", "app_user")), ("0", ("org_membership", "app_user")),
+    # One of the two alone. The identity tables can be late (review, P3-2).
+    ("1", ("app_user",)), ("1", ("org_membership",)), ("0", ("app_user",))])
+async def test_a_person_who_left_the_organization_gets_the_400(
+        on, monkeypatch, cutover, tables) -> None:
     made = await _make(on)
     monkeypatch.setenv("IDENTITY_CUTOVER", cutover)
     member = ("UPDATE org_membership SET status = :s WHERE organization_id = CAST(:o AS uuid)"
@@ -587,7 +599,7 @@ async def test_a_person_who_left_the_organization_gets_the_400(on, monkeypatch, 
     user = ("UPDATE app_user SET status = :s WHERE organization_id = CAST(:o AS uuid)"
             " AND email = :e")
     try:
-        for sql in (member, user):
+        for sql in [{"org_membership": member, "app_user": user}[t] for t in tables]:
             assert _change(on, sql, s="suspended", o=on.org, e=MEMBER) == 1
         r = await _enroll(on, made["code"])
         assert (r.status_code, r.content) == REFUSED
@@ -596,6 +608,89 @@ async def test_a_person_who_left_the_organization_gets_the_400(on, monkeypatch, 
         for sql in (member, user):
             _change(on, sql, s="active", o=on.org, e=MEMBER)
     await _works(on, made["code"])
+
+
+async def test_revoke_all_ends_each_live_code_first(on) -> None:
+    """Review, P2-1. After "Revoke all box tokens", a code that leaked gives no
+    token. A code of another organization stays good. Mutation: the route
+    without ``first=foreman_enroll.end_codes_in`` -> red."""
+    mine, theirs = await _make(on), await _make(on, email=OTHER, project_id=on.hidden)
+    elsewhere = _plant(on, on.org_b, B_MEMBER, "-5 minutes")
+    r = await br._as(on, br.ADMIN, "POST", br.REVOKE_ALL)
+    assert r.status_code == 200, r.text
+    for code in (mine, theirs):
+        got = await _enroll(on, code["code"])
+        assert (got.status_code, got.content) == REFUSED
+    assert _rows(on) == (0, 0)
+    assert _admin(on, "SELECT expires_at > now() FROM agent_enroll_code"
+                      " WHERE id = CAST(:i AS uuid)", i=elsewhere)[0] is True
+
+
+async def test_revoke_all_beside_a_trade_leaves_no_live_token(on, monkeypatch) -> None:
+    """The trade holds its code. So the revoke waits for it, and then it finds
+    the two new connections. Mutation: the codes after the connections -> red."""
+    made = await _make(on)
+    spent, go = asyncio.Event(), asyncio.Event()
+    real = agent_tokens.create_machine_pair_in
+
+    async def held(*a: Any, **k: Any) -> Any:
+        spent.set()
+        await go.wait()
+        return await real(*a, **k)
+
+    monkeypatch.setattr(agent_tokens, "create_machine_pair_in", held)
+    async with tenant_engine_scope(on.app_dsn):
+        trade = asyncio.create_task(foreman_enroll.trade(made["code"]))
+        await asyncio.wait_for(spent.wait(), 20)
+        revoke = asyncio.create_task(agent_tokens.revoke_box_connections(
+            on.org, reason=agent_tokens.REVOKE_FLAG_OFF, first=foreman_enroll.end_codes_in))
+        waited = await _waiting(on, "transactionid")
+        go.set()
+        traded, ids = await asyncio.wait_for(asyncio.gather(trade, revoke), 30)
+    assert waited and traded is not None
+    assert set(ids) == {traded.agent_connection_id, traded.runner_connection_id}
+    assert _admin(on, "SELECT count(*) FROM agent_token t JOIN agent_connection c"
+                      " ON c.id = t.connection_id WHERE c.credential = 'box'"
+                      " AND (t.revoked_at IS NULL OR c.revoked_at IS NULL)")[0] == 0
+
+
+@pytest.mark.parametrize("order", ["the end is first", "the trade waits for the end"])
+async def test_a_trade_cannot_spend_a_code_that_the_person_just_ended(
+        on, monkeypatch, order) -> None:
+    """Review, P3-1. The transaction of the trade starts before the end of the
+    code. Two real connections. Mutation: ``now()`` in ``_SPEND_SQL`` -> red."""
+    made = await _make(on)
+    real = foreman_enroll._exec
+    started, spend, ended, commit = (asyncio.Event() for _ in range(4))
+
+    async def held(session: Any, sql: str, **params: Any) -> Any:
+        if sql is foreman_enroll._SPEND_SQL:
+            await real(session, "SELECT now()")  # the transaction has its time
+            started.set()
+            await spend.wait()
+        got = await real(session, sql, **params)
+        if sql is foreman_enroll._END_SQL:
+            ended.set()
+            await commit.wait()
+        return got
+
+    monkeypatch.setattr(foreman_enroll, "_exec", held)
+    async with tenant_engine_scope(on.app_dsn):
+        trade = asyncio.create_task(foreman_enroll.trade(made["code"]))
+        await asyncio.wait_for(started.wait(), 20)
+        end = asyncio.create_task(foreman_enroll.end_code(on.org, MEMBER, made["id"]))
+        await asyncio.wait_for(ended.wait(), 20)
+        if order == "the end is first":
+            commit.set()
+            assert await asyncio.wait_for(end, 20) is True
+            spend.set()
+        else:
+            spend.set()
+            assert await _waiting(on, "transactionid")
+            commit.set()
+            assert await asyncio.wait_for(end, 20) is True
+        assert await asyncio.wait_for(trade, 20) is None
+    assert _rows(on) == (0, 0) and _row(on, made["id"]).used_at is None
 
 
 async def test_the_trade_needs_one_database_connection(on, monkeypatch) -> None:
@@ -633,7 +728,7 @@ def _plant(world, org: str, member: str, age: str) -> str:
     return str(_admin(
         world, "INSERT INTO agent_enroll_code (organization_id, member_email, name, project_id,"
                " days, code_hash, created_at, expires_at) VALUES (CAST(:o AS uuid), :m, 'n',"
-               " gen_random_uuid(), 1, :h, now() - CAST(:a AS interval),"
+               " gen_random_uuid(), 1, :h, LEAST(now(), now() - CAST(:a AS interval)),"
                " now() - CAST(:a AS interval)) RETURNING id",
         o=org, m=member, a=age, h=agent_tokens.hash_token(uuid.uuid4().hex))[0])
 

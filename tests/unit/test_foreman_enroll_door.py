@@ -15,8 +15,8 @@ on a real database in ``test_foreman_enroll_r8.py``.
 * M4. ``D`` reads the body before the count.
   ``test_the_count_comes_before_the_body_with_its_own_route``.
 * M5. ``D`` calls ``trade`` outside the turn. ``test_a_busy_turn_is_503_and_spends_nothing``.
-* M6. ``forge_enroll_allowed`` drops one of its four conditions.
-  ``test_the_flag_counts_only_with_the_other_three``.
+* M6. ``forge_enroll_allowed`` drops one of its five conditions.
+  ``test_the_flag_counts_only_with_the_other_four``.
 * M7. A second module writes the table. ``test_one_module_reads_and_writes_the_table``.
 
 Run::
@@ -54,6 +54,11 @@ MADE = foreman_enroll.Traded(
     agent_connection_id="a", runner_connection_id="r")
 
 
+async def _no_wait(counts) -> int:
+    """No count is full. The real count has its test in test_agent_oauth_limit."""
+    return 0
+
+
 @pytest.fixture
 def trades(monkeypatch):
     """The flag on, and a store that answers :data:`MADE` for :data:`CODE`."""
@@ -66,6 +71,8 @@ def trades(monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "agent_access_enabled", True)
     monkeypatch.setattr(settings, "forge_enroll_orgs", "*")
+    monkeypatch.setattr(settings, "agent_oauth_limit_enabled", True)
+    monkeypatch.setattr(oauth_limit, "_seconds_to_wait", _no_wait)
     monkeypatch.setattr(foreman_enroll, "trade", trade)
     return seen
 
@@ -103,6 +110,16 @@ async def test_an_empty_flag_is_404_before_the_body(trades, monkeypatch) -> None
         monkeypatch.setattr(get_settings(), "forge_enroll_orgs", flag)
         for content in (_body(), "not json", b"x" * 5000):
             assert (await _post(content)).status_code == 404
+    assert trades == []
+
+
+async def test_with_no_limit_the_door_is_closed(trades, monkeypatch) -> None:
+    """``AGENT_OAUTH_LIMIT_ENABLED`` off is no count and no turn, so a flood
+    would hold the one database connection of the edge. Mutation:
+    ``forge_enroll_any`` without ``oauth_limit_enabled`` -> red."""
+    monkeypatch.setattr(get_settings(), "agent_oauth_limit_enabled", False)
+    for content in (_body(), "not json"):
+        assert (await _post(content)).status_code == 404
     assert trades == []
 
 
@@ -179,18 +196,18 @@ async def test_a_busy_turn_is_503_and_spends_nothing(trades, monkeypatch) -> Non
 
 def _flags(monkeypatch, **kw: object) -> None:
     base = {"forge_enroll_orgs": "*", "forge_orgs": "*", "agent_box_health_orgs": "*",
-            "agent_box_tokens_enabled": True}
+            "agent_box_tokens_enabled": True, "agent_oauth_limit_enabled": True}
     for name, value in {**base, **kw}.items():
         monkeypatch.setattr(get_settings(), name, value)
 
 
-def test_the_flag_counts_only_with_the_other_three(monkeypatch) -> None:
+def test_the_flag_counts_only_with_the_other_four(monkeypatch) -> None:
     _flags(monkeypatch)
     assert agent_oauth.forge_enroll_allowed(ORG)
     for off in ({"forge_enroll_orgs": ""}, {"forge_enroll_orgs": OTHER},
                 {"forge_orgs": ""}, {"forge_orgs": OTHER},
                 {"agent_box_health_orgs": ""}, {"agent_box_health_orgs": OTHER},
-                {"agent_box_tokens_enabled": False}):
+                {"agent_box_tokens_enabled": False}, {"agent_oauth_limit_enabled": False}):
         _flags(monkeypatch, **off)
         assert not agent_oauth.forge_enroll_allowed(ORG), off
     _flags(monkeypatch, forge_enroll_orgs=f" {ORG.upper()} ", forge_orgs=ORG)

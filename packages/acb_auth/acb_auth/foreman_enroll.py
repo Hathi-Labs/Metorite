@@ -132,13 +132,25 @@ UPDATE agent_enroll_code
 RETURNING id
 """
 
+#: The end of each live code of one organization, for "Revoke all box tokens".
+_END_ALL_SQL = """
+UPDATE agent_enroll_code
+   SET expires_at = GREATEST(created_at, LEAST(expires_at, now()))
+ WHERE organization_id = CAST(:org AS uuid)
+   AND used_at IS NULL
+   AND expires_at > now()
+"""
+
 #: The spend (rule 3). It names no organization, because the trade knows none.
+#: ⚠️ The end of the code is against ``clock_timestamp()``. ``now()`` is the start
+#: of the transaction, so a trade that began before the person ended the code
+#: would still spend it.
 _SPEND_SQL = """
 UPDATE agent_enroll_code
    SET used_at = now()
  WHERE code_hash = CAST(:hash AS text)
    AND used_at IS NULL
-   AND expires_at > now()
+   AND expires_at > clock_timestamp()
 RETURNING CAST(id AS text) AS id, CAST(organization_id AS text) AS organization_id,
           member_email, name, CAST(project_id AS text) AS project_id, days
 """
@@ -243,6 +255,17 @@ async def end_code(organization_id: str, member_email: str, code_id: str) -> boo
     return row is not None
 
 
+async def end_codes_in(session: Any, organization_id: str) -> None:
+    """End each live code of the organization, on the BOUND *session*.
+
+    "Revoke all box tokens" runs it in its own transaction, before it revokes
+    the connections (``agent_tokens.revoke_box_connections``). So a code that
+    leaked gives no new token after it. A trade that holds its code at that
+    moment ends first, and then the revoke finds its two connections.
+    """
+    await _exec(session, _END_ALL_SQL, org=organization_id)
+
+
 # ── The machine (the edge, no tenant) ───────────────────────────────────────
 
 
@@ -262,7 +285,7 @@ async def _trade_in(session: Any, digest: str) -> Traded:
     if not (agent_oauth.forge_enroll_allowed(org) and agent_oauth.writes_enabled()):
         raise _NotGood("flag_off")
     await agent_tokens._bind(session, org)
-    if not await access.active_member_in(session, row.member_email, org):
+    if not await access.active_member_in(session, row.member_email, org, both=True):
         raise _NotGood("no_active_member")
     try:
         agent, runner = await agent_tokens.create_machine_pair_in(
@@ -326,6 +349,7 @@ __all__ = [
     "Traded",
     "create_code",
     "end_code",
+    "end_codes_in",
     "new_code",
     "prune",
     "setup_code",

@@ -86,7 +86,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - SRV-5a: `foreman_log_door.py` holds `POST /foreman/log`, the work log of the sessions of a machine (`metorite_forge.md` §23.5). It takes the checks of `foreman_door`, the two flags `AGENT_BOX_HEALTH_ORGS` and `FORGE_LOG_ORGS`, and a body of 96 KB at most. The answer holds `on`, `wait_s` and `gone` only.
 - ⚠️ The body is the text of an agent. No answer and no log line of the door holds a part of it, and no tool of the edge reads the log back.
 - Fences: `tests/unit/test_foreman_log_wire.py` and `tests/unit/test_forge_log_r8.py`.
-- SRV-2a: `foreman_enroll_door.py` holds `POST /foreman/enroll`, the trade of a one-time code for the two tokens of a machine (`metorite_forge.md` §23.3 B). It is public, because the code is the credential. It answers 404 while `FORGE_ENROLL_ORGS` is empty.
+- SRV-2a: `foreman_enroll_door.py` holds `POST /foreman/enroll`, the trade of a one-time code for the two tokens of a machine (`metorite_forge.md` §23.3 B). It is public, because the code is the credential. It answers 404 while `FORGE_ENROLL_ORGS` is empty, and while `AGENT_OAUTH_LIMIT_ENABLED` is off.
 - It counts a source with `oauth_limit.ENROLL` before the body, and it runs the trade in `oauth_turn.turn`. Each refusal of a code is one and the same 400. An outage is 503, and the code stays good.
 - ⚠️ The store is `acb_auth.foreman_enroll`, and the trade is ONE transaction on ONE session. A second session there waits for the one connection of the edge (rule 13).
 - Fences: `tests/unit/test_foreman_enroll_door.py` and `tests/unit/test_foreman_enroll_r8.py`.

@@ -682,6 +682,7 @@ def test_forge_enroll_orgs_reload_and_the_reader_follows(env, monkeypatch) -> No
     assert fr.reloadable("FORGE_ENROLL_ORGS")
     monkeypatch.setenv("FORGE_ENROLL_ORGS", "")
     monkeypatch.setenv("AGENT_BOX_TOKENS_ENABLED", "true")
+    monkeypatch.setenv("AGENT_OAUTH_LIMIT_ENABLED", "true")
     get_settings.cache_clear()
     assert not forge_enroll_allowed(org)
     env(**{**_START, **both, "FORGE_ENROLL_ORGS": org})
