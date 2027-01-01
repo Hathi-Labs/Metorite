@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ════════════════════════════════════════════════════════════════════════════
 # Build or update the two databases of the Aroh test stack on Cloud SQL
-# (AROH-2, task 4239). deploy.sh runs it as acb, at each boot.
+# (AROH-2, task 4239). deploy.sh runs it as acb, at each boot. Its first word is
+# the phase of deploy.sh. With no word it acts as in a release.
 #
 # It runs the SAME steps, in the same order, as `build_database` of
 # scripts/dev_up.sh, over libpq instead of `docker exec`:

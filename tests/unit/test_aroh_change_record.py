@@ -161,6 +161,7 @@ def test_db_init_runs_the_parts_in_order() -> None:
     assert at("change_record_read") < at('say "1. The databases')
     runner = at("bash scripts/apply_migrations.sh")
     # The runner is one command on two lines, so nothing stands between.
+    assert at('AROH_DEPLOY_PHASE="${1:-}"') < runner - 2  # before its first use
     assert at("change_record_before") == runner - 2 and at("change_record_after") == runner + 1
 
 

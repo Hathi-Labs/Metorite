@@ -19,8 +19,8 @@
 #                         entry that must not be there stops a release, and a
 #                         plain restart only says it.
 #
-# No part deletes a row. The caller gives q, qv, say, note and fail, and runs in
-# the checkout of the release.
+# No part deletes a row. The caller gives q, qv, say, note and fail, sets
+# AROH_DEPLOY_PHASE, and runs in the checkout of the release.
 # Fences: tests/unit/test_aroh_change_record.py (the source) and
 # tests/unit/test_aroh_change_record_r8.py (R8).
 
