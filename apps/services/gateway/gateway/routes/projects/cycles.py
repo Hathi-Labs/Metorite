@@ -81,6 +81,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
+from acb_common.tool_refusals import ARCHIVED_TASK_REFUSAL
 from fastapi import Depends, Header, HTTPException
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -722,8 +723,7 @@ async def add_cycle_task(
         if task is None:
             raise HTTPException(status_code=404, detail="Task not found")
         if task.archived_at is not None:
-            raise _refusal(422, "task_archived",
-                           "This task is archived. Unarchive it first.")
+            raise _refusal(422, "task_archived", ARCHIVED_TASK_REFUSAL)
         if not await _task_in_node(db, task, str(cycle.project_id)):
             raise _refusal(422, "task_outside_node",
                            "This task is not in the project of this cycle. Move the task "

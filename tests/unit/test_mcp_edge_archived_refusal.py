@@ -15,28 +15,35 @@ from agent_edge.gateway_client import Answer
 ToolError = tools.ToolError
 
 SENTENCE = "This project is archived. Restore it to change its work."
+#: Task 7325 (9b.6 rule 5): a new assignee or a new link on an archived task.
+TASK_SENTENCE = "This task is archived. Unarchive it first."
 
 
 def test_the_gateway_the_chat_and_the_edge_share_one_sentence() -> None:
     from gateway.routes.projects import core
+
+    assert tool_refusals.ARCHIVED_TASK_REFUSAL == TASK_SENTENCE
+    assert core.ARCHIVED_TASK_REFUSAL == TASK_SENTENCE
+    assert tools.TEXT_TASK_ARCHIVED == TASK_SENTENCE
 
     assert tool_refusals.ARCHIVED_PROJECT_REFUSAL == SENTENCE
     assert core.ARCHIVED_PROJECT_REFUSAL == SENTENCE
     assert tools.TEXT_PROJECT_ARCHIVED == SENTENCE
 
 
+@pytest.mark.parametrize("sentence", [SENTENCE, TASK_SENTENCE])
 @pytest.mark.parametrize("per_tool_texts", [
     None,
     {409: "The task changed since you read it."},
 ])
 async def test_a_409_with_the_archived_detail_returns_the_sentence(
-    monkeypatch: pytest.MonkeyPatch, per_tool_texts,
+    monkeypatch: pytest.MonkeyPatch, per_tool_texts, sentence,
 ) -> None:
     """Every write tool goes through ``_write``. Its own 409 text, if it has one
     (update_task, set_task_status, move_tasks, add_comment), must not hide the
     sentence."""
     async def refused(*_a, **_k):
-        return Answer(status=409, body={"detail": SENTENCE})
+        return Answer(status=409, body={"detail": sentence})
 
     monkeypatch.setattr(tools, "gateway_write", refused)
     ctx = SimpleNamespace(key="k", caller=SimpleNamespace(lookup=None), session=None, batch=None)
@@ -46,7 +53,7 @@ async def test_a_409_with_the_archived_detail_returns_the_sentence(
             json_body={"title": "x"}, path_params={"task_id": "t"},
             texts=per_tool_texts,
         )
-    assert str(err.value) == SENTENCE
+    assert str(err.value) == sentence
 
 
 async def test_another_409_keeps_its_own_text(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,6 +82,14 @@ def test_the_chat_next_line_for_the_archived_refusal_says_what_works() -> None:
     text = refusal_text(_refusal(SENTENCE))
     assert f"Gateway said: «{SENTENCE}»" in text or SENTENCE in text
     assert "restore the project first" in text
+    assert "Read the row again" not in text
+
+
+def test_the_chat_next_line_for_an_archived_task_says_what_works() -> None:
+    from skill_projects.refusals import refusal_text
+
+    text = refusal_text(_refusal(TASK_SENTENCE))
+    assert TASK_SENTENCE in text and "unarchive it first" in text
     assert "Read the row again" not in text
 
 

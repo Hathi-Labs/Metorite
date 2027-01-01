@@ -487,6 +487,13 @@ ARCHIVED_PROJECT_NEXT = (
     "Ask the member to restore the project first, or work in a live project. "
     "Do not try the same write again."
 )
+#: Task 7325 (spec ``one_projects_app.md`` 9b.6 rule 5). The 409 detail of NEW
+#: work on an archived task: a new assignee or a new link. ONE source too.
+ARCHIVED_TASK_REFUSAL = "This task is archived. Unarchive it first."
+ARCHIVED_TASK_NEXT = (
+    "Ask the member if the task must come back. If yes, unarchive it first. "
+    "Do not try the same write again."
+)
 
 
 def refusal_text(exc: GatewayRefusal, voice: RefusalVoice) -> str:
@@ -524,6 +531,8 @@ def refusal_text(exc: GatewayRefusal, voice: RefusalVoice) -> str:
     detail = getattr(exc, "detail", "") or ""
     if status == 409 and detail == ARCHIVED_PROJECT_REFUSAL:
         nxt = ARCHIVED_PROJECT_NEXT
+    if status == 409 and detail == ARCHIVED_TASK_REFUSAL:
+        nxt = ARCHIVED_TASK_NEXT
     lines = [f"{REFUSED} {what}"]
     if detail:
         lines.append(f"Gateway said: {data(detail)}")

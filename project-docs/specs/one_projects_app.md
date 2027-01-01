@@ -1567,6 +1567,12 @@ On 2026-11-08 the owner asked whether the archive design was settled. A review f
    - Chat and MCP reach the same routes. So they show the same words, and no tool needs its own check.
 3. **Read-only in the app.** The views of an archived project draw no write control. That means no New task, no quick add, no drag, no inline edit and no bulk bar. The task panel shows its fields as text. Filters, views, search and export stay. ARC-2c builds after ARC-2b, so a control that the app misses still meets the server's refusal.
 4. **What does not change.** Archive still stamps projects and never tasks. Reports and automation still skip archived work. The rail keeps one Archived section (task 2325).
+5. **An archived task takes no new work (task 7325, BUILT 2027-01-01, not merged).** A new assignee or a new link on an archived task answers 409: "This task is archived. Unarchive it first."
+   - An archived task is on no list, so the person who got it never saw it. A claim and the add to a cycle already refused it.
+   - The doors: the assignees of a task, a move that adds a person, a bulk assign and a new link at either end. A bulk act names each refused task, and the other tasks apply.
+   - Allowed: to take a person or a link off, to send the same people again, and to comment. A note is a record, and an agent writes its evidence on a finished task.
+   - The panel, the table and the link form show the sentence. The chat and the MCP show it too.
+   - The one rule is `core.assert_task_takes_new_work`. Fence: `test_projects_archived_readonly_r8.py` (R8).
 
 ## 9c. The task card (D172, 2026-11-03)
 
