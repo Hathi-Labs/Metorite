@@ -249,7 +249,8 @@ Foreman never sends a prompt, a thought, a file, a command line, the output of a
 - `foreman watch --status` and the page show "Work log: on" or "Work log: off". That is the word of this machine. The organization has its own switch.
 - A new runner token ends the log of the jobs that run then. Their later text stays here.
 - The log needs the sync, so it needs a runner token. `foreman watch --once` and a turn of `foreman tell` send nothing.
-- A session that Claude Code keeps open in the background (`remoteControl`) sends nothing yet.
+- For a session that Claude Code keeps open in the background (`remoteControl`), Foreman reads its transcript below the `projects` folder of Claude Code. It sends only what the agent wrote during the turn of the job. With no such file, it sends only the final answer.
+- A message that you write in that session stays on this machine. During the turn, the answer of the agent to it can leave. What you two write after the turn stays here too.
 - The log never stops a job. When the disk is full or Metorite does not answer for a long time, some lines can be missing.
 
 ### When no agent could take a task

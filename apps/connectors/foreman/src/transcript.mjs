@@ -59,6 +59,8 @@ export function transcriptPath(file, session) {
 export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
   /** The first good file. @type {{given:string|null,session:string|null,real:string,ino:number|null}|null} */
   let file = null;
+  /** What the state file said last. @type {{transcript:string|null,sessionId:string|null}|null} */
+  let seen = null;
   /** True after something that this file cannot follow. Nothing more leaves then. */
   let lost = false;
   let over = false;
@@ -107,6 +109,11 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
     if (!dropping) part = Buffer.concat([part, buf.subarray(i)]);
     if (part.length > READ.LINE) { part = NONE; dropping = true; }
   }
+  /** Find the file of the turn. The session can name it before it is there. */
+  function find() {
+    const real = file || !seen ? null : transcriptPath(seen.transcript, seen.sessionId);
+    if (real && seen) file = { given: seen.transcript, session: seen.sessionId, real, ino: null };
+  }
   /** Read what is new, `max` bytes at most. @param {number} max */
   function read(max) {
     if (!file) return;
@@ -130,12 +137,9 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
     /** One look at the state of the session. @param {NonNullable<ReturnType<typeof import('./bg.mjs').bgState>>} st */
     look(st) {
       if (over || lost) return;
-      if (file) {
-        if (st.transcript !== file.given || st.sessionId !== file.session) { lost = true; return; }
-      } else {
-        const real = transcriptPath(st.transcript, st.sessionId);
-        if (real) file = { given: st.transcript, session: st.sessionId, real, ino: null };
-      }
+      if (file && (st.transcript !== file.given || st.sessionId !== file.session)) { lost = true; return; }
+      seen = { transcript: st.transcript, sessionId: st.sessionId };
+      find();
       const changed = st.changedAt ?? now();
       if (st.state === 'working') cut = Infinity;
       else if (OVER.has(st.state)) cut = Math.min(cut, changed + AFTER_MS);
@@ -151,7 +155,7 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
       over = true;
       cut = Math.min(cut, now());
       if (!lost) {
-        try { read(READ.END); } catch { /* the answer can still go */ }
+        try { find(); read(READ.END); } catch { /* the answer can still go */ }
         if (part.length && !lost) { try { onLine(part); } catch { /* an unfinished line */ } }
       }
       if (answered && !lost && !told && !failed && answer.trim() && !/^\s*API Error:/.test(answer) && answerAt >= allowed()) take({ said: [answer] });

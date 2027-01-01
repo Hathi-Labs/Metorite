@@ -135,7 +135,7 @@ for (const state of ['failed', 'stopped']) {
 }
 
 unit('when Foreman ends the turn, no later line leaves', (b) => {
-  b.yes(); b.open(); b.clock = START + 1000; b.look();
+  b.yes(); b.open(); b.clock = START + 1000; b.look(); // the file is not there yet
   b.add(says('Before the stop.', START + 2000)); b.clock = START + 3000; b.t.close();
   b.add(says('LEAK', START + 3001)); b.clock = START + 9000; b.t.end(false);
   assert.deepEqual(b.said(), ['Before the stop.']);
@@ -169,7 +169,7 @@ for (const [what, move] of Object.entries(PLACES)) {
 }
 
 unit('a link to the folder of Claude Code is no problem, because both paths are real', { skip: WIN }, (b) => {
-  const far = path.join(b.root, 'real-claude'); fs.renameSync(path.join(b.root, 'claude'), far); fs.symlinkSync(far, path.join(b.root, 'claude'));
+  b.add('{}'); const far = path.join(b.root, 'real-claude'); fs.renameSync(path.join(b.root, 'claude'), far); fs.symlinkSync(far, path.join(b.root, 'claude'));
   assert.equal(transcriptPath(b.file, SESSION), path.join(far, 'projects', 'demo', `${SESSION}.jsonl`));
 });
 
@@ -235,7 +235,7 @@ unit('a yes in the middle sends only later lines, also of lines that wait', (b) 
   b.no(); b.add(says('LEAK-4', START + 7000)); b.clock = START + 8000; b.look(); // off
   b.add(says('LEAK-5', START + 8500)); b.clock = START + 9000; b.yes(2); b.look(); // and on again, with a new number
   b.add(says('After the new yes.', START + 10000)); b.clock = START + 11000;
-  b.done(); assert.deepEqual(b.raw.flatMap((e) => e.said), ['After the yes.', 'After the new yes.']);
+  b.done(); assert.deepEqual(b.said(), ['After the yes.', 'After the new yes.']);
 });
 
 unit('a yes after the last words sends nothing, also not the final answer', (b) => {

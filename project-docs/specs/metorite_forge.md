@@ -2999,7 +2999,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-5a is merged (PR 5538, `4d7fc366ac`). SRV-1a and SRV-5b are built and not merged. SRV-5b sends nothing while `FORGE_LOG_ORGS` is empty.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-5a is merged (PR 5538, `4d7fc366ac`). SRV-1a, SRV-5b and SRV-5c are built and not merged. SRV-5b and SRV-5c send nothing while `FORGE_LOG_ORGS` is empty.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -3100,12 +3100,12 @@ A session of another CLI has no link today. Its results still come to the card, 
 
 **A. Source.** The adapter returns two new keys, `said` and `steps`. The log reads only these keys, never `text`, `error` or `out.log`.
 - `claude -p`: `said` is each `text` block of an `assistant` event of the main session. A step is a `tool_use` block. It counts when its `tool_result` arrives, and Foreman reads only `tool_use_id` and `is_error` of that result.
-- `claude --bg`: the same rules on the transcript. Its real path must be in the `projects` folder of Claude Code. Foreman reads only lines with a `timestamp` after the start of the job. It stops when the turn ends, so later work of a person in that session never leaves.
-- No transcript, or an unknown shape: the log holds only the final answer, as one `said` line.
+- `claude --bg`: the transcript of the session, by the rules of part H. Its lines have no `parent_tool_use_id`, so the rule for the main session is another one there.
+- No transcript, or an unknown shape: the log holds only the final answer, as one `said` line (part H).
 - Another CLI: no steps and no `said`. The card shows "This coding tool sends no steps."
 - Never sent: thinking, prompts, system text, tool results, lines of sub-agents, and a line that is not JSON.
 - Only a job with a start order of Metorite has a log.
-- **Source (audit of SRV-5b).** A line is of the main session only when `parent_tool_use_id` is there and is null. `said` never comes from a `result` event, a raw line or an error. Only turn 1 of an order job has a log, so `foreman tell` adds nothing.
+- **Source (audit of SRV-5b).** In the stream of `-p`, a line is of the main session only when `parent_tool_use_id` is there and is null. `said` never comes from a `result` event, a raw line or an error. Only turn 1 of an order job has a log, so `foreman tell` adds nothing.
 
 **B. Steps.** The machine sends `{k, n, failed}` and no words. The server and the card hold the words. An unknown `k` is refused.
 
@@ -3184,6 +3184,38 @@ A session of another CLI has no link today. Its results still come to the card, 
 - **A path with a space.** Between two equal quotes or backticks, the whole path goes. With no quotes, Foreman cannot see where the path ends. So the words after its first space can stay.
 - **A line over 256 KB is cut before it is read.** So its text does not show, and its step does not count.
 
+**H. The transcript of `claude --bg` (SRV-5c).**
+- **The file.** Foreman takes `linkScanPath` of the state file. Its real path must be a regular file inside the real `projects` folder of Claude Code. Its name must be `<sessionId>.jsonl`. The first good path counts. When the path or the session changes later, the log ends.
+- **The lines.** A line counts only with `type` `assistant` or `user`, `isSidechain` false, the same `sessionId`, and no `isMeta` or `isApiErrorMessage`. Its `timestamp` is not before the start of the turn. From there, the rules of A and B hold. `-p` and `--bg` share one function for the content blocks.
+- **The end.** The cut is the time of the state file at the first look that says `done`, `failed` or `stopped`, plus 1 second. No line after the cut counts. When the state goes back to `working`, the cut goes away. When Foreman ends a turn itself, the cut is that moment. After the end, Foreman reads the file one last time and then never again.
+- **Reading.** Foreman reads only new bytes, 1 MB at most in each look, and 8 MB at the end. It keeps an unfinished last line for the next look. It drops a line over 256 KB. A file that gets shorter ends the log.
+- **The yes.** Foreman moves its place also while the log is off. So a later yes never sends older lines.
+- **No steps.** When no `said` line came from a transcript, the log holds the final answer as one line. Foreman masks the WHOLE answer first, and never its last 4,000 characters. An answer over 64 KB is dropped.
+- **No harm.** An error here never changes the state, the end or the time of a job.
+- **A limit that we accept.** A message that a person sends during the turn is not in the log. The answer of the agent to it is.
+
+**Done when**
+- A recorded and cleaned transcript gives the expected `said` lines and steps.
+- None of these leaves: an old line, a sub-agent line, a prompt, a thought, a tool result, a line after the cut.
+- A path outside `projects`, a link to outside, and another file name each give only the final answer.
+- A half line, a line of 300 KB and a shorter file break nothing.
+- A key that lies over the 4,000 cut arrives masked.
+- A yes in the middle sends only later lines.
+
+**Files.** Changed: `src/bgsupervisor.mjs`, `src/bg.mjs` (the whole answer beside the short one), `src/adapters.mjs` (the shared function). New: `src/transcript.mjs`, `test/worklog-bg.test.mjs`, `test/fixtures/claude-transcript-bg.jsonl`. `worklog.mjs` needs no change.
+
+**Fences.** `worklog-bg.test.mjs`. `worklog.test.mjs` line 342 must also read `bgsupervisor.mjs`.
+
+**A trap.** `bgState` gives only the LAST 4,000 characters of the answer. That cut can take the head off a key, and then no mask knows it. The log must not use it.
+
+**What the build of SRV-5c settled.**
+- **The measured transcript.** In one real transcript of `--bg`, no line has `parent_tool_use_id`. Each `assistant` and `user` line has `isSidechain: false`, a `timestamp` and the `sessionId`. When the key is there and holds an id, the line goes away too.
+- **The yes, exactly.** A look can read a line that is older than the yes. So Foreman drops each line, and the final answer, from before the moment when it saw the new yes.
+- **The final answer.** It goes only when the turn ended well. The state file can also hold an error of the API as its answer. So no answer goes after such an error in the transcript, or when the answer starts with "API Error:". With no transcript, Foreman can know an error only by that start.
+- **The last read.** It comes after the job has its end, so it cannot move that end.
+- **Not proven: the order at the end.** On 2027-01-01 no finished session with a transcript was on the PC. One waiting session had its last answer 0.1 seconds before the time in its state file. If a last answer comes later than the cut, the log does not hold it.
+- **The fixture** is built by hand, from the keys and the order of that transcript. It holds no text of a session.
+
 ### 23.6 The slices
 
 Each slice is in rung 4 (§14.4).
@@ -3198,7 +3230,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
 | SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`, `routes/admin/agent_work_log.py`. Changed: `agent_oauth.py`, `tool_refusals.py`, `secret_shapes.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
 | SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs`, `connection.mjs`, `jobs.mjs`, `forge.mjs`, `watch.mjs`, `screen/state.mjs`, `screen/web/screen.js`, `README.md`, `AGENTS.md`, `test/safety.test.mjs`, `test/forge-wire.test.mjs`, `test/selfupdate-get.test.mjs`, `test/screen-look.test.mjs`, `test/fixtures/fake-metorite.mjs`, `test/fixtures/fake-claude-forge.cjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
-| SRV-5c (7395) | The transcript of `claude --bg`: `bgsupervisor.mjs`, `worklog.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5b |
+| SRV-5c (7395) | The transcript of `claude --bg` (§23.5 H). New: `src/transcript.mjs`, `test/worklog-bg.test.mjs`, `test/fixtures/claude-transcript-bg.jsonl`. Changed: `bgsupervisor.mjs`, `bg.mjs`, `adapters.mjs`, `README.md`, `AGENTS.md`, `test/worklog.test.mjs`, `test/safety.test.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5b |
 | SRV-5d (7396) | The card (`AgentRunPanel.tsx`) and the admin switch | STANDARD | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 
 | Slice | Done when | Fence (new tests) |
@@ -3211,7 +3243,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-4 | One press opens the session of a running job. A name that starts with a dash or holds a shell sign never reaches `ssh` | `server-open.test.mjs`, in the same folder |
 | SRV-5a | R8: no right, a private move, an admin with no right and an agent connection each get 404. Another tenant, seat or member stores nothing. The same batch twice is one row. Each key form arrives masked. With 1 day set, a row of 2 days is gone from the read, and the prune deletes it. With a switch off, nothing is stored. The run row does not change | `tests/unit/test_forge_log_r8.py`, `tests/unit/test_foreman_log_wire.py` (pairs, limits, no MCP or chat reader) |
 | SRV-5b | Marker texts in a prompt, a thought, a file, a command, a tool result and a raw line never reach the fake server. Before `on: true`, no text leaves. A lost answer gives one row. A 404 or 422 of the log leaves the sync unchanged | `apps/connectors/foreman/test/worklog.test.mjs`, `worklogmask.test.mjs` |
-| SRV-5c | Old lines, sub-agent lines and lines after the turn never leave. A path outside `projects` is refused. No transcript gives one line | `worklog-bg.test.mjs` |
+| SRV-5c | The list "Done when" of §23.5 H | `worklog-bg.test.mjs`, and the source test of `worklog.test.mjs` reads `bgsupervisor.mjs` too |
 | SRV-5d | Each kind shows its words. Text with HTML or a link stays plain. The switch shows the promise of C | vitest beside `AgentRunPanel.tsx` |
 
 **Files of SRV-1a.** New: `src/server.mjs` and `src/serverscript.mjs`. Changed: `foreman.mjs` and `README.md`. `install.sh` and `connect.mjs` stay as they are.
@@ -3236,6 +3268,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. SRV-5c is built (task 7395): the transcript of `claude --bg`, in the new part H of §23.5. The fixture is built by hand, and the order of the last answer and the cut is not proven on a finished session.
 - 2027-01-01. A review of SRV-5b changed the mask of a path, the error of the API and the yes after a disconnect (§23.5 G).
 - 2027-01-01. SRV-5b is built (task 7394). §23.5 holds what the build settled.
 - 2027-01-01. The audit of SRV-5b (task 7394) cleared its text: the source, the test runners, the mask, the yes, the organization, the answers and the loop (§23.5). The row of §23.6 names each file.
