@@ -1390,7 +1390,10 @@ def _card_line(key: str, value: Any) -> str:
         short = short[:-1]
     if short == name:
         return f"{name}: {one_line(value)}"
-    return f"{short.rstrip()}…: {data(name.removeprefix('field '))} · {one_line(value)}"
+    # No « » mark and no arrow: a card with no ``fenced`` would show the mark, and the
+    # client splits a change at the arrow.
+    whole = name.removeprefix("field ").replace("→", "-")
+    return f"{short.rstrip()}…: ({whole}) · {one_line(value)}"
 
 
 def _cut_refusal_words(body: object) -> str:

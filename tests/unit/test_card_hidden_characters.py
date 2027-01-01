@@ -16,6 +16,7 @@ R7, each with the mutation that turns it red:
 * ``test_a_card_of_any_app_loses_no_text`` - write an escape such as
   ``\\u200b`` in place of the one sign.
 * ``test_a_crm_field_name_stays_one_row`` - put the key on the card as it is.
+* ``test_a_long_key_writes_no_mark_of_ours`` - put ``data()`` around the label.
 * ``test_each_crm_card_with_marks_says_so`` - drop ``fenced=True`` of one card.
   ``_crm_agent_fakes`` checks the same on each card that a CRM test draws.
 """
@@ -114,14 +115,21 @@ def test_a_card_of_any_app_loses_no_text() -> None:
     ("Size\nprice: 1", "field Size price - 1: «South»"),
     ("Region «EU»", "field Region EU: «South»"),
     ("x" * 42, f"field {'x' * 42}: «South»"),
-    ("x" * 43, f"field {'x' * 41}…: «{'x' * 43}» · «South»"),
-    ("🏭" * 22, f"field {'🏭' * 20}…: «{'🏭' * 22}» · «South»"),
+    ("x" * 43, f"field {'x' * 41}…: ({'x' * 43}) · «South»"),
+    ("🏭" * 22, f"field {'🏭' * 20}…: ({'🏭' * 22}) · «South»"),
 ])
 def test_a_crm_field_name_stays_one_row(label: str, line: str) -> None:
     """The client draws a card as raw text when one line is no row."""
     body = load_agent_module()._fields_block({f"field {label}": "«South»"}, note="Note")
     assert body == f"Note\n{line}"
     assert FIELD.match(line)
+
+
+def test_a_long_key_writes_no_mark_of_ours() -> None:
+    """A card with no ``fenced``, such as ``crm_update_record``, shows a mark as sent."""
+    line = load_agent_module()._card_line(f"field {'y' * 50} → z", "(empty) → North")
+    assert "«" not in line and FIELD.match(line)
+    assert line.endswith(f"({'y' * 50} - z) · (empty) → North")
 
 
 def _cards() -> dict[str, dict[str, ast.expr]]:
