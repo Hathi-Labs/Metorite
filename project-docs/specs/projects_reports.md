@@ -25,7 +25,7 @@ points "Report on this", "1:1 prep" and "My day"). **The UX pass BUILT
 the rail and Delete in edit mode). R5c is blocked. R4, R4b, R6 to R9 and
 Phases 2 and 3 are not built.
 
-**EM-13a BUILT 2026-12-31, dark, not merged** (task 7352, §6.9: the `milestones`
+**EM-13a BUILT 2026-12-31, and on for each company with the release that carries it** (task 7352, §6.9: the `milestones`
 section, the answer sentence, and T5 with the plan). The flag is
 `PROJECTS_PLAN_VIEW_ORGS`. EM-13b to EM-13e are not built.
 
