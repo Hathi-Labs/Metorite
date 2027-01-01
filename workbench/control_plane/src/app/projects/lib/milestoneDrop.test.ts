@@ -308,12 +308,31 @@ describe("the row on screen is old", () => {
   });
 
   // Task 7427: it said only "Failed to fetch".
-  it("says that the move can be in when its answer is lost", async () => {
-    const { io } = world({ put: async () => { throw new TypeError("Failed to fetch"); } });
+  const proxy = (status: number, text: string) => Object.assign(new Error(text), { status });
+  const lostAnswers = [
+    new TypeError("Failed to fetch"),
+    proxy(502, "Projects gateway unreachable: TimeoutError: The operation was aborted due to timeout"),
+    proxy(504, "Metorite is busy or updating. Wait a moment and try again."),
+  ];
+  it.each(lostAnswers)("says that the move can be in when its answer is lost (%s)", async (err) => {
+    const { io } = world({ put: async () => { throw err; } });
     const result = await dropIntoMilestone(plan(), io);
     expect(result).toMatchObject({ moved: false, undo: null });
     expect(result.message.title).toBe(
       "The answer did not arrive, so “Paint” can be in “Handover” already. Look at the board, and then try again.",
+    );
+  });
+
+  it("keeps the words of a refusal, a long one too", async () => {
+    const words = `The step (500) is closed. ${"It has a long reason. ".repeat(20)}`.trim();
+    const { io } = world({ put: async () => { throw proxy(422, words); } });
+    expect((await dropIntoMilestone(plan(), io)).message.title).toBe(words);
+  });
+
+  it("says that the status can be changed when the second answer is lost", async () => {
+    const { io } = world({ patch: async () => { throw lostAnswers[0]; } });
+    expect((await dropIntoMilestone(plan(), io)).message.title).toBe(
+      "“Paint” is now in “Handover”. The answer did not arrive, so the status can be changed already.",
     );
   });
 });
@@ -432,6 +451,31 @@ describe("a network fault does not use up the Undo", () => {
   it("finishes when the server refuses a subtask, and says so", async () => {
     const { result } = await withSubtask(Object.assign(new Error("Not yours."), { status: 403 }));
     await expect(result.undo?.()).resolves.toMatchObject({ done: true, variant: "error" });
+  });
+
+  it("names no text of the browser when a subtask cannot be read", async () => {
+    const made = world();
+    const result = await dropIntoMilestone(plan({ includeSubtasks: false }), made.io);
+    const read = made.io.read;
+    let calls = 0;
+    // The first read is the one of the Undo itself. The cascade reads next.
+    made.io.read = async (id) => {
+      calls += 1;
+      if (calls > 1) throw offline();
+      return read(id);
+    };
+    await expect(result.undo?.()).rejects.toThrow(
+      new Error("Not all of the status change was undone. The connection dropped. Try again."),
+    );
+  });
+
+  it("names no text of the browser when a Redo cannot read the task", async () => {
+    const { io, result } = await dropped();
+    const answer = await result.undo?.();
+    io.read = async () => { throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow(
+      new Error("Nothing was done again. The connection dropped. Try again."),
+    );
   });
 
   it("throws when a status with subtasks cannot be written back", async () => {
