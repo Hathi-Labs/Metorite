@@ -2979,7 +2979,7 @@ Keeping the slug in the address bar (rewrite instead of redirect) · establishin
 session on a workspace host · per-tenant branding on any surface · the multi-org
 chooser (B6) · anything under `deploy/`.
 
-#### MT-1k · The workspace choice — one email, several organizations, chosen in UI · ◐ **MINTED 2026-08-24 (D51.3) — slice A BUILT (WS-35), A2 BUILT 2026-10-07, org-aware links BUILT 2026-10-10. B/C are the owner-noted later development**
+#### MT-1k · The workspace choice — one email, several organizations, chosen in UI · ◐ **MINTED 2026-08-24 (D51.3) — slice A BUILT (WS-35), A2 BUILT 2026-10-07, org-aware links BUILT 2026-10-10, the page names its organization BUILT 2026-12-31, dark. B/C are the owner-noted later development**
 
 **The ask, verbatim (owner, 2026-08-24):** *"Since a user's email may belong to
 multiple organizations, provide a way to select and switch organizations during
@@ -3160,6 +3160,51 @@ vocabulary: the chooser lists organizations, never roles (D12).
   (`org-link-gate-arms`) renders the gate in node, and fails when the cover
   or the notice draws the page. `e2e/org-link.spec.ts` opens a link to a held
   org, to a stranger org and to the active org in a browser.
+
+  **The page names its organization (BUILT 2026-12-31, dark, task 7370 slice
+  a).** A save names the organization that its page was opened for. The gateway
+  compares it with the organization of the session.
+
+  **How it works.**
+
+  1. The page keeps the organization and the member of its FIRST complete
+     access answer, in memory (`src/lib/pageAccount.ts`). A later answer does
+     not change them.
+  2. A save sends the two values: `X-Expected-Organization` and
+     `X-Expected-Member`.
+  3. The web server passes on a value that is one plain UUID. It adds the page
+     mark `X-Page-Call` to each call that `gatewayHeaders()` makes
+     (`src/lib/gateway.ts`). `headersActingAs()` and `serviceHeaders()`
+     add none. It fills no missing value in.
+  4. The app gate of the gateway, `require_authenticated`, calls
+     `acb_auth.page_org_check.check` one time for each request, before the route.
+     It reads only a write with the mark and the internal bearer.
+
+  **The answer.** A different organization or member gets 409
+  `other_organization`, with one sentence for the member. The page shows the
+  sentence where it shows its save errors, and the typed text stays.
+
+  **An error in the check.** It gives the member no server error. One bounded
+  line, `auth.page_org_check_failed`, names the class of the error and the route
+  template. `docs/flag_reload.md` owns the outcome.
+
+  ⚠️ The values only refuse. They choose no organization and no identity (R5,
+  R11). The tenant binding reads the session alone, as before.
+
+  **The switch.** `PAGE_ORG_CHECK_MODES` has a mode for each organization:
+  `off` (the default), `log` or `refuse`. `docs/flag_reload.md` owns it, and it
+  says what each value gives in each mode.
+
+  **The saves.** Three saves name their page with `pageAccountHeaders()`: a new CRM
+  form, a new Knowledge page and the rule for AI agents. Task 7418 has the next ones.
+
+  **The chat.** It names its page in the next slice (task 7424).
+
+  **Fences.** `tests/unit/test_page_org_check.py` (the matrix, the log line, no
+  database read), `test_page_org_check_covers_every_write.py` (each write route
+  of the app), `test_page_org_check_r8.py` (the saves and a new
+  chat on a real database). In the workbench: `lib/pageAccount.test.ts`, `lib/pageAccountHeaders.test.ts`,
+  and `components/accessProviderPageAccount.live.test.tsx`.
 
 #### MT-1g · Blobs out of Postgres · 🟢 AGENT-SAFE
 **Owner:** §1.6 · **Anchor:** `71_agent_blob_store.sql:30` (`content BYTEA`)

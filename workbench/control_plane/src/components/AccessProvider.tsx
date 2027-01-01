@@ -43,6 +43,7 @@ import {
   type ReactNode,
 } from "react";
 import { NO_ACCESS, resolveAccess, type Access } from "@/lib/access";
+import { fixPageAccount } from "@/lib/pageAccount";
 
 type AccessCtx = {
   access: Access;
@@ -88,6 +89,8 @@ export default function AccessProvider({ children }: { children: ReactNode }) {
         return;
       case "ok":
         resolvedOnce.current = true;
+        // The first complete answer fixes the account that a save names.
+        fixPageAccount(result.access);
         setAccess(result.access);
         setStale(false);
         setLoading(false);

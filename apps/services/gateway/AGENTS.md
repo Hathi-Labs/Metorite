@@ -1566,6 +1566,13 @@ goes in `main.PUBLIC_ROUTES` **by route template**, and must authenticate
 itself some other way. `tests/unit/test_default_deny_auth.py` fails if any
 route escapes the guard, or if a PUBLIC_ROUTES entry matches no live route.
 
+The same gate reads the page headers of a save (`acb_auth.page_org_check`,
+`saas_multitenancy.md` §11 MT-1k). A save names the organization that its page
+was opened for, and another one than the session gets 409 `other_organization`.
+It is dark behind `PAGE_ORG_CHECK_MODES`. You add no line for a new route. Read
+no organization from a header yourself (R5). Fence:
+`tests/unit/test_page_org_check_covers_every_write.py`.
+
 ⚠️ **A gated route the BROWSER must navigate to gets a Next BFF route, never a
 PUBLIC_ROUTES entry.** A top-level navigation carries no Bearer and no
 `X-User-Email`. The session cookies are on the workbench origin, not `api.*`.

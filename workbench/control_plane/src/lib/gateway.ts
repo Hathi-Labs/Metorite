@@ -51,10 +51,18 @@
 // access the member does not have.
 
 import { createHmac } from "node:crypto";
+import { headers as requestHeaders } from "next/headers";
 import { NextResponse } from "next/server";
 import { auth, isAuthEnabled } from "@/auth";
 import { gatewayFetch } from "@/lib/gatewayFetch";
 import { fileHeaders } from "@/lib/fileHeaders";
+import {
+  oneId,
+  PAGE_MARK,
+  PAGE_MARK_HEADER,
+  PAGE_MEMBER_HEADER,
+  PAGE_ORG_HEADER,
+} from "@/lib/pageAccountHeaders";
 
 // The one fetch to the gateway (H-194). It lives in its own module so that it
 // imports nothing from `@/auth`, and its tests need no session.
@@ -175,8 +183,50 @@ export function headersActingAs(
   };
 }
 
+const PAGE_NAMES = new Set(
+  [PAGE_MARK_HEADER, PAGE_ORG_HEADER, PAGE_MEMBER_HEADER].map((n) => n.toLowerCase())
+);
+
 /**
- * Internal bearer + the signed-in member's identity headers.
+ * The page mark, and the organization and the member that the PAGE sent (MT-1k).
+ *
+ * The mark is a constant of this server, and no request header decides it. A
+ * value passes only as one plain UUID. Each other value is dropped here, because
+ * `fetch` throws on some of them. ⚠️ Never fill a missing value in from the
+ * session. The gateway compares the values with the session, so a value from the
+ * session says nothing about the page.
+ *
+ * Code that runs with no incoming request gets nothing, and so no mark. An error
+ * here never breaks a call: a value that cannot be read is left out, as a
+ * missing one.
+ */
+async function pageHeaders(): Promise<Record<string, string>> {
+  let incoming: { get(name: string): string | null };
+  try {
+    incoming = await requestHeaders();
+  } catch {
+    return {};
+  }
+  const out: Record<string, string> = { [PAGE_MARK_HEADER]: PAGE_MARK };
+  for (const name of [PAGE_ORG_HEADER, PAGE_MEMBER_HEADER]) {
+    try {
+      const id = oneId(incoming.get(name));
+      if (id) out[name] = id;
+    } catch {
+      // The value stays out. The gateway reads it as missing.
+    }
+  }
+  return out;
+}
+
+/** `extra` without the three page names, in any case. {@link pageHeaders} alone sets them. */
+function withoutPageNames(extra: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(extra).filter(([n]) => !PAGE_NAMES.has(n.toLowerCase())));
+}
+
+/**
+ * Internal bearer + the signed-in member's identity headers, and the page
+ * headers of the incoming request.
  *
  * @throws {NoIdentityError} when nobody is signed in. A caller that genuinely
  * has no person behind it wants {@link serviceHeaders} and has to say so.
@@ -186,7 +236,7 @@ export async function gatewayHeaders(
 ): Promise<Record<string, string>> {
   const me = await currentIdentity();
   if (!me) throw new NoIdentityError();
-  return headersActingAs(me.email, extra);
+  return headersActingAs(me.email, { ...withoutPageNames(extra), ...(await pageHeaders()) });
 }
 
 /**

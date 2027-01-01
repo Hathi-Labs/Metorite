@@ -225,6 +225,14 @@ redirect itself. Read that file's "THE RULE" comment first.
 `gatewayHeaders()` needs a person and throws without one. `serviceHeaders()` is
 bearer-only and takes a written reason.
 
+**A new page that saves uses `pageAccountHeaders()`** (`src/lib/pageAccount.ts`).
+Spread it into the headers of the save. The save then names the organization
+that its page was opened for (`saas_multitenancy.md` §11 MT-1k). Show the
+sentence of a 409 `other_organization` where the page shows its save errors, and
+keep the typed text. Only `lib/gateway.ts` sets the page mark, and it fills no
+missing value in. Fences: `lib/pageAccount.test.ts` and
+`lib/pageAccountHeaders.test.ts`.
+
 ⚠️ **A `fetch` through the `[...path]` catch-all cannot replace it** for a
 redirecting route. The catch-all *follows* the redirect server-side and returns
 the provider's consent page as HTML instead of navigating to it.

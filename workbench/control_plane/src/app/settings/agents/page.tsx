@@ -32,6 +32,7 @@ import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { hasCapability } from "@/lib/access";
 import { buildProjectTree, type ProjectTree } from "@/lib/accessTree";
 import { put } from "@/lib/dataCache";
+import { pageAccountHeaders } from "@/lib/pageAccount";
 import { ASSISTANT_NAME } from "@/lib/shell/assistant";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -135,7 +136,8 @@ export default function AgentsSettingsPage() {
     try {
       const res = await fetch("/api/agent-guidance", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // The save names the organization that its page was opened for.
+        headers: { "Content-Type": "application/json", ...pageAccountHeaders() },
         body: JSON.stringify({ project_id: pid, body: text }),
       });
       const data = (await res.json().catch(() => null)) as (GuidanceVersion & { detail?: unknown }) | null;

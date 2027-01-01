@@ -3161,6 +3161,20 @@ class FlagRegistry(BaseSettings):
     # package_host.md section 10.
     package_host_orgs: str = ""
 
+    # MT-1k, the page names its organization (saas_multitenancy.md §11). A save
+    # names the organization that its page was opened for, and this switch says
+    # what the gateway does with it. `org=mode` pairs with a comma between
+    # them, in the grammar of `agent_claim_scope_modes`. A mode is `off`, `log`
+    # or `refuse`. Empty reads as `off`, the default. An unknown mode drops its
+    # pair. That organization then reads `*`, or `off` with no `*`. `log`
+    # writes one bounded line and refuses nothing. `refuse` answers 409
+    # `other_organization` for a different value.
+    # `docs/flag_reload.md` has the outcomes. The one reader is
+    # `acb_auth.page_org_check.mode_for`, on the organization of the session. A
+    # SIGHUP reload applies a change. A flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_page_org_check.py.
+    page_org_check_modes: str = ""
+
     # ── One grant at connection: reads with no card (PERM-1, task 5527) ──────
     #
     # PERM_READ_GRANT_ORGS: a comma list of organization ids, or `*`. Empty: off,

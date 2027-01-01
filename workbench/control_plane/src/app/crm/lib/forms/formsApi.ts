@@ -9,6 +9,7 @@
 // its status and its code. `formsErrors.ts` turns them into words.
 
 import { invalidate } from "@/lib/dataCache";
+import { pageAccountHeaders } from "@/lib/pageAccount";
 import { call, CrmError, listLeadPipelines, listOwners, listPipelines } from "../api";
 import type {
   Form,
@@ -48,7 +49,9 @@ export function createFormsApi(): FormsApi {
   return {
     list: (cursor) => call<FormPage>(`/forms${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
     get: (id) => call<Form>(at(id)),
-    create: (input: FormIn) => call<Form>("/forms", { method: "POST", body: JSON.stringify(input) }),
+    // The first save names the organization that its page was opened for.
+    create: (input: FormIn) =>
+      call<Form>("/forms", { method: "POST", headers: pageAccountHeaders(), body: JSON.stringify(input) }),
     update: (id, input, version) =>
       call<Form>(at(id), { method: "PATCH", body: JSON.stringify({ ...input, version }) }),
     publish: (id, version) => call<Form>(`${at(id)}/publish`, { method: "POST", body: JSON.stringify({ version }) }),

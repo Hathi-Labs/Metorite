@@ -760,20 +760,34 @@ def plan_order_allowed(organization_id: object) -> bool:
 CLAIM_SCOPE_MODES: tuple[str, ...] = ("off", "warn", "refuse")
 
 
-def _parse_claim_scope(raw: str) -> dict[str, str]:
+def _parse_org_modes(raw: str, allowed: tuple[str, ...]) -> dict[str, str]:
     """The ``org=mode`` pairs of *raw*. A pair with an organization that is
-    not ``*`` and not a canonical UUID, or with an unknown mode, is dropped.
-    The last pair of one organization wins."""
+    not ``*`` and not a canonical UUID, or with a mode outside *allowed*, is
+    dropped. The last pair of one organization wins."""
     found: dict[str, str] = {}
     for part in raw.split(","):
         key, sep, value = part.partition("=")
         entry, mode = key.strip().lower(), value.strip().lower()
-        if not sep or mode not in CLAIM_SCOPE_MODES:
+        if not sep or mode not in allowed:
             continue
         org = ALL_ORGS if entry == ALL_ORGS else _canonical_org(entry)
         if org is not None:
             found[org] = mode
     return found
+
+
+def org_mode(raw: str, organization_id: object, allowed: tuple[str, ...]) -> str:
+    """The mode that *raw*, a ``*_modes`` value of ``org=mode`` pairs, gives
+    *organization_id*. An exact id wins over ``*``. An organization that *raw*
+    does not name, and a value that is not an id, read as the first mode of
+    *allowed*. The ONE parser of this grammar. Its callers are
+    :func:`claim_scope_mode` and ``page_org_check.mode_for``.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return allowed[0]
+    modes = _parse_org_modes(raw, allowed)
+    return modes.get(org) or modes.get(ALL_ORGS) or allowed[0]
 
 
 def claim_scope_mode(organization_id: object) -> str:
@@ -786,11 +800,8 @@ def claim_scope_mode(organization_id: object) -> str:
     gateway applies a change. The caller passes the organization of the
     session, never request input.
     """
-    org = _canonical_org(organization_id)
-    if org is None:
-        return "off"
-    modes = _parse_claim_scope(str(get_settings().agent_claim_scope_modes or ""))
-    return modes.get(org) or modes.get(ALL_ORGS) or "off"
+    return org_mode(str(get_settings().agent_claim_scope_modes or ""),
+                    organization_id, CLAIM_SCOPE_MODES)
 
 
 def org_allowed(organization_id: object) -> bool:

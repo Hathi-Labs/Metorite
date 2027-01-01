@@ -101,6 +101,7 @@ from acb_auth import (
     agent_signing,
     agent_tokens,
     app_requests,
+    page_org_check,
     sandbox_capabilities,
 )
 from acb_auth.access import (
@@ -2133,6 +2134,16 @@ def _effective_template(request: Request, route: object) -> str | None:
     return None
 
 
+def _carries_internal_bearer(request: Request) -> bool:
+    """True when *request* holds the internal bearer, by the rule of branch 1
+    of :func:`get_current_user`. No token set: false. The comparison is in
+    bytes, so a value with other characters is false and not an error."""
+    expected = _get_internal_token()
+    sent = request.headers.get("authorization") or ""
+    return bool(expected) and sent.startswith("Bearer ") and secrets.compare_digest(
+        sent.removeprefix("Bearer ").strip().encode(), expected.encode())
+
+
 def require_authenticated(
     public: Collection[str] = (),
     run_allowed: Collection[tuple[str, str]] = (),
@@ -2165,6 +2176,10 @@ def require_authenticated(
     never falls back to the member's reach. The default is empty, so an app
     that names no list serves a run nothing. The template is the full one of
     :func:`_route_template`, so a path parameter cannot spell an allowed route.
+
+    A save names the organization that its page was opened for. This gate
+    compares it with the session (``page_org_check.check``), because each route
+    of the app passes here one time. Dark behind ``PAGE_ORG_CHECK_MODES``.
     """
     public_paths = frozenset(public)
     run_routes = frozenset((m.upper(), t) for m, t in run_allowed)
@@ -2180,6 +2195,8 @@ def require_authenticated(
                              method=request.method, route=template)
                 raise HTTPException(status_code=404, detail="Not Found")
             return user
+        page_org_check.check(request, user, internal_bearer=_carries_internal_bearer,
+                             template=_matched_template)
         if template in public_paths:
             return user
         if not user.email:

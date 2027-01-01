@@ -526,6 +526,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # API connection runs with no card after the chat read mail. It moves a
     # security rule, so only the operator writes it.
     "PERM_READ_GRANT_ORGS",
+    # MT-1k: PAGE_ORG_CHECK_MODES logs or refuses a save that names another
+    # organization. A tenant that set it would change the saves of every org,
+    # so only the operator writes it.
+    "PAGE_ORG_CHECK_MODES",
     # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
