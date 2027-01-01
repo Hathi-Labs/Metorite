@@ -1126,7 +1126,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-5 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-5, 10g-6a and 10g-6b built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
@@ -1222,7 +1222,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-next-6190e382`, dark |
 | 10g-6 | 7299 | The tax sums, in the four slices below. The audit of 2027-01-01 cut them | HIGH, R8 | ◐ |
 | 10g-6a | 7507 | A line keeps the GST rate of its product. No sum | HIGH, migration, R8 | ◐ built 2027-01-01 on branch `quote-rate-4a245644`, dark |
-| 10g-6b | 7508 | The tax rule alone, with 20 quotes counted by hand, and the cases that give no sum. After OI-6b-4 (task 7493) | HIGH (money) | 🔴 |
+| 10g-6b | 7508 | The tax rule alone, with 20 quotes counted by hand, and the cases that give no sum. After OI-6b-4 (task 7493) | HIGH (money) | ◐ built 2027-01-01 on branch `quote-tax-rule-81b10714`, dark |
 | 10g-6c | 7509 | The quote keeps the state of the seller and the place of supply, never the GSTIN of the seller. Flag `CRM_QUOTE_TAX_ORGS` | HIGH, migration, R8 | 🔴 |
 | 10g-6d | 7510 | The screen, the PDF, the chat and the CSV show one tax and one total | HIGH, R8 | 🔴 |
 
@@ -1368,6 +1368,39 @@ Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
   6. The PDF has no rate (`test_the_layout_never_reads_the_tax_rate_of_a_product`).
   7. The migration runs two times, and an INSERT of old code works (`test_r8_the_column_of_the_rate_runs_again_and_takes_an_old_insert`).
   8. The screen names each rate (`components/recordQuotes.live.test.tsx`).
+
+#### The tax rule (10g-6b, as built)
+Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. Only the place of supply on the PDF uses it now. No screen shows a tax sum before 10g-6d.
+
+**The sum.** An amount is a whole number of paise, and a rate is basis points.
+1. Lines with the same rate make one group. Its value T is the sum of the rounded amounts of its lines.
+2. In one state: CGST = SGST = `(T x rate + 10000) // 20000`. The two are always equal, so an odd paisa is never split.
+3. Between two states: IGST = `(T x rate + 5000) // 10000`.
+4. The total is the subtotal plus each printed tax amount. No sum is rounded to a rupee.
+5. A rate of 0 gives a tax of 0.00, and no rate gives no sum.
+
+The two ways can differ by one paisa. For 3,703.62 at 18%, CGST and SGST give 666.66, and IGST gives 666.65. Both are correct. A quote is no tax invoice, so the rounding is a choice of this spec. The owner can change it.
+
+**The place of supply** is point 3 of OI-6b-4 (`organization_identity.md` §4a). In three more cases the quote names no place:
+- A state does not agree with its GSTIN, or the GSTIN has the code 97.
+- An address has text and no state.
+- The two addresses have two states, and a line is a service (SAC 99) or has no code. A service follows section 12 of the IGST Act, and not the delivery.
+
+**No sum, and the reason.** `work_out` gives the first reason that is true. The quote then says "Tax as applicable".
+
+| Reason | When |
+|---|---|
+| `off` | A member turned the sum off, for example for an SEZ buyer |
+| `other_currency` | The currency is not INR |
+| `no_seller` | GST is off, or the GSTIN that sells names no state |
+| `needs_price` | A product has no price, or the quote has no product |
+| `no_place` | The quote does not settle the place of supply |
+| `union_territory` | The sale is inside one union territory with UTGST. The owner did not confirm its words |
+| `no_rate` | A line has no GST rate |
+| `old_rate` | A line has 12% or 28%. The GST Council removed most uses of both in September 2025. An accountant confirms them first |
+
+- **Limits.** An accountant did not check this rule. The code cannot see an SEZ buyer, so a member turns the sum off (10g-6c). Cess has no place in it.
+- **Fences:** `test_crm_quote_tax.py` with the 20 quotes of `_crm_quote_tax_sums.py`, counted by hand, `test_crm_quote_document.py` for the page, and `test_no_float_is_in_the_money_code`.
 
 **Verify with** the scratch databases up.
 `uv run pytest tests/unit/test_crm_quote_next_r8.py tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_pdf_r8.py`

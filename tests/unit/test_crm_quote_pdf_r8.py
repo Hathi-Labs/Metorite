@@ -580,11 +580,13 @@ async def test_r8_each_refusal_says_what_to_do_and_sets_nothing(
         await refused(good, 409, "company_details_missing")
     _details(pq, o, {"company": "KiteACCOUNT"})
     await refused(good, 503, "company_details_unread")
+    assert "Ask an admin" in answers[-1] and "Try again" not in answers[-1]
     _details(pq, o, _company("Kite", "27AAPFU0939F1ZV"))
     with monkeypatch.context() as broken:
         broken.setattr(document_details, "_READ_SQL",
                        "SELECT 'KiteACCOUNT' FROM no_such_table WHERE :key = ''")
         await refused(good, 503, "company_details_unread")
+        assert "Try again" in answers[-1]
     with monkeypatch.context() as off:
         off.setattr(get_settings(), "org_document_details_orgs", pq.org_b, raising=False)
         await refused(good, 409, "company_details_off")

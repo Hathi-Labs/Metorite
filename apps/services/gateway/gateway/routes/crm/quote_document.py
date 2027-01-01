@@ -31,6 +31,7 @@ from acb_skills.hidden_text import strip_hidden
 from gateway import pdf_render
 from gateway.document_details import CHARGE_GST, HIDE
 from gateway.places_data import STATE_NAME
+from gateway.routes.crm import quote_tax
 
 TAX_LINE = "Tax as applicable"
 #: The most characters of the buyer or the deal in the name of the file.
@@ -97,25 +98,13 @@ def _selling(details: Mapping[str, Any]) -> tuple[str, str]:
 
 
 def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
-    """The state of the place of supply, or "" when the two addresses do not settle it.
-
-    Goods that go to the buyer are supplied where they arrive (IGST Act, section
-    10(1)(a)). Goods that go to another person for the buyer are supplied at the place of
-    the buyer (section 10(1)(b)). Two GSTINs show two persons. ⚠️ Two names alone can be
-    two offices of one buyer, so then the page names no place."""
+    """The name of the state of supply (``quote_tax.place_of_supply``), or "" when the
+    quote does not settle it."""
     if details["tax"]["mode"] != CHARGE_GST:
         return ""
-    bill, ship = quote["bill_to"], quote["ship_to"]
-    if not any(ship.values()):
-        return STATE_NAME.get(bill["state_code"], "")
-    to = STATE_NAME.get(ship["state_code"], "")
-    if not to or not any(bill.values()) or ship["state_code"] == bill["state_code"]:
-        return to
-    if ship["gstin"] and bill["gstin"] and ship["gstin"] != bill["gstin"]:
-        return STATE_NAME.get(bill["state_code"], "")
-    names = {" ".join(x["name"].split()).casefold() for x in (bill, ship)} - {""}
-    same = len(names) < 2 and (ship["gstin"] in ("", bill["gstin"]))
-    return to if same else ""
+    codes = [x["hsn_sac"] for x in quote["lines"] if x["kind"] == "item"]
+    place = quote_tax.place_of_supply(quote["bill_to"], quote["ship_to"], codes)
+    return STATE_NAME.get(place or "", "")
 
 
 def _seller(details: Mapping[str, Any]) -> dict[str, str]:
