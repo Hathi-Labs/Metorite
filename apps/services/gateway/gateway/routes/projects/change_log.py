@@ -77,7 +77,7 @@ TASK_FIELDS: dict[str, tuple[str, str]] = {
     "project_id": ("Project", "moved the task"),
     "status_id": ("Status", "changed the status"),
     "type_id": ("Type", "changed the type"),
-    "importance": ("Important", "changed if the task is important"),
+    "importance": ("Important", "changed whether the task is important"),
     "leveraged": ("High leverage", "changed the leverage"),
     "estimate_mins": ("Estimate", "changed the estimate"),
     "start_date": ("Start date", "changed the start date"),
@@ -317,9 +317,11 @@ def _changes(row: Any, kind: str, names: dict[str, str],
     if row.entity != kind or row.action != "change":
         return []
     old, new = _side(row.before), _side(row.after)
-    return [{"label": label, "old": _said(kind, f, old.get(f), names, known),
-             "new": _said(kind, f, new.get(f), names, known)}
+    said = [(f, label, _said(kind, f, old.get(f), names, known), _said(kind, f, new.get(f), names, known))
             for f, (label, _) in _fields(kind).items() if f in old or f in new]
+    # A stored 3 and a stored 2 both read "Yes", so that is no change to a person.
+    return [{"label": label, "old": a, "new": b}
+            for f, label, a, b in said if f != "importance" or a != b]
 
 
 def _people(row: Any, kind: str) -> list[str]:

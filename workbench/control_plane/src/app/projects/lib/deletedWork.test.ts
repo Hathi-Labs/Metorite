@@ -66,7 +66,8 @@ describe("the words of a row", () => {
     expect(deletedLine(row({ deleted_with: "Yard" }), NOW, "UTC")).toMatch(/ · with its project$/);
   });
   it("read a time and a day, and leave a title alone", () => {
-    expect(valueWords("Due date", "2027-01-15T18:30:00+00:00", NOW, "UTC")).toBe("15 January 2027 at 18:30");
+    expect(valueWords("Due date", "2027-01-15T06:30:00+00:00", NOW, "Asia/Kolkata")).toBe("15 January 2027");
+    expect(valueWords("Completed", "2026-12-15T18:30:00+00:00", NOW, "UTC")).toBe("15 December at 18:30");
     expect(valueWords("Start date", "2026-12-15", NOW, "America/New_York")).toBe("15 December");
     expect(valueWords("Title", "2027-01-15", NOW, "UTC")).toBe("2027-01-15");
     expect(valueWords("Created", "soon", NOW, "UTC")).toBe("soon");

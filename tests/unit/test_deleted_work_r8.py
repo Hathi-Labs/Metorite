@@ -143,6 +143,14 @@ def test_1_a_value_reads_as_a_person_reads_it(field, value, said) -> None:
     assert _c()._said("task", field, value, {}, {}) == said
 
 
+@pytest.mark.parametrize(("old", "new", "said"), [(3, 2, []), (2, 0, [("Yes", "No")])])
+def test_1_a_change_that_a_person_cannot_see_has_no_values(old, new, said) -> None:
+    """Mutation: show a change of the stored number as "Yes" to "Yes"."""
+    row = SimpleNamespace(entity="task", action="change",
+                          before={"importance": old}, after={"importance": new})
+    assert [(c["old"], c["new"]) for c in _c()._changes(row, "task", {}, {})] == said
+
+
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_deleted_work_r8.py" in r8_lists.must_run()
 

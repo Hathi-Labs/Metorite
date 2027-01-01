@@ -129,7 +129,10 @@ export function valueWords(label: string, value: string, now: Date = new Date(),
   if (!TIMES.has(label)) return value;
   // A plain day is the same day for each reader, so the zone of the reader is out.
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return historyDay(value, now, "UTC") ?? value;
-  return Number.isNaN(Date.parse(value)) ? value : historyTime(value, now, timeZone);
+  if (Number.isNaN(Date.parse(value))) return value;
+  // The due date is a day on each task. The store holds it as noon of that day.
+  if (label === "Due date") return historyDay(value, now, timeZone) ?? value;
+  return historyTime(value, now, timeZone);
 }
 
 /** The name of a row. A name can be empty in an old row. */

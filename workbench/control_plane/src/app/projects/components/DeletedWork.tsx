@@ -12,8 +12,9 @@
  * changes are the list of `ProjectHistory.tsx`, so both screens draw one row.
  */
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { MarkdownBody } from "@/components/MarkdownMessage";
 import { useViewMode } from "@/components/ViewModeProvider";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -43,6 +44,8 @@ import {
   NO_FILTERS,
   valueWords,
 } from "../lib/deletedWork";
+import { keepLineBreaks } from "../lib/inlineUploads";
+import { useOlderFocus } from "../lib/useOlderFocus";
 import { HistoryView } from "./ProjectHistory";
 import SheetButton from "./SheetButton";
 
@@ -71,25 +74,33 @@ interface More<T> {
 /** "Show more" of a list: the older pages, and the state of the button. */
 function useOlder<T>(of: string, first: string | null, read: (before: string) => Promise<{ rows: T[]; next: string | null }>) {
   const [more, setMore] = useState<More<T> | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // The state of the button names its query, so a slow or failed read of an old
+  // query shows nothing on the new one.
+  const [state, setState] = useState<{ of: string; is: "busy" | "failed" } | null>(null);
+  const latest = useRef(0);
+  const is = state?.of === of ? state.is : null;
   // A new query or a new first page drops the older pages, so no row is missing.
   const held = more && more.of === of ? more : null;
   const next = held ? held.next : first;
   const load = async () => {
-    if (!next || busy) return;
-    setBusy(true);
-    setFailed(false);
+    if (!next || is === "busy") return;
+    const mine = ++latest.current;
+    setState({ of, is: "busy" });
     try {
       const page = await read(next);
+      if (mine !== latest.current) return;
       setMore({ of, rows: [...(held?.rows ?? []), ...page.rows], next: page.next });
+      setState(null);
     } catch {
-      setFailed(true);
-    } finally {
-      setBusy(false);
+      if (mine === latest.current) setState({ of, is: "failed" });
     }
   };
-  return { rows: held?.rows ?? [], onMore: next ? () => void load() : undefined, busy, failed };
+  return {
+    rows: held?.rows ?? [],
+    onMore: next ? () => void load() : undefined,
+    busy: is === "busy",
+    failed: is === "failed",
+  };
 }
 
 function Failed({ onRetry, old = false }: { onRetry: () => void; old?: boolean }) {
@@ -128,6 +139,7 @@ export function DeletedListView({
   loadingMore?: boolean;
   moreFailed?: boolean;
 }) {
+  const { list, bar } = useOlderFocus<HTMLUListElement>(loadingMore, rows?.length ?? 0, "button");
   if (refused) {
     return (
       <p data-deleted-refused className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
@@ -145,7 +157,7 @@ export function DeletedListView({
         </p>
       ) : null}
       {rows && rows.length > 0 ? (
-        <ul className="divide-y divide-border/60" aria-label="Deleted work, newest first">
+        <ul ref={list} className="divide-y divide-border/60" aria-label="Deleted work, newest first">
           {rows.map((row) => (
             <li key={`${row.kind}:${row.id}:${row.deleted_at}`}>
               <button
@@ -168,7 +180,7 @@ export function DeletedListView({
         </ul>
       ) : null}
       {onMore ? (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
+        <div ref={bar} className="flex flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
           <Button size="sm" variant="secondary" loading={loadingMore} onClick={onMore}>
             {moreFailed ? "Try again" : "Show more"}
           </Button>
@@ -192,7 +204,16 @@ export function DeletedItemView({ item }: { item: DeletedItem }) {
         {item.fields.map((field) => (
           <div key={field.label} className="contents">
             <dt className="text-xs text-muted-foreground sm:pt-0.5">{field.label}</dt>
-            <dd className="min-w-0 whitespace-pre-wrap break-words text-foreground">{valueWords(field.label, field.value)}</dd>
+            {field.label === "Description" ? (
+              // The task draws its description as Markdown, so this does too.
+              <dd className="min-w-0 break-words text-foreground">
+                <MarkdownBody content={keepLineBreaks(field.value)} plainEmails />
+              </dd>
+            ) : (
+              <dd className="min-w-0 whitespace-pre-wrap break-words text-foreground">
+                {valueWords(field.label, field.value)}
+              </dd>
+            )}
           </div>
         ))}
       </dl>
