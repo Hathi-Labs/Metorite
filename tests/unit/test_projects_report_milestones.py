@@ -308,6 +308,19 @@ def test_the_text_holds_each_row_and_the_card_says_what_it_cuts() -> None:
     assert table["rows"][50]["cells"] == ["And 10 more rows.", "", "", ""]
 
 
+def test_the_kept_report_keeps_the_lines_of_the_server_beside_twenty_rows() -> None:
+    """A line of the server is no row, so the page of 20 neither cuts it nor
+    counts it. Each row that the server sent is there."""
+    body = _body()
+    holds = body["sections"]["milestones"]["holds_up"]
+    holds["rows"] = [{**holds["rows"][0], "title": f"Task {i}"} for i in range(20)]
+    holds["lines"] = ["And 1 task more.", "1 open task that you cannot see also holds it up."]
+    part = next(s for s in views._report_spec(body)["sections"]
+                if s["heading"] == "What holds it up")
+    assert [r[0] for r in part["visual"]["rows"]] == [f"Task {i}" for i in range(20)]
+    assert part["text"] == "And 1 task more. 1 open task that you cannot see also holds it up."
+
+
 def test_the_chat_says_one_line_for_a_project_with_no_milestone() -> None:
     lines = _report_section("milestones", am._empty(am.NO_MILESTONE_LINE))
     assert lines == ["milestones:", f"  answer: {data(am.NO_MILESTONE_LINE)}"]

@@ -35,6 +35,35 @@ export interface PlanAxis {
   marks: Record<string, LaneMark | null>;
 }
 
+/** One box of month names. `share` is the room of a name, in percent of the box. */
+export interface MonthBox {
+  at: number;
+  room: number;
+  names: { key: string; label: string; share: number }[];
+}
+
+/**
+ * The boxes of the month names: one for each name, and one for the last two.
+ * So the last name can move left into the free room of the name before it.
+ */
+export function monthBoxes(months: PlanAxis["months"]): MonthBox[] {
+  const cut = Math.max(months.length - 2, 0);
+  const box = (own: PlanAxis["months"]): MonthBox => {
+    const room = own.reduce((sum, m) => sum + m.room, 0);
+    return {
+      at: own[0].at,
+      room: Math.round(room * 100) / 100,
+      names: own.map(({ key, label, room: one }) => ({
+        key,
+        label,
+        share: Math.round((one / room) * 10_000) / 100,
+      })),
+    };
+  };
+  const last = months.slice(cut);
+  return [...months.slice(0, cut).map((m) => box([m])), ...(last.length ? [box(last)] : [])];
+}
+
 /** The middle of a day, in percent of the axis. */
 function share(day: string, range: TimelineRange): number {
   const middle = dayPx(day, range) + range.pxPerDay / 2;

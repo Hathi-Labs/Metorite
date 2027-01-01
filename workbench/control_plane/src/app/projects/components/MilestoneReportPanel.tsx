@@ -22,7 +22,7 @@ import { milestoneStateAccent } from "@/lib/statusAccent";
 
 import type { MilestoneReport } from "../lib/api";
 import { taskDeepLink } from "../lib/card";
-import { type LaneMark, type PlanAxis, planAxis } from "../lib/milestoneLanes";
+import { type LaneMark, monthBoxes, type PlanAxis, planAxis } from "../lib/milestoneLanes";
 import { progressPercent } from "../lib/planView";
 import { Bar, OpenTaskContext, usePanelTable } from "./AnalyticsPanels";
 import { MilestoneName } from "./MilestoneHeading";
@@ -175,17 +175,27 @@ function Plan({ data, onOpen }: { data: MilestoneReport; onOpen: (id: string) =>
               >
                 Today
               </span>
-              {/* A name that does not fit in its room wraps to a second line,
-                  and the box shows one line. So a long name is left out whole. */}
-              {axis.months.map((m) => (
+              {/* A name that does not fit in its box wraps to a second line, and
+                  the box shows one line. So a long name is left out whole. The
+                  last two names share a box: the last one starts at its month,
+                  and it moves left when the chart ends before the name does. */}
+              {monthBoxes(axis.months).map((box) => (
                 <span
-                  key={m.key}
+                  key={box.names[0].key}
                   className="absolute bottom-1 flex h-4 flex-wrap overflow-hidden"
-                  style={{ left: `${m.at}%`, width: `${m.room}%` }}
+                  style={{ left: `${box.at}%`, width: `${box.room}%` }}
                   data-month
                 >
                   <span className="h-4 w-px" />
-                  <span className="whitespace-nowrap">{m.label}</span>
+                  {box.names.map((name, i) => (
+                    <span
+                      key={name.key}
+                      className={`whitespace-nowrap ${i === 0 ? "pr-1" : "ml-auto"}`}
+                      style={i === 0 ? undefined : { minWidth: `${name.share}%` }}
+                    >
+                      {name.label}
+                    </span>
+                  ))}
                 </span>
               ))}
             </div>

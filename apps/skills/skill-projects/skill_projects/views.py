@@ -34,7 +34,7 @@ from acb_common.paging import paged
 
 from skill_projects.client import GatewayRefusal, data, get, post, request, uuid_of
 from skill_projects.milestone_report import SECTION as MILESTONES
-from skill_projects.milestone_report import plan_tables
+from skill_projects.milestone_report import plan_tables, table_lines
 from skill_projects.priority import change_view, level_label
 from skill_projects.reads import (
     _MISSING,
@@ -841,13 +841,16 @@ def _report_table(
     """The card's table of one section as a table visual, its notes, and the
     line that says when the table shows only part of the rows.
 
-    A note row of the card (the hidden-people line, the HR hint) becomes a
+    A note row of the card (the hidden-people line, the HR hint, a line of the
+    milestones section) becomes a
     line of text, because each is code's own words. Every other cell stays a
     cell: a project name, a task title or a sentence that a member wrote is
     text in a cell, so no markdown-lite check reads it."""
     if not table:
         return None, [], ""
     known = set(_report_card_notes(name, section))
+    if name == MILESTONES:
+        known.update(table_lines(section))
     if name == "pulse" and (line := hidden_people_line(section)):
         known.add(line)
     hint = (REPORT_CARD_SECTIONS.get(name) or {}).get("hr_hint")

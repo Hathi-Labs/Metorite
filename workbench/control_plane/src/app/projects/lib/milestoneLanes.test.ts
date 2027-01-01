@@ -1,7 +1,7 @@
 /** WS-39 EM-13a: the date axis of the plan (`projects_reports.md` §6.9). */
 import { describe, expect, it } from "vitest";
 
-import { planAxis } from "./milestoneLanes";
+import { monthBoxes, planAxis } from "./milestoneLanes";
 
 const row = (id: string, due_on: string | null, first_on: string | null = null) => ({
   id,
@@ -30,6 +30,20 @@ describe("planAxis", () => {
       expect(m.at + m.room).toBeCloseTo(end, 1);
     });
     expect(months.at(-1)!.at + months.at(-1)!.room).toBeLessThanOrEqual(100.01);
+  });
+
+  it("puts the last two names in one box, so the last one can move left", () => {
+    const { months } = planAxis([row("a", "2026-12-04"), row("c", "2027-03-02")], "2026-12-17");
+    const boxes = monthBoxes(months);
+    expect(boxes.flatMap((b) => b.names.map((n) => n.label))).toEqual(months.map((m) => m.label));
+    expect(boxes.map((b) => b.names.length)).toEqual([...months.slice(2).map(() => 1), 2]);
+    const last = boxes.at(-1)!;
+    // With free room, the last name starts at its own month.
+    const start = last.at + (last.room * (100 - last.names[1].share)) / 100;
+    expect(start).toBeCloseTo(months.at(-1)!.at, 1);
+    expect(last.at + last.room).toBeCloseTo(100, 1);
+    expect(monthBoxes(months.slice(0, 1))).toHaveLength(1);
+    expect(monthBoxes([])).toEqual([]);
   });
 
   it("keeps the word of a late date inside the chart", () => {

@@ -362,8 +362,9 @@ class _Facts(NamedTuple):
     states: dict[str, Any]
     today: date
     zone: Any
-    #: How many milestones have more than :data:`MAX_CHANGES` changes of a date.
-    cut: int = 0
+    #: True when a date has more than :data:`MAX_CHANGES` changes. The line says
+    #: no count, because a milestone that the reader cannot see can be one.
+    cut: bool = False
 
     def net(self, i: str) -> tuple[date, date] | None:
         """The first and the last day of the moves of the period, if they differ."""
@@ -440,8 +441,9 @@ async def _effort(
             f" {'is' if hidden == 1 else 'are'} not in these counts."] if hidden else []
     if total > MAX_EFFORT:
         return {"total": total, "hidden": hidden, "none": None, "rows": [], "lines": more,
-                "line": f"{total} tasks were finished. That is too many to sort by milestone"
-                        " here. Choose a shorter period."}
+                "line": f"{total} tasks{' that you can see' if hidden else ''} were finished."
+                        " That is too many to sort by milestone here."
+                        " Choose a shorter period."}
     tasks = [{"id": str(r.id), "parent_task_id": r.parent_task_id} for r in found if r.seen]
     await attach_milestone(db, vis, tasks, skip_cancelled=True)
     counts: dict[str, int] = {}
@@ -580,8 +582,8 @@ async def _changed(
     if hidden:
         lines.append(f"{_s(hidden, 'milestone')} that you cannot see also changed.")
     if facts.cut:
-        lines.append(f"The date of {_s(facts.cut, 'milestone')} changed more than"
-                     f" {MAX_CHANGES} times. The report does not show those moves.")
+        lines.append("The report does not show the moves of a date that changed"
+                     f" more than {MAX_CHANGES} times.")
     if not rows and not hidden and not facts.cut:
         lines.append("No milestone was met or moved in this period.")
     return {"rows": rows[:MAX_NAMED], "hidden": hidden, "lines": lines}
@@ -617,7 +619,7 @@ async def milestones_body(
         plan=plan, states=states, today=today, zone=zone,
         days={i: rollup._day_of(zone, r.due_at) if r.due_at else None for i, r in plan.items()},
         moves={i: moves_of(timeline.get(i, []), zone) for i in plan},
-        cut=len(many),
+        cut=bool(many),
     )
     marks = {i: Mark(r.title, (states[i] or {}).get("code"), facts.days[i], bool(r.seen))
              for i, r in plan.items()}

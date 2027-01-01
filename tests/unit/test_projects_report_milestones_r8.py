@@ -416,13 +416,29 @@ class TestTheReport:
             monkeypatch.setattr(analytics_milestones, "MAX_EFFORT", 1)
             got = await _section(call, w.alice, at.id)
             assert got["changed"] == {"rows": [], "hidden": 0, "lines": [
-                "The date of 1 milestone changed more than 1 times."
-                " The report does not show those moves."]}
+                "The report does not show the moves of a date that changed more than 1 times."]}
             assert got["milestones"][0]["first_on"] is None
             assert (got["effort"]["total"], got["effort"]["rows"]) == (2, [])
             assert got["effort"]["line"] == (
                 "2 tasks were finished. That is too many to sort by milestone here."
                 " Choose a shorter period.")
+
+            # A hidden milestone over the limit gives no number. BOB reads the
+            # line, and never that nothing moved. His total says whose it is.
+            dark = await _node(call, w.alice, "Dark", at.id)
+            secret, more = await _make(call, w, at, "Secret", _iso(9), {"s": None}, project=dark)
+            for day in (10, 11):
+                await _patch(call, w.alice, secret, due_at=_iso(day))
+            await _done(call, w, at.space, more["s"])
+            _only_alice(w, dark)
+            monkeypatch.setattr(analytics_milestones, "MAX_CHANGES", 1)
+            his = await _section(call, w.bob, at.id)
+            assert his["changed"]["lines"] == [
+                "1 milestone that you cannot see also changed.",
+                "The report does not show the moves of a date that changed more than 1 times."]
+            assert his["effort"]["line"].startswith("2 tasks that you can see were finished. ")
+            assert his["effort"]["lines"] == [
+                "1 more finished task that you cannot see is not in these counts."]
 
     async def test_the_subtree_setting_of_the_report_binds(self, w):
         async with _session(w) as call:
@@ -508,6 +524,9 @@ class TestTheReportOfBefore:
             edit = await call(w.alice, "POST", "/reports/preview", ask)
             assert edit.status_code == 200, edit.text
             assert _still(edit.json()["sections"]) == _still(old.json()["sections"])
+            for bad in ("abc", "urn:uuid:" + rid, rid + "\n"):
+                got = await call(w.alice, "POST", "/reports/preview", {**ask, "report_id": bad})
+                assert (got.status_code, got.json()["detail"]) == (404, "Report not found"), bad
             for user, code in ((w.bob, 403), (w.eve, 404)):
                 got = await call(user, "POST", "/reports/preview", ask)
                 assert got.status_code == code, got.text

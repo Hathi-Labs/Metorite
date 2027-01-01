@@ -870,6 +870,11 @@ closed was met on the day that its last task with no subtask closed. The day
 decides if the milestone is in the period. When the reader cannot see that last
 task, the row says "was met" and gives no date (§13.10.8 rule 5).
 
+A check has no date of its own here. So a milestone whose last check closes long
+after its last task still takes the day of that task. If that day is before the
+period, the answer counts the milestone as met and "What changed" does not show
+it. A person who closes the milestone gives it a day of its own.
+
 **The effort count.** It is the set of `finished`, less each milestone and each
 Goal that closed. So it can be smaller than the total of `finished`. A task
 under a cancelled milestone counts in "No milestone", because the plan holds no

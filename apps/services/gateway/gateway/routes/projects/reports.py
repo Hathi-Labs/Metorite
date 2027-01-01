@@ -83,6 +83,7 @@ from gateway.routes.projects.analytics_quality import quality_body
 from gateway.routes.projects.analytics_rebalance import rebalance_body
 from gateway.routes.projects.analytics_waiting import waiting_body
 from gateway.routes.projects.core import (
+    _PLAIN_UUID,
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     REPORTABLE_STATUSES,
@@ -624,7 +625,12 @@ async def _visible_report(
     that reason. So the author changes or deletes their report when the
     subject check now refuses them, or when the stored subject has a bad
     shape.
+
+    An id that is not a uuid names no report, so it is 404 too, as
+    `load_visible_project` answers. The database would refuse the cast.
     """
+    if not _PLAIN_UUID.fullmatch(report_id):
+        raise HTTPException(status_code=404, detail="Report not found")
     row = await require_row(db, "pm_reports", report_id, "Report")
     if row.project_id is not None:
         await load_visible_project(db, vis, str(row.project_id))

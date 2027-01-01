@@ -79,6 +79,12 @@ def plan_lines(section: dict[str, Any]) -> list[str]:
     return out
 
 
+def table_lines(section: dict[str, Any]) -> list[str]:
+    """The server's own lines of each part. In a table they are notes, and not
+    rows, so a page of the rows never cuts or counts them."""
+    return [line for _, _, _, lines in _parts(section) for line in lines]
+
+
 def plan_tables(section: dict[str, Any], rows_max: int) -> list[dict[str, Any]]:
     """The section as the tables of the card: the answer, then each part."""
     said = [_plain(section.get(k)) for k in ("answer", "summary") if section.get(k)]
@@ -98,4 +104,4 @@ def plan_tables(section: dict[str, Any], rows_max: int) -> list[dict[str, Any]]:
     return [t for t in out if t["rows"]]
 
 
-__all__ = ["SECTION", "plan_lines", "plan_tables"]
+__all__ = ["SECTION", "plan_lines", "plan_tables", "table_lines"]
