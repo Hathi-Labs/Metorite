@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { FOREMAN, filesBelow } from './helpers.mjs';
 import { filesWith } from './forge-helpers.mjs';
-import { FULL, NEW, ORG, PUBLIC, REPO, SCRIPTS, YES, bash, cli, each, facts, inner, withTools, world } from './server-helpers.mjs';
+import { FULL, NEW, ORG, PUBLIC, REPO, SCRIPTS, SRC, YES, bash, cli, each, facts, inner, withTools, world } from './server-helpers.mjs';
 import { saveConnection } from '../src/connection.mjs';
 import { publicKey, servers } from '../src/server.mjs';
 import { command } from '../src/serverscript.mjs';
@@ -241,6 +241,7 @@ test('each script that changes something takes the lock of the setup first', () 
     else assert.equal(at, -1, name);
   }
   assert.match(SCRIPTS.setup, /useradd [^\n]*\n  fact made yes\n/);
+  assert.match(fs.readFileSync(path.join(SRC, 'server.mjs'), 'utf8'), /\{ tty = false, minutes = 20, made/, 'the PC waits longer than the 900 seconds of the lock');
   assert.ok(!/BatchMode/.test(inner(SCRIPTS.contact)[0]), 'ssh may ask the person there');
   assert.ok(!/\btimeout\b/.test(inner(SCRIPTS.contact)[0].slice(inner(SCRIPTS.contact)[0].indexOf('has_key || exit 0'))), 'timeout would take the terminal away from ssh');
 });

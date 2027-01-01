@@ -181,10 +181,11 @@ export function reader(write, told = () => {}) {
 
 /**
  * Run a script there, and read its answer. The key of a fact of the ordinary user starts with `u_`.
+ * A script waits 15 minutes at most for the lock. So 20 minutes here, and no change comes after Foreman said that it stopped.
  * @param {Ctx} c @param {string} target @param {string} script @param {string[]} words @param {{tty?:boolean,minutes?:number,made?:()=>void}} [o]
  * @returns {Promise<{code:number|null,facts:Map<string,string>}>}
  */
-function read(c, target, script, words, { tty = false, minutes = 10, made = () => {} } = {}) {
+function read(c, target, script, words, { tty = false, minutes = 20, made = () => {} } = {}) {
   if (tty && !c.tty) throw new Error('That server asks for a password for sudo, so run this command yourself, in your own terminal.');
   const { command: program, prefix } = sshProgram(c);
   const args = [...prefix, ...sshArgs(target, command(script, words), tty)];
