@@ -42,6 +42,17 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
 * A15. ``account_queue._added_api``: answer False.
   ``test_r8_an_org_template_reads_as_a_list`` goes red.
 
+**CONN-3b, the three gaps that the verifier of CONN-3 found.**
+
+* A17. ``api_connections.app_reads``: list each class.
+  ``test_r8_the_catalog_names_the_reads_for_the_right_member_only`` goes red.
+* A18. ``api_connections._visible_op``: accept each class. The case "class, approved" of
+  ``test_r8_an_operation_that_changed_gets_no_request`` goes red.
+* A19. ``invoke._held_connection_read``: drop ``_api_open``, or ``connection_reads_on``.
+  ``test_r8_a_flag_that_goes_off_inside_the_call_closes_the_read`` goes red.
+* A20. ``viewer._open_reads``: open the save while ``API_CONNECTIONS_ORGS`` is off.
+  ``test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member`` goes red.
+
 Without the database every test here SKIPS. A skip is not a pass.
 """
 
@@ -148,6 +159,16 @@ async def _seed(org: str, *, by: str = ADA, scopes: tuple[str, ...] | None = Non
     async with tenant_session(org) as db:
         await store.save_credential(db, org, BOOKS, "integrations", made, connected_by=by,
                                     scopes=made.scopes)
+
+
+def _with_a_write(monkeypatch: Any) -> Any:
+    """Serve Zoho Books with one class B operation more, and give that template. Each
+    shipped template holds class A only, so a check of the class needs this one."""
+    books = api_templates.TEMPLATES["zoho_books"]
+    write = replace(books.op("list_invoices"), name="create_invoice", cls="B", method="POST")
+    made = replace(books, operations=(*books.operations, write))
+    monkeypatch.setattr(api_templates, "TEMPLATES", {**api_templates.TEMPLATES, "zoho_books": made})
+    return made
 
 
 def _manifest(mid: str, *, uses: str = USES, name: str = BOOKS, names: bool = True,
@@ -359,8 +380,11 @@ def test_r8_the_catalog_names_the_reads_for_the_right_member_only(world, monkeyp
             release_tenant(token)
         return {r["id"]: r for r in got["actions"] if r["source"] == "api"}
 
+    template = _with_a_write(monkeypatch)
+
     async def go() -> dict[str, Any]:
-        await _seed(w.a)
+        # The admin approved the write too, so only its class keeps it out.
+        await _seed(w.a, template=template)
         out: dict[str, Any] = {"ada": await rows(w.a, ADA), "org_b": await rows(w.b, YAN),
                                "no_manage": await rows(w.a, MEL, ("feature:studio",
                                                                   "integrations:use:*"))}
@@ -377,9 +401,9 @@ def test_r8_the_catalog_names_the_reads_for_the_right_member_only(world, monkeyp
     assert (row["class"], row["connection"], row["tool"]) == ("A", BOOKS, None)
     assert "page" in row["input_schema"]["properties"]
     assert {r["class"] for r in got["ada"].values()} == {"A"}
-    # No write operation of the template shows.
-    writes = {op.name for op in api_templates.TEMPLATES["zoho_books"].operations if op.cls != "A"}
-    assert not [i for i in got["ada"] if i.rsplit(".", 1)[1] in writes]
+    # Each read of the template shows, and its write does not.
+    assert {i.rsplit(".", 1)[1] for i in got["ada"]} == {
+        op.name for op in template.operations} - {"create_invoice"}
     for dark in ("org_b", "no_manage", "studio_connection_reads_orgs", "api_connections_orgs"):
         assert got[dark] == {}, dark
     assert USES not in got["clash"] and got["clash"]
@@ -400,6 +424,27 @@ def test_r8_a_name_of_a_workflow_tool_closes_the_read(world, monkeypatch) -> Non
     assert got["marked"][1]["code"] == "source_not_open"
     assert got["plain"][1]["code"] == "not_in_catalog"
     assert w.wire.sent == []
+
+
+@pytest.mark.parametrize("name", ["api_connections_orgs", "studio_connection_reads_orgs"])
+def test_r8_a_flag_that_goes_off_inside_the_call_closes_the_read(world, monkeypatch,
+                                                                 name: str) -> None:
+    """A19. The first check saw both flags on, and one goes off before the body is read.
+    The second check asks again, so nothing goes and no limit counts."""
+    w = world
+
+    async def off(_w: Any) -> None:
+        monkeypatch.setattr(get_settings(), name, "")
+
+    async def go() -> tuple[int, Any]:
+        pid = await _ready(w)
+        _before(monkeypatch, invoke, "_read_body", off, w)
+        return await _door(w.a, ADA, pid)
+
+    got = _run(w, go)
+    assert getattr(get_settings(), name) == "", "the flag went off inside the call"
+    assert (got[0], got[1]["code"]) == (403, "source_not_open"), got
+    assert w.wire.sent == [] and w.redis.data == {}
 
 
 # ── Another org, the grant, the version and the install ────────────────────
@@ -747,23 +792,33 @@ def _books(monkeypatch: Any, change: Callable[[Any], Any] | None) -> None:
 
 @pytest.mark.parametrize(("case", "code"), [
     ("gone", "connection_not_open"), ("class", "api_operations_changed"),
-    ("approval", "api_operations_changed")])
+    ("class, approved", "connection_not_open"), ("approval", "api_operations_changed")])
 def test_r8_an_operation_that_changed_gets_no_request(world, monkeypatch, case: str,
                                                       code: str) -> None:
+    """"class" stops at the approval of the operations, because a new write changes it. In
+    "class, approved" the row holds the hashes of the new template, so only the class stops
+    the read (A18)."""
     w = world
+
+    def hashes(ops: str, writes: str) -> None:
+        with w.p.admin_engine.begin() as c:
+            assert c.execute(text(
+                "UPDATE integration_connections SET provider_meta = provider_meta || "
+                "CAST(:m AS jsonb) WHERE provider = :p AND organization_id = CAST(:o AS uuid)"),
+                {"o": w.a, "p": BOOKS, "m": json.dumps({
+                    connect.META_OPS_HASH: ops, connect.META_WRITE_OPS_HASH: writes})},
+            ).rowcount == 1
 
     async def go() -> tuple[int, Any]:
         pid = await _ready(w)
         if case == "approval":
-            with w.p.admin_engine.begin() as c:
-                c.execute(text(
-                    "UPDATE integration_connections SET provider_meta = provider_meta || "
-                    "CAST(:m AS jsonb) WHERE provider = :p AND organization_id = CAST(:o AS uuid)"),
-                    {"o": w.a, "p": BOOKS, "m": json.dumps({
-                        connect.META_OPS_HASH: "0" * 64, connect.META_WRITE_OPS_HASH: "1" * 64})})
-        else:
-            _books(monkeypatch, None if case == "gone" else lambda op: replace(
-                op, cls="B", method="POST"))
+            hashes("0" * 64, "1" * 64)
+            return await _door(w.a, ADA, pid)
+        _books(monkeypatch, None if case == "gone" else lambda op: replace(
+            op, cls="B", method="POST"))
+        if case == "class, approved":
+            now = api_templates.TEMPLATES["zoho_books"]
+            hashes(connect.ops_hash(now), connect.write_ops_hash(now))
         return await _door(w.a, ADA, pid)
 
     got = _run(w, go)
@@ -1101,7 +1156,9 @@ def test_r8_the_mark_runs_no_write_and_a_form_view_reads_nothing(world, monkeypa
 
 
 def test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member(world, monkeypatch) -> None:
-    """A7. The copy rule of CONN-1 counts the read of an API."""
+    """A7 and A20. The copy rule of CONN-1 counts the read of an API. With the flag of the
+    API off, the app reads nothing more, and the save stays closed: a tab that is open can
+    still hold rows of the time before."""
     w = world
 
     async def go() -> dict[str, Any]:
@@ -1109,8 +1166,9 @@ def test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member(world, monkeypat
         out: dict[str, Any] = {}
         token = bind_tenant(w.a)
         try:
-            for value in ("*", ""):
-                monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", value)
+            for value, reads, api in (("on", "*", "*"), ("api off", "*", ""), ("off", "", "*")):
+                monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", reads)
+                monkeypatch.setattr(get_settings(), "api_connections_orgs", api)
                 async with tenant_session(w.a) as db:
                     app = await viewer.installed_app(db, viewer=ADA, app_id=pid)
                     # A later version that reads nothing. The tab of the old one stays open.
@@ -1123,7 +1181,8 @@ def test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member(world, monkeypat
         return out
 
     assert outside_reads(_manifest("x")).connections is True
-    assert _run(w, go) == {"*": (True, True), "": (False, False)}
+    assert _run(w, go) == {
+        "on": (True, True), "api off": (True, True), "off": (False, False)}
 
 
 def test_r8_an_app_with_a_tool_of_a_workflow_still_saves(world) -> None:

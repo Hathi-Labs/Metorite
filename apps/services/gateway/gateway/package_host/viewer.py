@@ -324,7 +324,11 @@ async def reads_outside(db: Any, app: InstalledApp) -> OutsideReads:
 
 
 def _open_reads(reads: OutsideReads) -> OutsideReads:
-    """*reads* with no connection read while the flag of CONN-1 leaves the bound org out."""
+    """*reads* with no connection read while the flag of CONN-1 leaves the bound org out.
+
+    CONN-3b: ``API_CONNECTIONS_ORGS`` changes nothing here, on purpose. With that flag off,
+    an app that names an API reads nothing more, and its save stays closed. The app could
+    read before the flag went off, and an open tab can still hold those rows."""
     if reads.connections and not connection_reads_on(current_tenant()):
         return replace(reads, connections=False)
     return reads

@@ -36,7 +36,7 @@ The auditor asked for six decisions. Each one takes the strict default.
 3. **An approved org install only.** This is rule 3 of CONN-1.
 4. **One egress seam.** The door calls `read_for`, and it copies no step of it. Fence: `tests/unit/test_api_call_egress.py`.
 5. **No text of the API in a refusal.** `upstream_error` holds words of the API. The door drops them, and it answers a fixed sentence. Each code of a failed API read starts with `api_`.
-6. **The no-save rule** of CONN-1 counts an API read too. An action counts only when a version names `api:<name>` under `connections`. A tool of a workflow has the same shape and no such name, so its app still saves. The page uses the same test.
+6. **The no-save rule** of CONN-1 counts an API read too. An action counts only when a version names `api:<name>` under `connections`. A tool of a workflow has the same shape and no such name, so its app still saves. The page uses the same test. The save stays closed while `API_CONNECTIONS_ORGS` is off and `STUDIO_CONNECTION_READS_ORGS` is on. Such an app reads nothing more, but an open tab can still hold rows of the time before.
 7. **The read mark.** With `connection=1`, the door runs an `mcp:` action or an `integration:<name>.<op>` action of an API. It runs nothing else. The page sends that read with `connection_reads` of CONN-1. With `API_CONNECTIONS_ORGS` off, the gateway refuses it.
 8. **A clash of names closes the read.** A workflow tool and an API operation can have one id. Then the catalog holds the tool only, and the door refuses the read.
 
@@ -49,6 +49,14 @@ A write. A `total` or a `summary` of an operation. A live read in a draft previe
 - The MCP edge reads its own env file, as in CONN-1. The guide needs both flags there too. A flip with `scripts/flag_flip.py` writes both there (CONN-3b).
 - A viewer with no grant and a connection that is gone give one sentence, because the seam gives one answer for both.
 - The queue of approvals says "account" or "key" from the template. It does not name the person who signed in.
+- `provider_label` drops `api:` for each caller, and not for an app only. So `api:acme` and `mcp:acme` both read "acme". The approval screen shows the kind beside the name (CONN-3b).
+
+## Two follow-ups of PR 5559 in the same pull request
+
+The review of CONN-1 (PR 5559) left two repairs, and CONN-3 carries them.
+
+1. **The order of the queue.** A row that an admin can approve comes first. The rows with no connection follow, so they never fill the page. Each part has the oldest publish first.
+2. **The sentence of a 503.** A code screen shows the sentence of the gateway for a 503 of a connection. Before, it said that the app is busy.
 
 ## FILES
 

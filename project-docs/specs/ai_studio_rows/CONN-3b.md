@@ -18,6 +18,12 @@ Five repairs of CONN-3, from its security review.
 4. The approval screen shows the kind beside the name of a connection.
 5. The approve of an API that the company added shows one warning.
 
+The verifier of CONN-3 found three more gaps, and this slice closes them with tests.
+
+6. The catalog test and the door test use a template with a write, so each holds the class.
+7. A flag that goes off inside one call closes that call.
+8. The save stays closed while `API_CONNECTIONS_ORGS` is off. Rule 6 of CONN-3 says why.
+
 ## The share of an app
 
 **The number is half of the share of one member.** `api_egress.app_budget` gives it, for all members of the app together. With a budget of 500 calls, all members spend 375, one member spends 250, and one app spends 125.
@@ -45,16 +51,17 @@ The review screen of an added API is API-8a S5 (task 4740), and it is not built.
 - `apps/services/gateway/gateway/connections/api_egress.py`, `connections/labels.py`
 - `apps/services/gateway/gateway/routes/api_connections.py`, `routes/studio/invoke.py`, `routes/studio/connection_read.py`
 - `apps/services/gateway/gateway/studio/account_queue.py`
-- `scripts/flag_flip.py`
+- `scripts/flag_flip.py`, and `deploy/gcp/parity/agent_edge.env` that `scripts/aroh_parity_snapshot.py --edge-only` writes
+- `apps/services/gateway/gateway/package_host/viewer.py` (a docstring only)
 - `workbench/control_plane/src/lib/studio/realDoor.ts`, `approvalsModel.ts`
 - `workbench/control_plane/src/app/studio/approvals/ApprovalDetail.tsx`
 
 ## VERIFY
 
-- `uv run pytest tests/unit/test_studio_api_reads.py tests/unit/test_flag_flip.py tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py`
+- `uv run pytest tests/unit/test_studio_api_reads.py tests/unit/test_flag_flip.py tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py tests/unit/test_aroh_metorite_parity.py`
 - `uv run pytest tests/unit/test_studio_api_reads_r8.py` on a real Postgres, with 0 skips
 - `npx vitest run src/lib/studio src/app/studio` in `workbench/control_plane`
 
 ## Done when
 
-An app that loops ends its own reads only. Each of the five points has a test that fails without the change.
+An app that loops ends its own reads only. Each of the eight points has a test that fails without the change.
