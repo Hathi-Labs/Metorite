@@ -690,7 +690,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
     setReplyArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
   };
   const drop = useFileDrop({
-    enabled: replyMode !== null && !sending,
+    enabled: replyMode !== null && !frozen,
     guardWindow: replyMode !== null,
     reference: { read: () => readRef(), onRef: attachReplyRef },
     onFiles: (f) => void addReplyFiles(f),
@@ -2071,10 +2071,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
                       {a.filename}
                     </span>
                     <button
-                      onClick={() =>
-                        setReplyAttachments((prev) => prev.filter((_, j) => j !== i))
-                      }
-                      className="hover:text-foreground"
+                      onClick={() => {
+                        if (!filesLocked()) setReplyAttachments((prev) => prev.filter((_, j) => j !== i));
+                      }}
+                      disabled={frozen}
+                      className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Remove attachment"
                     >
                       <AppIcon name="X" size={10} />
@@ -2090,10 +2091,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
                     <AppIcon name="Paperclip" size={10} />
                     <span className="truncate max-w-[140px]">{a.name || a.path}</span>
                     <button
-                      onClick={() =>
-                        setReplyArtifacts((prev) => prev.filter((_, j) => j !== i))
-                      }
-                      className="hover:text-foreground"
+                      onClick={() => {
+                        if (!filesLocked()) setReplyArtifacts((prev) => prev.filter((_, j) => j !== i));
+                      }}
+                      disabled={frozen}
+                      className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Remove attachment"
                     >
                       <AppIcon name="X" size={10} />

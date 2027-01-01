@@ -1045,8 +1045,9 @@ export function DraftCard({
               <span className="truncate max-w-[160px]" title={a.filename}>{a.filename}</span>
               <span>{fileSizeText(Math.floor((a.contentB64.length * 3) / 4))}</span>
               <button
-                onClick={() => { dirty.current = true; setAttachments((prev) => prev.filter((_, j) => j !== i)); }}
-                className="hover:text-foreground"
+                onClick={() => { if (sendingRef.current) return; dirty.current = true; setAttachments((prev) => prev.filter((_, j) => j !== i)); }}
+                disabled={sending}
+                className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                 title="Remove attachment"
               >
                 <AppIcon name="X" size={10} />
@@ -1062,8 +1063,9 @@ export function DraftCard({
               <AppIcon name="Paperclip" size={10} />
               <span className="truncate max-w-[160px]">{a.name || a.path}</span>
               <button
-                onClick={() => { dirty.current = true; setArtifacts((prev) => prev.filter((_, j) => j !== i)); }}
-                className="hover:text-foreground"
+                onClick={() => { if (sendingRef.current) return; dirty.current = true; setArtifacts((prev) => prev.filter((_, j) => j !== i)); }}
+                disabled={sending}
+                className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                 title="Remove attachment"
               >
                 <AppIcon name="X" size={10} />

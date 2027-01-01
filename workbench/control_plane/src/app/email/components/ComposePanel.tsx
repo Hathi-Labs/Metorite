@@ -842,8 +842,9 @@ export function ComposePanel({
                   <Icon name="Paperclip" size={10} />
                   <span className="truncate max-w-[160px]" title={a.filename}>{a.filename}</span>
                   <button
-                    onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                    className="hover:text-foreground"
+                    onClick={() => { if (!filesLocked()) setAttachments((prev) => prev.filter((_, j) => j !== i)); }}
+                    disabled={sending}
+                    className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     title="Remove attachment"
                   >
                     <Icon name="X" size={10} />
@@ -859,8 +860,9 @@ export function ComposePanel({
                   <Icon name="Paperclip" size={10} />
                   <span className="truncate max-w-[160px]">{a.name || a.path}</span>
                   <button
-                    onClick={() => setArtifacts((prev) => prev.filter((_, j) => j !== i))}
-                    className="hover:text-foreground"
+                    onClick={() => { if (!filesLocked()) setArtifacts((prev) => prev.filter((_, j) => j !== i)); }}
+                    disabled={sending}
+                    className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     title="Remove attachment"
                   >
                     <Icon name="X" size={10} />

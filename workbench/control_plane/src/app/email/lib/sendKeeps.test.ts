@@ -100,6 +100,33 @@ const addEachWay = async (m: Mounted) => {
 /** If each file control is off. */
 const filesOff = (m: Mounted) => [m.one(isFileInput), m.one(isPicker)].map((p) => Boolean(p.disabled));
 const fileRows = (m: Mounted) => m.all((p) => p.title === "Remove attachment").length;
+/** Press each Remove button, as it stands, and say if each one is off. */
+const removeEach = async (m: Mounted) => {
+  const rows = m.all((p) => p.title === "Remove attachment");
+  const off = rows.map((p) => Boolean(p.disabled));
+  for (const p of rows) press(p);
+  await tick();
+  return off;
+};
+/** The Remove buttons of two files, during a send that runs and after it fails. */
+const removeInSend = async (m: Mounted, fail: () => void) => {
+  expect(fileRows(m)).toBe(2);
+  expect(await removeEach(m)).toEqual([true, true]);
+  expect(fileRows(m)).toBe(2);
+  server.refuseSend();
+  fail();
+  await tick();
+  expect(shown(m)).toContain("The send failed");
+  expect(fileRows(m)).toBe(2);
+  expect((await removeEach(m))[0]).toBe(false);
+  expect(fileRows(m)).toBeLessThan(2);
+};
+/** One file of the computer, and one of AI files. */
+const addTwo = async (m: Mounted) => {
+  (m.one(isFileInput).onChange as Call)({ target: { files: [aFile()], value: "" } });
+  pick(m, "anna.pdf");
+  await tick();
+};
 const chips = (m: Mounted) => m.all((p) => "attachedPaths" in p).length;
 /** The file controls during a send that runs, and after it fails. */
 const filesInSend = async (m: Mounted, fail: () => void) => {
@@ -452,6 +479,36 @@ describe("the inline reply, while it sends", () => {
   it("has its file controls off, and on again after a failure", async () => {
     const m = await pane(one);
     await filesInSend(m, await sendInSave(m));
+  });
+
+  it("has its Remove buttons off, and on again after a failure", async () => {
+    const m = await pane(one);
+    await start("reply");
+    write(m, "Words for Anna");
+    await addTwo(m);
+    const release = server.slowSaves();
+    press(m.one(isSend));
+    await tick();
+    await removeInSend(m, release);
+  });
+
+  it("leaves the drop and the paste of the next reply on", async () => {
+    const m = await pane(one);
+    const release = await sendInSave(m);
+    m.update({ email: two });
+    await tick();
+    await start("reply");
+    const file = aFile();
+    const data = { types: ["Files"], files: [file], items: [], getData: () => "" };
+    const event = { dataTransfer: data, clipboardData: data, preventDefault: () => {} };
+    (m.one((p) => typeof p.onDrop === "function").onDrop as Call)(event);
+    await tick();
+    expect(fileRows(m)).toBe(1);
+    (m.one(isText).onPaste as Call)(event);
+    await tick();
+    expect(fileRows(m)).toBe(2);
+    release();
+    await tick();
   });
 
   it("leaves the file controls of the next reply on", async () => {
@@ -818,6 +875,16 @@ describe("the file controls of the full composer", () => {
     const { m, release } = await newInSave();
     await filesInSend(m, release);
   });
+
+  it("have the Remove buttons off too", async () => {
+    const m = show(Page, {});
+    await compose("anna", "Words for Anna");
+    await addTwo(m);
+    const release = server.slowSaves();
+    press(m.one(isNewSend));
+    await tick();
+    await removeInSend(m, release);
+  });
 });
 
 describe("the full composer, after a send that failed", () => {
@@ -933,6 +1000,18 @@ describe("the draft card", () => {
     press(card.one(says("Send")));
     await tick();
     await filesInSend(card, release);
+  });
+
+  it("has its Remove buttons off while it sends, and on again after a failure", async () => {
+    const d = stored("d-anna", "t-1", "anna", "First words", []);
+    server.drafts.set(d.id, d);
+    const card = show(DraftCard, { draft: draftMail(d) });
+    await tick();
+    await addTwo(card);
+    const release = server.slowSaves();
+    press(card.one(says("Send")));
+    await tick();
+    await removeInSend(card, release);
   });
 
   it("holds its draft, and no reply continues it", async () => {
