@@ -1331,8 +1331,10 @@ _REPLY_EXCERPT_MAX = 1200
 
 
 def _clip_line(value: Any, limit: int = _REPLY_FIELD_MAX) -> str:
-    """One line of the form, cut at a word with an ellipsis (:func:`clip_words`)."""
-    return clip_words(" ".join(str(value or "").split()), limit)
+    """One line of the form, cut at a word with an ellipsis (:func:`clip_words`).
+    The card draws it and no answer sends it back, so a hidden character shows
+    as its sign (:func:`_card_seen`, task 7477)."""
+    return clip_words(" ".join(_card_seen(value).split()), limit)
 
 
 #: The longest address the form takes. A longer one is refused, never cut.
@@ -1345,6 +1347,7 @@ def _clean_recipients(value: Any) -> dict[str, list[str]]:
     full. A list that is too long, or an address that is too long, raises
     ``ValueError`` before any card is drawn. ``bcc`` (§21.15) is the Bcc
     that the gateway recorded for the card, and it shows apart."""
+    from acb_skills.hidden_text import holds_hidden
     from acb_skills.reply_card import MAX_REPLY_RECIPIENTS
 
     v = value if isinstance(value, dict) else {}
@@ -1356,6 +1359,10 @@ def _clean_recipients(value: Any) -> dict[str, list[str]]:
         clean = [" ".join(str(a or "").split()) for a in items]
         if any(len(a) > _REPLY_ADDRESS_MAX for a in clean):
             raise ValueError("a reply form names an address that is too long")
+        if any(holds_hidden(a) for a in clean):
+            # Task 7477: the answer sends each address back, so the card can show
+            # no sign in its place. An address with a hidden character shows no card.
+            raise ValueError("a reply form names an address with a hidden character")
         out[name] = [a for a in clean if a]
     if not out["bcc"]:
         # A card with no Bcc is exactly as before (§21.15).
@@ -1408,7 +1415,7 @@ def clean_reply_form(form: dict | None) -> dict | None:
             "from": _clip_line(original.get("from")),
             "subject": _clip_line(original.get("subject")),
             "received": _clip_line(original.get("received"), 64),
-            "excerpt": str(original.get("excerpt") or "").strip()[:_REPLY_EXCERPT_MAX],
+            "excerpt": _card_seen(original.get("excerpt")).strip()[:_REPLY_EXCERPT_MAX],
         },
         "recipients": {"reply": reply, "reply_all": reply_all},
         "reply_all": form.get("reply_all") is True,
@@ -1465,6 +1472,7 @@ def _clean_new_mail_form(form: dict) -> dict:
         MAX_SUBJECT,
         NEW_MAIL_KIND,
         clean_reply_body,
+        has_hidden_text,
     )
 
     recipients = form.get("recipients") if isinstance(form.get("recipients"), dict) else {}
@@ -1475,6 +1483,9 @@ def _clean_new_mail_form(form: dict) -> dict:
     subject = subject if isinstance(subject, str) else ""
     if len(subject) > MAX_SUBJECT or any(ch in subject for ch in "\r\n\u2028\u2029"):
         raise ValueError("a new-mail subject shows whole on one line")
+    if has_hidden_text(subject):
+        # The rule of the gateway (``held_card._clean_subject``), at the card too.
+        raise ValueError("a new-mail subject holds no hidden character")
     notices = form.get("notices") if isinstance(form.get("notices"), list) else []
     if len(notices) > 4:
         raise ValueError("a new-mail form has at most four notices")
@@ -1492,7 +1503,7 @@ def _clean_new_mail_form(form: dict) -> dict:
         raise ValueError("a new mail is too long for the card")
     # The note holds the warnings that did not fit as notices (a look-alike
     # domain). It is never cut, so no warning loses its end (fix round 1, P3).
-    note = " ".join(str(form.get("note") or "").split())
+    note = " ".join(_card_seen(form.get("note")).split())
     if len(note) > _NEW_MAIL_NOTE_MAX:
         raise ValueError("a new-mail note is too long for the card")
     out: dict = {
@@ -1722,7 +1733,7 @@ def _draft_id(value: Any) -> str:
 def _whole_line(value: Any) -> str:
     """One notice line, whole. A line that does not fit is a programming error
     of the calling tool, because a cut line could hide an address."""
-    line = " ".join(str(value or "").split())
+    line = " ".join(_card_seen(value).split())
     if len(line) > 1000:
         raise ValueError("a reply form notice is too long")
     return line
@@ -3723,7 +3734,10 @@ async def request_confirmation(
         if plan is not None:
             # STU-CF-R2: the sections of a Studio plan card (``studio_plan_card``). The text stays
             # in ``context``, for a client that does not read ``plan``.
-            value["plan"] = plan
+            # Nothing sends it back, so a hidden character shows as its sign.
+            from acb_skills.hidden_text import hidden_marked_deep
+
+            value["plan"] = hidden_marked_deep(plan)
         return {"type": "CUSTOM", "name": "confirmation_requested", "value": value}
 
     _replied: list[ReplyAnswer] = []
