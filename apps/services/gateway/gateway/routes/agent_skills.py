@@ -42,9 +42,9 @@ from sqlalchemy import text
 # member's request, where `get_current_user` bound the tenant from the identity,
 # so the ambient `tenant_session()` is the right seam. The block is ONE
 # transaction and COMMITS ON EXIT: a `commit()` inside it ends the transaction and
-# drops the bind (`SET LOCAL`), and the next read then fails (the unset setting
-# reads as an empty string, which is not a uuid). So each handler reads its answer
-# INSIDE the block. Fence: `tests/unit/test_agent_skills_per_org_r8.py`.
+# drops the bind (`SET LOCAL`). The next read then matches no row, with no error,
+# and the PUT would answer that no family is off. So each handler reads its answer
+# INSIDE the block, and never commits there. Fence: `tests/unit/test_agent_skills_per_org_r8.py`.
 #
 # Task 3861 (migration 934): the key starts with the organization, so two orgs
 # can hold one family of one agent. Each statement names the bound org. A role

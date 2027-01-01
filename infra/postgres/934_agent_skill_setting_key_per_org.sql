@@ -86,7 +86,8 @@ BEGIN
     IF EXISTS (SELECT 1 FROM agent_skill_setting WHERE organization_id IS NULL) THEN
         RAISE EXCEPTION
             'agent_skill_setting has rows with no organization: refusing to '
-            're-key. Resolve them before the next run (task 3861).';
+            're-key. Delete these rows, or add the organization_id column by '
+            'hand and fill it, before the next run (task 3861).';
     END IF;
 
     IF old_pk IS NOT NULL THEN

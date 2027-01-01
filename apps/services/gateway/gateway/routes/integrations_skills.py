@@ -167,7 +167,7 @@ def _disabled_families_by_agent(
         return {}
     try:
         from acb_graph import tenant_session  # noqa: PLC0415
-        from gateway.routes.agent_skills import _BOUND_ORG  # noqa: PLC0415
+        from gateway.routes.agent_skills import _BOUND_ORG
         from sqlalchemy import text as _text  # noqa: PLC0415
         with tenant_session(organization_id) as s:
             rows = s.execute(

@@ -13,10 +13,10 @@ with two organizations. A hermetic fake would agree with any SQL it is handed.
 Mutations this suite catches (R7):
 
 * ``_tenant_session`` back to the unbound ``get_db()``: Postgres refuses every
-  insert (the row-level security policy), so all five tests fail;
+  insert (the row-level security policy), so the app-role tests fail;
 * an explicit ``db.commit()`` back in ``set_agent_skills``: the answer is read
-  after the commit has dropped the bind, so the read raises (an empty string is
-  not a uuid) and the first test fails.
+  after the commit has dropped the bind, so it holds no row and the first test
+  fails.
 
 Task 3861 (H-201f, migration 934): the key starts with the organization, so two
 organizations hold one family of one agent. One release carries the key, because
