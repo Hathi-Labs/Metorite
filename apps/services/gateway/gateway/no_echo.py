@@ -21,6 +21,7 @@ Put it on a route whose body holds private text: ``route_class=`` of a
 router, or ``route_class_override=`` of one ``add_api_route``.
 
 Users: ``routes/box_health.py`` (FLEET-8), ``routes/foreman_sync.py``,
+``routes/foreman_log.py`` (SRV-5a),
 ``routes/projects/guess.py`` (WS-64 PF-2) and each ``/whatsapp`` route (WS-20
 WA-C4a). Fences: ``tests/unit/test_projects_guess_body.py``,
 ``tests/unit/test_wa_reauth_r8.py`` and

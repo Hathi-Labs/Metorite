@@ -359,13 +359,19 @@ function isItem(v: unknown): v is NeedsItem {
  * through `fetchNeeds`, so one switch covers every reader, whichever of
  * them mounts first.
  */
-let carrier: (() => Promise<NeedsFeed | null>) | null = null;
+type Carrier = () => Promise<NeedsFeed | null>;
+let carrier: Carrier | null = null;
+/** Each mounted carrier. The newest one carries. My Day and the chat of an item can both be open (NDG-4). */
+const carriers: Carrier[] = [];
 
 /** Make `source` the carrier of the needs view. Returns the release. */
-export function carryNeeds(source: () => Promise<NeedsFeed | null>): () => void {
+export function carryNeeds(source: Carrier): () => void {
+  carriers.push(source);
   carrier = source;
   return () => {
-    if (carrier === source) carrier = null;
+    const at = carriers.indexOf(source);
+    if (at !== -1) carriers.splice(at, 1);
+    carrier = carriers.at(-1) ?? null;
   };
 }
 

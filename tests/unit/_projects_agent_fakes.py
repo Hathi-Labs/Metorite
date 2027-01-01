@@ -224,3 +224,15 @@ def approve(monkeypatch: Any) -> list[dict]:
 def deny(monkeypatch: Any) -> list[dict]:
     """The member declines. Returns the list of cards they were shown."""
     return _set_confirmation(monkeypatch, False)
+
+
+def served_project_routes() -> list[Any]:
+    """Each live route under ``/projects`` that the Projects manifest holds.
+
+    SRV-5a (task 7391): the read of the work log has its own router, because its
+    module imports the Projects package. The fences of the manifest walk it too.
+    """
+    from gateway.routes import foreman_log
+    from gateway.routes.projects import router
+
+    return [*router.routes, *foreman_log.read_router.routes]
