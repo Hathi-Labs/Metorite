@@ -13,7 +13,7 @@ Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 
 Slice 10g-4, the quotes in the chat, is built, dark, on 2026-12-31 (task 7297).
 Slice 10g-5, the next version and a copy, is built, dark, on 2026-12-31 (task 7298).
 Slice 10g-6a, the GST rate on each line, is built, dark, on 2027-01-01 (task 7507).
-Slice 10g-6c, the tax states that a quote keeps, is built, dark, on 2027-01-01 (task 7509).
+Slices 10g-6c and 10g-6d, the tax that a quote keeps and shows, are built, dark, on 2027-01-01 (tasks 7509 and 7510).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -1128,7 +1128,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-3. The GST rate and the HSN code of a product (task 7511). **Built, dark** | HIGH, R8, no migration | `CRM_QUOTES_ORGS` | The flip of 10g |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-5 and 10g-6a to 10g-6c built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-5 and 10g-6a to 10g-6d built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
@@ -1196,7 +1196,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **10f-3 (built 2027-01-01, task 7511, branch `product-gst-15dbf77e`, dark, no migration).** A member sets the GST rate and the HSN or SAC code of a product on the Products tab.
   - **The route.** `PATCH /crm/products/{id}` takes `updated_at` with `gst_rate`, `hsn_sac` or both. A null clears a field, and no rate is not the rate 0. A change of somebody else in between is 409 `product_changed`, with the product of now. The form then shows those values, and it keeps only what the member typed. Another id, and an id of another organization, is 404.
   - **Who.** Each member who can add a price can do it. A Mirror org gets 409, because Zoho owns its products.
-  - **The flag.** The card and the route are dark behind `CRM_QUOTES_ORGS`, because only a quote reads the two fields on a screen. The tab itself is live. One thing changes there with no flag: the product buttons wait while a save or an import runs.
+  - **The flag.** The card and the route are dark behind `CRM_QUOTES_ORGS`, because only a quote reads the two fields on a screen. The tab itself is live. One thing changes there with no flag: the product buttons wait while a save or an import runs, so a save never lands under another product.
   - **A quote that exists keeps its own rate and code.** A new quote takes the new ones, and so does "Use today's price".
   - **Old rates.** The list still has 12% and 28%, with the words "old rate", because some goods have them.
   - **Limits.** The chat has no tool for it yet. It shows no history of the changes. A member cannot add a product on the screen.
@@ -1234,7 +1234,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-6a | 7507 | A line keeps the GST rate of its product. No sum | HIGH, migration, R8 | ◐ built 2027-01-01 on branch `quote-rate-4a245644`, dark |
 | 10g-6b | 7508 | The tax rule alone, with 20 quotes counted by hand, and the cases that give no sum. After OI-6b-4 (task 7493) | HIGH (money) | ◐ built 2027-01-01 on branch `quote-tax-rule-81b10714`, dark |
 | 10g-6c | 7509 | The quote keeps the state of the seller and the place of supply, never the GSTIN of the seller. Flag `CRM_QUOTE_TAX_ORGS` | HIGH, migration, R8 | ◐ built 2027-01-01 on branch `quote-tax-place-d6e57c39`, dark |
-| 10g-6d | 7510 | The screen, the PDF, the chat and the CSV show one tax and one total | HIGH, R8 | 🔴 |
+| 10g-6d | 7510 | The screen, the PDF, the chat and the CSV show one tax and one total | HIGH, R8 | ◐ built 2027-01-01 on branch `quote-tax-show-3874b9d1`, dark |
 
 #### The number of a printed or sent version
 A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.
@@ -1380,24 +1380,37 @@ Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
   8. The screen names each rate (`components/recordQuotes.live.test.tsx`).
 
 #### 10g-6c, as built
-Task 7509, 2027-01-01. Migration 933. Dark behind `CRM_QUOTE_TAX_ORGS`. No screen and no PDF shows the sum before 10g-6d.
+Task 7509, 2027-01-01. Migration 933. Dark behind `CRM_QUOTE_TAX_ORGS`. It merges in one PR with 10g-6d, so no quote has a sum that its page does not show.
 
 - **What a quote keeps.** `tax_seller_state`, `tax_place_state`, `tax_off` and `tax_at` of `crm_quotes`. No column holds a tax, a total or the GSTIN that sells.
 - **When.** A create, a save, a next version and a copy each work the two states out again. The state that sells comes from the settings of that minute. The place comes from the addresses and the codes that the quote stores.
 - **⚠️ The mark `tax_at`.** The two states count only while `tax_at = updated_at`. Old code runs beside the new column during a deploy. It can save a new address and leave the old place. Its save moves `updated_at` alone, so the quote then has no sum.
 - **One caller of the rule.** `_tax_out` of `quotes.py` gives the key `tax` to the quote, the list and the draft. It holds `reason`, `rows`, `amount` and `total`. `quotes.csv` has the last two columns `tax` and `total`. A quote with no tax on record has no key `tax`.
-- **`reason`.** It is null with a sum, or one of the reasons of `work_out`. A null place does not say why, so 10g-6d must read the addresses of a quote for the detail.
+- **`reason`.** It is null with a sum, or one of the reasons of `work_out`. A null place does not say why, so the screen reads the addresses and the codes of the quote for the detail (`taxWhy`).
 - **The sum off.** A save takes `tax_off`. A save without it keeps the stored answer. The next version keeps it, because the buyer is the same. A copy does not.
 - **A fault of the settings** gives `no_seller`, and the quote still saves.
-- **The settings change later.** The quote keeps its tax. A download with another selling state, or with GST off, is 409 `quote_tax_changed`. The text says to save a draft again, or to make the next version. A quote with no sum downloads, because its page has no tax that could be wrong.
+- **The settings change later.** The quote keeps its tax. A download with another selling state, or with GST off, is 409 `quote_tax_changed`. The text says to save a draft again, or to make the next version. The screen has the button "Save the quote again". A quote with no sum downloads, because its page has no tax that could be wrong.
 - **The seen draft.** The key `tax` is part of `seen`. So a tax that changes between the card and the yes is 409 `quote_not_as_shown`.
-- **The flag.** Only a write reads it. A quote from before the flip gets its tax at its next save. After a flip back, a quote keeps its tax until its next save.
-- **For 10g-6d.** The PDF still works the place of supply out from the quote. Print the stored place beside a sum.
+- **The flag.** A write and a first download read it. A quote from before the flip gets its tax at its next save. After a flip back, a quote keeps its tax until its next save, and its first download is 409 until that save. A downloaded quote keeps its tax, because a customer can hold the page.
+- **Off the flag, two things are new.** `quotes.csv` has the two columns, and they are empty. A save takes `tax_off` and stores it.
 - **Fence:** `test_crm_quote_tax_r8.py` (R8).
 - **Verify with** the scratch databases up: `uv run pytest tests/unit/test_crm_quote_tax_r8.py tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_next_r8.py tests/unit/test_crm_quote_pdf_r8.py`.
 
+#### 10g-6d, as built
+Task 7510, 2027-01-01. It adds no flag. Each place draws the key `tax` of the gateway and works out nothing.
+
+- **The quote on the deal.** `QuoteTotals.tsx` draws the subtotal, each tax and the total, for a draft and for a downloaded quote. With no sum it says "Tax as applicable" and why (`taxWhy` of `lib/quotes.ts`). On a draft it also says what the member does about it.
+- **The tick.** "Work out the GST of this quote" is on a draft. Off is for an SEZ, or for reverse charge. It sends `tax_off`, and a save works the sum out.
+- **The list** shows the total and the words "with tax" beside it. With no sum it shows the subtotal alone.
+- **The next version and a copy** compare the two totals beside the two subtotals.
+- **The PDF** prints each tax as "CGST 9% on 4,720.64" and then the total, in bold. It prints the place of supply of that sum. With no sum it gives no reason, because a customer reads the page. The cap of the rows is 22: two taxes for each of ten rates, the subtotal and the total.
+- **The chat.** The read of the quotes and the card of a new quote give each tax and the total. ⚠️ A quote from the chat has no address, so it has no tax until a member adds one.
+- **⚠️ Before the flip.** An accountant checks the rule. The owner sees the captures of task 7510. Flip `ORG_DOCUMENT_DETAILS_ORGS` with this flag, because its help text promises the GST.
+- **Limits.** The name of a tax and the words of the page are English.
+- **Fences:** `test_crm_quote_document.py`, `test_crm_quote_tax_r8.py` (R8), `test_crm_quote_tools.py`, `quotes.test.ts`, `quoteStore.test.ts` and `recordQuotes.live.test.tsx`.
+
 #### The tax rule (10g-6b, as built)
-Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. Only the place of supply on the PDF uses it now. No screen shows a tax sum before 10g-6d.
+Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. `quotes.py` and `quote_document.py` call it.
 
 **The sum.** An amount is a whole number of paise, and a rate is basis points.
 1. Lines with the same rate make one group. Its value T is the sum of the rounded amounts of its lines.

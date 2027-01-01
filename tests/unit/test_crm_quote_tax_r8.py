@@ -10,7 +10,7 @@ rehearsal, through the real ``/crm`` router, with two organizations:
 2. A create, a save, a next version and a copy each work the two states out again.
 3. A change of the settings does not change the tax of a quote, and its download is 409.
 4. A save of old code, a failed read and a broken setting give no sum, and never a wrong one.
-5. The list, the quote, the draft and the copy have one total.
+5. The list, the quote, the draft, the copy and the PDF have one total.
 
 ⚠️ Without ``TENANT_LADDER_DATABASE_URL`` every test here SKIPS, and the run reads green.
 A skip is not a pass.
@@ -155,8 +155,20 @@ async def test_r8_a_flip_back_keeps_a_tax_until_the_next_save(tx, app_engine, mo
     monkeypatch.setattr(get_settings(), "crm_quote_tax_orgs", "", raising=False)
     member, path = _member(tx.org_a), f"/crm/quotes/{made['id']}"
     assert _taxes(await _ok(tx, member, "GET", path)) == IN_STATE
-    assert "tax" not in await _ok(tx, member, "PUT", path, _save(made))
-    assert _kept(tx, made["id"]) == (None, None, False, None)
+    # The flag is the way to stop a wrong rule, so no first page prints the sum.
+    await _no(tx, member, "POST", f"{path}/pdf", _seen(made), 409, "quote_tax_changed")
+    assert (await _ok(tx, member, "GET", path))["issued_at"] is None
+    saved = await _ok(tx, member, "PUT", path, _save(made))
+    assert "tax" not in saved and _kept(tx, made["id"]) == (None, None, False, None)
+    assert "Tax as applicable" in _text((await _pdf(tx, member, saved)).content)
+
+
+async def test_r8_a_downloaded_quote_keeps_its_page_after_a_flip_back(
+        tx, app_engine, monkeypatch) -> None:
+    member, made = _member(tx.org_a), await _one(tx, tx.org_a)
+    first = _text((await _pdf(tx, member, made)).content)
+    monkeypatch.setattr(get_settings(), "crm_quote_tax_orgs", "", raising=False)
+    assert "118.00" in first and _text((await _pdf(tx, member, made)).content) == first
 
 
 # ── 2. Each write works it out ──────────────────────────────────────────────
@@ -342,3 +354,9 @@ async def test_r8_each_answer_has_one_total(tx, app_engine) -> None:
     assert (rows[made["id"]]["tax"], rows[made["id"]]["total"]) == ("849.72", "5570.36")
     assert (rows[bare["id"]]["tax"], rows[bare["id"]]["total"]) == ("", "")
     assert [*rows[bare["id"]]][-2:] == ["tax", "total"], "a new column comes last"
+    page = _text((await _pdf(tx, member, made)).content)
+    for word in ("CGST 9% on 4,720.64", "SGST 9% on 4,720.64", "424.86", "Total (INR)", "5,570.36",
+                 "Place of supply", "Maharashtra"):
+        assert word in page, word
+    assert "Tax as applicable" not in page
+    assert "Tax as applicable" in _text((await _pdf(tx, member, bare)).content)

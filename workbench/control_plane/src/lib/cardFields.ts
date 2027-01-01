@@ -353,6 +353,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "timezone": { label: "Time zone" },
   "title": { label: "Title" },
   "to": { label: "To", kind: "task" },
+  "total with tax": { label: "Total with tax" },
   "type": { label: "Type", kind: "words" },
   "under": { label: "Under", kind: "project" },
   "undo": { label: "Undo" },

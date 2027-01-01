@@ -184,6 +184,32 @@ async def test_one_card_holds_the_numbers_of_the_crm_and_one_write_follows(monke
     assert "quote 2" in out and "INR 3,751.50" in out and "Nothing went to a customer" in out
 
 
+#: The tax that the CRM worked out (CRX 10g-6c), and one with no sum.
+TAXED = {"off": False, "reason": None, "amount": "675.28", "total": "4426.78", "rows": [
+    {"name": name, "rate": "9", "value": "3751.50", "amount": "337.64"} for name in ("CGST", "SGST")]}
+NO_SUM = {"off": False, "reason": "no_place", "amount": None, "total": None, "rows": []}
+
+
+async def test_the_read_and_the_card_give_the_tax_and_the_total_of_the_crm(monkeypatch) -> None:
+    """Mutations: the card keeps "as applicable"; the title names the subtotal as the sum."""
+    rows = [quote_row(2, tax=TAXED), quote_row(1, tax=NO_SUM)]
+    said = ("subtotal INR 3,751.50, CGST 9% INR 337.64, SGST 9% INR 337.64, "
+            "total INR 4,426.78 with tax")
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": rows}),
+             look=lambda c: (200, {"made": None, "draft": {**draft_of(c["json"]), "tax": TAXED}}),
+             make=lambda _c: (201, quote_row(3, tax=TAXED)))
+    out = await _M.crm_deal_quotes(DEAL_ID)
+    assert f"a draft: {said}" in out
+    assert "a draft: subtotal INR 3,751.50, tax as applicable (id=" in out
+    assert said in await _M.crm_make_quote(DEAL_ID, THREE)
+    card = _card(cards[0])
+    for words in ("subtotal: INR 3,751.50", "tax: CGST 9% INR 337.64, SGST 9% INR 337.64",
+                  "total with tax: INR 4,426.78", "INR 4,426.78 with tax · draft quote"):
+        assert words in card, words
+    assert "as applicable" not in card.split("quotes on this deal")[0]
+
+
 async def test_a_no_makes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = _gateway(monkeypatch)

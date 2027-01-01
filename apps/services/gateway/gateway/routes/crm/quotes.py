@@ -51,7 +51,7 @@ and only then sends the first byte.
 **The tax** (10g-6c, task 7509). Behind ``CRM_QUOTE_TAX_ORGS`` each write keeps the state that
 sells and the place of supply, and ``quote_tax.py`` works the sum out from them. So a later
 change of the GST settings changes no quote, and its download is then 409
-``quote_tax_changed``. ⚠️ The two states count only while ``tax_at`` is ``updated_at``.
+``quote_tax_changed``. A first download off the flag is the same 409. ⚠️ The two states count only while ``tax_at`` is ``updated_at``.
 
 **When a version is read-only** (10g-5, task 7298). A version is read-only when somebody
 downloaded it (``issued_at``), or when a newer version takes its place (``replaces_id`` of
@@ -171,13 +171,13 @@ NO_QUOTE_TEXT = "This quote is not in your CRM."
 CHANGED_TEXT = "Somebody changed this quote a moment ago. Read it again."
 UNSEEN_TEXT = ("This quote changed after you opened it. Nothing was downloaded. Look at the new "
                "version, then download it.")
-NOT_SHOWN_TEXT = ("A price, a detail, a day or the deal changed after this quote was shown. "
+NOT_SHOWN_TEXT = ("A price, a detail, a day, the tax or the deal changed after this quote was shown. "
                   "Look at the new numbers first.")
 DAYS_TEXT = "A quote ends on its own date or later."
 QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
 DISCOUNT_TEXT = "A discount above 10% needs an admin. Ask one to save this quote."
-TAX_MOVED_TEXT = ("The GST settings of the company changed after the last save of this quote. "
-                  "Save the quote again, and check its tax. Then download it.")
+TAX_MOVED_TEXT = ("The GST settings changed after the last save of this quote. "
+                  "Save the quote again, and check the tax. Then download it.")
 TAX_FIXED_TEXT = ("The GST settings of the company changed after this version was made, and this "
                   "version does not change. Make the next version, or open the newest one.")
 NO_TODAY_TEXT = ("This product has no price today in the currency of the quote. "
@@ -382,8 +382,8 @@ def _check_days(quote_date: date, valid_until: date | None) -> None:
 
 async def _usual_end(db: Any, day: date) -> date | None:
     """The day that a new quote of *day* ends: *day* plus the usual validity of the
-    company details (OI-6a). Only this day leaves the details, because a member who is
-    not an admin may not read them. None off ``ORG_DOCUMENT_DETAILS_ORGS``, with no
+    company details (OI-6a). The days themselves stay in the details, because a member who
+    is not an admin may not read them. None off ``ORG_DOCUMENT_DETAILS_ORGS``, with no
     validity set, and for each fault, so the details never block a quote."""
     if not details_allowed(_org()):
         return None
@@ -1252,9 +1252,12 @@ async def quote_pdf(
                 # ⚠️ The page prints the GSTIN of today. Another state would sell with a tax
                 # that is not its own. A quote with no sum has nothing to contradict.
                 tax = out.get("tax")
-                if tax and tax["reason"] is None and tax["seller_state"] != _selling_state(details):
-                    raise _refused(409, "quote_tax_changed", TAX_FIXED_TEXT
-                                   if out["issued_at"] or out["replaced_by"] else TAX_MOVED_TEXT)
+                # Off the flag, no first page prints a sum. One save takes it away.
+                if tax and tax["reason"] is None and (
+                        tax["seller_state"] != _selling_state(details)
+                        or (not out["issued_at"] and not flags.quote_tax_allowed(_org()))):
+                    raise _refused(409, "quote_tax_changed",
+                                   TAX_FIXED_TEXT if out["issued_at"] else TAX_MOVED_TEXT)
                 deal = await load_row(db, DEALS.table, out["deal_id"])
             pdf = await lay_out("document", pdf_render.quote_source(
                 quote_document.quote_layout(out, details, await org_logo())))

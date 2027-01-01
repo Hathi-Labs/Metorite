@@ -50,12 +50,10 @@ import {
   PARTY_LABELS,
   productHit,
   PRODUCTS_LINK,
-  SAVE_FOR_SUMS,
   STATE_OPTIONS,
   STATE_TONES,
   STATE_WORDS,
   sumText,
-  TAX_LINE,
   TODAY_COMES,
   type ItemLine,
   type PartyKey,
@@ -67,6 +65,7 @@ import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/q
 import type { DealQuotes } from "../lib/useDealQuotes";
 import QuoteNext from "./QuoteNext";
 import QuoteIssued, { DownloadButton, DownloadWords } from "./QuoteIssued";
+import QuoteTotals from "./QuoteTotals";
 
 /** How long the Undo of a dropped line or form stays on the screen. */
 const UNDO_MS = 10_000;
@@ -411,7 +410,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             </div>
           </section>
 
-          <Totals saved={saved} dirty={dirty} />
+          <QuoteTotals quote={saved} dirty={dirty} tick={{ off: draft.tax_off, set: store.setTaxOff }} />
 
           <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
           <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
@@ -694,26 +693,6 @@ function PriceLine({ line, item, currency, name, onToday }: {
         </Button>
       )}
     </div>
-  );
-}
-
-function Totals({ saved, dirty }: { saved: Quote; dirty: boolean }) {
-  const sum = sumText(saved.subtotal, saved.currency);
-  // The state is of the saved quote, so an unsaved line never reads as "No products yet".
-  const words = dirty ? "After you save" : saved.state === "needs_price" ? "Waits for a price" : "No products yet";
-  return (
-    <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="text-xs font-medium text-foreground">Subtotal</span>
-        <span
-          className={`break-words text-right tabular-nums ${dirty || saved.subtotal === null ? "text-xs text-muted-foreground" : "text-sm font-semibold text-foreground"}`}
-        >
-          {saved.subtotal !== null ? (dirty ? `Was ${sum}` : sum) : words}
-        </span>
-      </div>
-      <p className="text-right text-[11px] text-muted-foreground">{TAX_LINE}</p>
-      {dirty ? <p className="text-xs text-warning">{SAVE_FOR_SUMS}</p> : null}
-    </section>
   );
 }
 

@@ -1379,8 +1379,9 @@ and do not write `*`. A company that still makes its quotes in Odoo stays off.
 (`crm_complete.md` §16, slice 10g-6c). The org must also be on `CRM_QUOTES_ORGS`. A tax
 sum needs GST on in the company details too (`ORG_DOCUMENT_DETAILS_ORGS`). Then the
 answer of a quote holds `tax`. `*` lists every org, and the default is empty.
-⚠️ Only a write of a quote reads it. A quote that was there before the flip gets its tax
-at its next save. After a flip back, a quote keeps its tax until its next save.
+⚠️ A write and a first download read it. A quote that was there before the flip gets its
+tax at its next save. After a flip back, a quote keeps its tax until its next save. Its
+first download then asks for that save. A downloaded quote keeps its tax.
 
 Its one reader is `gateway.routes.crm.flags.quote_tax_allowed`. A reload applies a
 change. The flip is `enforcement-flip`, and an accountant checks the tax rule first.

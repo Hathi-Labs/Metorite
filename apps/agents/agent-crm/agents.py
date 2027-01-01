@@ -14141,10 +14141,26 @@ def _as_shown(made: dict[str, Any], draft: dict[str, Any]) -> bool:
                     for k, v in x.items()))
 
 
+def _quote_tax(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The tax of a quote or a draft that has a sum. The CRM works it out (CRX 10g-6c)."""
+    tax = row.get("tax")
+    return tax if isinstance(tax, dict) and tax.get("total") is not None else None
+
+
+def _quote_taxes(currency: Any, tax: dict[str, Any]) -> str:
+    """Each tax of the quote, such as "CGST 9% INR 424.86"."""
+    return ", ".join(f"{x.get('name')} {x.get('rate')}% {_quote_money(currency, x.get('amount'))}"
+                     for x in _rows_of(tax.get("rows")))
+
+
 def _quote_state(row: dict[str, Any]) -> str:
-    """The subtotal of a quote, or why it has none."""
+    """The subtotal, the tax and the total of a quote, or why it has none."""
     if row.get("subtotal") is not None:
-        return f"subtotal {_quote_money(row.get('currency'), row['subtotal'])}"
+        cur, tax = row.get("currency"), _quote_tax(row)
+        said = f"subtotal {_quote_money(cur, row['subtotal'])}"
+        if tax:
+            return f"{said}, {_quote_taxes(cur, tax)}, total {_quote_money(cur, tax['total'])} with tax"
+        return f"{said}, tax as applicable" if row.get("tax") else said
     if _quote_fixed(row):
         return ("no product, so no subtotal" if row.get("state") == "empty"
                 else "a product has no price, so no subtotal")
@@ -14192,7 +14208,7 @@ async def _deal_quotes(record: str) -> list[dict[str, Any]]:
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def crm_deal_quotes(deal: str) -> str:
     """Read the quotes of one deal: if it has one, and the version, the day,
-    the state and the subtotal of each.
+    the state, the subtotal and the tax of each.
 
     ``deal`` is the whole name of the deal, or its id."""
     row, words = await _quote_deal(deal)
@@ -14252,11 +14268,14 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     missing = _no_price_lines(rows)
     total = (_quote_money(cur, draft["subtotal"]) if draft.get("subtotal") is not None
              else f"none yet, because a product needs a price (line {missing})")
+    tax = _quote_tax(draft)
     card: dict[str, Any] = {
         "deal": _quote_seen(draft["deal"].get("name"), _QUOTE_NAME),
         "company": _quote_seen(draft["deal"].get("company") or "none", _QUOTE_NAME),
         **{f"line {n}": _quote_line(x, cur) for n, x in enumerate(rows, 1)},
-        "subtotal": total, "tax": "as applicable, not in this subtotal",
+        "subtotal": total,
+        **({"tax": _quote_taxes(cur, tax), "total with tax": _quote_money(cur, tax["total"])} if tax
+           else {"tax": "as applicable, not in this subtotal"}),
         "quote day": _quote_day(draft.get("quote_date")),
         **({"valid until": _quote_day(draft["valid_until"])} if draft.get("valid_until") else {}),
         "quotes on this deal": (f"{len(held)} now. The newest is {_quote_row(held[0])}"
@@ -14274,7 +14293,9 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         close_on_steer=True, fenced=True,
         # The card cuts a title at 120 characters.
         title=f"Make a draft quote for {_quote_seen(draft['deal'].get('name'), 80)}?",
-        detail=(f"Draft quote in {cur} · a product needs a price" if missing else f"{total} · draft quote"),
+        detail=(f"Draft quote in {cur} · a product needs a price" if missing else
+                f"{_quote_money(cur, tax['total'])} with tax · draft quote" if tax else
+                f"{total} · draft quote"),
         context=context,
     )
     if not answer:

@@ -1575,6 +1575,8 @@ def _record_to_pdf(layout: dict[str, Any]) -> bytes:
 #: The most lines and the most pages of one quote.
 MAX_QUOTE_LINES = 100
 MAX_QUOTE_PAGES = 300
+#: The subtotal, the total, and two taxes for each of ten GST rates.
+MAX_QUOTE_TOTALS = 22
 #: The columns of the table, in their order. Each number is on the right.
 QUOTE_COLUMNS = ("no", "name", "hsn_sac", "qty", "unit", "price", "discount", "amount")
 #: The columns that a quote can leave out. Its heads say which columns it has.
@@ -1643,7 +1645,8 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
         "parties": _quote_list(layout["parties"], ("title", "name", "text"), "A party", 2),
         "heads": _quote_words(layout["heads"], columns, "The head"),
         "lines": lines,
-        "totals": _quote_list(layout["totals"], ("label", "value"), "A total", 8),
+        "totals": _quote_list(layout["totals"], ("label", "value", "strong"), "A total",
+                              MAX_QUOTE_TOTALS),
         "blocks": _quote_list(layout["blocks"], ("title", "text"), "A block", 8),
         "logo": _record_logo(layout.get("logo")),
     }
@@ -1951,9 +1954,10 @@ def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     x = cv.width - m - 260
     cv.y += 4
     cv.ensure(18.0 * len(q["totals"]))
-    for n, total in enumerate(q["totals"]):
-        look: dict[str, Any] = {
-            "colour": c["muted"] if n else c["fg"], "size": 8.5 if n else 10.5, "bold": not n}
+    for total in q["totals"]:
+        strong = bool(total["strong"])
+        look: dict[str, Any] = {"colour": c["fg"] if strong else c["muted"],
+                                "size": 10.5 if strong else 8.5, "bold": strong}
         if total["value"]:
             cv.row(_Words(x, 120, total["label"], **look),
                    _Words(x + 124, 136, total["value"], right=True, **look))

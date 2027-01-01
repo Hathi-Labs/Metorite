@@ -74,6 +74,8 @@ export type QuoteDraft = {
   valid_until: string;
   bill_to: Party;
   ship_to: Party;
+  /** The member turned the tax sum off. It counts only for a quote that has a `tax`. */
+  tax_off: boolean;
   lines: LineDraft[];
 };
 
@@ -108,9 +110,10 @@ export type QuoteFormState = {
   unsure: boolean;
   /**
    * The download of the open quote. `words`: why there is no file. `mend`: who mends it. `details` is an admin
-   * in Settings. `load` is a read of the version that somebody saved meanwhile.
+   * in Settings. `load` is a read of the version that somebody saved meanwhile. `save` is one more save of the same
+   * values, which works the tax out again.
    */
-  download: { running: boolean; words: string; mend: "details" | "load" | null };
+  download: { running: boolean; words: string; mend: "details" | "load" | "save" | null };
   /** It goes up as the member loads that version, so the title takes the focus. */
   loads: number;
   /** Words for the list about a quote that is not open. They stay until the member saw the list with them. */
@@ -181,6 +184,7 @@ export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft 
     valid_until: quote.valid_until ?? "",
     bill_to: party(quote.bill_to),
     ship_to: party(quote.ship_to),
+    tax_off: quote.tax?.off ?? false,
     lines: quote.lines.map((line, n) => {
       const base = { ...BLANK_LINE, key: keys[n] ?? newKey(), id: line.id, kind: line.kind };
       if (line.kind !== "item") return { ...base, text: line.text };
@@ -214,6 +218,7 @@ const plain = (d: QuoteDraft) =>
   JSON.stringify([
     d.quote_date,
     d.valid_until,
+    d.tax_off,
     PARTY_KEYS.map((k) => [d.bill_to[k], d.ship_to[k]]),
     d.lines.map((l) => [l.id, l.kind, l.kind === "item" ? [l.product_id, l.qty, discountBp(l.discount) ?? l.discount, l.today] : l.text]),
   ]);
@@ -239,6 +244,7 @@ export function holds(quote: Quote, sent: QuoteDraft): boolean {
     got.valid_until === sent.valid_until &&
     same(got.bill_to, sent.bill_to) &&
     same(got.ship_to, sent.ship_to) &&
+    (!quote.tax || got.tax_off === sent.tax_off) &&
     got.lines.length === sent.lines.length &&
     got.lines.every((a, n) => {
       const b = sent.lines[n];
@@ -256,6 +262,7 @@ function bodyOf(saved: Quote, draft: QuoteDraft): QuoteBody {
     valid_until: draft.valid_until || null,
     bill_to: draft.bill_to,
     ship_to: draft.ship_to,
+    ...(saved.tax ? { tax_off: draft.tax_off } : {}),
     lines: draft.lines.map((l): LineBody => {
       const id = l.id === null ? {} : { id: l.id };
       if (l.kind !== "item") return { ...id, kind: l.kind, text: l.text };
@@ -323,6 +330,7 @@ export type QuoteStore = {
   takeBack: () => string | null;
   setDay: (name: "quote_date" | "valid_until", value: string) => void;
   setParty: (side: "bill_to" | "ship_to", name: PartyKey, value: string) => void;
+  setTaxOff: (off: boolean) => void;
   setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today">>) => void;
   /** Add a line at the end. It gives the key of the line, or null when the quote is full. */
   addItem: (product: CatalogProduct) => string | null;
@@ -581,7 +589,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     const issued = now?.issued_at ? now : error === null && saved.issued_at === null ? { ...saved, issued_at: new Date().toISOString() } : null;
     if (issued) show(issued);
     const code = error instanceof CrmError ? error.code : undefined;
-    say(words, code === "company_details_missing" ? "details" : code === "quote_changed" || code === "quote_replaced" ? "load" : null);
+    say(words, code === "company_details_missing" ? "details" : code === "quote_changed" || code === "quote_replaced" ? "load" : code === "quote_tax_changed" && saved.issued_at === null ? "save" : null);
   };
 
   const loadNew = async (): Promise<void> => {
@@ -679,6 +687,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     },
     setParty: (side, name, value) => {
       if (state.draft) edit({ ...state.draft, [side]: { ...state.draft[side], [name]: value } }, (p) => p === `${side}.${name}`);
+    },
+    setTaxOff: (off) => {
+      if (state.draft) edit({ ...state.draft, tax_off: off }, () => false);
     },
     setLine: (key, patch) => {
       if (!state.draft) return;

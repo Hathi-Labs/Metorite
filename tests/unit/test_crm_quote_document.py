@@ -139,7 +139,68 @@ def test_a_discount_keeps_its_digits() -> None:
 def test_the_layout_never_reads_the_tax_rate_of_a_product() -> None:
     layout = quote_document.quote_layout(_quote(_item(gst_rate="18", gst_bp=1800)), _details(), None)
     assert "18" not in json.dumps(layout)
-    assert layout["totals"][-1] == {"label": "Tax as applicable", "value": ""}
+    assert layout["totals"][-1] == {"label": "Tax as applicable", "value": "", "strong": ""}
+
+
+#: The ten rates that a product can have, as ``quotes.quote_out`` gives the tax of a quote.
+_RATES = ("0", "0.1", "0.25", "1.5", "3", "5", "12", "18", "28", "40")
+
+
+def _taxed(*names: str, rates: tuple[str, ...] = ("18",), **more: Any) -> dict[str, Any]:
+    rows = [{"name": name, "rate": rate, "value": "103592531.25", "amount": "18646655.63"}
+            for rate in rates for name in names]
+    return {"off": False, "reason": None, "seller_state": "MH", "place_state": "KA", "rows": rows,
+            "amount": "18646655.63", "total": "122239186.88", **more}
+
+
+def test_the_page_prints_the_tax_and_the_total_of_the_quote() -> None:
+    """Mutations: the line "Tax as applicable" stays; the subtotal stays the bold one."""
+    quote = _quote(tax=_taxed("IGST"))
+    layout = quote_document.quote_layout(quote, _details(), None)
+    assert layout["totals"] == [
+        {"label": "Subtotal (INR)", "value": "10,35,92,531.25", "strong": ""},
+        {"label": "IGST 18% on 10,35,92,531.25", "value": "1,86,46,655.63", "strong": ""},
+        {"label": "Total (INR)", "value": "12,22,39,186.88", "strong": "yes"}]
+    doc = _pdf(quote)
+    spans = [s for b in doc[0].get_text("dict")["blocks"] for line in b.get("lines", ())
+             for s in line["spans"]]
+    total = next(s for s in spans if s["text"] == "12,22,39,186.88")
+    other = next(s for s in spans if s["text"] == "1,86,46,655.63")
+    assert total["size"] > other["size"] and "Bold" in total["font"] and "Bold" not in other["font"]
+    assert "Tax as applicable" not in doc[0].get_text()
+    _is_clean(doc)
+
+
+@pytest.mark.parametrize("reason", ["off", "no_place", "needs_price"])
+def test_a_quote_with_no_sum_prints_no_reason(reason: str) -> None:
+    """A customer reads the page, and the reason is for the member."""
+    tax = _taxed(rates=(), reason=reason, amount=None, total=None, place_state=None)
+    with_key = quote_document.quote_layout(_quote(tax=tax), _details(), None)
+    assert with_key == quote_document.quote_layout(_quote(), _details(), None)
+
+
+@pytest.mark.parametrize("lines", [1, 24, 27, 30])
+def test_ten_rates_fit_on_the_page(lines: int) -> None:
+    """Two taxes for each rate. The rows stay together, also near the end of a page."""
+    from acb_common.app_manifests.crm_objects import GST_RATES
+
+    assert GST_RATES == _RATES
+    doc = _pdf(_quote(*[_item(f"Part {n}") for n in range(lines)],
+                      tax=_taxed("CGST", "SGST", rates=_RATES)))
+    _is_clean(doc)
+    pages = [p.get_text() for p in doc]
+    first = next(n for n, text in enumerate(pages) if "Subtotal (INR)" in text)
+    assert "Total (INR)\n" in pages[first] and pages[first].count("CGST ") == 10
+    assert sum(text.count("SGST ") for text in pages) == 10
+
+
+def test_the_page_prints_the_place_of_its_tax_sum() -> None:
+    """Mutation: the place of the addresses beside the sum of another place."""
+    buyer = {**BLANK, "name": "Asha", "state_code": "MH"}
+    details = _with_gst("27AAPFU0939F1ZV")
+    assert "Maharashtra" in _said(_quote(bill_to=buyer), details)
+    layout = quote_document.quote_layout(_quote(bill_to=buyer, tax=_taxed("IGST")), details, None)
+    assert {"label": "Place of supply", "value": "Karnataka"} in layout["facts"]
 
 
 # ── The place of each text ──────────────────────────────────────────────────

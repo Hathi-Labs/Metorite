@@ -24,8 +24,9 @@ lock and an ``If-Match`` time.
    the default on a fault, and an empty form that is saved wipes the details.
 3. No HTTP route gives the details to a member who is not an admin. The one
    route file is ``routes/document_details.py``. The PDF route of a quote calls
-   :func:`printable_details` in this process. One number leaves the module:
-   :func:`usual_validity_days` gives the day that a new quote ends, and nothing else.
+   :func:`printable_details` in this process. Two facts reach a member: the day that a
+   new quote ends (:func:`usual_validity_days`), and the state of the GSTIN that sells,
+   which a quote keeps for its tax (``quotes._seller_now``).
 
 **The write.** :func:`save_details` takes the whole document. ``if_match`` is the
 ``updated_at`` of the read that the admin edits, and None means "the read found
@@ -552,7 +553,7 @@ def _saved(doc: dict[str, Any], row: Any) -> Details:
 
 
 async def printable_details(db: Any) -> dict[str, Any]:
-    """The details that a document prints, for a route that makes a PDF. It adds
+    """The details that a document prints, for a PDF and for the tax of a quote. It adds
     ``state_name`` to each premises, and it leaves out who saved them. It raises
     on a fault, so a document never prints with an empty bank by mistake. It raises too
     when the GSTIN that sells has no place, so a document never names another seller.

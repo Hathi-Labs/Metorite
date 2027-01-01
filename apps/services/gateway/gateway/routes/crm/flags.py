@@ -1178,8 +1178,8 @@ def quote_tax_allowed(organization_id: str | None) -> bool:
     supply (CRX 10g-6c, task 7509).
 
     It needs the quotes (:func:`quotes_allowed`) AND a place on ``CRM_QUOTE_TAX_ORGS``, or
-    ``*`` there. Only a write asks it. A quote that has a tax keeps it after a flip back,
-    until the next save. It reads the settings and nothing else, so a SIGHUP reload applies
+    ``*`` there. A write and a first download ask it. A quote that has a tax keeps it after
+    a flip back, until the next save, and no first page prints that tax. It reads the settings and nothing else, so a SIGHUP reload applies
     a flip (``docs/flag_reload.md``)."""
     if not quotes_allowed(organization_id):
         return False

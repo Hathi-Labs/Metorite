@@ -33,16 +33,17 @@ import {
   OLD_PRICE,
   REPLACED,
   replacedText,
+  SAVE_AGAIN,
   SAVE_FIRST,
   STATE_OPTIONS,
   sumText,
-  TAX_LINE,
   type Party,
   type Quote,
   type QuoteLine,
 } from "../lib/quotes";
 import type { QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import QuoteNext from "./QuoteNext";
+import QuoteTotals from "./QuoteTotals";
 
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 
@@ -80,6 +81,12 @@ export function DownloadWords({ store, state, dirty }: { store: QuoteStore; stat
       {why && mend === "load" && !dirty ? (
         <Button variant="secondary" size="sm" className="mt-1" aria-busy={running || undefined} onClick={() => void store.loadNew()}>
           {running ? "Loading…" : LOAD_NEW}
+        </Button>
+      ) : null}
+      {/* Save is off on a form with no change, so the mend has its own button. The mark beside Save says a failure. */}
+      {why && mend === "save" && !dirty ? (
+        <Button variant="secondary" size="sm" className="mt-1" disabled={state.saving} onClick={() => void store.save().catch(() => {})}>
+          {SAVE_AGAIN}
         </Button>
       ) : null}
     </div>
@@ -128,13 +135,7 @@ export default function QuoteIssued({ store, state, quote, back }: {
             ))}
           </ol>
         </section>
-        <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-xs font-medium text-foreground">Subtotal</span>
-            <span className="break-words text-right text-sm font-semibold tabular-nums text-foreground">{sumText(quote.subtotal, quote.currency) || NO_PRICE}</span>
-          </div>
-          <p className="text-right text-[11px] text-muted-foreground">{TAX_LINE}</p>
-        </section>
+        <QuoteTotals quote={quote} />
         <Address title="Invoice address" party={quote.bill_to} />
         <Address title="Delivery address" party={quote.ship_to} />
       </div>

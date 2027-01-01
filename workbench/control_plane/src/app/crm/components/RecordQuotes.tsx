@@ -39,6 +39,7 @@ import {
   STATE_TONES,
   STATE_WORDS,
   sumText,
+  WITH_TAX,
   type QuoteRow,
 } from "../lib/quotes";
 import { moveFocus, openGate, type Gate } from "../lib/quotePlace";
@@ -229,7 +230,10 @@ export function RecordQuotesView({
                     </Badge>
                   ) : null}
                   {row.subtotal !== null ? (
-                    <span className="ml-auto text-xs tabular-nums text-foreground">{sumText(row.subtotal, row.currency)}</span>
+                    <span className="ml-auto text-xs tabular-nums text-foreground">
+                      {sumText(row.tax?.total ?? row.subtotal, row.currency)}
+                      {row.tax?.total ? <span className="text-muted-foreground"> {WITH_TAX}</span> : null}
+                    </span>
                   ) : null}
                 </span>
                 <span className="block text-[11px] text-muted-foreground">{opening === row.id ? "Opening…" : rowLine(row)}</span>

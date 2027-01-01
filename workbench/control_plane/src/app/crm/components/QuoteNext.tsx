@@ -32,7 +32,7 @@ import {
   type NextState,
   type NextStore,
 } from "../lib/quoteNext";
-import { dayText, gstText, NO_PRICE, sumText, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
+import { dayText, gstText, NO_PRICE, sumText, TAX_LINE, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
 import type { QuoteStore } from "../lib/quoteStore";
 import { recordHref } from "../lib/recordTasks";
 
@@ -200,7 +200,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}</p>
+        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}{draft.new.tax?.total ? ` The total with tax is ${withTax(draft.new)}.` : ""}</p>
       ) : (
         <>
           <p className="text-xs text-foreground">
@@ -217,6 +217,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
             old={sumText(draft.old.subtotal, draft.old.currency) || NO_PRICE}
             now={sumText(draft.new.subtotal, draft.new.currency) || "Waits for a price"}
           />
+          {draft.old.tax?.total || draft.new.tax?.total ? <Sides label="Total with tax" old={withTax(draft.old)} now={withTax(draft.new)} /> : null}
           {rows.some((r) => r.changed.includes("price")) ? (
             <p className="text-[11px] text-muted-foreground">An old price stays marked as old in the new quote. The customer does not see the mark.</p>
           ) : null}
@@ -225,6 +226,8 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
     </div>
   );
 }
+
+const withTax = (side: DraftSide) => (side.tax?.total ? sumText(side.tax.total, side.currency) : TAX_LINE);
 
 const LABELS: Record<Changed, string> = { price: "Price for one", name: "Name", sku: "SKU", unit: "Unit", hsn_sac: "HSN", gst_bp: "GST rate" };
 

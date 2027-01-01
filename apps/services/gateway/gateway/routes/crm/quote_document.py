@@ -6,9 +6,10 @@ page itself is the format ``quote`` of ``gateway/pdf_render.py``.
 **It works out no money.** Each price and each sum is a text of ``quotes.quote_out``, so
 of ``quote_money.py``. :func:`_grouped` only puts the commas in that text.
 
-**The tax.** The page says :data:`TAX_LINE` and shows no tax sum (10g-6). With GST on
-(OI-6b-4), it prints the address and the GSTIN that sell, and the place of supply.
-⚠️ Never read the ``gst_rate`` of a product here.
+**The tax.** With a sum in ``quote["tax"]`` (10g-6c), the page prints each tax and the total,
+each one a text of ``quotes.quote_out``. Else it says :data:`TAX_LINE` and no reason, because a
+customer reads it. With GST on (OI-6b-4), it prints the address and the GSTIN that sell, and
+the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
 
 **The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
@@ -99,12 +100,32 @@ def _selling(details: Mapping[str, Any]) -> tuple[str, str]:
 
 def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
     """The name of the state of supply (``quote_tax.place_of_supply``), or "" when the
-    quote does not settle it."""
+    quote does not settle it. Beside a tax sum it is the place of that sum."""
+    if (tax := _tax(quote)) is not None:
+        return STATE_NAME[tax["place_state"]]
     if details["tax"]["mode"] != CHARGE_GST:
         return ""
     codes = [x["hsn_sac"] for x in quote["lines"] if x["kind"] == "item"]
     place = quote_tax.place_of_supply(quote["bill_to"], quote["ship_to"], codes)
     return STATE_NAME.get(place or "", "")
+
+
+def _tax(quote: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The tax of a quote that has a sum."""
+    tax = quote.get("tax")
+    return tax if tax and tax["reason"] is None else None
+
+
+def _totals(quote: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The rows under the table. ``strong`` marks the one that the customer pays."""
+    currency, tax = quote["currency"], _tax(quote)
+    first = {"label": f"Subtotal ({currency})", "value": _grouped(quote["subtotal"])}
+    if tax is None:
+        return [{**first, "strong": "yes"}, {"label": TAX_LINE, "value": "", "strong": ""}]
+    return [{**first, "strong": ""},
+            *({"label": f"{x['name']} {x['rate']}% on {_grouped(x['value'])}",
+               "value": _grouped(x["amount"]), "strong": ""} for x in tax["rows"]),
+            {"label": f"Total ({currency})", "value": _grouped(tax["total"]), "strong": "yes"}]
 
 
 def _seller(details: Mapping[str, Any]) -> dict[str, str]:
@@ -174,9 +195,7 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                   "unit": "Unit", "price": f"Price ({currency})", "discount": "Discount",
                   "amount": f"Amount ({currency})"}),
         "lines": lines,
-        "totals": [{"label": f"Subtotal ({currency})",
-                    "value": _grouped(quote["subtotal"])},
-                   {"label": TAX_LINE, "value": ""}],
+        "totals": _totals(quote),
         "blocks": _blocks(details),
     }
 
