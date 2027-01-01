@@ -24,7 +24,9 @@ import SelectButton from "@/components/ui/SelectButton";
 import { memberText } from "@/lib/memberWords";
 import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import type { ProjectRow } from "../lib/api";
+import { DELETED_HINT, DELETED_LABEL } from "../lib/deletedWork";
 import { SPACE_DEFAULT_STATUSES } from "../lib/statusSetCopy";
+import DeletedWork from "./DeletedWork";
 import { FieldManager } from "./FieldManager";
 import ImportHistory, { type DiscardOutcome, DiscardNotice } from "./ImportHistory";
 import { LifecyclePolicy } from "./LifecyclePolicy";
@@ -39,6 +41,7 @@ import { TypeManager } from "./TypeManager";
 export type SettingsSection =
   | "vocabulary"
   | "import"
+  | "deleted"
   | "general" | "statuses" | "fields" | "tags" | "types" | "lifecycle";
 
 interface SectionItem {
@@ -64,6 +67,15 @@ const IMPORT_SECTIONS: SectionItem[] = [
     hint: "Bring work in from another tool. It lands in new spaces, or in one you choose.",
   },
 ];
+
+/** LOG-7. It shows for each member where the lookup is on. The server decides who
+ *  may read it, and the section says so in words (§4.5 of the settings spec). */
+const DELETED_SECTION: SectionItem = {
+  id: "deleted",
+  label: DELETED_LABEL,
+  icon: "Trash2",
+  hint: DELETED_HINT,
+};
 
 export const SPACE_SECTIONS: SectionItem[] = [
   { id: "general", label: "General", icon: "Settings", hint: "The name, icon and colour the space wears." },
@@ -99,6 +111,8 @@ export interface ProjectsSettingsProps {
   initialSection?: SettingsSection | null;
   /** Import & export is drawn only when the member may import. */
   mayImport: boolean;
+  /** LOG-7: the lookup of deleted work is on in this organization. */
+  deletedOn?: boolean;
   onStartImport: () => void;
   onOpenImportRun: (runId: string) => void;
   /** A discard or an import may have changed the tree. */
@@ -122,6 +136,7 @@ export default function ProjectsSettings({
   initialSpaceId,
   initialSection,
   mayImport,
+  deletedOn = false,
   onStartImport,
   onOpenImportRun,
   onTreeChanged,
@@ -150,7 +165,11 @@ export default function ProjectsSettings({
   const space = useMemo(() => spaces.find((s) => s.id === spaceId) ?? spaces[0] ?? null, [spaces, spaceId]);
   // Shared vocabulary is for every member: they see the rows in every space
   // anyway, and the server decides who may rename. Import needs the grant.
-  const organization = [VOCABULARY_SECTION, ...(mayImport ? IMPORT_SECTIONS : [])];
+  const organization = [
+    VOCABULARY_SECTION,
+    ...(mayImport ? IMPORT_SECTIONS : []),
+    ...(deletedOn ? [DELETED_SECTION] : []),
+  ];
   const current =
     [...organization, ...SPACE_SECTIONS].find((s) => s.id === section) ?? SPACE_SECTIONS[0];
   const isSpaceSection = SPACE_SECTIONS.some((s) => s.id === current.id);
@@ -209,6 +228,7 @@ export default function ProjectsSettings({
   const body = (() => {
     if (current.id === "vocabulary")
       return <SharedVocabulary onChanged={onBoardStale} anchorSpaceId={firstTeamSpaceId(spaces)} />;
+    if (current.id === "deleted") return <DeletedWork />;
     if (current.id === "import") {
       return (
         <div className="flex flex-col gap-4">

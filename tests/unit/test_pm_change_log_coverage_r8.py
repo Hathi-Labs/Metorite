@@ -61,28 +61,85 @@ COLUMNS: dict[str, dict[str, set[str]]] = {
         "saved": {"task_id", "assignee", "assigned_by", "assigned_at", "organization_id"},
         "left": set(),
     },
+    "pm_task_statuses": {
+        "saved": {"id", "project_id", "name", "color", "category", "is_default", "created_at",
+                  "organization_id"},
+        "left": {"position", "updated_at"},
+    },
+    "pm_task_types": {
+        "saved": {"id", "project_id", "name", "icon", "color", "is_default", "is_system",
+                  "created_at", "organization_id", "is_epic", "is_goal"},
+        "left": {"updated_at"},
+    },
+    "pm_custom_fields": {
+        "saved": {"id", "project_id", "field_key", "name", "description", "field_type",
+                  "options", "created_by", "created_at", "organization_id", "required"},
+        "left": {"position", "updated_at"},
+    },
+    "pm_tags": {
+        "saved": {"id", "project_id", "name", "color", "description", "created_by",
+                  "created_at", "organization_id"},
+        "left": {"updated_at"},
+    },
+    "pm_task_links": {
+        "saved": {"id", "source_task_id", "target_task_id", "link_type", "created_by",
+                  "created_at", "organization_id", "note"},
+        "left": {"note_read_at"},
+    },
+    "pm_recurrences": {
+        "saved": {"id", "project_id", "freq", "interval", "weekdays", "day_of_month",
+                  "month_of_year", "anchor", "until_at", "max_occurrences",
+                  "created_by", "created_at", "organization_id"},
+        "left": {"occurrences_made", "updated_at"},
+    },
+    "pm_epic_contracts": {
+        "saved": {"task_id", "organization_id", "outcome", "acceptance", "out_of_scope",
+                  "risk_tier", "appetite_credits", "appetite_review_hours", "workstream",
+                  "spec_link", "updated_by", "created_at"},
+        "left": {"updated_at"},
+    },
+    "pm_project_authorities": {
+        "saved": {"id", "organization_id", "project_id", "page_id", "page_version", "pinned_by",
+                  "pinned_at", "state", "removed_by", "removed_at"},
+        "left": set(),
+    },
+    "pm_answer_stand_ins": {
+        "saved": {"id", "organization_id", "giver", "stand_in", "created_at", "created_via",
+                  "expires_at", "revoked_at", "revoked_by"},
+        "left": set(),
+    },
+    "pm_agent_policies": {
+        "saved": {"id", "organization_id", "scope_kind", "project_id", "scope_ref", "tier",
+                  "key", "value", "version", "written_by", "written_at"},
+        "left": set(),
+    },
+    "pm_agent_guidance": {
+        "saved": {"id", "organization_id", "project_id", "kind", "rule_key", "version", "body",
+                  "written_by", "written_at", "source_page_id", "source_page_version",
+                  "level", "state", "proposed_by"},
+        "left": {"quote"},
+    },
 }
 
 #: The trigger function that writes each logged table.
 WRITTEN_BY = {
     "pm_projects": "pm_change_log_write", "pm_project_grants": "pm_change_log_write",
     "pm_tasks": "pm_change_log_write_task", "pm_task_assignees": "pm_change_log_write_task",
+    **dict.fromkeys(("pm_task_statuses", "pm_task_types", "pm_custom_fields", "pm_tags",
+                     "pm_task_links", "pm_recurrences", "pm_epic_contracts",
+                     "pm_project_authorities", "pm_answer_stand_ins", "pm_agent_policies",
+                     "pm_agent_guidance"),
+                    "pm_change_log_write_part"),
 }
 
-_LOG5 = "waits for LOG-5 (task 7217)"
 _RUNS = "a record of agent runs, with its own history (§3.8a.6)"
 _CYCLE = "cycles are not in the log (§3.8a.6)"
 _GITHUB = "a GitHub mirror (§3.8a.6)"
 _DERIVED = "the server derives it, and it can make it again"
 _OWN = "a row is itself a record of one act, with its person and its time"
-#: Not decided by §3.8a.6, so the list says it. Access or policy of a project.
-_OPEN = "not decided in §3.8a.6: a rule or an access list, open for the owner (task 7162)"
 #: Each ``pm_`` table with no log trigger, and the reason.
 EXEMPT: dict[str, str] = {
     "pm_change_log": "the log itself",
-    "pm_task_statuses": _LOG5, "pm_task_types": _LOG5, "pm_custom_fields": _LOG5,
-    "pm_tags": _LOG5, "pm_task_links": _LOG5, "pm_recurrences": _LOG5,
-    "pm_epic_contracts": _LOG5,
     "pm_activities": "the feed of members, and comments are not in the log (§3.8a.6)",
     "pm_task_attachments": "files are not in the log (§3.8a.6)",
     "pm_task_watchers": "watchers are not in the log (§3.8a.6)",
@@ -112,8 +169,6 @@ EXEMPT: dict[str, str] = {
     "pm_templates": "a template holds no project work",
     "pm_reports": "a report is made from the work", "pm_report_recipients":
         "the list of readers of a report",
-    "pm_project_authorities": _OPEN, "pm_agent_policies": _OPEN, "pm_agent_guidance": _OPEN,
-    "pm_answer_stand_ins": _OPEN,
 }
 
 def test_the_lists_agree() -> None:
