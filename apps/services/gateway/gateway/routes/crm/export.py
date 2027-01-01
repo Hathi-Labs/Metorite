@@ -104,7 +104,8 @@ names it. Like the rest of this module, it writes nothing.
 CRX 10g-1 (task 7089): an org that has a quote gets ``quotes.csv`` and
 ``quote_lines.csv`` too, because the start over deletes the quotes. No sum is
 stored, so ``quotes.copy_pages`` works out each one with ``quote_money``. The two
-files hold no ``idem_key``, and no quote of a deal in the Recycle bin.
+files hold no ``idem_key``, and no quote of a deal in the Recycle bin. The whole ZIP
+reads one snapshot (CRX 10g-3): a save during the copy changes no file of it.
 """
 
 from __future__ import annotations
@@ -693,7 +694,9 @@ async def _files(
 async def zip_stream(org: str) -> AsyncIterator[bytes]:
     """The ZIP of the whole CRM of *org*, as it is written."""
     sink = _Sink()
-    async with _tenant_session(org) as db:
+    # One snapshot for each file, so a line never names a quote that the ZIP does not
+    # hold. The transaction only reads, so it never fails to serialize.
+    async with _tenant_session(org, isolation="REPEATABLE READ") as db:
         with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             async for filename, columns, pages in _files(db, org):
                 with archive.open(filename, "w", force_zip64=True) as member:

@@ -39,8 +39,40 @@ def test_the_app_starts_only_the_engine() -> None:
     assert len(re.findall(r"Command::new\(", code)) == 1
     assert "Command::new(&place.node)" in code
     assert "screen.json" not in code, "the app never reads the secret of the screen"
+    # After a dialog, the words are fixed. Only the folder of the system dialog and the plan of the engine are free.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    assert re.findall(r"&\[(\"[^\]]*)\]", asks) == [
+        '"allow", "--project", "saved", "--plan"',
+        '"allow", &format!("--project={id}"), &format!("--label={label}"), "--exact", right',
+        '"disallow", "--plan"',
+        '"disallow", "--exact"',
+        '"service", "install"',
+    ]
+    assert 'cmd.arg("--").arg(f)' in code
+    # B5: the window is in front at the press, and again after the wait, just before the dialog.
+    assert asks.index(".filter(in_front)") < asks.index("sleep(s.asks.wait())") < asks.index("if !in_front(&w)") < asks.index("let end = match what")
+    assert ".env" not in code, "the engine sees the environment of the app as it is"
     # A release build takes the engine from `engine.json` only, never from a variable.
     assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
+
+
+def test_the_first_button_of_each_question_changes_nothing() -> None:
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    # rfd makes the first button the default, so Enter presses it (B6).
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", asks) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(NO.into(), act.into())",
+        "MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into())",
+    ]
+    for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
+        assert word in asks, word
+
+
+def test_a_new_window_never_asks() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    body = main[main.index(".on_new_window(") : main.index("NewWindowResponse::Deny")]
+    assert "Go::Browser" in body
+    assert "ask" not in body.lower()
 
 
 def test_no_plugin_puts_its_own_confirm_into_the_page() -> None:

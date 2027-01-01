@@ -193,7 +193,8 @@ written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
 
 ``quotes.py`` is CRX rung 10g-1 (task 7089) — ``/crm/deals/{id}/quotes`` and
 ``/crm/quotes/{id}``, the quotes of a deal (migration 905, ``crm_quotes`` and
-``crm_quote_lines``). ``quote_money.py`` is its money rule. An org outside
+``crm_quote_lines``). ``quote_money.py`` is its money rule. ``quote_document.py`` makes
+the page of ``POST /crm/quotes/{id}/pdf`` (10g-3, migration 916). An org outside
 ``CRM_QUOTES_ORGS``, ``CRM_PRICES_ORGS`` or ``CRM_PRODUCTS_ORGS`` gets 404.
 
 ``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST

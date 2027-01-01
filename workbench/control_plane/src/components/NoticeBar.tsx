@@ -8,10 +8,13 @@ export default function NoticeBar({
   tone,
   text,
   cta,
+  children,
 }: {
   tone: "info" | "warn";
   text: string;
   cta: { label: string; href: string } | null;
+  /** A control after the text, in place of a link. */
+  children?: React.ReactNode;
 }) {
   const warn = tone === "warn";
   return (
@@ -37,6 +40,7 @@ export default function NoticeBar({
           {cta.label}
         </Link>
       )}
+      {children}
     </div>
   );
 }

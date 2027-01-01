@@ -28,6 +28,7 @@ pytest.importorskip("fastapi")
 
 from gateway.routes.email.automation import drafting as drafting_mod
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit._email_fakes import bind_db
 
 
@@ -58,6 +59,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, mirror: AsyncMock,
             provider=SimpleNamespace(create_draft=create))
 
     monkeypatch.setattr(drafting_mod, "provider_session", _session)
+    put_saver(monkeypatch)
 
 
 async def _call() -> dict[str, Any]:

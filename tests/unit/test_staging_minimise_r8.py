@@ -23,6 +23,8 @@ What it fences:
    ``code_hash``, ``encryption_key`` and ``token`` (a part of a name).
 8. It leaves no message, no import and no reader of a team chat (TC-2a).
 9. It leaves no company details, which hold a bank account (OI-6a).
+10. It leaves no change log of the projects, so a token in the text of a project
+    does not stop the export (LOG-3).
 """
 
 from __future__ import annotations
@@ -572,3 +574,22 @@ def test_a_token_shaped_json_value_refuses(clone, value: str) -> None:
     res = _run(clone, "h3rls-a")
     assert res.returncode != 0
     assert "zz_j.meta" in res.stderr
+
+
+def test_the_change_log_is_empty_and_its_token_does_not_stop_the_export(clone) -> None:
+    """LOG-3 (``project_management_app.md`` §3.8a.6). The text of a project is not
+    JSON, so step 7 lets it pass. The log holds the same text as JSON. Mutation:
+    remove both TRUNCATE lines -> step 7 names ``pm_change_log.after`` -> red."""
+    token = "ghp_" + "A1b2C3d4E5" * 3
+    with clone.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_projects (name, description, created_by, owns_statuses,"
+            " organization_id) VALUES ('Keys', :d, 'x', true, CAST(:o AS uuid))"),
+            {"d": f"use {token}", "o": clone.org_a})
+        assert c.execute(text(
+            "SELECT count(*) FROM pm_change_log WHERE after::text LIKE :t"),
+            {"t": f"%{token}%"}).scalar_one() == 1
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM pm_change_log")).scalar_one() == 0

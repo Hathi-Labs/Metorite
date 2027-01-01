@@ -59,3 +59,18 @@ export async function billingRead(path: BillingReadPath): Promise<Response> {
     });
   }
 }
+
+/** The two asks for credits (task 7139). They move no credit and no money. */
+export type BillingAskPath = "/billing/credit-request" | "/billing/credit-ask";
+
+/** Relay one ask for the signed-in member. */
+export async function billingAsk(path: BillingAskPath, body: object): Promise<Response> {
+  try {
+    return await proxyToGateway(path, { method: "POST", body: JSON.stringify(body) });
+  } catch {
+    return new Response(UNAVAILABLE, {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+}

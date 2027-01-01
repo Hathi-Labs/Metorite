@@ -947,6 +947,25 @@ def limit_alerts_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def machine_state_allowed(organization_id: object) -> bool:
+    """True when ``agent_machine_state_orgs`` allows *organization_id*
+    (MCAP-6a, ``agent_coordination.md`` §3.12.19).
+
+    The ONE reader of ``AGENT_MACHINE_STATE_ORGS``. On, the map read and the
+    machines read say which machine is down, resting or not in use, and a
+    person may set a machine to "Not in use". ``AGENT_BOX_HEALTH_ORGS`` still
+    gates the machines routes. Only the gateway reads it, at each call, so a
+    reload applies a change. The shape and the parser are those of
+    ``agent_limit_alerts_orgs``, and the default is empty. The caller passes
+    the organization of the session, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_machine_state_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def account_privacy_allowed(organization_id: object) -> bool:
     """True when ``agent_account_privacy_orgs`` allows *organization_id*
     (FORGE-W10b, task 6154, ``metorite_forge.md`` §14.2).

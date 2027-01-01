@@ -15,7 +15,7 @@
  */
 
 import type { Hole, TeamChat, WaGroup, WaState, WaStatus } from "./api";
-import { COPIES_STAY, FILES_GO, GROUP_FILES_GO, groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
+import { COPIES_STAY, FILES_NOT_BACK, filesGo, groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
 export const POLL_MS = 2_000;
@@ -185,16 +185,66 @@ export function stateLine(screen: Screen): string | null {
   }
 }
 
-/** The words of the confirm of Disconnect. It deletes files only where Metorite keeps them. */
-export function disconnectWords(filesOn: boolean): string {
-  const files = filesOn ? `${FILES_GO} ${COPIES_STAY} ` : "";
+/**
+ * The words of the confirm of Disconnect. `count` is `live_files` of the status. A
+ * company that left the flag still has its files, so the count alone names them too.
+ * On the flag the words stay with no count, because a file can come in while the
+ * question is open.
+ */
+export function disconnectWords(filesOn: boolean, count = 0): string {
+  const files = filesOn || count > 0 ? `${filesGo(count, "in")} ${COPIES_STAY} ` : "";
   return `The number stops bringing in new messages. The messages that are here stay. ${files}You can connect again later.`;
 }
 
-/** The line under the groups of the number: what Unlink does. */
-export function unlinkWords(filesOn: boolean): string {
-  const files = filesOn ? ` ${GROUP_FILES_GO} ${COPIES_STAY}` : "";
-  return `Unlink stops new messages. The messages that are here stay until you remove the group.${files}`;
+/**
+ * A press on Disconnect: the words of the question, and the status that the page read
+ * for them. A file can come in at any minute, and an unlink takes some, so the press
+ * counts them again. With no answer the words name the files with no number. With no
+ * flag and no file there is no request. `words` is null when the number is out already.
+ */
+export async function askDisconnect(
+  filesOn: boolean,
+  known: WaStatus | null,
+  read: () => Promise<WaStatus>,
+): Promise<{ words: string | null; next: WaStatus | null }> {
+  if (!filesOn && !known?.live_files) return { words: disconnectWords(false), next: null };
+  try {
+    const next = await read();
+    const out = !["connected", "lost"].includes(screenOf(next, false));
+    return { words: out ? null : disconnectWords(filesOn, next.live_files), next };
+  } catch {
+    return { words: disconnectWords(true), next: null };
+  }
+}
+
+/** The line under the groups of the number: what an Unlink with no question does. */
+export const UNLINK_LINE = "Unlink stops new messages. The messages that are here stay until you remove the group.";
+
+/** False when each linked group has files, because each Unlink then asks and says it. */
+export function unlinkLineShows(groups: readonly WaGroup[] | null): boolean {
+  const linked = (groups ?? []).filter((g) => g.linked);
+  return linked.length === 0 || linked.some((g) => !g.live_files);
+}
+
+/** True when a press on Unlink reads the list again first: a file can come in, or some are here. */
+export function countsAgain(filesOn: boolean, groups: readonly WaGroup[]): boolean {
+  return filesOn || groups.some((g) => (g.live_files ?? 0) > 0);
+}
+
+/**
+ * The question before an Unlink that deletes `count` files, and its button. A count of
+ * null is a group that the number left: the list does not hold it any more, so nobody
+ * knows how many files it has. Its link can still be open, so the question lets it end.
+ */
+export function unlinkQuestion(count: number | null): { body: string; button: string } {
+  const gone = count === null ? "This group is not in the list any more. " : "";
+  return {
+    body:
+      `${gone}New messages stop coming in. The messages that are here stay. ${filesGo(count ?? 0, "to the group")} ` +
+      `${COPIES_STAY} ${FILES_NOT_BACK}`,
+    button:
+      count === null ? "Unlink" : `Unlink and delete ${count === 1 ? "1 file" : `${count.toLocaleString("en-US")} files`}`,
+  };
 }
 
 /** The people of a group, for the toast after a link. */

@@ -3041,25 +3041,87 @@ def usage_daily(
     ]
 
 
-def recent_burn_by_org(
-    conn: Connection, *, days: int, org_id: str | None = None
-) -> dict[str, Decimal]:
-    """Credits billed in the last *days*, by organization. For the low warning.
+class TopUp(NamedTuple):
+    """The last time that one organization got credits (task 7139)."""
 
-    With *org_id* it reads that organization only. An organization with no use
-    in the window has no entry.
+    at: datetime
+    #: The balance just after it, with no reserve counted.
+    balance: Decimal
+
+
+def last_top_up_by_org(
+    conn: Connection, *, org_id: str | None = None
+) -> dict[str, TopUp]:
+    """When credits were last added, and the balance then. For the 80% warning.
+
+    A clean start counts too, also when it takes credits away. A correction does
+    not: 10 credits back must not close a request for 5,000. With *org_id* it
+    reads that organization only. One that never got credits has no entry.
     """
     rows = conn.execute(
         text(
-            "SELECT organization_id, SUM(billed_credits) AS burn "
-            "FROM usage_event "
-            "WHERE created_at >= now() - make_interval(days => :d) "
-            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
-            "GROUP BY organization_id"
+            "WITH own AS ("
+            "  SELECT organization_id, delta, reason, ref, created_at FROM credit_ledger "
+            "  WHERE reason NOT IN ('hold', 'release') "
+            "    AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid))"
+            "), last AS ("
+            "  SELECT organization_id, max(created_at) AS at FROM own "
+            "  WHERE (delta > 0 AND reason NOT IN ('usage', 'adjustment')) "
+            "     OR ref LIKE 'clean-start:%' "
+            "  GROUP BY organization_id"
+            ") "
+            "SELECT l.organization_id, l.at, SUM(o.delta) AS balance "
+            "FROM last l JOIN own o ON o.organization_id = l.organization_id "
+            " AND o.created_at <= l.at "
+            "GROUP BY l.organization_id, l.at"
         ),
-        {"d": days, "o": org_id},
+        {"o": org_id},
     )
-    return {str(r.organization_id): Decimal(r.burn) for r in rows}
+    return {str(r.organization_id): TopUp(r.at, Decimal(r.balance)) for r in rows}
+
+
+#: The two asks for credits, as `control_audit` names them (task 7139). Neither
+#: moves a credit. A top-up after it closes each one.
+CREDITS_REQUESTED = "credits.requested"
+CREDITS_ASKED = "credits.asked"
+
+
+class CreditAsk(NamedTuple):
+    """One open ask: who, when, and how many credits (0 from a member)."""
+
+    action: str
+    actor: str
+    at: datetime
+    credits: int
+
+
+def open_credit_asks(
+    conn: Connection, *, top_ups: dict[str, TopUp], org_id: str | None = None
+) -> dict[str, list[CreditAsk]]:
+    """The asks that no top-up answered, newest first, by organization.
+
+    An ask ends after 7 days. So a wrong number, or one that staff refused, does
+    not hold the button of the company for ever.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT organization_id, action, actor, created_at, "
+            "       COALESCE((detail->>'credits')::int, 0) AS credits "
+            "FROM control_audit WHERE action IN (:requested, :asked) "
+            "  AND organization_id IS NOT NULL "
+            "  AND created_at > now() - interval '7 days' "
+            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
+            "ORDER BY created_at DESC"
+        ),
+        {"o": org_id, "requested": CREDITS_REQUESTED, "asked": CREDITS_ASKED},
+    )
+    found: dict[str, list[CreditAsk]] = {}
+    for r in rows:
+        org = str(r.organization_id)
+        if org in top_ups and r.created_at <= top_ups[org].at:
+            continue
+        found.setdefault(org, []).append(CreditAsk(r.action, r.actor, r.created_at, r.credits))
+    return found
 
 
 def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[str, Decimal]:

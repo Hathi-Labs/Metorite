@@ -388,7 +388,11 @@ test.describe("a long run that waits on an approval card (task 6032)", () => {
     const second = await openInNewBrowser(browser, await closeWhileItWaits(page));
     await approvals(second).getByRole("button", { name: "Reject", exact: true }).click();
     await expect(approvals(second)).toHaveCount(0);
-    await expect.poll(async () => (await responds(second)).map((r) => r.request_id)).toEqual([PLAN]);
+    // The chat holds a Reject for 5 s, so that Undo works (`REJECT_HOLD_MS`).
+    // The default wait of a poll is also 5 s, so this one waits longer.
+    await expect
+      .poll(async () => (await responds(second)).map((r) => r.request_id), { timeout: 20_000 })
+      .toEqual([PLAN]);
     expect(JSON.stringify((await responds(second))[0])).toContain("REJECT");
     await second.context().close();
   });

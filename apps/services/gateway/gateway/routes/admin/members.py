@@ -1169,6 +1169,16 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # writes a new report. The clause names the bound org, as `reminders` does.
     _PersonRows("box_health", "agent_box_health",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # MCAP-6a: the machines that the member set to "Not in use". A row holds
+    # the address, the name of the machine and a time. The org clause keeps the
+    # row of the same address in another org.
+    _PersonRows("machine_marks", "agent_machine_marks",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # MCAP-6c: the last outage of each machine of the member. A row holds the
+    # address, the name of the machine and times. The org clause keeps the row
+    # of the same address in another org.
+    _PersonRows("machine_outages", "agent_machine_outages",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # CLD-3a: the member's cloud places. A row holds the address and the kind,
     # and no other person reads it. No run points at it. The org clause keeps
     # the row of the same address in another org.
@@ -1409,6 +1419,13 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     # `CRM_TARGETS_ORGS` whether a purge deletes them (`crm_complete.md` §8).
     _PersonRows("crm_member_targets", "crm_targets",
                 f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-39 LOG-3 (project_management_app.md §3.8a.11): the changes of shared
+    # projects that the member made. A row goes after one year. `NOT is_private`
+    # is in the clause, because a role that bypasses RLS ignores the policy that
+    # hides private rows, and an admin may not learn that they exist.
+    _PersonRows("project_changes", "pm_change_log",
+                "NOT is_private AND lower(actor) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
 )
 
 
