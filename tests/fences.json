@@ -14,7 +14,10 @@
     "safety": [
       "tests/unit/test_agent_config_runtime.py",
       "tests/unit/test_agent_deps_first_party.py",
+      "tests/unit/test_agent_edge_client_address_gcp.py",
       "tests/unit/test_agent_edge_deploy.py",
+      "tests/unit/test_agent_oauth_limit.py",
+      "tests/unit/test_agent_oauth_turn.py",
       "tests/unit/test_answer_claims.py",
       "tests/unit/test_api_call_egress.py",
       "tests/unit/test_api_call_limits.py",
@@ -96,6 +99,7 @@
       "tests/unit/test_dev_db_script.py",
       "tests/unit/test_dev_up.py",
       "tests/unit/test_domain_join_route.py",
+      "tests/unit/test_door_limiter_scope.py",
       "tests/unit/test_email_attach_shared_agent.py",
       "tests/unit/test_email_attachment_dedupe.py",
       "tests/unit/test_email_attachment_download.py",
