@@ -246,6 +246,9 @@ export async function switchTo(
   // a second BroadcastChannel object, so it hears this announcement too, and
   // it started a second navigation that aborted this one (CI, 2026-10-07).
   leaving = true;
+  // The cookie names the next account now, so each form stops here, before the
+  // answer is even read (task 7249).
+  leaveAccount();
   try {
     const { email } = (await res.json()) as { email?: string };
     if (email) {
@@ -259,7 +262,6 @@ export async function switchTo(
   }
   clearOrgScopedStorage();
   clearOutbox(); // HRD-17b
-  leaveAccount();
   go(safeLocalPath(target) ?? "/");
   return true;
 }
@@ -434,6 +436,9 @@ export async function signOutThis(
     }
     if (!res.ok) return await fallBack();
     switched = true;
+    // Now, and not at the navigation: the page belongs to the old account, so its
+    // forms stop here (task 7249).
+    leaveAccount();
     let email: string | undefined;
     try {
       ({ email } = (await res.json()) as { email?: string });
@@ -453,7 +458,6 @@ export async function signOutThis(
     clearAppearanceForAccounts([activeEmail]);
     clearPinSuggestForAccounts([activeEmail]);
     clearOrgScopedStorage();
-    leaveAccount();
     go("/");
     return "one";
   } catch (e) {
@@ -465,7 +469,6 @@ export async function signOutThis(
       // later write go as `next` under the leaving account's screen, so load
       // `/` as the account the cookie names. The leaving account may still
       // sit in a slot, and the menu there lists it with its remove control.
-      leaveAccount();
       go("/");
       return "reload";
     }
@@ -479,6 +482,10 @@ export async function signOutThis(
 /**
  * Sign out of every account in this browser: empty the slots, clear each
  * account's chat namespace (rule 4), then end the active session.
+ *
+ * It gives no leave signal. The cookie names the same account until the session
+ * ends, and no account after it, so no request can go out as another one. When
+ * `signOut` throws, the page stays on its own account and still works.
  */
 export async function signOutAll(): Promise<void> {
   // WS-66 PN-1: first, while the session still names the active account.
