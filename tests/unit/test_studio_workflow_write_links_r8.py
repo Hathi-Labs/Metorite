@@ -707,8 +707,8 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         _fire(k, k.intake[k.org_a], "request", rec)
         [run] = _runs_of(k, wid)
         [made] = _decisions_of(k, run.id)
-        # The card is a task, so the change log keeps the same card (D288), and no more.
-        assert vals._logged(k, marker) == [("task", str(made.subject_id))]
+        # The card is a task, so the change log keeps it in a private row (D288), and no more.
+        assert vals._logged(k, marker) == [("task", str(made.subject_id), True, OWNER_A)]
         assert marker not in made.question and marker not in json.dumps(made.payload, default=str)
         assert holds(self, k, marker) == {**names, "pm_tasks": 1, "pm_change_log": 1}
         assert holds(self, k, rid) == ids
