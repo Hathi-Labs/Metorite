@@ -93,6 +93,10 @@ EXCLUDED: dict[str, str] = {
         "it sends map points to a hosted router, and Aroh has no MAPS_ORS_API_KEY: "
         "it goes on when the key is on the box (task 7196)"
     ),
+    "AGENT_REGISTRY_ORGS": (
+        "each deployment names its own organizations here, so no value of "
+        "Metorite crosses"
+    ),
 }
 
 #: The per-org flags that Aroh opens for every org by its own decision,
