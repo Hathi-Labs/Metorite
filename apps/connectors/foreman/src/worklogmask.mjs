@@ -277,7 +277,7 @@ function folderForm(folder, tail) {
   if (!parts.length) return null;
   const sep = '[\\\\/]+';
   const head = drive ? `(?:\\\\\\\\\\?\\\\)?(?:${drive[1]}:|/${drive[1]})${sep}` : /^[\\/]{2}/.test(folder) ? '[\\\\/]{2,4}' : '/+';
-  return new RegExp(`(?<![${W}\\\\/])${head}${parts.join(sep)}${tail}`, process.platform === 'linux' ? 'gu' : 'giu');
+  return new RegExp(`(?<![${W}\\\\/])${head}${parts.join(sep)}${tail}`, process.platform === 'linux' && !drive ? 'gu' : 'giu');
 }
 const SEP_OR_END = '(?:[\\\\/]+(?!\\.\\.)|(?![^\\s"\'`<>|,;:)\\].]))';
 
