@@ -131,6 +131,28 @@ async def forget_member_profile(db: Any, email: str) -> None:
     mark_changed(email)
 
 
+async def unlink_whatsapp(db: Any, org_id: str, email: str) -> None:
+    """Unlink the phone of a member who leaves, in this org (task 7415).
+
+    The owner's rule of 2027-01-01: a member who comes back links the phone
+    again, and says yes to the messages again. ONE helper for every door that
+    sets the status to ``removed``, for the purge, and for each way back: the
+    PATCH here and ``_common.provision_member``. The way back covers a person whom
+    an older version removed or purged. A suspension keeps the link.
+
+    It runs in the caller's transaction, BEFORE the write of the member row
+    (``people.before_unlink`` says why). Fence:
+    ``tests/unit/test_member_remove_whatsapp_r8.py``.
+    """
+    from gateway.routes.whatsapp_channel.link import unlink_member
+    from gateway.team_channels import people
+
+    await people.before_unlink(db, email)
+    count = await unlink_member(db, org_id, email)
+    if count:
+        _log.info("member_whatsapp_unlinked", organization_id=org_id, links=count)
+
+
 async def drop_team_chat_reads(db: Any, user_id: str) -> None:
     """Take the member off the reader list of each team chat (TC-2a, D271).
 
@@ -540,6 +562,9 @@ async def update_member(
             else:
                 await _run_as.end_lost_run_as(
                     db, member=member["email"], actor_email=admin.email)
+            # Task 7415: a removal and a way back from it unlink the phone.
+            if patch.status == "removed" or member["status"] in ("removed", "invited"):
+                await unlink_whatsapp(db, org_id, member["email"])
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
@@ -733,6 +758,8 @@ async def remove_member_rows(
     # SHARE-4 and SHARE-1d: the org lock, then the consents and the app roles of
     # the leaver, before the write.
     await _run_as.end_removed_member(db, member=member["email"], actor_email=actor_email)
+    # Task 7415: the phone of the member is linked no more, in this org only.
+    await unlink_whatsapp(db, org_id, member["email"])
     await db.execute(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
@@ -1068,6 +1095,27 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # whose cascade would take only the rows of her private chats. So the
     # count is each row of the member.
     _PersonRows("chat_join_rows", "chat_join_log",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # Task 7246 (whatsapp_assistant_channel.md §5.3): the phone of the member in
+    # THIS organization. Three tables hold the number: the cards that wait for a
+    # yes, the log of the messages with Mira, and the link with its consent. The
+    # log hangs off the chat by a key that only clears its chat id, so nothing
+    # else deletes it. They stand before their parents, as the rest of this list
+    # does. A link of the same phone in another org stays.
+    _PersonRows("whatsapp_cards", "whatsapp_pending_acts",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("whatsapp_messages", "whatsapp_bot_messages",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("whatsapp_links", "whatsapp_member_links",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # Task 7246 (proactive_reach.md §14): the nudges that Metorite sent to the
+    # member, with their text, the signals behind them, and the requests that
+    # wait to become one. Only the member reads them.
+    _PersonRows("nudges", "reach_outbox",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("nudge_signals", "reach_signal_log",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("nudge_requests", "reach_requests",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-TOF TOF-2b: the tool failure rows of THIS organization that name the
     # member (``failure_events.member_email``, 30 days of retention). They go
@@ -1721,6 +1769,9 @@ async def purge_member_rows(
     # SHARE-1d: no role map names them. It comes
     # after the scrub, so the org rule lock stays the first lock.
     await purge_package_run_as(db, addr, actor_email)
+    # Task 7246: the links go in the deletes below. This ends what they outvote,
+    # and it takes the lock of a code that a member asks for at the same moment.
+    await unlink_whatsapp(db, org_id, addr)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row
@@ -1758,12 +1809,6 @@ async def purge_member_rows(
     # shared room of the member stays, so its summary is cleared here, in
     # this transaction, through the one module of the column.
     await clear_for_member(db, addr)
-    # FILES-5a: the delete of a private chat above only empties the chat id of a
-    # WhatsApp message. The name of the file that the member sent goes here.
-    await db.execute(
-        text("UPDATE whatsapp_bot_messages SET media = NULL WHERE media IS NOT NULL "
-             f"AND lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
-        {"email": addr})
 
     # WS-64 PJM-6: their roles on the company's projects. The tasks and the
     # personal tree stay (D63).
