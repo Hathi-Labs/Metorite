@@ -834,11 +834,12 @@ async def provision_member(
         # SHARE-4: the org lock and an old consent, before the write.
         await _run_as.end_lost_run_as(
             db, member=existing["email"], actor_email=admin.email)
-        if existing["status"] == "removed":
-            # Task 7415: a person who comes back links the phone again.
-            from gateway.routes.admin.members import unlink_whatsapp
+    if existing is None or existing["status"] in ("removed", "invited"):
+        # Task 7415: a person who comes back links the phone again. A person with
+        # no row can be one whom an older version purged.
+        from gateway.routes.admin.members import unlink_whatsapp
 
-            await unlink_whatsapp(db, org_id, existing["email"])
+        await unlink_whatsapp(db, org_id, email)
 
     # A SAVEPOINT holds the upsert, so a refusal rolls back only this
     # statement and the caller's transaction stays usable.

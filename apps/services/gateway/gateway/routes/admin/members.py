@@ -136,15 +136,18 @@ async def unlink_whatsapp(db: Any, org_id: str, email: str) -> None:
 
     The owner's rule of 2027-01-01: a member who comes back links the phone
     again, and says yes to the messages again. ONE helper for every door that
-    sets the status to ``removed``, and for each way back: the PATCH here and
-    ``_common.provision_member``. The way back covers a person whom an older
-    version removed. A suspension keeps the link.
+    sets the status to ``removed``, for the purge, and for each way back: the
+    PATCH here and ``_common.provision_member``. The way back covers a person whom
+    an older version removed or purged. A suspension keeps the link.
 
-    It runs in the caller's transaction, AFTER the status write. Fence:
+    It runs in the caller's transaction, BEFORE the write of the member row
+    (``people.before_unlink`` says why). Fence:
     ``tests/unit/test_member_remove_whatsapp_r8.py``.
     """
     from gateway.routes.whatsapp_channel.link import unlink_member
+    from gateway.team_channels import people
 
+    await people.before_unlink(db, email)
     count = await unlink_member(db, org_id, email)
     if count:
         _log.info("member_whatsapp_unlinked", organization_id=org_id, links=count)
@@ -559,6 +562,9 @@ async def update_member(
             else:
                 await _run_as.end_lost_run_as(
                     db, member=member["email"], actor_email=admin.email)
+            # Task 7415: a removal and a way back from it unlink the phone.
+            if patch.status == "removed" or member["status"] in ("removed", "invited"):
+                await unlink_whatsapp(db, org_id, member["email"])
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
@@ -572,9 +578,6 @@ async def update_member(
             # naming for a team chat. An active member who stays active keeps it.
             if patch.status != "active" or member["status"] != "active":
                 await drop_team_chat_reads(db, member["id"])
-            # Task 7415: a removal and a way back from it unlink the phone.
-            if "removed" in (patch.status, member["status"]):
-                await unlink_whatsapp(db, org_id, member["email"])
             # SGN-7: a paused or a removed member waits for no seat.
             if patch.status in ("suspended", "removed"):
                 await drop_waiting(db, org_id=org_id, user_id=member["id"])
@@ -755,6 +758,8 @@ async def remove_member_rows(
     # SHARE-4 and SHARE-1d: the org lock, then the consents and the app roles of
     # the leaver, before the write.
     await _run_as.end_removed_member(db, member=member["email"], actor_email=actor_email)
+    # Task 7415: the phone of the member is linked no more, in this org only.
+    await unlink_whatsapp(db, org_id, member["email"])
     await db.execute(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
@@ -771,8 +776,6 @@ async def remove_member_rows(
     # D271: the member reads no team chat any more, and a new invitation gives
     # none back.
     await drop_team_chat_reads(db, member["id"])
-    # Task 7415: the phone of the member is linked no more, in this org only.
-    await unlink_whatsapp(db, org_id, member["email"])
     # SGN-7: a removed member waits for no seat.
     await drop_waiting(db, org_id=org_id, user_id=member["id"])
     # H-375: a send that they scheduled would go out in their name after they
@@ -1766,6 +1769,9 @@ async def purge_member_rows(
     # SHARE-1d: no role map names them. It comes
     # after the scrub, so the org rule lock stays the first lock.
     await purge_package_run_as(db, addr, actor_email)
+    # Task 7246: the links go in the deletes below. This ends what they outvote,
+    # and it takes the lock of a code that a member asks for at the same moment.
+    await unlink_whatsapp(db, org_id, addr)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row

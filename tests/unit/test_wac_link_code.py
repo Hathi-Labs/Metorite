@@ -52,6 +52,9 @@ class _Result:
     def all(self) -> list[dict[str, Any]]:
         return self._rows
 
+    def first(self) -> dict[str, Any] | None:
+        return self._rows[0] if self._rows else None
+
     def one(self) -> dict[str, Any]:
         assert len(self._rows) == 1
         return self._rows[0]
@@ -86,6 +89,8 @@ class _FakeDb:
             }])
         if sql.lstrip().startswith("SELECT count(*) FROM whatsapp_member_links"):
             return _Result([], scalar=self.issued)
+        if sql.lstrip().startswith("SELECT 1 FROM app_user"):
+            return _Result([{"one": 1}])
         if "FROM whatsapp_member_links l" in sql:
             return _Result(self.links)
         if sql.lstrip().startswith("UPDATE whatsapp_member_links"):

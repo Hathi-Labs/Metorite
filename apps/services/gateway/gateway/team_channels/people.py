@@ -198,6 +198,30 @@ SELECT p.id::text
    AND {MEMBER_SQL} IS NOT NULL
 """
 
+#: The WhatsApp ids that a verified link of one member proves, and that an admin
+#: matched to ANOTHER member. The link won so far. A link with its own id proves
+#: that id only, because the number can have moved to another person.
+_OUTVOTED_SQL = f"""
+SELECT DISTINCT m.lid
+  FROM team_chat_member_matches m
+  JOIN app_user u
+    ON u.id = m.user_id
+   AND u.organization_id = m.organization_id
+  JOIN whatsapp_member_links l
+    ON l.organization_id = m.organization_id
+   AND l.status = 'active'
+   AND lower(l.member_email) = :email
+ WHERE m.organization_id = {_BOUND_ORG}
+   AND lower(u.email) <> :email
+   AND (l.wa_lid = m.lid OR (l.wa_lid IS NULL AND EXISTS (
+        SELECT 1 FROM team_channel_participants s
+         WHERE s.organization_id = l.organization_id
+           AND s.address_kind = 'wa_id'
+           AND s.address = l.wa_id
+           AND s.wa_lid = m.lid)))
+ ORDER BY m.lid
+"""
+
 _FORGET_SQL: tuple[str, ...] = (
     f"UPDATE team_chat_member_matches SET set_by = NULL "
     f"WHERE organization_id = {_BOUND_ORG} AND set_by = CAST(:uid AS uuid)",
@@ -289,6 +313,23 @@ async def before_remove(db: Any) -> None:
     await db.execute(text(_END_OLD_MARKS_SQL))
 
 
+async def before_unlink(db: Any, email: str) -> None:
+    """End each match and each guest mark that the verified links of this member
+    outvote, before the links go (tasks 7246 and 7415). Else the person who
+    leaves counts as the member of an old wrong match, and a tag run opens with
+    the access of that member. The group then pauses until an admin looks again.
+
+    The caller writes no ``app_user`` row of the member before this call, because
+    a match takes the turn first and the row of the member after it."""
+    await before_remove(db)
+    lids = (await db.execute(text(_OUTVOTED_SQL), {
+        "email": (email or "").strip().lower()})).scalars().all()
+    for lid in lids:
+        channels = await store.lock_channels_of(db, lid)
+        await db.execute(text(_UNMATCH_SQL), {"lid": lid})
+        await store.bump_channels(db, channels)
+
+
 async def groups(db: Any) -> list[GroupPeople]:
     """Each linked group of the bound org, with its people."""
     out: dict[str, tuple[Any, list[Person]]] = {}
@@ -328,8 +369,9 @@ async def match(db: Any, admin_email: str, person_id: Any, member_email: str) ->
     """Match the person to the active member, for each group of the org. Gives
     the id of the member. It replaces an older match of the person. It
     refuses a phone that a member verified, and a person with no LID."""
-    by = await _active(db, admin_email, "not_member")
+    # The turn comes before the row of a member, as in a removal.
     await db.execute(text(_TURN_SQL))
+    by = await _active(db, admin_email, "not_member")
     person = await _person(db, person_id)
     if person["verified"]:
         raise PeopleError("verified", "a member verified this phone")
@@ -362,8 +404,8 @@ async def unmatch(db: Any, person_id: Any) -> bool:
 async def set_guest(db: Any, admin_email: str, person_id: Any, *, guest: bool) -> bool:
     """Approve the person as a guest of this ONE group, or end that. Refuses a
     person who is a member already."""
-    by = await _active(db, admin_email, "not_member")
     await db.execute(text(_TURN_SQL))
+    by = await _active(db, admin_email, "not_member")
     person = await _person(db, person_id)
     if guest and person["member"]:
         raise PeopleError("is_member", "the person is a member")

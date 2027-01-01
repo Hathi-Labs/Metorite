@@ -498,6 +498,11 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   comes back links the phone again, and says yes to the nudges again. No stop is
   written, because the member said no to nothing. A suspension keeps the link.
   Fence: `tests/unit/test_member_remove_whatsapp_r8.py`.
+- **A member who leaves acts as nobody else** *(tasks 7246 and 7415)*. The link is
+  also the proof of who a person in a linked group is (§19.3). So a removal and a
+  purge first end each match and each guest mark that the link outvotes. The group
+  then pauses until an admin looks again. A person with no active member row gets no
+  new code. Fence: `tests/unit/test_member_leaves_group_r8.py`.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path

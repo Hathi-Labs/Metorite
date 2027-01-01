@@ -124,11 +124,30 @@ UPDATE whatsapp_member_links
 RETURNING id::text AS id
 """
 
+_STILL_MEMBER_SQL = """
+SELECT 1 FROM app_user
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(email) = lower(:email)
+   AND status = 'active'
+"""
+
+NOT_A_MEMBER_DETAIL = "Only an active member can link a phone."
+
 #: Every link and every open code of one member, in the bound org only (task 7415).
-#: One statement takes both states. So a code that links the phone at the same
-#: moment is revoked too: the UPDATE waits for that row and reads it again. It
-#: writes no stop, because the member said no to nothing. A revoked link gives no
-#: nudge, and a new link starts with no yes.
+#: A code that links the phone at the same moment is revoked too: the lock waits
+#: for that row and reads it again. The open code comes first, because a redemption
+#: locks the code and then the active link. So the two never wait for each other.
+_LOCK_MEMBER_LINKS_SQL = """
+SELECT id FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = lower(:email)
+   AND status IN ('pending', 'active')
+ ORDER BY (status = 'pending') DESC, id
+   FOR UPDATE
+"""
+
+#: It writes no stop, because the member said no to nothing. A revoked link gives
+#: no nudge, and a new link starts with no yes.
 _UNLINK_MEMBER_SQL = """
 UPDATE whatsapp_member_links
    SET status = 'revoked', revoked_at = now(), is_current = false
@@ -172,6 +191,7 @@ async def unlink_member(db: Any, org_id: str, email: str) -> int:
     removes a member. A link of the same phone in another org stays."""
     addr = (email or "").strip().lower()
     await db.execute(text(_LOCK_SQL), {"org": org_id, "email": addr})
+    await db.execute(text(_LOCK_MEMBER_LINKS_SQL), {"org": org_id, "email": addr})
     gone = (await db.execute(text(_UNLINK_MEMBER_SQL), {"org": org_id, "email": addr})).all()
     return len(gone)
 
@@ -330,6 +350,10 @@ async def issue_whatsapp_link_code(
     code = new_code()
     async with tenant_session() as db:
         await db.execute(text(_LOCK_SQL), {"org": org, "email": email})
+        # Under the lock, so a removal or a purge that came first is seen here.
+        if (await db.execute(
+                text(_STILL_MEMBER_SQL), {"org": org, "email": email})).first() is None:
+            raise HTTPException(status_code=403, detail=NOT_A_MEMBER_DETAIL)
         issued = (await db.execute(
             text(_ISSUED_LAST_HOUR_SQL), {"org": org, "email": email},
         )).scalar_one()

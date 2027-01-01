@@ -30,7 +30,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Response
 from gateway.reach import consent
 from gateway.routes.admin import members as admin
 from gateway.routes.admin import router
@@ -150,14 +150,16 @@ async def test_a_suspension_keeps_the_phone(world: Any) -> None:
         assert _states(world, world.a, LEAVER) == ["active", "pending"]
 
 
-@pytest.mark.parametrize("way", ["invite", "activate"])
+@pytest.mark.parametrize("way", ["invite", "activate", "invite_after_purge"])
 async def test_a_person_whom_an_older_version_removed_comes_back_with_no_phone(
     world: Any, way: str,
 ) -> None:
     """The row says ``removed`` and the phone is still linked, as before this task."""
     with world.p.admin_engine.begin() as c:
         c.execute(text("UPDATE app_user SET status = 'removed' WHERE email = :m"), {"m": LEAVER})
-    if way == "invite":
+        if way == "invite_after_purge":
+            c.execute(text("DELETE FROM app_user WHERE email = :m"), {"m": LEAVER})
+    if way.startswith("invite"):
         r = await _call(world, "POST", "/admin/members", {"email": LEAVER, "roles": ["member"]})
     else:
         r = await _call(world, "PATCH", f"/admin/members/{LEAVER}", {"status": "active"})
@@ -190,3 +192,27 @@ async def test_a_removal_that_fails_keeps_the_member_and_the_phone(
         assert c.execute(text("SELECT status FROM app_user WHERE email = :m"),
                          {"m": LEAVER}).scalar_one() == "active"
     assert links._UNLINK_MEMBER_SQL.count("organization_id") == 1
+
+
+async def test_a_code_that_comes_after_the_removal_is_refused(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request passed the sign-in check before the removal. The code would put
+    the phone back. Mutation: drop ``_STILL_MEMBER_SQL`` from the route -> red."""
+    async def _number(_org: str) -> str:
+        return "919800000000"
+
+    monkeypatch.setattr(links, "_open_org", lambda: world.a)
+    monkeypatch.setattr(links, "number_of", _number)
+    user = UserContext(email=LEAVER, role=UserRole.EMPLOYEE, organization_id=world.a,
+                       access=build_access([]))
+    assert (await _call(world, "DELETE", f"/admin/members/{LEAVER}")).status_code == 200
+    async with tenant_engine_scope(world.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(world.a)
+        try:
+            with pytest.raises(HTTPException) as no:
+                await links.issue_whatsapp_link_code(Response(), user)
+        finally:
+            release_tenant(token)
+    assert no.value.status_code == 403
+    assert _states(world, world.a, LEAVER) == ["revoked", "revoked"]
