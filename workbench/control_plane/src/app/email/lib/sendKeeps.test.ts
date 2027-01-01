@@ -145,6 +145,29 @@ const filesInSend = async (m: Mounted, fail: () => void) => {
   expect(fileRows(m)).toBeGreaterThan(3);
 };
 
+/** The composer shows the words, one time, and the page shows no banner. */
+const onlyHere = (m: Mounted, words: string) => {
+  expect(shown(m)).toEqual([words]);
+  expect(useEmailStore.getState().error).toBeNull();
+};
+/** The page shows the words, one time, and no composer does. */
+const onlyOnPage = (m: Mounted, words: string) => {
+  expect(shown(m)).toEqual([words]);
+  expect(useEmailStore.getState().error).toBe(words);
+};
+/** Each request to `path` waits for the answer, and then it is refused. */
+const refuseAt = (path: string, status: number, detail: string) => {
+  const next = server.fetch;
+  let answer = () => {};
+  const gate = new Promise<void>((done) => { answer = done; });
+  server.fetch = async (url, init) => {
+    if (url !== path) return next(url, init);
+    await gate;
+    return new Response(JSON.stringify({ detail }), { status });
+  };
+  return answer;
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
   server = mailServer(THREADS);
@@ -746,6 +769,96 @@ const newInSave = async (before?: (m: Mounted) => void, first = "First words") =
   return { m, release };
 };
 
+describe("the words of a reply or a forward that did not go", () => {
+  const close = (m: Mounted) => press(m.one((p) => p["aria-label"] === "Close the draft"));
+  const LEAVE: [string, (m: Mounted) => void][] = [
+    ["it closes", close],
+    ["another mail opens", (m) => m.update({ email: two })],
+    ["the pane goes", (m) => m.unmount()],
+  ];
+
+  it("show in the reply on the screen only", async () => {
+    const m = await pane(one);
+    const first = await sendInSave(m);
+    const second = server.slowSaves();
+    first();
+    await tick();
+    server.refuseSend();
+    second();
+    await tick();
+    onlyHere(m, "The send failed");
+  });
+
+  it("show in the reply on the screen only, after a stop", async () => {
+    const m = await pane(one);
+    const release = await sendInSave(m);
+    change(m, isFrom, "box-2");
+    await tick();
+    release();
+    await tick();
+    onlyHere(m, "Nothing was sent.");
+  });
+
+  it("show in the reply on the screen only, on IMAP with files", async () => {
+    useEmailStore.setState({ accounts: [account("box-1", "imap")] });
+    const m = await pane(one);
+    await start("reply");
+    write(m, "Words for Anna");
+    pick(m, "anna.pdf");
+    await tick();
+    const answer = refuseAt("/api/email/send", 502, "The server said no");
+    press(m.one(isSend));
+    await tick();
+    answer();
+    await tick();
+    onlyHere(m, "The server said no");
+  });
+
+  it.each(LEAVE)("show on the page only, when %s during the send of a reply", async (_name, leave) => {
+    const m = await pane(one);
+    const first = await sendInSave(m);
+    const second = server.slowSaves();
+    first();
+    await tick();
+    leave(m);
+    await tick();
+    server.refuseSend();
+    second();
+    await tick();
+    onlyOnPage(m, "The send failed");
+  });
+
+  const forward = async (status: number, detail: string) => {
+    const m = await pane(one);
+    await start("forward");
+    change(m, isTo, "anna@example.test");
+    await tick();
+    const answer = refuseAt("/api/email/forward", status, detail);
+    press(m.one(isSend));
+    await tick();
+    return { m, answer };
+  };
+  const TOO_BIG = "The files of this mail come to 30.0 MB, so nothing was sent.";
+
+  it.each([[413, TOO_BIG], [502, ""]])("show in the forward on the screen only, on a %i", async (status, detail) => {
+    const { m, answer } = await forward(status, detail);
+    answer();
+    await tick();
+    const words = shown(m);
+    expect(words).toHaveLength(1);
+    onlyHere(m, String(words[0]));
+  });
+
+  it.each(LEAVE)("show on the page only, when %s during a forward", async (_name, leave) => {
+    const { m, answer } = await forward(413, TOO_BIG);
+    leave(m);
+    await tick();
+    answer();
+    await tick();
+    onlyOnPage(m, TOO_BIG);
+  });
+});
+
 describe("the full composer", () => {
   it("sends the mail when the member stays", async () => {
     const { m, release } = await newInSave();
@@ -867,6 +980,31 @@ describe("the full composer", () => {
     expect(m.one(isText).value).toBe("Words for Anna");
     await tick(1300);
     expect([...server.drafts.values()].map((d) => d.body)).toEqual(["Words for Anna"]);
+  });
+});
+
+describe("the words of a new mail that did not go", () => {
+  it.each(["a refused send", "a stop"])("show in the window on the screen only, after %s", async (how) => {
+    const { m, release } = await newInSave();
+    const second = server.slowSaves();
+    if (how === "a stop") change(m, isFrom, "box-2");
+    else server.refuseSend();
+    await tick();
+    release();
+    await tick();
+    second();
+    await tick();
+    onlyHere(m, how === "a stop" ? "Nothing was sent." : "The send failed");
+  });
+
+  it("show on the page only, when the window closes", async () => {
+    const { m, release } = await newInSave();
+    close(m);
+    await tick();
+    server.refuseSend();
+    release();
+    await tick();
+    onlyOnPage(m, "The send failed");
   });
 });
 

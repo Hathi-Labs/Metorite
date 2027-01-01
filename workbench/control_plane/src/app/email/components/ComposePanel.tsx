@@ -567,6 +567,7 @@ export function ComposePanel({
       session, from: fromId, draftId: draftIdRef.current, stale, picked: liveFromRef.current,
     };
     const isLive = () => sessionRef.current === session;
+    const onScreen = () => isLive() && shownRef.current;
     const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
     const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : [];
     const hasAttachments = attachments.length > 0 || artifacts.length > 0;
@@ -576,7 +577,7 @@ export function ComposePanel({
     /** Keep the text of a send that did not go. The autosave saves a window
      *  that shows. Else one save with the text goes out here. */
     const keepText = () => {
-      if (isLive() && shownRef.current) {
+      if (onScreen()) {
         if (!stored || changedRef.current) setResave((n) => n + 1);
         return;
       }
@@ -621,7 +622,7 @@ export function ComposePanel({
           setSendError(NOTHING_SENT);
           setSending(false);
         }
-        showSendFailure(NOTHING_SENT);
+        showSendFailure(NOTHING_SENT, onScreen());
         return;
       }
       // Native draft-send whenever there's a draft OR attachments: Cc/Bcc AND
@@ -720,9 +721,9 @@ export function ComposePanel({
       }
     } catch (err) {
       // A 413 shows "This mail is too large to send." (EM-G3c-2 item 14).
-      // The banner of the page shows each failure, and the window its own.
+      // The window shows its own words. The page shows them once it is gone.
       keepText();
-      showSendFailure(sendFailureText(err));
+      showSendFailure(sendFailureText(err), onScreen());
       if (isLive()) {
         setSendError(sendFailureText(err));
         setSending(false);

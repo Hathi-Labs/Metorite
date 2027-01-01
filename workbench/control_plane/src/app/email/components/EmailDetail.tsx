@@ -1090,13 +1090,14 @@ export function EmailDetail({ email }: EmailDetailProps) {
       picked: pickedFromRef.current?.session === session ? pickedFromRef.current.id : undefined,
     };
     const isLive = () => replySessionRef.current === session;
+    const onScreen = () => isLive() && shownRef.current;
     // The draft that this send uses, and whether a save holds its text.
     let draftId = press.draftId;
     let stored = false;
     /** Keep the text of a send that did not go. The autosave saves a reply that
      *  shows. Else one save with the text goes out here. */
     const keepText = () => {
-      if (isLive() && shownRef.current) {
+      if (onScreen()) {
         if (!stored || changedRef.current) setResave((n) => n + 1);
         return;
       }
@@ -1150,7 +1151,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
       if (held.changed) {
         keepText();
         if (isLive()) setSendErr(NOTHING_SENT);
-        showSendFailure(NOTHING_SENT);
+        showSendFailure(NOTHING_SENT, onScreen());
         return;
       }
       // Native draft-send now carries Cc/Bcc AND attachments (all stored on the
@@ -1258,9 +1259,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
         });
       }
     } catch (e) {
-      // The banner of the page shows each failure, and the reply shows its own.
+      // The reply shows its own words. The page shows them once it is gone.
       keepText();
-      showSendFailure(isForward ? forwardFailure(e).text : sendFailureText(e));
+      showSendFailure(isForward ? forwardFailure(e).text : sendFailureText(e), onScreen());
       if (!isLive()) return;
       if (isForward) {
         // Each answer of the route has its own words (`lib/forward.ts`).

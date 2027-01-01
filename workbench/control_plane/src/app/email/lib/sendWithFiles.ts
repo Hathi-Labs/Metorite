@@ -41,8 +41,16 @@ export function holdDrafts(press: object, ids: readonly (string | null)[], card 
 
 let failureShown: string | null = null;
 
-/** Show the words of a send that did not go in the banner of the page. */
-export function showSendFailure(text: string): void {
+/**
+ * Show the words of a send that did not go, in one place. A composer on the
+ * screen shows its own words, so the banner of the page ends. Else the banner
+ * shows them. The store can set that banner before this call.
+ */
+export function showSendFailure(text: string, onScreen: boolean): void {
+  if (onScreen) {
+    if (useEmailStore.getState().error === text) useEmailStore.setState({ error: null });
+    return;
+  }
   failureShown = text;
   useEmailStore.setState({ error: text });
 }
