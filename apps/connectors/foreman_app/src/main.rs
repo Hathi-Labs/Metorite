@@ -109,7 +109,7 @@ fn open(app: &AppHandle) {
         return trouble(why);
     }
     // The lock holds over the word, so the answer never comes before its question counts.
-    s.wish.lock().unwrap().asked(s.engine.say("open"));
+    s.wish.lock().unwrap().pressed(s.engine.say("open"));
 }
 
 fn browser(u: &Url) {
@@ -121,7 +121,10 @@ fn window(app: &AppHandle, address: &str, screen: u64) {
     let s = app.state::<App>();
     // The lock ends with this line. Never hold it while the window is built: the X and a press need it on the main thread.
     let show = s.wish.lock().unwrap().opened(screen);
-    if show == Show::Nothing {
+    // A window can go with no X, such as one that the system destroys. Then the wish still reads it as open.
+    let lost = matches!(show, Show::Go | Show::Keep) && app.get_webview_window(WINDOW).is_none();
+    let show = if lost { s.wish.lock().unwrap().gone() } else { show };
+    if matches!(show, Show::Nothing | Show::Keep) {
         return;
     }
     let Some(home) = Url::parse(address).ok().filter(is_engine) else {
@@ -407,6 +410,7 @@ fn main() {
             // The window is still in the list now, so another thread looks a moment later.
             if let WindowEvent::Destroyed = e {
                 let app = w.app_handle().clone();
+                app.state::<App>().wish.lock().unwrap().destroyed();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
                     renew(&app);

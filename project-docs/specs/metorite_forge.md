@@ -2799,6 +2799,7 @@ Not in APP-3b: an Allow button in the browser, a one-time code, macOS and Linux,
 - `wish.rs` knows if the window is open, and the list of Tauri does not decide it. The X closes it there at once and ends each open wish. A new screen asks for an address under the same lock, and only while the window is open.
 - A press on Open during the close counts. The app waits 2 seconds at most for the old window to go, and then it builds the new one.
 - An answer of an older question never opens a window after the X.
+- When a window goes away with no X, a press on Open builds it again, and a new screen alone opens nothing.
 - A stop also ends a screen that still starts. A stop writes its mark, and then it looks for the file of a screen. A new screen writes its file, and then it looks for the mark. A screen that finds a newer stop than its starter knew ends itself. A start at sign-in names no stop, so the start time of its process counts.
 - An install and `foreman update` stop the screen two times: before the copy of the files, and after it. A press on Open during the copy can start the old program, and the second stop ends it.
 - Three limits stay. A stop misses a start at sign-in in its first milliseconds, before Node sets the start time. A screen that gives no answer for 20 seconds goes on, and the command says so. A stop cannot see a screen that still starts, so it reports none, and an update then starts no new one. The next press on Open does, and so does the app after five minutes.

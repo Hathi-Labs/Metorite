@@ -5,7 +5,7 @@
 //! answer to a later press, and an answer of a question from before the X opens no window.
 //!
 //! This file knows if the window is open, and the list of Tauri does not decide it: a window stays in that list for a moment
-//! after the X.
+//! after the X. A window can also go with no X. The app then says so, with `gone` or `destroyed`.
 
 #[derive(Debug, Default)]
 pub struct Wish {
@@ -19,12 +19,20 @@ pub struct Wish {
     open: bool,
     /// The screen that the open window shows, as the engine names it.
     shown: u64,
+    /// A person waits: a press on Open, or their start of the app.
+    person: bool,
+    /// The last address that counted answered a person.
+    served: bool,
+    /// The `Destroyed` events still to come of windows that count as closed already.
+    leaving: u32,
 }
 
 /// What the app does with an address.
 #[derive(Debug, PartialEq)]
 pub enum Show {
     Nothing,
+    /// The open window shows this screen: leave its page.
+    Keep,
     /// Send the open window there.
     Go,
     /// No window is open: build one. It counts as open from now.
@@ -33,11 +41,17 @@ pub enum Show {
 
 impl Wish {
     pub fn new(wanted: bool) -> Self {
-        Self { wanted, ..Self::default() }
+        Self { wanted, person: wanted, ..Self::default() }
     }
 
     pub fn wanted(&self) -> bool {
         self.wanted
+    }
+
+    /// A press of a person on Open, and its question.
+    pub fn pressed(&mut self, sent: bool) {
+        self.person = true;
+        self.asked(sent);
     }
 
     /// A question went out. With no child, `sent` is false, and the first line of the next child asks again.
@@ -58,8 +72,12 @@ impl Wish {
     /// An address came. A window that already shows this screen stays as it is, so a press on Open loses nothing that the
     /// person did in it.
     pub fn opened(&mut self, screen: u64) -> Show {
-        if self.answered_old() || !std::mem::take(&mut self.wanted) || (self.open && screen != 0 && screen == self.shown) {
+        if self.answered_old() || !std::mem::take(&mut self.wanted) {
             return Show::Nothing;
+        }
+        self.served = std::mem::take(&mut self.person);
+        if self.open && screen != 0 && screen == self.shown {
+            return Show::Keep;
         }
         self.shown = screen;
         if std::mem::replace(&mut self.open, true) {
@@ -67,6 +85,31 @@ impl Wish {
         } else {
             Show::Build
         }
+    }
+
+    /// The answer was `Go` or `Keep`, and the list of Tauri has no window: it went with no X. A person gets a new one.
+    /// For a new screen alone, it counts as closed.
+    pub fn gone(&mut self) -> Show {
+        if !self.open {
+            return Show::Nothing; // an X or its event came first
+        }
+        self.leaving += 1; // its event can still come
+        if self.served {
+            return Show::Build;
+        }
+        self.open = false;
+        Show::Nothing
+    }
+
+    /// A window was destroyed. The event of a window that counts as closed already changes nothing, also when it comes after
+    /// the next window opened. A press that waits stays.
+    pub fn destroyed(&mut self) {
+        if self.leaving > 0 {
+            self.leaving -= 1;
+            return;
+        }
+        self.open = false;
+        self.wanted &= self.person;
     }
 
     /// Count one answer. True: its question is older than the last X.
@@ -79,9 +122,13 @@ impl Wish {
 
     /// The person closed the window. It is closed from now, and each open wish ends.
     pub fn closed(&mut self) {
+        if self.open {
+            self.leaving += 1;
+        }
         self.open = false;
         self.wanted = false;
         self.old = self.left;
+        self.person = false;
     }
 
     /// The window that `Show::Build` asked for is not there.
@@ -91,7 +138,11 @@ impl Wish {
 
     /// An error came. True: nobody can answer any more, so the person must hear it.
     pub fn failed(&mut self) -> bool {
-        !self.answered_old() && self.left == 0 && std::mem::take(&mut self.wanted)
+        if self.answered_old() || self.left > 0 {
+            return false;
+        }
+        self.person = false;
+        std::mem::take(&mut self.wanted)
     }
 
     /// The engine child ended, and its open questions with it.
@@ -102,6 +153,7 @@ impl Wish {
 
     /// The engine cannot start at all. True when somebody waited.
     pub fn give_up(&mut self) -> bool {
+        self.person = false;
         std::mem::take(&mut self.wanted)
     }
 }
@@ -114,7 +166,7 @@ mod tests {
     fn the_error_of_an_older_question_keeps_a_press() {
         let mut w = Wish::default();
         w.asked(true); // the app itself, in a stop
-        w.asked(true); // the press
+        w.pressed(true); // the press
         assert!(!w.failed(), "no dialog, because the press has no answer yet");
         assert!(w.wanted());
         assert_eq!(w.opened(7), Show::Build, "the address of the press opens the window");
@@ -149,11 +201,11 @@ mod tests {
         let mut w = Wish::new(true); // the start of the app
         assert_eq!(w.opened(7), Show::Build);
         w.asked(true);
-        assert_eq!(w.opened(7), Show::Nothing, "the page stays as it is");
+        assert_eq!(w.opened(7), Show::Keep, "the page stays as it is");
         w.asked(true);
         assert_eq!(w.opened(8), Show::Go, "its screen was gone, and a new one runs");
         w.asked(true);
-        assert_eq!(w.opened(8), Show::Nothing, "the line of the tray asks for the same screen a moment later");
+        assert_eq!(w.opened(8), Show::Keep, "the line of the tray asks for the same screen a moment later");
         w.closed();
         w.asked(true);
         assert_eq!(w.opened(8), Show::Build, "a closed window opens again");
@@ -204,7 +256,7 @@ mod tests {
     fn the_x_then_a_press_then_the_answer_open_one_window() {
         let mut w = shows_7();
         w.closed();
-        w.asked(true); // the press
+        w.pressed(true); // the press
         assert_eq!(w.opened(7), Show::Build, "the same screen, and the old window does not count");
         assert_eq!(w.opened(7), Show::Nothing, "one window");
     }
@@ -214,7 +266,7 @@ mod tests {
         let mut w = shows_7();
         assert!(the_app_asks(&mut w));
         w.closed();
-        w.asked(true); // the press
+        w.pressed(true); // the press
         assert_eq!(w.opened(8), Show::Nothing, "the answer of the question from before the X");
         assert!(w.wanted(), "the press still waits");
         assert_eq!(w.opened(8), Show::Build, "its own answer");
@@ -223,7 +275,7 @@ mod tests {
         let mut w = shows_7();
         assert!(the_app_asks(&mut w));
         w.closed();
-        w.asked(false); // the press, with no engine child
+        w.pressed(false); // the press, with no engine child
         assert!(!w.failed(), "the old error is not the answer to the press");
         w.asked(true);
         w.closed();
@@ -244,8 +296,69 @@ mod tests {
         let mut w = shows_7();
         w.not_built();
         assert!(!the_app_asks(&mut w), "the app asks nothing for it");
-        w.asked(true); // a press
+        w.pressed(true); // a press
         assert_eq!(w.opened(7), Show::Build, "and the press builds it, also for the same screen");
+    }
+
+    #[test]
+    fn a_press_gets_a_window_that_went_with_no_x() {
+        for (screen, first) in [(7, Show::Keep), (8, Show::Go)] {
+            let mut w = shows_7();
+            w.pressed(true);
+            assert_eq!(w.opened(screen), first);
+            assert_eq!(w.gone(), Show::Build);
+            assert!(the_app_asks(&mut w), "the new window counts as open");
+        }
+        // The start of the app by a person is a wish of a person too.
+        let mut w = Wish::new(true);
+        w.asked(true);
+        assert_eq!(w.opened(7), Show::Build);
+        assert_eq!(w.gone(), Show::Build);
+        // The event came first.
+        let mut w = shows_7();
+        w.pressed(true);
+        w.destroyed();
+        assert_eq!(w.opened(7), Show::Build, "the press still waits");
+    }
+
+    #[test]
+    fn a_new_screen_alone_builds_no_window_that_went_with_no_x() {
+        let mut w = shows_7();
+        assert!(the_app_asks(&mut w));
+        assert_eq!(w.opened(8), Show::Go);
+        assert_eq!(w.gone(), Show::Nothing);
+        assert!(!the_app_asks(&mut w), "it counts as closed");
+        // The event came first.
+        let mut w = shows_7();
+        assert!(the_app_asks(&mut w));
+        w.destroyed();
+        assert!(!w.wanted());
+        assert_eq!(w.opened(8), Show::Nothing);
+        // The X came between the answer and the look at the list.
+        let mut w = shows_7();
+        w.pressed(true);
+        assert_eq!(w.opened(7), Show::Keep);
+        w.closed();
+        assert_eq!(w.gone(), Show::Nothing);
+    }
+
+    #[test]
+    fn a_late_event_of_the_old_window_keeps_the_new_one() {
+        let mut w = shows_7();
+        w.closed();
+        w.pressed(true);
+        assert_eq!(w.opened(7), Show::Build);
+        w.destroyed(); // of the window of the X
+        assert!(the_app_asks(&mut w), "the new window stays open");
+        // The same for a window that the app found gone.
+        let mut w = shows_7();
+        w.pressed(true);
+        assert_eq!(w.opened(7), Show::Keep);
+        assert_eq!(w.gone(), Show::Build);
+        w.destroyed();
+        assert!(the_app_asks(&mut w));
+        w.destroyed(); // of the new window, with no X
+        assert!(!the_app_asks(&mut w));
     }
 
     #[test]

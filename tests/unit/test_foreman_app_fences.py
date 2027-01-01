@@ -190,7 +190,7 @@ def test_only_three_places_ask_for_an_address() -> None:
     # Each question counts in `wish.rs`.
     main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
     found = re.findall(r'(\w+)\((?:\|\| )?s\.engine\.say\("(\w+)"\)\)', main)
-    assert found == [("asked", "open"), ("new_screen", "start"), ("asked", "start")]
+    assert found == [("pressed", "open"), ("new_screen", "start"), ("asked", "start")]
     assert len(re.findall(r'\.say\("(?:open|start)"\)', _rust())) == 3
     assert "if first.swap(false, Ordering::SeqCst) && wish.wanted()" in main
 
@@ -211,6 +211,9 @@ def test_a_closed_window_stays_closed() -> None:
     events = main[main.index(".on_window_event(") : main.index(".build(tauri::generate_context!())")]
     destroyed, close = events.split("WindowEvent::CloseRequested")
     assert "s.wish.lock().unwrap().closed();" in close
+    # A window can go with no X. Both reports go to `wish.rs`, which knows a late event.
+    assert window.index("get_webview_window(WINDOW).is_none()") < window.index(".gone()")
+    assert "wish.lock().unwrap().destroyed();" in destroyed
     # The event of the old window can come after the new one counts as open.
     assert ".closed()" not in destroyed and main.count(".closed()") == 1
 
