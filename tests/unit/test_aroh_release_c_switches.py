@@ -35,7 +35,6 @@ SWITCHES = {
     "MY_DAY_CACHE": "true",
     "EMAIL_TRIAGE_ONCE_PER_CYCLE": "true",
     "EMAIL_STATUS_SKIPS_RULE_MATCH": "true",
-    "EMAIL_CLASSIFY_ONE_AT_A_TIME": "true",
 }
 
 
