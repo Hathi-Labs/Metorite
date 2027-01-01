@@ -6618,6 +6618,7 @@ async def _apply_tool_packs(
 
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs
+    from acb_skills.shared_app_text import mark_shared_app_text
 
     agent = agents[0] if agents else None
     opts = getattr(agent, "default_options", None)
@@ -6702,6 +6703,11 @@ async def _apply_tool_packs(
         _APPS_NAMED.reset(named_token)
         _VIEWER_APPS_NAMED.reset(viewers_token)
         _APP_SCOPE.reset(scope_token)
+        # SHARE-1c-5: the words name an app of another member, so the run gets its
+        # mark HERE. No later step decides it: not the cap, a refused pack, an exit
+        # with None or the roles flag.
+        if viewers_named:
+            mark_shared_app_text()
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
     # attach, and the mail mark, read once before ``choose``. Dark behind
     # MCP_MAIL_PRECEDENCE_ORGS. G2: a WhatsApp turn keeps the choice of main.
@@ -7068,6 +7074,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
             # TOF-1c: a name wins. The pass needs a description and the flag.
             if not named and not named_apps:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
+            _mark_shared_skills([h for h in heads if h.id in named], member)  # SHARE-1c-5
             # SHARE-1c-2b: only for a named viewer app, and only for an org on the flag.
             rights = await _viewer_rights(db, member, org, named_apps, cap, installs)
             own_ids = await _own_app_ids(db, member, words, rights)
@@ -7123,6 +7130,21 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
     if rights is not None:
         _note_app_scope(named_apps, app_packs, own_ids)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+def _mark_shared_skills(named: Sequence[Any], member: str) -> None:
+    """SHARE-1c-5. Mark the run when one of the *named* heads belongs to another
+    member (``Skill.owner_email``, in lower case). An unknown owner marks too.
+
+    It runs before the versions and the connection gate, because a skill that
+    does not load can still give its name to a line of the turn
+    (:func:`_note_skill_reconnect`). *member* is the verified member of the run.
+    No read runs here."""
+    from acb_skills.shared_app_text import mark_shared_app_text
+
+    me = str(member).strip().lower()
+    if any(str(getattr(h, "owner_email", "") or "").strip().lower() != me for h in named):
+        mark_shared_app_text()
 
 
 async def _connection_gated(db: Any, org: str, member: str,

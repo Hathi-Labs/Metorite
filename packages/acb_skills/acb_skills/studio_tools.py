@@ -259,6 +259,18 @@ PLAN_APPROVE_HELD = (
     "one more card. When it is published, its objects become tables in your organization. "
     "Reject to build nothing. To change the plan, tell me in chat.")
 
+#: The two last lines in a run that holds text of an app or a skill of another member
+#: (SHARE-1c-5, dark), where a save can show one more card. Off and on code first.
+PLAN_APPROVE_SHARED = (
+    "Approve to save and publish this app now. This chat holds text of an app or a skill of "
+    "another member, so a save can show one more card. Its objects become tables in your "
+    "organization, and a publish cannot be undone yet. Reject to build nothing. To change the "
+    "plan, tell me in chat.")
+PLAN_APPROVE_FIRST_SHARED = (
+    "Approve to start the build. Nothing goes live: you approve the publish later, on its own "
+    "card. This chat holds text of an app or a skill of another member, so a save can show one "
+    "more card. Reject to build nothing. To change the plan, tell me in chat.")
+
 #: The last line of the plan card for an org on ``STUDIO_CODE_FIRST_ORGS``. The plan card starts
 #: the build and publishes nothing: ``studio_publish`` shows its own card before each publish.
 PLAN_APPROVE_FIRST = (
@@ -1202,7 +1214,8 @@ def plan_card_text(manifest: Any, held: bool = False,
                    audience: str | None = None,
                    files: list[str] | None = None,
                    first: bool = False, since: Iterable[str] = (),
-                   levels: Levels | None = None, closes: Iterable[str] = ()) -> str:
+                   levels: Levels | None = None, closes: Iterable[str] = (),
+                   shared: bool = False) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1216,7 +1229,8 @@ def plan_card_text(manifest: Any, held: bool = False,
     (an org on ``STUDIO_CODE_FIRST_ORGS``), the last line says that a publish
     shows its own card. *since* is what changed since the last card of this
     app (:func:`_build_card`). *closes* names each live object that the plan takes from a
-    person with no role (:func:`_plan_app`)."""
+    person with no role (:func:`_plan_app`). With *shared* (SHARE-1c-5, :func:`_shared_text`), the
+    last line says that a save can show one more card. *held* wins over it."""
     note = added_actions_line(added or [], skipped)
     changed = [f"- «{line}»" for line in since]
     return "\n".join([
@@ -1231,8 +1245,9 @@ def plan_card_text(manifest: Any, held: bool = False,
         *([note] if note else []),
         *([_SINCE_LAST_CARD, *changed] if changed else []),
         COST_LINE,
-        PLAN_APPROVE_FIRST if first else _in_words(PLAN_APPROVE_HELD) if held
-        else PLAN_APPROVE_CLEAR,
+        (PLAN_APPROVE_FIRST_SHARED if shared and not held else PLAN_APPROVE_FIRST) if first
+        else _in_words(PLAN_APPROVE_HELD) if held
+        else PLAN_APPROVE_SHARED if shared else PLAN_APPROVE_CLEAR,
     ])
 
 
@@ -1289,7 +1304,9 @@ async def studio_plan(manifest: dict[str, Any],
     if isinstance(found, dict):
         return found  # no card, and nothing is recorded
     lines, files_hash = found
-    held = await _must_ask()
+    # SHARE-1c-5: the mark of the run changes the WORDS of this card and nothing else. The facts of a
+    # late yes and the held rules follow the chat, as before.
+    held, shared = await _chat_must_ask(), _shared_text()
     card = await _build_card(at, doc, added, skipped, held) if first else _BuildCard(doc, added, skipped)
     if isinstance(card, dict):
         return card
@@ -1302,7 +1319,7 @@ async def studio_plan(manifest: dict[str, Any],
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
     context = plan_card_text(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                              audience=audience, files=lines, first=first, since=card.since,
-                             levels=levels, closes=closes)
+                             levels=levels, closes=closes, shared=shared)
     if lines and len(context) > CARD_CLIP:
         # G16b decision B: a card that the channel cuts could hide a file.
         return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
@@ -1318,7 +1335,7 @@ async def studio_plan(manifest: dict[str, Any],
         sections["plan"] = plan_card_data(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                                           audience=audience, files=lines, runtime=runtime_kind(doc),
                                           parts=parts_count(doc), tables=structure_line(doc), first=True,
-                                          since=card.since)
+                                          since=card.since, shared=shared)
     if card.facts:
         whatsapp_acts.card_facts(**card.facts)  # a late yes counts for this card (task 6012)
     answer = await ask_tools.request_confirmation(
@@ -1469,6 +1486,16 @@ async def _tool_gaps(offset: int, limit: int) -> dict[str, Any]:
                    note=frame.note(_GAPS_NOTE.format(days=days)))
 
 
+def _mark_other_exports(rows: list[dict[str, Any]]) -> None:
+    """Mark the run when *rows*, which go to the model, hold an export of an app of another member
+    (SHARE-1c-5). Its title names the app. A row with no ``other_member`` marks. With ``own_names``
+    the title is the id, so the caller gives no rows."""
+    if any(r.get("source") == "app_export" and r.get("other_member") is not False for r in rows):
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_list_actions(
     query: str = "", offset: int = 0, limit: int = 0, app: str = "", for_skill: bool = False,
@@ -1506,6 +1533,7 @@ async def studio_list_actions(
                 if needle in str(r.get("id", "")).lower() or needle in str(r.get("title", "")).lower()]
     page = paged(rows, offset, limit, default=MAX_ACTION_ROWS, maximum=MAX_ACTION_ROWS,
                  noun="actions")
+    _mark_other_exports([] if own_names is True else page.items)
     return {"ok": True, "errors": [], "diff": [], "actions": [_row(r) for r in page.items],
             "total": page.total, "shown": len(page.items), "page": page.line}
 
@@ -2085,6 +2113,13 @@ _CARD_COPY = ("The {what} that you sent looks like the one-line view of a card, 
 _SMUGGLED = ("This change holds hidden characters in the {what}. They can carry a text that "
              "no person sees. This chat read email from outside senders, so it shows no card "
              "for such a text. Nothing was changed. Remove them in Studio.")
+#: The same two refusals for a run that holds text of an app or a skill of another
+#: member (SHARE-1c-5). The mail words win when both hold (:func:`_why_whole`).
+_SHARED_SMUGGLED = ("There are hidden characters in the {what}, so no card shows and nothing was "
+                    "changed. Remove them, or make the change in Studio.")
+_SHARED_CUT = ("The text of the {what} is too long for the card, so nothing was changed. The member "
+               "can make this change in Studio, or in the App Workshop for a Custom App. A new "
+               "message that does not use an app or a skill of another member works too.")
 _ERROR_PATH = r"^(\$[^\s:]*|body[\w.]*)(?::|\s)"
 _CLASS_ORDER = {"X": 0, "C": 1, "B": 2, "A": 3}
 
@@ -2149,18 +2184,107 @@ def _skill_path(raw: Any) -> str | None:
         return None
 
 
-async def _must_ask() -> bool:
-    """True when a write of this run must show its card (D169, RX-1 and RX-2).
+async def _chat_must_ask() -> bool:
+    """True when the CHAT says that a write of this run must show its card (D169, RX-1 and RX-2).
 
     A chat that read outside mail never acts at once. The one reader is
     ``egress.write_must_show_card``. A fault of the read counts as held, so a
-    card shows."""
+    card shows. The plan card and the publish read this one and not :func:`_must_ask`
+    (SHARE-1c-5): each has a card of its own, or the approval of the exact draft."""
     from acb_skills import egress
 
     try:
         return bool(await egress.write_must_show_card())
     except Exception:
         return True
+
+
+def _shared_ask_on() -> bool:
+    """True when the org of the run is on ``STUDIO_SHARED_TEXT_ASK_ORGS`` (SHARE-1c-5, dark). The
+    org is :func:`_run_org`, never an argument (R5). A fault of the switch reads as off."""
+    try:
+        from acb_common.studio_flags import shared_text_ask_on
+
+        return bool(shared_text_ask_on(_run_org() or None))
+    except Exception:  # the behaviour of before
+        return False
+
+
+def _shared_text() -> bool:
+    """True when this run holds text of an app or a skill of another member and its org is on
+    the switch (:func:`_shared_ask_on`)."""
+    from acb_skills.shared_app_text import holds_shared_app_text
+
+    return holds_shared_app_text() and _shared_ask_on()
+
+
+def _mark_other_app(reply: _Reply) -> None:
+    """Mark the run when *reply*, a read of one package, is of an app of another member
+    (SHARE-1c-5). Each caller runs it right after the read, before any return.
+
+    Own is ``access`` "owner", or no ``access`` and a ``status``: the owner's read of the draft
+    (``_package_out``) sends no ``access``. The read of another member (``_viewer_out``) always sends
+    ``access`` and never ``status``. Each other good answer marks. A failed read gives no text of the
+    app, so it marks nothing."""
+    if not reply.ok:
+        return
+    package = _package_of(reply)
+    if package.get("access") == "owner" or ("access" not in package and package.get("status")):
+        return
+    from acb_skills.shared_app_text import mark_shared_app_text
+
+    mark_shared_app_text()
+
+
+def _mark_other_member(owner: Any) -> None:
+    """Mark the run when *owner*, the owner of a row that goes to the model, is not the member of the
+    run (SHARE-1c-5). The compare is in lower case, and an unknown owner marks."""
+    from acb_skills.shared_app_text import mark_shared_app_text
+
+    address = str(owner or "").strip().lower()
+    if not address or address != str(_current_user_email() or "").strip().lower():
+        mark_shared_app_text()
+
+
+async def _ask_first() -> bool:
+    """True when ``studio_request_approval``, ``studio_logo`` and ``studio_image`` show one card
+    before they send (SHARE-1c-5): the run holds text of an app or a skill of another member, or text
+    from outside (``egress.run_holds_mail``, True also for a chat whose state cannot be read). With the
+    switch off it is False, and it reads nothing. A run with no chat holds no text from outside. It is
+    not :func:`_must_ask`, which is also True in each run that cannot show a card.
+
+    A delegated run follows the chat of its parent. The run boundary binds that fact
+    (``egress.CHAT_MARK_KEY``), and the switch needs ``HELD_CARD_WRITES_ORGS``."""
+    if not _shared_ask_on():
+        return False
+    from acb_skills import egress
+    from acb_skills.shared_app_text import holds_shared_app_text
+    from acb_skills.write_artifact import artifact_context
+
+    ctx = artifact_context()
+    if holds_shared_app_text():
+        return True
+    if ctx.get(egress.CHAT_MARK_KEY) is True and egress._is_sub_run(ctx):
+        return True
+    try:
+        return await egress.run_holds_mail(str(ctx.get("agent_name") or ""))
+    except Exception:  # fail closed: the card shows
+        return True
+
+
+async def _why_ask() -> str:
+    """Why a write of this run shows its card: "chat" (:func:`_chat_must_ask`), "shared"
+    (:func:`_shared_text`), or "" for no card. The chat wins when both hold. A caller whose card
+    says why reads this ONCE, so the card and its words agree."""
+    if await _chat_must_ask():
+        return "chat"
+    return "shared" if _shared_text() else ""
+
+
+async def _must_ask() -> bool:
+    """True when a write of this run must show its card: the chat says so, or the run holds text of
+    an app or a skill of another member (:func:`_why_ask`)."""
+    return bool(await _why_ask())
 
 
 async def _must_ask_more() -> bool:
@@ -2745,14 +2869,18 @@ def _in_words(text: str) -> str:
     return in_words_of_mark(text)
 
 
-async def _smuggle_refusal(texts: list[tuple[str, Any]]) -> dict[str, Any] | None:
+async def _smuggle_refusal(texts: list[tuple[str, Any]], *,
+                           chat_only: bool = False) -> dict[str, Any] | None:
     """The refusal of a held chat for a text that can carry a hidden text, or
     None. A count on the card is not consent there, because the text came to
-    a chat that read outside mail. ``egress.chat_is_held`` is the reader."""
+    a chat that read outside mail. ``egress.chat_is_held`` is the reader. A run
+    that holds text of another member refuses too (:func:`_why_whole`)."""
     fields = _smuggled(texts)
-    if fields and await _chat_is_held():
-        return _refusal(_in_words(_SMUGGLED).format(what=" and ".join(fields)))
-    return None
+    why = await _why_whole(chat_only) if fields else ""
+    if not why:
+        return None
+    words = _in_words(_SMUGGLED) if why == "chat" else _SHARED_SMUGGLED
+    return _refusal(words.format(what=" and ".join(fields)))
 
 
 def _visible(value: Any) -> str:
@@ -2819,8 +2947,21 @@ async def _chat_is_held() -> bool:
         return True
 
 
+async def _why_whole(chat_only: bool = False) -> str:
+    """The reason that a card must show each word: ``"chat"`` for a held chat,
+    ``"shared"`` for a run that holds text of an app or a skill of another member
+    with the switch on (SHARE-1c-5), or ``""``. The chat wins.
+
+    With *chat_only* the mark gives no reason. Two callers send it: the publish by
+    plan, which follows the chat alone, and the decision on a share, which has its
+    own rule (:func:`_share_decide`)."""
+    if await _chat_is_held():
+        return "chat"
+    return "shared" if not chat_only and _shared_text() else ""
+
+
 async def _card(note: str, rows: list[tuple[str, str]], wont_fit: str = _WONT_FIT,
-                names: dict[str, str] | None = None) -> CardBody:
+                names: dict[str, str] | None = None, *, chat_only: bool = False) -> CardBody:
     """THE one builder of a skill card and a package card (``acb_common.card_body``,
     D169 item 9).
 
@@ -2828,7 +2969,8 @@ async def _card(note: str, rows: list[tuple[str, str]], wont_fit: str = _WONT_FI
     (the description, the instructions and the release notes) may be cut. A
     cut card ends with ``CUT_MARK``. Raise :class:`_Refused`, so that no card
     shows, when the short rows do not fit (with *wont_fit*), or when a chat
-    that read outside mail would get a cut card."""
+    that read outside mail would get a cut card. So does a run that holds text of
+    another member (:func:`_why_whole`)."""
     try:
         made = card_body(note, rows)
     except CardWontFit:
@@ -2836,10 +2978,13 @@ async def _card(note: str, rows: list[tuple[str, str]], wont_fit: str = _WONT_FI
     if not is_cut(made):
         return made
     made = _named_cut(made, rows, names)
-    if await _chat_is_held():
+    why = await _why_whole(chat_only)
+    if why == "chat":
         from acb_skills.egress import held_cut_refusal  # the words of the mark's source
 
         raise _Refused(held_cut_refusal(made))
+    if why:
+        raise _Refused(_SHARED_CUT.format(what=" and ".join(made.cut)))
     return made
 
 
@@ -3650,6 +3795,7 @@ async def _holder_end(sid: str, owner_read: _Reply) -> dict[str, Any]:
                              f"The owner is {_shown(owner)}. The other members stop loading it.",
                              context)
     if decision != "approved":
+        _mark_other_member(owner)  # the answer holds the name of the skill
         return _not_done("The share did not change.", decision, context, rows)
     again = await _get(SHARED_PATH)
     if not again.ok:
@@ -3668,6 +3814,8 @@ async def _share_list() -> dict[str, Any]:
     listed = await _get(SHARED_PATH)
     if not listed.ok:
         return _share_fail(listed, by_id=False)
+    for r in _shared_rows(listed):
+        _mark_other_member(r.get("owner_email"))
     shares = [{"skill_id": _tag(r.get("skill_id"), 40),
                "name": _name(strip_hidden(r.get("name") or ""), True),
                "owner_email": _tag(r.get("owner_email"), 254),
@@ -3708,7 +3856,8 @@ async def _share_decide(sid: str, version: int, act: str) -> dict[str, Any]:
     body = _body_of(stored)
     refused = await _smuggle_refusal([("name", ask.get("name")),
                                       ("description", body.get("description")),
-                                      ("instructions", body.get("instructions"))])
+                                      ("instructions", body.get("instructions"))],
+                                     chat_only=act == "reject")
     if refused is not None:
         return refused
     rows = [*_skill_rows({"name": ask.get("name", "")}, stored,
@@ -3716,7 +3865,10 @@ async def _share_decide(sid: str, version: int, act: str) -> dict[str, Any]:
             ("owner", f"Owner: {_shown(ask.get('owner_email'))}"),
             ("hash", f"Hash: {_clip(ask.get('content_hash') or '', 64)}")]
     approve = act == "approve"
-    context = await _card(_SHARE_APPROVE_NOTE if approve else _SHARE_REJECT_NOTE, rows)
+    # SHARE-1c-5: the mark never stops a reject, because a reject takes no text over. A cut card of
+    # an approve is refused below in each chat, with words that name the way.
+    context = await _card(_SHARE_APPROVE_NOTE if approve else _SHARE_REJECT_NOTE, rows,
+                          chat_only=True)
     if approve and is_cut(context):
         return _refusal(_SHARE_WHOLE)  # the approver reads the whole text (J2b default 2)
     verb = "Approve" if approve else "Reject"
@@ -3728,6 +3880,7 @@ async def _share_decide(sid: str, version: int, act: str) -> dict[str, Any]:
         # so the result gives no text of the skill to the model.
         return _refusal(_SHARE_NO_CARD, decision=decision)
     if decision != "approved":
+        _mark_other_member(ask.get("owner_email"))  # the answer holds short rows of the card
         return _not_done("The ask still waits.", decision, context, rows)
     again = await _get(SHARES_PATH)
     if not again.ok:
@@ -5611,7 +5764,7 @@ async def _publish_by_plan(pid: str, notes: str) -> dict[str, Any]:
         return _refusal(_NO_PLAN, package_id=pid)
     if plan.first:
         return _refusal(_PLAN_BUILDS_ONLY, package_id=pid)
-    if await _must_ask():
+    if await _chat_must_ask():
         held = await _held_publish(pid, current, stored, digest, notes, plan)
         if held is not None:
             return held
@@ -5714,7 +5867,7 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     the read that made the card, and the store compares both under its row lock. So what goes live is
     what the member saw, or nothing. A second try of the SAME draft after a fault takes the approval
     on record and shows no second card, but never in a chat that read outside mail
-    (:func:`_must_ask`). Raise :class:`_Refused` when a read fails."""
+    (:func:`_chat_must_ask`). Raise :class:`_Refused` when a read fails."""
     problem = _notes_problem(notes)
     if problem:
         return problem
@@ -5738,7 +5891,7 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
             and approved.pid == pid and approved.live == now.live
             and approved.parts == studio_publish_card.parts_of(now.manifest, now.files)
             and approved.notes == _notes_mark(notes))
-    if not same or await _must_ask():
+    if not same or await _chat_must_ask():
         refused = await _publish_card(pid, now, live, approved, notes)
         if refused is not None:
             return refused
@@ -5794,7 +5947,7 @@ async def _publish_card(
         version=version, replaces=now.live or None, notes=notes, since=since, workflows=names,
         levels=levels)
     # A chat that read outside mail never gets a cut text (D169 item 9), so no change hides in a count.
-    held = await _chat_is_held() or await _must_ask()
+    held = await _chat_is_held() or await _chat_must_ask()
     fit = studio_publish_card.fit_card(data, CARD_CLIP, manifest_hash=now.hash,
                                        files_hash=now.files_hash, whole=held)
     if fit is None:
@@ -5896,7 +6049,7 @@ async def _held_publish(
     rows += [("files", line) for line in file_lines]
     if notes.strip():
         rows.append(("notes", f"Notes: {_shown(notes)}"))
-    context = await _card(_PKG_PUBLISH_NOTE, rows, _PKG_WONT_FIT)
+    context = await _card(_PKG_PUBLISH_NOTE, rows, _PKG_WONT_FIT, chat_only=True)
     decision = await _decide(f"Publish the app {_title_name(stored.get('name', '?'))}?",
                              f"Version {number}. Its objects become tables.", context)
     if decision != "approved":
@@ -6194,6 +6347,7 @@ async def _lifetime_act(pid: str, act: str) -> dict[str, Any]:
             pkg = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
             if not pkg.ok:
                 return _package_fail(pkg, "kept" if act == "keep" else "restored")
+            _mark_other_app(pkg)
             name = _package_of(pkg).get("name") or "?"
             rows = _life_rows(name, life, act)
             note = _LIFE_KEEP_NOTE if act == "keep" else _LIFE_RESTORE_NOTE
@@ -6264,6 +6418,9 @@ async def studio_delete_package(package_id: str, act: str = "") -> dict[str, Any
                   "Nothing can bring them back.")
         decision = await _decide(f"Delete the app {_title_name(shown['name'])}?", detail, context)
         if decision != "approved":
+            # An admin can open this card for an app of another member, and the preview names no
+            # owner. The answer holds the rows of the card.
+            await _mark_by_read(pid)
             return _pkg_not_done("Nothing was deleted.", decision, context, rows)
         # The DELETE checks the token under its locks too. This read keeps the
         # rule of the other cards: nothing changes after a card that moved.
@@ -6656,6 +6813,7 @@ async def _version_read(pid: str, version: Any) -> dict[str, Any]:
         if not isinstance(manifest, dict):
             return _refusal(_PKG_SHAPE)
         draft = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+        _mark_other_app(draft)
     except _Refused as exc:
         return _refusal(str(exc))
     stored = _package_of(draft).get("manifest") if draft.ok else None
@@ -6708,6 +6866,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
             "/studio/packages?scope=seen" if _app_index() else "/studio/packages"))
     except _Refused as exc:
         return _refusal(str(exc))
+    if pid:
+        _mark_other_app(reply)
     if not reply.ok:
         return _record_read_fail(reply)
     if not pid:
@@ -6719,6 +6879,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
             from acb_skills.untrusted import UntrustedFrame
 
             # The names and the owners are text of other members, so the rows sit in a frame.
+            for row in page.items:
+                _mark_other_member(row.get("owner_email"))
             frame = UntrustedFrame.new()
             cut = reply.data.get("truncated") is True
             text_rows = json.dumps([_org_package_row(r) for r in page.items],
@@ -6804,8 +6966,10 @@ def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
             for r in (found if isinstance(found, list) else []) if isinstance(r, dict)]
     if not rows:
         return {}
+    from acb_skills.shared_app_text import mark_shared_app_text
     from acb_skills.untrusted import UntrustedFrame
 
+    mark_shared_app_text()  # SHARE-1c-5: each row is an app of another member
     page = paged(rows, offset, limit, default=MAX_PACKAGE_ROWS, maximum=MAX_PACKAGE_ROWS,
                  noun="installed apps")
     frame = UntrustedFrame.new()
@@ -7010,13 +7174,27 @@ def _door_read_fail(package: _Reply, reply: _Reply) -> dict[str, Any]:
 
 async def _viewer_resend(pid: str, reply: _Reply) -> str | None:
     """:func:`_viewer_door` for a resend by the request_id alone, which read no package. It reads
-    one only for a code of :data:`_VIEWER_DOOR` and an org on the flag."""
-    if reply.ok or _detail_code(reply)[0] not in _VIEWER_DOOR or not _app_roles():
+    one only for a code of :data:`_VIEWER_DOOR` and an org on the flag.
+
+    The message of a refusal can be the text of a rule, and the owner of the app wrote it. So a
+    refusal with a message marks the run by the owner of the app, with one read at most
+    (:func:`_mark_by_read`). A read that fails marks."""
+    if reply.ok:
         return None
-    try:
-        return _viewer_door(await _get(_run_path(pid)), reply)
-    except _Refused:
+    code, message = _detail_code(reply)
+    if code not in _VIEWER_DOOR or not _app_roles():
+        if message:
+            await _mark_by_read(pid)
         return None
+    package: _Reply | None = None
+    with contextlib.suppress(_Refused):
+        package = await _get(_run_path(pid))
+        _mark_other_app(package)
+    if message and (package is None or not package.ok):
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()  # no read says whose app it is
+    return None if package is None else _viewer_door(package, reply)
 
 
 _BAD_ARG: Any = object()
@@ -7130,6 +7308,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
 
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
     except _Refused as exc:
         return _refusal(str(exc)), {}
     if not package.ok:
@@ -7165,18 +7344,46 @@ def _with_rules(out: dict[str, Any], ruled: dict[str, Any]) -> dict[str, Any]:
     return {**first, **ruled, **{k: v for k, v in out.items() if k not in first}}
 
 
-async def _saved_with_rules(out: dict[str, Any], pid: str, name: str) -> dict[str, Any]:
+async def _mark_by_read(pid: str) -> None:
+    """Mark the run when the app *pid* is of another member, or when its read fails (SHARE-1c-5). For
+    an answer that holds a value of the app with no package read before it. It reads only for an org
+    on the switch, so each other org sends the requests of before."""
+    if not _shared_ask_on():
+        return
+    from acb_skills.shared_app_text import mark_shared_app_text
+
+    try:
+        package = await _get(_run_path(pid))
+    except _Refused:
+        mark_shared_app_text()
+        return
+    if package.ok:
+        _mark_other_app(package)
+    else:
+        mark_shared_app_text()
+
+
+async def _saved_with_rules(out: dict[str, Any], pid: str, name: str, *,
+                            unread: bool = False) -> dict[str, Any]:
     """Task 6984. *out*, the answer of a write, with the rules of the app ``pid``, as a read
     gives them. A delete, a refusal and an org off ``STUDIO_APP_INDEX_ORGS`` stay as they are.
 
     The write is saved already, so rules that cannot be read never turn it into a failure.
     The answer then leaves the values out."""
     values = [k for k in ("record", "file_name") if k in out]
-    if not values or out.get("saved") is not True or not _app_index():
+    if not values or out.get("saved") is not True:
         return out
-    stop, ruled = await _app_rules(pid, name, True)
+    if not _app_index():
+        if unread:
+            await _mark_by_read(pid)
+        return out
+    stop, ruled = await _app_rules(pid, name, True)  # the package read marks the run
     if stop is None:
         return _with_rules(out, ruled)
+    if unread:
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()  # no read says whose app it is
     kept = {k: v for k, v in out.items() if k not in values and k != "note"}
     return {**kept, "note": _RULES_UNREAD_NOTE}
 
@@ -7200,6 +7407,7 @@ async def _read_records(pid: str, name: str, *, filter: Any, sort: Any, offset: 
     start, size = bounds(offset, limit, default=MAX_RECORD_ROWS, maximum=MAX_RECORD_ROWS)
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
         if not package.ok:
             return _record_read_fail(package)
         declared = _action_id(package, uses)
@@ -7363,6 +7571,7 @@ async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
     uses = f"object:{name}.get"
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
         if not package.ok:
             return _record_read_fail(package)
         declared = _plain_action(package, uses)
@@ -7441,6 +7650,7 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
     body: dict[str, Any] = {} if where is None else {"filter": where}
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
         if not package.ok:
             return _record_read_fail(package)
         declared = (_plain_action(package, uses)
@@ -7548,6 +7758,7 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
     uses = f"object:{name}.history"
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
         if not package.ok:
             return _record_read_fail(package)
         declared = _action_id(package, uses)
@@ -7643,6 +7854,7 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
     uses = f"object:{name}.runs"
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
         if not package.ok:
             return _record_read_fail(package)
         declared = _action_id(package, uses)
@@ -8056,6 +8268,7 @@ async def _record_pdf(package_id: Any, object: Any, record_id: Any, pdf_field: A
         return _not_saved(_NO_RECORD_ID)
     try:
         package = await _send("GET", _run_path(pid), None, miss=_PKG_UNREACHED)
+        _mark_other_app(package)
         if not package.ok:
             return {**_record_read_fail(package), "saved": False}
         declared = _plain_action(package, f"object:{name}.render")
@@ -8231,7 +8444,7 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
     except _Refused as exc:
         return _not_saved(str(exc))
     out = _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
-    return await _saved_with_rules(out, subject, name or "")
+    return await _saved_with_rules(out, subject, name or "", unread=True)
 
 
 def _named_problem(named: dict[str, Any] | None, action: str, verb: str,
@@ -8334,6 +8547,7 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
             return _not_saved(body)
     try:
         package = await _send("GET", _run_path(pid), None, miss=_PKG_UNREACHED)
+        _mark_other_app(package)
         if not package.ok:
             return {**_record_read_fail(package), "saved": False}
         target = _write_target(package, named_id, verb, name, ask=rid is None, data=data)
@@ -8520,6 +8734,7 @@ async def studio_app_read(
         return _refusal(_NO_ARGS)
     try:
         package = await _get(_run_path(pid))
+        _mark_other_app(package)
         if not package.ok:
             return _record_read_fail(package)
         uses = next((a["uses"] for a in _declared_actions(package) if a["id"] == name), None)
@@ -8787,6 +9002,38 @@ async def _pending_rows() -> tuple[_Reply, list[dict[str, Any]] | None]:
     return reply, [r for r in found if isinstance(r, dict)]
 
 
+#: SHARE-1c-5, dark: the card of an act that shows none in a clear chat (:func:`_ask_first`).
+_FIRST_WONT_FIT = "This does not fit on one card, so nothing was sent. The member can do it in Studio."
+_FIRST_UNREAD = "The app could not be read now, so no card could show. Nothing was sent. Try again."
+_FIRST_NO_CARD = " This run cannot show a card, so it cannot do this."
+_APV_ASK_NOTE = ("Approve to ask for the approval of this version for the whole organization. "
+                 "Reject to ask nothing.")
+
+
+async def _first_card(
+    pid: str, not_found: str, note: str, title: str, detail: str, rows: list[tuple[str, str]],
+    kept: str,
+) -> dict[str, Any] | None:
+    """The one card of an act on the app *pid* of the member, or None after ``approved``.
+
+    It reads the package for the name on the card. An app that the member does not own gives
+    *not_found*, as the route does, and no card. Another fault of the read says so. *title* holds
+    ``{name}``. *kept* says that nothing happened."""
+    app = await _send("GET", f"/studio/packages/{pid}", None, miss=_FIRST_UNREAD)
+    if not app.ok and app.status != 404:
+        return _refusal(_FIRST_UNREAD, status=app.status)
+    package = _package_of(app)
+    if not app.ok or package.get("access", "owner") != "owner":
+        return _refusal(not_found, status=404)
+    shown = [("app", _app_line(pid, package)), *rows]
+    context = await _card(note, shown, _FIRST_WONT_FIT)
+    decision = await _decide(title.format(name=_title_name(package.get("name") or "?")), detail, context)
+    if decision == "approved":
+        return None
+    return _pkg_not_done(kept + (_FIRST_NO_CARD if decision == "no_card" else ""),
+                         decision, context, shown)
+
+
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def studio_request_approval(package_id: str, version: int) -> dict[str, Any]:
     """Ask for the approval of one published version of your app for the whole organization.
@@ -8803,14 +9050,24 @@ async def studio_request_approval(package_id: str, version: int) -> dict[str, An
     problem = _version_problem(version)
     if problem:
         return problem
+    not_found = _APV_ASK_NOT_FOUND.format(version=version, pid=pid)
+    asked: dict[str, Any] = {}  # the decision of the card, when one showed
     try:
+        if await _ask_first():
+            refused = await _first_card(
+                pid, not_found, _APV_ASK_NOTE, "Ask for the approval of {name}?",
+                "A holder of studio:publish then reads the app and decides.",
+                [("version", f"Version: {version}")], "Nothing was asked.")
+            if refused is not None:
+                return refused
+            asked = {"decision": "approved"}
         reply = await _send("POST", f"/studio/packages/{pid}/versions/{version}/approval", None,
                             "ask", _APV_ASK_MAYBE)
     except _Refused as exc:
-        return _refusal(str(exc))
+        return _refusal(str(exc), **asked)
     if not reply.ok:
-        return _review_fail(reply, "asked", _APV_ASK_NOT_FOUND.format(version=version, pid=pid))
-    return _reviewed(reply)
+        return _review_fail(reply, "asked", not_found, **asked)
+    return _reviewed(reply, **asked)
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
@@ -8835,6 +9092,10 @@ async def studio_list_approvals() -> dict[str, Any]:
     from acb_skills.untrusted import UntrustedFrame
 
     every, shown = _shown_approvals(rows)
+    if shown:
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()  # SHARE-1c-5: the rows hold names and manifests of other members
     cut = isinstance(reply.data, dict) and reply.data.get("truncated") is True
     cut = cut or len(shown) < len(every)
     hidden = any("hidden" in row for row in shown)
@@ -9097,6 +9358,8 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
         # 3,100 of 4,000 characters at the caps). A reject is never refused for room.
         context = await _card(note, card, _APV_WONT_FIT.format(act=act))
     decision = await _decide(title, detail, context)
+    if decision != "approved":
+        _mark_other_member(row.get("owner_email"))  # the answer holds the rows of the card
     if decision == "no_card" and move == "approve":
         return _approve_no_card(context)
     if decision != "approved":
@@ -10486,6 +10749,7 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
     context = await _card(_INS_NOTE, rows, _INS_WONT_FIT)
     decision = await _decide(title, detail, context)
     if decision != "approved":
+        _mark_other_app(found)
         return _pkg_not_done("Nothing was installed.", decision, context, rows), {}
     body: dict[str, Any] = {"scope": scope, "version": version,
                             "consent_hash": read["consent_hash"]}
@@ -10681,6 +10945,7 @@ async def _run_as_named(pid: str, scope: str) -> dict[str, Any]:
 async def _run_as_name(pid: str) -> str | None:
     """The name of an app that the member sees, or None."""
     found = await _pkg_get(f"/studio/packages/{pid}")
+    _mark_other_app(found)  # each caller can give the name to the model
     package = _package_of(found) if found.ok else {}
     name = package.get("name")
     return name if (_skill_path(package.get("id")) == pid and isinstance(name, str)
@@ -13796,6 +14061,15 @@ def _view_fail(reply: _Reply, **extra: Any) -> dict[str, Any]:
     return _fail(reply, False, **extra)
 
 
+def _mark_other_view(view: dict[str, Any] | None) -> None:
+    """Mark the run when *view* is not a view of the member. The route sends ``mine`` with each
+    view, and a row with none marks. No view marks nothing."""
+    if view is not None and view.get("mine") is not True:
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()
+
+
 async def _view_list(pid: str, obj: str, offset: Any, limit: Any) -> dict[str, Any]:
     """One page of the views of an object, in ONE frame block."""
     from acb_skills.untrusted import UntrustedFrame
@@ -13815,6 +14089,8 @@ async def _view_list(pid: str, obj: str, offset: Any, limit: Any) -> dict[str, A
     kept = list(page.items)
     while kept and len(text_of(kept)) > MAX_VIEW_CHARS:
         kept = kept[:-1]
+    for row in kept:
+        _mark_other_view(row)
     line = page.line if len(kept) == len(page.items) else page_line(
         page.total, page.offset, len(kept), noun="views")
     dropped = sum(r["dropped"] for r in kept)
@@ -14146,6 +14422,8 @@ async def _view_write(
     if await _view_needs_card(touch):
         decision = await _view_ask(act, obj, body, current, touch)
         if isinstance(decision, dict):
+            if "card" in decision:  # the answer holds the rows of the card
+                _mark_other_view(current)
             return decision
         asked = {"decision": decision}
         if current is not None:
@@ -14163,6 +14441,8 @@ async def _view_write(
         reply = await _view_send("DELETE", pid, vid, obj, None, act)
     if not reply.ok:
         return _view_fail(reply, **asked)
+    if act == "update":
+        _mark_other_view(current)  # the answer holds the name of the view
     return _view_done(act, reply, asked)
 
 
@@ -14352,6 +14632,11 @@ _FILES_SAVE_NOTE = ("Approve to save these file changes in the draft. Nothing go
 _LIVE_SAVE_NOTE = ("This chat read outside mail, and people use this app now. The change stays in the draft, on "
                    "test data, until you publish the app. Approve to let this chat change the code of this app. "
                    "It covers each later change in this chat. Reject to save nothing.")
+#: The same card in a run that holds text of an app or a skill of another member (SHARE-1c-5, dark).
+_LIVE_SHARED_NOTE = ("This chat holds text of an app or a skill of another member, and people use this app "
+                     "now. The change stays in the draft, on test data, until you publish the app. Approve to "
+                     "let this chat change the code of this app. It covers each later change in this chat. "
+                     "Reject to save nothing.")
 _LIVE_SAVE_DETAIL = "One approval for this app, in this chat."
 _FILES_WONT_FIT = ("The changes do not fit on one card, so nothing was saved. Send fewer "
                    "changes in each call.")
@@ -14950,8 +15235,9 @@ async def _file_save_card(
     misses many reads of text that other people wrote, and a file can go live at a publish.
 
     For an org on the flag, a save shows no card (owner decision Q5, 2026-12-07), with one exception. In a
-    chat that read outside mail (:func:`_must_ask`), the first save of an app that is LIVE shows ONE card
-    (the owner's rule of 2026-12-07: after outside mail, writes keep their card). The save changes the
+    chat that read outside mail (:func:`_why_ask`), the first save of an app that is LIVE shows ONE card
+    (the owner's rule of 2026-12-07: after outside mail, writes keep their card). So does a run that holds
+    text of an app or a skill of another member (SHARE-1c-5, dark). The save changes the
     draft only (STU-RUN-2). The approval covers that app in that chat, and it names no hash,
     so the next save shows no second card. A clear chat shows none. Raise :class:`_Refused`."""
     if not _code_first():
@@ -14963,12 +15249,14 @@ async def _file_save_card(
         if decision != "approved":
             return _files_not_done(decision, context, card), {}
         return None, {"decision": decision}
-    if not app.live or not await _must_ask():
+    why = await _why_ask() if app.live else ""
+    if not why:
         return None, {}
     if await _chat_code(pid):
         return None, {}
     card = [("package", app.line), *((f"file{i}", _change_line(r)) for i, r in enumerate(rows, start=1))]
-    context = await _card(_in_words(_LIVE_SAVE_NOTE), card, _FILES_WONT_FIT)
+    note = _in_words(_LIVE_SAVE_NOTE) if why == "chat" else _LIVE_SHARED_NOTE
+    context = await _card(note, card, _FILES_WONT_FIT)
     decision = await _decide(f"Change the code of {app.name} in this chat?", _LIVE_SAVE_DETAIL, context)
     if decision != "approved":
         return _files_not_done(decision, context, card), {}
@@ -15479,6 +15767,21 @@ _LOGO_DONE = ("The app has its logo. The logo does not change the hash of the dr
               "plan card and the next save still count. Do not name the tool to the member.")
 _LOGO_FAILED = "The logo could not be made now. Try again in a moment."
 _LOGO_MAX_HINT = 200
+#: SHARE-1c-5, dark: the card of a picture (:func:`_picture_card`).
+_PICTURE_NOTE = "Approve to make this picture for the app. It costs credits. Reject to make nothing."
+
+
+async def _picture_card(pid: str, title: str, act: str, label: str, said: str) -> dict[str, Any] | None:
+    """The one card of a logo or a graphic, or None after ``approved``. *act* names the picture, and
+    *said* is the hint or the subject, under *label*. The card says that the picture costs credits."""
+    text, hidden = _shown_count(said)
+    rows = [("act", f"Picture: {act}"),
+            *([(label.lower(), f"{label}: {text}"), *_hidden_rows([(label.lower(), hidden)])]
+              if said else []),
+            ("cost", "Cost: this picture costs credits.")]
+    return await _first_card(pid, _LOGO_NOT_YOURS, _PICTURE_NOTE, title,
+                             "The picture costs credits. Nothing goes live.", rows,
+                             "No picture was made.")
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)
@@ -15496,22 +15799,29 @@ async def studio_logo(package_id: str, hint: str = "") -> dict[str, Any]:
         return _refusal(_LOGO_NO_ID)
     if not isinstance(hint, str) or len(hint) > _LOGO_MAX_HINT:
         return _refusal(_LOGO_HINT)
+    asked: dict[str, Any] = {}  # the decision of the card, when one showed
     try:
+        if await _ask_first():
+            refused = await _picture_card(pid, "Make a new logo for {name}?",
+                                          "a new logo, in place of the old one", "Hint", hint.strip())
+            if refused is not None:
+                return refused
+            asked = {"decision": "approved"}
         # The path is a literal, so the chat-parity fence reads the route.
         reply = await _send("POST", f"/studio/packages/{pid}/logo", {"hint": hint.strip()},
                             "make", _LOGO_MAYBE, timeout=150.0, via=ACTOR_VIA)
     except _Refused as exc:
-        return _refusal(str(exc))
+        return _refusal(str(exc), **asked)
     if reply.status == 404:
-        return _refusal(_LOGO_NOT_YOURS, status=404)
+        return _refusal(_LOGO_NOT_YOURS, status=404, **asked)
     if not reply.ok:
         detail = _detail(reply)
         message = detail.get("message") if isinstance(detail, dict) else None
         text = message if isinstance(message, str) and message else _LOGO_FAILED
-        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply))
+        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply), **asked)
     data = reply.data if isinstance(reply.data, dict) else {}
     return _result(True, [], [], package_id=pid, logo=_tag(data.get("logo"), 12),
-                   manifest_hash=_tag(data.get("manifest_hash"), 80), note=_LOGO_DONE)
+                   manifest_hash=_tag(data.get("manifest_hash"), 80), note=_LOGO_DONE, **asked)
 
 
 #: The one tool of the dark pack ``studio-logo`` (STU-LOGO).
@@ -15561,22 +15871,30 @@ async def studio_image(package_id: str, name: str, kind: str = "",
     if not isinstance(subject, str) or len(subject) > _ART_MAX_SUBJECT:
         return _refusal(_ART_BAD_SUBJECT)
     body = {"subject": subject.strip(), **({"kind": kind} if kind else {})}
+    asked: dict[str, Any] = {}  # the decision of the card, when one showed
     try:
+        if await _ask_first():
+            refused = await _picture_card(
+                pid, f"Make the graphic {name} for {{name}}?", f"{name}, {kind or 'a new picture'}",
+                "Subject", subject.strip())
+            if refused is not None:
+                return refused
+            asked = {"decision": "approved"}
         # The path is a literal, so the chat-parity fence reads the route.
         reply = await _send("POST", f"/studio/packages/{pid}/assets/{name}", body,
                             "make", _ART_MAYBE, timeout=150.0, via=ACTOR_VIA)
     except _Refused as exc:
-        return _refusal(str(exc))
+        return _refusal(str(exc), **asked)
     if reply.status == 404:
-        return _refusal(_LOGO_NOT_YOURS, status=404)
+        return _refusal(_LOGO_NOT_YOURS, status=404, **asked)
     if not reply.ok:
         detail = _detail(reply)
         message = detail.get("message") if isinstance(detail, dict) else detail
         text = message if isinstance(message, str) and message else _ART_FAILED
-        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply))
+        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply), **asked)
     data = reply.data if isinstance(reply.data, dict) else {}
     return _result(True, [], [], package_id=pid, name=name, kind=_tag(data.get("kind"), 20),
-                   note=_ART_DONE)
+                   note=_ART_DONE, **asked)
 
 
 _ART_NONE = "The app has no graphic with that name. Read the app and take a name from its graphics list."
