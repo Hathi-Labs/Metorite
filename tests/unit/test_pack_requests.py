@@ -192,6 +192,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_list_prices": ("what is the price list of PRN-1?",),
     "crm_add_price": ("add a new price for PRN-1 from next month",),
     "crm_change_price": ("change the price that starts in April",),
+    # CRX 10g-4 (task 7297): the quotes of a deal.
+    "crm_deal_quotes": ("does the Acme deal have a quote?",),
+    "crm_make_quote": ("make a quote for 3 printers for the Acme deal",),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --
@@ -702,7 +705,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
-    "agent_registry_machines": ("show the agent machines and their room for more agents",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",
+                                "which machines are down?", "tell me when a machine is down"),
+    "agent_registry_set_machine_in_use": ("set the agent machine metorite-home to not in use",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
     "agent_registry_rename": ("rename the sales agent in the agent registry",),

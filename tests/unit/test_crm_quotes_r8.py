@@ -152,12 +152,18 @@ def _stored(p: Any, org: str) -> list[Any]:
            "ORDER BY id", o=org)]
 
 
+def _issue(p: Any, quote: str) -> None:
+    """What the first download writes (``test_crm_quote_pdf_r8.py`` proves the route)."""
+    _run(p, "UPDATE crm_quotes SET issued_at = now() WHERE id = CAST(:q AS uuid)", q=quote)
+
+
 def _calls(deal: str, quote: str, body: Any = None) -> tuple[tuple[str, str, Any], ...]:
     return (("GET", f"/crm/deals/{deal}/quotes", None),
             ("POST", f"/crm/deals/{deal}/quotes", _new() if body is None else body),
             ("GET", f"/crm/quotes/{quote}", None),
             ("PUT", f"/crm/quotes/{quote}", _put_any() if body is None else body),
-            ("DELETE", f"/crm/quotes/{quote}", None))
+            ("DELETE", f"/crm/quotes/{quote}", None),
+            ("POST", f"/crm/quotes/{quote}/pdf", {"updated_at": "2027-01-01T00:00:00Z"}))
 
 
 def _put_any() -> dict[str, Any]:
@@ -605,6 +611,35 @@ async def test_r8_a_deal_in_the_bin_hides_its_quotes_and_a_restore_brings_them_b
     assert [q["id"] for q in listed] == [made["id"]]
 
 
+async def test_r8_a_downloaded_quote_stays_as_it_is_and_keeps_its_number(
+        qs, app_engine) -> None:
+    """CRX 10g-3. Mutations: no check in the save; no check in the delete; a version that
+    counts only the drafts."""
+    member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
+    draft = await _quote(qs, qs.org_a, deal, {"kind": "note", "text": "One"})
+    made = await _quote(qs, qs.org_a, deal, {"kind": "note", "text": "Two"})
+    assert (made["version"], made["issued_at"]) == (2, None)
+    _issue(qs, made["id"])
+    before, path = _stored(qs, qs.org_a), f"/crm/quotes/{made['id']}"
+    for user in (member, _admin(qs.org_a)):
+        await _no(qs, user, "PUT", path, _save(made), 409, "quote_issued")
+        # A stale save hears the same: a new read does not open the quote again.
+        await _no(qs, user, "PUT", path, {**_save(made), "updated_at": "2020-01-01T00:00:00Z"},
+                  409, "quote_issued")
+        await _no(qs, user, "DELETE", path, None, 409, "quote_issued")
+    assert _stored(qs, qs.org_a) == before
+    assert (await _ok(qs, member, "GET", path))["issued_at"] is not None
+    listed = (await _ok(qs, member, "GET", f"/crm/deals/{deal}/quotes"))["quotes"]
+    assert [q["issued_at"] is not None for q in listed] == [True, False]
+    assert (await _quote(qs, qs.org_a, deal))["version"] == 3
+    # The number of a draft can come back. The number of a printed one cannot.
+    await _ok(qs, member, "DELETE", f"/crm/quotes/{draft['id']}", status=204)
+    last = await _quote(qs, qs.org_a, deal)
+    assert last["version"] == 4
+    await _ok(qs, member, "DELETE", f"/crm/quotes/{last['id']}", status=204)
+    assert (await _quote(qs, qs.org_a, deal))["version"] == 4
+
+
 @pytest.mark.parametrize("how", ["erase", "clean_up", "no_bin", "zoho"])
 async def test_r8_a_deal_that_goes_for_good_takes_its_quotes(
         qs, app_engine, monkeypatch, how) -> None:
@@ -617,7 +652,8 @@ async def test_r8_a_deal_that_goes_for_good_takes_its_quotes(
     deal, stays = _make(qs, o, "crm_deals"), _make(qs, o, "crm_deals")
     note = {"kind": "note", "text": "x"}
     made = await _quote(qs, o, deal, note)
-    await _quote(qs, o, deal, note)
+    # A downloaded quote goes with its deal too: no later quote can have that deal.
+    _issue(qs, (await _quote(qs, o, deal, note))["id"])
     other = await _quote(qs, o, stays, note)
     await _quote(qs, qs.org_b, _make(qs, qs.org_b, "crm_deals"), note)
     theirs = _stored(qs, qs.org_b)
@@ -958,6 +994,9 @@ async def test_r8_a_mirror_org_reads_and_writes_no_quote(qs, app_engine) -> None
         await _no(qs, user, "PUT", f"/crm/quotes/{made['id']}", _save(made), 409,
                   "mirror_mode_quote")
         await _no(qs, user, "DELETE", f"/crm/quotes/{made['id']}", None, 409, "mirror_mode_quote")
+        await _no(qs, user, "POST", f"/crm/quotes/{made['id']}/pdf",
+                  {"updated_at": made["updated_at"]}, 409,
+                  "mirror_mode_quote")
         assert await _ok(qs, user, "GET", f"/crm/quotes/{made['id']}") == made
     assert "quotes" not in await _ok(qs, _member(qs.org_a), "GET", "/crm/mode")
     assert _stored(qs, qs.org_a) == before
@@ -981,6 +1020,21 @@ async def test_r8_a_quote_has_its_bounds(qs, app_engine, monkeypatch) -> None:
     assert (await _call(qs, member, "POST", path, _new(note, x="y" * 600_000))).status_code == 413
     monkeypatch.setattr(quotes, "MAX_QUOTES", 2)
     await _no(qs, member, "POST", path, _new(), 409, "too_many_quotes")
+    # A downloaded quote does not use up the bound of the drafts, and it counts for the other.
+    _issue(qs, full["id"])
+    await _quote(qs, qs.org_a, deal)
+    said = await _no(qs, member, "POST", path, _new(), 409, "too_many_quotes")
+    assert "at most 2 quotes that nobody downloaded" in said["message"]
+    monkeypatch.setattr(quotes, "MAX_QUOTES", 50)
+    monkeypatch.setattr(quotes, "MAX_ALL_QUOTES", 3)
+    said = await _no(qs, member, "POST", path, _new(), 409, "too_many_quotes")
+    assert said["message"] == "A deal has at most 3 quotes. Delete a draft to make a new one."
+    # With no draft left, a delete is no way out, so the words name the limit only.
+    for x in (await _ok(qs, member, "GET", path))["quotes"]:
+        if not x["issued_at"]:
+            _issue(qs, x["id"])
+    said = await _no(qs, member, "POST", path, _new(), 409, "too_many_quotes")
+    assert said["message"] == "This deal has reached the limit of 3 quotes."
     for bad in ("no-id", str(uuid.uuid4())):
         await _no(qs, member, "GET", f"/crm/quotes/{bad}", None, 404, "quote_not_found")
         assert (await _call(qs, member, "GET", f"/crm/deals/{bad}/quotes")).status_code == 404
@@ -1077,3 +1131,25 @@ async def test_r8_the_copy_holds_the_quotes_of_a_short_last_page(
     got = await _files(qs, _admin(qs.org_a))
     assert sorted(q["id"] for q in got["quotes.csv"]) == sorted(q["id"] for q in made)
     assert sorted(x["text"] for x in got["quote_lines.csv"]) == ["Note 0", "Note 1", "Note 2"]
+
+
+async def test_r8_the_copy_reads_one_snapshot(qs, app_engine, monkeypatch) -> None:
+    """A save between the two files of the quotes. The ZIP holds the quote as it was in
+    both. Mutation: the ZIP at READ COMMITTED."""
+    from gateway.routes.crm import quotes
+
+    deal = _make(qs, qs.org_a, "crm_deals")
+    made = await _quote(qs, qs.org_a, deal, {"kind": "note", "text": "Before"})
+    real = quotes.copy_pages
+
+    async def then_a_save(db: Any, org: str, *, lines: bool) -> Any:
+        if lines:
+            _run(qs, "UPDATE crm_quote_lines SET text = 'After' WHERE quote_id = "
+                     "CAST(:q AS uuid)", q=made["id"])
+        async for page in real(db, org, lines=lines):
+            yield page
+
+    monkeypatch.setattr(quotes, "copy_pages", then_a_save)
+    got = await _files(qs, _admin(qs.org_a))
+    assert [x["text"] for x in got["quote_lines.csv"]] == ["Before"]
+    assert got["quotes.csv"][0]["issued_at"] == ""

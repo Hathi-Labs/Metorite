@@ -7,6 +7,7 @@ Spec: ``project-docs/specs/crm_complete.md`` §16 10g.
     GET    /crm/quotes/{quote_id}         one quote, with its lines and its sums
     PUT    /crm/quotes/{quote_id}         save the whole quote
     DELETE /crm/quotes/{quote_id}         delete one quote
+    POST   /crm/quotes/{quote_id}/pdf     the quote as a PDF marked DRAFT (10g-3)
 
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403) and
 the access rule (403). Then ``flags.require_crm_quotes`` gives 404 to an org off
@@ -30,8 +31,20 @@ is stored. A line with no price gives no subtotal, and never 0.
 ``discount_needs_approval``). The check reads the whole body, so another member
 cannot save a quote that keeps such a line.
 
+**A look before the write** (CRX 10g-4). The create with ``dry_run`` answers the draft
+that the same body would make now, and writes no quote. Its ``seen`` names the deal,
+the days, the two addresses, each line and each sum of that draft. The create then carries ``seen``, and a
+draft that is not the same in the transaction of the write is 409 ``quote_not_as_shown``.
+So a member who approved a card never gets other money. The body holds no price for it.
+
 **Two saves.** A save carries the ``updated_at`` that the member read. The row lock
 puts two saves in turn, and the second one is 409 ``quote_changed``.
+
+**A download ends the changes** (10g-3, task 7296). The first PDF sets ``issued_at``. From
+then on a save and a delete are 409 ``quote_issued``, so a printed page never differs from
+its quote, and a printed version never gives its number again. :func:`quote_pdf` lays
+the page out with no lock. Then it locks the quote, checks that nobody changed it, commits,
+and only then sends the first byte.
 
 **A Mirror org** makes no quote: ``core.assert_writable`` gives 409
 ``mirror_mode_quote``. A read works in each mode.
@@ -39,12 +52,13 @@ puts two saves in turn, and the second one is 409 ``quote_changed``.
 **Tenancy (R5).** The org is the bound session, and the member is ``user.email``. No
 key of the request names either.
 
-Fences: ``tests/unit/test_crm_quotes_r8.py`` (R8) and
+Fences: ``tests/unit/test_crm_quotes_r8.py`` (R8), ``test_crm_quote_pdf_r8.py`` (R8) and
 ``tests/unit/test_crm_quote_money.py``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -58,13 +72,16 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
+from gateway import pdf_render
 from gateway.document_details import (
     FieldSpec,
     clean_field,
     details_allowed,
+    printable_details,
     usual_validity_days,
 )
-from gateway.routes.crm import flags, prices, quote_money
+from gateway.file_headers import type_guard
+from gateway.routes.crm import flags, prices, quote_document, quote_money
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CRM_QUOTES,
@@ -81,12 +98,14 @@ from gateway.routes.crm.core import (
     wire,
 )
 from gateway.routes.crm.products import _REFUSALS, _refused, _viewer, product_out
+from gateway.studio.record_document import LogoType, org_logo
 from pydantic import (
     AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
 )
@@ -97,9 +116,11 @@ _log = get_logger("gateway.crm.quotes")
 
 _GATES = [Depends(flags.require_crm_quotes)]
 
-#: The most lines of a quote, and the most quotes of a deal.
+#: The most lines of a quote, the most quotes of a deal that nobody downloaded, and the
+#: most quotes of a deal. No route deletes a downloaded one, so it does not use up the 50.
 MAX_LINES = 100
 MAX_QUOTES = 50
+MAX_ALL_QUOTES = 200
 #: The most keys of one object of a body. The widest legal one has 8.
 MAX_KEYS = 30
 #: The largest JSON body, in bytes. 100 long notes in an Indian script fit.
@@ -124,6 +145,10 @@ _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 
 NO_QUOTE_TEXT = "This quote is not in your CRM."
 CHANGED_TEXT = "Somebody changed this quote a moment ago. Read it again."
+UNSEEN_TEXT = ("This quote changed after you opened it. Nothing was downloaded. Look at the new "
+               "version, then download it.")
+NOT_SHOWN_TEXT = ("A price, a day or the deal changed after this quote was shown. "
+                  "Look at the new numbers first.")
 DAYS_TEXT = "A quote ends on its own date or later."
 QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
 DISCOUNT_TEXT = "A discount above 10% needs an admin. Ask one to save this quote."
@@ -132,6 +157,15 @@ NO_TODAY_TEXT = ("This product has no price today in the currency of the quote. 
 LINE_GONE_TEXT = "This line is not in the quote now. Read the quote again."
 LINE_FIXED_TEXT = "A line keeps its kind and its product. Remove it, and add a new line."
 TOO_MUCH_TEXT = "This sum is too large for a quote."
+ISSUED_TEXT = "This quote was downloaded, so it does not change now. Make a new quote for a change."
+NEEDS_PRICE_TEXT = ("A product in this quote has no price. Add one in Products, use today's "
+                    "price on that line, and save. Then download the quote.")
+EMPTY_TEXT = "This quote has no products. Add one and save, then download the quote."
+DETAILS_OFF_TEXT = ("Your organization does not have the company details yet, and a quote needs "
+                    "them. So no quote can be downloaded now.")
+NO_COMPANY_TEXT = ("The company details have no legal name, and a quote needs it. An admin adds "
+                   "it in Settings, under Company details.")
+DETAILS_UNREAD_TEXT = "We could not read your company details. Nothing was downloaded. Try again."
 
 
 # ── The bodies ──────────────────────────────────────────────────────────────
@@ -180,7 +214,10 @@ class LineIn(BaseModel):
 class QuoteIn(BaseModel):
     """The body of a new quote. ``idem_key`` is a new id for each press of "Make a
     quote". With no ``quote_date``, the quote is of today. With no key ``valid_until``,
-    the server fills it (:func:`_usual_end`). An explicit null stays null."""
+    the server fills it (:func:`_usual_end`). An explicit null stays null.
+
+    ``dry_run`` answers the draft of this body and writes no quote. ``seen`` is the
+    answer of that look, and the create is 409 when the draft is another one now."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -191,6 +228,8 @@ class QuoteIn(BaseModel):
     bill_to: PartyIn = Field(default_factory=PartyIn)
     ship_to: PartyIn = Field(default_factory=PartyIn)
     lines: list[LineIn] = Field(default_factory=list)
+    dry_run: StrictBool = False
+    seen: StrictStr | None = Field(default=None, max_length=64)
 
 
 class QuoteSave(BaseModel):
@@ -205,6 +244,14 @@ class QuoteSave(BaseModel):
     bill_to: PartyIn
     ship_to: PartyIn
     lines: list[LineIn]
+
+
+class QuoteDownload(BaseModel):
+    """The body of a download: the ``updated_at`` of the quote that the member sees."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    updated_at: AwareDatetime
 
 
 # ── The checks, with no session ─────────────────────────────────────────────
@@ -336,7 +383,7 @@ def _select(fields: str, keys: str, only: str = "") -> str:
     """One statement for a quote and its lines, so no save lands between the two."""
     return (
         "SELECT q.id, q.deal_id, q.version, q.replaces_id, q.currency, q.quote_date, "
-        f"q.valid_until, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
+        f"q.valid_until, q.issued_at, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
         f"COALESCE((SELECT jsonb_agg(jsonb_build_object({keys}) ORDER BY l.position) "
         "FROM crm_quote_lines l WHERE l.organization_id = q.organization_id "
         f"AND l.quote_id = q.id{only}), '[]'::jsonb) AS lines "
@@ -363,6 +410,9 @@ _UPDATE_SQL = (
     "updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond') "
     f"WHERE {_MINE} AND id = CAST(:id AS uuid)"
 )
+#: The first download only. A later one keeps the time.
+_ISSUE_SQL = (f"UPDATE crm_quotes SET issued_at = clock_timestamp() WHERE {_MINE} "
+              "AND id = CAST(:id AS uuid) AND issued_at IS NULL")
 _LINE_SQL = (
     "INSERT INTO crm_quote_lines (organization_id, id, quote_id, position, kind, product_id, "
     "sku, name, hsn_sac, unit, text, qty, price_minor, price_id, price_day, discount_bp) VALUES "
@@ -417,6 +467,12 @@ async def _open(db: Any, quote_id: str, *, write: bool = False) -> Any:
     if row is None:
         raise _no_quote()
     return row
+
+
+def _still_draft(row: Any) -> None:
+    """Refuse a change of a quote that somebody downloaded. The caller holds its row."""
+    if row.issued_at is not None:
+        raise _refused(409, "quote_issued", ISSUED_TEXT)
 
 
 def _stored(row: Any) -> list[_Line]:
@@ -534,6 +590,7 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
         "id": str(row.id), "deal_id": str(row.deal_id), "version": row.version,
         "replaces_id": wire(row.replaces_id), "currency": row.currency,
         "quote_date": wire(row.quote_date), "valid_until": wire(row.valid_until),
+        "issued_at": wire(row.issued_at),
         "state": sums.state, "subtotal": _money(sums.subtotal), "item_count": len(items),
         "created_by": row.created_by, "created_at": wire(row.created_at),
         "updated_by": row.updated_by, "updated_at": wire(row.updated_at),
@@ -547,10 +604,37 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
     return out
 
 
+async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date | None,
+                     bill: dict[str, Any], ship: dict[str, Any],
+                     lines: Sequence[_Line]) -> dict[str, Any]:
+    """The quote that a create would make now, as the chat card shows it (CRX 10g-4).
+
+    ``seen`` is the hash of all of it, with the two addresses. No line id, ``price_id`` or
+    ``price_day`` is in it: a new day
+    with the same price is the same draft. The create checks it in its own transaction."""
+    company = None if deal.company_id is None else (await db.execute(text(
+        "SELECT name FROM crm_companies WHERE organization_id = CAST(:org AS uuid) "
+        "AND id = CAST(:id AS uuid)"), {"org": _org(), "id": str(deal.company_id)})).scalar()
+    items = [x for x in lines if x.kind == "item"]
+    sums = quote_money.add_up([x.item() for x in items])
+    amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
+    out: dict[str, Any] = {
+        "deal": {"id": str(deal.id), "name": deal.name, "company": company},
+        "currency": currency, "quote_date": day.isoformat(), "valid_until": wire(until),
+        "bill_to": {k: bill.get(k, "") for k in _PARTY},
+        "ship_to": {k: ship.get(k, "") for k in _PARTY},
+        "state": sums.state, "subtotal": _money(sums.subtotal),
+        "lines": [{k: v for k, v in _line_out(x, amounts.get(x.id)).items()
+                   if k not in ("id", "price_id", "price_day")} for x in lines],
+    }
+    out["seen"] = hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
+    return out
+
+
 # ── "Download a copy" ───────────────────────────────────────────────────────
 
 _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_date",
-               "valid_until", "state", "subtotal", "created_by", "created_at",
+               "valid_until", "issued_at", "state", "subtotal", "created_by", "created_at",
                "updated_by", "updated_at")
 _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
                    "qty", "discount_bp", "price", "price_id", "price_day", "amount")
@@ -619,7 +703,10 @@ async def create_quote(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Make a quote on a deal. A key that made a quote of this deal already gives that
-    quote as it is now, with 200 and no write."""
+    quote as it is now, with 200 and no write.
+
+    With ``dry_run`` the answer is 200 with ``made``, the quote that this key made or
+    null, and ``draft``, the one that this body would make (:func:`_draft_out`)."""
     body = await prices._read_body(request, QuoteIn, most=MAX_BODY_BYTES,
                                    check=_check_shape)
     currency = prices._currency(body.currency)
@@ -629,25 +716,41 @@ async def create_quote(
     checked = _checked_lines(body.lines, admin=_is_admin(user))
     async with _tenant_session() as db:
         await assert_writable(db, current_tenant(), CRM_QUOTES, creating=True)
-        deal = await require_row(db, DEALS.table, deal_id, DEALS.label, share=True)
+        look = body.dry_run
+        deal = await require_row(db, DEALS.table, deal_id, DEALS.label, share=not look)
         found, made = str(deal.id), None
-        # Two creates of one deal in turn, so each one gets its own version.
-        await db.execute(text(_LOCK_SQL), {"key": f"crm_quotes:{_org()}:{found}"})
+        if not look:
+            # Two creates of one deal in turn, so each one gets its own version.
+            await db.execute(text(_LOCK_SQL), {"key": f"crm_quotes:{_org()}:{found}"})
         args = {"org": _org(), "deal": found, "key": str(body.idem_key)}
         old = (await db.execute(text(
             f"SELECT id, deal_id FROM crm_quotes WHERE {_MINE} "
             "AND idem_key = CAST(:key AS uuid)"), args)).first()
         if old is None:
             n = (await db.execute(text(
-                "SELECT count(*) AS n, COALESCE(max(version), 0) AS last FROM crm_quotes "
+                "SELECT count(*) AS n, count(*) FILTER (WHERE issued_at IS NULL) AS drafts, "
+                "COALESCE(max(version), 0) AS last FROM crm_quotes "
                 f"WHERE {_MINE} AND deal_id = CAST(:deal AS uuid)"), args)).first()
-            if n.n >= MAX_QUOTES:
+            if n.n >= MAX_ALL_QUOTES:
                 raise _refused(409, "too_many_quotes",
-                               f"A deal has at most {MAX_QUOTES} quotes. Delete one first.")
+                               f"A deal has at most {MAX_ALL_QUOTES} quotes. Delete a draft "
+                               "to make a new one." if n.drafts else
+                               f"This deal has reached the limit of {MAX_ALL_QUOTES} quotes.")
+            if n.drafts >= MAX_QUOTES:
+                raise _refused(409, "too_many_quotes",
+                               f"A deal has at most {MAX_QUOTES} quotes that nobody downloaded. "
+                               "Delete one of them first.")
             lines = await _fill(db, user, currency, checked, body.lines, {})
             _check_size(lines)
             until = (body.valid_until if "valid_until" in body.model_fields_set
                      else await _usual_end(db, day))
+            if look or body.seen is not None:
+                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines)
+                if look:
+                    response.status_code = 200
+                    return {"made": None, "draft": draft}
+                if draft["seen"] != body.seen:
+                    raise _refused(409, "quote_not_as_shown", NOT_SHOWN_TEXT)
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
@@ -660,6 +763,8 @@ async def create_quote(
         out = quote_out(await _read(db, str(made or old.id)))
     if made is None:
         response.status_code = 200
+        if look:
+            return {"made": out, "draft": None}
     else:
         _log.info("crm.quotes.created", quote_id=out["id"], lines=len(out["lines"]))
     return out
@@ -687,6 +792,7 @@ async def save_quote(
     async with _tenant_session() as db:
         await assert_writable(db, current_tenant(), CRM_QUOTES)
         row = await _open(db, quote_id, write=True)
+        _still_draft(row)
         if row.updated_at != body.updated_at:
             raise _refused(409, "quote_changed", CHANGED_TEXT)
         lines = await _fill(db, user, row.currency, checked, body.lines,
@@ -705,14 +811,88 @@ async def save_quote(
 async def delete_quote(
     quote_id: str, user: UserContext = Depends(get_current_user),
 ) -> Response:
-    """Delete one quote and its lines. The deal and its other quotes stay."""
+    """Delete one quote and its lines. The deal and its other quotes stay. A quote that
+    somebody downloaded stays too, so its version never names another quote."""
     async with _tenant_session() as db:
         await assert_writable(db, current_tenant(), CRM_QUOTES)
         row = await _open(db, quote_id, write=True)
+        _still_draft(row)
         await db.execute(text(f"DELETE FROM crm_quotes WHERE {_MINE} AND id = CAST(:id AS uuid)"),
                          {"org": _org(), "id": str(row.id)})
     _log.info("crm.quotes.deleted", quote_id=str(row.id))
     return Response(status_code=204)
 
 
-__all__ = ["MAX_LINES", "MAX_QUOTES", "forget", "quote_out"]
+async def _company(db: Any) -> dict[str, Any]:
+    """The company details that the page prints. ⚠️ They hold the bank account, so no
+    answer and no log line gets a part of them."""
+    if not details_allowed(_org()):
+        raise _refused(409, "company_details_off", DETAILS_OFF_TEXT)
+    try:
+        details = await printable_details(db)
+    except Exception as exc:
+        # The text of a database fault can hold the stored value.
+        _log.warning("crm.quotes.details_unread", error=type(exc).__name__)
+        raise _refused(503, "company_details_unread", DETAILS_UNREAD_TEXT) from None
+    if not details["company"]["legal_name"]:
+        raise _refused(409, "company_details_missing", NO_COMPANY_TEXT)
+    return details
+
+
+async def _issue(db: Any, quote_id: str, seen: Any) -> None:
+    """Set ``issued_at`` on the quote that the page *seen* was laid out from. It locks the
+    deal and the quote as a save does. A quote that changed since then is 409, and its page
+    is dropped. A quote that another download issued meanwhile has the same content."""
+    await assert_writable(db, current_tenant(), CRM_QUOTES)
+    now = await _open(db, quote_id, write=True)
+    if now.updated_at != seen.updated_at:
+        raise _refused(409, "quote_changed", UNSEEN_TEXT)
+    if now.issued_at is None:
+        await db.execute(text(_ISSUE_SQL), {"org": _org(), "id": str(now.id)})
+
+
+@router.post("/quotes/{quote_id}/pdf", dependencies=_GATES)
+async def quote_pdf(
+    quote_id: str, body: QuoteDownload, user: UserContext = Depends(get_current_user),
+) -> Response:
+    """The quote as an A4 PDF marked DRAFT. The first one ends the changes of the quote.
+
+    The body names the ``updated_at`` that the member sees, so nobody freezes lines that
+    they did not see: another value is 409 ``quote_changed``. ⚠️ No lock and no connection
+    is held while the page is laid out. So :func:`_issue` compares the quote again under
+    the locks. ⚠️ The bytes go out after that commit, so a page is never in the hands of a
+    member while its quote can change. A later download of the quote writes nothing."""
+    try:
+        async with pdf_render.render_turn(member=actor(user), org=_org()) as lay_out:
+            async with _tenant_session() as db:
+                # ⚠️ All companies share the renderer. So this session waits for no lock,
+                # and a long write in one CRM never holds a slot.
+                await assert_writable(db, current_tenant(), CRM_QUOTES, lock=False)
+                row = await _open(db, quote_id)
+                if row.updated_at != body.updated_at:
+                    raise _refused(409, "quote_changed", UNSEEN_TEXT)
+                out = quote_out(row)
+                if out["state"] == quote_money.EMPTY:
+                    raise _refused(409, "quote_empty", EMPTY_TEXT)
+                if out["state"] != quote_money.PRICED:
+                    raise _refused(409, "quote_needs_price", NEEDS_PRICE_TEXT)
+                details = await _company(db)
+                deal = await load_row(db, DEALS.table, out["deal_id"])
+            pdf = await lay_out("document", pdf_render.quote_source(
+                quote_document.quote_layout(out, details, await org_logo())))
+        if row.issued_at is None:
+            async with _tenant_session() as db:
+                await _issue(db, quote_id, row)
+    except LogoType as exc:
+        raise _refused(exc.status, exc.code, str(exc)) from None
+    except pdf_render.PdfRenderError as exc:
+        raise _refused(exc.status, "pdf_failed", str(exc)) from None
+    _log.info("crm.quotes.downloaded", quote_id=out["id"], first=out["issued_at"] is None,
+              bytes=len(pdf))
+    name = quote_document.file_name(out, deal.name if deal is not None else None)
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": pdf_render.attachment_disposition(name),
+        "Cache-Control": "no-store", **type_guard("application/pdf")})
+
+
+__all__ = ["MAX_ALL_QUOTES", "MAX_LINES", "MAX_QUOTES", "forget", "quote_out"]

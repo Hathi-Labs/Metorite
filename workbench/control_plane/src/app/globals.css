@@ -1106,7 +1106,7 @@ html[data-brand="aroh"].light .rf-frame {
    (`QuoteEditor.tsx`, CRX 10g-2). The box of a 409 is taller than the bar, so while it shows,
    the limit is higher. Both limits are measured: three whole fields stay in view. */
 @custom-variant short {
-  @media (max-height: 580px) {
+  @media (max-height: 600px) {
     @slot;
   }
   @media (max-height: 840px) {

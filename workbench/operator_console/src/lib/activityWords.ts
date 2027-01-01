@@ -27,6 +27,8 @@ export const ACTION_WORDS: Record<string, string> = {
   "org.form_close_unconfirmed": "Could not confirm that a public web form closed",
   "subscription.activate_manual": "Started a paid plan",
   "credits.grant": "Added credits",
+  "credits.requested": "Asked for credits",
+  "credits.asked": "Asked an admin for credits",
   "credits.starter": "Added starter credits",
   "credits.starter_skipped": "Skipped starter credits",
   "seat.assign": "Gave a seat",

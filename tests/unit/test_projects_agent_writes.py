@@ -3476,7 +3476,7 @@ def _plan_gateway(*, hr: bool = True, marks: dict[str, list[str]] | None = None,
         ([{**PLAN_DEPS[0], "start": "2026-10-11"}], "after its due date"),
         ([{**PLAN_DEPS[0], "after": ["t9"]}], "no task has that key"),
         ([{**PLAN_DEPS[0], "after": ["t1"]}], "cannot block itself"),
-        ([{**PLAN_DEPS[0], "after": ["t3"]}, PLAN_DEPS[1], PLAN_DEPS[2]], "in a circle"),
+        ([{**PLAN_DEPS[0], "after": ["t3"]}, PLAN_DEPS[1], PLAN_DEPS[2]], "block each other"),
     ],
     ids=["start-after-due", "unknown-key", "self-block", "cycle"],
 )
@@ -3498,7 +3498,7 @@ async def test_propose_plan_refuses_each_rule_7_case_before_any_card(
     "edit, words",
     [
         ({"start": "2026-10-20"}, "after its due date"),
-        ({"after": ["t3"]}, "in a circle"),
+        ({"after": ["t3"]}, "block each other"),
     ],
 )
 async def test_an_edit_on_the_card_that_breaks_rule_7_is_refused_before_the_confirm(
@@ -3866,7 +3866,7 @@ async def test_an_after_edited_on_the_card_is_on_the_confirm_card_and_posted(
 @pytest.mark.parametrize(
     "edit, words",
     [
-        ({"after": ["t3"]}, "in a circle"),
+        ({"after": ["t3"]}, "block each other"),
         ({"after": ["t1"]}, "cannot block itself"),
     ],
     ids=["cycle", "self-block"],

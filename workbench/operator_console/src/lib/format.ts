@@ -33,6 +33,8 @@ export type OrgRow = {
   credit_balance: string;
   /** "out" or "low", decided by the Console. Null while the credit limit is off. */
   credit_notice?: string | null;
+  /** An admin of the customer asked for credits. A top-up closes it. */
+  credit_request?: { credits: number; at: string; by: string } | null;
   mrr_paise: number;
   /** LIVE `cc_live_` keys this organization holds.
    *

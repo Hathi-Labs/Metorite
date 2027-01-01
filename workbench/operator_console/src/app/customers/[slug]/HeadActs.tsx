@@ -49,6 +49,7 @@ export function HeadActs({
   plans,
   plansError,
   price,
+  asked = null,
   canMove,
 }: {
   org: Org;
@@ -57,6 +58,8 @@ export function HeadActs({
   plansError: string | null;
   /** The saved credit price, for the worth of a grant. */
   price: Price | null;
+  /** The credits that the customer asked for, to start the form with. */
+  asked?: number | null;
   /** This staff role may move the state of the account. */
   canMove: boolean;
 }) {
@@ -83,7 +86,7 @@ export function HeadActs({
         </Button>
       )}
       {open === "plan" && <PlanDialog {...shared} plans={plans} plansError={plansError} />}
-      {open === "credits" && <CreditsDialog {...shared} price={price} />}
+      {open === "credits" && <CreditsDialog {...shared} price={price} asked={asked} />}
       {typeof open === "object" && open !== null && <StateDialog {...shared} act={open} />}
     </>
   );
@@ -248,8 +251,8 @@ function PlanDialog({
   );
 }
 
-function CreditsDialog({ org, price, onClose, onDone }: Shared & { price: Price | null }) {
-  const [form, setForm] = useState<CreditForm>({ credits: "", kind: "", ref: "", paid: "" });
+function CreditsDialog({ org, price, asked, onClose, onDone }: Shared & { price: Price | null; asked: number | null }) {
+  const [form, setForm] = useState<CreditForm>({ credits: asked === null ? "" : String(asked), kind: "", ref: "", paid: "" });
   const set = (k: keyof CreditForm) => (e: { target: { value: string } }) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
   const n = Number(form.credits);
