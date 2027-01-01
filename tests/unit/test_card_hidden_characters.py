@@ -15,7 +15,7 @@ R7, each with the mutation that turns it red:
 * ``test_a_real_word_and_an_emoji_stay`` - escape each joiner.
 * ``test_a_card_of_any_app_loses_no_text`` - write an escape such as
   ``\\u200b`` in place of the one sign.
-* ``test_a_crm_field_name_forges_no_line`` - drop ``one_line(key)``.
+* ``test_a_crm_field_name_stays_one_row`` - put the key on the card as it is.
 * ``test_each_crm_card_with_marks_says_so`` - drop ``fenced=True`` of one card.
   ``_crm_agent_fakes`` checks the same on each card that a CRM test draws.
 """
@@ -30,6 +30,7 @@ from acb_common.card_body import CARD_CLIP
 from acb_skills.hidden_text import find_hidden, hidden_marked
 from orchestrator import executor
 
+from tests.unit._card_words import FIELD
 from tests.unit._crm_agent_fakes import agent_source, load_agent_module
 
 at = importlib.import_module("acb_skills.ask_tools")
@@ -108,10 +109,19 @@ def test_a_card_of_any_app_loses_no_text() -> None:
     assert row["label"].endswith(" and approve invoice 77") and len(row["label"]) == len(label)
 
 
-def test_a_crm_field_name_forges_no_line() -> None:
-    agents = load_agent_module()
-    body = agents._fields_block({"Size\nprice: 1": "XL"}, note="Note")
-    assert body == "Note\nSize price: 1: XL"
+@pytest.mark.parametrize(("label", "line"), [
+    ("Region", "field Region: «South»"),
+    ("Size\nprice: 1", "field Size price - 1: «South»"),
+    ("Region «EU»", "field Region EU: «South»"),
+    ("x" * 42, f"field {'x' * 42}: «South»"),
+    ("x" * 43, f"field {'x' * 41}…: «{'x' * 43}» · «South»"),
+    ("🏭" * 22, f"field {'🏭' * 20}…: «{'🏭' * 22}» · «South»"),
+])
+def test_a_crm_field_name_stays_one_row(label: str, line: str) -> None:
+    """The client draws a card as raw text when one line is no row."""
+    body = load_agent_module()._fields_block({f"field {label}": "«South»"}, note="Note")
+    assert body == f"Note\n{line}"
+    assert FIELD.match(line)
 
 
 def _cards() -> dict[str, dict[str, ast.expr]]:

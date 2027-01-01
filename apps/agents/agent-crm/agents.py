@@ -1369,7 +1369,28 @@ def _fields_block(payload: dict[str, Any], note: str = _ZOHO_NOTE) -> str:
     newline can forge a line of the card.
     """
     return card_body(
-        note, [(key, f"{one_line(key)}: {one_line(value)}") for key, value in payload.items()])
+        note, [(key, _card_line(key, value)) for key, value in payload.items()])
+
+
+#: The longest key that the client reads as a row (``ConfirmationCard.tsx`` ``FIELD``).
+_CARD_KEY_MAX = 48
+
+
+def _card_line(key: str, value: Any) -> str:
+    """One ``key: value`` line that the client reads as a row (task 7408).
+
+    A key can hold the label of a field, which a person wrote. With a colon, a
+    « » mark or more than 48 characters, the client draws the WHOLE card as raw
+    text. So the key loses those marks. A longer one is cut, and its whole label
+    then stands before the value, so two long labels never look the same."""
+    name = one_line(key).replace(":", " -").replace("«", "").replace("»", "")
+    short = name
+    # The client counts UTF-16 units, so an emoji is two.
+    while len(short.encode("utf-16-le", "surrogatepass")) // 2 > _CARD_KEY_MAX - (short != name):
+        short = short[:-1]
+    if short == name:
+        return f"{name}: {one_line(value)}"
+    return f"{short.rstrip()}…: {data(name.removeprefix('field '))} · {one_line(value)}"
 
 
 def _cut_refusal_words(body: object) -> str:
