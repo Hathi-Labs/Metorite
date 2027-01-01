@@ -399,7 +399,8 @@ describe("(4) the sections sit under three labels, in SECTIONS order", () => {
       ["outlook", "load", "capacity", "stuck", "waiting", "agent_runs", "quality", "hygiene"],
       ["pulse", "conflicts", "rebalance"],
     ]);
-    const order = REPORT_SECTIONS.map((s) => s.key);
+    // EM-13a: `milestones` needs the plan view, so it is not here by default.
+    const order = REPORT_SECTIONS.map((s) => s.key).filter((k) => k !== "milestones");
     for (const g of groups) {
       const keys = g.sections.map((s) => s.key);
       expect(keys).toEqual(order.filter((k) => keys.includes(k)));

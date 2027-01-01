@@ -149,6 +149,23 @@ async def test_the_first_tap_makes_a_chat_and_the_next_one_opens_it(ns):
     assert _chats(ns, ns.a) == 1
 
 
+async def test_the_open_chat_finds_its_card_in_the_feed(ns):
+    """NDG-4. The mark of the card is the id of the row that the route wrote, and
+    another company with the flag gets marks for its own cards only."""
+    user = _user(ns.a, ns.p.org_a)
+    chat_id = await _opened(ns, user)
+    async with _as_member(ns.p, ns.p.org_a):
+        body = (await feed.feed_answer(user, 40)).body
+    card = next(c for c in body["cards"] if c["signal_id"] == ns.sid)
+    assert card["group"] == "needs_you" and card["open_chat"] is True
+    rows = _q(ns, "SELECT id FROM chat_message WHERE session_id = :c", c=chat_id)
+    assert [r[0] for r in rows] == [card["chat_row"]]
+    other = _user(ns.b, ns.p.org_b)
+    async with _as_member(ns.p, ns.p.org_b):
+        theirs = (await feed.feed_answer(other, 40)).body
+    assert card["chat_row"] not in {c.get("chat_row") for c in theirs["cards"]}
+
+
 @pytest.mark.parametrize("old_row", [False, True, "archived"])
 async def test_two_taps_at_once_make_one_chat(ns, monkeypatch, old_row):
     before = 0

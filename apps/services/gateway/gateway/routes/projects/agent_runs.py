@@ -6272,6 +6272,16 @@ async def _gone_on_single_read(db: Any, run: Any, out_run: dict[str, Any]) -> No
         out_run["needs_agent"] = NEEDS_AGENT_ADDRESSEE_GONE
 
 
+async def _mark_refused(db: Any, run: Any, out_run: dict[str, Any]) -> None:
+    """Task 7417. ``start_refused``, always true, when the machine refused the
+    newest order of a start. That is final, also when it goes offline later."""
+    from gateway.routes.projects import agent_run_starts as forge
+
+    order = await forge.order_of_run(db, str(run.id), on=forge.forge_allowed(str(current_tenant())))
+    if order is not None and order["state"] == "refused":
+        out_run["start_refused"] = True
+
+
 async def _read_run(
     user: UserContext, run_id: str, after: int | None, order: RunOrder = "oldest",
     deadline: float | None = None,
@@ -6331,6 +6341,7 @@ async def _read_run(
                 # Task 7383: the words of the card and the refusal of Cancel
                 # come from the same test.
                 out_run["agent_has_it"] = not _start_is_free(run)
+                await _mark_refused(db, run, out_run)
         from gateway.routes.projects import agent_reach
 
         await agent_reach.decorate(db, user, [run], [out_run])

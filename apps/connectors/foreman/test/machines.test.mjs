@@ -442,7 +442,7 @@ test('fix d: the entry files run "open --app", and the one-time code flow is unc
     const auto = fs.readFileSync(path.join(d.home, '.config', 'autostart', 'metorite-foreman.desktop'), 'utf8');
     assert.match(auto, /Exec=.* screen$/m);
     const src = fs.readFileSync(path.join(here, '..', 'src', 'screen', 'desktop.mjs'), 'utf8');
-    assert.match(src, /const code = await launchCode\(up\);/);
+    assert.match(src, /const code = await launchCode\(up, BUSY_MS\);/);
     assert.match(src, /\$\{url\(\)\}\?c=\$\{code\}/);
   } finally { d.done(); }
 });

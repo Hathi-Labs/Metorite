@@ -126,6 +126,7 @@ import {
   runMenuAct,
   stateItem,
 } from "./feedState";
+import { isOpenChatAct, OPEN_CHAT_ICON, OPEN_CHAT_LABEL, openItemChat, plainPress, useChatOpens } from "./itemChat";
 import { runAskAgain } from "./feedAskAgain";
 import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
@@ -761,6 +762,7 @@ export function FeedColumn({
   const capped = feed.answer?.capped ?? [];
   const handled = feed.answer?.handled ?? [];
   const columnRef = useSeenObserver(feed, feed.answer !== undefined);
+  const toast = useToast();
 
   const drawCard = (card: Card, inOverdue = false) => (
     <div key={card.signal_id} data-feed-seen={sendable(card) ? card.signal_id : undefined}>
@@ -772,6 +774,7 @@ export function FeedColumn({
         error={feed.menuErrors[card.signal_id] ?? card.acts.flatMap(actRows).map((r) => feed.errors[r]).find(Boolean)}
         onAct={(a, from) => feed.act(card, a, from)}
         onMenu={(choice) => feed.menu(card, choice)}
+        onOpenChat={() => void openItemChat(card.signal_id, { toast: (spec) => void toast.show(spec) })}
         renderExpand={(c, close) => (isAgentQuestionsCard(c) ? <QuestionsInCard onChanged={feed.refresh} onClose={close} /> : null)}
         layout="row"
       />
@@ -1098,13 +1101,19 @@ export function phoneMenuItems(
   expandHere: (act: FeedAct) => boolean = () => false,
   /** LOOP-4b. Open "Why am I seeing this". It joins the card's own menu. */
   onWhy?: () => void,
+  /** NDG-4. "Open chat" of the item. It takes the place of a link act with the same job. */
+  onOpenChat?: () => void,
 ): CtxItem[] {
   const items: CtxItem[] = acts.map((a) => ({
     kind: "item",
     label: a.label,
     icon: themedIcon(a.way === "tap" ? tapIcon(a) : "ArrowRight"),
-    onSelect: () => (a.way === "tap" || expandHere(a) ? onAct(a) : go(a.href ?? card.href)),
+    onSelect: () =>
+      onOpenChat && isOpenChatAct(a) ? onOpenChat() : a.way === "tap" || expandHere(a) ? onAct(a) : go(a.href ?? card.href),
   }));
+  if (onOpenChat && !acts.some(isOpenChatAct)) {
+    items.push({ kind: "item", label: OPEN_CHAT_LABEL, icon: themedIcon(OPEN_CHAT_ICON), onSelect: onOpenChat });
+  }
   const menu = onMenu ? cardMenuItems(onMenu, onWhy) : [];
   return items.length > 0 && menu.length > 0 ? [...items, { kind: "sep" }, ...menu] : [...items, ...menu];
 }
@@ -1124,6 +1133,7 @@ function PhoneRowMenu({
   onMenu,
   expandHere,
   onWhy,
+  onOpenChat,
   onClose,
 }: {
   x: number;
@@ -1134,6 +1144,7 @@ function PhoneRowMenu({
   onMenu?: (choice: MenuChoice) => void;
   expandHere?: (act: FeedAct) => boolean;
   onWhy?: () => void;
+  onOpenChat?: () => void;
   onClose: () => void;
 }) {
   const go = useMyDayGo();
@@ -1142,7 +1153,7 @@ function PhoneRowMenu({
       x={x}
       y={y}
       autoFocus
-      items={phoneMenuItems(card, acts, onAct, go, onMenu, expandHere, onWhy)}
+      items={phoneMenuItems(card, acts, onAct, go, onMenu, expandHere, onWhy, onOpenChat)}
       onClose={onClose}
     />
   );
@@ -1164,6 +1175,7 @@ export function FeedCard({
   error,
   onAct,
   onMenu,
+  onOpenChat,
   layout = "card",
   renderExpand,
   groupedState = false,
@@ -1183,6 +1195,8 @@ export function FeedCard({
   onAct: (act: FeedAct, from: HTMLElement) => void;
   /** A menu act. With none, the card draws no menu. */
   onMenu?: (choice: MenuChoice) => void;
+  /** NDG-4: open the chat of the item. The row draws the act only for a card with `openChat`. */
+  onOpenChat?: () => void;
   /**
    * `card` is the framed card. `row` is a dense row inside its group's one
    * surface (owner, 2026-11-01): the app's icon, the headline as the door,
@@ -1199,6 +1213,7 @@ export function FeedCard({
   // Which "···" opened the menu: the phone's holds the row's acts too.
   const [menuPhone, setMenuPhone] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
+  const chatOpensNow = useChatOpens(card.signal_id);
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef<HTMLElement | null>(null);
   // A card that leaves with its list open (the last answer) must not drop
@@ -1337,7 +1352,11 @@ export function FeedCard({
     // below the text. The title then keeps its width.
     const named = !!quick && isAskAgainAct(quick);
     const phoneActs = quick ? acts.slice(1) : acts;
-    const phoneMenu = phoneActs.length > 0 || withMenu;
+    // NDG-4. A chat question holds its own "Open chat" link, so the same act
+    // opens in place there, and the row draws no second one.
+    const openChat = card.openChat ? onOpenChat : undefined;
+    const ownDoor = acts.some(isOpenChatAct);
+    const phoneMenu = phoneActs.length > 0 || withMenu || !!openChat;
     const openMenu = (e: React.MouseEvent<HTMLElement>, phone: boolean) => {
       opener.current = e.currentTarget;
       const r = e.currentTarget.getBoundingClientRect();
@@ -1427,6 +1446,7 @@ export function FeedCard({
                 aria-label={`More for ${title}`}
                 aria-haspopup="menu"
                 aria-expanded={menuAt !== null && menuPhone}
+                loading={chatOpensNow}
                 data-feed-phone-menu=""
                 onClick={(e) => openMenu(e, true)}
               />
@@ -1478,12 +1498,29 @@ export function FeedCard({
                   size="sm"
                   data-feed-act={i}
                   data-feed-open=""
+                  loading={chatOpensNow && isOpenChatAct(a)}
+                  onClick={openChat && isOpenChatAct(a) ? (e) => { if (plainPress(e)) { e.preventDefault(); openChat(); } } : undefined}
                 >
                   {a.label}
                 </Button>
               ),
             )}
           </div>
+        ) : null}
+        {openChat && !ownDoor ? (
+          // An icon, so the title keeps its width beside two worded acts.
+          <span className="hidden shrink-0 sm:flex">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              icon={OPEN_CHAT_ICON}
+              title={OPEN_CHAT_LABEL}
+              aria-label={`${OPEN_CHAT_LABEL}: ${title}`}
+              loading={chatOpensNow}
+              data-feed-open-chat=""
+              onClick={openChat}
+            />
+          </span>
         ) : null}
         {withMenu ? (
           <span className="hidden shrink-0 sm:flex">
@@ -1512,6 +1549,7 @@ export function FeedCard({
             expandHere={expandHere}
             onMenu={withMenu ? onMenu : undefined}
             onWhy={onWhy}
+            onOpenChat={openChat}
             onClose={closeMenu}
           />
         ) : null}

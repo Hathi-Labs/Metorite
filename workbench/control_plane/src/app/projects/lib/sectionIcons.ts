@@ -9,6 +9,7 @@
  * Fence: `reportsRedesign.test.ts` holds this map equal to `REPORT_SECTIONS`.
  */
 export const SECTION_ICONS: Readonly<Record<string, string>> = {
+  milestones: "Diamond",
   finished: "CircleCheckBig",
   throughput: "Timer",
   outlook: "Telescope",
