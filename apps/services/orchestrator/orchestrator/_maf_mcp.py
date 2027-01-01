@@ -240,7 +240,7 @@ import re
 import time
 import unicodedata
 import warnings
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
@@ -804,8 +804,53 @@ async def _close_one(tool: Any, client: Any, *, client_first: bool = False) -> N
     await _aclose_client(client)
 
 
+#: The name on a tool that holds the tasks of its calls that run now (task 7411).
+_OPEN_CALLS_KEY = "_t7411_open_calls"
+
+
+@contextlib.contextmanager
+def _open_call(owner: Any) -> Iterator[None]:
+    """Keep the task of this remote call on *owner* while the call runs, so
+    :func:`_stop_open_calls` finds it. An owner with no ``__dict__``, such as
+    the None of an API connection, keeps nothing."""
+    task = asyncio.current_task()
+    facts = getattr(owner, "__dict__", None)
+    if task is None or facts is None:
+        yield
+        return
+    calls: set[asyncio.Task[Any]] = facts.setdefault(_OPEN_CALLS_KEY, set())
+    calls.add(task)
+    try:
+        yield
+    finally:
+        calls.discard(task)
+
+
+async def _stop_open_calls(tools: Iterable[Any]) -> None:
+    """Cancel each call of *tools* that still runs (task 7411).
+
+    A Stop of a streamed chat cancels the task of the run. That task waits with
+    ``asyncio.wait``, which does not cancel the pull of the agent, so a call in
+    flight stayed open. Its session then closed under it, and the call waited
+    for its 30 s limit and logged ``error``. The session closes now, so no
+    answer can come. The cancel gives the line ``stopped`` at once.
+
+    The task that closes the tools is never cancelled. The wait is short: a call
+    that does not end in :data:`STOP_WAIT_S` is left alone."""
+    current = asyncio.current_task()
+    calls = {task for tool in tools
+             for task in (getattr(tool, "__dict__", None) or {}).get(_OPEN_CALLS_KEY, ())
+             if task is not current and not task.done()}
+    if not calls:
+        return
+    for task in calls:
+        task.cancel()
+    await asyncio.wait(calls, timeout=STOP_WAIT_S)
+
+
 async def close_mcp_tools(opened: Opened) -> None:
-    """Close each tool and client of *opened*, and empty it.
+    """Close each tool and client of *opened*, and empty it. A call that still
+    runs on one of them is cancelled first (:func:`_stop_open_calls`).
 
     The servers close at the same time, under one cap of
     :data:`CLOSE_TOTAL_S`. A slow session DELETE cannot hold the end of the
@@ -817,6 +862,7 @@ async def close_mcp_tools(opened: Opened) -> None:
         return
     try:
         async with asyncio.timeout(CLOSE_TOTAL_S):
+            await _stop_open_calls(tool for tool, _client in pairs)
             await asyncio.gather(
                 *(_close_one(tool, client) for tool, client in pairs),
                 return_exceptions=True,
@@ -3438,7 +3484,7 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
                           what: str, label: str, tool: str, link: bool = False) -> None:
     """Run *call_next*, then frame ``context.result`` when the server answered.
 
-    An inner step that answers for the tool (a held chat, the turn budget)
+    An inner step that answers for the tool (a held chat, the limit of one answer)
     writes Metorite's text and calls no server, so its text stays outside
     the frame. The spill runs inside the gate. ``recording_spill`` keeps
     the ref that it wrote in THIS call, and its hint line, so only that
@@ -3908,9 +3954,10 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     faults_seen = len(faults)
     pace = _pace_of(owner)
     try:
-        async with pace.slot() if pace is not None else contextlib.nullcontext():
-            await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
-                                  tool=shown, link=link)
+        with _open_call(owner):
+            async with pace.slot() if pace is not None else contextlib.nullcontext():
+                await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
+                                      tool=shown, link=link)
     except Exception as exc:
         try:
             if not _answer_busy(context, exc, server=server, remote=remote, pace=pace,
@@ -4550,7 +4597,7 @@ async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
             return
         outcome = str(rec.get("outcome") or "")
         failure = str(rec.get("failure") or rec.get("health") or "")
-        # A held chat, a spent budget and a stopped run call no server.
+        # A held chat and the limit of one answer call no server.
         if outcome in ("ok", "card_approved") and not failure and not rec.get("answered"):
             return
         parts = result if isinstance(result, list) else [result]

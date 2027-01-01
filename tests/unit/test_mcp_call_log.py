@@ -169,6 +169,40 @@ async def test_a_cancel_from_inside_the_server_logs_error() -> None:
     assert [c["outcome"] for c in _calls(logs)] == ["error"]
 
 
+async def test_the_close_of_the_tools_ends_an_open_call_and_not_its_own_task(monkeypatch) -> None:
+    """Task 7411: a call that ignores the cancel cannot hold the close, and a close
+    that runs inside a call does not cancel itself."""
+    monkeypatch.setattr(_maf_mcp, "STOP_WAIT_S", 0.05)
+    tool, other = SimpleNamespace(), SimpleNamespace()
+    release = asyncio.Event()
+
+    async def _stubborn() -> str:
+        with _maf_mcp._open_call(tool):
+            while not release.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await release.wait()
+            return "ended"
+
+    async def _closes_from_a_call() -> str:
+        with _maf_mcp._open_call(tool), _maf_mcp._open_call(None):
+            await _maf_mcp._stop_open_calls([tool])
+            return "not cancelled"
+
+    async def _other() -> str:
+        with _maf_mcp._open_call(other):
+            await asyncio.sleep(0.2)
+            return "untouched"
+
+    stubborn, untouched = asyncio.create_task(_stubborn()), asyncio.create_task(_other())
+    await asyncio.sleep(0)
+    assert await asyncio.wait_for(_closes_from_a_call(), timeout=2) == "not cancelled"
+    assert not stubborn.done() and stubborn.cancelling() == 1
+    release.set()
+    assert await asyncio.wait_for(stubborn, timeout=2) == "ended"
+    assert await untouched == "untouched"
+    assert tool.__dict__[_maf_mcp._OPEN_CALLS_KEY] == set()
+
+
 async def test_a_stop_before_the_answer_to_the_card_logs_no_line() -> None:
     """The call never ran, so no outcome exists, as before task 7411."""
     fn = _function()
