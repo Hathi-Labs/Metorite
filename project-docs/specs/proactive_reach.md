@@ -1186,6 +1186,9 @@ cards the web push channel, behind `REACH_CARD_PUSH_ORGS`.
   seconds and must never delay a reminder.
 - **The first pass sends nothing.** It marks the cards that are open then. So does
   the first pass after two days with no pass, such as after the flag was off.
+- **The limit of a source.** A source gives 15 rows, and Approvals gives the oldest
+  first. A new approval behind 15 older ones sends no push until one of them closes.
+  An approval or an email from before the first pass sends none.
 - **A "Notify me" rule keeps its email** (§11.5). An email that the rule pushed
   sends no second push.
 - **One budget.** The row has the kind `interrupt`. So the bell pushes and the

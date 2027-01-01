@@ -18,7 +18,8 @@ reason of one card plans one row, for ever, and no second log exists. The first
 pass of a member writes each open card as ``skipped`` with ``baseline``, so an old
 card sends nothing. A pass after a gap of :data:`GAP` does the same, such as after
 the flag was off. A source that cut its rows can show an old card later, so there
-a card from before the first pass is ``baseline`` too.
+an email or an approval from before the first pass is ``baseline`` too. Such a source
+shows its oldest rows first, so a new item behind them sends no push until they close.
 
 **The send reads the item again.** A row that waited goes out only when the feed
 of THIS pass still holds its card. A closed item, a card that the member put
@@ -49,8 +50,9 @@ send phase of the reminders (``outbox._PLANNED_PUSHES_SQL``). A member is read
 once in :data:`READ_EVERY_S` at most, by a Redis mark that one worker wins. A tick
 that ran out of time goes on with the next member in the next tick, so each member
 gets a turn. With Redis down, no member is read, and My Day still holds each card.
-The loop is background work (``db.mark_background``), so its reads leave the
-connections of the members free.
+The feed read is background work (``db.mark_background``), so it leaves the
+connections of the members free. The claim and the send are not: a wait for a slot
+after the push went would send it again.
 
 **Dark by default.** ``REACH_CARD_PUSH_ORGS`` is empty. It opens both steps with
 ``push_channel.push_on()``. With it empty, a tick runs no statement. The org
@@ -100,6 +102,8 @@ READ_EVERY_S = 170
 PARALLEL = 2
 #: After this long with no pass, the open cards are old: a new ``baseline``.
 GAP = timedelta(days=2)
+#: The kinds whose ``at`` is the time that the item came (:func:`_from_before`).
+_DATED_KINDS = frozenset({"approval", "needs_reply"})
 #: Seconds that one read of the feed may take.
 READ_TIMEOUT_S = 30.0
 #: The same for the end of a pause, which runs in the send phase of the reminders.
@@ -241,9 +245,14 @@ def _live(row: outbox.PushRow, cards: Cards, mine: settings.Settings,
 
 def _from_before(card: dict[str, Any], snap: Any, began: datetime) -> bool:
     """True for a card that its source held back at the first pass: the source cut
-    its rows, and the card is older than that pass."""
+    its rows, and the item came before that pass. Only for the kinds whose ``at`` is
+    when the item came. The ``at`` of a task is its due date, and a new mention folds
+    under that task."""
     from gateway.reach.plan import _instant
 
+    kind = str(card.get("kind") or "")
+    if kind not in _DATED_KINDS or classes.reach_kind(card) != kind:
+        return False
     if str(card.get("source") or card.get("app") or "") not in snap.capped:
         return False
     at = _instant(card.get("at"))
@@ -280,6 +289,13 @@ def _mail_of(card: dict[str, Any]) -> str | None:
     """The item of ``mail_push`` for the newest email of *card*, or None."""
     found = (card.get("facts") or {}).get("message_id")
     return f"email:{found}" if found else None
+
+
+async def unmailed(db: Any, member: str, cards: Cards) -> Cards:
+    """*cards* without the emails that a rule already pushed to *member*."""
+    mailed = await outbox.mailed_signals(
+        db, member, [m for c in cards.values() if (m := _mail_of(c))])
+    return {k: c for k, c in cards.items() if _mail_of(c) not in mailed}
 
 
 # ── The claim ───────────────────────────────────────────────────────────────
@@ -343,7 +359,11 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
     from gateway.reach import push_channel
 
     at = now or datetime.now(UTC)
-    got = await _in_own_task(lambda: _read(org, member, at), READ_TIMEOUT_S)
+    async def read() -> tuple[Any, Cards] | str:
+        mark_background()  # it ends with the task of this read
+        return await _read(org, member, at)
+
+    got = await _in_own_task(read, READ_TIMEOUT_S)
     if isinstance(got, str):
         return got
     snap, cards = got
@@ -441,7 +461,6 @@ async def run_tick(now: datetime | None = None) -> dict[str, dict[str, str]]:
 
 
 async def _loop() -> None:
-    mark_background()  # its reads never take the last connection of a member
     while not _stopping.is_set():
         try:
             await run_tick()

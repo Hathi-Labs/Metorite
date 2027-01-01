@@ -38,6 +38,12 @@ Run (one R8 suite at a time)::
 * M12. ``card_push._from_before``: answer False.
   ``test_r8_an_old_card_behind_the_row_limit_sends_nothing``.
 * M13. ``card_push._plan``: drop the gap. ``test_r8_a_second_flip_sends_no_old_card``.
+* M15. ``card_push._from_before``: drop the kind rule.
+  ``test_r8_a_new_mention_on_an_old_task_still_pushes``.
+* M16. ``card_push.member_pass``: mark the whole pass as background.
+  ``test_r8_the_read_is_background_work_and_the_send_is_not``.
+* M17, M18. ``pause.end_batch``: drop ``unmailed``, or count each id of a row.
+  ``test_r8_the_batch_after_a_pause_leaves_out_a_pushed_email_and_a_closed_item``.
 * M9. ``card_push.allowed``: answer True. ``test_r8_the_flag_gates_both_steps``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
@@ -49,7 +55,7 @@ import asyncio
 import json
 import re
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -126,13 +132,13 @@ def _sql(w: Any, sql: str, **kw: Any) -> None:
         c.execute(text(sql), kw)
 
 
-def _more(w: Any, title: str, number: int) -> str:
+def _more(w: Any, title: str, number: int, **late: Any) -> str:
     """One more task of org B, that each member opens."""
     with w.p.admin_engine.begin() as c:
         lane = c.execute(text("SELECT status_id::text FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
                          {"t": w.task_b}).scalar_one()
         task = _task(c, org=w.p.org_b, project=w.projects[0], lane=lane, title=title,
-                     due=None, assignee=None, number=number)
+                     number=number, **{"due": None, "assignee": None, **late})
     w.extra.append(task)
     return str(task)
 
@@ -374,6 +380,42 @@ def test_r8_the_batch_after_a_pause_counts_the_cards_that_wait(w, monkeypatch) -
     assert _states(w) == [("skipped", "batched")] * 2
 
 
+def test_r8_the_batch_after_a_pause_leaves_out_a_pushed_email_and_a_closed_item(
+        w, monkeypatch) -> None:
+    """One held row joined two items, and one closed. Another row is an email that a
+    rule pushed in the pause. One thing waits."""
+    b = w.p.org_b
+    _pass(w)
+    other, mail = _more(w, "Second deal", 9170), _more(w, "An email", 9171)
+    for task in (w.task_b, other, mail):
+        _mention(w, task, monkeypatch)
+    _in_org(w, b, lambda: pause.store_pause(b, ALICE, "2h", AT))
+    assert _pass(w) == "paused,paused,paused"
+    _sql(w, "UPDATE reach_outbox SET signal_ids = ARRAY[:a, :b] WHERE signal_ids = ARRAY[:a]",
+         a=f"tasks:{w.task_b}", b=f"tasks:{other}")
+    _sql(w, "UPDATE reach_outbox SET state = 'skipped', reason = 'batched' "
+            "WHERE signal_ids = ARRAY[:b]", b=f"tasks:{other}")
+    _sql(w, "UPDATE pm_notifications SET read_at = now() WHERE task_id = CAST(:t AS uuid)",
+         t=other)
+    _sql(w, "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, signal_ids, "
+            "dedupe_key, body, state, sent_at, local_date) VALUES (CAST(:o AS uuid), :m, "
+            "'web_push', 'interrupt', '{email:m-2}', 'mail:m-2:r', 'mail', 'sent', now(), "
+            "'2099-03-10')", o=b, m=ALICE.lower())
+    real = loop.snapshot
+
+    async def with_mail(*a: Any, **k: Any) -> Any:
+        snap = await real(*a, **k)
+        for card in snap.cards:
+            if card["signal_id"] == f"tasks:{mail}":
+                card["facts"] = {**card["facts"], "message_id": "m-2"}
+        return snap
+
+    monkeypatch.setattr(loop, "snapshot", with_mail)
+    _sql(w, "UPDATE reach_outbox SET not_before = now() WHERE reason = 'paused'")
+    assert _send(w, b, AT + timedelta(hours=2, minutes=1))["push_sent"] == 1
+    assert _payloads(w, ALICE)[-1]["title"] == "1 thing needs you"
+
+
 def test_r8_a_member_who_hides_the_details_gets_no_word_of_the_card(w, monkeypatch) -> None:
     _sql(w, "UPDATE user_settings SET my_day_prefs = CAST(:v AS jsonb) WHERE user_id = :u",
          v=json.dumps({"hide_push_details": True}), u=ALICE)
@@ -497,12 +539,56 @@ def test_r8_an_old_card_behind_the_row_limit_sends_nothing(w, monkeypatch, cappe
         snap = await real(*a, **k)
         sources = set()
         for card in snap.cards:
-            card["at"] = "2020-01-01T00:00:00+00:00"
+            card.update(at="2020-01-01T00:00:00+00:00", kind="approval", folded=[])
             sources.add(card.get("source") or card["app"])
         return replace(snap, capped=frozenset(sources) if capped else frozenset())
 
     monkeypatch.setattr(loop, "snapshot", late)
     assert _pass(w) == want
+
+
+def test_r8_a_new_mention_on_an_old_task_still_pushes(w, monkeypatch) -> None:
+    """The source cut its rows, and the task was due before the first pass. The
+    mention folds under it, and it is news."""
+    from dataclasses import replace
+
+    _pass(w)
+    task = _more(w, "An old deal", 9180, due=datetime(2020, 1, 1, tzinfo=UTC),
+                 assignee=ALICE.lower())
+    _mention(w, task, monkeypatch)
+    real, kinds = loop.snapshot, []
+
+    async def cut(*a: Any, **k: Any) -> Any:
+        snap = await real(*a, **k)
+        kinds.extend((c["kind"], c["folded"]) for c in snap.cards)
+        return replace(snap, capped=frozenset(
+            str(c.get("source") or c["app"]) for c in snap.cards))
+
+    monkeypatch.setattr(loop, "snapshot", cut)
+    assert _pass(w) == "sent"
+    assert kinds == [("overdue", ["notification"])]
+
+
+def test_r8_the_read_is_background_work_and_the_send_is_not(w, monkeypatch) -> None:
+    """A send that waits for a background slot after the push went would go twice."""
+    from acb_common import db as pool
+    from gateway.push import sender
+
+    seen: dict[str, bool] = {}
+    snapshot, send = loop.snapshot, sender.send_to_member
+
+    async def read(*a: Any, **k: Any) -> Any:
+        seen["read"] = pool._BACKGROUND.get()
+        return await snapshot(*a, **k)
+
+    async def post(*a: Any, **k: Any) -> Any:
+        seen["send"] = pool._BACKGROUND.get()
+        return await send(*a, **k)
+
+    _waiting_card(w, monkeypatch)
+    monkeypatch.setattr(loop, "snapshot", read)
+    monkeypatch.setattr(sender, "send_to_member", post)
+    assert _pass(w) == "sent" and seen == {"read": True, "send": False}
 
 
 def test_r8_a_second_flip_sends_no_old_card(w, monkeypatch) -> None:

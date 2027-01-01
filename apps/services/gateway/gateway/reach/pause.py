@@ -174,13 +174,19 @@ def is_batch(key: str) -> bool:
     return key.startswith(KEY_PREFIX)
 
 
-def _items(row: outbox.PushRow) -> int:
+def _items(row: outbox.PushRow, cards: dict[str, Any] | None = None) -> int:
     """How many things *row* stands for. A summary is none. A batch that a second
     pause held is the count in its key."""
     if is_batch(row.key):
         return _count(row.key) or 0
-    # A card row that an earlier claim joined holds several items (NDG-5).
-    return max(1, len(row.signal_ids)) if row.kind == push_message.INTERRUPT else 0
+    if row.kind != push_message.INTERRUPT:
+        return 0
+    # A card row that an earlier claim joined holds several items (NDG-5), and some
+    # of them can be closed now.
+    ids = set(row.signal_ids)
+    if cards is not None:
+        ids &= {str(c["signal_id"]) for c in cards.values()}
+    return max(1, len(ids))
 
 
 def _count(key: str) -> int | None:
@@ -223,12 +229,16 @@ async def end_batch(org: str, outbox_id: str, now: datetime,
             await outbox.move_held(db, member, end)
             return None
         rows = await outbox.held_pushes(db, member)
+        if cards:
+            from gateway.reach.card_push import unmailed
+
+            cards = await unmailed(db, member, cards)
         ttl = push_message.ttl_of(push_message.INTERRUPT)
         live = [r for r in rows if r.age_s <= ttl and await _waits(db, r, now, cards)]
         await outbox.close_held(db, [r.id for r in rows])
         if not live:
             return None
-        items = sum(_items(r) for r in live)
+        items = sum(_items(r, cards) for r in live)
         from gateway.reminders.loop import member_day
 
         day = await member_day(db, member)
