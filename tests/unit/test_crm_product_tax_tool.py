@@ -119,13 +119,30 @@ async def test_the_words_of_each_refusal(monkeypatch) -> None:
     assert writes(calls) == []
 
 
+async def test_a_long_name_finds_its_product(monkeypatch) -> None:
+    """The route takes a search of 64 characters. Mutation: send the long name to it."""
+    from gateway.routes.crm import products
+
+    assert products.MAX_SEARCH_CHARS == _M._PRODUCT_SEARCH
+    name = "A printer with a very long name " * 3
+    calls = _gateway(monkeypatch)
+    monkeypatch.setitem(PRODUCT, "name", name.strip())
+    assert "GST «18»%" in await SET(name)
+    assert all("q" not in (c.get("params") or {}) for c in calls)
+
+
 @pytest.mark.parametrize(("words", "match"), [
     ("what is the GST rate of PRN-1?", True), ("set the GST of PRN-1 to 18%", True),
     ("the HSN code of the printer is 8485", True), ("add the SAC code 998313", True),
     ("which GST rate does the filament have", True), ("what GST rates do our products have", True),
     ("change gst to 5", True), ("what is our GST number?", False),
     ("update the GSTIN of Acme", False), ("update the GST number of Acme", False),
-    ("file the GST return", False), ("add a task about the sack", False)])
+    ("file the GST return", False), ("add a task about the sack", False),
+    ("set PRN-1 to 18% GST", True), ("what is the GST for PRN-1?", True),
+    ("set the printer's GST to 18%", True), ("what GST does the printer have", True),
+    ("which products have no GST?", True), ("remind me to pay the GST on Friday", False),
+    ("add a task to file GST on Monday", False), ("is GST on?", False),
+    ("add GST details to the company", False), ("pay the GST for the month", False)])
 def test_the_cue_loads_the_read_and_the_write(monkeypatch, words, match) -> None:
     s, org = get_settings(), "00000000-0000-0000-0000-00000000bbbb"
     for name, value in (("tool_packs", "*"), ("tool_packs_orgs", "*"), ("crm_enabled", True),

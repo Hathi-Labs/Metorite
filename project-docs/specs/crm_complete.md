@@ -1416,7 +1416,7 @@ Task 7538, 2027-01-01. The GST rate and the HSN or SAC code of a product, in the
 - **The write.** `crm_set_product_tax` sets or clears one or both, with the route of the product page (10f-3). It is in the pack `crm-quotes`, because that route needs `CRM_QUOTES_ORGS`. It takes the whole SKU, the whole name or the id. With no new value it says the values of now.
 - **One card.** The card shows the old and the new value of each field that changes. The write sends the `updated_at` of the read before the card. So a change of somebody else in between is 409 `product_changed`, and nothing is written.
 - **The words of a bad value.** `GST_RATE_TEXT` and `HSN_SAC_TEXT` of `crm_objects.py` are the words of the route and of the tool. The tool refuses a bad value before the card, and the route checks it again.
-- **The cue.** A GST rate, an HSN code or a SAC code loads the two packs `crm-prices` and `crm-quotes`. A GST number and a GST return do not.
+- **The cue.** A GST rate, an HSN code or a SAC code loads the two packs `crm-prices` and `crm-quotes`. A GST number, a GST return, a payment and a reminder do not.
 - **⚠️ The rules tell the model never to guess a rate or a code.** The member gives it.
 - **Limits.** With an id or a name, the tool looks at the first 500 products. A Mirror org and a held chat get no write.
 - **Fences:** `test_crm_product_tax_tool.py`, and `test_r8_the_chat_sets_the_gst_rate_with_the_route_of_the_screen` of `test_crm_prices_r8.py`.

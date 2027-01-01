@@ -13830,6 +13830,8 @@ _QUOTE_QTY_RE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,3})?", re.ASCII)
 #: search by name reads. The catalog searches the SKU only.
 _QUOTE_MATCHES = 10
 _QUOTE_CATALOG_PAGES = 5
+#: The longest search text of ``GET /crm/products`` (``products.py``, a longer one is 422).
+_PRODUCT_SEARCH = 64
 #: The pages of 100 deals that a search by name reads.
 _QUOTE_DEAL_PAGES = 5
 #: The most lines of one request, and the most characters of a name on the card. The
@@ -14032,7 +14034,9 @@ async def _quote_product(product: str, held: list[Any]) -> tuple[dict[str, Any],
         return {}, "Which product is meant? Give its SKU or its name."
     if _is_uuid(wanted):
         return {"id": wanted.lower()}, ""
-    got = await _get("/crm/products", {"q": wanted, "limit": _PRODUCT_PAGE})
+    # The search by SKU takes at most 64 characters, and a longer text is a name.
+    got = (await _get("/crm/products", {"q": wanted, "limit": _PRODUCT_PAGE})
+           if len(wanted) <= _PRODUCT_SEARCH else {})
     rows = _rows_of((got if isinstance(got, dict) else {}).get("products"))
     # Two SKUs of one company can differ in the case only.
     same = ([r for r in rows if r.get("sku") == wanted]
@@ -14410,7 +14414,8 @@ async def crm_set_product_tax(product: str, gst_rate: str = "", hsn_sac: str = "
         if "product_not_found" in str(refused):
             return f"The product is not in your catalog now. {_TAX_NOTHING}"
         return _quote_refusal(refused, _TAX_NOTHING)
-    return f"Changed {who}: {_tax_words(done if isinstance(done, dict) else {})}. No quote changed."
+    done = done if isinstance(done, dict) else {**row, **changes}
+    return f"Changed {who}: {_tax_words(done)}. No quote changed."
 
 
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────

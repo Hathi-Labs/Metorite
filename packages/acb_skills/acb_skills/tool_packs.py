@@ -727,11 +727,16 @@ _PRICE_ACT = re.compile(
     r"\s+(?:a|the|its|our|my)\s+(?:new\s+)?prices?)\b"
 )
 
-#: "what is the GST rate of PRN-1?", "set the HSN code of the printer". A GST number and a GST
-#: return are no match. Both packs load: one reads the products, and one sets the values.
+#: "what is the GST rate of PRN-1?", "set PRN-1 to 18% GST", "the HSN code of the printer".
+#: Both packs load: one reads the products, and one sets the values. The word GST alone is
+#: wide, so a sentence about a return, a payment, a day or a GST number is no match.
 _PRODUCT_TAX_ACT = re.compile(
-    r"(?i)\b(?:hsn|sac\s+codes?|gst\s+(?:rates?|percent(?:age)?|slabs?)|tax\s+rates?\s+(?:of|on|for)"
-    r"|gst\s+(?:of|on)|(?:set|change|update|add|clear|remove)\s+(?:the\s+|its\s+)?gst(?!\s*(?:no\b|num|in\b|ret)))\b"
+    r"(?i)\b(?:hsn|sac\s+codes?|gst\s+(?:rates?|percent(?:age)?|slabs?))\b"
+    r"|(?:^|[.?!\n])(?![^.?!\n]*\b(?:fil(?:e|ed|ing)|pay|paid|payments?|returns?|refunds?|remind(?:er)?s?"
+    r"|tasks?|to-?dos?|due|numbers?|no|details|registration|registered|portal|invoices?|months?|weeks?"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow)\b(?!\s+gst\b))[^.?!\n]*"
+    r"(?:%\s*gst|['\u2019]s\s+gst|\bgst\s+(?:of|for|on)\s+\w+|\bgst\s+(?:do|does|has|have)"
+    r"|\b(?:no|what|which)\s+gst|\b(?:set|change|update|clear|remove)\s+(?:the\s+|its\s+)?gst)\b"
 )
 
 #: "make a quote for the Acme deal", "I need a quote for Asha Traders", "send Asha Traders a
