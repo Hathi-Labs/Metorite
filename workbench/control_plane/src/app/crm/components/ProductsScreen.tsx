@@ -225,6 +225,108 @@ export function PricesView({
   );
 }
 
+/**
+ * The HSN or SAC code and the GST rate of one product (CRX 10f-3, task 7511). The values of
+ * now always show, also above the open form, so a change of somebody else is never hidden.
+ */
+export function TaxView({
+  product,
+  draft,
+  busy,
+  error,
+  onDraft,
+  onSave,
+}: {
+  product: CatalogProduct;
+  draft: pr.TaxDraft | null;
+  busy: boolean;
+  error: string | null;
+  onDraft: (draft: pr.TaxDraft | null) => void;
+  onSave: () => void;
+}) {
+  const ok = draft !== null && pr.hsnOk(draft.hsn_sac) && Object.keys(pr.taxChanges(draft)).length > 0;
+  const bad = draft !== null && !pr.hsnOk(draft.hsn_sac);
+  return (
+    <Card
+      title={`GST of ${product.name}`}
+      note="A new quote takes this code and this rate. A quote that exists keeps its own."
+      action={
+        draft === null ? (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => onDraft(pr.taxDraft(product))}>
+            Change
+          </Button>
+        ) : null
+      }
+    >
+      <dl className="flex flex-wrap gap-x-8 gap-y-2 px-4 py-3 text-sm">
+        <div className="min-w-0">
+          <dt className="text-xs text-muted-foreground">HSN or SAC code</dt>
+          <dd className="tabular-nums text-foreground">{product.hsn_sac ?? "No code"}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-xs text-muted-foreground">GST rate</dt>
+          <dd className="tabular-nums text-foreground">{product.gst_rate === null ? "No rate" : `${product.gst_rate}%`}</dd>
+        </div>
+      </dl>
+      {error && (
+        <p className={STATE_ROW} role="alert">
+          <span className="text-destructive">{error}</span>
+        </p>
+      )}
+      {draft && (
+        <form
+          className="flex flex-wrap items-end gap-2 border-t border-border/60 px-4 py-3"
+          aria-label="Change the GST fields"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (ok && !busy) onSave();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !busy) onDraft(null);
+          }}
+        >
+          <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+            HSN or SAC code
+            <Input
+              autoFocus
+              inputSize="sm"
+              inputMode="numeric"
+              className="w-32"
+              maxLength={8}
+              value={draft.hsn_sac}
+              placeholder="8485"
+              aria-invalid={bad}
+              aria-describedby="product-hsn-rule"
+              onChange={(e) => onDraft({ ...draft, hsn_sac: e.target.value })}
+            />
+          </label>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>GST rate</span>
+            <SelectButton
+              label="GST rate"
+              widthClass="w-36"
+              value={draft.gst_rate}
+              options={pr.GST_OPTIONS}
+              onChange={(gst_rate) => onDraft({ ...draft, gst_rate })}
+            />
+          </div>
+          <div className="flex items-center gap-1">
+            <Button type="submit" size="sm" loading={busy} disabled={!ok}>
+              Save
+            </Button>
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => onDraft(null)}>
+              Cancel
+            </Button>
+          </div>
+          <p id="product-hsn-rule" className={`basis-full text-xs ${bad ? "text-destructive" : "text-muted-foreground"}`}>
+            The code is 4, 6 or 8 digits. No code and no rate are possible too.
+          </p>
+        </form>
+      )}
+    </Card>
+  );
+}
+
 function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (f: File) => void; done: string | null; problems: PriceProblem[] }) {
   return (
     <Card
@@ -252,7 +354,8 @@ function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (
   );
 }
 
-export default function ProductsScreen() {
+/** *gst*: the member may set the GST fields (`quotes` of `GET /crm/mode`). */
+export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -263,6 +366,8 @@ export default function ProductsScreen() {
   const [draft, setDraft] = useState<PriceDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tax, setTax] = useState<pr.TaxDraft | null>(null);
+  const [taxError, setTaxError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [problems, setProblems] = useState<PriceProblem[]>([]);
 
@@ -329,6 +434,29 @@ export default function ProductsScreen() {
     } finally {
       setBusy(false);
       readPrices(product.id);
+    }
+  };
+
+  /** Put *got* in the list, and in the open product while it is still the open one. */
+  const keepProduct = (got: CatalogProduct) => {
+    setPage((now) => now && { ...now, products: now.products.map((p) => (p.id === got.id ? got : p)) });
+    setProduct((now) => (now?.id === got.id ? got : now));
+  };
+
+  const saveTax = async () => {
+    if (!tax || !product) return;
+    setBusy(true);
+    setTaxError(null);
+    try {
+      keepProduct(await pr.changeTax(product, pr.taxChanges(tax)));
+      setTax(null);
+    } catch (exc) {
+      setTaxError(failureWords(exc, TRY_AGAIN));
+      // A refusal can mean that somebody else changed it. The values of now then show above the form.
+      const now = await pr.readAgain(product).catch(() => null);
+      if (now) keepProduct(now);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -411,10 +539,13 @@ export default function ProductsScreen() {
                     className="max-w-full"
                     variant={p.id === picked ? "primary" : "secondary"}
                     aria-pressed={p.id === picked}
+                    disabled={busy}
                     title={`${p.sku} · ${p.name}`}
                     onClick={() => {
                       setDraft(null);
                       setError(null);
+                      setTax(null);
+                      setTaxError(null);
                       if (p.id !== picked) setPrices(null);
                       setProduct(p);
                     }}
@@ -452,6 +583,19 @@ export default function ProductsScreen() {
           </>
         )}
       </Card>
+      {product && gst && (
+        <TaxView
+          product={product}
+          draft={tax}
+          busy={busy}
+          error={taxError}
+          onDraft={(d) => {
+            if (d === null) setTaxError(null);
+            setTax(d);
+          }}
+          onSave={() => void saveTax()}
+        />
+      )}
       {product && (
         <PricesView
           product={product}
