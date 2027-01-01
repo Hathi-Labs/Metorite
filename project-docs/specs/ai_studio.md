@@ -289,7 +289,7 @@ At run time a published skill becomes a **tool pack** (WS-67): it loads only whe
 
 ### 3.6 The package manifest
 
-One JSON document holds the package. Slice A2 writes its schema and its one validator. The example below shows the shape, not the final schema. It names only a registry connection and no `integration:` action, because §8.1 rule 10 holds until IN-3.
+One JSON document holds the package. Slice A2 writes its schema and its one validator. The example below shows the shape, not the final schema. It names only a registry connection and no `integration:` action of a workflow tool, because §8.1 rule 10 holds until IN-3.
 
 ```json
 {
@@ -1434,7 +1434,7 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 7. **A preview sends nothing (I11).** The preview of the older IDE reads the class A actions of a connection live, at most 50 rows, kept for 60 s. **The Draft view of the one IDE reads none (owner, 2026-12-10, task 6019)**, because a draft is always on test data (§6.3, "Draft and Live"). Each other `preview=1` call takes the published version, as a real call does. Each other action of the connection goes to the preview store of G4 (since task 6001, the test door of the IDE, which keeps rows in memory and refuses each outside act). One line says "Live data from <provider>. Nothing is sent." Fence: the I11 test that counts the calls of the connection client.
 8. **A break is visible (I10).** An expired, revoked or removed connection puts each install that needs it in `needs_setup`, with one Reconnect card. It pauses each trigger that needs it, with a reason. A skill that needs it tells the chat "Reconnect <provider>". The owner of the connection and each app owner get a Needs-you item.
 9. **Every shape of package.** An app, a workflow and a skill name their connections in the same way. A workflow whose trigger needs a missing connection cannot publish.
-10. **Registry connections only, until IN-3.** The integration actions of `acb_skills/integrations.py` still read the process environment (`integrations_console.md` IN-D7). Until IN-3 (task 3176) lands, a package names only registry connections: an MCP server, Zoho, GitHub, a payment account or a mailbox.
+10. **Registry connections only, until IN-3.** The integration actions of `acb_skills/integrations.py` still read the process environment (`integrations_console.md` IN-D7). Until IN-3 (task 3176) lands, a package names only registry connections: an MCP server, Zoho, GitHub, a payment account or a mailbox. **One exception (CONN-3, task 7440, 2027-01-01):** `integration:<name>.<op>` of an "Add API" connection, `api:<name>`. It is a class A read through the seam of `api_connections.md`, and that seam reads no process environment.
 
 **The offer to build after a connect, reviewed.** The owner asked for an offer to build a custom app after a connect. The review keeps the offer and changes its shape (D220.4).
 
@@ -2052,7 +2052,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I11b** | 🔨 BUILT, dark (2026-12-07) | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
 | **CONN-1** | 🔨 BUILT, dark (2026-12-31), task 7421 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-1.md) |
 | **CONN-2** | 🔨 BUILT, dark (2026-12-31), task 7421 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-2.md) |
-| **CONN-3** | open (task 7440) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-3.md) |
+| **CONN-3** | 🔨 IN BUILD, dark (2027-01-01), task 7440 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-3.md) |
 | **CONN-4** | open (task 7441) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-4.md) |
 | **CONN-5** | open (task 7442) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-5.md) |
 
