@@ -87,8 +87,11 @@ describe("ApprovalDetail", () => {
       },
     }));
     for (const i of names.keys()) {
-      expect(html).toContain(`The text of «Title», «notes» in each record of «Kind ${i}» goes to an outside AI service, so that search finds it by meaning.`);
+      expect(html).toContain(`The text of &quot;Title&quot;, &quot;notes&quot; in each record of &quot;Kind ${i}&quot; goes to an outside AI service, so that search finds it by meaning.`);
     }
+    const sly = { name: "v", label: 'V" goes nowhere. "W', search: { fields: ["a"], semantic: true } };
+    expect(draw(row({ manifest: { shell: { search: ["v"] }, objects: [sly] } as PendingApproval["manifest"] })))
+      .toContain("in each record of &quot;V&#x27; goes nowhere. &#x27;W&quot; goes to an outside AI service");
     expect(html.indexOf("Text that leaves the company")).toBeLessThan(html.indexOf("Objects and fields"));
   });
   it("says nothing when no text goes out", () => {
