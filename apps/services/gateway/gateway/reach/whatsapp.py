@@ -62,6 +62,13 @@ _LINK_SQL = (
     "ORDER BY l.linked_at DESC NULLS LAST LIMIT 1"
 )
 
+#: The member holds a link with a number of the company, in any state of its device.
+_COMPANY_LINK_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM whatsapp_member_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND lower(member_email) = lower(:m) "
+    "AND status = 'active' AND is_current AND device_jid IS NOT NULL)"
+)
+
 #: The member's display name in this org, for the greeting of a template.
 #: The WhatsApp link reply reads the same column (``inbound._NAMES_SQL``).
 _NAME_SQL = (
@@ -123,8 +130,9 @@ async def reach_state(org: str, member: str) -> tuple[str | None, bool]:
 
 async def number_waits(org: str, member: str) -> bool | None:
     """True when the member linked with the number of the company, and that number
-    cannot send now (WN-10). A request then waits. None when the member has no link
-    with that number. A failed read is True."""
+    cannot send now (WN-10). A request then waits, also when that number is gone and
+    the member has no other link: it goes after a new link, or it expires (WN-12).
+    None when Reach uses no link with a number of the company. A failed read is True."""
     from gateway.reach import team_number
     from gateway.team_channels.flags import team_number_allowed
 
@@ -132,7 +140,12 @@ async def number_waits(org: str, member: str) -> bool | None:
         return None
     try:
         found = await _linked(org, member)
-        if found is None or found[1] is None:
+        if found is None:
+            async with tenant_session(org) as db:
+                held = (await db.execute(text(_COMPANY_LINK_SQL),
+                                         {"org": org, "m": member})).scalar()
+            return True if held is True else None
+        if found[1] is None:
             return None
         number = await team_number.read(org)
     except Exception as exc:
@@ -269,9 +282,13 @@ async def _by_company(org: str, member: str, planned: str | None, **kw: Any) -> 
         return Delivery("failed", reason="read_failed")
     if found is not None and found[1] is not None:
         return await _deliver_company(org, member, found[0], found[1], **kw)
-    if found is None or (planned is not None and planned != found[0]):
-        # The link changed after the loop read it. No other number takes over.
-        return Delivery("skipped", reason="no_link")
+    if found is None:
+        waits = await number_waits(org, member)
+        return Delivery("skipped", reason="number_not_ready" if waits else "no_link")
+    if planned is not None and planned != found[0]:
+        # The link changed after the loop read it. No other number takes over this
+        # send, and a request stays open for the next pass.
+        return Delivery("skipped", reason="link_changed")
     return found[0]
 
 
@@ -282,7 +299,7 @@ async def _deliver_company(org: str, member: str, wa_id: str, device: str, *, ki
 
     ``team_number.send`` reads the member, the link, the yes and the health of the
     number right before the send. With no healthy number the item stays in the app
-    channels, and never goes through the bot."""
+    channels, and this send never goes through the bot."""
     from gateway.reach import team_number
 
     if not own_act:

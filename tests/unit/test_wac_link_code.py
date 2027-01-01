@@ -341,7 +341,7 @@ def test_the_get_reads_only_the_session_member_in_the_bound_org(
         "nudges": True,
     }]
     (sql, params), = channel.calls
-    assert params == {"org": ORG_A, "email": "alice@fracktal.in"}
+    assert params == {"org": ORG_A, "email": "alice@fracktal.in", "team": False}
     assert "l.member_email = :email" in sql
 
 

@@ -829,14 +829,15 @@ class TestTheChannel:
                                     reach=("919800000001", True))
         assert got.state == "sent" and wa.texts == [("919800000001", "b")]
 
-    @pytest.mark.parametrize("now", [None, "919800000002"])
+    @pytest.mark.parametrize(("now", "reason"), [
+        (None, "no_link"), ("919800000002", "link_changed")])
     async def test_a_link_that_changed_after_the_loop_read_it_gets_nothing(
-            self, wa, monkeypatch, now):
+            self, wa, monkeypatch, now, reason):
         """WN-10. The bot never writes to a phone that is not its own link now."""
         self._phone(monkeypatch, now, True)
         got = await channel.deliver(ORG, ME, kind="interrupt", body="b", outbox_id="x",
                                     reach=("919800000001", True), own_act=True)
-        assert (got.state, got.reason) == ("skipped", "no_link") and wa.texts == []
+        assert (got.state, got.reason) == ("skipped", reason) and wa.texts == []
 
     async def test_a_closed_window_sends_a_brief_as_the_template(self, wa, monkeypatch):
         self._phone(monkeypatch, "919800000001", False)

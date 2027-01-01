@@ -1530,6 +1530,12 @@ Code trims the message and folds the case, and no model reads it. The member
 gets one fixed reply. A longer text that holds the word changes nothing. A
 forwarded message changes nothing, because another person wrote it.
 
+**The end of a number never undoes a no (WN-12, task 7472).** The number of a
+company can end, by a ban, a logout or a new pairing. Reach then goes back to an
+older link of the member. A no on the ended link that is newer than the yes of the
+older link still holds, and the member gets no nudge. A new yes counts again.
+`consent.binding_yes_sql` holds the rule. Fence: `test_wa_direct_r8.py`.
+
 **What Meta asks.** Read on 2026-12-29.
 
 - The WhatsApp Business Messaging Policy (last updated 2026-01-01,
