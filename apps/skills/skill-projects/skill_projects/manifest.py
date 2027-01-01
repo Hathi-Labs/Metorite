@@ -1695,6 +1695,8 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.projectPlan": "get_plan",
     "projectsApi.applyPlan": "propose_plan",
     "projectsApi.history": "project_history",
+    "projectsApi.deleted": "find_deleted_work",
+    "projectsApi.deletedItem": "find_deleted_work",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
