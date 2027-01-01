@@ -44,6 +44,14 @@ Run (one R8 suite at a time)::
   ``test_r8_the_read_is_background_work_and_the_send_is_not``.
 * M17, M18. ``pause.end_batch``: drop ``unmailed``, or count each id of a row.
   ``test_r8_the_batch_after_a_pause_leaves_out_a_pushed_email_and_a_closed_item``.
+* M19. ``card_push.read_facts``: read ``hide`` of My Day only.
+  ``test_r8_hide_details_of_reach_hides_a_card_too``.
+* M20. ``card_push.read_facts``: join a paused card to an asked alert.
+  ``test_r8_a_block_alert_in_a_pause_takes_no_paused_card_along``.
+* M21. ``outbox._WINDOW_ENDS_SQL``: do not count a push in flight.
+  ``test_r8_a_push_that_another_step_sends_now_opens_the_window``.
+* M22. ``outbox._DUE_CARDS_SQL``: drop the member.
+  ``test_r8_the_pass_of_one_member_leaves_the_card_of_another``.
 * M9. ``card_push.allowed``: answer True. ``test_r8_the_flag_gates_both_steps``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
@@ -64,7 +72,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
-from gateway.reach import card_push, item_link, loop, outbox, pause, push_message
+from gateway.reach import card_push, item_link, loop, outbox, pause, push_channel, push_message
 from gateway.routes.shell import feed, needs, state
 from sqlalchemy import text
 
@@ -589,6 +597,75 @@ def test_r8_the_read_is_background_work_and_the_send_is_not(w, monkeypatch) -> N
     monkeypatch.setattr(loop, "snapshot", read)
     monkeypatch.setattr(sender, "send_to_member", post)
     assert _pass(w) == "sent" and seen == {"read": True, "send": False}
+
+
+def test_r8_hide_details_of_reach_hides_a_card_too(w, monkeypatch) -> None:
+    """The Reach setting alone hides the item, with no My Day setting."""
+    _sql(w, "UPDATE user_settings SET reach_prefs = CAST(:v AS jsonb) WHERE user_id = :u",
+         v=json.dumps({"hide": True}), u=ALICE)
+    _waiting_card(w, monkeypatch)
+    assert _pass(w) == "sent"
+    [got] = _payloads(w, ALICE)
+    assert "Acme deal" not in str(got) and "mentioned" not in str(got)
+
+
+def test_r8_a_block_alert_in_a_pause_takes_no_paused_card_along(w, monkeypatch) -> None:
+    """An asked alert goes out in a pause. The other card stays held."""
+    from gateway.reach import exceptions
+
+    b = w.p.org_b
+    _pass(w)
+    other = _more(w, "Second deal", 9230)
+    _in_org(w, b, lambda: pause.store_pause(b, ALICE, "2h", AT))
+    for task in (w.task_b, other):
+        _mention(w, task, monkeypatch)
+    real, due = loop.interrupt_cards, outbox.due_cards
+
+    async def asked(*a: Any, **k: Any) -> Any:
+        cards = await real(*a, **k)
+        for card in cards:
+            if card["signal_id"] == f"tasks:{w.task_b}":
+                card[exceptions.RULE_KEY] = exceptions.ASKED_RULE
+        return cards
+
+    async def alert_first(org: str, member: str) -> list[str]:
+        ids = await due(org, member)
+        with w.p.admin_engine.begin() as conn:
+            asks = set(conn.execute(text("SELECT id::text FROM reach_outbox "
+                                         "WHERE dedupe_key LIKE 'card:ask:%'")).scalars())
+        return sorted(ids, key=lambda i: str(i) not in asks)
+
+    monkeypatch.setattr(loop, "interrupt_cards", asked)
+    monkeypatch.setattr(outbox, "due_cards", alert_first)
+    assert _pass(w) == "sent,paused"
+    [got] = _payloads(w, ALICE)
+    assert got["url"].startswith("/open?item=") and "Second" not in str(got)
+
+
+def test_r8_a_push_that_another_step_sends_now_opens_the_window(w, monkeypatch) -> None:
+    _waiting_card(w, monkeypatch)
+    _sql(w, "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, dedupe_key, "
+            "body, state, reason, sent_at, local_date) VALUES (CAST(:o AS uuid), :m, 'web_push', "
+            "'interrupt', 'interrupt:fly', 'interrupt', 'planned', 'sending', now(), "
+            "'2099-03-10')", o=w.p.org_b, m=ALICE.lower())
+    assert _pass(w) == "waits" and _payloads(w, ALICE) == []
+
+
+def test_r8_the_pass_of_one_member_leaves_the_card_of_another(w, monkeypatch) -> None:
+    _pass(w)
+    _pass(w, BOB)
+    _mention(w, w.task_b, monkeypatch)
+    _mention(w, w.task_b, monkeypatch, member=BOB)
+    real = push_channel.send_one
+
+    async def nothing(*_a: Any, **_k: Any) -> str:
+        return "not now"
+
+    monkeypatch.setattr(push_channel, "send_one", nothing)
+    _pass(w, BOB)
+    monkeypatch.setattr(push_channel, "send_one", real)
+    assert _pass(w) == "sent" and _states(w, BOB) == [("planned", None)]
+    assert _pass(w, BOB) == "sent" and len(_payloads(w, BOB)) == 1
 
 
 def test_r8_a_second_flip_sends_no_old_card(w, monkeypatch) -> None:
