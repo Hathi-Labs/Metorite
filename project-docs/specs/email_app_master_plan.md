@@ -28554,7 +28554,7 @@ The rung is AROH-APR. In its demo, a new approval mail on app.aroh.si comes firs
 | APR-3 | 6426 | AROH-APR | The read order, the fact, the why line and the weight of My Day | STANDARD (shared seam) | AGENT-SAFE, dark |
 | APR-4 | 6427 | AROH-APR | The facet, the list filter and the chip of Email | STANDARD (UI) | AGENT-SAFE, dark, captures first |
 | APR-5 | 6428 | AROH-APR | The flag on Aroh production, and the walk | — | OWNER-GATE (Ishaan). The flag is set (PR 5353, 2026-12-29) |
-| APR-6 | 6430 | AROH-APR | The mark for an approval ask that a colleague sent last | STANDARD | AGENT-SAFE. Not dark on Aroh: on at the first Aroh release that holds it. The live eval must meet the bar on the final head before the merge |
+| APR-6 | 6430 | AROH-APR | The mark for an approval ask that a colleague sent last | STANDARD | AGENT-SAFE. Not dark on Aroh: on at the first Aroh release that holds it. The live eval met the bar on the code of `1eac911d80` (2026-12-29, three rounds). It runs again when a request changes (§26.7 APR-6 item 11) |
 
 ### 26.7 Acceptance
 
