@@ -31,6 +31,11 @@ holds it, with the slices NDG-1 to NDG-6.
 `mt-dbf8eefb-ndg-1`). The empty state of a new chat lists the open items of
 "Needs you" (§19.2). `NEW_CHAT_ITEMS_ORGS` is empty, so no member sees it.
 
+**NDG-2 is BUILT, dark, 2026-12-29** (Metorite 7004, branch
+`mt-ab06ddec-ndg-2`, no migration). A chat question that got no answer in 7 days
+stays in "Needs you" for 7 more days, with the act "Ask again" (§19.2). The same
+flag gates it, and so do the three gates of WAIT-1a.
+
 **WhatsApp nudges, 2026-12-29 (owner ask, epic 7150).** §20 holds the consent
 rule, the settings, the email question and the slices WN-1 to WN-9. ⚠️ Reach
 sends nothing on WhatsApp in production now. Production sets `REACH_ORGS=*`, and
@@ -211,7 +216,7 @@ raises it (`proactive_loop.md` §7.3).
 
 | Class | Meaning | Examples |
 |---|---|---|
-| `none` | Feed only. Never leaves the app | `comment`, `day_overbooked` for a later day, a report that moved |
+| `none` | Feed only. Never leaves the app | `agent_ask_expired`, `comment`, `day_overbooked` for a later day, a report that moved |
 | `brief` | May appear in the daily brief or the day-end note | `due_today`, `no_plan_yet`, a deal that went quiet |
 | `interrupt` | May interrupt within the budget, when the judge says yes | `needs_reply` from an important sender, `approval`, `block_soon`, `mention`, `agent_asks` |
 | `urgent` | May interrupt and may use the urgent allowance (§6.1) | Only by an explicit member rule (§11), or a later kind that the owner names |
@@ -1208,10 +1213,47 @@ start held. Its title can come from an email too, and the marks fence it.
 - A chat question stops at 7 days, because its stored call goes at
   `expires_at` (`chat_run_continuity.md` §4.12). The item then shows "Ask
   again" for the 7 days that the row still lives. The act makes the assistant
-  ask on a new card. The old call never runs. NDG-2 builds the read, because no
-  reader takes an expired row today. When the
-  prune hook deletes the row, the item leaves My Day. The question stays in its
+  ask on a new card. The old call never runs. NDG-2 built the read
+  (`pending_ask.expired_asks`). When the prune hook deletes the row, the item leaves My Day. The question stays in its
   chat. No count of it is kept.
+- **As built (NDG-2).** The `chat` source gives the kind `agent_ask_expired`.
+  Its title is "This question is too old to answer". It holds no text of the
+  question. `pending_ask.expired_asks` is the one read, for the asked member in
+  the org of the session.
+- **One chat, one item.** A live question of the chat always wins. The item
+  leaves for good when the member writes in the chat after the expiry, or when a
+  question comes after it.
+- **Another card that asked the same member in this chat ends it,** when it is
+  settled after the question came, before or after the expiry. The member can change an approval in words, and
+  Mira then shows a new card. After the yes on one of the two cards, "Ask again"
+  on the other could run the act twice. A `closed` row does not say who closed
+  it: a decline, a Stop or a timeout. So each settled card counts.
+- **The item can leave too soon.** The settled card can be about something else,
+  and then the open question leaves with no word. It stays in its chat, and it
+  showed for 7 days before. A message before the expiry, with no card settled
+  since the question, keeps the item.
+- **Known limit: the delete of the older card.** The prune deletes its row up to
+  7 days before the row of the newer card. Where the member said yes to the older
+  card only, the item can come back for those days. The words say "If it still
+  matters", the chat holds the finished act, and a new card needs a new yes. The
+  same act on a card in another chat does not end the item either. Read both
+  points before the flag flip.
+- **"Ask again" sends one fixed message** into the same chat, through
+  `openAssistant` with `joinOnly`. No route takes the act, so the stored call
+  cannot run. It needs a press, and it never runs on a load. After the send, the
+  client dismisses the item.
+- **The member's own chat** has one participant, as `joinOnlyTakes` says. So a
+  chat that the organization can see, with one member, counts as their own.
+- **A room and an archived chat** get "Open chat" and no "Ask again". The shell
+  never sends for the member there. A chat where the member cannot send gives no
+  item.
+- **A dismiss holds.** The expiry does not change the question, so a dismissed
+  card does not come back. A new question does.
+- **Reach never says it.** The class is `none`, and no brief names it
+  (`OFF_BRIEF`, `reach/classes.py`).
+- **Fences of NDG-2.** `test_feed_ask_again_r8.py` (R8) shows the row for its
+  member only, and that the old call never runs. `test_feed_ask_again.py` and
+  `lib/shell/feedAskAgain.test.ts` hold the rest.
 - The mark is the count of open items on My Day. The Chat row gets no mark of
   its own (this replaces BUD-3).
 
@@ -1269,7 +1311,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
 | **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
-| **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
+| **NDG-2** | "Ask again" on a question that passed 7 days. **BUILT, dark** (2026-12-29) | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
 | **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |

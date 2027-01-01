@@ -11794,7 +11794,8 @@ CLAIM_TEXTS: Mapping[str, str] = {
     # its agent at the next sync of the machine.
     "start_order_stopped": (
         "This start was ended, or another agent took it over. Stop the work on"
-        " this task. Do not claim it again."),
+        " this task. Do not claim it again. If your own run still reads stopping,"
+        " call finish_agent_run on it."),
     # FORGE-12 (metorite_forge.md §9 rule B4): the 403 of the claim of a fix.
     "fix_needs_pinned_connection": (
         "This task has a fix order. Only a machine connection that reaches this one"
@@ -13604,6 +13605,22 @@ _MAP_CHILD_SCHEMA = _object({
     # SW-115: the kind of the child, a fixed word.
     "kind": _NULLABLE_STRING,
 })
+#: MCAP-6a (§3.12.19). The keys and the closed words of the state of a machine.
+#: Copies of ``machine_state.MACHINE_STATE_KEYS``, ``MACHINE_STATES`` and
+#: ``MACHINE_STATE_SOURCES`` of the gateway, which the edge may not import.
+#: ``test_machine_state.py`` pins them equal.
+MACHINE_STATE_KEYS: tuple[str, ...] = (
+    "person", "host", "host_kind", "state", "source", "down_since", "silent_since",
+    "agents", "last_run_at", "marked")
+MACHINE_STATES: tuple[str, ...] = ("active", "down", "resting", "not_in_use")
+MACHINE_STATE_SOURCES: tuple[str, ...] = ("report", "runs")
+AGENT_MACHINE_STATES_MAX = 200
+_MACHINE_STATE_SCHEMA = _object({
+    "person": _UNTRUSTED_OR_NULL, "host": _UNTRUSTED_OR_NULL, "host_kind": _NULLABLE_STRING,
+    "state": _NULLABLE_STRING, "source": _NULLABLE_STRING, "down_since": _NULLABLE_STRING,
+    "silent_since": _NULLABLE_STRING, "agents": {"type": "integer"},
+    "last_run_at": _NULLABLE_STRING, "marked": {"type": "boolean"},
+})
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
     "sessions": {"type": "array", "items": _MAP_SESSION_SCHEMA},
@@ -13617,7 +13634,10 @@ _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "count": {"type": "integer"},
     "truncated": {"type": "boolean"},
     "viewer": _NULLABLE_STRING,
+    "machines": {"type": "array", "items": _MACHINE_STATE_SCHEMA},
 })
+# MCAP-6a: the key is there only while ``AGENT_MACHINE_STATE_ORGS`` holds the org.
+_AGENT_MAP_OUTPUT["required"] = [k for k in _AGENT_MAP_OUTPUT["required"] if k != "machines"]
 
 
 def _map_time(value: Any) -> str | None:
@@ -13654,6 +13674,35 @@ def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
 
 def _map_node(value: Any) -> str | None:
     return value if isinstance(value, str) and _NODE_ID_RE.fullmatch(value) else None
+
+
+def machine_state(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The state of one machine (MCAP-6a), with the pinned keys only. The
+    person and the name of the machine are untrusted text. The state, the
+    source and the kind are fixed words."""
+    person, host = row.get("person"), row.get("host")
+    return {
+        "person": untrusted(person) if isinstance(person, str) and person else None,
+        "host": untrusted(host) if isinstance(host, str) and host else None,
+        "host_kind": _map_word(row.get("host_kind"), _MAP_HOST_KINDS),
+        "state": _map_word(row.get("state"), frozenset(MACHINE_STATES)),
+        "source": _map_word(row.get("source"), frozenset(MACHINE_STATE_SOURCES)),
+        "down_since": _map_time(row.get("down_since")),
+        "silent_since": _map_time(row.get("silent_since")),
+        "agents": _map_count(row.get("agents")),
+        "last_run_at": _map_time(row.get("last_run_at")),
+        "marked": row.get("marked") is True,
+    }
+
+
+def machine_states_of(body: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """``{key: [...]}`` when the gateway sent the states, else ``{}``. Null is a
+    read that failed, and an empty list would say "no machines"."""
+    found = body.get(key)
+    if not isinstance(found, list):
+        return {}
+    rows = [r for r in found if isinstance(r, dict)]
+    return {key: [machine_state(r) for r in rows[:AGENT_MACHINE_STATES_MAX]]}
 
 
 def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -13806,6 +13855,8 @@ def agent_map(body: Any) -> dict[str, Any]:
         # The viewer level of ``agents_view.md`` §4. The gateway sets it from
         # fixed words, so it leaves plain only in the key shape (AD-10).
         "viewer": _key(viewer),
+        # MCAP-6a: the key only while AGENT_MACHINE_STATE_ORGS holds the org.
+        **machine_states_of(body, "machines"),
     }
 
 
@@ -16894,7 +16945,11 @@ _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
     "truncated": {"type": "boolean"},
+    "states": {"type": "array", "items": _MACHINE_STATE_SCHEMA},
 })
+# MCAP-6a: the gateway omits ``states`` while ``AGENT_MACHINE_STATE_ORGS`` does
+# not hold the org, so the key is not required.
+_MACHINES_OUTPUT["required"] = [k for k in _MACHINES_OUTPUT["required"] if k != "states"]
 
 
 def _box_count(value: Any) -> int | None:
@@ -17117,6 +17172,8 @@ def agent_machines(body: Any) -> dict[str, Any]:
         "machines": [machine(r) for r in rows[:cap]],
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": body.get("truncated") is True or len(rows) > cap,
+        # MCAP-6a: the key only while AGENT_MACHINE_STATE_ORGS holds the org.
+        **machine_states_of(body, "states"),
     }
 
 
@@ -17142,7 +17199,11 @@ LIST_AGENT_MACHINES = Tool(
         " last_switch is the newest account switch of the box that an agent of"
         " its member reported, or null. clis names each coding CLI of the box"
         " and its version, when the organization shows them. offline is"
-        " true when the last report is older than 3 minutes. Each value is"
+        " true when the last report is older than 3 minutes. states, when the"
+        " organization shows it, names each machine and its state, also one that"
+        " sends no report: down (it stopped with work on it), active, resting"
+        " (silent, with no work) or not_in_use. A down machine with source runs"
+        " only seems down, because no report confirms it. Each value is"
         " display data that the"
         " box sent. This changes nothing.") + _UNTRUSTED_NOTE
     ),

@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1 and APP-4c-2 are built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -217,11 +217,15 @@ The server makes three checks of the order. The member of the order is the membe
 
 The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
 
+An agent can come back after a long sleep with a new session key. When the lease of its run ended and nobody took the task, its claim with the order goes on with the same run (task 7404). The connection must be the same. A claim over another connection is a takeover, as before, and the next sync then stops that agent. A claim with no order is also a takeover.
+
 Any other order gets 409 `start_order_refused` (FORGE-5).
 
-One case comes first (task 7348). The order is of the member and of the task, and its run is `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
+One case comes first (task 7348). The order is of the member and of the task, and its run is `stopping`, `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
 
 One exception stays `start_order_refused`: the run is `released`, and the order is `ended` with the result `done`. No sync stops that job, and a person can go on in its open session (FORGE-7c). Each other result, and no result, reads "stop", because the Foreman can still close that session.
+
+Until the next sync, a session that claims its own `stopping` run gets that run, as before, and it ends the run itself (task 7404). A run with no session key on its connection counts as its own. A Stop also holds for a session that a person left open after its job finished.
 
 Without this rule, a Cancel just before the claim left a new run with no agent.
 
@@ -234,6 +238,19 @@ The id of an order is not a secret. Another session of the same member could sen
 3. The next sync carries `stop`. The Foreman asks the process to end.
 4. After 20 seconds, the Foreman ends the whole process tree.
 5. The Foreman reports `ended`, with the result `stopped`.
+6. Metorite moves a run that still reads `stopping` to `stopped` (task 7430). Each result does this, also `lost`, because the Foreman reports no job again after its end.
+
+Three cases have no such report, and Metorite closes the run at once in each (task 7432):
+
+- The newest order is `ended` or `refused`, and then a person presses Stop.
+- A person pressed Stop, and then the Foreman reports `refused`.
+- A person presses Stop, no Foreman ever took the order, and no session ever held the run.
+
+Each other run stays `stopping`, because an agent can still work on it and finish it. Examples:
+
+- An agent acted on the run after the end of the order.
+- An agent asked a question, and the order of the answer still waits.
+- The run has no order.
 
 If the machine is silent, the card reads "Stop waits for VJ PC". The stop applies at the next sync.
 
@@ -864,7 +881,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | Somebody copies a whole machine | Metorite sees two callers with one token. It pauses the seat and asks |
 | A PC has Windows and a Linux inside it | They share one memory and have two numbers. The person writes one line in the Foreman of the Linux to name its host. Until then the map shows two machines. Advisory (R7) |
 | A laptop is stolen | Revoke its token in Integrations |
-| The Foreman is old | With `FORGE_READY_ORGS` on, Metorite gives it no order, and the row says that the Metorite program on the machine is old (§21.4). The page says that it updates itself. That needs a signed file, as LNK-5 has, so it is later work |
+| The Foreman is old | With `FORGE_READY_ORGS` on, Metorite gives it no order, and the row says that the Metorite program on the machine is old (§21.4). The page says that it updates itself. §22.5 holds the signed update |
 | The clock of a machine is wrong | No rule uses it. The database clock decides each lease and each limit |
 | **Trouble** | |
 | A PC goes down | Metorite asks, and a press moves its jobs to another machine of the project (§10) |
@@ -1125,7 +1142,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 **FORGE-5 · The claim with a start order.**
 - **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run whose order a Foreman holds (§4.9).
-- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a run that is `completed` or `failed` gets no 409. The claim then goes on as a claim with no order. When the run is `stopped`, `abandoned` or `released`, an order of the member and of the task gets 409 `start_order_stopped`. §4.6 names the one exception (task 7348, 2026-12-31). After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
+- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a run that is `completed` or `failed` gets no 409. The claim then goes on as a claim with no order. When the run is `stopping`, `stopped`, `abandoned` or `released`, an order of the member and of the task gets 409 `start_order_stopped`. §4.6 names the one exception (task 7348, 2026-12-31). After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
 - **Verify.** `uv run pytest tests/unit/test_forge_claim_r8.py tests/unit/test_mcp_edge_claim.py tests/unit/test_answer_watcher.py tests/unit/test_agent_label_fence.py -q`
 - **Fence.** `test_forge_claim_r8.py` (new).
 - **Status (2026-12-11).** Merged as `21f9eea7a1` (pull request 4433). It ships dark behind `FORGE_ORGS`.
@@ -2629,13 +2646,279 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ---
 
+## 22. The Foreman app and its automatic update (FORGE-APP, task 7335)
+
+The owner approved the design on 2026-12-30: "approved, build it with Tauri, Windows first". The approved page is
+`project-docs/research/foreman_app_2026-12/index.html`. The owner also asked for an automatic update.
+
+### 22.1 The parts
+
+- **The engine** is the Node program of today, in `apps/connectors/foreman`. It runs the agents on each machine, with or without a display.
+- **The app** is a small native program, in `apps/connectors/foreman_app`. It is built with Tauri 2. It holds the window and the tray icon, and no rule of the Foreman.
+- **A server gets the engine only.** The installer downloads the app only when `hasScreen()` is true and the system has an app.
+- **The browser page stays.** `foreman open` still works where no app exists.
+
+### 22.2 How the app talks to the engine
+
+- The app starts one child, `foreman follow`, and it reads one JSON line for each change of state. It writes `open` to get an address with a one-time code.
+- The app never reads `screen.json`, and it holds no token.
+- **The page gets no access to the app.** The app registers no command and has no capability for a remote page. The add-on frame gets none either.
+- The window shows only the address of the screen. Each other address opens in the default browser, and only when it is `https`.
+
+### 22.3 Buttons that change something
+
+`steps.mjs` says that the page only reads, because an agent with `--commands` can reach the page. That rule stays.
+
+- No HTTP route of the screen changes a setting, a folder or a right.
+- A button of the page asks with an address of its own scheme, `foreman-ask:<name>`. The app stops that navigation. It then shows its own system dialog, and a person presses there.
+- The scheme is never `http`. WebView2 can send the request of a navigation that the app stops (measured on 2026-12-30), so an `http` address could reach a server.
+- After a yes, the app runs the same command that a person types today. The engine keeps each check.
+- In a browser, the page shows the command to type, as today.
+- **A limit that we accept:** an agent with `--commands` acts as the person, so it can change the files of that person. This rule stops a silent press. It is not a wall against such an agent.
+
+**APP-3a, the asks.** It is done when:
+
+- **B1.** On the real Windows app, a press in the page reaches the app with `foreman-ask:resume`. The app shows its dialog, and Windows shows none. Measured on 2026-12-30: a press and a script of the page reach the app, and a navigation inside a frame does not.
+- **B2.** The asks are a closed list: `folder`, `folder-remove`, `resume` and `service`. The app compares the whole address, and one more character makes it nothing.
+- **B3.** An ask holds no parameter. No word of the page reaches a dialog or a command.
+- **B4.** Only a navigation of the main window asks. A new window does not. The app registers no scheme with Windows.
+- **B5.** One dialog is open at a time, and the app drops each other ask. After a "no", the next ask waits until 3 seconds are over, so a real press is never lost. The page holds a button for 3 seconds after its press. The app waits 0.6 seconds before each dialog, so a double click never lands on a button of it. It drops an ask when its window is not in front, at the press and again after the wait.
+- **B6.** The first button changes nothing, and Enter presses it. Only the exact text of another button acts. Escape and the X change nothing.
+- **B7.** After a yes, the app runs the engine with fixed words, no window and no terminal. The free words are the folder, the project and the label that the dialog showed. The folder stands after `--`, so it never reads as an option. With `--exact`, a link that came in place of the folder changes nothing.
+- **B8.** The app gives its environment to the engine unchanged, so an app that an agent started gets each refusal of the engine. The engine refuses an agent a folder with a project, the right to run commands and the start at sign-in. A folder with no project, to take a folder away and to end a pause are free for an agent, as before. The app never removes the marker of an agent.
+- **B9.** `folder` opens the folder dialog. One dialog then names the real path, the project and the name in Metorite. It has three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first. A folder inside that is in the list keeps its own right, and the dialog names it.
+- **B10.** `foreman connect --code` saves the project of the code. `--project saved` uses it, and the engine makes the label. A folder that has a project keeps it and its label. With no saved project, Foreman uses the project of the folders when all of them have the same one. Else the dialog says to use the command, and nothing changes.
+- **B11.** The engine reads the name of the project with `get_project` before the question. When that read fails, Foreman asks nothing and changes nothing.
+- **B12.** `folder-remove` opens the folder dialog, and the next dialog names the real folder to remove. When a folder above still lets agents in, the dialog names it before the yes, and it says if agents may run commands there. It also names the folders inside that stay in the list.
+- **B13.** The page gets no new route. `POST /api/launch` stays the only route of the package that is no GET.
+- **B14.** `foreman addon add` and `foreman config remoteControl on` refuse an agent.
+- **B15.** The page shows a button only in the app, which names itself in its user agent. In a browser, the page shows the command.
+- **B16.** The app shows the error of a command in one dialog. It also says so when the start at sign-in is there and Foreman does not run yet. A path with a hidden character or a row of spaces gets no question. A command ends after 3 minutes at most.
+
+Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, Update now, macOS and Linux.
+
+**APP-3b, the connection with no typed command.** It waits for APP-Q3. The ask `connect` opens Metorite, and the person copies the setup code there. After a yes in the dialog, the engine reads the code from the clipboard.
+
+- **B17.** The app never holds the code. No code is in an argument, an environment value, a log, an error or an answer.
+- **B18.** That way refuses an agent. It takes a whole code only, and never one token alone.
+- **B19.** After a success, Foreman empties the clipboard when it still holds the code. The last dialog names the person and the machine.
+- **B20.** Foreman is installed and Claude Code is signed in. The person then connects, chooses a folder and starts the service, with no typed command.
+
+### 22.4 The window and the tray
+
+- The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
+- Minimize sends the window to the taskbar, as with each other program.
+- The tray icon has four states: ready, needs you, a problem, and paused. Its menu holds Open Foreman, Pause new agents and Quit Foreman.
+- Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.
+- A second start of the app shows the first window.
+
+### 22.5 The automatic update
+
+**One signed update for both parts, and the engine does it.** The updater of Tauri replaces only the app, so a server would stay old. A second scheme also breaks the one seam. The Foreman uses the scheme of LNK-5 (`integrations_console.md` §3.8.13). It has an Ed25519 signature over the exact bytes of the update file. It has a version that only moves forward, and the size and sha256 of each file.
+
+1. **A release.** A change of the version on `main` starts one workflow. It builds both parts, signs the update file, and makes the release `foreman-<version>`.
+2. **Metorite serves it.** The agent edge of Metorite serves the update file, its signature and the files. A machine downloads only from the Metorite that it is connected to.
+3. **A machine learns of it.** The answer of each sync holds `latest`, a version and nothing more. A machine with no sync looks one time in 24 hours. The server can only say "look now".
+4. **A machine checks it.** The public keys are in the program that already runs, and they sign no other product. A wrong signature or a wrong hash changes nothing.
+5. **It waits for a quiet moment.** The swap happens only when no agent works. A person can press Update now.
+6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and get a good answer from Metorite in 3 minutes. A slow machine gets 10. If not, the old one comes back. A version with a fault of its own is not tried again. A failed sync with no network is no such fault, so Foreman tries later.
+7. **It tells the person.** One line in the window says the version and the time. No question comes up.
+
+The signed update file must hold these facts, and a machine refuses it without them:
+
+- **The product** `foreman`, so a signed Tally installer never passes.
+- **The platform of each file**, with a relative path inside the program folder, its size and its sha256.
+- **The version and the date.** A machine saves the highest version that it verified, and it refuses each lower one, also after a return to `app.old`.
+
+Two limits that we accept:
+
+- The server can hold an update back. The window says "This Foreman is old" when the last verified date is more than 60 days ago.
+- The first install trusts Metorite, because the install command comes from there. The signature starts with the first update.
+
+- `foreman config autoUpdate off` stops it. The row of the machine in Metorite then says "Update the Foreman".
+- **The pinned key ships empty, and an empty key turns updates off.** The private key is never in the repo and never on the server of Metorite.
+- The installs of today have no updater. Each needs the install command one last time.
+
+**APP-4a, the check. It is done when:**
+
+- **U1.** The version lives in `package.json` of the Foreman. `Cargo.toml` and `Cargo.lock` of the app say the same version.
+- **U2.** The update file is JSON with `product`, `version`, `date`, `node` and `files`. Each file has `platform`, `path`, `size` and `sha256`. The platform is `any`, or a system and a processor such as `win32-x64`. `node` is the lowest Node version that the program needs.
+- **U3.** The signature is the 64 raw bytes of Ed25519 over the exact bytes of the update file. Nothing of the file is read before the signature holds.
+- **U4.** The program pins at most two public keys, and each one can sign. The list ships empty, and an empty list turns updates off with no call on the network. A bad key in the list refuses the whole list. A key of a small order is bad too, because anyone can sign for it.
+- **U5.** The check refuses another product, a lower version, and a version below the highest verified one. It also refuses a path outside the program folder, one name for a file and a folder, and a missing, extra or changed file. The new `package.json` must say the version of the offer. A verified file always gives its version and date, also when this machine must not take it. That is so for the version that runs now and for a version that came back to the old one. It is also so for a program that needs a newer Node. Such an answer holds no file. A machine with another processor than x64 or arm64 gets no update.
+- **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. Only `src/selfupdate/get.mjs` of APP-4c-1 calls it.
+
+**APP-4b, the server. It is done when:**
+
+- **U7.** The agent edge has four public GET routes: `/foreman/update`, `/foreman/update.sig`, `/foreman/update/engine` and `/foreman/update/app-win32-x64`. They take no token, and the Foreman sends none.
+- **U8.** Each route gives one fixed file name of the folder `FOREMAN_DIST_DIR`. No part of a request picks a file. A link, a folder, a missing file and a file over its cap answer 404. The caps are those of the check: 256 KiB for the update file, and 128 MiB for the engine and for the app.
+- **U9.** The answer of a good sync holds `latest`, the version of the update file in that folder. A bad update file, or one of another product, gives no `latest`, and it never costs an order. The gateway cannot send a `latest`. The old Foremans ignore the new key.
+- **U10.** The report of a Foreman gets no new key, because an old gateway refuses an unknown key with 422.
+- **U10a.** A release replaces the files in this order: the engine and the app, then the signature, then the update file. Each one goes under a temporary name first, and a rename puts it in place. A machine that reads during a release can see two versions together. Its check then fails, and it changes nothing. That never refuses the version for ever. The machine tries again after the wait of U18, and not at each sync. APP-5 builds the first part, and APP-4c the second.
+- **U11.** `FOREMAN_UPDATE_ON` is off by default. Then each route answers 404, and no answer holds `latest`. The flip is an owner act (`work_plan.md` §6). It waits for the keys of APP-5.
+
+**APP-4c-1, the look and the download. It is done when:**
+
+- **U12, when it looks.** The watcher looks when the answer of a sync holds a `latest` above its own version. Without that, it looks one time in 24 hours.
+  - The look runs beside the sync. It delays no sync, no stop and no start.
+  - A `latest` that is no version is no hint, and the orders of that answer still count.
+  - A good look with no download causes no new look for 24 hours, unless the hint changes. After a failed look, the wait of U18 counts, and a new hint does not end it. Two looks are at least 10 minutes apart.
+  - Only the watcher of the installed service looks. `foreman watch --once` never looks. A watcher in a terminal says that a new version is there, and it takes nothing.
+  - The watcher is the one of the service only when the service manager names its process, and never because of a variable alone. On Linux, `MainPID` of the unit is its process id. On macOS, `launchctl print` gives its process id.
+  - On Windows, the launcher is in the service folder of this person. Its `.pid` file holds the process id and the start time of this process. A process id that was used again is no proof.
+  - The watcher asks the service manager at most one time in 10 minutes. When a service is set up and no answer comes, the watcher takes nothing and gives no advice.
+  - The advice fits the program. An installed Foreman names the install command. A Foreman of npm names `foreman update --from`, and one of a checkout names its folder.
+- **U13, when it is off.** With an empty key list, with `autoUpdate` off, or with a bad state file, Foreman makes no request at all for an update. That is so also when an answer holds `latest`.
+  - A missing state file is a first start. A state file that is there and does not read turns updates off.
+  - `autoUpdate` is on by default. A settings file that is there and does not read counts as off. An agent may turn it off, and only a person may turn it on.
+- **U14, the requests.** Each request goes to a fixed entry of `ROUTES`, and `metorite.mjs` keeps its one `fetch` call. An update request holds no token and follows no redirect.
+  - The size limit of U5 counts the bytes after the encoding of the server is removed. The update file and the signature have 20 seconds each. The engine and the app have 10 minutes each.
+  - The signed sizes make the limits smaller. The app has its own size. The engine answer has 6 times the size of its files, 256 bytes for each file and 1024 bytes more. In JSON, one byte of a text becomes 6 bytes at most.
+  - The keys come only from `keys.mjs`. With `FOREMAN_TEST=1`, `foreman watch` looks for no update. A test calls the functions and gives its own keys, address and base folder. With no base folder given, each function then throws.
+- **U15, the state.** The state lives in `update/state.json` beside `app`, and never in a Foreman home. It holds the highest verified version, the newest verified date, the refused versions and the phase. It also holds the last look, the last hint, the number of failures and the time of the next try.
+  - Foreman saves a verified version and its date before it does anything else. A state that cannot be saved stops the update.
+  - While a guard lives, only the guard writes the state. Without one, only the watcher of the service writes it. A watcher in a terminal writes no proof and closes no trial. It starts a guard only through `first.mjs`, on Linux and macOS (U21). The installer and `foreman uninstall` may write it after they ended the guard, while they hold `update/lock`. Each writer keeps the keys that it does not know.
+  - After each request, Foreman reads the state again before it writes. It changes only the keys of the look. When updates are off by then, or a trial runs, it writes nothing and drops the download.
+- **U16, the files.** The answer of the engine route is `{"files": {"<path>": "<text>"}}`. Foreman compares the UTF-8 bytes of each text. It holds each file of the platform `any`.
+  - Only `win32-x64` can have an app. Its offer has at most one platform file, with the path `foreman-app.exe`.
+  - A machine with no `foreman-app.exe` removes that entry from the verified offer before the download and before `checkFiles`. A machine that has one, and an offer with no app, takes nothing.
+- **U17, the new folder.** The engine file is input that nobody trusts. A name that is not in the offer, a value that is no text, or a wrong hash drops the whole download. The program goes to `app.new` only after `checkFiles` holds.
+  - Foreman builds the program in a private folder `update/next-<random>` and checks it again there. A rename to `app.new` is the last act. The next download removes the private folders of a dead run.
+  - An `app.new` counts as ready only when each file has its signed size and sha256, and no other file is there. A link in it makes it not ready.
+  - `command.txt` and `engine.json` are local files. Foreman copies both from `app` to `app.new` after the check.
+  - Foreman keeps the update file and its signature in `update/`, beside the state. A newer verified offer replaces `app.new`, and never while a trial runs.
+  - No agent may work in the base folder of an installed Foreman, or in a folder inside it. `foreman uninstall` also removes `update/`.
+- **U18, the next try.** A failed download never refuses the version. Each failed look starts the same wait, or makes it longer. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
+  - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait. A swap that fails has its own wait (U20).
+  - A verified update file that is older than this program, or than the highest verified version, is a good answer. The look did not fail. It clears the wait and follows the 24 hours of U12.
+
+**APP-4c-2, the swap and the proof. It is done when:**
+
+- **U19, the quiet moment.** Foreman swaps only when its last sync, at most 5 minutes ago, had a good answer. A watcher with no runner token never swaps. The swap runs between two syncs of the loop, and never beside one.
+  - These count as work: a job that holds a slot, a `lost` job whose supervisor lives, and a session that works. A journal entry `checking`, an update of a CLI and an open update order also count.
+  - Two looks, 60 seconds apart, must both find no work. Foreman looks in its own home, in the home of the service and in the default home. It cannot know another home. After 7 days of waiting, the window says so.
+  - `update/lock` holds the process id and the start time of its holder. With no start time, Foreman takes no lock and does not swap. The installer and `foreman uninstall` then take the lock with their process id alone. A lock whose process is gone holds nothing.
+  - A lock or a guard file from before the last start of the PC holds nothing. A process can live while its start time does not read. Its file then counts for 30 minutes. A guard touches its file each minute (a third of its limit), so a true hold is never that old.
+  - A question to Windows about a process costs a second. So Foreman keeps each answer for 10 seconds. A start of a job also asks before it takes the store lock.
+  - Some disks have no hard links. Foreman then makes the lock file with an exclusive write, and it reads the file again. An error of the disk is never "busy". The installer says the error at once.
+  - The old watcher takes `update/lock` first. Then it takes the store lock of each home and looks for work again. `startJob` and `tellJob` read `update/lock` inside the store lock. The update of a CLI reads it after it took its own lock.
+  - A start order that meets the lock is held. It is never `failed` and never refused. The guard, the installer and `foreman uninstall` take the same lock before they move or delete a folder.
+  - The download takes the lock too, but only when it has all the bytes. It holds the lock from the cleanup of `update/next-*` to the save of `ready`. It never holds the lock during a request, because a held lock holds each start order.
+  - The installer holds the lock from before its first delete of `app.new` until the old service has ended. The installer and `foreman uninstall` ask each question before they take the lock. So no lock waits for a person.
+  - A key is pinned only in a version that already has this lock.
+- **U20, the swap.** Foreman first checks the saved signature again, and each file of `app.new`. Only `command.txt` and `engine.json` may be extra.
+  - It checks the version again with the present floor and the present refused versions. An older `app.new` then counts as not ready. That is no fault of its version, so nothing refuses it.
+  - The state then says `trial`, the version and a new random number. If that save fails, nothing is swapped.
+  - An old `app.old` first gets a name of its own, `app.gone-<number>`. Foreman deletes it later, when no program uses it. So an old app that still runs does not stop an update.
+  - The old watcher does the two renames as its last act, and then it ends at once with `process.exit`. So it never loads a new file into the old program. A rename that fails with `EPERM`, `EBUSY` or `EACCES` is tried again for 5 seconds. After that, the old watcher puts the old folder back and ends the guard. Then it closes the trial.
+  - **The wait of the swap.** Each swap that fails, and each return, makes a second wait longer. It is 10 minutes, then two times as long, to 24 hours at most. A good look does not clear it. A new version has no such wait, and a proof clears it. A return after a person stopped the service adds nothing (U23).
+  - After a swap that failed, `app.new` stays there and the phase stays `ready`. So the next try needs no download.
+  - Measured on Windows on 2026-12-30: the rename works while a program of the folder runs. It fails while a process has its current folder inside.
+- **U21, the trial.** The service starts the watcher again from the same path. Nothing changes a unit, a task or a launcher.
+  - In a trial, the new watcher starts no job, looks for no update and writes no state. Its report names its folders as usual, and a start order is held.
+  - A watcher that finds another version in `app/package.json` ends itself before its next sync.
+  - `foreman.mjs` first loads `src/selfupdate/first.mjs`, and that file uses only modules of Node and the guard. In an open trial with no living guard, it starts a guard before another module runs. It does this only for the exact command of the service, `foreman.mjs watch`. On Windows, it also needs the variable of the launcher. On Linux and macOS, a terminal with the same command starts the guard too. So a new version that crashes in a later module still goes back at the next start of the service.
+  - The watcher also looks for a living guard before each sync, and it starts a new one when none lives. The new guard has a new limit of time. A start of the guard needs `update/lock`, so two guards never start together.
+  - A start order is held only while a service is there. When the service manager gives no answer, the service file of the trial counts. A trial that is 30 minutes old and has no living guard ends. The watcher closes it, and U18 gives the next try. A return that did not end goes on at each age.
+  - One read of the state can fail. The watcher then uses the last state that it read, and it reads again at the next sync. When a write of the proof fails, it tries again each second.
+  - When another version than the one of the trial runs, its watcher closes the trial. A saved outcome decides. With no saved outcome, the version is not refused, and U18 gives the next try.
+  - A watcher that finds no folder `app` and no living guard takes the lock and puts `app.old` back. Then it ends itself.
+- **U22, the guard.** Before the swap, the old program copies a small guard to `update/` and starts it. The guard uses only modules of Node and loads nothing later. The old watcher swaps only after it reads the process id, the start time and the trial number that the guard wrote.
+  - It has five arguments: the base folder, the Foreman home, the service file, the limit of time and the launcher. None has a default. Only Windows gives a launcher. Its current folder is the home folder of the person.
+  - The time of the trial starts after the second rename. Each step of the clock adds at most 2 seconds, so a PC that sleeps does not use up the time.
+  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives.
+  - The last act of the guard is to save the end of the trial. Then it removes its own file `update/guard` and ends, and the watcher may write again.
+- **U23, the proof.** The new watcher writes `update/proof.json` as its first act, with its version, process id, start time and trial number. It writes the result of each sync there, before it handles an order of that answer. The guard ignores a proof with another number or another version.
+
+| The last result of the newest process | What happens |
+|---|---|
+| A good answer, and the process still runs 30 seconds later | The version is proven |
+| `down`, `busy`, `redirect`, `signin`, `revoked` or `refused` | The old program comes back. The version is not refused |
+| The sign-in changed, a token did not open, or another Foreman holds the loop | The old program comes back. The version is not refused |
+| The process lives, and it has no result after 10 minutes | The old program comes back. The version is not refused |
+| The process ended after a good answer, and no later process got one | The old program comes back. The version is not refused |
+| Metorite does not accept the report (`bad_body`) | The old program comes back at once, and this version is refused |
+| Another error on this machine | The old program comes back, and this version is refused |
+| No process wrote a proof, or the newest one ended with no result | The old program comes back, and this version is refused |
+| No watcher runs, because a person stopped the service. On Linux, only the state `inactive` says this | The old program comes back. The version is not refused, and nothing counts |
+
+  - The trial ends after 180 seconds. While the newest process lives and has no result yet, it goes on, to 10 minutes at most. After a good answer, the guard waits 30 seconds more, also when the trial would end before that.
+  - The state counts the returns that did not refuse the version. The third one that counts refuses it. A return counts only when the first sync of the old program after it gets a good answer. When that sync gets none, the cause is outside the version.
+  - U18 gives the next try after each return, so no loop is faster than its wait.
+- **U24, the return.** The guard saves the outcome and the reason first. If that save fails, it still goes back. Then it renames `app` to `app.bad` and `app.old` to `app`. Only then does it end the new watcher, so the service can start only the old program.
+  - The guard ends one process, and never its tree. It ends nothing when the start time does not match. It repeats this until no process with a proof of that version lives, for 30 seconds at most.
+  - A guard that finds a saved outcome of a return does not wait. It finishes the return. The log and the state hold the reason.
+  - An old `app.bad` first gets a name of its own, `app.gone-<number>`. When the second rename fails, the guard puts `app.bad` back as `app`.
+  - A program can hold the folder. The guard then tries again after 1 second, and each gap is two times as long, to 10 minutes at most. It does not stop. It holds no lock between two tries. The first save of the return also holds the refused version, so no later error loses it.
+  - The new version stays only when `app.old` is gone. The window then says to run the install command again.
+  - The watcher, `foreman follow` and the app leave the program folder at their start. The app also starts the engine in another folder. So no part of Foreman stops a rename on Windows.
+  - The next try downloads the program again. The watcher deletes `app.bad` and each `app.gone-*` when no program uses them.
+  - A new program can hang before its first act. On Linux and macOS, the guard asks the service manager for the process, and it ends that one. On Windows, the guard gets the process id and the start time of the launcher, and it ends the `node` child of that launcher. It does this only after the return.
+- **U25, after the end.** After a proof and also after a return, the watcher that runs stops the old screen, and starts it again when it ran. `foreman follow` ends when the version on the disk is not its own, and the app starts it again. The old program stays in `app.old` until the next update.
+  - The installer and `foreman uninstall` first take `update/lock`. Then they end the guard by its process id and start time, close the trial and move folders. They wait 60 seconds at most for the lock. When they do not get it, or the guard does not end, they change nothing and say so.
+  - `foreman service install` refuses in a trial, but only while a service is there. With no service, it works, and the trial goes on. `foreman service uninstall` works, and the trial goes on at the next install of the service.
+  - `foreman uninstall` also removes `app.old`, `app.bad` and each `app.gone-*`.
+  - Before a delete, the installer and `foreman uninstall` give `app.old` a name of its own, `app.gone-<number>`. So a folder that is deleted in part never comes back as the program.
+
+**APP-4d also holds U26.** The Windows app runs its old program until it starts again. After a proof, it starts itself again when its window is closed.
+
+Two limits that we accept. In each one, the person runs the install command again:
+
+- No guard is left when the power fails between two renames of the swap or of the return. The folder `app` is then not there, so nothing starts.
+- No guard is left, and a file of the new version does not load at all. Its text is broken, or an import is not there. Node then runs no line of it, so `first.mjs` starts no guard.
+
+**Three rules for each release (APP-5):**
+
+- A version writes no file of the Foreman home that the version before it cannot read.
+- An update that adds a file or a key keeps the old keys.
+- The workflow starts the built program one time before it signs, on Windows and Linux. A program that does not start gets no signature.
+
+### 22.6 One repository
+
+**The Foreman stays in this repository.** An update needs a signed release, and not a repository.
+
+- The sync has two sides, and one pull request changes both. The fences `test_foreman_wire.py` and `test_foreman_install_served.py` read both sides.
+- The Metorite Connector already releases from this repository, with its own version and workflow.
+- The private `forge` command and the Accounts add-on stay in the private repository `claude-hub`. A customer never gets them.
+- Ask again when people outside the company write code for the Foreman, or when this repository becomes private.
+
+### 22.7 The slices
+
+| Slice | Task | What | Tier | Fence |
+|---|---|---|---|---|
+| APP-1 | 7337 | `foreman follow`, and the Windows app: window, tray, close to tray, one instance. No button that changes a right | STANDARD | `foreman/test/follow.test.mjs`, `cargo test` (by hand until APP-5), `tests/unit/test_foreman_app_fences.py`, and `foreman_app/test/drive.mjs` on a real Windows PC |
+| APP-2 | 7338 | The approved look of the four pages and the tray panel, in dark and light | STANDARD | `foreman/test/screen-look.test.mjs`, captures |
+| APP-3a | 7339 | The asks of §22.3 with system dialogs: a folder, new agents and the start at sign-in (B1 to B16) | HIGH | `foreman/test/asks.test.mjs`, `cargo test` and `foreman_app/test/drive.mjs` (both by hand until APP-5) |
+| APP-3b | 7339 | The connection with no typed command (B17 to B20). It waits for APP-Q3 | HIGH | `foreman/test/asks.test.mjs` |
+| APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
+| APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
+| APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
+| APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
+| APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26) | STANDARD | Named in its own pull request |
+| APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
+| APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
+| APP-7 | 7343 | The app for macOS and Linux | STANDARD | As APP-1. It needs a real Mac |
+
+### 22.8 Questions for the owner
+
+| # | Question | Recommendation | Blocks |
+|---|---|---|---|
+| APP-Q1 | Where is the private key of the update, and who signs? | **Decided by the owner on 2026-12-30.** The key is a secret of a GitHub environment, and the owner approves each release. A second key is in the password manager of the owner, and the program pins both public keys. No key is on the server of Metorite, so a break-in there cannot send a program to each machine | Nothing. The owner makes the keys in APP-5 |
+| APP-Q2 | Do we buy a code-signing certificate for Windows? | Yes, before customers install it. It is the same certificate as LNK-Q3. HathiLabs can start without it | The general release |
+| APP-Q3 | The approved page connects with Allow in the browser, and that needs a new sign-in flow on the server. May the first version use the copied setup code? | Yes. The setup code exists today, and the browser way can follow | APP-3b |
+
 ## Changelog
 
+- 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
+- 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
+- 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
+- 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §22.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
 - 2026-12-31. READY-1c (task 7330) is built and dark: the picker, the dialog and the card after the press. §21.7 holds what the build settled.
 - 2026-12-31. READY-1d (task 7330) is built and dark: the chat tools offer ready places only, and they say the sentence and the step of the server (§21.8).
 - 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order for `account` and `room` (§21.3). It merges only after READY-1a is on production.
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
+- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.
@@ -2677,3 +2960,5 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
 - 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.
+- 2026-12-30. APP-4b (task 7340): the agent edge gives the update files of the Foreman, and a sync names the latest version. §22.5 holds the criteria U7 to U11. It is dark behind `FOREMAN_UPDATE_ON`.
+- 2026-12-30. APP-4c (task 7340): §22.5 holds the rules of the download, the swap, the proof and the return, U12 to U26. An audit changed the proof: a program that got no good answer is not proven, and the old one comes back.

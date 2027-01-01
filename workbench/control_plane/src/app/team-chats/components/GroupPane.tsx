@@ -13,12 +13,14 @@ import { useEffect, useRef, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
+import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { OverflowTip } from "@/components/ui/OverflowTip";
 
 import { readFiles, type FilePage, type TeamChat } from "../lib/api";
+import { SILENT_LINES } from "../lib/answers";
 import { FileLoader } from "../lib/files";
 import { whatIsKept, whoReads } from "../lib/words";
 import GroupFiles from "./GroupFiles";
@@ -148,7 +150,18 @@ export default function GroupPane({
           onClick={() => setSearch((s) => (s ? null : { words: "", results: true }))}
         />
       ) : null}
-      {onAct ? <GroupMenu onAct={onAct} /> : null}
+      {onAct && chat.answers && !isMobile ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="Sparkles"
+          title="Choose what Mira answers in this group"
+          onClick={() => onAct("answers")}
+        >
+          {chat.answers === "off" ? "Mira's answers: off" : "Mira's answers: on"}
+        </Button>
+      ) : null}
+      {onAct ? <GroupMenu onAct={onAct} answers={chat.answers !== undefined} /> : null}
     </>
   );
 
@@ -172,6 +185,18 @@ export default function GroupPane({
           <div className="flex shrink-0 items-center gap-1">{tools}</div>
         </header>
       )}
+
+      {onAct && chat.answers && chat.answers !== "off" && chat.answers !== "on" ? (
+        <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-warning/10 px-4 py-2">
+          <Icon name="AlertTriangle" size={14} className="shrink-0 text-warning" aria-hidden />
+          <p className="min-w-0 flex-1 text-xs text-foreground">{SILENT_LINES[chat.answers]}</p>
+          {chat.answers === "waiting" || chat.answers === "paused" ? (
+            <Button variant="secondary" size="sm" onClick={() => onAct("answers")}>
+              {chat.answers === "waiting" ? "See who" : "Open"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {chat.can_read ? (
         <Tabs

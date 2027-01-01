@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  headline,
   type CreditSummary,
   balanceTone,
   creditsToRupees,
@@ -145,5 +146,13 @@ describe("the price of a credit (task 7139)", () => {
     expect(shownRate(null)).toBeNull();
     expect(shownRate("0")).toBeNull();
     expect(creditsToRupees(5000, 1)).toBe(5000);
+  });
+});
+
+describe("the headline of the balance (task 7139)", () => {
+  it("stops at 0 with the limit on, and says what the next top-up pays back", () => {
+    expect(headline(-38.6, true)).toEqual({ shown: 0, owed: 38.6 });
+    expect(headline(961.4, true)).toEqual({ shown: 961.4, owed: 0 });
+    expect(headline(-38.6, false)).toEqual({ shown: -38.6, owed: 0 });
   });
 });

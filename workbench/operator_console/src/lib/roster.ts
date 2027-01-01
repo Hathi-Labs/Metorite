@@ -26,7 +26,7 @@ import type { Tone } from "./tone";
 export const TRIAL_SOON_DAYS = 7;
 
 export type Attention = {
-  kind: "trial-ending" | "trial-expired" | "oversubscribed" | "past-due" | "owing" | "credits" | "full" | "subscription";
+  kind: "trial-ending" | "trial-expired" | "oversubscribed" | "past-due" | "owing" | "credits" | "request" | "full" | "subscription";
   label: string;
   tone: Tone;
 };
@@ -64,6 +64,10 @@ export function attentionFlags(org: OrgRow, now: Date): Attention[] {
     out.push({ kind: "credits", label: "No credits", tone: "danger" });
   } else if (org.credit_notice === "low" && !isDeleted(org)) {
     out.push({ kind: "credits", label: "Low credits", tone: "warn" });
+  }
+
+  if (org.credit_request && !isDeleted(org)) {
+    out.push({ kind: "request", label: "Asked for credits", tone: "warn" });
   }
 
   if (org.status === "trial") {

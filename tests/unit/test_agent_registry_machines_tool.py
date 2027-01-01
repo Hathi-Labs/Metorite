@@ -22,6 +22,9 @@ The fences (R7), each with its mutation:
 * the label of a box is untrusted text inside ONE frame block, and the read
   marks the chat.
 * a shared room and a run with no verified member send nothing.
+* MCAP-6c: the states of the route reach the chat inside a frame, and an org
+  with no states gets the answer of before. Mutations: drop the block, put a
+  row outside the frame, or send an empty block with the flag off -> red.
 * the parity row is COVERED by this tool.
 
 Run: ``uv run pytest tests/unit/test_agent_registry_machines_tool.py -q``.
@@ -74,6 +77,7 @@ class Gateway:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.status = 200
+        self.write_status, self.write_body = 200, {"state": "not_in_use"}
         self.body: Any = {"machines": [
             _machine("c1"),
             _machine("c2", host_label="metorite-home", room_for=None,
@@ -89,10 +93,13 @@ class Gateway:
             if request.method in getattr(route, "methods", ())
             and route.path_regex.match(path)  # type: ignore[attr-defined]
         }
-        assert found == {"list_agent_machines"}, (request.method, path)
+        assert len(found) == 1 and found <= {"list_agent_machines", "post_in_use"}, (
+            request.method, path)
         self.calls.append({"method": request.method, "path": path,
                            "params": dict(request.url.params),
                            "headers": dict(request.headers), "body": request.content})
+        if found == {"post_in_use"}:
+            return httpx.Response(self.write_status, json=self.write_body)
         return httpx.Response(self.status, json=self.body)
 
 
@@ -169,6 +176,49 @@ async def test_the_rows_carry_the_room_and_keep_null(gw: Gateway, marks: list[in
     assert marks, "a read with rows marks the chat"
 
 
+def _state(host: str, state: str, **over: Any) -> dict[str, Any]:
+    return {"person": "bo@mcap4.test", "host": host, "host_kind": "server", "state": state,
+            "source": None, "down_since": None, "silent_since": None, "agents": 0,
+            "last_run_at": "2026-12-28T05:49:00+00:00", "marked": False, **over}
+
+
+async def test_the_states_say_which_machines_are_down(gw: Gateway, marks: list[int]) -> None:
+    """MCAP-6c. A machine that never sent a report is in the states only."""
+    gw.body = {**gw.body, "machines": [], "states": [
+        _state(f"metorite-home {PLANTED}", "down", source="runs", agents=13,
+               down_since="2026-12-28T05:49:00+00:00"),
+        _state("VJ PC", "not_in_use", marked=True)]}
+    with _run():
+        out = await ar.agent_registry_machines()
+    rows = _rows({"machines": out["states"]})
+    assert [(r["state"], r.get("agents")) for r in rows] == [("down", 13), ("not_in_use", 0)]
+    assert rows[0]["down_since"] == "2026-12-28T05:49:00+00:00" and rows[0]["source"] == "runs"
+    assert not {"silent_since", "host_kind"} & set(rows[0])
+    assert out["states_total"] == 2 and "never offline" in out["states_note"]
+    assert PLANTED not in json.dumps({k: v for k, v in out.items() if k != "states"})
+    assert marks, "a read with states marks the chat"
+
+
+async def test_a_long_list_of_states_turns_its_pages(gw: Gateway) -> None:
+    """No machine is lost without a word. Mutation: page the states from 0."""
+    gw.body = {**gw.body, "machines": [], "states": [_state(f"box-{i:02}", "down")
+                                                     for i in range(30)]}
+    with _run():
+        first = await ar.agent_registry_machines()
+        rest = await ar.agent_registry_machines(offset=25)
+    assert first["states_total"] == rest["states_total"] == 30
+    assert "offset=25" in first["states_page"]
+    seen = [r["host"] for out in (first, rest) for r in _rows({"machines": out["states"]})]
+    assert seen == [f"box-{i:02}" for i in range(30)]
+
+
+async def test_with_no_states_the_answer_is_as_before(gw: Gateway) -> None:
+    """``AGENT_MACHINE_STATE_ORGS`` off: the route sends no such key."""
+    with _run():
+        out = await ar.agent_registry_machines()
+    assert set(out) == {"ok", "machines", "total", "shown", "page", "truncated", "note"}
+
+
 async def test_the_label_of_a_box_stays_inside_the_frame(gw: Gateway) -> None:
     with _run():
         out = await ar.agent_registry_machines()
@@ -214,6 +264,155 @@ async def test_the_list_pages(gw: Gateway) -> None:
     assert out["total"] == 3 and out["shown"] == 1
 
 
+# ── agent_registry_set_machine_in_use (MCAP-6c, task 7143) ──────────────────
+
+
+@pytest.fixture
+def cards(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The one card. ``answer`` is what the member presses."""
+    from acb_skills import ask_tools
+
+    seen: dict[str, Any] = {"answer": True, "shown": []}
+
+    async def confirm(title: str, detail: str, context: str = "", **kw: Any) -> Any:
+        seen["shown"].append((title, detail, kw))
+        return seen["answer"]
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", confirm)
+    return seen
+
+
+def _writes(gw: Gateway) -> list[Any]:
+    return [json.loads(c["body"]) for c in gw.calls if c["method"] == "POST"]
+
+
+def _with(gw: Gateway, *states: dict[str, Any]) -> None:
+    gw.body = {**gw.body, "states": list(states)}
+
+
+@pytest.mark.parametrize(("start", "use"), [("down", False), ("resting", False),
+                                            ("not_in_use", True)])
+async def test_one_card_then_one_write(gw: Gateway, cards: Any, start: str, use: bool) -> None:
+    """The machine of the member. Mutation: send before the card, or name the
+    member as ``person`` -> red."""
+    _with(gw, _state("VJ PC", start, person=MEMBER.lower(), marked=start == "not_in_use"))
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use(" vj pc ", use)
+    assert out["ok"] is True and out["in_use"] is use
+    [(_title, detail, kw)] = cards["shown"]
+    assert "VJ PC" in detail and kw["responder"] == MEMBER
+    assert kw["non_interactive_default"] == "deny"
+    assert _writes(gw) == [{"host": "VJ PC", "in_use": use}]
+
+
+async def test_a_card_with_no_approve_sends_nothing(gw: Gateway, cards: Any) -> None:
+    cards["answer"] = False
+    _with(gw, _state("VJ PC", "down", person=MEMBER.lower()))
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", False)
+    assert out["ok"] is False and _writes(gw) == []
+
+
+@pytest.mark.parametrize(("states", "name", "use"), [
+    ([], "VJ PC", False),
+    ([_state("VJ PC", "active", person=MEMBER.lower())], "VJ PC", False),
+    ([_state("VJ PC", "not_in_use", person=MEMBER.lower(), marked=True)], "VJ PC", False),
+    ([_state("VJ PC", "resting", person=MEMBER.lower())], "VJ PC", True),
+    ([_state("Mac", "down"), _state("mac", "down", person="cy@mcap4.test")], "Mac", False),
+])
+async def test_a_machine_that_cannot_change_shows_no_card(
+    gw: Gateway, cards: Any, states: list[Any], name: str, use: bool,
+) -> None:
+    """Unknown, at work, already so, or a name of two other people."""
+    _with(gw, *states)
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use(name, use)
+    assert out["ok"] is False and cards["shown"] == [] and _writes(gw) == []
+
+
+async def test_the_card_names_the_other_person_and_the_route_decides(
+    gw: Gateway, cards: Any,
+) -> None:
+    """The machine of the member goes first. For a machine of another person,
+    the card names them, and a 403 of the route is no success."""
+    _with(gw, _state("Mac", "down"), _state("mac", "down", person=MEMBER.lower()))
+    with _run():
+        await ar.agent_registry_set_machine_in_use("mac", False)
+    assert _writes(gw) == [{"host": "mac", "in_use": False}]
+    _with(gw, _state("Mac", "down"))
+    gw.write_status, gw.write_body = 403, {"detail": {
+        "error": "not_your_machine", "message": "Only an admin can change it."}}
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("mac", False)
+    assert out["ok"] is False and "bo@mcap4.test" in cards["shown"][-1][1]
+    assert _writes(gw)[-1] == {"host": "Mac", "in_use": False, "person": "bo@mcap4.test"}
+
+
+@pytest.mark.parametrize(("status", "words"), [(409, "works now"), (503, "did not confirm")])
+async def test_a_write_that_failed_is_no_success(
+    gw: Gateway, cards: Any, status: int, words: str,
+) -> None:
+    _with(gw, _state("VJ PC", "down", person=MEMBER.lower()))
+    gw.write_status, gw.write_body = status, {"detail": "x"}
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", False)
+    assert out["ok"] is False and words in out["error"] and out["decision"] == "approved"
+
+
+async def test_an_old_machine_is_never_called_back_in_use(gw: Gateway, cards: Any) -> None:
+    """The 14-day rule, not a person, put it aside. Mutation: drop the check of
+    ``marked``, or say "back in use" with no look at the answer -> red."""
+    mine = MEMBER.lower()
+    _with(gw, _state("VJ PC", "not_in_use", person=mine))
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", True)
+    assert out["ok"] is False and cards["shown"] == [] and _writes(gw) == []
+    _with(gw, _state("VJ PC", "not_in_use", person=mine, marked=True))
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", True)
+    assert out["ok"] is True and "back in use" not in out["answer"]
+    gw.write_body = {"state": "resting"}
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", True)
+    assert out["answer"] == "The machine is back in use."
+
+
+async def test_a_failed_read_of_the_states_is_not_called_off(gw: Gateway, cards: Any) -> None:
+    """The route sends null for a read that failed, and no key for the flag off."""
+    gw.body = {**gw.body, "states": None}
+    with _run():
+        read = await ar.agent_registry_machines()
+        write = await ar.agent_registry_set_machine_in_use("VJ PC", False)
+    assert "could not read the state" in read["states_note"] and "states" not in read
+    assert "could not read the state" in write["error"] and cards["shown"] == []
+
+
+async def test_the_set_aside_is_off_with_no_states(gw: Gateway, cards: Any) -> None:
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", False)
+    assert out["ok"] is False and "not on for your organization" in out["error"]
+    assert cards["shown"] == [] and _writes(gw) == []
+
+
+@pytest.mark.parametrize("run", [
+    {"memory": "room:thread-1"}, {"user": ""}, {"verified": False},
+])
+async def test_the_set_aside_needs_a_verified_member(gw: Gateway, cards: Any,
+                                                     run: dict[str, Any]) -> None:
+    with _run(**run):
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", False)
+    assert out["ok"] is False and gw.calls == [] and cards["shown"] == []
+
+
+def test_the_set_aside_is_a_write_that_takes_no_identity() -> None:
+    hints = get_annotations("agent_registry_set_machine_in_use")
+    assert hints and hints["read_only"] is False and hints["open_world"] is False
+    assert set(inspect.signature(ar.agent_registry_set_machine_in_use).parameters) == {
+        "machine", "in_use"}
+    assert f"{ar.MACHINES_PATH}/in-use" == ar.IN_USE_PATH
+    assert cp.COVERED["POST /api/agent-machines/in-use"] == "agent_registry_set_machine_in_use"
+
+
 def test_the_tool_reads_and_takes_no_identity() -> None:
     hints = get_annotations("agent_registry_machines")
     assert hints and hints["read_only"] is True and hints["open_world"] is False
@@ -227,5 +426,6 @@ def test_the_parity_row_is_covered() -> None:
     assert cp.COVERED[row] == "agent_registry_machines"
     assert row not in cp.DEBT and row not in cp.EXEMPT
     # PAR-10b-2b (task 4835) then took the ceiling from 5 to 1.
+    # MCAP-6b (task 7142) added the "Not in use" write (1 to 2). Task 7143 paid it (2 to 1).
     assert cp.DEBT_CEILING["agents"] == 1
     assert 4491 in cp.WAVES["P-6"][2]

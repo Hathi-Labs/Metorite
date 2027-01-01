@@ -3,6 +3,7 @@
 import React from "react";
 import AiRestingArt from "@/components/AiRestingArt";
 import Icon from "@/components/Icon";
+import OutOfCreditsCard from "@/components/OutOfCreditsCard";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import Button from "@/components/ui/Button";
 import { dismissToolCard, useDismissedToolCards } from "@/lib/dismissedTools";
@@ -163,6 +164,13 @@ export function ErrorCardView({
   const notice = words.tone === "notice";
   if (isInfoOnlyNotice(words)) return <InfoNotice error={error} words={words} dismissKey={dismissKey} />;
   if (error.code === "ai_unavailable" && !override) return <AiRestingCard onRetry={onRetry} id={id} />;
+  if (error.code === "credits" && !override) {
+    return (
+      <OutOfCreditsCard
+        before={<ErrorCardView error={error} onRetry={onRetry} id={id} dismissKey={dismissKey} words={words} />}
+      />
+    );
+  }
   const label = words.action ?? "Retry";
 
   const handleCopy = () => {

@@ -351,7 +351,7 @@ def _check_shape(plan: _Plan) -> None:
     loop = forms._block_cycle([{"key": t.key, "after": t.after} for t in plan.new_rows])
     if loop:
         titles = {t.key: t.title for t in rows}
-        raise _Stop("These tasks wait for each other in a circle, so none could start: "
+        raise _Stop("These tasks wait for each other, so none could start: "
                     + ", ".join(data(titles[k]) for k in loop) + f". {NOTHING}")
 
 
