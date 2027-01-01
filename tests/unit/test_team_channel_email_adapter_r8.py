@@ -52,6 +52,7 @@ not a pass.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -303,6 +304,8 @@ class _Provider:
     async def send_message(self, **kw: Any) -> str:
         self._look()
         self.state["sends"].append((self.blob, kw))
+        # A real send waits. Without this, two runs at one time run in turn.
+        await asyncio.sleep(0.05)
         # The SMTP provider names the addresses that the server refused.
         self.last_refused = list(self.state["refused"])
         if self.state["raise"] is not None:
@@ -945,9 +948,7 @@ async def test_4d_no_later_read_chooses_the_mailbox(ns) -> None:
 
 @_DB_GATE
 async def test_4d_two_runs_at_one_time_send_once(ns) -> None:
-    """The send is spent before its first wait."""
-    import asyncio
-
+    """The send is spent before its first wait. The fake waits in its send."""
     from acb_common.db import bind_tenant, release_tenant
 
     run = await _run(ns, "asha")
@@ -964,11 +965,19 @@ async def test_4d_two_runs_at_one_time_send_once(ns) -> None:
 
 
 @_DB_GATE
-async def test_4d_the_verdict_survives_the_second_step(ns) -> None:
-    """``run_post`` counts the removed references from the final result."""
+@pytest.mark.parametrize("partly", [False, True])
+async def test_4d_the_verdict_survives_the_second_step(ns, partly) -> None:
+    """``run_post`` counts the removed references from the final result. A
+    partial refusal keeps them too, and the ledger reads it as ``sent``."""
+    from gateway.team_channels import posts
+
+    ns.state["refused"] = [_email("ben")] if partly else []
     body = f"{_TASK_LINE.format(t=ns.t1)}\nOld: /projects?task={ns.t2}\nDone."
     result = await _send(ns, await _run(ns, "asha"), body)
-    assert result.sent and result.verdict.removed == (TypedRef("task", ns.t2),)
+    assert (result.sent, result.reason) == ((False, "partial_refused:1") if partly
+                                            else (True, None))
+    assert posts.settle_state(result.sent, result.reason or "") == posts.SENT
+    assert result.verdict.removed == (TypedRef("task", ns.t2),)
 
 
 async def test_4d_a_result_with_no_waiting_send_comes_back_as_it_is() -> None:

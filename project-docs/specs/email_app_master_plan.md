@@ -4025,13 +4025,14 @@ uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
 - **One choice of the mailbox.** No read after the checks chooses a mailbox. So the mail goes from the one that passed the check of a private mailbox, also when it becomes shared a moment later.
 - **Three guards at the send.** A `ReadySend` runs only while the org of its channel is the bound tenant. It runs one time only. The adapter reads the flag again before the sign-in.
 - **The first step alone is no send.** Its result has `sent=False` and the reason `not_delivered`. So a caller that forgets the second step never reports a mail.
-- An adapter that sends at once still returns None, and nothing changes for it. The linked WhatsApp group does that.
+- An adapter that sends at once still returns None, and nothing changes for it. The path of a linked WhatsApp group does not change either.
 
 **The crash rule of a post.** The ledger row `sending` commits before the checks, as before. A raise or a cancel after it gives `unsure`, and nothing sends again.
 
-- A stop between the two steps gives `unsure` too, and no mail went. So does a failed commit of the checks. The row then counts toward the cap of the day.
+- A cancel between the two steps gives `unsure` too, and no mail went. So does a failed commit of the checks.
+- A process that stops after the claim leaves the row `sending`. That row and an `unsure` row both count toward the cap of the day.
 - A token store that fails after the send leaves the row `sent`. Before, the row was `unsure`, although the mail went.
-- A token store can wait for 35 seconds, and the step has 90 seconds. A slow send and a slow store together can pass that limit. The row is then `unsure`, although the mail went.
+- A token store can wait for 35 seconds, and the step has 90 seconds. A slow send and a slow store together can pass that limit. The row is then `unsure`, although the mail went. A cancel waits for the token store, so the row can stay `sending` for 35 seconds more.
 
 **Slice 4d accepts when.** The tests are in `test_team_channel_email_adapter_r8.py`, `test_workflow_channel_post_r8.py` and `test_team_channel_structure.py`.
 

@@ -53,7 +53,6 @@ from gateway.team_channels.send_check import (
 )
 from gateway.team_channels.store import CHANNEL_KINDS, TeamChannel, resolve_channel
 
-
 #: The code of a :class:`ReadySend` that runs outside the org of its channel.
 WRONG_TENANT = "wrong_tenant"
 

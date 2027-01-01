@@ -2899,7 +2899,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`. `finish_send` adds `wrong_tenant`, for a send outside the org of the channel.
 - `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
 - The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
-- Just before the session of the checks closes, the adapter reads the audience again. The send follows at once. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
+- Just before the session of the checks closes, the adapter reads the audience again. After that come only the mailbox load, the sent-mail mark, the sign-in and the send. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
 - The subject is the title of the channel. The body is the checked message.
 - The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
 
