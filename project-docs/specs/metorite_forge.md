@@ -3000,7 +3000,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 | APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
 | APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26). Built, and dark: no key, so no line and no button | HIGH | `foreman/test/selfupdate-window.test.mjs` (the line, the state of the page), `foreman/test/selfupdate-swap.test.mjs`, `foreman/test/screen-look.test.mjs` (the button, the hold), `tests/unit/test_foreman_app_fences.py`, `cargo test` (by hand until APP-5) |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
-| APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
+| APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server. Built | LOW | `foreman/test/status.test.mjs` |
 | APP-7 | 7343 | The app for macOS and Linux. On Linux, `rfd` can use `zenity`: a dialog that a person closes then gives the text of the SECOND button. So a closed Quit or ask would act, and APP-7 must repair that first | STANDARD | As APP-1. It needs a real Mac |
 
 ### 22.8 Questions for the owner

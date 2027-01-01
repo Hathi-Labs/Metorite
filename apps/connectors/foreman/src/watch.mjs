@@ -568,8 +568,8 @@ function syncLines(o) {
   ];
 }
 
-/** `foreman watch --status`. */
-function report() {
+/** `foreman watch --status`. `needs` holds the lines that ask for a person. */
+export function watchReport() {
   const c = connectionInfo();
   const s = readJson(statusFile(), null);
   const age = s && Number.isFinite(s.at) ? Math.max(0, Math.round((Date.now() - s.at) / 1000)) : null;
@@ -579,6 +579,10 @@ function report() {
   const stuck = stuckSessions();
   const daily = dailyReport();
   const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble, ...(stuck.length ? { openSessions: stuck.map((x) => x.job) } : {}), ...(hasRunner() ? { sync: true, projects: boundCount() } : {}), dailyUpdate: daily.out };
+  const needs = [
+    ...stuck.map((x) => x.text),
+    ...trouble.map((t) => `${t.dead ? 'No agent could take a task' : 'A task waits'}: https://app.metorite.com/projects?task=${uuid(t.task)} ${shown(String(t.reason), 400)}${t.dead ? ' To try again, run: foreman watch --on' : ''}`),
+  ];
   const text = [
     c ? `Connected as ${shown(c.email)} on ${shown(c.machine)}.` : NOT_CONNECTED,
     out.on ? 'Watching is on.' : 'Watching is off. Run: foreman watch --on',
@@ -587,10 +591,9 @@ function report() {
     `Jobs: ${out.running} of ${out.maxRunning}.`,
     `Copies of projects: ${here}.`,
     ...daily.lines,
-    ...stuck.map((x) => x.text),
-    ...trouble.map((t) => `${t.dead ? 'No agent could take a task' : 'A task waits'}: https://app.metorite.com/projects?task=${uuid(t.task)} ${shown(String(t.reason), 400)}${t.dead ? ' To try again, run: foreman watch --on' : ''}`),
+    ...needs,
   ].join('\n');
-  return { out, text };
+  return { out, text, needs };
 }
 
 /**
@@ -599,7 +602,7 @@ function report() {
  */
 export async function watchCommand(values, rest, out, parts = {}) {
   if (rest.length) throw new Error('foreman watch takes no other words. Run: foreman help');
-  if (values.status) { const r = report(); out(r.out, r.text); return 0; }
+  if (values.status) { const r = watchReport(); out(r.out, r.text); return 0; }
   if (values.off) { turnOff(); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
   if (values.on) { turnOn(); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
   if (values.once) return await watch(values, out, null);

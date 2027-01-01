@@ -222,7 +222,7 @@ export function listJobs(o = {}) {
 }
 
 /** Read the last bytes of a file, by line. */
-function tailLines(file, n) {
+export function tailLines(file, n) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return []; }
   try {
