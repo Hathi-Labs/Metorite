@@ -45,6 +45,13 @@ from sqlalchemy import text
 # drops the bind (`SET LOCAL`), and the next read then fails (the unset setting
 # reads as an empty string, which is not a uuid). So each handler reads its answer
 # INSIDE the block. Fence: `tests/unit/test_agent_skills_per_org_r8.py`.
+#
+# Task 3861 (migration 934): the key starts with the organization, so two orgs
+# can hold one family of one agent. Each statement names the bound org. A role
+# that bypasses RLS would else read, and delete, the switches of another org.
+# With no tenant the value is NULL and matches no row.
+_BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
 _log = get_logger("gateway.agent_skills")
 
 router = APIRouter(prefix="/agent", tags=["agents"])
@@ -121,7 +128,8 @@ async def _settings_payload(db: Any, name: str) -> dict[str, Any]:
             text(
                 "SELECT family, enabled, reason, set_by, set_at "
                 "  FROM agent_skill_setting "
-                " WHERE agent_name = :name AND instance = '' "
+                f" WHERE organization_id = {_BOUND_ORG} "
+                "   AND agent_name = :name AND instance = '' "
                 " ORDER BY family"
             ),
             {"name": name},
@@ -219,7 +227,8 @@ async def set_agent_skills(
         await db.execute(
             text(
                 "DELETE FROM agent_skill_setting "
-                " WHERE agent_name = :name AND instance = ''"
+                f" WHERE organization_id = {_BOUND_ORG} "
+                "   AND agent_name = :name AND instance = ''"
             ),
             {"name": name},
         )
@@ -227,8 +236,9 @@ async def set_agent_skills(
             await db.execute(
                 text(
                     "INSERT INTO agent_skill_setting "
-                    "  (agent_name, instance, family, enabled, reason, set_by) "
-                    "VALUES (:name, '', :family, :enabled, :reason, :by)"
+                    "  (organization_id, agent_name, instance, family, enabled, "
+                    "   reason, set_by) "
+                    f"VALUES ({_BOUND_ORG}, :name, '', :family, :enabled, :reason, :by)"
                 ),
                 {"name": name, "family": family, "enabled": enabled,
                  "reason": reason, "by": admin.email},

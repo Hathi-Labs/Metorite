@@ -265,8 +265,8 @@ BASELINE_UNSCOPED = {
 # agent_*
     # ⚠️ `agent_avatars` LEFT this list on 2026-11-07. Migration 354 (H-201d)
     # put `organization_id` on the numbered ladder for the per-tenant key.
+    # `agent_skill_setting` LEFT on 2027-01-01, the same way (migration 934).
     "agent_blob", "agent_file_history", "agent_run",
-    "agent_skill_setting",
 # app_*
     "app_audit", "app_data", "app_files", "app_grants", "app_pins",
     "app_tool_grants",
@@ -563,6 +563,8 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     Putting it here as well was the first attempt, and
     `test_every_table_lands_in_exactly_one_bucket` rejected it — correctly.
     """
+    # 84 since 2027-01-01: `agent_skill_setting` left with migration 934 (task
+    # 3861, the per-org key of a skill switch).
     # 85 since 2026-12-04: `app_versions` left with migration 620 (WS-STU
     # I9b-2). It adds the cascading tenant key where a fresh ladder lacks it,
     # the target of the version key of `studio_org_account_approvals`.
@@ -585,4 +587,4 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     # one settings row for each organization of a member).
     # 105 since 2026-10-09: `org_settings` left with migration 234 (the logo
     # and the default look, keyed per organization).
-    assert len(BASELINE_UNSCOPED) == 85
+    assert len(BASELINE_UNSCOPED) == 84

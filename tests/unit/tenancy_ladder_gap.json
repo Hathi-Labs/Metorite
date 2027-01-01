@@ -6,7 +6,7 @@
   "agent_connection": ["index"],
   "agent_file_history": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
   "agent_run": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
-  "agent_skill_setting": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
+  "agent_skill_setting": ["force_rls", "policy", "rls"],
   "app_audit": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
   "app_data": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
   "app_files": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],

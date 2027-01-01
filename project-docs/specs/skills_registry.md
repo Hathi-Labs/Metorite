@@ -78,6 +78,7 @@ org-access override shape — the *why* is a column:
 
 ```sql
 CREATE TABLE agent_skill_setting (
+    organization_id UUID NOT NULL,          -- the tenant (§3.1)
     agent_name  TEXT NOT NULL,
     instance    TEXT NOT NULL DEFAULT '',   -- '' = agent-wide; 't:<slug>'/'u:<email>' later (§6)
     family      TEXT NOT NULL,
@@ -85,7 +86,7 @@ CREATE TABLE agent_skill_setting (
     reason      TEXT NOT NULL DEFAULT '',
     set_by      TEXT NOT NULL,
     set_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (agent_name, instance, family)
+    PRIMARY KEY (organization_id, agent_name, instance, family)
 );
 ```
 
@@ -102,6 +103,41 @@ principle as D8). Settings resolved once at run start alongside integrations.
 and a which-agent-has-what matrix; (b) Agent Registry (`/agents`) per-agent
 panel: family checklist with a live context-cost meter ("enabled: 5 families ·
 ~3.1k tokens of tool context").
+
+### 3.1 One switch for each organization (task 3861, AGENT-SAFE, HIGH)
+
+**Status:** built 2027-01-01, migration 934. No flag.
+
+Before migration 934 the key was `(agent_name, instance, family)`. So when one
+organization held a family of an agent, a second organization got a 500 for the
+same family. The key now starts with `organization_id`.
+
+**One release carries it.** The one writer does a DELETE and a plain INSERT, and
+it names no conflict target. So the gateway before the change is right on the
+new key, and an expand release would change nothing (R6).
+
+**Done when:**
+
+- **K1.** Two organizations save the same family for the same agent, and each
+  reads its own row. This holds under the app role and under the owner role.
+- **K2.** Under the owner role, a save of org B, also an empty one, changes no
+  row of org A. Each gateway read shows the bound organization only.
+- **K3.** A bound run reads the switches of its own organization. With
+  `ACB_GRAPH_TENANT_BIND` off, the unbound read keeps each stored switch. With
+  the flag on and no organization, it reads none.
+- **K4.** The chat write of org A succeeds for a family that org B holds, and
+  the row of org B stays the same.
+- **K5.** The migration gives old rows to the only organization, and it refuses
+  when it cannot place a row. A second run changes nothing.
+- **K6.** The SQL of the gateway before the change works on the new key.
+- **K7.** The tenancy phases still run after the ladder.
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_agent_skills_per_org_r8.py \
+  tests/unit/test_agent_registry_write_tools_r8.py \
+  tests/unit/test_tenancy_ladder_parity_r8.py -q -rs
+```
 
 ## 4. Phases + acceptance
 

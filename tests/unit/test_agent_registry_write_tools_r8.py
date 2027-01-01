@@ -18,11 +18,9 @@ agent. The fences (R7):
   tool still sends. Mutation: the read of the card takes rows of org B -> red;
 * a write of org A between the card and the approve sends nothing. Mutation:
   drop the read after the approve -> red.
-* KNOWN GAP, pinned on purpose: the key of ``agent_skill_setting`` has no
-  org. So org A cannot turn off a family that org B holds for the same agent.
-  The PUT fails with a 500, no row of either org changes, and the tool answers
-  in plain words. This test FAILS when a migration keys the table by tenant.
-  Then the write succeeds, and the test must change to say so.
+* org A turns off a family that org B holds for the same agent. The write
+  lands in org A, and the row of org B stays the same (task 3861). Mutation:
+  remove migration 934, so the key has no org -> red.
 
 Run::
 
@@ -281,12 +279,11 @@ async def test_a_write_of_the_same_org_after_the_card_sends_nothing(db, monkeypa
     assert [m for m, _p, _b in gateway.calls if m == "PUT"] == []
 
 
-async def test_a_family_that_another_org_holds_gets_a_plain_answer(db, monkeypatch) -> None:
-    """KNOWN GAP (see the module doc, and ``test_agent_skills_per_org_r8.py``).
-    Org B holds memory for the agent. Org A turns memory off. The insert fails
-    on the old key, so nothing changes and the answer names where to go. When a
-    migration keys the table by tenant, the write succeeds and this test fails:
-    change it then to expect the write."""
+async def test_a_family_that_another_org_holds_is_saved_in_the_members_org(
+        db, monkeypatch) -> None:
+    """Task 3861. Org B holds memory for the agent. Org A turns memory off. The
+    write lands in org A, and the row of org B stays the same, byte for byte.
+    Before migration 934 the insert failed on the key with a 500."""
     from acb_skills import agent_registry_tools as ar
 
     name = _agent()
@@ -302,16 +299,12 @@ async def test_a_family_that_another_org_holds_gets_a_plain_answer(db, monkeypat
                                            "reason": "a keeps"}], OTHER)
         await _route_put(db.org_b, name, [{"family": "memory", "enabled": False,
                                            "reason": "b holds"}], OTHER)
-        before = _rows(db, name)
+        of_b = [r for r in _rows(db, name) if r[0] == db.org_b]
         with _run():
             out = await ar.agent_registry_set_skills(name, turn_off=["memory"])
         a = await _route_get(db.org_a, name)
-    # The gap: the old key refuses the row of org A. A tenant key flips this.
-    assert gateway.faults == ["IntegrityError"], gateway.faults
-    assert out == {"ok": False, "error": ar._SAVE_FAILED, "status": 500,
-                   "decision": "approved"}
-    assert "try again" not in out["error"].lower()
-    assert _rows(db, name) == before
-    assert [r for r in before if r[0] == db.org_b] == [
-        (db.org_b, "memory", False, "b holds", r[4]) for r in before if r[0] == db.org_b]
-    assert a["disabled_families"] == ["email"]
+    assert gateway.faults == [], gateway.faults
+    assert out["ok"] is True, out
+    assert a["disabled_families"] == ["email", "memory"]
+    assert len(of_b) == 1 and of_b[0][3] == "b holds"
+    assert [r for r in _rows(db, name) if r[0] == db.org_b] == of_b
