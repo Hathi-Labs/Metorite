@@ -20,15 +20,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { connectionInfo, hasRunner, loadRunner, loadToken, NO_RUNNER, NOT_CONNECTED } from './connection.mjs';
 import { findProgram, programNames } from './resolve.mjs';
 import { inAgent, isInside, withoutTokens } from './safety.mjs';
 import { hasScreen, put, xml } from './screen/desktop.mjs';
 import { loopRuns } from './forge.mjs';
-import { allowedFolders, copies, homeDir, readJson, serviceFile, testOn, writeFileAtomic, writeJson } from './store.mjs';
-import { adminCheck, alive, procStart, readHolder } from './tree.mjs';
+import { readState } from './selfupdate/state.mjs';
+import { allowedFolders, copies, homeDir, installedBase, readJson, serviceFile, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { adminCheck, alive, compareStart, procStart, readHolder } from './tree.mjs';
 
 export const UNIT = 'metorite-foreman-watch.service';
 export const LABEL = 'com.metorite.foreman.watch';
@@ -47,7 +48,7 @@ const pidOf = (launcher) => launcher.replace(/\.vbs$/, '.pid');
  * The world of one call. A test gives each part, and it can never reach the service manager of its machine.
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,foreman?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string,PATH:string)=>string|null,isDir?:(p:string)=>boolean,
- *   wait?:(ms:number)=>void}} o
+ *   wait?:(ms:number)=>void,base?:string|null}} o `base` is the folder of the installed program
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -197,7 +198,9 @@ function envOf(c) {
  * One system. `texts` gives the files of the unit. `look` says what is there now. `known`: the service manager has the
  * unit, also with no file of it. `on`: nothing is left to do. `start` makes the files count, and it (re)starts the
  * watcher. `stop` ends the watcher and removes its unit. `mine` is false for a unit that a person wrote.
- * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void}} System
+ * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void,pid:(ask:Ask)=>Promise<string|null>}} System
+ * `pid` is the process id of the watcher that the service manager names now, an empty text for none, or null for no answer.
+ * @typedef {(cmd:string,args:string[])=>Promise<string|null>} Ask
  */
 
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
@@ -253,6 +256,7 @@ WantedBy=default.target
       drop(file);
       ctl('daemon-reload');
     },
+    pid: async (ask) => { const n = /^MainPID=(\d+)$/m.exec(await ask('systemctl', ['--user', 'show', UNIT, '--property=MainPID']) ?? '')?.[1]; return n === '0' ? '' : n ?? null; },
   };
 }
 
@@ -298,6 +302,7 @@ function mac(c) {
       if (!unload()) throw new Error('macOS did not stop the service, so Foreman removed nothing. Run the command again in the Terminal app.');
       drop(file);
     },
+    pid: async (ask) => { const t = await ask('/bin/launchctl', ['print', `${domain}/${LABEL}`]); return t ? /^\s*pid = ([1-9]\d*)$/m.exec(t)?.[1] ?? '' : null; },
   };
 }
 
@@ -397,6 +402,19 @@ Loop
       list(/^service-[0-9a-f]{8}\.pid$/).forEach(drop);
       try { fs.rmdirSync(dir); } catch { /* it holds something else, or it is gone */ }
     },
+    // The launcher is in the folder of this person, and never the one that a variable names.
+    // Windows gives the process id of a dead watcher to another process, so only the same start time is a proof.
+    pid: async () => {
+      /** @type {string|null} */ let out = '';
+      for (const l of launchers()) {
+        const text = read(pidOf(l));
+        const [pid, start] = String(text ?? '').split('\n');
+        const match = pid !== String(process.pid) ? 'different' : compareStart(start, born || procStart(process.pid, { platform: 'win32', run: c.spawn, env: c.env }));
+        if (match === 'same') return pid;
+        if (text === null || match === 'unknown') out = null;
+      }
+      return out;
+    },
   };
 }
 
@@ -421,8 +439,11 @@ function refuse(c) {
 export function installService(o = {}) {
   if (inAgent(o.env)) throw new Error('A person must set up the service. Run this command yourself, in your own terminal.');
   const c = context(o);
-  refuse(c);
   const s = systemOf(c);
+  const base = o.base === undefined ? installedBase() : o.base;
+  // §22.5 U25. With no service, the trial waits for one, so an install must go on then.
+  if (base && s.files().length && readState(base)?.phase === 'trial') throw new Error('Foreman checks its new version now, so it changed nothing. Wait 15 minutes, then run the command again.');
+  refuse(c);
   c.path = pathOf(c);
   const want = s.texts();
   if (c.platform !== 'win32') want.forEach((w) => mustBeOurs(w.file));
@@ -464,6 +485,9 @@ export function uninstallService(o = {}) {
   return { platform: c.platform, there, removed };
 }
 
+/** The first file of our service here: its unit, or the launcher of Windows. Null with none. @param {Parameters<typeof context>[0]} [o] @returns {string|null} */
+export const serviceUnit = (o = {}) => systemOf(context(o)).files()[0] ?? null;
+
 /**
  * The Foreman home of the service, from its own files: the watcher works there, whatever this terminal says. Null with
  * no file of ours. The three patterns undo the quoting of the three `texts`.
@@ -489,9 +513,34 @@ export function serviceStatus(o = {}) {
   return { platform: c.platform, installed, running, files, part: !installed && s.mine() && (known || running || files.length > 0), other: !running && loopRuns() };
 }
 
+/** One question to the service manager that blocks nothing: the sync goes on. @type {(cmd:string,args:string[],o:any)=>Promise<any>} */
+const askBeside = (cmd, args, o) => new Promise((done) => { execFile(cmd, args, o, (e, stdout) => done({ status: e ? 1 : 0, stdout })); });
+
+/**
+ * Is this process the watcher of the service (§22.5 U12)? Only the service manager can say it, and a variable alone is
+ * nothing. Null: it gave no answer, and a service is set up here. The caller then takes nothing and advises nothing.
+ * @param {Parameters<typeof context>[0]} [o] @returns {Promise<boolean|null>}
+ */
+export async function isServiceWatcher(o = {}) {
+  const c = context(o);
+  const run = o.run || askBeside;
+  try {
+    const s = systemOf(c);
+    const pid = await s.pid(async (cmd, args) => {
+      try {
+        const r = await run(cmd, args, { env: withoutTokens(c.env), encoding: 'utf8', shell: false, windowsHide: true, timeout: 20000 });
+        return r && !r.error && r.status === 0 ? String(r.stdout || '') : null;
+      } catch { return null; }
+    });
+    return pid === null ? (s.files().length || !s.mine() ? null : false) : pid === String(process.pid);
+  } catch { return null; }
+}
+
 /** How often the watcher of Windows looks for its launcher, and how long it waits before it asks for its start time again. */
 const LOOK_MS = 2000;
 const ASK_MS = 30000;
+/** The start time of this process, when `noteService` read it. A new question to PowerShell would stop the sync for a second. */
+let born = '';
 
 /**
  * `foreman watch` calls this first. It does something only for the watcher of the Windows service: it saves its process
@@ -503,17 +552,24 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   delete process.env[SERVICE_ENV];
   if (!launcher || !LAUNCHER.test(path.basename(launcher))) return;
   const file = pidOf(launcher);
-  let born = '';
+  born = '';
   let next = 0;
-  const save = () => { try { writeFileAtomic(file, `${process.pid}\n${born}`); } catch { /* disk: the watcher goes on */ } };
+  let saveAt = 0;
+  let saved = '';
+  const save = () => {
+    const text = `${process.pid}\n${born}`;
+    if (text === saved || performance.now() < saveAt) return;
+    // A save that fails tries for half a second and stops the sync, so the next one waits as long as the question below.
+    try { writeFileAtomic(file, text); saved = text; } catch { saveAt = performance.now() + askMs; }
+  };
   const look = () => {
     if (!fs.existsSync(launcher)) { drop(file); exit(); return; }
+    save();
     if (born || performance.now() < next) return;
     born = start(process.pid) || ''; // a busy PC can give no answer, so ask again later
     next = performance.now() + askMs;
-    if (born) save();
+    save();
   };
-  if (fs.existsSync(launcher)) save();
   look();
   setInterval(look, LOOK_MS).unref();
 }
