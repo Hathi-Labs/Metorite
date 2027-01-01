@@ -318,6 +318,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // The first read, for each task.
   /** The task whose run list has an answer. */
   const [readFor, setReadFor] = useState<string | null>(null);
+  // Cleared while it draws, and not in the effect below. So a task that comes
+  // back after another one does not count its first visit as an answer.
+  const [drawnFor, setDrawnFor] = useState(task.id);
+  if (drawnFor !== task.id) {
+    setDrawnFor(task.id);
+    setReadFor(null);
+  }
   useEffect(() => {
     let live = true;
     // Reset FIRST, so the next task never shows the last task's run.
