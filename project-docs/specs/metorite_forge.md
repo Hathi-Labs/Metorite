@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1, APP-4c-2 and APP-4d are built on 2026-12-31 with no key. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1, APP-4c-2 and APP-4d are built on 2026-12-31 with no key. APP-5a is built on 2027-01-01, and its workflow still needs a first green run on GitHub. APP-5b to APP-5d are not built. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -3061,7 +3061,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 | APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
 | APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
 | APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26). Built, and dark: no key, so no line and no button | HIGH | `foreman/test/selfupdate-window.test.mjs` (the line, the state of the page), `foreman/test/selfupdate-swap.test.mjs`, `foreman/test/screen-look.test.mjs` (the button, the hold), `tests/unit/test_foreman_app_fences.py`, `cargo test` (by hand until APP-5) |
-| APP-5a | 7455 | The release tool and the build workflow, with no key (U27 to U30) | HIGH | `foreman/test/release.test.mjs`, `tests/unit/test_foreman_release.py`, `tests/unit/test_foreman_update_door.py`, a green run of `foreman-build` |
+| APP-5a | 7455 | The release tool and the build workflow, with no key (U27 to U30). Built, and the first run of the workflow is open | HIGH | `foreman/test/release.test.mjs`, `tests/unit/test_foreman_release.py`, `tests/unit/test_foreman_update_door.py`, a green run of `foreman-build` |
 | APP-5b | 7456 | The key script, and the jobs that sign and publish (U31 to U34) | HIGH | `tests/unit/test_foreman_release.py`, and `foreman/test/keys.test.mjs` (new) |
 | APP-5c | 7457 | The pin, the placement on the Hostinger box, and the version rule of the install command (U35 to U37) | HIGH | `tests/unit/test_foreman_dist.py` (new), `foremanInstallFiles.test.ts` |
 | APP-5d | 7458 | The installer that adds the app, the start at sign-in and the uninstall (U38 to U42) | HIGH | `foreman/test/setup.test.mjs`, `foreman/test/selfupdate-get.test.mjs`, a clean run on a GitHub Windows runner |
@@ -3306,7 +3306,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
-- 2027-01-01. APP-5 (task 7341) is four slices: 5a to 5d (tasks 7455 to 7458). §22.5 holds U27 to U42, the approval by the owner, the version rule and the stages of the first flip.
+- 2027-01-01. APP-5 (task 7341) is four slices: 5a to 5d (tasks 7455 to 7458). §22.5 holds U27 to U42, the approval by the owner, the version rule and the stages of the first flip. APP-5a is built: the release tool, the placer and the workflow `foreman-build`, with no key.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
 - 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.

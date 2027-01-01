@@ -15,6 +15,8 @@ of ``test_foreman_door.py``.
   ``test_a_latest_of_the_gateway_never_goes_down``.
 * M4. ``connector_download.fixed_file`` follows a link or drops the cap.
   ``test_a_link_a_folder_and_a_file_over_its_cap_are_404``.
+* M5. ``scripts/foreman_release.mjs`` gives a file another name, or other bytes.
+  ``test_the_door_serves_a_release_of_the_tool_that_a_machine_takes``.
 
 Run::
 
@@ -24,6 +26,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -160,6 +164,28 @@ def test_the_caps_and_the_version_are_those_of_the_check() -> None:
     assert number("MAX_FILE_BYTES") == fu.MAX_FILE_BYTES
     assert number("SIGNATURE_BYTES") == fu.SIGNATURE_BYTES
     assert r"const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;" in text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+async def test_the_door_serves_a_release_of_the_tool_that_a_machine_takes(dist, tmp_path_factory) -> None:
+    """APP-5a (task 7455): the placed files leave through the real routes, and the
+    real check of a machine takes what left. The key lives in the first process only."""
+    program = REPO / "apps/connectors/foreman/test/fixtures/release-folder.mjs"
+
+    def node(*args: str) -> str:
+        done = subprocess.run(["node", str(program), *args], capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    key = node("place", str(dist))
+    assert sorted(p.name for p in dist.iterdir()) == sorted(name for name, _, _ in FILES.values())
+    got = tmp_path_factory.mktemp("machine")
+    for path, (name, _, _) in FILES.items():
+        r = await _get(path)
+        assert r.status_code == 200, path
+        (got / name).write_bytes(r.content)
+    assert node("check", str(got), key) == "good"
+    assert fu.latest() == {"latest": json.loads((got / "update.json").read_bytes())["version"]}
 
 
 # ── U9: the hint in the answer of a sync ────────────────────────────────────
