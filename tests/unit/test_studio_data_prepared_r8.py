@@ -683,6 +683,7 @@ def test_r8_the_read_names_the_text_that_goes_out_after_the_press(world, monkeyp
         d.setdefault("shell", {})["search"] = ["invoice"]
 
     async def go() -> Any:
+        await _install(world, "org")
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, on)
         _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
