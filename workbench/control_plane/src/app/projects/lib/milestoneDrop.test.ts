@@ -469,6 +469,19 @@ describe("a network fault does not use up the Undo", () => {
     );
   });
 
+  it("keeps a Redo that a busy server stopped, and ends one that it refused", async () => {
+    const fault = (status: number) => Object.assign(new Error("Not now."), { status });
+    const { io, result } = await dropped();
+    const answer = await result.undo?.();
+    const put = io.put;
+    io.put = async () => { throw fault(503); };
+    await expect(answer?.redo?.()).rejects.toThrow("Not now.");
+    io.put = async () => { throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
+    io.put = put;
+    await expect(answer?.redo?.()).resolves.toMatchObject({ moved: true });
+  });
+
   it("names no text of the browser when a Redo cannot read the task", async () => {
     const { io, result } = await dropped();
     const answer = await result.undo?.();

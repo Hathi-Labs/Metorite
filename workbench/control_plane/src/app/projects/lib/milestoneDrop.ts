@@ -127,6 +127,8 @@ export interface DropResult {
   message: DropMessage;
   /** Takes back what was saved. Null when there is no way back. */
   undo: (() => Promise<UndoAnswer>) | null;
+  /** Nothing moved, and the same drop can go through a moment later. */
+  retry?: boolean;
 }
 
 /** The proxy of the app, when the gateway did not answer it in time. */
@@ -269,7 +271,10 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
       ) {
         return refuse(`“${plan.task.title}” changed after the Undo`);
       }
-      return dropIntoMilestone(plan, io);
+      const again = await dropIntoMilestone(plan, io);
+      // A busy server or a lost answer keeps the Redo. A refusal ends it.
+      if (again.retry) throw new Error(again.message.title);
+      return again;
     },
   };
 }
@@ -280,7 +285,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
   const place = to ? `in “${to.title}”` : "with no milestone";
   const word = patch && "status_id" in patch ? "status" : "other change";
   const refusedDrop = (err: unknown): DropResult => (
-    { moved: false, message: { variant: "error", title: reason(err) }, undo: null });
+    { moved: false, message: { variant: "error", title: reason(err) }, undo: null, retry: mendable(err) });
   const titleOf = (id: string) =>
     plan.titleOf(id) ?? (id === plan.from?.id ? plan.from.title : null);
 
@@ -324,7 +329,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
     if (!isLost(err)) return refusedDrop(err);
     const title = `${LOST}, so ${name} can be ${to ? place : "out of its milestone"} already. `
       + "Look at the board, and then try again.";
-    return { moved: false, message: { variant: "error", title }, undo: null };
+    return { moved: false, message: { variant: "error", title }, undo: null, retry: true };
   }
 
   // 2. The other field.
