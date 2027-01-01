@@ -32,7 +32,7 @@
  * Fence (R7): `runSignals.test.ts`.
  */
 
-import { agentLabel, type ActivityRow } from "@/lib/runActivity";
+import type { ActivityRow } from "@/lib/runActivity";
 import { UNREAD_EVENT, chatKey } from "@/lib/sessions";
 import { productName } from "@/lib/brand";
 
@@ -538,12 +538,12 @@ export type FinishedToast = {
   timeout: number;
 };
 
-/** The toast of one finished run: "<Agent> finished", the chat title, and Open. */
+/** The toast of one finished run: "Metorite finished", the chat title, and Open. One name for the assistant (WAIT-2, D99), never an agent's. */
 export function finishedToast(run: FinishedRun): FinishedToast {
   const title = run.title?.trim();
   return {
     key: `run-finished:${run.threadId}`,
-    title: run.interrupted ? `${agentLabel(run.agent)} was interrupted` : `${agentLabel(run.agent)} finished`,
+    title: run.interrupted ? `${productName()} was interrupted` : `${productName()} finished`,
     description: title || undefined,
     actionLabel: "Open",
     timeout: FINISHED_TOAST_MS,
@@ -695,10 +695,10 @@ export function applyTabSignal(doc: TabDocument, needsInput: number, unread: num
 /** The pill's words when the server sends no step. */
 export const PILL_WORKING = "Working";
 
-/** The pill's text: "<Agent> · <step or Working>", or the ask. */
-export function pillText(row: Pick<ActivityRow, "agentName" | "state" | "lastStep">): string {
+/** The pill's text: "Metorite · <step or Working>", or the ask. */
+export function pillText(row: Pick<ActivityRow, "state" | "lastStep">): string {
   const what = row.state === "needs_input" ? "Needs your answer" : row.lastStep?.trim() || PILL_WORKING;
-  return `${agentLabel(row.agentName)} · ${what}`;
+  return `${productName()} · ${what}`;
 }
 
 export type PillModel = { row: ActivityRow; more: number; text: string };
