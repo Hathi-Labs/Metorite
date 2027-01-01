@@ -270,7 +270,7 @@ async def test_a_full_answer_is_never_unique(gw, card) -> None:
 
 
 @pytest.mark.parametrize(("entry", "text"), [
-    ("zed@evil.test", wt._NONE_ADDRESS), ("group:nobody", wt._NONE_GROUP), ("Zed", wt._NONE_NAME), ("!!", wt._NONE_NAME),
+    ("zed@evil.test", wt._NONE_ADDRESS), ("group:nobody", wt._NONE_GROUP), ("Zed", wt._NONE_NAME), ("!!", wt._NONE_NAME), ("\u0345", wt._NONE_NAME),
     ("ana@acme", wt._NONE_ADDRESS), ("group:desig", wt._NONE_GROUP), ("a_a@acme.test", wt._NONE_ADDRESS),
 ])
 async def test_an_unknown_entry_shows_no_card(gw, card, entry: str, text: str) -> None:

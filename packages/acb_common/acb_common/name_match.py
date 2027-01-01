@@ -161,20 +161,22 @@ def words(text: Any) -> list[str]:
 
 #: The accents and the format characters (such as a zero-width space) that a search by a part of
 #: a name ignores. Each accent is its own character after NFKD. A vowel sign of Hindi is not one.
-MARKS = "[\u0300-\u036f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+MARKS = "[\u0300-\u036f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
 _MARKS = re.compile(MARKS)
 
 
 def bare_text(text: str) -> str:
     """*text* in lower case with none of :data:`MARKS`, and "ß" as "ss": "Díaz" gives "diaz". A
-    search by a part of a name compares this on both sides. :func:`bare_sql` is its SQL half."""
-    return _MARKS.sub("", unicodedata.normalize("NFKD", text)).lower().replace("ß", "ss")
+    search by a part of a name compares this on both sides. :func:`bare_sql` is its SQL half.
+    Python writes the last sigma of a Greek word as "ς" and SQL does not, so both give "σ"."""
+    return _MARKS.sub("", unicodedata.normalize("NFKD", text)).lower().replace("ß", "ss").replace("ς", "σ")
 
 
 def bare_sql(expr: str) -> str:
     """The SQL of :func:`bare_text` for the column *expr*, which is never text of a caller. The
     ladder has no ``unaccent``. It uses no index, so use it on the rows of one company."""
-    return f"replace(lower(regexp_replace(normalize({expr}, NFKD), '{MARKS}', '', 'g')), 'ß', 'ss')"
+    low = f"lower(regexp_replace(normalize({expr}, NFKD), '{MARKS}', '', 'g'))"
+    return f"replace(replace({low}, 'ß', 'ss'), 'ς', 'σ')"
 
 
 def name_parts(name: str) -> list[str]:

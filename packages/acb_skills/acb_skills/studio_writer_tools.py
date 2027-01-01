@@ -277,13 +277,14 @@ def _exact(entry: str) -> str | None:
 async def _by_name(entry: str, listed: frozenset[str] | None) -> Who:
     """The one person or group whose display name holds each word of *entry*. With
     *listed*, only the subjects of the list count (a remove)."""
-    wanted = exact_words(entry)
-    if not wanted:
+    wanted, parts = exact_words(entry), name_parts(entry)
+    if not wanted or not parts:
         raise _Unclear(_NONE_NAME)
     # The route finds one part of the text, and an accent does not count (task 7520). A word of
-    # ``name_parts`` holds no apostrophe, so each way to write "O'Brien" is found. The longest word
-    # alone refuses a fit when its answer was full, because "de" fills a page in a large company.
-    first, *more = sorted(dict.fromkeys(name_parts(entry)), key=len, reverse=True)[:MAX_NAME_WORDS]
+    # ``name_parts`` holds no apostrophe, so a straight and a curly one in "O'Brien" find each
+    # other. The longest word alone refuses a fit when its answer was full, because "de" fills a
+    # page in a large company.
+    first, *more = sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS]
     rows, full = await _directory(first)
     cut = full
     for word in more:
