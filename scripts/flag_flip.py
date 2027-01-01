@@ -97,7 +97,7 @@ EDGE_FLAGS = frozenset({
     "SEQUENCE_MARKS_ORGS",
     "STUDIO_APP_EXPORTS_ORGS", "STUDIO_CONNECTION_READS_ORGS", "STUDIO_DATA_HANDOVER_ORGS",
     "STUDIO_DATA_MIGRATE_ORGS", "STUDIO_FOLDER_ORGS",
-    "STUDIO_MCP_PUBLISH_ORGS", "STUDIO_ORGS",
+    "STUDIO_LARGE_PUSH_ORGS", "STUDIO_MCP_PUBLISH_ORGS", "STUDIO_ORGS",
 })
 #: The env files whose units this tool does not restart. A key in one of them
 #: is refused, so the tool never reports a flip that a unit does not apply.
@@ -642,10 +642,12 @@ def current_value(app: Path, key: str, files: list[Path], allow_drift: bool = Fa
 #: Fence: test_flag_flip.py::test_a_studio_folder_flip_needs_studio_orgs_in_the_edge_env.
 #: STU-MCP S1: STUDIO_MCP_PUBLISH_ORGS needs STUDIO_FOLDER_ORGS in the same way.
 #: STU-MCP S3a: STUDIO_DATA_HANDOVER_ORGS needs STUDIO_MCP_PUBLISH_ORGS.
+#: STU-CAP-2 B1: STUDIO_LARGE_PUSH_ORGS needs STUDIO_MCP_PUBLISH_ORGS too.
 #: STU-MCP S3b: STUDIO_DATA_MIGRATE_ORGS needs STUDIO_DATA_HANDOVER_ORGS.
 PAIRED_EDGE_FLAGS = {"STUDIO_FOLDER_ORGS": "STUDIO_ORGS",
                      "STUDIO_MCP_PUBLISH_ORGS": "STUDIO_FOLDER_ORGS",
                      "STUDIO_DATA_HANDOVER_ORGS": "STUDIO_MCP_PUBLISH_ORGS",
+                     "STUDIO_LARGE_PUSH_ORGS": "STUDIO_MCP_PUBLISH_ORGS",
                      "STUDIO_DATA_MIGRATE_ORGS": "STUDIO_DATA_HANDOVER_ORGS"}
 
 

@@ -638,6 +638,7 @@ def test_the_view_tool_takes_no_identity_and_is_a_closed_world_write() -> None:
 
 _STUDIO_MODULES = (
     "packages/acb_skills/acb_skills/studio_tools.py",
+    "packages/acb_skills/acb_skills/studio_writer_tools.py",
     "packages/acb_common/acb_common/studio_patch.py",
     "apps/agents/agent-studio-builder/agents.py",
 )

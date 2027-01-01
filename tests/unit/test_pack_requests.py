@@ -488,6 +488,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                           # SHARE-1c-3b (task 6698): the roles of the people in an app.
                           "give Ana the role clerk in my claims app",
                           "which roles does my claims app have?"),
+    # J7-CHAT (task 5031): who writes code, in the dark pack studio-writers.
+    "studio_code_writers": ("who can write code?",
+                            "let Ana write code",
+                            "pause all code"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

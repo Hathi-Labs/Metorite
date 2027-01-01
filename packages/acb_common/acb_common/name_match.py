@@ -159,6 +159,20 @@ def words(text: Any) -> list[str]:
     return list(_words(str(text or "")))
 
 
+def exact_words(name: str) -> frozenset[str]:
+    """The folded words of *name*, for a match of WHOLE words. Case, a Latin accent and a
+    format character do not count. It keeps each mark of a script, such as a vowel sign of
+    Hindi. It is not :func:`fold`, which also joins near spellings. Two callers give or take
+    access by it: ``package_host/share_check`` and ``acb_skills/studio_writer_tools``."""
+    out = []
+    for ch in unicodedata.normalize("NFKD", name.casefold()):
+        kind = unicodedata.category(ch)
+        if "\u0300" <= ch <= "\u036f" or kind == "Cf":
+            continue
+        out.append(ch if kind[0] in "LMN" else " ")
+    return frozenset("".join(out).casefold().split())
+
+
 def holds_letter(text: Any) -> bool:
     """True when *text* holds a letter of :data:`LETTERS`, in any case. A raw
     SQL match on its folded words then misses the text itself."""

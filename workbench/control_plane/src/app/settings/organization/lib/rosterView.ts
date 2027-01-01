@@ -136,8 +136,8 @@ export function removeCopy(member: Member): RemoveCopy {
     title: `Remove ${name}?`,
     effect:
       "loses access immediately and every role assignment they hold is " +
-      "dropped. Their record is kept, because the rest of the system refers " +
-      "to people by address.",
+      "dropped. A phone linked to WhatsApp is unlinked. Their record is kept, " +
+      "because the rest of the system refers to people by address.",
     after: [
       {
         text:

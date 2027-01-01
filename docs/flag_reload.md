@@ -3262,6 +3262,25 @@ Its one reader is `acb_common.studio_flags.install_words_on`, and each install
 card asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`STUDIO_LARGE_PUSH_ORGS` lets an outside agent check, push and pull a whole
+Studio app as one zip (`ai_studio.md` §6.9, STU-CAP-2 slices B1 and B2). For each
+listed org, `studio_push` and `studio_check` of the MCP edge take `zip`, and
+`studio_pull` takes `as_zip`. `POST /files/studio-app` takes a zip, and
+`GET /files/studio-app` gives one. `*` lists every org, and the default is
+empty. Empty means that the three tools show the schemas of before and the two
+doors answer 404. An organization off the list gets 403 at each door.
+
+The one reader is `acb_auth.agent_oauth.studio_large_push_allowed`, which also
+needs `STUDIO_MCP_PUBLISH_ORGS`. The edge reads both keys from its own env, so
+`flag_flip.py` refuses a flip while the two files hold different
+`STUDIO_MCP_PUBLISH_ORGS` values. That check compares the files only. So open
+publishing for the organization first, as a step of the flip.
+
+The gateway reads
+the flag for one text only: the app kit names the zip push and the zip pull to a listed org. A
+reload applies a change to the gateway, and `flag_flip.py` restarts the edge. The
+flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives it.
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the

@@ -150,6 +150,8 @@ UNDO_EXPIRED = "undo_expired"
 AGENT_UNDO_REFUSED = "agent_undo_refused"
 
 NO_TYPE_TEXT = "This project has no milestone type. Contact support to restore it."
+#: The same code for a member's own tree, which has no milestone type by design.
+PERSONAL_TEXT = "A personal project holds no milestones. Make the milestone in a team project."
 
 #: Why the undo left a row. The answer carries the code and the sentence.
 LEFT_TEXT = {
@@ -701,7 +703,13 @@ async def _milestone_type(db: Any, root: str) -> str:
         if row.is_system:
             return str(row.id)
     if not kinds:
-        raise _refusal(422, NO_MILESTONE_TYPE, NO_TYPE_TEXT)
+        # The ROOT owns the types, so its owner gives the reason. A project in a
+        # personal tree can have no owner of its own.
+        owner = (await db.execute(
+            text("SELECT personal_owner FROM pm_projects WHERE id = CAST(:root AS uuid)"),
+            {"root": root},
+        )).scalar()
+        raise _refusal(422, NO_MILESTONE_TYPE, PERSONAL_TEXT if owner else NO_TYPE_TEXT)
     return str(kinds[0].id)
 
 
