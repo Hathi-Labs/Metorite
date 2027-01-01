@@ -47,6 +47,12 @@ describe("failedTones", () => {
     expect(tone([call("find_and_replace", "error", { query: "a" }), call("find_and_replace", "done", { query: "a b" })])).toBeUndefined();
   });
 
+  it("a step with a time and a step with none have no order, so they are no retry", () => {
+    const none = { startedAt: undefined, endedAt: undefined };
+    const args = { to: "a@example.com" };
+    expect(tone([call("send_email", "error", args), call("send_email", "done", args, none)])).toBeUndefined();
+  });
+
   it("steps with no time need the same arguments", () => {
     const none = { startedAt: undefined, endedAt: undefined };
     expect(tone([call("web_search", "error", { query: "Lutz" }, none), call("web_search", "done", { query: "Lutz orders" }, none)])).toBeUndefined();

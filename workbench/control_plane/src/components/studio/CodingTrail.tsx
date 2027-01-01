@@ -123,7 +123,7 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
 }
 
 /** One command, as a terminal: `$ command`, the output, and the foot with the exit chip. */
-export function TerminalBlock({ view }: { view: TerminalView }) {
+export function TerminalBlock({ view, calm = false }: { view: TerminalView; /** The row of a failed run is not red, so the chip is not red. */ calm?: boolean }) {
   const [all, setAll] = useState(false);
   const running = view.state === "running";
   const chip = FLOW_STATES[view.state];
@@ -176,7 +176,7 @@ export function TerminalBlock({ view }: { view: TerminalView }) {
         <span
           data-exit-chip={view.state}
           title={`${chip.word}: ${view.word}`}
-          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${termChipOf(view.state)}`}
+          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${calm ? "border-term-fg/20 text-term-muted" : termChipOf(view.state)}`}
         >
           <AppIcon name={chip.icon} size={10} className={running ? "motion-safe:animate-spin" : ""} />
           <span className="sr-only">{chip.word}: </span>
@@ -424,7 +424,7 @@ export function CodingStepRow({
         <MetaLine event={event} files={files} running={running} waiting={waiting} />
         {open && (
           <div className="mt-1.5 min-w-0 space-y-1.5">
-            {term && <TerminalBlock view={term} />}
+            {term && <TerminalBlock view={term} calm={!!tone} />}
             {files.map((f, i) => <FileDiff key={`${f.path}:${i}`} file={f} pkg={pkg} ideOpen={ideOpen} stepStatus={step.status} />)}
           </div>
         )}

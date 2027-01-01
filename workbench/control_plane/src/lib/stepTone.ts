@@ -93,6 +93,8 @@ function sameWork(first: Call, later: Call): boolean {
   if (bare !== bareToolName(later.name)) return false;
   if (first.mcp?.server !== later.mcp?.server) return false;
   const timed = typeof first.endedAt === "number" && typeof later.startedAt === "number";
+  // The steps of a hand-off come after the steps of the turn in a mixed list, with no time.
+  if ((typeof first.endedAt === "number") !== (typeof later.startedAt === "number")) return false;
   // Two calls that ran side by side are two pieces of work.
   if (timed && later.startedAt! < first.endedAt!) return false;
   const a = first.args ?? {};
