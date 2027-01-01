@@ -1032,7 +1032,10 @@ def test_one_function_of_the_door_reaches_the_live_read() -> None:
     # B1b-3 review: ``LIVE_TOOL_CHANGED`` picks the words of the refusal only.
     assert used == {"call_read_tool", "LiveRefused", "ListFailed", "LiveLimited",
                     "LIVE_BAD_INPUT", "REASON_CACHE", "REASON_TOOL_ERROR",
-                    "LIVE_TOOL_CHANGED"}
+                    "LIVE_TOOL_CHANGED",
+                    # CONN-1: the approved account of a published app, and the two
+                    # codes that say it went away.
+                    "ReadPin", "LIVE_CHANGED", "LIVE_NO_SERVER"}
     assert "call_read_tool" in _calls_in(invoke._run_live_read)
 
 

@@ -22,6 +22,7 @@ import { mayLeave, useLeaveGuard } from "@/lib/studio/useLeaveGuard";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { holdQuote, releaseQuote } from "./quoteGuard";
+import { bindPresses } from "./quoteNext";
 import { listQuotes, type QuoteRow } from "./quotes";
 import { createQuoteStore, isDirty, type QuoteFormState, type QuoteStore } from "./quoteStore";
 
@@ -50,6 +51,8 @@ export function useDealQuotes(recordId: string, on: boolean): DealQuotes | null 
   const { store } = held;
   const { refresh } = list;
   useEffect(() => store.bind(access.email || null, refresh), [store, access.email, refresh]);
+  const org = access.organization?.id ?? access.organization?.slug;
+  useEffect(() => bindPresses(access.email, org), [access.email, org]);
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const dirty = isDirty(state);
 

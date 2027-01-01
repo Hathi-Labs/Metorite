@@ -1357,6 +1357,44 @@ _IS_MILESTONE = "t.type_id = ANY(CAST(:epics AS uuid[]))"
 _IS_OTHER = "(t.type_id IS NULL OR NOT t.type_id = ANY(CAST(:not_loose AS uuid[])))"
 
 
+async def plan_projects(db: Any, vis: Visibility, project: Any) -> dict[str, str | None]:
+    """The project and each one below it, by id. The name is ``None`` for one
+    that the reader cannot see."""
+    return {str(r.id): r.name for r in (await db.execute(
+        text(_PROJECTS_SQL.format(seen=vis.project_clause("p.id"))),
+        {"pid": str(project.id), "max_depth": MAX_DEPTH,
+         "archived": project.archived_at is not None, **vis.params},
+    )).fetchall()}
+
+
+async def report_milestones(
+    db: Any, vis: Visibility, project: Any, *, include_subtree: bool,
+) -> list[Any]:
+    """The milestones that the status report counts (EM-13a), in the order of
+    the plan. It is the list of the Plan tab, with two changes. A cancelled
+    milestone is out, because no plan waits for it. A milestone that the reader
+    cannot see is in, with ``seen`` false and no name or date, for the counts.
+    ``total`` is the count before :data:`MAX_READ_MILESTONES`."""
+    pids = list(await plan_projects(db, vis, project)) if include_subtree else [str(project.id)]
+    epics, _ = await _types(db, require_organization(vis))
+    seen = task_visibility_clause(vis)
+    return list((await db.execute(
+        text(
+            f"SELECT t.id, t.completed_at, s.category, ({seen}) AS seen,"
+            f" CASE WHEN {seen} THEN t.due_at END AS due_at,"
+            f" CASE WHEN {seen} THEN t.title END AS title,"
+            f" CASE WHEN {seen} THEN t.task_number END AS task_number,"
+            f" CASE WHEN {seen} THEN t.project_id END AS project_id,"
+            " (SELECT r.timezone FROM pm_projects r WHERE r.id = t.root_project_id) AS timezone,"
+            " count(*) OVER () AS total"
+            f"{_TOP.format(triage=triage_exclusion_clause('t'))} AND {_IS_MILESTONE}"
+            " AND s.category IS DISTINCT FROM 'cancelled'"
+            f"{_ORDER}"
+        ),
+        {"pids": sorted(pids), "epics": sorted(epics), "n": MAX_READ_MILESTONES, **vis.params},
+    )).fetchall())
+
+
 def _encode(row: Any) -> str:
     raw = json.dumps([row.due_at.isoformat() if row.due_at else None,
                       row.created_at.isoformat(), str(row.id)])
@@ -1392,11 +1430,7 @@ async def get_project_plan(
         vis = await resolve_visibility(db, user)
         org = require_organization(vis)
         project = await load_visible_project(db, vis, project_id)
-        names = {str(r.id): r.name for r in (await db.execute(
-            text(_PROJECTS_SQL.format(seen=vis.project_clause("p.id"))),
-            {"pid": str(project.id), "max_depth": MAX_DEPTH,
-             "archived": project.archived_at is not None, **vis.params},
-        )).fetchall()}
+        names = await plan_projects(db, vis, project)
         epics, goals = await _types(db, org)
         binds = {"pids": sorted(names), "epics": sorted(epics),
                  "not_loose": sorted(epics | goals), **vis.params}
@@ -1472,7 +1506,9 @@ __all__ = [
     "PlanApplyIn",
     "apply_plan",
     "get_project_plan",
+    "plan_projects",
     "read_plan",
+    "report_milestones",
     "require_plan_view",
     "undo_plan",
 ]

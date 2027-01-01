@@ -223,6 +223,20 @@ class FlagRegistry(BaseSettings):
     # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
+    # ── Agents: the state of a machine (WS-MCP MCAP-6a, task 7136,
+    #    agent_coordination.md §3.12.19) ────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the map read gets `machines` and `GET /agent-machines`
+    # gets `states`: which machine is down, resting or not in use. A person
+    # may then set a machine to "Not in use". Off, both answers are as before,
+    # and the write answers 404. The two machines routes still need
+    # AGENT_BOX_HEALTH_ORGS. The one reader is
+    # `acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads
+    # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_machine_state_r8.py.
+    agent_machine_state_orgs: str = ""
+
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2386,6 +2400,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_fix_r8.py.
     forge_fix_orgs: str = ""
 
+    # ── Metorite Forge: the work log of an agent session (SRV-5a, task 7391,
+    #    metorite_forge.md §23.5) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an admin of the org may turn the work log on
+    # (`/admin/agent-work-log`). A Foreman then sends what its agents said and
+    # one line for each step, and a person who can open the task reads them.
+    # Off, the edge door and each gateway route answer 404, and nothing is
+    # stored. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. The
+    # gateway and the edge both read it, so both units need the same value. A
+    # SIGHUP reload applies a change in the gateway. On, text of a session can
+    # leave its machine, so the flip is owner-only (`enforcement-flip`). Measure
+    # the table before a flip to `*`. Fence: tests/unit/test_forge_log_r8.py.
+    forge_log_orgs: str = ""
+
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
     #
@@ -3346,6 +3375,24 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # NDG-6 (task 7008): REACH_PAUSE_ORGS lists the org ids whose members can
+    # pause Reach, from the chat header, the menu of the Chat row and the chat.
+    # `*` opens every org. Empty opens none, the default. A pause only holds
+    # messages back. After it, one push says what waits, so a flip in
+    # production is the owner's. Reader: `gateway.reach.flags.pause_allowed`.
+    # A SIGHUP reload applies a change. Spec: proactive_reach.md section 19.4.
+    # Fence: tests/unit/test_reach_pause_r8.py.
+    reach_pause_orgs: str = ""
+
+    # WN-2 (task 7153): REACH_SETTINGS_ORGS lists the org ids whose members can
+    # change the Reach settings: the channel of each group, the limit, quiet
+    # hours, the brief and "hide details". It also turns on the rule that a card
+    # seen in My Day sends no WhatsApp interrupt. `*` opens every org. Empty opens
+    # none, the default. A stored setting binds after a flip back too. Reader:
+    # `gateway.reach.flags.settings_allowed`. A SIGHUP reload applies a change.
+    # Spec: proactive_reach.md section 20.4. Fence: test_reach_settings_r8.py.
+    reach_settings_orgs: str = ""
+
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
     # §24.2c) lists the organization ids whose Salesforce store the hourly
     # health check reads, with a comma between ids, or `*`. Empty: off, the
@@ -3723,6 +3770,19 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
+
+    # STU-CONN-1 (task 7421): STUDIO_CONNECTION_READS_ORGS lists the org ids
+    # where an INSTALLED Studio app reads a class A `mcp:` action live. The
+    # read uses the org account that an admin approved for the version, and
+    # the credential never reaches the app. `*` opens every org. Empty opens
+    # none, and the door then answers `source_not_open` for each `mcp:` action
+    # of a published app, as before CONN-1. It is not STUDIO_LIVE_PREVIEW_ORGS,
+    # which opens the preview of a draft only. Reader:
+    # `acb_common.studio_flags.connection_reads_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
+    # the topic `studio-app`, from its own env file. A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
     # the Studio action door names a relation to a CRM record (`crm.lead`,
@@ -4505,6 +4565,29 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_reauth_r8.py.
     whatsapp_reauth_orgs: str = ""
 
+    # WN-6 (task 7157): WHATSAPP_TEAM_INVITE_ORGS lists the org ids where an admin
+    # can invite the team to link WhatsApp, on the Members tab and from the chat.
+    # An invite is one bell row for the member, for 7 days. It sends no mail, no
+    # push and no WhatsApp message. `*` opens every org. Empty opens none, the
+    # default. The flip is the owner's. Reader: `gateway.routes.whatsapp_channel.
+    # flags.team_invite_on`. A SIGHUP reload applies a change. Spec:
+    # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
+    whatsapp_team_invite_orgs: str = ""
+
+    # ── The company number writes to its own team (WN-10, task 7171, D286) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, an admin may turn "Send to the team" on for the linked WhatsApp
+    # number of the org. A member who links the phone to that number then gets
+    # the nudges there, and can ask the assistant. Off, the gateway sends
+    # nothing through the number, and its door answers a signed 404. The one
+    # reader is `gateway.team_channels.flags.team_number_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4), because WhatsApp can block the number. Fences:
+    # tests/unit/test_wa_direct.py, tests/unit/test_flag_reload.py.
+    whatsapp_team_number_orgs: str = ""
+
     # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
     # step `http.request` calls only a host on the list of the org. An empty
     # list refuses each host, so an admin fills the list before the flip. `*`
@@ -4626,6 +4709,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_cli_orgs
     forge_cli_update_orgs
     forge_fix_orgs
+    forge_log_orgs
     forge_orgs
     forge_playbook_orgs
     forge_ready_orgs
@@ -4659,6 +4743,8 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     public_door_orgs
     push_interrupts_orgs
     reach_link_orgs
+    reach_pause_orgs
+    reach_settings_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs
@@ -4696,6 +4782,8 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
+    whatsapp_team_invite_orgs
+    whatsapp_team_number_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
 

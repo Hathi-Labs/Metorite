@@ -317,7 +317,8 @@ seconds after an act.
 ### 4.1 A signal
 
 A signal is one fact about one entity that a provider found with a bounded
-query. It holds no prose that a model wrote.
+query. It holds no prose that a model wrote. The one exception is `facts.ask` of
+`agent_asks` (§5.9 item 14, WAIT-2). The title and the why line never hold it.
 
 | Field | Meaning |
 |---|---|
@@ -1212,8 +1213,14 @@ The carry: none, because the source id is the app id.
   The state join makes it with the same fingerprint, so a new question ends it.
 - A room lookup that failed is not a refusal (WAIT-1a). The source is then
   `partial`, and the read cache does not keep the answer.
-- The card shows no question text. A model wrote that text, and §4.1 allows
-  no such text in a signal.
+- The title and the why line hold no question text. A model wrote that text,
+  and WhatsApp, the brief, the ranking and the chat tools read those two.
+- WAIT-2 (task 7254): `facts.ask` is the question and `facts.chat` is the name of
+  the chat. This is the one exception to §4.1. Each is one line with a cap, and
+  it holds no double quote. My Day and the new-chat list draw the question
+  in quotes, as text (`lib/shell/chatAsk.ts`). The payload of the card never
+  leaves the server. No state fingerprint reads the two facts. The read cache
+  keeps them for 600 seconds at most, under the key of the member.
 - `signal_id` is `chat:<thread id>`. The provider skips a thread whose id
   fails `SIGNAL_ID_PATTERN`. `expires_at` is the `expires_at` of the row.
 - The rows come from `_my_waiting_asks(org, me)` (`chat.py:1217`), one for
@@ -3739,11 +3746,11 @@ Done when:
 8. A question with another `actor_email` gives no `agent_asks` row.
 9. A question in a room where the member cannot send gives no row.
 10. With `CHAT_DURABLE_ASKS` off, the source `chat` reads `absent`.
-11. The card of `agent_asks` holds no question text.
+11. The title and the why line of `agent_asks` hold no question text (WAIT-2).
 12. An insert and a settle of a question bump the version of the member,
     while `MY_DAY_CACHE` is on.
 13. The provider `people` opens 3 sessions at most. The provider `chat` opens
-    1 session, plus 1 for each thread, at most.
+    1 session, plus 1 for each thread, plus 1 for the chat names, at most.
 
 Fences: `tests/unit/test_feed_people_chat_kinds.py`,
 `tests/unit/test_feed_people_chat_kinds_r8.py` (R8, with

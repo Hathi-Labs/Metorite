@@ -61,9 +61,10 @@ from pydantic import (
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import ClientDisconnect
 
 from customer_console import store, usage_keys
+from customer_console.body_limit import read_at_most
+from customer_console.short_errors import MOST_ERRORS
 
 __all__ = [
     "MAX_AGE_DAYS",
@@ -149,21 +150,13 @@ def check_deadline(request: Request) -> None:
 async def read_body[Body: BaseModel](request: Request, model: type[Body]) -> Body:
     """The body of a door as *model*. ⚠️ Call it after the check of the key.
 
-    It counts the bytes while they arrive, and stops above :data:`MAX_BODY` before
-    the parse. The answer is 422, because the box goes on only after a 422.
+    ``body_limit`` counts the bytes while they arrive, and stops above
+    :data:`MAX_BODY` before the parse. The answer is this 422, or the 413 of
+    ``body_limit`` itself. ⚠️ The box must read a 413 as it reads a 422.
     """
-    too_long = RequestValidationError([{"type": "too_long", "loc": ("body",)}])
-    length = request.headers.get("content-length", "")
-    if length.isdecimal() and int(length) > MAX_BODY:
-        raise too_long
-    raw = bytearray()
-    try:
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > MAX_BODY:
-                raise too_long
-    except ClientDisconnect:
-        raise RequestValidationError([_NO_JSON]) from None
+    raw = await read_at_most(request, MAX_BODY)
+    if raw is None:
+        raise RequestValidationError([{"type": "too_long", "loc": ("body",)}])
     return await parse_in_thread(model, raw)
 
 
@@ -185,6 +178,9 @@ def _parse[Body: BaseModel](model: type[Body], raw: bytes | bytearray) -> Body:
     try:
         return model.model_validate(data)
     except ValidationError as exc:
+        if exc.error_count() > MOST_ERRORS:
+            raise RequestValidationError(
+                [{"type": "too_many_errors", "loc": ("body",)}]) from None
         raise RequestValidationError([
             _quiet({**e, "loc": ("body", *e["loc"])})
             for e in exc.errors(include_url=False, include_context=False, include_input=False)

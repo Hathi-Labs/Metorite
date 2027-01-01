@@ -57,6 +57,7 @@ import {
   needsKey,
   readFeed,
 } from "./needs";
+import { readChatAsk } from "./chatAsk";
 import { shellChatOn } from "./chatFlag";
 import { ACT_HOLD_MS } from "./needsActs";
 import { productName } from "@/lib/brand";
@@ -161,6 +162,16 @@ export interface FeedCard {
    * `DraftPreview`, and its one act opens the draft. Absent: no draft.
    */
   draft?: string;
+  /**
+   * WAIT-2 (`chatAsk.ts`): the question of a waiting chat, which a model wrote,
+   * and the name of the chat. Draw the question with `cardTitle` only.
+   */
+  ask?: string;
+  chat?: string;
+  /** NDG-4 (`itemChat.ts`): the card has the act "Open chat". Sent only while `ITEM_CHAT_ORGS` holds the org. */
+  openChat?: true;
+  /** NDG-4: the id of the first message of the item's chat, so that chat finds its card. */
+  chatRow?: string;
 }
 
 /**
@@ -361,6 +372,8 @@ const CARD_STATES = new Set(["new", "seen", "later"]);
 
 /** The patterns of the gateway's POST contract (§6.8). */
 export const STATE_FP = /^[0-9a-f]{8,64}$/;
+/** The id of the first message of the chat of an item (`item_chat.item_message_id`). */
+export const ITEM_ROW = /^item-[0-9a-f]{32}$/;
 export const SIGNAL_ID = /^[a-z_]+:[^\s]{1,200}$/;
 
 /**
@@ -417,6 +430,16 @@ function readCard(raw: unknown): FeedCard | null {
     ...readState(c),
     ...readWhy(c.why_seen),
     ...readDraft(c),
+    ...readDoors(c),
+    ...readChatAsk(c),
+  };
+}
+
+/** NDG-4: the marks of the item chat (`item_chat.with_doors`). Only the exact shapes count. */
+function readDoors(c: Record<string, unknown>): Pick<FeedCard, "openChat" | "chatRow"> {
+  return {
+    ...(c.open_chat === true ? { openChat: true as const } : {}),
+    ...(typeof c.chat_row === "string" && ITEM_ROW.test(c.chat_row) ? { chatRow: c.chat_row } : {}),
   };
 }
 
@@ -1309,6 +1332,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
+  // WN-6: an admin invited me to link WhatsApp.
+  whatsapp_invite: "Invited to WhatsApp",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
   // BRAIN-11: a Studio record that is past its due time and waits on me.
@@ -1358,8 +1383,11 @@ export function stateMark(card: Pick<FeedCard, "updated" | "still_open">): strin
  * why line of a task due today says "Due today.", so the state stays out, and
  * the row does not say it twice (RX-5).
  */
-export function sourceLine(card: Pick<FeedCard, "app" | "kind">): string {
+export function sourceLine(card: Pick<FeedCard, "app" | "kind" | "chat">): string {
   const app = FEED_APP_NAMES[card.app as FeedApp] ?? card.app;
+  // WAIT-2: the name of the chat says more than the fixed state, and the line
+  // of a phone has room for one of them.
+  if (card.chat) return `${app} · ${card.chat}`;
   const state = card.kind === "due_today" ? null : FEED_KIND_LABELS[card.kind];
   return state ? `${app} · ${state}` : app;
 }
@@ -1500,6 +1528,15 @@ export function handledClaim(
     feedFailedLines(answer.sources, answer.source_apps).length === 0 &&
     answer.capped.length === 0
   );
+}
+
+/** Open the one chat of a My Day item (NDG-4). The rules of the answer are in `itemChat.ts`. */
+export function askOpenChat(signalId: string, ask: typeof fetch = fetch): Promise<Response> {
+  return ask("/api/shell/feed/open-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ signal_id: signalId }),
+  });
 }
 
 /** Ask where the item of a WhatsApp link is (WN-4). The rules of the answer

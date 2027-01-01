@@ -497,8 +497,12 @@ export interface WaStatus {
   last_message_at: string | null;
   pairing_by_other: boolean;
   holes: { count: number; oldest_from: string | null; shown: Hole[] };
+  /** How many photos and files the number brought to all groups. Absent with none. */
+  live_files?: number;
   qr?: string;
   qr_expires_at?: string | null;
+  /** WN-10: the number also writes to the team. Absent when the company has no such switch. */
+  team?: boolean;
 }
 
 /**
@@ -513,6 +517,8 @@ export interface WaGroup {
   linked: boolean;
   file_channel_id: string | null;
   kept_channel_id?: string | null;
+  /** How many photos and files an Unlink deletes. Absent with none. */
+  live_files?: number;
 }
 
 /** What the admin picked for one group. */
@@ -551,11 +557,12 @@ export async function cancelWhatsApp(): Promise<WaStatus> {
   )) as WaStatus;
 }
 
-export async function readWhatsAppGroups(signal?: AbortSignal): Promise<WaGroup[]> {
+/** The groups of the number, and `files_on`: the flag of the files, as the server says it now. */
+export async function readWhatsAppGroups(signal?: AbortSignal): Promise<{ groups: WaGroup[]; filesOn: boolean }> {
   const body = (await send(() =>
     fetch("/api/team-chats/whatsapp/groups", { cache: "no-store", signal }),
-  )) as { groups?: WaGroup[] };
-  return body.groups ?? [];
+  )) as { groups?: WaGroup[]; files_on?: boolean };
+  return { groups: body.groups ?? [], filesOn: body.files_on === true };
 }
 
 export async function linkWhatsAppGroup(link: WaLink): Promise<{ chat: TeamChat; joined: boolean }> {
@@ -578,6 +585,18 @@ export async function unlinkWhatsAppGroup(groupId: string): Promise<void> {
       cache: "no-store",
     }),
   );
+}
+
+/** Let the number write to the team, or stop it. For "on", the admin ticked the words (WN-10). */
+export async function setWhatsAppTeam(on: boolean): Promise<WaStatus> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp/team", {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify(on ? { on, risk_read: true } : { on }),
+      cache: "no-store",
+    }),
+  )) as WaStatus;
 }
 
 /** Log the number out. The messages that are here stay. */
@@ -613,12 +632,15 @@ export interface AnswerSettings {
   choices: AnswerChoices;
   details: Record<string, { key: string; label: string }[]>;
   paused: { group: boolean; company: boolean };
+  /** If a person may ask Mira for a task here. Null when the company has no cards. */
+  tasks: boolean | null;
 }
 
 export interface AnswerSave {
   on: boolean;
   team: string;
   share: AnswerShare;
+  tasks: boolean | null;
   seen: string | null;
   notice_confirmed: boolean;
 }

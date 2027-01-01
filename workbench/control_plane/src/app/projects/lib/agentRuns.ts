@@ -141,6 +141,8 @@ export interface AgentActivity {
     withdraws?: string | null;
     /** FORGE-6b. The server wrote this prompt, and not a person. */
     system?: boolean | null;
+    /** The fixed text of Resume. A person pressed it, and nobody typed it. */
+    resume?: boolean | null;
     /** SW-24. On a `response`: the note of an agent that stops. */
     handoff?: {
       done?: string | null;
@@ -248,6 +250,8 @@ export interface AgentRun {
   may_end?: boolean;
   /** Task 7383. An agent took this start, and it wrote nothing yet. On the same read as `may_end`. */
   agent_has_it?: boolean;
+  /** Task 7417. The machine refused this start, and that is final. The key is there only then. */
+  start_refused?: true;
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;
@@ -523,6 +527,7 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   // FORGE-4c-3: only the read of a start has it, so an old answer never stays.
   if (!("may_end" in fresh)) delete next.may_end;
   if (!("agent_has_it" in fresh)) delete next.agent_has_it;
+  if (!("start_refused" in fresh)) delete next.start_refused;
   if (!("steers" in fresh)) delete next.steers;
   return next;
 }
@@ -893,6 +898,8 @@ export interface AgentPillFacts {
    * that no agent read the answer. The pill may not say that one picks it up.
    */
   silent?: boolean;
+  /** Task 7417. An agent took the start, so the pill may not say that it waits in a queue. */
+  taken?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -1041,6 +1048,9 @@ function pillText(
         title: `${client} ${waitingText(facts.waiting, facts.nowMs)}`,
       };
     case "queued":
+      if (facts.taken === true) {
+        return { text: `${client} has it`, title: "An agent has this task. Its first message is not here yet." };
+      }
       return {
         text: `Queued for ${client}`,
         title: `${client} starts this session at its next start`,

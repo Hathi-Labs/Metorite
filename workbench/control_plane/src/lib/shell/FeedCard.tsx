@@ -126,11 +126,13 @@ import {
   runMenuAct,
   stateItem,
 } from "./feedState";
+import { isOpenChatAct, OPEN_CHAT_ICON, OPEN_CHAT_LABEL, openItemChat, plainPress, useChatOpens } from "./itemChat";
 import { runAskAgain } from "./feedAskAgain";
 import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
 
 import { aiRowsBeside } from "./aiWaiting";
+import { cardTitle } from "./chatAsk";
 import { AiWaitingGroup } from "./AiWaitingCard";
 import { CardError, HomeCard, rowMover } from "./HomeCard";
 import { emptyNeedsLine } from "./myDay";
@@ -731,6 +733,12 @@ export function FeedColumn({
   const followUps = foldFollowUps<Card, RefreshGroup<Card>>(top.groups, followUpsOpen);
   const drawn = followUps.groups;
   const cutTop = top.hidden;
+  // WAIT-2: a card that the All list cuts ("See all", or "Show more" past
+  // FEED_SHOWN) takes no row, so the question of its chat stays in view. The
+  // tabs still count it once, as the card. A tab other than All cuts nothing.
+  const cut = new Set(filtered ? [] : fullGroups.flatMap((g) => g.cards.map((c) => c.signal_id)));
+  for (const g of top.groups) for (const c of g.cards) cut.delete(c.signal_id);
+  const aiShown = cut.size === 0 ? ai : aiRowsBeside(aiRuns, feed, { get: (id) => (cut.has(id) ? undefined : view.visit?.place.get(id)) });
   const tabBar =
     tabs.length > 0 ? (
       // One line on a phone (task 1898): the tabs scroll sideways inside the
@@ -754,6 +762,7 @@ export function FeedColumn({
   const capped = feed.answer?.capped ?? [];
   const handled = feed.answer?.handled ?? [];
   const columnRef = useSeenObserver(feed, feed.answer !== undefined);
+  const toast = useToast();
 
   const drawCard = (card: Card, inOverdue = false) => (
     <div key={card.signal_id} data-feed-seen={sendable(card) ? card.signal_id : undefined}>
@@ -765,6 +774,7 @@ export function FeedColumn({
         error={feed.menuErrors[card.signal_id] ?? card.acts.flatMap(actRows).map((r) => feed.errors[r]).find(Boolean)}
         onAct={(a, from) => feed.act(card, a, from)}
         onMenu={(choice) => feed.menu(card, choice)}
+        onOpenChat={() => void openItemChat(card.signal_id, { toast: (spec) => void toast.show(spec) })}
         renderExpand={(c, close) => (isAgentQuestionsCard(c) ? <QuestionsInCard onChanged={feed.refresh} onClose={close} /> : null)}
         layout="row"
       />
@@ -787,7 +797,7 @@ export function FeedColumn({
   } else {
     body = (
       <div className="flex flex-col gap-5">
-        {ai.length > 0 && (active === ALL_TAB || active === AI_TAB) ? <AiWaitingGroup rows={ai} /> : null}
+        {aiShown.length > 0 && (active === ALL_TAB || active === AI_TAB) ? <AiWaitingGroup rows={aiShown} /> : null}
         {fresh > 0 ? (
           // §7 rule 4: a new card never moves the cards under the pointer.
           // It waits here, and enters on a click or on the next visit.
@@ -1091,13 +1101,19 @@ export function phoneMenuItems(
   expandHere: (act: FeedAct) => boolean = () => false,
   /** LOOP-4b. Open "Why am I seeing this". It joins the card's own menu. */
   onWhy?: () => void,
+  /** NDG-4. "Open chat" of the item. It takes the place of a link act with the same job. */
+  onOpenChat?: () => void,
 ): CtxItem[] {
   const items: CtxItem[] = acts.map((a) => ({
     kind: "item",
     label: a.label,
     icon: themedIcon(a.way === "tap" ? tapIcon(a) : "ArrowRight"),
-    onSelect: () => (a.way === "tap" || expandHere(a) ? onAct(a) : go(a.href ?? card.href)),
+    onSelect: () =>
+      onOpenChat && isOpenChatAct(a) ? onOpenChat() : a.way === "tap" || expandHere(a) ? onAct(a) : go(a.href ?? card.href),
   }));
+  if (onOpenChat && !acts.some(isOpenChatAct)) {
+    items.push({ kind: "item", label: OPEN_CHAT_LABEL, icon: themedIcon(OPEN_CHAT_ICON), onSelect: onOpenChat });
+  }
   const menu = onMenu ? cardMenuItems(onMenu, onWhy) : [];
   return items.length > 0 && menu.length > 0 ? [...items, { kind: "sep" }, ...menu] : [...items, ...menu];
 }
@@ -1117,6 +1133,7 @@ function PhoneRowMenu({
   onMenu,
   expandHere,
   onWhy,
+  onOpenChat,
   onClose,
 }: {
   x: number;
@@ -1127,6 +1144,7 @@ function PhoneRowMenu({
   onMenu?: (choice: MenuChoice) => void;
   expandHere?: (act: FeedAct) => boolean;
   onWhy?: () => void;
+  onOpenChat?: () => void;
   onClose: () => void;
 }) {
   const go = useMyDayGo();
@@ -1135,7 +1153,7 @@ function PhoneRowMenu({
       x={x}
       y={y}
       autoFocus
-      items={phoneMenuItems(card, acts, onAct, go, onMenu, expandHere, onWhy)}
+      items={phoneMenuItems(card, acts, onAct, go, onMenu, expandHere, onWhy, onOpenChat)}
       onClose={onClose}
     />
   );
@@ -1157,6 +1175,7 @@ export function FeedCard({
   error,
   onAct,
   onMenu,
+  onOpenChat,
   layout = "card",
   renderExpand,
   groupedState = false,
@@ -1176,6 +1195,8 @@ export function FeedCard({
   onAct: (act: FeedAct, from: HTMLElement) => void;
   /** A menu act. With none, the card draws no menu. */
   onMenu?: (choice: MenuChoice) => void;
+  /** NDG-4: open the chat of the item. The row draws the act only for a card with `openChat`. */
+  onOpenChat?: () => void;
   /**
    * `card` is the framed card. `row` is a dense row inside its group's one
    * surface (owner, 2026-11-01): the app's icon, the headline as the door,
@@ -1192,6 +1213,7 @@ export function FeedCard({
   // Which "···" opened the menu: the phone's holds the row's acts too.
   const [menuPhone, setMenuPhone] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
+  const chatOpensNow = useChatOpens(card.signal_id);
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef<HTMLElement | null>(null);
   // A card that leaves with its list open (the last answer) must not drop
@@ -1209,6 +1231,8 @@ export function FeedCard({
   const expandHere = (a: FeedAct) => !!renderExpand && isExpandAct(card, a);
   const expandedId = `feed-expand-${safeId(card.signal_id)}`;
   const time = nowMs === null ? "" : cardTime(card, nowMs);
+  // WAIT-2: a waiting chat shows its question, in quotes (`chatAsk.ts`).
+  const title = cardTitle(card);
   const acts = drawnActs(card).filter((a) => !marked || !actSpent(a, marked));
   const mark = stateMark(card);
   const withMenu = !!onMenu && sendable(card);
@@ -1292,7 +1316,7 @@ export function FeedCard({
           variant="ghost"
           size="icon-xs"
           icon="MoreHorizontal"
-          aria-label={`More for ${card.title}`}
+          aria-label={`More for ${title}`}
           aria-haspopup="menu"
           aria-expanded={menuAt !== null}
           data-feed-menu=""
@@ -1312,7 +1336,8 @@ export function FeedCard({
     // An overdue row says its date in the why line, and its group is red.
     const showTime = time && card.kind !== "overdue";
     // ORG-USAGE-4c: a kind in FEED_KIND_ROWS can let the meta line wrap in full.
-    const whyAll = feedKindRow(card.kind).whyLines === "all";
+    // WAIT-2: so does a chat card, or a phone cuts the ask time after the name.
+    const whyAll = feedKindRow(card.kind).whyLines === "all" || !!card.chat;
     // A phone, below `sm` (owner, 2026-11-06, task 1898). The acts took the
     // row, and a title kept one to twelve letters. So the text takes the row
     // there: the title gets two lines, and the time joins the meta line. A
@@ -1327,7 +1352,11 @@ export function FeedCard({
     // below the text. The title then keeps its width.
     const named = !!quick && isAskAgainAct(quick);
     const phoneActs = quick ? acts.slice(1) : acts;
-    const phoneMenu = phoneActs.length > 0 || withMenu;
+    // NDG-4. A chat question holds its own "Open chat" link, so the same act
+    // opens in place there, and the row draws no second one.
+    const openChat = card.openChat ? onOpenChat : undefined;
+    const ownDoor = acts.some(isOpenChatAct);
+    const phoneMenu = phoneActs.length > 0 || withMenu || !!openChat;
     const openMenu = (e: React.MouseEvent<HTMLElement>, phone: boolean) => {
       opener.current = e.currentTarget;
       const r = e.currentTarget.getBoundingClientRect();
@@ -1356,10 +1385,10 @@ export function FeedCard({
               // letter of line 2 ("pricing" read "oricing"). So the radius
               // is 0 there.
               <Button href={card.href} variant="text" size="none" layout="block" className="min-w-0 text-left text-foreground underline-offset-2 hover:underline max-sm:line-clamp-2 max-sm:break-words max-sm:[--button-radius:0px] sm:truncate">
-                {card.title}
+                {title}
               </Button>
             ) : (
-              <span data-ux="member" className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{card.title}</span>
+              <span data-ux="member" className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{title}</span>
             )}
             {card.state === "new" ? (
               <span role="img" aria-label="New" data-feed-new="" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
@@ -1370,7 +1399,7 @@ export function FeedCard({
             data-feed-source=""
             data-feed-why-lines={whyAll ? "all" : "1"}
           >
-            {groupedState ? (FEED_APP_NAMES[card.app as FeedApp] ?? card.app) : sourceLine(card)}
+            {groupedState && !card.chat ? (FEED_APP_NAMES[card.app as FeedApp] ?? card.app) : sourceLine(card)}
             {mark ? (
               <>
                 {" · "}
@@ -1403,7 +1432,7 @@ export function FeedCard({
                 data-row-act=""
                 data-feed-quick-act=""
                 data-leaves-card={actLeavesCard(card, quick) ? "" : undefined}
-                aria-label={`${quick.label}: ${card.title}`}
+                aria-label={`${quick.label}: ${title}`}
                 onClick={(e) => { if (!isSecondPress(e)) onAct(quick, e.currentTarget); }}
               >
                 {named ? quick.label : null}
@@ -1414,9 +1443,10 @@ export function FeedCard({
                 variant="ghost"
                 size="icon-sm"
                 icon="MoreHorizontal"
-                aria-label={`More for ${card.title}`}
+                aria-label={`More for ${title}`}
                 aria-haspopup="menu"
                 aria-expanded={menuAt !== null && menuPhone}
+                loading={chatOpensNow}
                 data-feed-phone-menu=""
                 onClick={(e) => openMenu(e, true)}
               />
@@ -1437,7 +1467,7 @@ export function FeedCard({
                   data-feed-act={i}
                   data-row-act=""
                   data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
-                  aria-label={`${a.label}: ${card.title}`}
+                  aria-label={`${a.label}: ${title}`}
                   onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
                 >
                   {a.label}
@@ -1452,7 +1482,7 @@ export function FeedCard({
                   data-feed-expand=""
                   aria-expanded={expanded}
                   aria-controls={expandedId}
-                  aria-label={`${a.label}: ${card.title}`}
+                  aria-label={`${a.label}: ${title}`}
                   onClick={(e) => {
                 toggle.current = e.currentTarget;
                 setExpanded((v) => !v);
@@ -1468,6 +1498,8 @@ export function FeedCard({
                   size="sm"
                   data-feed-act={i}
                   data-feed-open=""
+                  loading={chatOpensNow && isOpenChatAct(a)}
+                  onClick={openChat && isOpenChatAct(a) ? (e) => { if (plainPress(e)) { e.preventDefault(); openChat(); } } : undefined}
                 >
                   {a.label}
                 </Button>
@@ -1475,13 +1507,28 @@ export function FeedCard({
             )}
           </div>
         ) : null}
+        {openChat && !ownDoor ? (
+          // An icon, so the title keeps its width beside two worded acts.
+          <span className="hidden shrink-0 sm:flex">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              icon={OPEN_CHAT_ICON}
+              title={OPEN_CHAT_LABEL}
+              aria-label={`${OPEN_CHAT_LABEL}: ${title}`}
+              loading={chatOpensNow}
+              data-feed-open-chat=""
+              onClick={openChat}
+            />
+          </span>
+        ) : null}
         {withMenu ? (
           <span className="hidden shrink-0 sm:flex">
             <Button
               variant="ghost"
               size="icon-xs"
               icon="MoreHorizontal"
-              aria-label={`More for ${card.title}`}
+              aria-label={`More for ${title}`}
               aria-haspopup="menu"
               aria-expanded={menuAt !== null && !menuPhone}
               data-feed-menu=""
@@ -1502,6 +1549,7 @@ export function FeedCard({
             expandHere={expandHere}
             onMenu={withMenu ? onMenu : undefined}
             onWhy={onWhy}
+            onOpenChat={openChat}
             onClose={closeMenu}
           />
         ) : null}
@@ -1521,7 +1569,7 @@ export function FeedCard({
   }
   return (
     <HomeCard
-      title={card.title}
+      title={title}
       titleHref={card.href || undefined}
       eyebrow={eyebrow}
       testId={`feed-card-${safeId(card.signal_id)}`}
@@ -1551,7 +1599,7 @@ export function FeedCard({
                 data-feed-act={i}
                 data-row-act=""
                 data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
-                aria-label={`${a.label}: ${card.title}`}
+                aria-label={`${a.label}: ${title}`}
                 onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
               >
                 {a.label}
@@ -1566,7 +1614,7 @@ export function FeedCard({
                 data-feed-expand=""
                 aria-expanded={expanded}
                 aria-controls={expandedId}
-                aria-label={`${a.label}: ${card.title}`}
+                aria-label={`${a.label}: ${title}`}
                 onClick={(e) => {
                 toggle.current = e.currentTarget;
                 setExpanded((v) => !v);

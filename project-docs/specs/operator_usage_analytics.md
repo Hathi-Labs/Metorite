@@ -495,15 +495,19 @@ evidence for a forget.
   sign-in (`cc/auth.py`). An unknown slug and a slug of another box get the same
   404, `no such organization`.
 - **A body has 10 MiB at most, and a person 500 rows.** The Console checks the key
-  first. Then it counts the bytes while they arrive, and stops with 422 before the
-  parse. The parse runs in a thread, because the process also carries the AI streams.
+  first. Then it counts the bytes while they arrive, and stops before the parse. The
+  parse runs in a thread, because the process also carries the AI streams.
   An object with more than 20 fields stops the parse. Such a body of 9 MB stops the
   other calls of the process for about 0.3 s. It needs the key of a box, so we
   accept that.
+- **A refusal of the size is a 413 or a 422, and a box reads both in the same way.** A
+  push above 10 MiB gets the 422 of the door. The limits of the Console itself
+  (`body_limit.py`) give a 413. No correct report comes near them.
+- **A 408 means that the body came too slowly.** The box sends it again.
 - **A call waits 8 s at most for a lock.** Then it gets 503. The box gives up at 10 s.
 - **`not_measured`: true or false, and false when absent.** The box sends it with
-  `people: []` after a 422 for a batch of that day. The Console then removes the mark
-  of the day. The mark stays when the day has a total, because somebody was accepted.
+  `people: []` after a 413 or a 422 for a batch of that day. The Console then removes
+  the mark of the day. The mark stays when the day has a total, because somebody was accepted.
   With people it gets 422.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request. An org whose own slug is the alias of another org sends
@@ -653,8 +657,9 @@ in `_lifespan` (`cc/main.py`), beside `_tier_change_sweeper`.
 
 ### 5.5 The push of the health totals (USG-6)
 
-**The door:** `POST /registry/usage/health`. The key, the placement, the body limit,
-the lock, the deadline and the 35 days are those of §5.3.
+**The door:** `POST /registry/usage/health`. The key, the placement, the lock, the
+deadline and the 35 days are those of §5.3. A body has 1 MiB at most, the default of
+`body_limit.py`, and a longer one gets a 413.
 
 - The body is `{org_slug, day, measured, rows}`. A row is `{kind, key, module,
   department, count, makers}`. Each level has `extra: forbid`.

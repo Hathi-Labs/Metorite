@@ -38,6 +38,7 @@ import {
 } from "@/lib/shell/shellNav";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useMyUsageEnabled } from "@/lib/useMyUsage";
+import { useNotificationSettingsEnabled } from "@/lib/notificationSettings";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { latestShell, openOnOf, saveShellPrefs, useAppHomeOn, useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
 import { readLastRoutes, routeToKeep, writeLastRoute, type LastRoutes } from "@/lib/shell/lastRoute";
@@ -45,6 +46,7 @@ import { EMPTY_SHELL, starBase, toggleStar } from "@/lib/shell/presets";
 import { foldHeading, isFolded, readFolds, writeFolds, type Folds } from "@/lib/shell/sidebarFolds";
 import { needsLabel, needsSuffix, rowMeta, rowName } from "@/lib/shell/navNeeds";
 import { useNavNeeds } from "@/lib/shell/useNavNeeds";
+import { under, usePauseMenu } from "@/lib/shell/NudgePause";
 import { useMyDayCount } from "@/lib/shell/myDayCount";
 import { chatScope } from "@/lib/sessions";
 import { ContextMenu } from "@/components/ContextMenu";
@@ -140,6 +142,7 @@ export default function Sidebar() {
   const agents = useAgentGuidanceEnabled();
   // ORG-USAGE-3a: "Your usage", only on a 200 of the own read.
   const usage = useMyUsageEnabled();
+  const notifications = useNotificationSettingsEnabled();
   // "Home", or "My Day" with that flag on (NS-3). Read once, as above.
   // ⚠️ Read in `useState`, as `shellNavOn` is: with the dev-only
   // `localStorage` override the server and the browser can disagree, and
@@ -676,7 +679,7 @@ export default function Sidebar() {
           collapsed={collapsed}
           accounts={accounts}
           reload={reloadAccounts}
-          you={shellNav ? accountLinks(sections, { assistant, agents, usage }) : undefined}
+          you={shellNav ? accountLinks(sections, { assistant, agents, usage, notifications }) : undefined}
         />
       )}
       {!barOn && !shellNav && !accounts.enabled && !collapsed && (
@@ -870,6 +873,10 @@ function RailPeekLabel({ children, weight = "font-medium" }: { children: ReactNo
  * left-hand side sidebar so that we can access the full-screen mode"). It
  * opens the full chat, where the conversations live. The Ask bar opens the
  * chat beside the page. Its badge is the count of live runs.
+ *
+ * NDG-6 (`proactive_reach.md` §19.4): its menu pauses the nudges. It opens on a
+ * right-click and on the "···" of the row, as the menu of an app row does. Until
+ * the server says that the org has the pause, the row has no menu.
  */
 function ChatRow({
   collapsed,
@@ -885,22 +892,33 @@ function ChatRow({
   const rowLabel = running > 0 ? `Chat, ${running} running` : "Chat";
   // Skin only (AROH-11b): the Aroh active tone on the open row.
   const arohOpen = active && arohLook();
-  return (
+  const pause = usePauseMenu();
+  const hasMenu = pause.available;
+  const tone = arohOpen
+    ? AROH_ACTIVE_ROW
+    : active
+      ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
+      : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground";
+  // With a menu, the ROW carries the tone, so the "···" sits on the same tint.
+  const rowMenu = hasMenu && !collapsed;
+  const link = (
     <Link
       href={CHAT_PANE_HREF}
       onClick={onNavigate}
+      onContextMenu={
+        hasMenu
+          ? (e) => {
+              e.preventDefault();
+              pause.open({ x: e.clientX, y: e.clientY, keyboard: false, trigger: e.currentTarget });
+            }
+          : undefined
+      }
       aria-label={rowLabel}
       aria-current={arohOpen ? "page" : undefined}
       title={collapsed ? rowLabel : undefined}
       data-nav-chat=""
       data-rail-row={collapsed ? "" : undefined}
-      className={`rounded-lg glass:rounded-row tech-transition ${
-        arohOpen
-          ? AROH_ACTIVE_ROW
-          : active
-            ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
-            : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-      } ${collapsed ? "relative flex items-center justify-center p-2.5" : arohOpen ? "flex items-center gap-2.5 px-3 py-2 text-sm" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
+      className={`rounded-lg glass:rounded-row tech-transition ${rowMenu ? "min-w-0 flex-1" : tone} ${collapsed ? "relative flex items-center justify-center p-2.5" : arohOpen ? "flex items-center gap-2.5 px-3 py-2 text-sm" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
     >
       <Icon name="Sparkles" size={collapsed ? 18 : 16} className={arohOpen ? `shrink-0 ${AROH_ACTIVE_ICON}` : "shrink-0 glass:text-muted-foreground"} />
       {collapsed ? (
@@ -922,13 +940,39 @@ function ChatRow({
         ) : (
           // The count alone, as the Needs you pill has it (owner, 2026-11-01:
           // "2 running" wrapped). The dot says it runs, the label says how many.
-          <span className="ml-auto inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-success/15 px-1.5 text-[11px] font-semibold tabular-nums text-success glass:text-caption">
+          <span className={`${rowMenu ? "rail-row-meta " : ""}ml-auto inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-success/15 px-1.5 text-[11px] font-semibold tabular-nums text-success glass:text-caption`}>
             <RunningDot />
             {running}
           </span>
         )
       ) : null}
     </Link>
+  );
+  if (!rowMenu) return <>{link}{pause.menu}</>;
+  return (
+    // The row of an app with a "···" (`RailRow` idiom in globals.css).
+    <div
+      className={`group relative flex items-center rounded-lg glass:rounded-row tech-transition ${tone}`}
+      data-has-actions=""
+      data-pinned={pause.menu ? "" : undefined}
+    >
+      {link}
+      <span className="reveal-on-hover rail-row-actions flex shrink-0 items-center">
+        <span className="flex items-center pr-1.5">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            icon="MoreHorizontal"
+            aria-label="More for Chat"
+            aria-haspopup="menu"
+            title="More"
+            data-chat-row-more=""
+            onClick={(e) => pause.open(under(e.currentTarget, e.detail === 0))}
+          />
+        </span>
+      </span>
+      {pause.menu}
+    </div>
   );
 }
 

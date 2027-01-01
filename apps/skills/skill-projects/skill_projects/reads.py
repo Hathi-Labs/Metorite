@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common.paging import bounds, page_line
 
 from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_of
+from skill_projects.milestone_report import plan_lines
 from skill_projects.milestone_word import milestone_words, type_word
 from skill_projects.priority import change_view, level_detail, level_fact
 
@@ -2628,7 +2629,7 @@ ATTENTION_DIGEST_RUNS = 10
 #: either write yet (`resume_agent_run` and `release_agent_run` are PLANNED).
 ATTENTION_ACTIONS = {
     "resume": (
-        "Resume (asks the same agent client to continue, and the run keeps the task)"
+        "Resume (asks an agent to continue, and an agent run keeps the task)"
         " or Close the run (frees the task for anyone)"
     ),
     "close_run": "Close the run (frees the task for anyone, and the task moves to its lane)",
@@ -3119,6 +3120,8 @@ async def report_render(report_id: str) -> str:
 
 #: Section name → (the list key, the label key per row, the scalar keys).
 _REPORT_SECTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    # EM-13a. `milestone_report.plan_lines` prints the whole section.
+    "milestones": ("milestones", "title", ("total", "met", "hidden")),
     "finished": ("projects", "name", ("total_completed", "total_cancelled", "median_hours")),
     "throughput": ("series", "week_start", ("completed", "cancelled", "median_hours", "measured")),
     # `people_total`: the route cuts the rows to 20, so the count says how
@@ -3636,6 +3639,8 @@ def _section_extras(name: str, section: dict[str, Any]) -> tuple[list[str], list
 
 def _report_section(name: str, section: dict[str, Any]) -> list[str]:
     """One report section as lines: its totals, then one line per row."""
+    if name == "milestones":
+        return plan_lines(section)
     list_key, label_key, scalar_keys = _REPORT_SECTIONS.get(
         name,
         ("rows", "name", tuple(k for k, v in section.items() if not isinstance(v, (dict, list)))),

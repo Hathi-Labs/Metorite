@@ -96,7 +96,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 from starlette.types import Message, Scope
 
@@ -110,6 +109,7 @@ from customer_console import (
     deployment_keys,
     feed,
     key_check,
+    key_first,
     operator_activity,
     operator_breakglass,
     operator_code,
@@ -126,6 +126,7 @@ from customer_console import (
     provider_balance,
     provider_keys,
     provider_registry,
+    short_errors,
     store,
     try_media,
     usage_days,
@@ -162,6 +163,7 @@ from customer_console.auth import (
     check_session_org,
     require_operator,
 )
+from customer_console.body_limit import BodyLimit, read_at_most
 from customer_console.credit_check import check_credits
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
@@ -450,6 +452,13 @@ app = FastAPI(
     version="0.1.0",
     lifespan=_lifespan,
 )
+
+# The limit on each request body. It acts before a route reads or checks a call.
+app.add_middleware(BodyLimit)
+# A 422 lists few errors and repeats no large input. Set it before the first route.
+# The sign-in check runs before the body is read.
+app.router.route_class = key_first.KeyFirst
+app.add_exception_handler(RequestValidationError, short_errors.answer)
 
 
 # ── The organization-slug vocabulary ────────────────────────────────────────
@@ -1504,7 +1513,8 @@ class CompletionRequest(BaseModel):
     #: unchanged. It is NOT a coercion: an explicit task that has no
     #: binding still 400s rather than falling back here.
     task: str = "chat"
-    messages: list[dict[str, Any]]
+    #: ``fail_fast``: the first wrong message ends the check.
+    messages: Annotated[list[dict[str, Any]], Field(fail_fast=True)]
     #: The caller's own correlation id. Stored as `client_ref`, trusted for
     #: NOTHING — it used to be the metering idempotency key, which let a caller
     #: suppress their own meter by reusing one value forever (verification F2).
@@ -2465,8 +2475,9 @@ class _PasskeySigninRoute(APIRoute):
     FastAPI repeats the input, and the error line of SQLAlchemy holds each
     parameter. Here that is an address, a code or a flow id.
 
-    A stranger can call it, so it reads at most :attr:`body_bytes`. A longer
-    body, and a body that no parser takes, get the same 422.
+    A stranger can call it, so it reads at most :attr:`body_bytes`. A
+    longer body, and a body that no parser takes, get the same 422. A declared
+    length over the default of ``body_limit`` gets its 413 first, on or off.
     """
 
     body_bytes = SIGNIN_BODY_BYTES
@@ -2483,7 +2494,7 @@ class _PasskeySigninRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
-            body = await _small_body(request, self.body_bytes)
+            body = await read_at_most(request, self.body_bytes)
             if body is None:
                 # The server then stops reading the rest of it.
                 refusal.headers["Connection"] = "close"
@@ -2536,23 +2547,6 @@ class _PasskeyStaffRoute(_PasskeySigninRoute):
             return await inner(request)
 
         return handler
-
-
-async def _small_body(request: Request, limit: int) -> bytes | None:
-    """The body, or ``None`` when it is too long or the caller went away. It stops
-    at the limit, so a long body never fills the memory."""
-    said = request.headers.get("content-length", "")
-    if said.isdecimal() and (len(said) > 9 or int(said) > limit):
-        return None
-    body = bytearray()
-    try:
-        async for part in request.stream():
-            body += part
-            if len(body) > limit:
-                return None
-    except ClientDisconnect:
-        return None
-    return bytes(body)
 
 
 def _signin_config() -> operator_passkey_config.SigninConfig:
@@ -15524,7 +15518,7 @@ class EmbeddingRequest(BaseModel):
     model: str = Field(min_length=1)
     #: One text, or a list of them. Each one is at least one character,
     #: because an empty text buys a vendor refusal for the whole batch.
-    input: str | list[str]
+    input: str | Annotated[list[str], Field(fail_fast=True)]
     #: The caller's own correlation id, trusted for nothing.
     client_ref: str | None = None
 
@@ -18305,8 +18299,8 @@ def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
 
 
 def _usage_body(model: type[BaseModel]) -> Any:
-    """The body of a usage door. 🔴 The key first, then the bytes: a caller with no
-    key makes the process read and parse nothing."""
+    """The body of a usage door. 🔴 The key first, then the bytes: no body of a caller
+    with no key is kept or parsed."""
     async def read(request: Request, caller: ServeReadCaller) -> BaseModel:
         _box_only(caller)
         return await usage_days.read_body(request, model)

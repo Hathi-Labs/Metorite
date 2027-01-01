@@ -45,6 +45,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}/install/roles``     the roles of one install, what each role
                                          opens and who gets it (SHARE-1g-1)
 ``PUT /packages/{id}/install/roles``     set the role map of one install
+``POST .../install/roles/check``         what one change of the roles does, before
+                                         it happens (WS-STU SHARE-1c-3a)
 ``GET /packages/{id}/audience``          who can use the app, for its owner only
                                          (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/share/check``      what a share or an unshare does, before
@@ -533,7 +535,7 @@ from acb_common.db import BackgroundSlotTimeout, mark_background, release_backgr
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_fields import NORMAL
-from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
+from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on, connection_reads_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
@@ -556,6 +558,7 @@ from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import (
     audience,
     promotion,
+    role_check,
     role_facts,
     share_check,
     studio_app,
@@ -572,6 +575,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
     account_approvals,
+    account_queue,
     app_exports,
     app_index,
     data_backups,
@@ -1515,10 +1519,15 @@ async def get_package(
     that the member sees (``package_host/viewer.py``), while
     ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
     ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
-    member may do on each object."""
+    member may do on each object.
+
+    CONN-1: ``connection_reads`` is True while ``STUDIO_CONNECTION_READS_ORGS``
+    holds the org, and the key is absent for each other org. The page sends the
+    read of a connection only with it, so with the flag off it sends nothing."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
+    opens = {"connection_reads": True} if connection_reads_on(user.organization_id) else {}
     async with _tenant_session() as db:
         package = await store.get_package(db, user.email, pid)
         if package is None:
@@ -1533,16 +1542,17 @@ async def get_package(
             shown = [app.project(o) for o in rows if o.name in names]
             # With the roles flag off, ``can`` is None. The pack of the chat asks the same function.
             can, core = await viewer.rights_of(db, app, user.email, user.organization_id, rows)
-            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
+            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown],
+                    **opens}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
-                return found
+                return {**found, **opens}
         objects = await objects_store.list_objects(db, pid)
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects],
             # STU-MCP S3h: the words of the page for a live field.
             **({"can_edit_live_fields": True}
-               if flags.data_migrate_allowed(user.organization_id) else {})}
+               if flags.data_migrate_allowed(user.organization_id) else {}), **opens}
 
 
 @checks_apart
@@ -4593,15 +4603,17 @@ MAX_ROLES_BODY_BYTES = 96 * 1024
 NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
                   "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
+BAD_ROLE_ACT = "act is give or take. Send one of the two."
+NO_ROLE_KEY = "role is the name of one role of the app, so send a text."
 NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
 BAD_MAP_HASH = ("based_on is the map_hash of the roles that you read: 64 hexadecimal digits. "
                 "Send it, or leave it out.")
 
 
 async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
-                         lock: bool = True) -> tuple[host_store.Install, str, str]:
+                         lock: bool = True) -> tuple[host_store.Install, str, str, store.InstallTarget]:
     """The install at *scope* of the package *pid* that the session member owns,
-    with its scope kind and the scope as the wire names it.
+    with its scope kind, the scope as the wire names it, and the row of the package.
 
     The apps row ``FOR KEY SHARE`` first, then the org lock of
     ``install_at_scope``: the lock order of a publish (``package_host.md``
@@ -4620,7 +4632,7 @@ async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
             raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
-    return found, kind, "private" if kind == "private" else subject
+    return found, kind, "private" if kind == "private" else subject, target
 
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
@@ -4678,7 +4690,7 @@ async def read_install_roles(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
-        install, _kind, name = await _roles_install(db, user, pid, scope, lock=False)
+        install, _kind, name, _target = await _roles_install(db, user, pid, scope, lock=False)
         found = await host_store.read_role_map(db, install_id=install.id)
         if found is None:
             raise _not_found()
@@ -4716,7 +4728,7 @@ async def set_install_roles(
     based_on = (_based_on(body["based_on"] or "", message=BAD_MAP_HASH)
                 if "based_on" in body else None)
     async with _tenant_session() as db:
-        install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
+        install, kind, name, _target = await _roles_install(db, user, pid, body.get("scope"))
         try:
             found, was = await host_store.set_role_map(
                 db, install_id=install.id, role_map=body["role_map"], based_on=based_on)
@@ -4739,6 +4751,46 @@ async def set_install_roles(
         _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
         facts = dict.fromkeys(role_facts.KEYS)
     return _roles_out(found, name, facts)
+
+
+@router.post("/packages/{package_id}/install/roles/check")
+async def check_install_roles(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """What one change of the roles of an install does, before it happens
+    (``ai_studio_rows/SHARE-1c-3a.md``, SHARE-1c-3a).
+
+    The body is ``{"scope": "org", "group:<slug>" or "private", "act": "give" or
+    "take", "role": "<role>", "people": [name, address, team or everyone, ...]}``, at
+    most 10 entries. ``package_host/role_check.py`` holds the answer and its rules.
+    ``role_map`` is the whole map after the act. The caller sends it with
+    ``PUT .../install/roles``, and ``map_hash`` as ``based_on``. ``roles_hash`` is a text
+    only when each entry names one subject.
+
+    The gates and the refusals are those of the PUT. A read: no lock, no write, no
+    audit row, no message and no log line about a person. The answer never repeats an
+    entry. ⚠️ A name is text of another person. A dispatched run gets 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _roles_gate(user, package_id)
+    body = _parse_json(await _raw_body(request, MAX_SHARE_BODY_BYTES))
+    act, role = body.get("act"), body.get("role")
+    if act not in role_check.ACTS:
+        raise _unprocessable(BAD_ROLE_ACT, [{"path": "$.act", "message": BAD_ROLE_ACT}])
+    if not isinstance(role, str) or not role:
+        raise _unprocessable(NO_ROLE_KEY, [{"path": "$.role", "message": NO_ROLE_KEY}])
+    async with _tenant_session() as db:
+        install, _kind, name, target = await _roles_install(
+            db, user, pid, body.get("scope"), lock=False)
+        try:
+            return await role_check.card(
+                db, act=act, role=role, people=body.get("people"), app_id=pid,
+                install=install, scope=name, paused=target.paused,
+                owner=user.email or "", org=user.organization_id)
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────
@@ -5044,6 +5096,22 @@ def _pending_out(found: store.PendingVersion) -> dict[str, Any]:
             "manifest": found.manifest, "manifest_hash": manifest_hash(found.manifest)}
 
 
+async def _with_accounts(db: Any, org: str, rows: list[store.PendingVersion],
+                         can: bool) -> dict[str, Any]:
+    """CONN-2. The rows of the list with the org accounts of each version, and
+    the approved versions whose account waits. Only an org on
+    ``STUDIO_CONNECTION_READS_ORGS`` gets these keys."""
+    needs = await account_queue.needs_of(
+        db, org, [(r.package_id, r.version, r.manifest) for r in rows])
+    waiting, more = await account_queue.waiting(db, org, can_publish=can)
+    return {
+        "approvals": [{**_pending_out(r), "accounts": [
+            n.out() for n in needs.get((r.package_id, r.version), [])]} for r in rows],
+        "account_approvals": [{**_pending_out(r), "accounts": [n.out() for n in found]}
+                              for r, found in waiting],
+        "accounts_truncated": more}
+
+
 @router.post("/packages/{package_id}/versions/{version}/approval", status_code=202)
 async def request_approval(
     package_id: str,
@@ -5086,7 +5154,12 @@ async def list_approvals(
     """The versions of the bound org that wait for the approval for the org
     (J2b-1), oldest first, each with its full manifest. Only a holder of
     ``studio:publish`` reads it, and each other caller gets 403. ``truncated``
-    is True when more rows wait past the page. A read: no audit row."""
+    is True when more rows wait past the page. A read: no audit row.
+
+    CONN-2 (task 7421): while ``STUDIO_CONNECTION_READS_ORGS`` holds the org,
+    each row has ``accounts``: the org connections that the version names, and
+    whose account each one is. ``account_approvals`` holds the approved
+    versions whose account waits (:func:`_with_accounts`)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -5100,7 +5173,10 @@ async def list_approvals(
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
             rows, more = await store.list_pending_versions(db, can_publish=can)
-    return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more}
+            named = (await _with_accounts(db, str(user.organization_id), rows, can)
+                     if connection_reads_on(user.organization_id) else {})
+    return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more,
+            **named}
 
 
 def _review_read_out(found: store.VersionForReview) -> dict[str, Any]:

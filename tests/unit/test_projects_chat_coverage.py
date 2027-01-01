@@ -32,14 +32,12 @@ import skill_projects
 import skill_projects.client as client
 from skill_projects import manifest as m
 
-from tests.unit._projects_agent_fakes import fake_gateway
+from tests.unit._projects_agent_fakes import fake_gateway, served_project_routes
 
 
 def _router_routes() -> set[tuple[str, str]]:
-    from gateway.routes.projects import router
-
     out: set[tuple[str, str]] = set()
-    for route in router.routes:
+    for route in served_project_routes():
         methods = getattr(route, "methods", None) or set()
         path = getattr(route, "path", "")
         for method in methods:

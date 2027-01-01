@@ -19,6 +19,7 @@ import { openAssistant } from "./assistant";
 import { shellChatOn } from "./chatFlag";
 import { feedAppIcon, GROUP_LABELS, tapIcon } from "./feed";
 import { runAskAgain } from "./feedAskAgain";
+import { openItemChat, useChatOpens } from "./itemChat";
 import { newChatRowAct, type NewChatItem, type NewChatItems } from "./newChatItems";
 
 // A finger gets a 44 px row with its reason. From `sm`, one line: the list
@@ -58,7 +59,7 @@ function RowBody({ item }: { item: NewChatItem }) {
           {item.title}
         </span>
         {tip}
-        {/* Each chat question has the same title, so its reason tells two of them apart. */}
+        {/* The reason names the chat of a question, so two of them differ (WAIT-2). */}
         {item.why ? <span className={`block truncate text-xs text-muted-foreground ${item.sessionId ? "" : "sm:hidden"}`}>{item.why}</span> : null}
       </span>
     </>
@@ -70,9 +71,18 @@ function Row({ item, oneAssistant }: { item: NewChatItem; oneAssistant: boolean 
   const before = useContext(PillNavigateContext);
   const shared = { variant: "ghost", size: "none", radius: "keep", layout: ROW_LAYOUT, className: ROW } as const;
   const act = newChatRowAct(item, oneAssistant);
+  const toast = useToast();
+  const opens = useChatOpens(act && "item" in act ? act.item : "");
   if (act && "open" in act) {
     return (
       <Button {...shared} onClick={() => openAssistant({ sessionId: act.open })}>
+        <RowBody item={item} />
+      </Button>
+    );
+  }
+  if (act && "item" in act) {
+    return (
+      <Button {...shared} data-new-chat-open-item="" loading={opens} onClick={() => void openItemChat(act.item, { toast: (spec) => void toast.show(spec) })}>
         <RowBody item={item} />
       </Button>
     );
@@ -101,7 +111,7 @@ function AskAgain({ of: { card, act } }: { of: NonNullable<NewChatItem["askAgain
       icon={tapIcon(act)}
       className="mr-1 shrink-0"
       data-new-chat-ask-again=""
-      aria-label={`${act.label}: ${card.title}`}
+      aria-label={`${act.label}: ${card.chat ?? card.title}`}
       onClick={(e) => {
         if (isSecondPress(e)) return;
         // The chat of the question takes the place of this empty chat, so the list hides nothing itself.

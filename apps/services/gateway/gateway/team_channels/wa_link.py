@@ -510,11 +510,11 @@ async def open_link(db: Any, jid: str, *, lock: bool = False) -> tuple[str, str]
     return (str(row[0]), str(row[1])) if row is not None else None
 
 
-async def linked_groups(db: Any) -> set[str]:
-    """The group JID of each open link of the bound org whose channel is
-    active, for the list of groups of the page (TC-WA-3)."""
-    sql = _LINKED_SQL.replace("SELECT l.channel_id::text", "SELECT l.group_jid", 1)
-    return {str(r[0]) for r in (await db.execute(text(sql))).all()}
+async def linked_groups(db: Any) -> dict[str, str]:
+    """The channel of each open link of the bound org whose channel is active, by
+    the JID of its group, for the list of groups of the page (TC-WA-3)."""
+    sql = _LINKED_SQL.replace("SELECT l.channel_id::text", "SELECT l.group_jid, l.channel_id::text", 1)
+    return {str(r[0]): str(r[1]) for r in (await db.execute(text(sql))).all()}
 
 
 async def kept_groups(db: Any) -> dict[str, str]:
@@ -664,3 +664,24 @@ async def forget_member(db: Any, user_id: Any) -> int:
     for sql in (_FORGET_LINKS_SQL, _FORGET_DEVICE_SQL):
         done += int((await db.execute(text(sql), {"uid": uid})).rowcount or 0)
     return done
+
+
+# ── The messages to the own team (WN-10, §7.12.8) ───────────────────────────
+
+#: The switch names the device of now, so another number starts with it off.
+_SWITCH_SQL = """
+UPDATE team_chat_wa_devices
+   SET team_send_jid = CASE WHEN CAST(:on AS boolean) THEN device_jid END
+ WHERE organization_id = CAST(:org AS uuid)
+   AND (NOT CAST(:on AS boolean) OR (state = 'connected' AND device_jid IS NOT NULL))
+RETURNING COALESCE(team_send_jid = device_jid, false) AS team
+"""
+
+
+async def set_team(db: Any, org: str, *, on: bool) -> bool | None:
+    """Turn "Send to the team" on or off for the device of now. None when the
+    org has no connected device to turn it on for."""
+    row = (await db.execute(text(_SWITCH_SQL), {"org": org, "on": on})).first()
+    if row is None:
+        return None if on else False
+    return bool(row[0])

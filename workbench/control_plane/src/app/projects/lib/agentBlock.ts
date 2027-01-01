@@ -413,9 +413,9 @@ const NO_NEWS: ReadonlySet<string> = new Set(["room", "not_checked"]);
  */
 const STILL_WAITS: ReadonlySet<string> = new Set(["offline", "foreman_old"]);
 
-/** Can the machine of the start still take it, when it is ready again? */
-export function canStillStart(left: Pick<PlaceLeft, "code">, made: string | null | undefined, nowMs: number): boolean {
-  return STILL_WAITS.has(left.code) && nowMs - Date.parse(made ?? "") < OFFLINE_LIMIT_MS;
+/** Can the machine of the start still take it, when it is ready again? A machine that refused it never does. */
+export function canStillStart(left: Pick<PlaceLeft, "code">, made: string | null | undefined, nowMs: number, refused = false): boolean {
+  return !refused && STILL_WAITS.has(left.code) && nowMs - Date.parse(made ?? "") < OFFLINE_LIMIT_MS;
 }
 
 /** FORGE-READY (§21.7). `left` is of the machine of the start. Null: the start goes on as before. */
@@ -447,7 +447,8 @@ export async function wordsToSend(
     answer ??= answerWords(activities);
   }
   const first = activities.find(
-    (a) => a.type === "prompt" && !a.in_reply_to && a.signal !== "stop" && !isServerPrompt(a) && a.content.body?.trim(),
+    (a) => a.type === "prompt" && !a.in_reply_to && a.signal !== "stop" && !isServerPrompt(a) &&
+      !a.content.resume && a.content.body?.trim(),
   );
   const wish = first?.content.body?.trim() ?? "";
   const own = wish === BLOCK_COPY.defaultBody ? "" : wish;

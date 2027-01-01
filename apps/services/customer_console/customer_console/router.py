@@ -41,7 +41,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from customer_console import litellm_gemini4, vertex_identity
+from customer_console import litellm_fast, litellm_gemini4, vertex_identity
 from customer_console.credits import RateCard, TierRate, UnpricedModel
 
 _log = logging.getLogger(__name__)
@@ -810,6 +810,8 @@ async def _litellm_call(**kwargs: Any) -> Any:
     # MOD-G4 (task 5552): Gemini 4 keeps its thought signatures on a tool turn.
     # Once per process, and a no-op on a litellm that already names Gemini 4.
     litellm_gemini4.apply()
+    # Task 7072: an index for the preparation. The output is the same.
+    litellm_fast.apply()
     invocation = kwargs.pop("invocation", DEFAULT_INVOCATION)
     # ⚠️ A native name is in SERVING_INVOCATIONS, and litellm holds no such
     # attribute. :func:`_default_provider_call` sends it elsewhere first, so
