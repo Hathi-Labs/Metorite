@@ -1855,6 +1855,19 @@ keeps the claim as before. Its one reader is
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`FORGE_LOG_ORGS` lets an admin of a listed org turn on the work log of agent
+sessions (`metorite_forge.md` §23.5, SRV-5a). A Foreman then sends what its
+agents said and one line for each step (`POST /foreman/log`). A person who can
+open the task reads them (`GET /projects/agent-runs/{run_id}/log`). `*` lists
+every org, and the default is empty. Empty means that each route answers 404 and
+nothing is stored. The door also needs `AGENT_BOX_HEALTH_ORGS`.
+
+The flag alone stores nothing: the setting of the org (`/admin/agent-work-log`)
+is off by default. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. A
+reload applies a change on the gateway. The edge restarts through
+`scripts/flag_flip.py` (`EDGE_FLAGS`). The flip stays OWNER-GATE
+(`enforcement-flip`). The daily delete runs only while `JOB_QUEUE` is on.
+
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through

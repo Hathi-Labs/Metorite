@@ -15,6 +15,10 @@ from gateway.routes.admin import access_requests as _access_requests  # noqa: F4
 # (WS-55 EA-6h).
 from gateway.routes.admin import agent_access_switch as _agent_access_switch  # noqa: F401
 
+# `agent_work_log` attaches `/admin/agent-work-log` (SRV-5a, metorite_forge.md
+# §23.5 F). Dark behind `FORGE_LOG_ORGS`.
+from gateway.routes.admin import agent_work_log as _agent_work_log  # noqa: F401
+
 # `assistant_profile` attaches `/auth/me/assistant-profile` to `me_router`
 # (WS-63 PZ-1).
 from gateway.routes.admin import assistant_profile as _assistant_profile  # noqa: F401

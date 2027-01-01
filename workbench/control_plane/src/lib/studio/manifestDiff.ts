@@ -25,6 +25,7 @@ export type ChangeKind =
   | "workflow-add" | "workflow-remove" | "workflow-other"
   | "order" | "other-parts"
   | "export-add" | "export-remove" | "copy-add" | "copy-remove"
+  | "send-add" | "send-remove"
   | "part";
 
 export interface Change {
@@ -38,7 +39,7 @@ export interface Change {
   to?: string;
   /** The record actions that one line folds: list, get, create, update, delete. */
   verbs?: string[];
-  /** The fields that one line of an export names. */
+  /** The fields that one line of an export, or of the search by meaning, names. */
   fields?: string[];
 }
 
@@ -170,6 +171,45 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
   }).concat(more);
 }
 
+/** The keys of some fields, by the name of their record type. */
+type Keys = ReadonlyMap<string, ReadonlySet<string>>;
+type ListKind = "export-add" | "export-remove" | "copy-add" | "copy-remove" | "send-add" | "send-remove";
+
+/** A line for each record type with fields of `one` that `other` does not hold, with the labels of `m`. */
+function fieldLines(kind: ListKind, one: Keys, other: Keys, m: Record<string, unknown> | null): Change[] {
+  return [...one].flatMap(([object, keys]) => {
+    const fresh = [...keys].filter((k) => !other.get(object)?.has(k));
+    if (fresh.length === 0) return [];
+    const objects = list(m?.objects);
+    const o = byKey(objects, "name").get(object) ?? { name: object };
+    const fields = list(o.fields);
+    const held = byKey(fields, "key");
+    return [{ kind, name: told(objects, o, "name"), fields: fresh.map((k) => told(fields, held.get(k) ?? { key: k }, "key")) }];
+  });
+}
+
+/**
+ * BRAIN-10f. The fields whose text goes to the vendor of the embeddings, for the search by meaning. The twin of
+ * `opted_in` of `gateway/studio/record_vectors.py`: the record type also stands in `shell.search`.
+ */
+function sentOf(m: Record<string, unknown> | null): Keys {
+  const shell = isObject(m?.shell) ? m.shell : {};
+  const listed = new Set(Array.isArray(shell.search) ? shell.search : []);
+  const out = new Map<string, Set<string>>();
+  for (const [name, o] of byKey(list(m?.objects), "name")) {
+    if (!listed.has(name) || !isObject(o.search) || o.search.semantic !== true || !Array.isArray(o.search.fields)) continue;
+    out.set(name, new Set(o.search.fields.filter((k): k is string => typeof k === "string")));
+  }
+  return out;
+}
+
+/** BRAIN-10f. The fields whose text a version starts or stops to send to an outside AI service. No cut hides a start (`OPENS`). */
+function diffSent(before: Record<string, unknown> | null, after: Record<string, unknown>): Change[] {
+  const was = sentOf(before);
+  const now = sentOf(after);
+  return [...fieldLines("send-add", now, was, after), ...fieldLines("send-remove", was, now, before)];
+}
+
 /** The part line of an export that changed in another way than its fields. */
 const EXPORT_PART = "list of what other apps can read";
 
@@ -192,23 +232,12 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
   };
   const was = given(before);
   const now = given(after);
-  /** A line for the fields of `one` that `other` does not hold, with the labels of `m`. */
-  const lines = (kind: "export-add" | "export-remove" | "copy-add" | "copy-remove", one: typeof was, other: typeof was, m: Record<string, unknown> | null): Change[] =>
-    [...one].flatMap(([object, keys]) => {
-      const fresh = [...keys].filter((k) => !other.get(object)?.has(k));
-      if (fresh.length === 0) return [];
-      const objects = list(m?.objects);
-      const o = byKey(objects, "name").get(object) ?? { name: object };
-      const fields = list(o.fields);
-      const held = byKey(fields, "key");
-      return [{ kind, name: told(objects, o, "name"), fields: fresh.map((k) => told(fields, held.get(k) ?? { key: k }, "key")) }];
-    });
   const kept = given(before, true);
   const keeps = given(after, true);
   /** The copy that ends for a field that other apps still read. For a field that goes, `export-remove` says it. */
   const ends = new Map([...kept].map(([o, keys]) => [o, new Set([...keys].filter((k) => now.get(o)?.has(k)))] as const));
-  const out = [...lines("export-add", now, was, after), ...lines("copy-add", keeps, kept, after),
-    ...lines("export-remove", was, now, before), ...lines("copy-remove", ends, keeps, before)];
+  const out = [...fieldLines("export-add", now, was, after), ...fieldLines("copy-add", keeps, kept, after),
+    ...fieldLines("export-remove", was, now, before), ...fieldLines("copy-remove", ends, keeps, before)];
   // Another property of an export that both hold.
   const rest = (m: Record<string, unknown> | null, held: typeof was) =>
     list(m?.exports).filter((e) => held.has(str(e.object))).map((e) => ({ ...e, fields: 0, copy: e.copy === true ? undefined : e.copy }));
@@ -308,6 +337,7 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
   const b = isObject(before) ? before : null;
   out.push(...diffOpened(b?.objects, a.objects, levels));
   out.push(...diffExports(b, a));
+  out.push(...diffSent(b, a));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -390,12 +420,14 @@ export function changeLine(c: Change, first = false): string {
     case "export-remove": return `stops other apps from reading ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
     case "copy-add": return `lets other apps keep a copy of ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
     case "copy-remove": return `stops new copies of ${(c.fields ?? []).map(q).join(", ")} in ${n} by other apps`;
+    case "send-add": return `sends the text of ${(c.fields ?? []).map(q).join(", ")} in each record of ${n} to an outside AI service, so that search finds it by meaning`;
+    case "send-remove": return `stops sending the text of ${(c.fields ?? []).map(q).join(", ")} in ${n} to an outside AI service`;
     case "part": return `changes the ${c.name}`;
   }
 }
 
-/** The changes that can let somebody read more. {@link shownCount} hides none of them. Add each new kind that opens data. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"]);
+/** The changes that can let somebody read more, a vendor too. {@link shownCount} hides none of them. Add each new kind that opens data. */
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add"]);
 
 /** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
 export const shownCount = (changes: Change[], limit: number): number =>

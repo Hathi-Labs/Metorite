@@ -1,0 +1,1435 @@
+{
+ "about": "The shared cases of the mask of the work log (SRV-5a and SRV-5b, metorite_forge.md 23.5 C). Readers: tests/unit/test_foreman_log_wire.py now, and worklogmask.test.mjs of Foreman when SRV-5b lands.",
+ "rule": "Join `parts` to get the text. No scanner of a push reads a key here, and none is real. No string of `leak` may be in the result, and the result is `out`. A text of `kept` holds no secret. The file holds ASCII only, with JSON escapes.",
+ "masked": [
+  {
+   "id": "env api key",
+   "parts": [
+    "Use API_",
+    "KEY=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    " now"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "Use API_KEY=<secret removed> now"
+  },
+  {
+   "id": "client secret",
+   "parts": [
+    "client_",
+    "secret=",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "client_secret=<secret removed>"
+  },
+  {
+   "id": "token after a colon",
+   "parts": [
+    "The tok",
+    "en: ",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "."
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "The token: <secret removed>"
+  },
+  {
+   "id": "aws secret",
+   "parts": [
+    "aws_secret_",
+    "access_key=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "/",
+    "J6sF1gY0aEiO2uQ5"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "aws_secret_access_key=<secret removed>"
+  },
+  {
+   "id": "json name",
+   "parts": [
+    "{\"client_",
+    "secret\": \"",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    " x\",\"n\": 1}"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "{\"client_secret\": <secret removed>,\"n\": 1}"
+  },
+  {
+   "id": "json escaped",
+   "parts": [
+    "{\\\"api_",
+    "key\\\": \\\"",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\\\"}"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "{\\\"api_key\\\": <secret removed>"
+  },
+  {
+   "id": "camel name",
+   "parts": [
+    "accessTo",
+    "ken = '",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "'"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "accessToken = <secret removed>"
+  },
+  {
+   "id": "query",
+   "parts": [
+    "see ?a=1&refresh_",
+    "token=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "&b=2"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "see ?a=1&refresh_token=<secret removed>"
+  },
+  {
+   "id": "flag",
+   "parts": [
+    "run --to",
+    "ken=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    " --fast"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "run --token=<secret removed> --fast"
+  },
+  {
+   "id": "basic header",
+   "parts": [
+    "Authori",
+    "zation: Basic ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "Authorization: <secret removed>"
+  },
+  {
+   "id": "letters only after equals",
+   "parts": [
+    "SECRET_",
+    "KEY=letmein then"
+   ],
+   "leak": [
+    "letmein"
+   ],
+   "out": "SECRET_KEY=<secret removed> then"
+  },
+  {
+   "id": "many letters after a colon",
+   "parts": [
+    "sec",
+    "ret: ",
+    "abcdefghijklmnopqrstuvwxyz"
+   ],
+   "leak": [
+    "ghijkl"
+   ],
+   "out": "secret: <secret removed>"
+  },
+  {
+   "id": "private name",
+   "parts": [
+    "private_",
+    "key: ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "private_key: <secret removed>"
+  },
+  {
+   "id": "gitlab",
+   "parts": [
+    "It is ",
+    "gl",
+    "pat-",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "npm",
+   "parts": [
+    "It is ",
+    "np",
+    "m_",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hugging face",
+   "parts": [
+    "It is ",
+    "hf",
+    "_",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "stripe webhook",
+   "parts": [
+    "It is ",
+    "wh",
+    "sec_",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "google secret",
+   "parts": [
+    "It is ",
+    "GO",
+    "CSPX-",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "google token",
+   "parts": [
+    "It is ",
+    "ya",
+    "29.",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "supabase",
+   "parts": [
+    "It is ",
+    "sb",
+    "p_",
+    "0f1e2d3c4b5a6978",
+    "0f1e2d3c4b5a6978",
+    "0f1e2d3c",
+    " ok"
+   ],
+   "leak": [
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "gitlab with dots",
+   "parts": [
+    "It is ",
+    "gl",
+    "pat-",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    ".01.",
+    "J6sF1gY0a",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "J6sF1gY0a"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: zero width space",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u200b",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: nul",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u0000",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: file separator",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u001c",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: vertical tab",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u000b",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: next line",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u0085",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: grapheme joiner",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u034f",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: variation selector",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\ufe0f",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: hangul filler",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u3164",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "hidden: tag",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\udb40\udc41",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken over two lines",
+   "parts": [
+    "It is ",
+    "s",
+    "k-",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken before its key length",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9",
+    "\n",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "Zq7Xw9",
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken with CRLF and an indent",
+   "parts": [
+    "It is ",
+    "np",
+    "m_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\r\n    ",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed>"
+  },
+  {
+   "id": "broken over three lines",
+   "parts": [
+    "It is ",
+    "s",
+    "k-",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "\n",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken in its prefix",
+   "parts": [
+    "It is ",
+    "s",
+    "\n",
+    "k-",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "It is <secret removed>"
+  },
+  {
+   "id": "broken after a word line",
+   "parts": [
+    "Found\n",
+    "s",
+    "k-",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "Found <secret removed>"
+  },
+  {
+   "id": "broken by a line separator",
+   "parts": [
+    "It is ",
+    "gh",
+    "p_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\u2028",
+    "J6sF1gY0aEiO2uQ5"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed>"
+  },
+  {
+   "id": "broken named value",
+   "parts": [
+    "client_",
+    "secret=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "client_secret=<secret removed>"
+  },
+  {
+   "id": "named value on the next line",
+   "parts": [
+    "API_",
+    "KEY:\n",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "API_KEY:<secret removed>"
+  },
+  {
+   "id": "private key",
+   "parts": [
+    "-----BEGIN PRIV",
+    "ATE KEY-----\n",
+    "Zq7Xw9Kd2Lm4Pv8RtB5nC3hJ",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "\n-----END PRIV",
+    "ATE KEY-----\ndone"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "<secret removed> done"
+  },
+  {
+   "id": "link",
+   "parts": [
+    "at https://u:",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "@h.example/x?to",
+    "ken=",
+    "J6sF1gY0aEiO2uQ5",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "at <link removed> ok"
+  },
+  {
+   "id": "encryption key",
+   "parts": [
+    "ENCRYP",
+    "TION_KEY=",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "ENCRYPTION_KEY=<secret removed>"
+  },
+  {
+   "id": "signing key",
+   "parts": [
+    "SIGN",
+    "ING_KEY=",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "SIGNING_KEY=<secret removed>"
+  },
+  {
+   "id": "service role key",
+   "parts": [
+    "service_role_",
+    "key: ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "service_role_key: <secret removed>"
+  },
+  {
+   "id": "short pass name",
+   "parts": [
+    "DB_",
+    "PASS=",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "DB_PASS=<secret removed>"
+  },
+  {
+   "id": "pass over a colon",
+   "parts": [
+    "db_",
+    "pass: ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "db_pass: <secret removed>"
+  },
+  {
+   "id": "pwd",
+   "parts": [
+    "pw",
+    "d=",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "pwd=<secret removed>"
+  },
+  {
+   "id": "plural name",
+   "parts": [
+    "tok",
+    "ens: ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "tokens: <secret removed>"
+  },
+  {
+   "id": "six numbers after token",
+   "parts": [
+    "tok",
+    "en: ",
+    "493817"
+   ],
+   "leak": [
+    "493817"
+   ],
+   "out": "token: <secret removed>"
+  },
+  {
+   "id": "place after the name",
+   "parts": [
+    "TOK",
+    "EN_PROD=",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "TOKEN_PROD=<secret removed>"
+  },
+  {
+   "id": "place and a number",
+   "parts": [
+    "NEW_API_TOK",
+    "EN_V2: ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "NEW_API_TOKEN_V2: <secret removed>"
+  },
+  {
+   "id": "dollar that is no variable",
+   "parts": [
+    "tok",
+    "en=",
+    "$ecret",
+    "value99"
+   ],
+   "leak": [
+    "ecretvalue",
+    "value99"
+   ],
+   "out": "token=<secret removed>"
+  },
+  {
+   "id": "dollar with letters only",
+   "parts": [
+    "tok",
+    "en=",
+    "$ecret",
+    "value"
+   ],
+   "leak": [
+    "ecretvalue"
+   ],
+   "out": "token=<secret removed>"
+  },
+  {
+   "id": "hugging face, letters only",
+   "parts": [
+    "It is ",
+    "h",
+    "f_",
+    "AbCdEfGhIjKlMnOpQ",
+    "rStUvWxYzAbCdEfGh",
+    " ok"
+   ],
+   "leak": [
+    "AbCdEf",
+    "rStUvW"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "npm, letters only",
+   "parts": [
+    "It is ",
+    "np",
+    "m_",
+    "AbCdEfGhIjKlMnOpQr",
+    "StUvWxYzAbCdEfGhIj",
+    " ok"
+   ],
+   "leak": [
+    "AbCdEf",
+    "StUvWx"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "design word does not open a key",
+   "parts": [
+    "design tok",
+    "en: ",
+    "Zq7Xw9Kd2Lm4Pv8R"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R"
+   ],
+   "out": "design token: <secret removed>"
+  },
+  {
+   "id": "plural broken",
+   "parts": [
+    "tok",
+    "ens: ",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "tokens: <secret removed>"
+  },
+  {
+   "id": "json web token, broken",
+   "parts": [
+    "It is ",
+    "ey",
+    "Jh",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    ".",
+    "0f1e2d3c4b5a6978",
+    "\n",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    ".",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken groq",
+   "parts": [
+    "It is ",
+    "g",
+    "sk_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken github fine",
+   "parts": [
+    "It is ",
+    "github",
+    "_pat_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken slack",
+   "parts": [
+    "It is ",
+    "xo",
+    "xb-",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken console",
+   "parts": [
+    "It is ",
+    "cc",
+    "_live_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken sandbox",
+   "parts": [
+    "It is ",
+    "ms",
+    "bx_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken google key",
+   "parts": [
+    "It is ",
+    "AI",
+    "za",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken gitlab",
+   "parts": [
+    "It is ",
+    "gl",
+    "pat-",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken webhook",
+   "parts": [
+    "It is ",
+    "whs",
+    "ec_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken google secret",
+   "parts": [
+    "It is ",
+    "GOC",
+    "SPX-",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken google token",
+   "parts": [
+    "It is ",
+    "ya",
+    "29.",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken supabase",
+   "parts": [
+    "It is ",
+    "sb",
+    "p_",
+    "0f1e2d3c4b5a6978",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    "0f1e2d3c",
+    " ok"
+   ],
+   "leak": [
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken aws",
+   "parts": [
+    "It is ",
+    "AK",
+    "IA",
+    "A1B2C3D4",
+    "\n",
+    "E5F6G7H8",
+    " ok"
+   ],
+   "leak": [
+    "A1B2",
+    "G7H8"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken zoho",
+   "parts": [
+    "It is ",
+    "10",
+    "00.",
+    "0f1e2d3c4b5a6978",
+    "0f1e2d3c4b5a6978",
+    ".",
+    "0f1e2d3c4b5a6978",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken password",
+   "parts": [
+    "pass",
+    "word=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "2d3c4b5a6978"
+   ],
+   "out": "password=<secret removed> ok"
+  },
+  {
+   "id": "machine token",
+   "parts": [
+    "It is ",
+    "mb",
+    "t_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken machine token",
+   "parts": [
+    "It is ",
+    "mb",
+    "t_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "connector token",
+   "parts": [
+    "It is ",
+    "ml",
+    "c_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken connector token",
+   "parts": [
+    "It is ",
+    "ml",
+    "c_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "download link",
+   "parts": [
+    "It is ",
+    "md",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken download link",
+   "parts": [
+    "It is ",
+    "md",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "upload link",
+   "parts": [
+    "It is ",
+    "mu",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken upload link",
+   "parts": [
+    "It is ",
+    "mu",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "token with no prefix",
+   "parts": [
+    "The code is ",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    ". Go on."
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "The code is <secret removed>. Go on."
+  },
+  {
+   "id": "token with no prefix in a query",
+   "parts": [
+    "cb?code=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "cb?code=<secret removed>"
+  },
+  {
+   "id": "broken aws before a word line",
+   "parts": [
+    "It is ",
+    "AK",
+    "IA",
+    "A1B2C3D4",
+    "\n",
+    "E5F6G7H8",
+    "\nThen I went on."
+   ],
+   "leak": [
+    "A1B2",
+    "G7H8"
+   ],
+   "out": "It is <secret removed> Then I went on."
+  },
+  {
+   "id": "broken zoho before a word line",
+   "parts": [
+    "It is ",
+    "10",
+    "00.",
+    "0f1e2d3c4b5a6978",
+    "0f1e2d3c4b5a6978",
+    ".",
+    "0f1e2d3c4b5a6978",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    "\nThen I went on."
+   ],
+   "leak": [
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> Then I went on."
+  }
+ ],
+ "kept": [
+  {
+   "text": "the token count: 41",
+   "out": "the token count: 41"
+  },
+  {
+   "text": "The next token: 41 of 90.",
+   "out": "The next token: 41 of 90."
+  },
+  {
+   "text": "token: read the file",
+   "out": "token: read the file"
+  },
+  {
+   "text": "The secret: it works.",
+   "out": "The secret: it works."
+  },
+  {
+   "text": "token = get_token()",
+   "out": "token = get_token()"
+  },
+  {
+   "text": "token=$TOKEN",
+   "out": "token=$TOKEN"
+  },
+  {
+   "text": "api_key: none",
+   "out": "api_key: none"
+  },
+  {
+   "text": "token: read-only",
+   "out": "token: read-only"
+  },
+  {
+   "text": "tokens: 4096",
+   "out": "tokens: 4096"
+  },
+  {
+   "text": "max_token=4096",
+   "out": "max_token=4096"
+  },
+  {
+   "text": "use npm_config_cache and hf_hub_download",
+   "out": "use npm_config_cache and hf_hub_download"
+  },
+  {
+   "text": "ask-me about task-123",
+   "out": "ask-me about task-123"
+  },
+  {
+   "text": "I changed 3 files.\nThen I ran the tests.",
+   "out": "I changed 3 files. Then I ran the tests."
+  },
+  {
+   "text": "token: 41\nThen I went on.",
+   "out": "token: 41 Then I went on."
+  },
+  {
+   "text": "the author: someone",
+   "out": "the author: someone"
+  },
+  {
+   "text": "password: required",
+   "out": "password: required"
+  },
+  {
+   "text": "if token == value: stop",
+   "out": "if token == value: stop"
+  },
+  {
+   "text": "Design token: color-primary-500",
+   "out": "Design token: color-primary-500"
+  },
+  {
+   "text": "The design token: space-4 is new",
+   "out": "The design token: space-4 is new"
+  },
+  {
+   "text": "token = await getToken()",
+   "out": "token = await getToken()"
+  },
+  {
+   "text": "token_count=41 token_type: bearer",
+   "out": "token_count=41 token_type: bearer"
+  },
+  {
+   "text": "tokens: 128,000 in the run",
+   "out": "tokens: 128,000 in the run"
+  },
+  {
+   "text": "max_tokens=128000",
+   "out": "max_tokens=128000"
+  },
+  {
+   "text": "used 1.2M tokens: 80% cached",
+   "out": "used 1.2M tokens: 80% cached"
+  },
+  {
+   "text": "primary_key: id",
+   "out": "primary_key: id"
+  },
+  {
+   "text": "cache_key=",
+   "out": "cache_key="
+  },
+  {
+   "text": "first_pass: 41",
+   "out": "first_pass: 41"
+  },
+  {
+   "text": "hf_hubdownloadconfigurationfile",
+   "out": "hf_hubdownloadconfigurationfile"
+  },
+  {
+   "text": "npm_lifecyclescriptrunnerhelper",
+   "out": "npm_lifecyclescriptrunnerhelper"
+  },
+  {
+   "text": "token=${API_TOKEN}",
+   "out": "token=${API_TOKEN}"
+  },
+  {
+   "text": "token=$env:API_TOKEN",
+   "out": "token=$env:API_TOKEN"
+  },
+  {
+   "text": "api_key=$apiKey",
+   "out": "api_key=$apiKey"
+  },
+  {
+   "text": "whsec_ and sbp_ are prefixes",
+   "out": "whsec_ and sbp_ are prefixes"
+  },
+  {
+   "text": "The key: value pair",
+   "out": "The key: value pair"
+  },
+  {
+   "text": "compass: north",
+   "out": "compass: north"
+  },
+  {
+   "text": "mul_accumulate_and_saturate and mdl_registration_handle",
+   "out": "mul_accumulate_and_saturate and mdl_registration_handle"
+  },
+  {
+   "text": "The commit 4f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c is in.",
+   "out": "The commit 4f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c is in."
+  },
+  {
+   "text": "test_SRV5a_the_door_of_a_machine_stores_it_",
+   "out": "test_SRV5a_the_door_of_a_machine_stores_it_"
+  },
+  {
+   "text": "Sales in ASIA\nPACIFIC grew.",
+   "out": "Sales in ASIA PACIFIC grew."
+  }
+ ]
+}
