@@ -18,15 +18,20 @@ export function AttachmentChip({
   return (
     <span className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-border bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground">
       <AppIcon name={iconName} className="h-3 w-3 shrink-0" />
-      <a
-        href={att.url}
-        target="_blank"
-        rel="noreferrer"
-        onClick={(e) => e.stopPropagation()}
-        className="truncate hover:text-primary hover:underline"
-      >
-        {att.name}
-      </a>
+      {att.url ? (
+        <a
+          href={att.url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="truncate hover:text-primary hover:underline"
+        >
+          {att.name}
+        </a>
+      ) : (
+        // A picked file that a browser can run has no address yet (`pickedFileUrl`).
+        <span className="truncate" title={att.name}>{att.name}</span>
+      )}
       {onRemove && (
         <button
           type="button"

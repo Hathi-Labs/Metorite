@@ -35,6 +35,18 @@ export function mayRun(type: string | null | undefined): boolean {
   return base === undefined || RUNS.test(base);
 }
 
+/**
+ * The `blob:` address of a file that a member picked, or undefined when a
+ * browser can run it (task 7268). A blob address has our origin and no policy,
+ * so an HTML or SVG file that opens from one has the session of the member.
+ * The browser draws the file by the type that is on the blob, and that is the
+ * type that this reads. The one door for the address of a picked file.
+ */
+export function pickedFileUrl(file: Blob): string | undefined {
+  if (mayRun(file.type) || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return undefined;
+  return URL.createObjectURL(file);
+}
+
 /** *init* with the guard on it. See the top of this file. */
 export function fileHeaders(init: HeadersInit): Headers {
   const headers = new Headers(init);

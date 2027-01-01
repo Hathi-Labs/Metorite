@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FILE_SANDBOX, fileHeaders, mayRun } from "@/lib/fileHeaders";
+import { FILE_SANDBOX, fileHeaders, mayRun, pickedFileUrl } from "@/lib/fileHeaders";
 
 vi.mock("@/lib/gateway", () => ({
   GATEWAY_URL: "http://gw.test",
@@ -51,6 +51,48 @@ describe("the guard", () => {
   it("never gives the page our origin", () => {
     expect(FILE_SANDBOX).not.toContain("allow-same-origin");
   });
+});
+
+// A blob address has our origin and no policy, so a picked file that runs gets
+// none (task 7268). Mutation: drop `mayRun` from `pickedFileUrl`.
+describe("the address of a picked file", () => {
+  it.each(["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", ""])("%s has none", (type) => {
+    expect(pickedFileUrl(new File(["<script>1</script>"], "a.png", { type }))).toBeUndefined();
+  });
+  it.each(["image/png", "application/pdf", "text/plain"])("%s opens as before", (type) => {
+    const url = pickedFileUrl(new File(["x"], "a", { type }));
+    expect(url).toMatch(/^blob:/);
+    URL.revokeObjectURL(url as string);
+  });
+});
+
+/** Each file that makes a blob address, and why no script runs on our origin. */
+const BLOB_ADDRESSES: Record<string, string> = {
+  "app/build/apps/lib/ccBridge.ts": "a download, as octet-stream",
+  "app/email/components/EmailDetail.tsx": "a download, as message/rfc822",
+  "app/people/components/AvatarPicker.tsx": "JPEG, PNG or WebP only (`rejectReason`)",
+  "app/team-chats/lib/files.ts": "the gateway names only PNG, JPEG, GIF, WebP and PDF (`file_reads.py`)",
+  "components/ArtifactViewerModal.tsx": "`mayRun`, or a type that we write",
+  "components/studio/StudioFileControl.tsx": "PNG and JPEG only",
+  "lib/archiveDownload.ts": "a download",
+  "lib/export.ts": "a download",
+  "lib/fileHeaders.ts": "`mayRun`",
+  "lib/logoCanvas.ts": "an image in memory, dropped at once and never in the page",
+  "lib/studio/ReplaceAppPart.tsx": "a download, as application/zip",
+  "lib/studio/fileThumb.ts": "our own worker",
+  "lib/studio/frameBuild.ts": "our own worker, in the sandboxed frame",
+  "lib/studio/kit/app.tsx": "in the sandboxed frame",
+};
+
+it("knows each place that makes a blob address", () => {
+  const made = (readdirSync(SRC, { recursive: true }) as string[])
+    .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+    .filter((f) => /\bcreateObjectURL\s*\(/.test(code(readFileSync(join(SRC, f), "utf8"))))
+    .map((f) => f.replace(/\\/g, "/")).sort();
+  // A new place: use `pickedFileUrl` for a file of a person. Else add it here with its reason.
+  expect(made).toEqual(Object.keys(BLOB_ADDRESSES).sort());
+  expect(readFileSync(join(SRC, "components/studio/StudioFileControl.tsx"), "utf8"))
+    .toContain("/^image\\/(?:png|jpeg)$/.test(picture.type)");
 });
 
 // ── The routes that pass a file on ─────────────────────────────────────────
