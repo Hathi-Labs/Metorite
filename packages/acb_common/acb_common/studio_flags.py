@@ -73,6 +73,10 @@ SHARE-2c-2a, 2b and 2c (``docs/flag_reload.md``).
 ``STUDIO_SEARCH_MEANING_ORGS`` (BRAIN-10a, task 6771) lets a publish opt an object in to the
 search by meaning: :func:`search_meaning_on`. The object store reads it. Default OFF, and
 off means that a publish with ``objects[].search`` is refused.
+
+``STUDIO_SHARED_TEXT_ASK_ORGS`` (SHARE-1c-5, task 7316) shows a card before a Studio write in a
+run that holds text of an app or a skill of another member: :func:`shared_text_ask_on`.
+``acb_skills`` reads it. Default OFF, and off means that each tool acts as it did before.
 """
 
 from __future__ import annotations
@@ -264,6 +268,21 @@ def app_roles_on(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_app_roles_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def shared_text_ask_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SHARED_TEXT_ASK_ORGS`` holds the org, or holds ``*``
+    (SHARE-1c-5, task 7316). Default OFF. The one reader of the setting. The
+    caller passes the bound tenant of the run, never a value from request
+    input (R5). No org, an org off the list and a fault of the settings read
+    each give False, so a tool acts as it did before."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_shared_text_ask_orgs", "") or ""))
+    except Exception:  # the behaviour of before after a fault
+        return False
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

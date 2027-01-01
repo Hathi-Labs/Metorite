@@ -2123,6 +2123,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1c-3a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-31, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3a.md) |
 | **SHARE-1c-3b** | open, after 1c-3a (task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3b.md) |
 | **SHARE-1c-4** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 7267) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-4.md) |
+| **SHARE-1c-5** | 🔨 BUILT, dark behind `STUDIO_SHARED_TEXT_ASK_ORGS` (2026-12-31, task 7316) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-5.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |

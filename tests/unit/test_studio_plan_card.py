@@ -265,3 +265,19 @@ async def test_a_plan_whose_text_that_goes_out_does_not_fit_shows_no_card(monkey
     monkeypatch.setattr(ask_tools, "request_confirmation", shown)
     out = await st.studio_plan(_sending(20))
     assert out["ok"] is False and out["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT, out
+
+
+def test_the_refusal_of_a_plan_card_names_its_cause() -> None:
+    """A plan with code files. Mutations, each red: answer the words of the files when only the text that goes
+    out is too long, or show these lines on the code-first flag, where the publish card names the text."""
+    doc, files = _sending(9), ["Files: 1", "- «screens/a/index.tsx»"]
+    text = st.plan_card_text(doc, files=files)
+    assert st.CARD_CLIP < len(text)
+    assert st._plan_unfit(doc, text, files, None, False)["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT
+    on = st.plan_card_text(doc, files=files, first=True)
+    assert "outside AI service" not in on and st._plan_unfit(doc, on, files, None, True) is None
+    quiet, long = {**doc, "shell": {}}, [f"- «screens/{'x' * 60}/{n}.tsx»" for n in range(60)]
+    for app in (quiet, _sending(1)):
+        text = st.plan_card_text(app, files=long)
+        assert st._plan_unfit(app, text, long, None, False)["errors"][0]["message"] == st._PLAN_FILES_WONT_FIT
+    assert st._plan_unfit(quiet, st.plan_card_text(quiet), [], None, False) is None
