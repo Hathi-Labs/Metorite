@@ -96,7 +96,7 @@ each('only one plain ssh-ed25519 line with no comment counts as a public key', a
 });
 
 each('no address with a password, another user or a shell sign reaches ssh', async (w) => {
-  for (const repo of ['git:pw@git.example.com:a/b', 'ssh://git:pw@git.example.com/a', 'me@git.example.com:a/b', 'https://me:pw@git.example.com/a', 'git@-oProxyCommand=x:a', 'git@git.example.com:-x', 'git@git.example.com:a;ls', 'git@git.example.com:$(ls)']) await assert.rejects(w.add({ repo }), /Put no password in it\. In an ssh address, the user is always git/, repo);
+  for (const repo of ['git:pw@git.example.com:a/b', 'ssh://git:pw@git.example.com/a', 'me@git.example.com:a/b', 'https://me:pw@git.example.com/a', 'git@-oProxyCommand=x:a', 'git@git.example.com:-x', 'git@git.example.com:-x/a', 'git@git.example.com:a;ls', 'git@git.example.com:$(ls)']) await assert.rejects(w.add({ repo }), /Put no password in it\. In an ssh address, the user is always git/, repo);
   await assert.rejects(w.add({ folder: ADDRESS }), /after --folder/);
   assert.deepEqual(w.calls(), []);
 });
