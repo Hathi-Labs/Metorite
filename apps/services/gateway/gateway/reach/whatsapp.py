@@ -302,7 +302,7 @@ async def _deliver_company(org: str, member: str, wa_id: str, device: str, *, ki
               "too_soon": "send_retry"}.get(code, code)
     _log.info("reach.whatsapp.not_sent", kind=kind, reason=reason)
     # An unsure send may have arrived, so a reply to it must find its row (WN-4). Its
-    # regime says that the whole text went, so no full brief follows it (WN-10b).
+    # regime says that the whole text may have gone, so no full brief follows (WN-10b).
     unsure = reason == "send_unsure"
     return Delivery("failed" if reason in ("send_unsure", "send_retry", "read_failed")
                     else "skipped", reason=reason,

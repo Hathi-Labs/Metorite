@@ -266,7 +266,11 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
     await outbox.finish(org, outbox_id, state=got.state, regime=got.regime,
                         reason=got.reason, provider_message_id=got.provider_message_id)
     if named and got.state == "sent":
-        await outbox.log(org, member, map(plan.entry, named), "deferred")
+        # Not for an unsure send: a brief that got lost must not hide an urgent card.
+        try:
+            await outbox.log(org, member, map(plan.entry, named), "deferred")
+        except Exception as exc:  # the brief went, so its run did not fail
+            _log.warning("reach.defer_failed", error_class=type(exc).__name__)
     outcome = "sent" if got.state == "sent" else "skipped"
     if kind in ("interrupt", "request") and not (template is not None and got.state != "sent"):
         # A template that Meta refused logs nothing: the cards stay held, and

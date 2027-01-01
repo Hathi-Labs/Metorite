@@ -490,6 +490,33 @@ class TestHoldAndCatchUp:
         assert await loop.member_pass(ORG, ME) == "nothing"
         assert len(world.sent.calls) == 1
 
+    async def test_a_doubtful_brief_never_hides_an_urgent_card(self, world):
+        # WN-10b: the brief can be lost, so the approval comes as its own message.
+        no_brief_yet(world)
+        await loop.member_pass(ORG, ME)
+        world.now = kolkata(9, 30)
+        world.cards = [approval("approvals:1", "Refund")]
+        world.sent.state, world.sent.reason = "failed", "send_unsure"
+        await loop.member_pass(ORG, ME)
+        assert [c["kind"] for c in world.sent.calls] == ["brief", "interrupt"]
+        assert "deferred" not in world.outbox.log_rows.values()
+
+    async def test_a_fault_of_the_log_never_fails_a_brief_that_went(self, world, monkeypatch):
+        no_brief_yet(world)
+        await loop.member_pass(ORG, ME)
+        world.now = kolkata(9, 30)
+        world.cards = [approval("approvals:1", "Refund")]
+        real = outbox.log
+
+        async def log(org, member, items, outcome, *a):
+            if outcome == "deferred":
+                raise RuntimeError("database")
+            return await real(org, member, items, outcome, *a)
+
+        monkeypatch.setattr(outbox, "log", log)
+        assert await loop.member_pass(ORG, ME) == "brief:sent"
+        assert [c["kind"] for c in world.sent.calls] == ["brief"]
+
     async def test_one_pass_sends_one_template_not_two(self, world, monkeypatch):
         # Review of RE-2a, P2: with both templates set, the brief template
         # goes and the approval waits for the full brief.

@@ -960,6 +960,9 @@ The org switcher stays in WAC-10, which this amendment renames WAC-10b.
 
 ### 12.2 The profile
 
+Since WN-10b, item 1 below and the web prompt blocks hold for each WhatsApp run, also
+with the profile off. The channel of the run decides (`team_chats.md` §7.12.8).
+
 `WHATSAPP_ASSISTANT_NATIVE_UI` (default OFF) switches the profile on. It adds
 to `WHATSAPP_ASSISTANT_ENABLED` and never replaces it. With the profile on,
 `bot_run` opens `acb_skills.whatsapp_ui.whatsapp_run` around the run, and the
