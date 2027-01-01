@@ -3999,6 +3999,8 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
 - On Outlook, a second block of one sender makes a second filter. The new id replaces the old one, and the old filter stays. Task 7467 owns this too.
 - Both routes ask for the level `send`, and the mailbox of a provider call asks for `manage`. So a member with `send` on a shared mailbox gets 404 for a `mailto:` link. On the Rules screen that member sees no rule of the provider. Shared mailboxes are off.
 
+One case is new and rare. The record of a new filter lands, and the connection drops before the answer. The filter then goes, and the row still names it. So the screen counts one filter too many until the member approves the sender. No mail is lost, because the sync archives the mail of a blocked sender.
+
 The slice also adds three tests to slice 4c-3: what the member asks of the drafter, who gets the draft, and the log of a failed store.
 
 **Verify with** (slice 4e, on a scratch database).

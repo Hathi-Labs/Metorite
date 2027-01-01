@@ -235,6 +235,24 @@ async def test_r8_no_session_is_open_at_the_provider(sender, name) -> None:
         assert _news(sender) == ("AUTO_ARCHIVED", "f-1" if name == "create" else None)
 
 
+async def test_r8_the_row_keeps_the_name_and_the_link(sender) -> None:
+    async with h.as_app(sender.p, sender.org):
+        await senders.unsubscribe_sender(senders.UnsubscribeRequest(
+            account_id=sender.aid, email=NEWS, name="Shop news", unsubscribe_link=MAILTO),
+            BackgroundTasks(), user=h.user(sender.owner, sender.org))
+    assert [tuple(r) for r in h.rows(
+        sender.p, "SELECT name, unsubscribe_link FROM email_newsletters "
+        "WHERE account_id = CAST(:a AS uuid)", a=sender.aid)] == [("Shop news", MAILTO)]
+
+
+async def test_r8_the_rules_screen_names_the_cold_email_mode(sender) -> None:
+    h.seed(sender.p, "INSERT INTO email_assistant_settings (account_id, cold_email_blocker, "
+           "organization_id) VALUES (CAST(:a AS uuid), 'LABEL', CAST(:o AS uuid)) "
+           "ON CONFLICT (account_id) DO UPDATE SET cold_email_blocker = 'LABEL'",
+           a=sender.aid, o=sender.org)
+    assert (await _run(sender, "policies"))["cold_email_blocker"] == "LABEL"
+
+
 async def test_r8_the_mail_goes_to_the_address_of_the_link(sender) -> None:
     await _run(sender, "mailto")
     assert sender.sender.sent == [{"to": ["leave@shop.example"], "subject": "Stop",
@@ -245,12 +263,17 @@ async def test_r8_the_mail_goes_to_the_address_of_the_link(sender) -> None:
 async def test_r8_the_fence_can_fail(sender, name) -> None:
     """The companion: with a session of the caller open, no act is done."""
     _set(sender, auto_archive_filter_id="f-0")
+    said = ""
     async with h.as_app(sender.p, sender.org), tenant_session() as db:
         await db.execute(text("SELECT 1"))
-        try:
-            await ACTS[name][0](sender)
-        except AssertionError as exc:
-            assert "connections are out" in str(exc)
+        with capture_logs() as logs:
+            try:
+                await ACTS[name][0](sender)
+            except AssertionError as exc:
+                said = str(exc)
+    # The jobs and the Rules screen catch the error and log it.
+    assert "connections are out across the" in said or any(
+        "connections are out across the" in str(e.get("error")) for e in logs)
     assert sender.sender.steps == [] and sender.sender.sent == []
 
 
@@ -266,7 +289,9 @@ async def test_r8_no_sign_in_goes_on_as_before(sender, name, answer) -> None:
     screen shows the rules of Metorite."""
     sender.sender.signs_in, sender.mail.dirty = answer, True
     _set(sender, auto_archive_filter_id="f-0")
-    got = await _run(sender, name)
+    with capture_logs() as logs:
+        got = await _run(sender, name)
+    assert not [e for e in logs if e["event"].endswith("_failed")]
     assert sender.sender.steps == ["sign-in"] and "rotated" in _token(sender)
     if name == "mailto":
         assert (got["ok"], got["method"], got["detail"], got["status"]) == (
