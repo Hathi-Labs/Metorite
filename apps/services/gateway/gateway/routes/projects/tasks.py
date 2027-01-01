@@ -109,6 +109,7 @@ from gateway.routes.projects.core import (
     assert_project_open_for_writes,
     assert_task_is_epic,
     assert_task_project_open,
+    assert_task_takes_new_work,
     clean_payload,
     count_where,
     diff_changes,
@@ -2227,6 +2228,8 @@ async def move_task_in(
             )).fetchall()
         }
         added = wanted - current
+        if added:
+            assert_task_takes_new_work(task)
         # PJM-4 (rule 10), on the project that the task is in after the move.
         members_added = await admit_assignees(
             db, user, getattr(row, "project_id", None), added)
@@ -3212,6 +3215,9 @@ async def set_assignees(
             # After the read of `current`: an assignment that this read saw
             # moved `updated_at` in the same commit, so it stales the token.
             await require_exact_version(db, task_id, if_match)
+        if wanted - {str(who).strip().lower() for who in current}:
+            # Task 7325: nobody new on an archived task. A removal passes.
+            assert_task_takes_new_work(task)
         # SW-45 (review P1): an agent that adds its own member holds the task
         # as a claim does. So the claim's ONE check runs here too, before any
         # write, and `refuse` has no second door. Another assignee in
@@ -3808,6 +3814,9 @@ async def create_link(
         # ARC-2b: a link writes on both ends, so both projects must be open.
         await assert_task_project_open(db, source)
         await assert_task_project_open(db, target)
+        # Task 7325: nor on an archived task, at either end.
+        assert_task_takes_new_work(source)
+        assert_task_takes_new_work(target)
         # WS-27p — the same guard `assert_no_task_cycle` has always put on
         # `parent_task_id`, finally on the edge that can actually deadlock:
         # A blocks B blocks C blocks A is a loop no human can resolve by

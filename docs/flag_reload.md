@@ -3052,6 +3052,14 @@ The MCP edge asks the same reader for the topic `studio-app`. The part on a
 connected server is absent for an org off the list. `scripts/flag_flip.py`
 writes the edge env too, and it restarts the edge.
 
+CONN-3 (task 7440): with `API_CONNECTIONS_ORGS` too, the same flag opens the
+reads of an "Add API" connection (`ai_studio_rows/CONN-3.md`). Its reader is
+`studio_flags.api_reads_on`. An API that the company added itself also needs
+`API_DISCOVERY_ORGS`. ⚠️ `API_CONNECTIONS_ORGS` holds `*` on production, so a
+flip of `STUDIO_CONNECTION_READS_ORGS` opens both kinds of read. The edge env
+file does not hold `API_CONNECTIONS_ORGS`. Until it does, the guide of the edge
+has no part on an API connection.
+
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
 `REL-R4c.md`). For each listed org, a get or a list answers the title of each
@@ -3451,6 +3459,15 @@ install asks another holder of `studio:publish` for the approval, as before.
 Its one reader is `gateway.routes.studio.flags.self_install_allowed`. The route
 also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SHARED_TEXT_ASK_ORGS` adds a card before a Studio write of the chat
+(`ai_studio_rows/SHARE-1c-5.md`, task 7316). For each listed org, a run that holds
+text of an app or a skill of another member shows the card first. `*` lists every
+org, and the default is empty. Empty means that each tool acts as before. Its one
+reader is `acb_common.studio_flags.shared_text_ask_on`, and each decision asks it.
+A reload applies a change, and a flip is complete for each run that starts after
+it. The flip stays OWNER-GATE (`enforcement-flip`). Vijay decides it for Metorite,
+and Ishaan decides it for Aroh. Each sees pictures of the cards first.
 
 `STUDIO_SKILL_OFFER_ORGS` opens the card "Save this as a skill?" in the chat
 (`ai_studio.md` §14 TOF-1d). For each listed org, a finished turn that passes

@@ -120,7 +120,7 @@ from acb_common.file_probe import agent_file_ending, agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from acb_common.priority import importance_for
 from acb_common.studio_limits import LIMIT_CODE, LIMIT_EXCEEDED, LIMIT_MANIFEST, source_limit_text
-from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
+from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL, ARCHIVED_TASK_REFUSAL
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
@@ -499,6 +499,8 @@ TASK_HELD_CODE = "task_held"
 #: ARC-2b. The 409 detail of a task write into an archived project. One source
 #: with the gateway and the chat: ``acb_common.tool_refusals``.
 TEXT_PROJECT_ARCHIVED = ARCHIVED_PROJECT_REFUSAL
+#: Task 7325. The 409 detail of a new assignee or a new link on an archived task.
+TEXT_TASK_ARCHIVED = ARCHIVED_TASK_REFUSAL
 #: SW-16b. The code of the gateway's 403 for a write outside the write fence
 #: of the session (``write_fence.WRITE_FENCE``). A pin test holds them equal.
 WRITE_FENCE_CODE = "outside_write_fence"
@@ -800,9 +802,9 @@ def _written(answer: Answer, not_found: str, *,
     CIV-14b: the file write of ``upload_task_image`` sends its own request
     and maps its answer here, so the edge holds one write mapping."""
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
-    if answer.status == 409 and detail == TEXT_PROJECT_ARCHIVED:
+    if answer.status == 409 and detail in (TEXT_PROJECT_ARCHIVED, TEXT_TASK_ARCHIVED):
         # ARC-2b: before `details` and `texts`, so no per-tool 409 text hides it.
-        raise ToolError(TEXT_PROJECT_ARCHIVED)
+        raise ToolError(detail)
     if (answer.status == 403 and isinstance(detail, dict)
             and detail.get("error") == WRITE_FENCE_CODE):
         # SW-16b: the write fence, in the same place, so no per-tool 403 text
@@ -1608,6 +1610,11 @@ MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
 #: BRAIN-9d and BRAIN-9c. The outputs of a publish and of a restore that name what other apps can
 #: read now, and what they can keep a copy of now.
 EXPORTED_KEYS = ("exported", "copied")
+
+#: BRAIN-10g. The output of a publish and of a restore that names the text that goes to an outside AI
+#: service now. ⚠️ No flag of the edge hides it: with the feature off, the gateway refuses such a version,
+#: and an edge with an old env must never keep quiet about text that leaves.
+SENT_KEY = "sent"
 
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
@@ -10802,6 +10809,13 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
         "Each field that this version newly lets other Studio apps keep a copy of. With state"
         " prepared, that starts at the press. Tell the member about them."), strict=True)}
 
+# BRAIN-10g. Not required: an answer holds it only when the text of a new field goes out.
+_STUDIO_PUBLISH_OUTPUT["properties"][SENT_KEY] = {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": "Each field whose text this version starts to send to an outside AI service, for the"
+                   " search by meaning. With state prepared, that starts at the press. Tell the member"
+                   " about them."}
+
 #: STU-MCP S3h. One row of ``sync.fields_edited``. The part is label, options or required.
 _EDITED_PARTS = ("object", "field", "part")
 
@@ -10932,13 +10946,13 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _exported_out(ctx: Context, sync: Mapping[str, Any]) -> dict[str, Any]:
-    """:data:`EXPORTED_KEYS` of a publish or a restore. No key when it gives nothing new, or while the
-    flag is off, because no app can read an export then."""
-    if not agent_oauth.studio_exports_allowed(ctx.caller.lookup.organization_id):
-        return {}
+    """:data:`SENT_KEY` and :data:`EXPORTED_KEYS` of a publish or a restore. No key when it gives nothing
+    new. :data:`EXPORTED_KEYS` need their flag, because no app can read an export while it is off."""
+    keys = (SENT_KEY, *(EXPORTED_KEYS if agent_oauth.studio_exports_allowed(
+        ctx.caller.lookup.organization_id) else ()))
     said = {key: [{"object": shaped(r[0], _OBJECT_NAME_RE), "field": shaped(r[1], _OBJECT_NAME_RE)}
                   for r in (sync.get(key) if isinstance(sync.get(key), list) else [])
-                  if isinstance(r, list) and len(r) == 2] for key in EXPORTED_KEYS}
+                  if isinstance(r, list) and len(r) == 2] for key in keys}
     return {key: rows for key, rows in said.items() if rows}
 
 
@@ -11604,6 +11618,13 @@ _STUDIO_RESTORE_OUTPUT["properties"] |= {key: {
     "description": f"Each field that the restore lets other Studio apps {does} again. Tell the member"
                    " about them."}
     for key, does in zip(EXPORTED_KEYS, ("read", "keep a copy of"), strict=True)}
+
+
+# BRAIN-10g. Not required, as in a publish.
+_STUDIO_RESTORE_OUTPUT["properties"][SENT_KEY] = {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": "Each field whose text goes to an outside AI service again after the restore, for the"
+                   " search by meaning. Tell the member about them."}
 
 
 def _names_out(value: Any) -> list[str | None]:

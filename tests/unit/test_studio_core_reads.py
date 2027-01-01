@@ -285,7 +285,7 @@ async def test_mira_runs_a_core_read_through_the_door(monkeypatch):
     sent = []
 
     async def _get(_path):
-        return SimpleNamespace(ok=True)
+        return SimpleNamespace(ok=True, data={})
 
     async def _send(method, path, body, **_k):
         sent.append((method, path.rsplit("/", 1)[-1], body))

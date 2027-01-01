@@ -101,6 +101,7 @@ from gateway.studio import (
     data_publish,
     data_restore,
     objects_store,
+    record_vectors,
     views_store,
 )
 from gateway.studio import packages_store as store
@@ -234,7 +235,8 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
     """S3f. What a restore opens and closes, in the shape of the prepared version: from the manifest
     *live* over the rows *was* to the manifest *after* over the rows *now*. The sync cannot say it,
     because the old ``access`` is on the rows before the sync runs. ``exported`` and ``copied`` are what
-    other apps can read and keep a copy of again (BRAIN-9f). They, ``revealed`` and ``more_roles``
+    other apps can read and keep a copy of again (BRAIN-9f). ``sent`` is the text that goes to the vendor
+    of the embeddings again (BRAIN-10g). ``exported``, ``copied``, ``revealed`` and ``more_roles``
     compare with the versions *installed* too (:func:`_installed`): a member of an older install reads
     less than one of the live version (``as_installed``, task 6901). The other lists need only the live
     version. A level is on the row, and a table that the door refuses to an older install closes no
@@ -252,7 +254,8 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
               for m in (after, live) for o in (m or {}).get("objects") or []}
     return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
                      "chat_readers": [list(r) for r in raw_chat_opened(old, new)],
-                     **app_exports.newly_open(old, installed, new, history)},
+                     **app_exports.newly_open(old, installed, new, history),
+                     **record_vectors.newly_sent(old, new)},
             "more_roles": [list(row) for row in sorted({r for o in olds for r in raw_more_roles(o, new)})],
             "closed_objects": closed_objects(old, new), "labels": labels}
 
@@ -768,7 +771,7 @@ async def read_prepared(package_id: str, backup_id: str,
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it (`exported`: BRAIN-9d).
             "sync": {**{k: v for k, v in waits["answer"]["sync"].items()
-                        if k in ("revealed", "lowered", "exported", "copied", "copy_blocked")},
+                        if k in ("revealed", "lowered", "exported", "copied", "copy_blocked", "sent")},
                      # Task 6886: computed now, because an older gateway stored no such list.
                      "chat_readers": [list(r) for r in raw_chat_opened(*sides)]},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.

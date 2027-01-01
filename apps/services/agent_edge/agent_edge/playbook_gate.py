@@ -7,7 +7,8 @@ organization a gated topic does not exist, and the index does not name it.
 
 CONN-1 (task 7421): one PART of the topic ``studio-app`` needs a flag too, the
 part "Read from a connected server". The topic stays, and the part is absent
-while ``connection_reads_on`` refuses the organization.
+while ``connection_reads_on`` refuses the organization. CONN-3 (task 7440): the
+part "Read from an API connection" needs ``api_reads_on``.
 
 The caller checks ``playbook_orgs`` for the door itself. The organization comes
 from the token row, never from request input.
@@ -21,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from acb_auth import agent_oauth
-from acb_common.studio_flags import connection_reads_on
+from acb_common.studio_flags import api_reads_on, connection_reads_on
 from acb_playbook import Topic, load_all
 
 #: ``{slug: the reader of its second flag}``.
@@ -43,7 +44,8 @@ def is_open(slug: str, organization_id: object) -> bool:
 def topics(organization_id: object) -> list[Topic]:
     """Every topic that the organization sees. The index loses the line of each
     topic that it does not see."""
-    found = load_all(connections=connection_reads_on(organization_id))
+    found = load_all(connections=connection_reads_on(organization_id),
+                     apis=api_reads_on(organization_id))
     hidden = {t.slug for t in found if not is_open(t.slug, organization_id)}
     marks = tuple(f"- `{slug}`" for slug in hidden)
     out = []

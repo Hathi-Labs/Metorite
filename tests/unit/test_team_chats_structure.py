@@ -138,7 +138,8 @@ _MAY_NAME_GROUP_DATA = {
     "apps/services/orchestrator/orchestrator/in_app_path.py",
     *(f"packages/acb_skills/acb_skills/{name}.py" for name in (
         "chat_parity", "company_search_tools", "skill_families", "subagent_contract",
-        "team_chat_rows", "team_chat_tools", "tool_packs", "whatsapp_group_tools")),
+        "team_chat_rows", "team_chat_tools", "tool_packs", "whatsapp_answer_tools",
+        "whatsapp_group_tools")),
     *(f"apps/services/gateway/gateway/{name}.py" for name in (
         "main", "reach/push_message", "routes/shell/intent", "team_chat_insights_job",
         "team_chat_words")),

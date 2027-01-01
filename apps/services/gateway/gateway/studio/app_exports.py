@@ -317,6 +317,8 @@ def _rows_of(app: _viewer.InstalledApp, stored: Sequence[objects_store.StudioObj
         "id": f"app:{app.id}.{name}.{op}", "title": f"{op.capitalize()} {name} of {shown}",
         "source": "app_export", "class": "A", "input_schema": None, "output_schema": None,
         "connection": None, "app": app.id, "tool": None,
+        # SHARE-1c-5: True when the member does not own the app. A reader takes a missing key as True.
+        "other_member": not owned,
     } for name in given for op in EXPORT_OPS]
 
 

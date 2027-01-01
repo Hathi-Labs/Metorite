@@ -59,6 +59,7 @@ from gateway.routes.projects.core import (
     actor,
     archive_note,
     assert_assignable_here,
+    assert_task_takes_new_work,
     can_manage_settings,
     clean_payload,
     emit,
@@ -389,6 +390,8 @@ async def _apply_to_one(
             # PJM-4 (rule 10). A person who holds the task already is not new.
             held = await _current_people(db, task_id)
             new_people = [p for p in add_people if p not in held]
+            if new_people:
+                assert_task_takes_new_work(task)  # task 7325
             await admit_assignees(db, user, task.project_id, new_people, write=False)
         except HTTPException as exc:
             raise TaskPatchError(str(exc.detail)) from exc

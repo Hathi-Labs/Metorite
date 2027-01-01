@@ -330,6 +330,7 @@ from acb_common.studio_manifest import (
     held_targets,
     manifest_hash,
     outside_reads,
+    parse_uses,
 )
 
 # PUB-2a. The path and size rules live in ``acb_common.studio_paths``. The
@@ -619,6 +620,17 @@ _VERSION_USES_SQL = (
     "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
     f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
     f"AND jsonb_typeof(a.one -> 'uses') = 'string' AND {_VERSION_WAS_LIVE}"
+)
+
+#: CONN-3. The distinct connection names of the same versions. The names of each version go
+#: together, so a name of one version can close a tool of another. That fails closed.
+_VERSION_CONNECTIONS_SQL = (
+    "SELECT DISTINCT CASE jsonb_typeof(c.one) WHEN 'string' THEN c.one #>> '{}' "
+    "ELSE c.one ->> 'name' END FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'connections') "
+    "WHEN 'array' THEN v.manifest -> 'connections' ELSE '[]'::jsonb END) AS c(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    f"AND jsonb_typeof(c.one) IN ('string', 'object') AND {_VERSION_WAS_LIVE}"
 )
 
 #: BRAIN-9c. What decides a copy, for each app of ``:ids`` of the bound org that runs now:
@@ -1833,9 +1845,17 @@ async def ever_reads(db: Any, package_id: str) -> OutsideReads:
 
     A tab can stay open on an old version after an upgrade, and the door gets
     no version from it that it can trust. So the no-save rule of a viewer asks
-    each version, and not only the one that is installed now."""
+    each version, and not only the one that is installed now.
+
+    CONN-3: a read of an "Add API" connection counts only with its connection name, so
+    the names of the versions come too, when an action has the shape of such a read."""
     rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
-    return outside_reads({"actions": [{"uses": str(r[0])} for r in rows]})
+    uses = [str(r[0]) for r in rows]
+    names: list[str] = []
+    if any((ref := parse_uses(u)) is not None and ref.api is not None for u in uses):
+        held = (await db.execute(text(_VERSION_CONNECTIONS_SQL), {"id": package_id})).all()
+        names = [str(r[0]) for r in held if r[0] is not None]
+    return outside_reads({"actions": [{"uses": u} for u in uses], "connections": names})
 
 
 @dataclass(frozen=True)

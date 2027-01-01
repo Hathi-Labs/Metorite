@@ -76,6 +76,9 @@ class OpenRecord:
     names: frozenset[str]
     #: The rules of the app for the chat, or "" (``search.chat_rules``, task 6984).
     rules: str = ""
+    #: True when the member does not own the app (SHARE-1c-5). It comes from the
+    #: check of the reader (``is_viewer``), never from a record. True when not known.
+    other_member: bool = True
 
 
 def _object_names(manifest: Any) -> frozenset[str]:
@@ -129,6 +132,7 @@ async def _read_object(db: Any, package: Any, is_viewer: bool, name: str, ids: l
         record_id=str(r.id), package_id=str(package.id), package_name=str(package.name or ""),
         object_label=label, title=record_title(obj.fields, r.data) or label,
         updated_at=r.updated_at, names=core_refs(obj.fields, r.data, declared),
+        other_member=is_viewer,
     ) for r in records]
 
 
