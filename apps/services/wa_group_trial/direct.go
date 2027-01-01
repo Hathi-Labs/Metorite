@@ -91,6 +91,7 @@ type directBody struct {
 	Phone     string `json:"phone"`
 	Text      string `json:"text"`
 	Forwarded bool   `json:"forwarded"`
+	ReplyToID string `json:"reply_to_id,omitempty"` // the message of this chat that it answers
 
 	address types.JID // where an answer goes
 	wrote   time.Time // when the person sent it, as WhatsApp says
@@ -191,6 +192,11 @@ func directOf(e *events.Message) (directBody, bool) {
 		out.address = alt
 	}
 	out.SenderID = clean(out.address.String(), maxLabel)
+	// A reply may quote another chat, such as a group. That id is not ours.
+	about := contextInfoOf(m)
+	if at := about.GetRemoteJID(); at == "" || at == e.Info.Chat.String() {
+		out.ReplyToID = clean(about.GetStanzaID(), maxLabel)
+	}
 	if out.ID == "" || strings.TrimSpace(out.Text) == "" {
 		return directBody{}, false
 	}
