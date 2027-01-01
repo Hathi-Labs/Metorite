@@ -333,7 +333,7 @@ const real = (name, body) => test(name, { timeout: 120000 }, () => bench(async (
       const spec = { agent: 'claude', turn: 1, command: process.execPath, prefix: [fake], args: [fake, '--bg'], cwd: path.join(b.root, 'work'), stdin: 'LEAK-prompt', session: null, mode: null, politeMs: null,
         limits: { maxLogBytes: 1e6, maxLineBytes: 1e5 }, log: { start: crypto.randomUUID(), org: A, seat: runnerStamp() }, ...more };
       fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ ...spec, fallback: { ...spec, args: [fake, '-p'] } }));
-      child = spawn(process.execPath, [BG, dir], { stdio: 'ignore', windowsHide: true, env: { ...process.env, FAKE_ROOT: b.root, FOREMAN_BG_POLL_MS: '150', FOREMAN_BG_SILENT_MS: '8000', FOREMAN_LOG_BATCH_MS: '150' } });
+      child = spawn(process.execPath, [BG, dir], { stdio: 'ignore', windowsHide: true, env: { ...process.env, FAKE_ROOT: b.root, DEMO_TOKEN: 'correct-horse-battery', FOREMAN_BG_POLL_MS: '150', FOREMAN_BG_SILENT_MS: '8000', FOREMAN_LOG_BATCH_MS: '150' } });
       r.ended = new Promise((ok) => child.once('exit', ok));
     },
   };
@@ -343,11 +343,11 @@ const real = (name, body) => test(name, { timeout: 120000 }, () => bench(async (
 real('a job of the background start sends its lines, and a line of a person after the turn stays here', async (r) => {
   await r.begin(); await until(() => r.job().bgId);
   r.add(says('The first words.', Date.now())); await until(() => r.said().includes('The first words.'));
-  r.add(says('The last words.', Date.now()));
+  r.add(says(`The last words, with correct-horse-battery in ${path.join(r.root, 'work', 'a.ts')} here.`, Date.now()));
   const t = r.sess({ state: 'done', output: { result: 'LEAK-answer' } });
   r.add(says('LEAK-person', t + 1500));
   await r.ended;
-  assert.deepEqual(r.said(), ['The first words.', 'The last words.']);
+  assert.deepEqual(r.said(), ['The first words.', 'The last words, with <secret removed> in a.ts here.'], 'the mask knows the variables and the folder of the job');
   assert.deepEqual([r.job().status, r.result().status, r.batches().map((x) => x.seq)], ['done', 'done', r.batches().map((_, i) => i)]);
 });
 
