@@ -68,6 +68,8 @@ EXPLICIT: frozenset[str] = frozenset({"notify_me"})
 FEEDBACK: tuple[str, ...] = ("useful", "not_useful")
 #: The key of a candidate card that holds the id of its matched rule.
 RULE_KEY = "rule_id"
+#: The rule of the alert that the member turned on. A pause does not hold it.
+ASKED_RULE = "block_soon_asked"
 #: The card kind that the ``block_notify`` setting marks (rule 3).
 BLOCK_SOON = "block_soon"
 
@@ -104,7 +106,7 @@ RULES: tuple[Rule, ...] = (
     Rule(id="approval_waiting", kind="approval", when={"waited_hours": (">=", 2)},
          reason="An approval waits on you"),
     Rule(id="agent_asks", kind="agent_asks", reason="An agent asks you a question"),
-    Rule(id="block_soon_asked", kind="block_soon", when={"notify_me": ("==", True)},
+    Rule(id=ASKED_RULE, kind="block_soon", when={"notify_me": ("==", True)},
          reason="A block starts soon, and you asked to be told"),
     Rule(id="source_sync_failed", kind="source_sync_failed",
          reason="A source stopped syncing"),

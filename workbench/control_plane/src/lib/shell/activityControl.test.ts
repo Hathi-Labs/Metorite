@@ -173,9 +173,9 @@ describe("the panel lists every live run, newest first", () => {
     expect(at("Plan my week")).toBeGreaterThan(-1);
     expect(at("Plan my week")).toBeLessThan(at("Q4 board"));
     expect(at("Q4 board")).toBeLessThan(at("Reply to Ravi"));
-    expect(html).toContain("Task manager · My Tasks");
-    expect(html).toContain("Projects assistant · Projects");
-    expect(html).toContain("Email assistant · My Email");
+    expect(html).toContain("Metorite · My Tasks");
+    expect(html).toContain("Metorite · Projects");
+    expect(html).toContain("Metorite · My Email");
     expect(html).toContain("Running · 2 min · Search tasks");
     expect(html).toContain("Running · 5 min");
     expect(html).toContain("Needs your answer");
@@ -186,7 +186,7 @@ describe("the panel lists every live run, newest first", () => {
   it("names a chat with no title, and the orchestrator as the assistant", () => {
     const html = list([row({ title: null, agentName: "orchestrator" })]);
     expect(html).toContain("Untitled chat");
-    expect(html).toContain("Assistant · Chat");
+    expect(html).toContain("Metorite · Chat");
   });
 
   it("writes the status of each state", () => {

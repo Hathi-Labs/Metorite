@@ -44,6 +44,7 @@ import Button from "@/components/ui/Button";
 import Modal, { type ModalPlacement } from "@/components/ui/Modal";
 import { useActivityRows, useRunActivity } from "@/hooks/useActiveSessions";
 import { shouldPollWorkspace } from "@/lib/access";
+import { productName } from "@/lib/brand";
 import { onClear } from "@/lib/dataCache";
 import { wantLiveSteps } from "@/lib/liveRuns";
 import { visibleSections, type NavSection } from "@/lib/nav";
@@ -51,7 +52,6 @@ import { openAssistant } from "./assistant";
 import { usePanelHeld } from "./panelHold";
 import { shellChatOn } from "./chatFlag";
 import {
-  agentLabel,
   chatLink,
   paneForAgent,
   runBadge,
@@ -233,7 +233,8 @@ export function ActivityList({
     <ul aria-label="Assistant activity" className="flex flex-col py-1">
       {rows.map((row) => {
         const pane = paneForAgent(row.agentName, sections);
-        const agent = agentLabel(row.agentName);
+        // WAIT-2: one name for the assistant (D99). The app says where it works.
+        const agent = productName();
         const needs = row.state === "needs_input";
         const reply = row.state === "new_reply";
         const status = runStatusText(row, now);

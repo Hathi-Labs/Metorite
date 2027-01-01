@@ -457,7 +457,22 @@ is 503 ``mcp_cache_unavailable``. A member without ``integrations:use:mcp-<serve
 gets ``source_not_open`` before any read. A read over a limit is 429
 ``mcp_rate_limited``. The audit row holds ``live``: ``called``,
 ``cached`` or the code of the refusal, and no data of the answer. Outside a
-preview, an MCP action stays ``source_not_open``.
+preview, an MCP action stays ``source_not_open``, unless the next paragraph
+opens it.
+
+**The connection read (CONN-1, task 7421).** While
+``STUDIO_CONNECTION_READS_ORGS`` holds the org, a person at a screen reads a
+class A MCP tool in the PUBLISHED app (:func:`_run_connection_read`). The call
+needs the direct proof, so Mira, an agent, a sandbox call and a workflow get
+``source_not_open``. The app must be an approved ORG install, and an admin must
+have approved the org account for its version, with the I1a gate off too
+(:func:`_held_connection_read`). The read gets the id and the consent of that
+account, so another server with the same name gets no call. The member needs
+``integrations:use:mcp-<server>`` too. A missing approval is 409
+``needs_connection``, and each other closed read is 403
+``connection_not_open``. Each answer has one plain sentence of
+``connection_read.py``, and none is an empty list. In such an org, with the query marker
+``connection=1`` the door runs an ``mcp:`` action and no other.
 
 **The write of a workflow node (B2c-2d).** :func:`run_workflow_write` is the
 one internal path, and the HTTP route does not reach it. A workflow node of
@@ -563,6 +578,7 @@ from acb_common.studio_flags import (
     app_roles_on,
     chat_render_on,
     connection_gate_on,
+    connection_reads_on,
     live_preview_on,
     record_sums_on,
 )
@@ -591,7 +607,7 @@ from gateway.package_host import store as host_store
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.studio import actions, click_write, core_write, door_op, flags
+from gateway.routes.studio import actions, click_write, connection_read, core_write, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.studio import app_exports, files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
@@ -810,6 +826,8 @@ REFUSALS: dict[str, str] = {
     OUTSIDE_AGENT: (
         "An outside agent reads another app through its own app door, so this door does "
         "not run it."),
+    connection_read.CONNECTION_NOT_OPEN: (
+        "This app cannot read from this connection now, so ask an admin."),
 }
 
 #: B1b-3 review: the words of ``source_not_open`` when the live read refused
@@ -830,6 +848,10 @@ def _refusal_words(out: Any) -> str:
     the draft of the owner holds, else ``REFUSALS`` of the code."""
     if out.refusal == NOT_DECLARED and out.draft_only:
         return DRAFT_ONLY_TEXT
+    if out.refusal == connection_read.CONNECTION_NOT_OPEN:
+        found = parse_uses(str(out.uses or ""))
+        if found is not None and found.source == "mcp":
+            return connection_read.closed_text(out.live_note, found.server, found.tool)
     if out.refusal == SOURCE_NOT_OPEN and out.live_note == mcp_tools.LIVE_TOOL_CHANGED:
         ref = parse_uses(str(out.uses or ""))
         if ref is not None and ref.source == "mcp":
@@ -1384,7 +1406,7 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
                 preview: bool = False, door_ops: bool = False,
                 logic: bool = False, live: bool = False,
                 documents: bool = False, writes: bool = False,
-                core_write: bool = False) -> str | None:
+                core_write: bool = False, connection: bool = False) -> str | None:
     """The refusal code of an action of *ref* and class *cls*, or None when
     an executor runs it. *cls* is None when no source gives the action a
     class. A class B or C object action runs for a *direct* call when
@@ -1409,6 +1431,9 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     (I11a): a class A tool in a *preview* of a member who is no viewer, with
     *live*, the switch of ``STUDIO_LIVE_PREVIEW_ORGS``. That call goes to
     the live read, and the read checks the class again on a fresh list.
+    CONN-1: with *connection*, the switch of ``STUDIO_CONNECTION_READS_ORGS``,
+    a class A tool runs for a *direct* call that is no *preview*, for a viewer
+    too. ``mcp_tools.call_read_tool`` takes the true class from a fresh list.
     A render of a record (D13c, ``object:<name>.render``) runs only with
     *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
     :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
@@ -1424,6 +1449,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
         return CLASS_X
     if ref.source == "mcp":
         if live and preview and cls == "A" and not viewer:
+            return None
+        if connection and direct and cls == "A" and not preview:
             return None
         return SOURCE_NOT_OPEN
     if ref.source == "logic":
@@ -2456,6 +2483,8 @@ class _Unmet:
     provider: str | None
     whose: str | None
     reason: str = "missing"
+    #: CONN-1. The own sentence of a connection read, or None for the shared one.
+    text: str | None = None
 
 
 class _Held(NamedTuple):
@@ -2547,7 +2576,8 @@ def _refusal_detail(out: _Outcome, message: str) -> dict[str, Any]:
     if out.refusal == NEEDS_CONNECTION and out.unmet is not None and out.unmet.provider:
         detail["provider"], detail["as"] = out.unmet.provider, out.unmet.whose
         detail["reason"] = out.unmet.reason
-        detail["message"] = connection_text(out.unmet.reason, out.unmet.provider, out.unmet.whose)
+        detail["message"] = out.unmet.text or connection_text(
+            out.unmet.reason, out.unmet.provider, out.unmet.whose)
     return detail
 
 
@@ -2560,6 +2590,40 @@ def _draft_read(manifest: dict[str, Any], action: str) -> bool:
     entry = _declared(manifest, action)
     ref = None if entry is None else parse_uses(entry.get("uses"))
     return ref is not None and ref.source == "mcp"
+
+
+async def _owner_install(db: Any, member: str, package: _App,
+                         org: str | None) -> _viewer.InstalledApp | None:
+    """CONN-1. The ORG install of the app of the owner *member*, when it runs
+    the live version, else None.
+
+    The owner runs the published version with no install
+    (``reach.live_package``), so :func:`_check` holds none. An org account is
+    approved for an install, so the owner reads through the install of the org.
+    An install of another version, a private and a group install give None, and
+    the need then fails closed as ``org_approval``. *org* and *member* come
+    from the session."""
+    version = getattr(package, "live_version", None)
+    if version is None or not package_host_allowed(org):
+        return None
+    found = await _viewer.installed_app(db, viewer=member, app_id=str(package.id))
+    if found is None or found.scope_kind != "org" or int(found.version) != int(version):
+        return None
+    return found
+
+
+async def _gate_install(db: Any, member: str, package: _App, preview: bool,
+                        org: str | None) -> _viewer.InstalledApp | None:
+    """CONN-1. The install that the I1a gate reads for the OWNER, or None.
+
+    With ``STUDIO_CONNECTION_READS_ORGS`` on, a call of the live version reads
+    the approval of the org install, so the gate opens for the owner as for a
+    viewer. A preview keeps the rule of a draft. A workflow passes no *org*,
+    so it keeps the rule of before too."""
+    if (preview or not connection_reads_on(org) or not connection_gate_on(org)
+            or not _resolve.connection_names(package.manifest)):
+        return None
+    return await _owner_install(db, member, package, org)
 
 
 async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
@@ -2632,9 +2696,10 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     # an `org` need, and I9b-2 only with the org account that an admin
     # approved. The owner's draft and a preview cannot.
     installed = package if isinstance(package, _viewer.InstalledApp) else None
-    unmet = await _needs_connection(db, member, package.manifest, action, preview,
-                                    org=org or current_tenant(), install=installed,
-                                    may_use=may_use)
+    unmet = await _needs_connection(
+        db, member, package.manifest, action, preview, org=org or current_tenant(),
+        install=installed or await _gate_install(db, member, package, preview, org),
+        may_use=may_use)
     if unmet is not None:
         out.unmet = unmet
         out.refusal = NEEDS_CONNECTION
@@ -5244,6 +5309,17 @@ async def _held_live_read(db: Any, member: str, package: _App, ref: UsesRef, out
     return True
 
 
+def _no_mcp_member(met: Any) -> _resolve.Met:
+    """*met* with no member row of an MCP server, because I9 opens no member
+    account for one. So an ``mcp:`` need with ``as: member`` is never met."""
+    rows = met.member
+    if isinstance(rows, Mapping):
+        rows = {k: v for k, v in rows.items() if not str(k).startswith("mcp:")}
+    else:
+        rows = frozenset(n for n in rows if not str(n).startswith("mcp:"))
+    return _resolve.Met(org=met.org, member=rows)
+
+
 def _live_unmet(manifest: Any, met: Any, *, org: str | None = None,
                 may_use: Any = None) -> tuple[str | None, str | None, str] | None:
     """The first unmet connection need of the draft *manifest* in a live
@@ -5262,12 +5338,7 @@ def _live_unmet(manifest: Any, met: Any, *, org: str | None = None,
     (``resolve.preview_owner_names``). No such row gives ``missing``. An
     ``mcp:`` need with ``as: member`` is ``missing``, whatever ``met.member``
     holds, because I9 opens no member account for an MCP server."""
-    member_rows = met.member
-    if isinstance(member_rows, Mapping):
-        member_rows = {k: v for k, v in member_rows.items() if not str(k).startswith("mcp:")}
-    else:
-        member_rows = frozenset(n for n in member_rows if not str(n).startswith("mcp:"))
-    no_mcp_member = _resolve.Met(org=met.org, member=member_rows)
+    no_mcp_member = _no_mcp_member(met)
     # I9b-1: the reason travels too, so the 409 of a live read says
     # "org_approval" and its sentence for an org need of a draft, as the door
     # does (the merge with I11a, task 3169 delta verify).
@@ -5282,8 +5353,9 @@ def _live_args(raw: bytes) -> dict[str, Any] | None:
 
 
 async def _run_live_read(org: str, member: str, ref: UsesRef, raw: bytes, out: _Outcome,
-                         may_use: Any = None) -> None:
-    """The live read of the class A MCP tool *ref* in a preview (I11a).
+                         may_use: Any = None, pin: mcp_tools.ReadPin | None = None) -> None:
+    """The live read of the class A MCP tool *ref* in a preview (I11a), or of
+    an installed app (CONN-1), which gives the *pin* of its approved account.
 
     The caller holds no session. ``mcp_tools.call_read_tool`` decides the
     rest, and it is the one path of the door that calls a tool. A refusal of
@@ -5300,11 +5372,14 @@ async def _run_live_read(org: str, member: str, ref: UsesRef, raw: bytes, out: _
     try:
         read = await mcp_tools.call_read_tool(
             org, member, str(ref.server), str(ref.tool), args,
-            may_use=may_use if callable(may_use) else (lambda _p: False))
+            may_use=may_use if callable(may_use) else (lambda _p: False),
+            **({} if pin is None else {"pin": pin}))
     except mcp_tools.LiveLimited as limited:
         out.live_note = LIVE_LIMITED
+        busy = (LIVE_LIMITED_TEXT if pin is None
+                else connection_read.busy_text(ref.server, limited.retry_after))
         out.fail = _Fail("refused", LIVE_LIMITED, HTTPException(
-            status_code=429, detail={"code": LIVE_LIMITED, "message": LIVE_LIMITED_TEXT},
+            status_code=429, detail={"code": LIVE_LIMITED, "message": busy},
             headers={"Retry-After": str(limited.retry_after)}))
         return
     except mcp_tools.LiveRefused as refused:
@@ -5312,22 +5387,42 @@ async def _run_live_read(org: str, member: str, ref: UsesRef, raw: bytes, out: _
         if refused.reason == mcp_tools.LIVE_BAD_INPUT:
             out.fail = _Fail("refused", BAD_ARGS, HTTPException(status_code=422, detail={
                 "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": None}))
-        else:
+        elif pin is None:
             out.refusal = SOURCE_NOT_OPEN
+        elif refused.reason == mcp_tools.LIVE_CHANGED:
+            # The approved account went away between the check and the call.
+            _account_unmet(out, f"mcp:{ref.server}", changed=True)
+        elif refused.reason == mcp_tools.LIVE_NO_SERVER:
+            # The server does not answer: the PC of a link connector is off, or its
+            # state could not be read. No approval changed, so the member reads
+            # "try again later". A server that is gone gets the 409 of the check
+            # at the next try.
+            code = f"mcp_{refused.reason}"
+            out.fail = _Fail("failed", code, HTTPException(status_code=503, detail={
+                "code": code, "message": connection_read.fault_text(refused.reason, ref.server)}))
+        else:
+            out.refusal = connection_read.CONNECTION_NOT_OPEN
         return
     except mcp_tools.ListFailed as failed:
         code = f"mcp_{failed.reason}"
         out.live_note = failed.reason
         if failed.reason == mcp_tools.REASON_CACHE:
-            error = HTTPException(status_code=503, detail={"code": code, "message": LIVE_CACHE_DOWN})
+            text = (LIVE_CACHE_DOWN if pin is None
+                    else connection_read.fault_text(failed.reason, ref.server))
+            error = HTTPException(status_code=503, detail={"code": code, "message": text})
+        elif pin is not None:
+            error = HTTPException(status_code=502, detail={
+                "code": code, "message": connection_read.fault_text(failed.reason, ref.server)})
         else:
             text = LIVE_TOOL_ERROR if failed.reason == mcp_tools.REASON_TOOL_ERROR else LIVE_FAILED
             error = HTTPException(status_code=502, detail={"code": code, "message": text})
         out.fail = _Fail("failed", code, error)
         return
     out.live_note = "cached" if read.cached else "called"
+    # The fresh list of the read gave the class, so the audit row names it now.
+    out.cls = "A"
     out.live_result = {
-        "preview": True,
+        **({"preview": True} if pin is None else {}),
         "result": read.result,
         "truncated": read.truncated,
         "live_from": {"server": read.server, "fetched_at": datetime.fromtimestamp(
@@ -5365,6 +5460,100 @@ async def _run_live(request: Request, user: UserContext, pid: str, action: str,
                                      user.has_permission):
             return
     await _run_live_read(org, member, ref, raw, out, user.has_permission)
+
+
+def _account_unmet(out: _Outcome, provider: str, *, changed: bool) -> None:
+    """CONN-1. The 409 of an org account that no admin approved for this
+    version, or that is not the approved one now (*changed*)."""
+    out.refusal = NEEDS_CONNECTION
+    out.unmet = _Unmet(provider, "org", _resolve.REASON_ORG_APPROVAL,
+                       connection_read.account_text(provider, changed))
+
+
+async def _held_connection_read(db: Any, member: str, package: _App, ref: UsesRef, out: _Outcome,
+                                uses: str | None, org: str) -> mcp_tools.ReadPin | None:
+    """The approved account of the connection read *ref*, or None with the
+    refusal in *out* (CONN-1). *db* is the session of the second check.
+
+    It asks the approval of the account at EACH call, whatever
+    ``STUDIO_CONNECTION_GATE_ORGS`` says: ``resolve.install_org_approval`` of
+    the approved ORG install, then ``resolve.first_unmet_need``, the one rule.
+    A private, a group, an auto and a pending install hold no approval, and
+    neither does another version. The owner reads through the org install of
+    the live version (:func:`_owner_install`). Each other need of the manifest
+    must be met too. The pin goes to the read, which finds the server by name
+    and compares the account."""
+    if ref.source != "mcp" or out.uses != uses or not connection_reads_on(org):
+        out.refusal = SOURCE_NOT_OPEN
+        return None
+    provider = f"mcp:{ref.server}"
+    names = _resolve.connection_names(package.manifest)
+    if not names or provider not in names:
+        out.refusal = connection_read.CONNECTION_NOT_OPEN
+        out.live_note = connection_read.NOT_DECLARED_NOTE
+        return None
+    install = (package if isinstance(package, _viewer.InstalledApp)
+               else await _owner_install(db, member, package, org))
+    pins: Any = False
+    if install is not None:
+        pins = await _resolve.install_org_approval(
+            db, scope_kind=install.scope_kind, review_status=install.review_status,
+            app_id=str(install.id), version=install.version)
+    met = _no_mcp_member(await _resolve.met_connections(db, viewer=member))
+    unmet = _resolve.first_unmet_need(package.manifest, met, pins)
+    held = pins if isinstance(pins, Mapping) else {}
+    if unmet is not None:
+        out.refusal, out.unmet = NEEDS_CONNECTION, _Unmet(*unmet)
+        if unmet[0] is not None and unmet[2] == _resolve.REASON_ORG_APPROVAL:
+            changed = unmet[0] in held
+            _account_unmet(out, unmet[0], changed=changed)
+            out.live_note = connection_read.ACCOUNT_CHANGED if changed else None
+        return None
+    pin = held.get(provider)
+    if pin is None:
+        _account_unmet(out, provider, changed=False)
+        return None
+    return mcp_tools.ReadPin(str(pin.connection_id), str(pin.consent_id))
+
+
+async def _run_connection_read(request: Request, user: UserContext, pid: str, action: str,
+                               out: _Outcome, direct: bool) -> None:
+    """Read the body, check again, then read from the connection (CONN-1). It
+    has the shape of :func:`_run_live`: no session is open during the body read
+    and none during the network call. Only a person at a screen comes past the
+    first line. A viewer takes a reader slot for the second check, as each read
+    of a viewer does (J2a). ``call_read_tool`` holds the limits of the call.
+
+    The class is not taken from the catalog. The catalog keeps a list for days,
+    so its class can be old, and the read refuses a tool that is not class A in
+    a fresh list. So the audit row of a refused read holds no class."""
+    member, org = str(user.email), str(user.organization_id or "")
+    first_uses = out.uses
+    ref = parse_uses(str(out.uses or ""))
+    if out.refusal is not None or out.fail is not None:
+        return  # the first check, a click or a form view refused the call
+    if ref is None or not connection_read.is_person(user, direct):
+        out.refusal = SOURCE_NOT_OPEN
+        return
+    out.refusal = refusal_for(ref, "A", direct, viewer=out.viewer, connection=True)
+    if out.refusal is not None:
+        return
+    raw = await _read_body(request)
+    if raw is None:
+        out.too_large = True
+        return
+    reads = out.viewer
+    with _reader_slot(org, reads) as admitted:
+        if _not_admitted(out, False, reads and not admitted):
+            return
+        async with _tenant_session() as db:
+            package, ref = await _check(db, member, pid, action, out, direct, org=org,
+                                        may_use=user.has_permission)
+            if out.refusal is not None or ref is None:
+                return
+            pin = await _held_connection_read(db, member, package, ref, out, first_uses, org)
+    if pin is not None:
+        await _run_live_read(org, member, ref, raw, out, user.has_permission, pin)
 
 
 async def _run_viewer_write(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
@@ -6765,6 +6954,40 @@ def _names_of(out: _Outcome) -> dict[str, Any]:
             **({} if out.files is None else {"files": out.files})}
 
 
+async def _connection_call(request: Request, user: UserContext, pid: str, action: str,
+                           out: _Outcome, ref: UsesRef | None, direct: bool,
+                           preview: bool) -> bool:
+    """CONN-1. True when this call is answered here, after the first check.
+
+    A published app of an org on ``STUDIO_CONNECTION_READS_ORGS`` reads its
+    connection (:func:`_run_connection_read`), and not by the class of the
+    catalog. Off, or in a preview, the answer is False, and the catalog branch
+    answers as before. A page that means a connection read
+    (``connection_read.MARKER``) and whose action names another source now is
+    refused, and it runs nothing. The flag comes first: off, the mark means
+    nothing, as before CONN-1."""
+    if not connection_reads_on(user.organization_id):
+        return False
+    if ref is None:
+        # The gate of I1a stops the call before it reads the action, and it
+        # speaks of the app. An account that waits gets the sentence of a read.
+        unmet = out.unmet
+        if (out.refusal == NEEDS_CONNECTION and unmet is not None and unmet.provider
+                and unmet.reason == _resolve.REASON_ORG_APPROVAL
+                and connection_read.asks_connection(request.query_params)):
+            _account_unmet(out, unmet.provider, changed=False)
+        return False
+    if ref.source != "mcp":
+        other = connection_read.asks_connection(request.query_params)
+        if other:
+            out.refusal = out.refusal or SOURCE_NOT_OPEN
+        return other
+    if preview:
+        return False
+    await _run_connection_read(request, user, pid, action, out, direct)
+    return True
+
+
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)
 async def invoke_action(
     app_id: str,
@@ -6825,7 +7048,9 @@ async def invoke_action(
             package, action, None, out)
         # STU-L1e: a click call of another source keeps the refusal above, so it
         # never reaches the catalog class or a door op.
-        if ref is not None and fits and out.uses is not None and not out.click \
+        # CONN-1: a read of a published app's connection is answered here.
+        answered = await _connection_call(request, user, pid, action, out, ref, direct, preview)
+        if ref is not None and not answered and fits and out.uses is not None and not out.click \
                 and ref.source not in ("object", "logic", APP_EXPORT):
             try:
                 out.cls = await _catalog_class(out.uses, user)
@@ -6865,7 +7090,7 @@ async def invoke_action(
                     await _run_live(request, user, pid, action, out)
                 elif out.refusal is None:
                     _no_executor(out, preview)
-        elif ref is not None and fits and out.refusal is None:
+        elif ref is not None and not answered and fits and out.refusal is None:
             mode = _mode(ref, direct, delegated, request_id, preview)
             if mode in _DELEGATED_MODES and no_person_present():
                 # AUTO-7a: nobody sees the card of a run with no person present,
