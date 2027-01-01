@@ -163,7 +163,8 @@ async def test_r8_the_gst_fields_of_a_product_change_and_an_old_quote_keeps_its_
 
     # Each refusal leaves the product as it is.
     for body, status, code in (
-            ({}, 422, "nothing_to_change"), ({"gst_rate": "19"}, 422, None),
+            ({}, 422, "nothing_to_change"), ({"gst_rate": "19"}, 422, "gst_rate_invalid"),
+            ({"gst_rate": ""}, 422, "gst_rate_invalid"),
             ({"hsn_sac": "84"}, 422, "hsn_sac_invalid"), ({"hsn_sac": ""}, 422, "hsn_sac_invalid"),
             ({"name": "X"}, 422, None), ({"gst_rate": 5}, 422, None)):
         r = await patch(body)

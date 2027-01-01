@@ -256,6 +256,19 @@ def test_the_place_of_supply_is_never_a_guess(bill: Any, ship: Any, said: str | 
     assert {f["label"]: f["value"] for f in facts}.get("Place of supply") == said
 
 
+def test_the_page_gives_the_rule_the_codes_of_its_products() -> None:
+    """Work on a building follows the building, so the page names no place. A note has no
+    code and is no doubt. Mutations: pass no code; pass the lines that are notes too."""
+    def place(*lines: Any) -> list[str]:
+        quote = _quote(*lines, bill_to={**BLANK, "state_code": "KA"})
+        facts = quote_document.quote_layout(quote, _with_gst(_MH), None)["facts"]
+        return [f["value"] for f in facts if f["label"] == "Place of supply"]
+
+    assert place(_item(), _note("Install", "section"), _note("Thank you")) == ["Karnataka"]
+    assert place(_item(), _item("Work on site", hsn_sac="995411")) == []
+    assert place(_item(hsn_sac=None)) == []
+
+
 def test_the_state_of_the_premises_prints_once() -> None:
     details = _with_gst("29AAPFU0939F1ZR")
     assert "9 Works Road\nKarnataka\nGSTIN" in _said(_quote(), details)

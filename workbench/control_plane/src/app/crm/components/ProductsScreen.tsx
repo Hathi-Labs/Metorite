@@ -457,7 +457,11 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
       const now = pr.productOfNow(exc);
       if (now) {
         keepProduct(now);
-        setTax(pr.rebaseTax(tax, now));
+        const next = pr.rebaseTax(tax, now);
+        // Nothing is left to save: the product has the typed values already. So the form closes.
+        const same = Object.keys(pr.taxChanges(next)).length === 0;
+        setTax(same ? null : next);
+        if (same) setTaxError(null);
       }
     } finally {
       setBusy(false);

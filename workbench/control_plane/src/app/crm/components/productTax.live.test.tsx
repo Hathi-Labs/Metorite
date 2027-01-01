@@ -6,6 +6,8 @@
  */
 import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act as reactAct, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +137,23 @@ describe("CRX 10f-3: the GST fields of a product", () => {
     expect(text()).toContain("The catalog is busy");
     await save();
     expect(sent.map((s) => s.body.updated_at)).toEqual([PRODUCT.updated_at, PRODUCT.updated_at]);
+  });
+
+  it("closes when the product already has the typed value, for example after a lost answer", async () => {
+    await draw(true);
+    await press("Change");
+    await act(() => code()!.enter("998713"));
+    const now = { ...PRODUCT, hsn_sac: "998713", updated_at: "2027-03-10T10:30:00Z" };
+    refuse = { status: 409, body: { detail: { code: "product_changed", message: "Somebody changed this product a moment ago.", product: now } } };
+    await save();
+    expect(code()).toBeUndefined();
+    expect(text()).toContain("HSN or SAC code998713");
+    expect(text()).not.toContain("Somebody changed");
+  });
+
+  it("takes its flag from the read of the mode", () => {
+    const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+    expect(page).toContain("<ProductsScreen gst={quotesFlag} />");
   });
 
   it("closes the form for another product", async () => {

@@ -86,6 +86,7 @@ PRODUCT_KEYS: tuple[str, ...] = ("sku", "name", "hsn_sac", "gst_rate", "unit")
 UNIQUE_SKU_RULE = "one_sku"
 
 HSN_SAC_TEXT = "An HSN or SAC code is 4, 6 or 8 digits."
+GST_RATE_TEXT = "A GST rate is one of " + ", ".join(crm_objects.GST_RATES) + "."
 SKU_TAKEN_TEXT = "Another product of your organization has this SKU."
 NO_PRODUCT_TEXT = "No product of your organization has this id."
 CHANGED_TEXT = "Somebody changed this product a moment ago. Check its values, then save again."
@@ -311,6 +312,8 @@ async def change_product_tax(
         raise _refused(422, "nothing_to_change", NO_CHANGE_TEXT)
     changes: dict[str, Any] = {}
     if "gst_rate" in sent:
+        if body.gst_rate is not None and body.gst_rate not in crm_objects.GST_RATES:
+            raise _refused(422, "gst_rate_invalid", GST_RATE_TEXT, "gst_rate")
         changes["gst_rate"] = body.gst_rate
     if "hsn_sac" in sent:
         changes["hsn_sac"] = None if body.hsn_sac is None else _coded(body.hsn_sac)

@@ -1125,6 +1125,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
+| 10f-3. The GST rate and the HSN code of a product (task 7511). **Built, dark** | HIGH, R8, no migration | `CRM_QUOTES_ORGS` | The flip of 10g |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
 | 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-5, 10g-6a and 10g-6b built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
@@ -1182,7 +1183,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 
 ### 10f. Prices on products (CRX-3a). HIGH, R8
 - **Flip: `CRM_PRICES_ORGS=*` on production since 2026-12-29 04:11 UTC (task 6207).** A Mirror org reads prices and cannot write one.
-- **Status: 10f-1 BUILT 2026-12-12 (task 6199, branch `crm-prices`, dark, no migration). 10f-2 waits for C8b.** The owner split 10f in two on 2026-12-12, because no seam yet lets named people read one field.
+- **Status: 10f-1 BUILT 2026-12-12 (task 6199, branch `crm-prices`, dark, no migration). 10f-3 BUILT 2027-01-01 (task 7511, dark). 10f-2 waits for C8b.** The owner split 10f in two on 2026-12-12, because no seam yet lets named people read one field.
 - **10f-1 (built).** The object `price` of the system package `crm`: product, amount, currency, valid from, valid to. It has no cost field and no `access` list, so each member who passes the CRM gates reads each price, as a product. `routes/crm/prices.py` holds four routes: the list of one product, a new price, a change, and the import of a price list. The flag is `CRM_PRICES_ORGS`, and the routes need `CRM_PRODUCTS_ORGS` too. The Products tab of the CRM shows while both are on. A price is a Studio record, so it needs no migration.
   - **The start-day rule.** A price has started when its start day is today or earlier, in UTC. A new price starts today or later (422 `price_in_past`). A change of a started price is 409 `price_started`, with no write. The member adds a new price in its place. The price of a day is the price with the latest start day on or before that day.
   - **Mirror.** Each write gives 409 `mirror_mode_create`, because Zoho owns the products of a Mirror org. The read works in each mode.
@@ -1194,7 +1195,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **10f-3 (built 2027-01-01, task 7511, branch `product-gst-15dbf77e`, dark, no migration).** A member sets the GST rate and the HSN or SAC code of a product on the Products tab.
   - **The route.** `PATCH /crm/products/{id}` takes `updated_at` with `gst_rate`, `hsn_sac` or both. A null clears a field, and no rate is not the rate 0. A change of somebody else in between is 409 `product_changed`, with the product of now. The form then shows those values, and it keeps only what the member typed. Another id, and an id of another organization, is 404.
   - **Who.** Each member who can add a price can do it. A Mirror org gets 409, because Zoho owns its products.
-  - **The flag.** The card and the route are dark behind `CRM_QUOTES_ORGS`, because only a quote reads the two fields on a screen. The tab itself is live.
+  - **The flag.** The card and the route are dark behind `CRM_QUOTES_ORGS`, because only a quote reads the two fields on a screen. The tab itself is live. One thing changes there with no flag: the product buttons wait while a save or an import runs, so the prices of one product never show under another one.
   - **A quote that exists keeps its own rate and code.** A new quote takes the new ones, and so does "Use today's price".
   - **Old rates.** The list still has 12% and 28%, with the words "old rate", because some goods have them.
   - **Limits.** The chat has no tool for it yet. It shows no history of the changes. A member cannot add a product on the screen.
@@ -1399,14 +1400,15 @@ Task 7508, 2027-01-01. `quote_tax.py` holds the rule alone, with no session. Onl
 The two ways can differ by one paisa. For 3,703.62 at 18%, CGST and SGST give 666.66, and IGST gives 666.65. Both are correct. A quote is no tax invoice, so the rounding is a choice of this spec. The owner can change it.
 
 **The place of supply.** `place_of_supply` is the one place of this rule. The page prints its answer too.
-- One address, or two in one state: that state.
+- Goods with one address: its state. A delivery address alone must have no name and no GSTIN, or the name of the invoice address.
+- Goods with two addresses in one state: that state.
 - Two states, and the goods go to the buyer: the state of the delivery address. The delivery address then has no GSTIN, and no name or the name of the invoice address.
 - Two states with a GSTIN on each address: the state of the invoice address. The goods go to another person for the buyer.
 
 In each other case the quote names no place:
 - A line is a service (SAC 99), or it has no code. ⚠️ This is also so with one address. Work on a building, a room or a rent follows the building (IGST Act, section 12(3)), and no field of a quote names it. An accountant can confirm the services that follow the buyer.
 - The delivery address has a name or a GSTIN that the invoice address does not have, and the invoice address has no state or another state.
-- An address has text and no state.
+- An address has a street or a PIN and no state. A name alone is no address.
 - A GSTIN has the code 97, or an address with a GSTIN has no state or another state.
 
 **No sum, and the reason.** `work_out` gives the first reason that is true. The quote then says "Tax as applicable".
@@ -1424,6 +1426,7 @@ In each other case the quote names no place:
 
 - **Limits.** An accountant did not check this rule. The code cannot see these cases, and a member then turns the sum off (10g-6c): a buyer or a seller in an SEZ, and a supply with reverse charge. Cess has no place in it. Two GSTINs of one PAN count as two persons.
 - **Fences:** `test_crm_quote_tax.py` with the 20 quotes of `_crm_quote_tax_sums.py`, counted by hand, `test_crm_quote_document.py` for the page, and `test_no_float_is_in_the_money_code`.
+- **Verify with** `uv run pytest tests/unit/test_crm_quote_tax.py tests/unit/test_crm_quote_document.py tests/unit/test_crm_quote_money.py`, with no database.
 
 **Verify with** the scratch databases up.
 `uv run pytest tests/unit/test_crm_quote_next_r8.py tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_pdf_r8.py`
