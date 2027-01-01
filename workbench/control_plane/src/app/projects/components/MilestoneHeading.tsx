@@ -120,7 +120,10 @@ export function MilestoneGroupTitle({
       ) : null}
       <MilestoneDiamond head={head} />
       <MilestoneName head={head} onOpen={onOpen} className="font-semibold text-foreground" />
-      {nameOnly ? null : (
+      {nameOnly ? (
+        // The tint of the diamond is not enough for a screen reader.
+        head.state ? <span className="sr-only">{head.state.word}</span> : null
+      ) : (
       <>
       {withDate && milestoneDate(head) ? (
         <span className="shrink-0 font-normal text-muted-foreground">{milestoneDate(head)}</span>

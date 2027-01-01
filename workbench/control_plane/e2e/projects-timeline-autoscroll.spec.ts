@@ -428,7 +428,7 @@ test("a narrow timeline gives most of its room to the chart (task 7427)", async 
   }).toPass({ timeout: 10_000 });
   // The name of a task still opens it from the narrow column.
   await names.getByRole("button", { name: "Bootloader spike" }).click();
-  await expect(page.getByText("Bootloader spike").last()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Bootloader spike" }).first()).toBeVisible();
 });
 
 test("a zoom change holds the day on the screen", async ({ page }) => {

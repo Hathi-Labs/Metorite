@@ -116,7 +116,7 @@ describe("a group count while more tasks can load", () => {
         { value: { ...view, more } },
         createElement(MilestoneGroupTitle, {
           head: {
-            id: "m", title: "Handover", due_at: null, state: null, closed: false, project_id: "p1",
+            id: "m", title: "Handover", due_at: null, state: { code: "at_risk", word: "At risk" }, closed: false, project_id: "p1",
           } as never,
           count: 80,
           nameOnly,
@@ -138,6 +138,7 @@ describe("a group count while more tasks can load", () => {
   it("gives all the room to the name in a narrow column", () => {
     expect(draw(false, true)).toContain("Handover");
     expect(draw(false, true)).not.toContain("80 tasks");
+    expect(draw(false, true)).toContain('<span class="sr-only">At risk</span>');
   });
 });
 
