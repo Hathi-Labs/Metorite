@@ -460,6 +460,17 @@ class TestThePlaybookResources:
         assert set(data["title"]) == {"untrusted_text"} and set(data["summary"]) == {"untrusted_text"}
         assert data["version"] >= 1
 
+    @pytest.mark.parametrize("on_list", [True, False])
+    async def test_the_connection_part_follows_the_org_of_the_token(self, pb, monkeypatch, on_list):
+        """CONN-1. The topic ``studio-app`` holds the part on a connected server
+        only for an org on the list. Mutation: ``topics`` gives True. Red."""
+        monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs",
+                            "*" if on_list else "00000000-0000-4000-8000-000000000001")
+        content = (await _read("metorite://playbook/studio-app"))["result"]["contents"][0]
+        text = json.loads(content["text"])["body"]["untrusted_text"]
+        assert "Build outside Studio" in text
+        assert ("connected server" in text) is on_list
+
     async def test_the_kit_version_resource_reads(self, pb):
         """KIT-5. Mutation: ``_read_playbook`` serves a fixed number."""
         from acb_playbook import CLIENTS, kit_version

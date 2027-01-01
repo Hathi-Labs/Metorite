@@ -947,6 +947,10 @@ _READERS = frozenset({
     # when a person watches. A marked run keeps the hold and the card, so the
     # read fails closed there.
     "packages/acb_skills/acb_skills/egress.py",
+    # WS-STU CONN-1 (task 7421): a published app reads a connection only for a
+    # person at its screen. A marked run is refused before any read.
+    # `test_studio_connection_reads.py` holds it.
+    "apps/services/gateway/gateway/routes/studio/connection_read.py",
 })
 
 
