@@ -17,11 +17,13 @@
 > 🟢 **LOG-1 BUILT 2026-12-30** (§3.8a.9, §3.8a.10, task 7213). It shows the project history that is already saved.
 > It has no migration, and it is dark behind `PROJECTS_HISTORY_ORGS`. LOG-2 is on main (PR 5479).
 > 🟢 **LOG-3 BUILT 2026-12-31, not merged** (§3.8a.3, §3.8a.5, task 7215, migration 915). The database saves each change of a
-> project and of its sharing. It must merge after LOG-2 is live. LOG-5, LOG-7 and LOG-8 are open.
+> project and of its sharing. It must merge after LOG-2 is live. LOG-5 and LOG-8 are open.
 > 🟢 **LOG-4 BUILT 2026-12-31, not merged** (§3.8a.5, task 7216, migration 923). The database saves each change of a task and
 > of its people. `scripts/pm_change_log.py` reads the log. It must merge after LOG-3.
 > 🟢 **LOG-6 BUILT 2027-01-01, not merged** (§3.8a.9, task 7218, no migration). An admin looks up deleted work, with two
 > routes and the chat tool `find_deleted_work`. Dark behind `PROJECTS_DELETED_LOOKUP_ORGS`. It must merge after LOG-4.
+> 🟢 **LOG-7 BUILT 2027-01-01, not merged** (§3.8a.10, task 7219, no migration). The section "Deleted work" of Projects settings.
+> It draws only where the flag of LOG-6 is on. It must merge after LOG-6.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
@@ -787,6 +789,8 @@ All three are reads, so no write contract exists. A call of an outside agent or 
 - A member who is not an admin sees the section and reads "Only an admin can look up deleted work."
 - The page says "Entries stay for one year. Private work is never shown here." It has no Restore button.
 - On a phone, both screens are full-width lists, and the filters open in a sheet.
+- The tree answer has the key `deleted_lookup: true` only where the flag is on. Without the key, the section does not draw.
+- The days of the range are days of the reader, and the last day is in the range.
 
 Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `SearchPicker`, `ShowMore`, `Badge` and `Skeleton`. `crm/components/ChangeHistory.tsx` is the model for a row.
 

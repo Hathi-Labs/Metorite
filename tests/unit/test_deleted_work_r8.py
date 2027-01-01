@@ -371,6 +371,20 @@ async def test_5_with_the_flag_off_both_routes_are_404(admin, monkeypatch) -> No
 
 
 @_DB
+async def test_5_the_tree_tells_the_app_that_the_lookup_is_on(live, monkeypatch) -> None:
+    """LOG-7. Each member gets the key, and the route says who may read. A dark org
+    gets no key, so the section does not draw. Mutation: send the key always."""
+    async def tree() -> dict[str, Any]:
+        r = await t._send(live, "GET", "/projects/tree", body=None, signed=None, headers={})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert (await tree())["deleted_lookup"] is True
+    monkeypatch.setattr(get_settings(), "projects_deleted_lookup_orgs", "", raising=False)
+    assert "deleted_lookup" not in await tree()
+
+
+@_DB
 async def test_6_the_pages_neither_repeat_nor_skip_rows_of_one_moment(admin) -> None:
     live = admin
     word, one = uuid.uuid4().hex[:8], str(uuid.uuid4())
