@@ -297,28 +297,6 @@ logo contains that logo and not the fallback caption.
 6. Limit: a second download of an old quote has the layout of today. Its lines, sums and number do not change.
 7. A title of the terms or of the bank stays on the page of its text (task 7537). A text of more than half a page still breaks.
 
-**OI-6b-5a, as built.** The Products tab has the card "Picture of …" while `CRM_QUOTES_ORGS` is on. The routes are `PUT`, `GET` and `DELETE /crm/products/{id}/picture`.
-1. The body, the turns and the confined child are those of the pictures of a landing page (`form_pictures.py`). The upload is a PNG or a JPEG of at most 5 MB. What the child writes is at most 256 pixels long and 32 KiB, with no EXIF and no GPS. The upload itself is never stored.
-2. A product has one picture. The last write wins, and the old file goes in the same transaction.
-3. The row is in `studio_record_files`, with the field key `picture`. It is no field of the object `product`, so no form and no record write reaches it. The delete of the product takes it.
-4. The bytes count against the 5 GB of the organization. An organization at that limit gets 429 `storage_quota_exhausted`.
-5. D108 sends files to object storage. A small picture that our own child wrote may stay in Postgres, as the pictures of a form do (migration 702).
-6. Each member who can set the GST rate can set the picture. A Mirror organization gets 409, because Zoho owns its products.
-7. `GET /crm/products` names the picture of each row and gives no bytes. With the flag off, the answer is as before.
-8. Limits: no chat tool, no history of the changes, and no picture in the ZIP of all records.
-
-**Fences of OI-6b-5a:** `test_crm_product_pictures.py`, `test_crm_product_r8.py` and `productPicture.live.test.tsx`.
-
-**OI-6b-5b, done when:**
-1. The column is off by default, and the page is then as before, to the point. A save with no `picture` key is 422.
-2. The page holds only the pictures of products of the same organization, and the logo.
-3. With no picture on any line there is no column. A line without one has an empty cell.
-4. A quote still prints when the product name has too little room. The column then goes away.
-5. 100 lines with 100 pictures stay under 10 MB and 13 seconds in each layout. Ten lines of one product hold one image object.
-6. A failed read is a clear 503, and it freezes nothing.
-
-Its defaults: a picture is at most 40 points on the page, and an old quote shows the picture of today.
-
 **Default that the owner can change.** The names and the sizes of the three layouts. The owner sees captures of all three before the flip.
 
 **Fences of OI-6b-2:** the same files as OI-6b-1.
@@ -350,6 +328,28 @@ Its defaults: a picture is at most 40 points on the page, and an old quote shows
 **Defaults that the owner can change.** The prices are before tax. One GSTIN sells for all quotes. A seller with no GST leaves the switch off.
 
 **Fences of OI-6b-4:** the same files as OI-6b-1.
+
+**OI-6b-5a, as built.** The Products tab has the card "Picture of …" while `CRM_QUOTES_ORGS` is on. The routes are `PUT`, `GET` and `DELETE /crm/products/{id}/picture`.
+1. The body, the turns and the confined child are those of the pictures of a landing page (`form_pictures.py`). The upload is a PNG or a JPEG of at most 5 MB. What the child writes is at most 256 pixels long and 32 KiB, with no EXIF and no GPS. The upload itself is never stored.
+2. A product has one picture. The last write wins, and the old file goes in the same transaction.
+3. The row is in `studio_record_files`, with the field key `picture`. It is no field of the object `product`, so no form and no record write reaches it. The delete of the product takes it.
+4. The bytes count against the 5 GB of the organization. An organization at that limit gets 429 `storage_quota_exhausted`, but a smaller picture still replaces a larger one.
+5. D108 sends files to object storage. A small picture that our own child wrote may stay in Postgres, as the pictures of a form do (migration 702).
+6. Each member who can set the GST rate can set the picture. A Mirror organization gets 409, because Zoho owns its products.
+7. `GET /crm/products` names the picture of each row and gives no bytes. With the flag off, the answer is as before.
+8. Limits: no chat tool, no history of the changes, and no picture in the ZIP of all records.
+
+**Fences of OI-6b-5a:** `test_crm_product_pictures.py`, `test_crm_product_r8.py` and `productPicture.live.test.tsx`.
+
+**OI-6b-5b, done when:**
+1. The column is off by default, and the page is then as before, to the point. A save with no `picture` key is 422.
+2. The page holds only the pictures of products of the same organization, and the logo.
+3. With no picture on any line there is no column. A line without one has an empty cell.
+4. A quote still prints when the product name has too little room. The column then goes away.
+5. 100 lines with 100 pictures stay under 10 MB and 13 seconds in each layout. Ten lines of one product hold one image object.
+6. A failed read is a clear 503, and it freezes nothing.
+
+Its defaults: a picture is at most 40 points on the page, and an old quote shows the picture of today.
 
 ### The draft of Mira (task 7093)
 

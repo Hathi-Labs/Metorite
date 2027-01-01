@@ -170,6 +170,7 @@ def test_the_bulk_read_takes_no_bytes_and_no_record_runs_no_statement() -> None:
     """The list of products reads it, so it must stay light."""
     sql = files_store._FIELD_FILES_SQL
     assert "content" not in sql and "released_at IS NULL" in sql
+    assert "source = 'render'" in files_store._FIELD_BYTES_SQL, "an upload holds no bytes here"
     place = {"package_id": PID, "object_id": PID, "field_key": "picture"}
     no_db = SimpleNamespace()
     assert asyncio.run(files_store.field_files(no_db, **place, record_ids=[])) == {}

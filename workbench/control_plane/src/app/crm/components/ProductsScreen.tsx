@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { failureWords } from "@/lib/failureWords";
@@ -343,6 +344,9 @@ export function PictureView({
   onRemove: () => void;
 }) {
   const picture = product.picture ?? null;
+  const [asked, setAsked] = useState(false);
+  // The id of the picture that did not load, so a new file gets a new try.
+  const [lost, setLost] = useState<string | null>(null);
   return (
     <Card
       title={`Picture of ${product.name}`}
@@ -351,7 +355,7 @@ export function PictureView({
         <div className="flex flex-wrap items-center justify-end gap-2">
           <FileButton label={picture ? "Replace" : "Add a picture"} busy={busy} accept="image/png,image/jpeg" onFile={onFile} />
           {picture && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={onRemove}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAsked(true)}>
               Remove
             </Button>
           )}
@@ -365,18 +369,38 @@ export function PictureView({
       )}
       {picture ? (
         <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            key={picture.id}
-            alt={`Picture of ${product.name}`}
-            src={pr.pictureSrc(product.id, picture)}
-            className="h-24 w-24 shrink-0 rounded-lg border border-border bg-white object-contain p-1"
-          />
+          {lost === picture.id ? (
+            <span className="basis-full text-xs text-destructive" role="alert">
+              This picture did not load. Somebody can have changed it. Open the page again.
+            </span>
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={picture.id}
+              alt={`Picture of ${product.name}`}
+              src={pr.pictureSrc(product.id, picture)}
+              onError={() => setLost(picture.id)}
+              className="h-24 w-24 shrink-0 rounded-lg border border-border bg-white object-contain p-1"
+            />
+          )}
           <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{picture.name}</span>
         </div>
       ) : (
         <p className="px-4 py-3 text-xs text-muted-foreground">This product has no picture.</p>
       )}
+      <ConfirmDialog
+        open={asked}
+        title="Remove this picture?"
+        subject={product.name}
+        body="Everybody in your company loses it. This cannot be undone."
+        confirmLabel="Remove picture"
+        icon="Trash2"
+        onConfirm={() => {
+          setAsked(false);
+          onRemove();
+        }}
+        onCancel={() => setAsked(false)}
+      />
     </Card>
   );
 }
@@ -495,7 +519,7 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
   /** Put *got* in the list, and in the open product while it is still the open one. */
   const keepProduct = (got: CatalogProduct) => {
     // The answer of a change names no picture, so the product keeps the one that it has.
-    const merged = (had: CatalogProduct) => ("picture" in got ? got : { ...got, picture: had.picture });
+    const merged = (had: CatalogProduct) => ({ ...got, picture: had.picture });
     setPage((now) => now && { ...now, products: now.products.map((p) => (p.id === got.id ? merged(p) : p)) });
     setProduct((now) => (now?.id === got.id ? merged(now) : now));
   };
@@ -531,7 +555,12 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
     setBusy(true);
     setPictureError(null);
     try {
-      keepProduct({ ...product, picture: await work(product.id) });
+      const { id } = product;
+      const picture = await work(id);
+      // Only the picture: a read can bring new values of the product while the file goes up.
+      const merged = (p: CatalogProduct) => (p.id === id ? { ...p, picture } : p);
+      setPage((now) => now && { ...now, products: now.products.map(merged) });
+      setProduct((now) => now && merged(now));
     } catch (exc) {
       setPictureError(failureWords(exc, TRY_AGAIN));
     } finally {
@@ -684,6 +713,7 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
       )}
       {product && gst && (
         <PictureView
+          key={product.id}
           product={product}
           busy={busy}
           error={pictureError}

@@ -3,16 +3,24 @@
  * on the small DOM, with a scripted gateway. All the values here are invented.
  *
  * Mutations: draw the card with the flag off; lose the picture after a change of the GST rate; keep
- * the old id in the address after a new file.
+ * the old id in the address after a new file; remove the picture with no question.
  */
 import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
+
+// Base UI's dialog asks the DOM for more than the small one has. The words and the press stay.
+vi.mock("@/components/ui/ConfirmDialog", () => ({
+  default: (p: { open: boolean; title: string; subject: string; body: string; confirmLabel: string; onConfirm: () => void }) =>
+    p.open
+      ? createElement("div", null, p.title, p.subject, p.body, createElement("button", { onClick: p.onConfirm }, p.confirmLabel))
+      : null,
+}));
 
 import { act as reactAct, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type CatalogProduct } from "../lib/prices";
-import ProductsScreen, { PictureView } from "./ProductsScreen";
+import ProductsScreen from "./ProductsScreen";
 
 const PRODUCT: CatalogProduct = {
   id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", gst_rate: null, unit: "NOS", updated_at: "2027-03-10T10:00:00Z",
@@ -122,9 +130,12 @@ describe("OI-6b-5a: the picture of a product", () => {
     expect(src()).toEqual(["/api/crm/products/p1/picture?v=f2"]);
   });
 
-  it("removes it", async () => {
+  it("asks first, and then removes it", async () => {
     await draw(true);
     await press("Remove");
+    expect(sent).toEqual([]);
+    expect(text()).toContain("This cannot be undone.");
+    await press("Remove picture");
     expect(sent).toEqual([{ method: "DELETE", url: "/api/crm/products/p1/picture", body: null }]);
     expect(text()).toContain("This product has no picture.");
   });
@@ -151,8 +162,12 @@ describe("OI-6b-5a: the picture of a product", () => {
     expect(src()).toEqual(["/api/crm/products/p1/picture?v=f1"]);
   });
 
-  it("locks both buttons while a save runs", () => {
-    const view = PictureView({ product: PRODUCT, busy: true, error: null, onFile: () => {}, onRemove: () => {} });
-    expect(JSON.stringify(view)).toContain('"disabled":true');
+  it("says that a picture did not load, and tries a new one", async () => {
+    await draw(true);
+    await act(() => miniDocument.querySelectorAll("img")[0].dispatchEvent(new MiniEvent("error")));
+    expect(text()).toContain("This picture did not load.");
+    expect(src()).toEqual([]);
+    await pick(new File(["abc"], "new.png", { type: "image/png" }));
+    expect(src()).toEqual(["/api/crm/products/p1/picture?v=f2"]);
   });
 });

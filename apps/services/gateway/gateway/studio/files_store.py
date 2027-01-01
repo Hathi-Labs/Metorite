@@ -90,7 +90,7 @@ from sqlalchemy import text
 __all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "MAX_KEYS_PER_READ", "SOURCE_RENDER",
            "SOURCE_UPLOAD", "STAGED_HOURS", "SWEEP_LIMIT", "UPLOAD_RATE_SQL", "UPLOAD_SLUG",
            "FileInfo", "FileStoreError", "RecordFile", "claim_staged", "describe",
-           "drop_field_files", "drop_released", "drop_replaced", "drop_stale_staged", "field_files", "held_files", "held_keys",
+           "drop_field_files", "drop_released", "drop_replaced", "drop_stale_staged", "field_bytes", "field_files", "held_files", "held_keys",
            "put_file", "read_file", "release_files", "stage_file",
            "staged_count", "upload_rate", "used_bytes"]
 
@@ -297,16 +297,22 @@ _DROP_SQL = (
     "AND field_key = :key AND id <> CAST(:keep AS uuid)"
 )
 
-#: OI-6b-5a. The file of one field of each record of a list: metadata only. The
-#: newest row of a record wins, so a reader never sees two.
-_FIELD_FILES_SQL = (
-    "SELECT DISTINCT ON (record_id) record_id::text, field_key, id::text, name, mime, source "
+#: OI-6b-5a. The file of one field of each record of a list. The newest row of a
+#: record wins, so a reader never sees two.
+_FIELD_WHERE = (
     "FROM studio_record_files "
     f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
     "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:rids AS uuid[])) "
     "AND field_key = :key AND released_at IS NULL "
-    "ORDER BY record_id, created_at DESC, id"
 )
+_FIELD_ORDER = "ORDER BY record_id, created_at DESC, id"
+#: The metadata only.
+_FIELD_FILES_SQL = ("SELECT DISTINCT ON (record_id) record_id::text, id::text, name, mime, source "
+                    + _FIELD_WHERE + _FIELD_ORDER)
+#: With the bytes, in the same statement, so no replace comes between the two. Only the
+#: files that this server made: an upload has its bytes in the object store.
+_FIELD_BYTES_SQL = ("SELECT DISTINCT ON (record_id) record_id::text, mime, content "
+                    + _FIELD_WHERE + "AND source = 'render' " + _FIELD_ORDER)
 
 #: OI-6b-5a. Each render row of one field of one record. An upload row has its
 #: bytes in the object store, so :func:`release_files` owns it.
@@ -704,13 +710,29 @@ async def field_files(db: Any, *, package_id: str, object_id: str, field_key: st
     file is not in the answer. No record runs no statement."""
     if not record_ids:
         return {}
+    binds = _field_binds(package_id, object_id, field_key, record_ids)
+    rows = (await db.execute(text(_FIELD_FILES_SQL), binds)).all()
+    return {str(r[0]): ShownFile(id=str(r[1]), name=str(r[2]), mime=str(r[3]),
+                                 upload=r[4] == SOURCE_UPLOAD) for r in rows}
+
+
+async def field_bytes(db: Any, *, package_id: str, object_id: str, field_key: str,
+                      record_ids: Sequence[str]) -> dict[str, tuple[str, bytes]]:
+    """OI-6b-5a. As :func:`field_files`, with the type and the bytes of each file that
+    this server made. The caller keeps the files small, because it gets all of them."""
+    if not record_ids:
+        return {}
+    binds = _field_binds(package_id, object_id, field_key, record_ids)
+    rows = (await db.execute(text(_FIELD_BYTES_SQL), binds)).all()
+    return {str(r[0]): (str(r[1]), bytes(r[2])) for r in rows}
+
+
+def _field_binds(package_id: str, object_id: str, field_key: str,
+                 record_ids: Sequence[str]) -> dict[str, Any]:
     if len(record_ids) > MAX_KEYS_PER_READ:
         raise FileStoreError(f"One read takes at most {MAX_KEYS_PER_READ} records.")
-    binds = {**_place(package_id, object_id), "key": _key(field_key),
-             "rids": [_id(r, "record_id") for r in record_ids]}
-    rows = (await db.execute(text(_FIELD_FILES_SQL), binds)).all()
-    return {str(r[0]): ShownFile(id=str(r[2]), name=str(r[3]), mime=str(r[4]),
-                                 upload=r[5] == SOURCE_UPLOAD) for r in rows}
+    return {**_place(package_id, object_id), "key": _key(field_key),
+            "rids": [_id(r, "record_id") for r in record_ids]}
 
 
 async def drop_field_files(db: Any, *, package_id: str, object_id: str, record_id: str,

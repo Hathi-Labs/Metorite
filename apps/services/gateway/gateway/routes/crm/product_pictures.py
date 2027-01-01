@@ -122,14 +122,16 @@ async def set_product_picture(product_id: str, request: Request,
         async with _tenant_session() as db:
             await _writable(db)
             place = await _lock(db, viewer, rid)
+            before, _mine = await files_store.used_bytes(db, viewer.email)
             fid = await files_store.put_file(
                 db, viewer.email, **place, record_id=rid, field_key=products.PICTURE_KEY,
                 name=name, mime=mime, content=made.data, app_version=None)
             await files_store.drop_replaced(
                 db, **place, record_id=rid, field_key=products.PICTURE_KEY, keep_id=fid)
             # After the swap, so the old picture does not count. A refusal rolls both back.
+            # An org past its limit can still take a smaller picture.
             used, _mine = await files_store.used_bytes(db, viewer.email)
-            if used > ORG_FILE_BYTES:
+            if used > max(ORG_FILE_BYTES, before):
                 raise products._refused(429, STORAGE_QUOTA, QUOTA_TEXT)
     except products._REFUSALS as exc:
         raise products._store_error(exc) from None
@@ -145,16 +147,15 @@ async def read_product_picture(product_id: str,
     try:
         async with _tenant_session() as db:
             place, _found = await _held(db, viewer, rid)
-            shown = (await files_store.field_files(
+            file = (await files_store.field_bytes(
                 db, **place, field_key=products.PICTURE_KEY, record_ids=[rid])).get(rid)
-            file = None if shown is None else await files_store.read_file(
-                db, **place, record_id=rid, field_key=products.PICTURE_KEY, file_id=shown.id)
     except products._REFUSALS as exc:
         raise products._store_error(exc) from None
-    if file is None or file.content is None:
+    if file is None:
         raise products._refused(404, "picture_not_found", NO_PICTURE_TEXT)
-    return Response(content=file.content, media_type=file.mime, headers={
-        "Cache-Control": "private, no-store", **type_guard(file.mime)})
+    mime, content = file
+    return Response(content=content, media_type=mime, headers={
+        "Cache-Control": "private, no-store", **type_guard(mime)})
 
 
 @router.delete("/products/{product_id}/picture", dependencies=_GATE)
