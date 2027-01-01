@@ -342,6 +342,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                         "who changed the project Acme North last week?",
                         "who archived this project?", "who changed the project lead?",
                         "show the project history of Website Relaunch"),
+    # WS-39 LOG-6: deleted work sits beside it.
+    "find_deleted_work": ("who deleted the Launch project?", "who deleted the task Steel order?",
+                          "who deleted my task?", "find the deleted tasks of last week"),
     "post_project_update": ("post a project update: the vendor slipped a week",),
     "delete_project_update": ("remove my last project update",),
     # WS-39 TPL-1a: the project templates of the organization.
@@ -873,6 +876,8 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # LOG-1: a question about a thing in a project, or of one, is no history of it.
     ("who created the task in the Launch project?", ("projects",)),
     ("who created the project report?", ("projects-reports",)),
+    ("who deleted the deal for the Acme project?", ()),
+    ("who deleted the comment on the task?", ("projects",)),
     ("who created the project template?", ("projects-structure",)),
     ("who created the project Launch report?", ()),
     ("who created the deal for the Acme project?", ()),

@@ -725,6 +725,16 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "limit": "project_history.limit",
         "before": "project_history.before",
     },
+    # WS-39 LOG-6: the filters of the lookup, and the page of one item.
+    ("GET", "/projects/deleted"): {
+        "kind": "find_deleted_work.kind", "q": "find_deleted_work.query",
+        "by": "find_deleted_work.by", "since": "find_deleted_work.since",
+        "until": "find_deleted_work.until", "limit": "find_deleted_work.limit",
+        "before": "find_deleted_work.before",
+    },
+    ("GET", "/projects/deleted/{kind}/{item_id}"): {
+        "limit": "find_deleted_work.limit", "before": "find_deleted_work.before",
+    },
     ("POST", "/projects/nodes/{project_id}/updates"): {
         "health": "post_project_update.health",
         "body": "post_project_update.body",

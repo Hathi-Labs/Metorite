@@ -3234,6 +3234,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_decide_seam.py.
     projects_decide_orgs: str = ""
 
+    # ── Deleted work (WS-39 LOG-6, project_management_app.md §3.8a.9) ──────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /projects/deleted` and `GET /projects/deleted/
+    # {kind}/{item_id}` answer 404, and the chat tool says that the feature is
+    # off. On, an admin of the org looks up deleted projects and tasks. The one
+    # reader is `gateway.routes.projects.change_log.lookup_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_deleted_work_r8.py.
+    projects_deleted_lookup_orgs: str = ""
+
     # ── The Goals of Projects (WS-39 WM-5, task 984) ───────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

@@ -17,9 +17,11 @@
 > 🟢 **LOG-1 BUILT 2026-12-30** (§3.8a.9, §3.8a.10, task 7213). It shows the project history that is already saved.
 > It has no migration, and it is dark behind `PROJECTS_HISTORY_ORGS`. LOG-2 is on main (PR 5479).
 > 🟢 **LOG-3 BUILT 2026-12-31, not merged** (§3.8a.3, §3.8a.5, task 7215, migration 915). The database saves each change of a
-> project and of its sharing. It must merge after LOG-2 is live. LOG-5 to LOG-8 are open.
+> project and of its sharing. It must merge after LOG-2 is live. LOG-5, LOG-7 and LOG-8 are open.
 > 🟢 **LOG-4 BUILT 2026-12-31, not merged** (§3.8a.5, task 7216, migration 919). The database saves each change of a task and
 > of its people. `scripts/pm_change_log.py` reads the log. It must merge after LOG-3.
+> 🟢 **LOG-6 BUILT 2027-01-01, not merged** (§3.8a.9, task 7218, no migration). An admin looks up deleted work, with two
+> routes and the chat tool `find_deleted_work`. Dark behind `PROJECTS_DELETED_LOOKUP_ORGS`. It must merge after LOG-4.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
@@ -757,6 +759,11 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - Only a delete row that is shared is listed. So a task that was private at its delete is not found.
 
 **`GET /projects/deleted/{kind}/{id}?before=&limit=`** (LOG-6) gives the item as it was at its delete, and its shared changes, newest first.
+
+- The answer holds the keys of a list row, then `fields` (`label`, `value`), `changes` and `next`. A change holds `at`, `by`, `on_behalf_of`, `channel`, `text` and `changes` (`label`, `old`, `new`).
+- An id goes out as the name that it had. If the log holds no name for it, the value reads "not known".
+- `q` is a part of the name, or the human id with or without its `#`. `until` is not in the range. A time with no zone is UTC.
+- The cursor holds a time and a count, and never `seq`, because `seq` counts the private rows too.
 
 All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).
 
