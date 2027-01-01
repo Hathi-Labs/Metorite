@@ -10468,6 +10468,7 @@ An archived project still answers this read, because it opens read-only.
 
 - **Board.** The card of a task shows its milestone as a small chip. A click opens the milestone. The Board shows no card for the milestone itself, as in the mock.
 - **Hidden subtasks.** With Subtasks set to Hidden, a task whose parent is a milestone still shows. Without this rule, work would disappear when somebody puts it in a milestone. This is an engineering default beside D-PM-38, and the owner sees it in the preview of EM-7.
+- **Backlog (task 7373).** The backlog of the Backlog canvas keeps a task whose parent is a milestone. A normal subtask stays out.
 - **Timeline, Dates.** One upright line and the name at the date of each milestone. A click opens it. Order (§13.9) shows no dates, so it shows no line.
 
 **The phone.** At 390 px the tab is a row in the sheet of views, and each milestone takes the full width. The dialog is a sheet with Create in reach of the thumb. No sideways scroll exists.

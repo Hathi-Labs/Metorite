@@ -10,8 +10,7 @@ a person gets, the settings, what email learns to flag and the order of work.
 
 - The company, the people and the message in the mockup are invented.
 - The counts are from production on 2026-12-29.
-- The three questions at the end are open. The page gives a recommendation for
-  each one, and the owner has not decided them.
+- The page is the version after the answers of the owner on 2026-12-29 (D286).
 - Where the page and the spec differ, the spec wins.
 
 **One correction.** The page says that the chat gives a link for "Link my

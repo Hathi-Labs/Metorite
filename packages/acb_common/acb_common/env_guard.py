@@ -723,6 +723,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
+    # WN-10 (task 7171): WHATSAPP_TEAM_NUMBER_ORGS lets the number of a company
+    # write to its team, and WhatsApp can block it. Only the owner writes it.
+    "WHATSAPP_TEAM_NUMBER_ORGS",
     # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
     # sends to the bot number, and a model reads them. A speech service gets the
     # voice notes (FILES-5b). Only the owner writes it.

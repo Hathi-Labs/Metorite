@@ -6392,6 +6392,7 @@ function ProjectsWorkspace() {
           ) : mode === "backlog" ? (
             <BacklogCanvas
               node={selected}
+              planOn={planOn}
               phone={isMobile}
               statuses={statuses}
               onOpenTask={(id) => void openTaskById(id)}

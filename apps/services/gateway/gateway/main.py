@@ -1445,6 +1445,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     "/internal/team-chats/wa-event",
     "/internal/team-chats/voice",
     "/internal/team-chats/file",
+    "/internal/team-chats/direct",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.

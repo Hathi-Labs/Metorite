@@ -93,6 +93,35 @@ class TestTheRows:
                 call, w.alice, at.id, top_level="true", milestone_children="true")
             assert set(kept) == {"Opening day", "Loose", "Task a", "Task b"}
 
+    async def test_the_backlog_read_keeps_them_once(self, w, monkeypatch):
+        # Task 7373: the query of `backlogCanvas.backlogQuery`, as it is.
+        monkeypatch.setattr(get_settings(), "projects_sprints_orgs", "*")
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _seed(call, w, at)
+            planned = await _add(call, w.alice, at.id, "Task in a sprint")
+            _exec(w, "UPDATE pm_tasks SET parent_task_id = (SELECT parent_task_id"
+                     " FROM pm_tasks WHERE title = 'Task a' AND project_id ="
+                     " CAST(:p AS uuid)) WHERE id = CAST(:t AS uuid)",
+                  p=at.id, t=planned)
+            cycle = await call(w.alice, "POST", f"/nodes/{at.id}/cycles",
+                               {"name": "Sprint 1", "starts_on": "2027-02-01",
+                                     "ends_on": "2027-02-07"})
+            assert cycle.status_code == 201, cycle.text
+            put = await call(w.alice, "POST", f"/cycles/{cycle.json()['cycle']['id']}/tasks",
+                             {"task_id": planned})
+            assert put.status_code == 200, put.text
+            got = await call(
+                w.alice, "GET",
+                f"/tasks?project_id={at.id}&include_subtree=true&cycle=none"
+                "&status_category=triage,backlog,todo,in_progress&top_level=true"
+                "&milestone_children=true&sort=importance&direction=desc"
+                "&page=1&page_size=100")
+            assert got.status_code == 200, got.text
+            titles = sorted(row["title"] for row in got.json()["rows"])
+            assert titles == ["Loose", "Opening day", "Task a", "Task b"]
+            assert got.json()["total"] == 4
+
     async def test_the_calendar_reads_it_too(self, w):
         async with _session(w) as call:
             at = await _place(call, w)
