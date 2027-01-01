@@ -680,7 +680,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // Task 5783: this hook sits above the `if (!email)` return below, so the
   // order of hooks never changes. `addReplyFiles` is a closure and runs later.
   // Task 5783: a drop or a paste goes through the same add path as the button.
+  // The reply is read-only while it sends, its file controls too. The ref
+  // also stops a handler of an older draw.
+  const filesLocked = () => pressRef.current?.session === replySessionRef.current;
   const attachReplyRef = (r: ClipRef) => {
+    if (filesLocked()) return;
     const a = refToArtifact(r);
     replyDirty.current = true;
     setReplyArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
@@ -1310,7 +1314,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
    *  A pick that makes the files pass the limit is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
   const addReplyFiles = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || filesLocked()) return;
     const picked = Array.from(files);
     const problem = pickProblem(replyAttachments, picked, readingRef.current);
     if (problem) {
@@ -2157,7 +2161,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </Button>
               </div>
             )}
-            <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />
+            {!frozen && <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />}
             {/* Footer — on phones the labels compress to icons so the full
                 action row (incl. Send) always fits inside the card. */}
             <div className="px-3 sm:px-4 py-2 bg-secondary/50 border-t border-border flex items-center justify-between gap-2">
@@ -2176,13 +2180,14 @@ export function EmailDetail({ email }: EmailDetailProps) {
                     file of the member's own. Pop out for a forward with more. */}
                 {replyMode !== "forward" && (<>
                 <label
-                  className="px-2 py-1 text-xs rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer flex items-center"
-                  title="Attach files"
+                  className={`px-2 py-1 text-xs rounded-md text-muted-foreground transition-colors flex items-center ${frozen ? "opacity-50 cursor-not-allowed" : "hover:text-foreground hover:bg-secondary cursor-pointer"}`}
+                  title={frozen ? "Sending…" : "Attach files"}
                 >
                   <AppIcon name="Paperclip" size={13} />
                   <input
                     type="file"
                     multiple
+                    disabled={frozen}
                     className="hidden"
                     onChange={(e) => {
                       void addReplyFiles(e.target.files);
@@ -2192,7 +2197,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </label>
                 <ArtifactAttachPicker
                   exclude={replyArtifacts.map((a) => a.path)}
+                  disabled={frozen}
                   onPick={(ref) => {
+                    if (filesLocked()) return;
                     replyDirty.current = true;
                     setReplyArtifacts((prev) =>
                       prev.some((a) => a.path === ref.path) ? prev : [...prev, ref]);

@@ -329,11 +329,15 @@ export function ComposePanel({
     if (draft) setAiInstruction("");
   };
 
+  /** The window is read-only while it sends, its file controls too. The ref
+   *  also stops a handler of an older draw. */
+  const filesLocked = () => pressRef.current?.session === sessionRef.current;
+
   /** Read picked files into base64 and append them to the attachments. A
    *  pick that makes the files pass the limit is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
   const addFiles = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || filesLocked()) return;
     const picked = Array.from(files);
     const problem = pickProblem(attachments, picked, readingRef.current);
     if (problem) {
@@ -354,6 +358,7 @@ export function ComposePanel({
 
   // Task 5783: a drop or a paste goes through the same add path as the button.
   const attachRef = (r: ClipRef) => {
+    if (filesLocked()) return;
     const a = refToArtifact(r);
     dirty.current = true;
     setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
@@ -887,7 +892,7 @@ export function ComposePanel({
           />
         )}
 
-        <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />
+        {!sending && <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />}
         {/* Footer. The line wraps inside its own width (M11). When the row has no
             room, the buttons take a second line, so Send stays on a phone screen. */}
         <div className="shrink-0 px-4 py-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
@@ -911,21 +916,25 @@ export function ComposePanel({
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <AiButton active={aiOpen} onClick={() => setAiOpen((v) => !v)} />
             <label
-              className="px-2 py-1.5 text-xs rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer flex items-center"
-              title="Attach files"
+              className={`px-2 py-1.5 text-xs rounded-md text-muted-foreground transition-colors flex items-center ${sending ? "opacity-50 cursor-not-allowed" : "hover:text-foreground hover:bg-secondary cursor-pointer"}`}
+              title={sending ? "Sending…" : "Attach files"}
             >
               <Icon name="Paperclip" size={14} />
               <input
                 type="file"
                 multiple
+                disabled={sending}
                 className="hidden"
                 onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }}
               />
             </label>
             <ArtifactAttachPicker
               exclude={artifacts.map((a) => a.path)}
-              onPick={(ref) => setArtifacts((prev) =>
-                prev.some((a) => a.path === ref.path) ? prev : [...prev, ref])}
+              disabled={sending}
+              onPick={(ref) => {
+                if (filesLocked()) return;
+                setArtifacts((prev) => (prev.some((a) => a.path === ref.path) ? prev : [...prev, ref]));
+              }}
             />
             <Button variant="ghost" size="none" radius="keep" layout="" onClick={() => void discardDraft()} disabled={sending} className="px-3 py-1.5 text-xs rounded-md">
               Discard

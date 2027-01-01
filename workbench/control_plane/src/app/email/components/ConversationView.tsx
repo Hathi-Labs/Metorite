@@ -469,8 +469,10 @@ export function DraftCard({
   const readingRef = useRef(0);
   // The files that an earlier save of this card already put on the draft.
   const draftFilesRef = useRef<DraftFiles | null>(null);
+  // The card is read-only while it sends, its file controls too. The ref also
+  // stops a handler of an older draw.
   const addFiles = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || sendingRef.current) return;
     const picked = Array.from(files);
     const problem = pickProblem(attachments, picked, readingRef.current);
     if (problem) {
@@ -491,6 +493,7 @@ export function DraftCard({
   };
   // Task 5783: a drop or a paste goes through the same add path as the button.
   const attachRef = (r: ClipRef) => {
+    if (sendingRef.current) return;
     const a = refToArtifact(r);
     dirty.current = true;
     setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
@@ -980,7 +983,7 @@ export function DraftCard({
           />
         </div>
       )}
-      <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="mt-2" />
+      {!sending && <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="mt-2" />}
       <div className="flex items-center gap-2 mt-2">
         <Button layout="flex items-center" onClick={send} disabled={sending || recipients().length === 0}>
           {sending ? (
@@ -998,20 +1001,23 @@ export function DraftCard({
         </button>
         <AiButton active={aiOpen} onClick={() => setAiOpen((v) => !v)} />
         <label
-          className="flex items-center px-2 py-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+          className={`flex items-center px-2 py-1.5 rounded-lg text-muted-foreground transition-colors ${sending ? "opacity-50 cursor-not-allowed" : "hover:text-foreground hover:bg-secondary cursor-pointer"}`}
           title={`Attach files from this computer (${FILES_MAX_LABEL} in all)`}
         >
           <AppIcon name="Paperclip" size={13} />
           <input
             type="file"
             multiple
+            disabled={sending}
             className="hidden"
             onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }}
           />
         </label>
         <ArtifactAttachPicker
           exclude={artifacts.map((a) => a.path)}
+          disabled={sending}
           onPick={(ref) => {
+            if (sendingRef.current) return;
             dirty.current = true;
             setArtifacts((prev) => (prev.some((a) => a.path === ref.path) ? prev : [...prev, ref]));
           }}

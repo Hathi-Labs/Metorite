@@ -72,6 +72,52 @@ const shown = (m: Mounted) => [
   useEmailStore.getState().error,
 ].filter((t) => typeof t === "string");
 
+const isFileInput = (p: Props) => p.type === "file";
+const isPicker = (p: Props) => typeof p.onPick === "function";
+/** One file of the computer, with a reader that answers at once. */
+const aFile = () => {
+  vi.stubGlobal("FileReader", class {
+    result = "data:text/plain;base64,YQ==";
+    onload: (() => void) | null = null;
+    readAsDataURL() { this.onload?.(); }
+  });
+  return { name: "late.txt", type: "text/plain", size: 1 };
+};
+/** Add a file in each way: the attach button, a drop, a paste and AI files. */
+const addEachWay = async (m: Mounted) => {
+  const file = aFile();
+  const data = { types: ["Files"], files: [file], items: [], getData: () => "" };
+  const event = { dataTransfer: data, clipboardData: data, preventDefault: () => {} };
+  (m.one(isFileInput).onChange as Call)({ target: { files: [file], value: "" } });
+  (m.one((p) => typeof p.onDrop === "function").onDrop as Call)(event);
+  (m.one(isText).onPaste as Call)(event);
+  pick(m, "late.pdf");
+  for (const chip of m.all((p) => "attachedPaths" in p)) {
+    (chip.onPaste as Call)({ path: "late-ref.pdf", name: "late-ref.pdf" });
+  }
+  await tick();
+};
+/** If each file control is off. */
+const filesOff = (m: Mounted) => [m.one(isFileInput), m.one(isPicker)].map((p) => Boolean(p.disabled));
+const fileRows = (m: Mounted) => m.all((p) => p.title === "Remove attachment").length;
+const chips = (m: Mounted) => m.all((p) => "attachedPaths" in p).length;
+/** The file controls during a send that runs, and after it fails. */
+const filesInSend = async (m: Mounted, fail: () => void) => {
+  expect(filesOff(m)).toEqual([true, true]);
+  expect(chips(m)).toBe(0);
+  await addEachWay(m);
+  expect(fileRows(m)).toBe(0);
+  server.refuseSend();
+  fail();
+  await tick();
+  expect(shown(m)).toContain("The send failed");
+  expect(fileRows(m)).toBe(0);
+  expect(filesOff(m)).toEqual([false, false]);
+  expect(chips(m)).toBe(1);
+  await addEachWay(m);
+  expect(fileRows(m)).toBeGreaterThan(3);
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
   server = mailServer(THREADS);
@@ -401,6 +447,25 @@ describe("the inline reply, while it sends", () => {
     await tick();
     expect(went()).toEqual([toAnna()]);
     expect(fields.map((f) => f.readOnly)).toEqual([true, true]);
+  });
+
+  it("has its file controls off, and on again after a failure", async () => {
+    const m = await pane(one);
+    await filesInSend(m, await sendInSave(m));
+  });
+
+  it("leaves the file controls of the next reply on", async () => {
+    const m = await pane(one);
+    const release = await sendInSave(m);
+    m.update({ email: two });
+    await tick();
+    await start("reply");
+    expect(filesOff(m)).toEqual([false, false]);
+    pick(m, "bert.pdf");
+    await tick();
+    expect(fileRows(m)).toBe(1);
+    release();
+    await tick();
   });
 
   it("leaves the next reply open to edits and to Pop out", async () => {
@@ -748,6 +813,13 @@ describe("the full composer", () => {
   });
 });
 
+describe("the file controls of the full composer", () => {
+  it("are off while it sends, and on again after a failure", async () => {
+    const { m, release } = await newInSave();
+    await filesInSend(m, release);
+  });
+});
+
 describe("the full composer, after a send that failed", () => {
   const failed = async (act: (m: Mounted) => void) => {
     const { m, release } = await newInSave();
@@ -849,6 +921,19 @@ describe("the draft card", () => {
   });
 
   const isCard = (p: Props) => (p.draft as Email | undefined)?.id === "d-anna";
+
+  it("has its file controls off while it sends, and on again after a failure", async () => {
+    const d = stored("d-anna", "t-1", "anna", "First words", []);
+    server.drafts.set(d.id, d);
+    const card = show(DraftCard, { draft: draftMail(d) });
+    await tick();
+    write(card, "Words for Anna");
+    await tick();
+    const release = server.slowSaves();
+    press(card.one(says("Send")));
+    await tick();
+    await filesInSend(card, release);
+  });
 
   it("holds its draft, and no reply continues it", async () => {
     const d = stored("d-anna", "t-1", "anna", "First words", []);
