@@ -12,7 +12,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
-import ThinkingContainer, { TrailStartsOpen } from "@/components/ThinkingContainer";
+import ThinkingContainer, { ToolStepRow, TrailStartsOpen } from "@/components/ThinkingContainer";
+import { CardWaitsContext, StepsOpenContext } from "@/lib/cardWaits";
 import { failedTones, undoneSteps, undoneWords, receiptCalls } from "@/lib/stepTone";
 
 let n = 0;
@@ -23,14 +24,40 @@ function call(name: string, status: ToolEvent["status"], args: Record<string, un
 const tone = (calls: ToolEvent[], active = false) => failedTones(calls, active).get(calls[0].id);
 
 describe("failedTones", () => {
-  it("a read that worked on the next try is retried, also with new search words", () => {
-    expect(tone([call("list_leads", "error", { page: 1 }), call("list_leads", "done", { page: 2 })])).toBe("retried");
-    expect(tone([call("web_search", "error", { query: "a" }), call("web_search", "done", { query: "b" })])).toBe("retried");
+  it("a read that worked on the next try is retried, also with more search words", () => {
+    expect(tone([call("list_leads", "error", { limit: 500 }), call("list_leads", "done", { limit: 50 })])).toBe("retried");
+    expect(tone([call("web_search", "error", { query: "Lutz" }), call("web_search", "done", { query: "Lutz orders" })])).toBe("retried");
   });
 
   it("a read of another thing is no retry", () => {
     expect(tone([call("read_file", "error", { path: "a.csv" }), call("read_file", "done", { path: "b.csv" })])).toBeUndefined();
     expect(tone([call("read_thread", "error", { thread_id: "1" }), call("read_thread", "done", { thread_id: "2" })])).toBeUndefined();
+  });
+
+  it("another search, and another page, are no retry", () => {
+    expect(tone([call("web_search", "error", { query: "Lutz price" }), call("web_search", "done", { query: "Schmidt price" })])).toBeUndefined();
+    expect(tone([call("list_leads", "error", { page: 2 }), call("list_leads", "done", { page: 3 })])).toBeUndefined();
+  });
+
+  it("a write of a connected tool is no search, also when the saved row lost its server", () => {
+    const sql = (who: string) => ({ query: `INSERT ${who}` });
+    expect(tone([call("sqlite_write_query", "error", { query: "INSERT" }), call("sqlite_write_query", "done", sql("Schmidt"))])).toBeUndefined();
+    const mcp = { server: "s", label: "S" };
+    expect(tone([call("search_rows", "error", { query: "a" }, { mcp }), call("search_rows", "done", { query: "a b" }, { mcp })])).toBeUndefined();
+    expect(tone([call("find_and_replace", "error", { query: "a" }), call("find_and_replace", "done", { query: "a b" })])).toBeUndefined();
+  });
+
+  it("steps with no time need the same arguments", () => {
+    const none = { startedAt: undefined, endedAt: undefined };
+    expect(tone([call("web_search", "error", { query: "Lutz" }, none), call("web_search", "done", { query: "Lutz orders" }, none)])).toBeUndefined();
+    expect(tone([call("web_search", "error", { query: "Lutz" }, none), call("web_search", "done", { query: "Lutz" }, none)])).toBe("retried");
+  });
+
+  it("a later call that did nothing, or not all, is no retry", () => {
+    const args = { rows: ["a", "b"] };
+    for (const result of ["Declined: the member said no.", "Parked: the card waits.", "Cancelled — nothing was created.", "unknown: row 1 may or may not exist", "task_id: 1\nstopped: row 2"]) {
+      expect(tone([call("create_tasks", "error", args), call("create_tasks", "done", args, { result })]), result).toBeUndefined();
+    }
   });
 
   it("an act is retried only with the same arguments, so another person keeps it red", () => {
@@ -68,9 +95,13 @@ describe("failedTones", () => {
     expect(tone(calls, false)).toBeUndefined();
   });
 
-  it("a script that failed is replaced by a later script that worked", () => {
-    const bad = call("compute_run", "error", { code: "1/0" });
-    expect(tone([bad, call("compute_run", "done", { code: "print(1)" })])).toBe("retried");
+  it("a script is replaced by its repair, and not by another script", () => {
+    const code = "rows = read('a')\nprint(rows.total)";
+    const bad = call("compute_run", "error", { code, inputs: ["tr_1"] });
+    const fixed = code.replace("total", "amount");
+    expect(tone([bad, call("compute_run", "done", { code: fixed, inputs: ["tr_1"] })])).toBe("retried");
+    expect(tone([bad, call("compute_run", "done", { code: fixed, inputs: ["tr_2"] })])).toBeUndefined();
+    expect(tone([bad, call("compute_run", "done", { code: "import math", inputs: ["tr_1"] })])).toBeUndefined();
   });
 });
 
@@ -113,6 +144,33 @@ describe("the trail", () => {
     const html = draw([call("list_leads", "error")], true);
     expect(html).not.toContain("text-destructive");
     expect(html).toContain("didn&#x27;t work");
+  });
+
+  const handOff = (status: "done" | "running") => call("delegate_to_agent", status, { agent: "email-assistant" }, {
+    subAgentName: "email-assistant",
+    subAgentTools: [call("send_email", "error", { to: "a@example.com" })],
+  } as Partial<ToolEvent>);
+
+  it("a failed step of a hand-off is calm until the turn ends, also when the hand-off ended", () => {
+    expect(draw([handOff("running")], true)).not.toContain('data-failed-tone="red"');
+    expect(draw([handOff("running")], true)).toContain('data-failed-tone="open"');
+    const row = (live: boolean) => renderToStaticMarkup(createElement(StepsOpenContext.Provider, { value: live },
+      createElement(ToolStepRow, { event: handOff("done"), open: true })));
+    expect(row(true)).toContain('data-failed-tone="open"');
+    expect(row(false)).toContain('data-failed-tone="red"');
+  });
+
+  it("a refusal that is red in its row counts in the header", () => {
+    const html = draw([call("send_email", "done", { to: "a@example.com" }, { result: "Refused: no access." })]);
+    expect(html).toContain('data-failed-tone="red"');
+    expect(html).toContain("1 step didn&#x27;t work");
+  });
+
+  it("while a card waits on the member, a failure of a running turn is red", () => {
+    const events = [call("send_email", "error", { to: "a@example.com" })];
+    const html = renderToStaticMarkup(createElement(CardWaitsContext.Provider, { value: true },
+      createElement(ThinkingContainer, { toolEvents: events, progressLines: [], isActive: true })));
+    expect(html).toContain("data-trail-undone");
   });
 
   it("a failure of a finished turn stays red in the row and in the header", () => {

@@ -667,7 +667,7 @@ function ProjectEvidenceBody({ event: e }: { event: ToolEvent }) {
   const result = e.result || "";
   if (e.status === "error") {
     return (
-      <div className="text-[11px] whitespace-pre-wrap text-destructive">
+      <div className="text-[11px] whitespace-pre-wrap text-muted-foreground">
         <FencedText text={forPeopleFenced(result) || "(no result)"} pills={false} />
       </div>
     );

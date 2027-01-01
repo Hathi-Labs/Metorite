@@ -29,6 +29,7 @@
  * see project-docs/spec_chat_ux.md.
  */
 
+import { CardWaitsContext, StepsOpenContext } from "@/lib/cardWaits";
 import { failedTones, failedWords, undoneSteps, undoneWords, type FailedTone } from "@/lib/stepTone";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import type { ThemedIcon } from "@/components/Icon";
@@ -607,7 +608,7 @@ export function StepStatusWord({ status, tone }: { status: StepStatus; tone?: Fa
 /** A hand-off's own steps, as a branch under the step that asked. */
 function SubAgentSteps({ event }: { event: ToolEvent }) {
   const said = event.subAgentText ? capOutput(event.subAgentText, 2000) : null;
-  const tones = failedTones(event.subAgentTools ?? [], event.status === "running");
+  const tones = failedTones(event.subAgentTools ?? [], useContext(StepsOpenContext));
   return (
     <div className="mt-1.5 ml-3 relative">
       <div className="absolute left-[-12px] top-0 bottom-0 w-px bg-border" />
@@ -925,7 +926,8 @@ export default function ThinkingContainer({
     [toolEvents, hasReasoning, hasNarration],
   );
 
-  const tones = useMemo(() => failedTones(toolEvents, isActive), [toolEvents, isActive]);
+  const calm = !useContext(CardWaitsContext) && isActive;
+  const tones = useMemo(() => failedTones(toolEvents, calm), [toolEvents, calm]);
   const undone = undoneSteps(toolEvents, tones);
 
   // Live tail of the model's chain-of-thought — shown in the header while
@@ -967,6 +969,7 @@ export default function ThinkingContainer({
   }, [isActive, toolEvents]);
 
   return (
+    <StepsOpenContext.Provider value={calm}>
     <div className="my-2 rounded-lg border border-border/40 bg-card/30 overflow-hidden glass:rounded-[10px] glass:border-transparent glass:bg-secondary/50" data-trail="">
       {/* ── Header ─────────────────────────────────────────────────── */}
       <button
@@ -1123,5 +1126,6 @@ export default function ThinkingContainer({
         </div>
       )}
     </div>
+    </StepsOpenContext.Provider>
   );
 }

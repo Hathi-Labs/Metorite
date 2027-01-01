@@ -25,7 +25,7 @@
  * Fence: `CodingTrail.test.tsx`.
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 
 import AppIcon, { themedIcon } from "@/components/Icon";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -70,6 +70,7 @@ import {
   type TermLine,
   type TerminalView,
 } from "@/lib/studio/terminalView";
+import { CardWaitsContext, StepsOpenContext } from "@/lib/cardWaits";
 import { failedTones, undoneSteps, undoneWords, type FailedTone } from "@/lib/stepTone";
 import { describeToolStep, type StepStatus, type ToolStep } from "@/lib/toolSteps";
 import { TRAIL_AXIS, TRAIL_ICON_CELL } from "@/lib/trailLayout";
@@ -553,7 +554,8 @@ export default function CodingTrail({
   );
   const libraries = useMemo(() => librariesByStep(toolEvents), [toolEvents]);
   const ideOpen = useCanOpenInIde(build.pkg);
-  const tones = useMemo(() => failedTones(toolEvents, isActive), [toolEvents, isActive]);
+  const calm = !useContext(CardWaitsContext) && isActive;
+  const tones = useMemo(() => failedTones(toolEvents, calm), [toolEvents, calm]);
   const undone = undoneSteps(toolEvents, tones);
   const title = headerTitle(toolEvents, isActive, hasProse);
   // Each placed card after the item that it follows (`anchorOf`), keyed by that item.
@@ -611,6 +613,7 @@ export default function CodingTrail({
   }, [isActive, toolEvents]);
 
   return (
+    <StepsOpenContext.Provider value={calm}>
     <div
       className="my-2 overflow-hidden rounded-lg border border-border/40 bg-card/30 glass:rounded-[10px] glass:border-transparent glass:bg-secondary/50"
       data-trail=""
@@ -685,5 +688,6 @@ export default function CodingTrail({
         </div>
       )}
     </div>
+    </StepsOpenContext.Provider>
   );
 }

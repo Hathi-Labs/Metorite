@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { install, release, startTurn } from "./chat-step-narration-fixture";
-import { RETRIED_ANSWER, UNDONE_ANSWER, retried, undone } from "./chat-step-tone-fixture";
+import { RETRIED_ANSWER, UNDONE_ANSWER, retried, undone, waits } from "./chat-step-tone-fixture";
 
 /**
  * A failed step in the chat (task 6982). Red means that the work did not get done. No model runs:
@@ -42,4 +42,13 @@ test("a step that did not get done is red in the row and in the header after the
   await expect(page.getByText(CARD)).toBeVisible();
   await head(page).click();
   await expect.poll(() => toneList(page)).toEqual(["red"]);
+});
+
+test("while a card waits on the member, a failure before it shows", async ({ page }) => {
+  test.setTimeout(240_000);
+  await install(page, waits);
+  await startTurn(page, "Add a task, and then send the mail.");
+  await expect(page.locator("[data-confirmation-card]")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("[data-trail-undone]")).toHaveText("1 step didn't work");
+  await expect(page.getByText(CARD)).toBeVisible();
 });

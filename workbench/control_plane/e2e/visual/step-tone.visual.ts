@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { install, release, startTurn } from "../chat-step-narration-fixture";
-import { RETRIED_ANSWER, UNDONE_ANSWER, retried, undone } from "../chat-step-tone-fixture";
+import { RETRIED_ANSWER, UNDONE_ANSWER, retried, undone, waits } from "../chat-step-tone-fixture";
 import { captureContexts } from "./harness";
 
 /**
@@ -49,5 +49,13 @@ test.describe("a failed step", () => {
     await shoot(page, "undone-closed");
     await head(page).click();
     await shoot(page, "undone-open");
+  });
+
+  test("waits", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await install(page, waits);
+    await startTurn(page, "Add a task, and then send the mail.");
+    await expect(page.locator("[data-confirmation-card]")).toBeVisible({ timeout: 30_000 });
+    await shoot(page, "card-waits");
   });
 });

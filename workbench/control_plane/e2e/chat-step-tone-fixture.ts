@@ -42,3 +42,15 @@ export const undone = {
   ],
   tail: answer(UNDONE_ANSWER),
 };
+
+/** A write that fails, and then a card that waits on the member while the turn runs. */
+export const waits = {
+  head: [
+    ...call("t-1", "create_task", NEW_TASK, false, "You have no right to add a task to this project."),
+    { type: "tool_start", id: "t-2", name: "send_email", args: {} },
+    { type: "custom", name: "confirmation_requested", value: {
+      request_id: "c".repeat(32), title: "Send this email?", detail: "From Work", context: "Hello",
+    } },
+  ],
+  tail: [{ type: "done" }],
+};

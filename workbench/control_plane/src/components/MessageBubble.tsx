@@ -1,7 +1,7 @@
 "use client";
 
 import Icon from "@/components/Icon";
-import { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback, useContext } from "react";
 import React from "react";
 import type { ChatMessage } from "@/hooks/useAgentChat";
 import type { FileEntry } from "@/components/ArtifactSidebar";
@@ -14,6 +14,7 @@ import GenerativeUIPanel from "@/components/GenerativeUIPanel";
 import ArtifactCard, { type ArtifactMeta, artifactEntry, isPictureArtifact } from "@/components/ArtifactCard";
 import { fileCardsOf } from "@/lib/artifactCards";
 import { ArtifactOpenContext, type ArtifactOpeners } from "@/components/ArtifactLink";
+import { CardWaitsContext } from "@/lib/cardWaits";
 import { receiptCalls } from "@/lib/stepTone";
 import EmailToolCards, { emailEvidence } from "@/components/email/EmailToolCards";
 import { EMAIL_AGENT, delegatedSteps, withEmailSteps } from "@/lib/delegatedSteps";
@@ -455,9 +456,10 @@ function MessageBubble({
   );
   // The steps of a delegated email run, after the turn's own events, so the
   // draft, thread and rule cards draw in the one assistant (§7.1.1 rule 5).
-  const emailCardEvents = useMemo(() => receiptCalls(withEmailSteps(dedupedToolEvents), stepsLive), [dedupedToolEvents, stepsLive]);
+  const calm = !useContext(CardWaitsContext) && stepsLive;
+  const emailCardEvents = useMemo(() => receiptCalls(withEmailSteps(dedupedToolEvents), calm), [dedupedToolEvents, calm]);
   // A try that a later call replaced draws no receipt, and a failure waits for the end (task 6982).
-  const receiptEvents = useMemo(() => receiptCalls(dedupedToolEvents, stepsLive), [dedupedToolEvents, stepsLive]);
+  const receiptEvents = useMemo(() => receiptCalls(dedupedToolEvents, calm), [dedupedToolEvents, calm]);
 
   // Dismissed tool/artifact cards (persisted) — filter them out of every card
   // surface so closing a card sticks across reloads.
@@ -494,7 +496,7 @@ function MessageBubble({
   const live = !!message.streaming;
   // The card components below are ALWAYS mounted: a day plan, an email board
   // and a delegated draft are not writes. `writes` only sets their place.
-  const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
+  const writes = [...receiptEvents, ...emailCardEvents].filter(
     (e) => placementOf(e.name) === "write" || e.status === "error");
   const hasRecords = writes.length > 0 || !!receipts?.length || !!turnCards?.length;
   const segs = hasRecords ? textSegments(steps.body, answerContent) : (steps.body ?? []);
