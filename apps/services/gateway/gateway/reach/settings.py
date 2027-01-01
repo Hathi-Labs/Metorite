@@ -24,6 +24,10 @@ subject line on a phone whose owner hid it.
 **WhatsApp stays off without a yes** (WN-1). ``channels`` never gives consent. It
 only takes a channel away.
 
+**The morning brief** follows its own switch. A group on "app" stays in it, and a
+group on "none" leaves it (WN-11). So a member who moves a group to the app keeps
+the same brief.
+
 **The app** means a web push. My Day and the bell always show the item, so "none"
 loses nothing.
 
@@ -98,6 +102,8 @@ class Settings:
     #: The groups with no WhatsApp, and the groups with no web push.
     no_whatsapp: frozenset[str] = frozenset()
     no_app: frozenset[str] = frozenset()
+    #: The groups that the member turned off on both channels.
+    silent: frozenset[str] = frozenset()
     cap: int | None = None
     quiet: tuple[time, time] | None = None
     brief: bool = True
@@ -109,6 +115,13 @@ class Settings:
         the main kind or of the kind that reaches furthest, so both must be on."""
         kinds = {str(card.get("kind") or ""), classes.reach_kind(dict(card))}
         return not any(GROUP_OF.get(k) in self.no_whatsapp for k in kinds)
+
+    def brief_card(self, card: Mapping[str, Any]) -> bool:
+        """True when *card* may stand in the WhatsApp brief. The brief has a switch
+        of its own, so a group that goes to the app only stays in it (WN-11). A
+        group that is off on both channels does not."""
+        kinds = {str(card.get("kind") or ""), classes.reach_kind(dict(card))}
+        return not any(GROUP_OF.get(k) in self.silent for k in kinds)
 
     def app(self, kind: str) -> bool:
         """True when the member lets *kind* go as a web push."""
@@ -157,6 +170,7 @@ def parse(raw: Mapping[str, Any]) -> Settings:
     return Settings(
         no_whatsapp=frozenset(g for g, c in chosen.items() if c in ("app", "none")),
         no_app=frozenset(g for g, c in chosen.items() if c in ("whatsapp", "none")),
+        silent=frozenset(g for g, c in chosen.items() if c == "none"),
         cap=cap, quiet=span, brief=raw.get("brief") is not False,
         brief_at=clock(raw.get("brief_at")), hide=raw.get("hide") is True)
 
@@ -193,6 +207,15 @@ async def change(org: str, uid: str, patch: Mapping[str, Any]) -> None:
             both = {**(old if isinstance(old, dict) else {}), **keys["channels"]}
             keys["channels"] = {g: c for g, c in both.items() if c is not None} or None
         await prefs.write(db, uid, keys)
+
+
+def app_ready(org: str, member: str) -> bool:
+    """True when the app can take over the WhatsApp interrupts of *member* (WN-11):
+    the messages go today, and each card has a web push. Without the second, a move
+    to the app is silence, so the pane makes no offer."""
+    from gateway.reach import card_push, flags
+
+    return flags.member_allowed(org, member) and card_push.allowed(org)
 
 
 # ── What the loop asks ──────────────────────────────────────────────────────

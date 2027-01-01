@@ -1644,7 +1644,7 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 | **WN-8** | Nudges from the own number of a company | `reach/whatsapp.py`, the org number send function (WB-1c) | HIGH | Reach never sends twice. A sender who is not a linked member never sees company data | New, with the slice | 7159 |
 | **WN-9** | The home screen offer after visits from links, and the count of who comes back | `InstallNudge.tsx`, `installPrompt.ts` | STANDARD | One offer after three visits. The operator report shows counts only (D273) | Vitest | 7160 |
 | **WN-10** | The QR-linked number of a company sends the nudges to its own team, and reads what a linked member writes to it (D286) | `wa_group_trial/`, `reach/`, `routes/whatsapp_channel/`, `routes/team_chats/`, the WhatsApp dialog of Team chats | HIGH | The table "Done when" of `team_chats.md` §7.12.8 | `test_wa_direct_r8.py` | 7171 |
-| **WN-11** | The offer to keep WhatsApp for urgent items only: approvals, decisions and questions from an assistant (owner, 2026-12-31). The other groups go to the app | `NotificationsPane.tsx`, the reach settings | STANDARD | It waits for NDG-5, because approvals, calendar and CRM items have no app notification yet. No item goes silent | New, with the slice | 7398 |
+| **WN-11** | The offer to keep WhatsApp for urgent items only: approvals, decisions and questions from an assistant (owner, 2026-12-31). The other groups go to the app | `NotificationsPane.tsx`, the reach settings | STANDARD | It waits for NDG-5, because approvals, calendar and CRM items have no app notification yet. No item goes silent | `urgentOnlyOffer.live.test.tsx`, `test_reach_settings.py`. Built, dark behind `REACH_CARD_PUSH_ORGS` (§20.10) | 7398 |
 
 WN-2 waits on WN-1, WN-3 waits on WN-2, and WN-8 waits on WB-3 (task 2654). A
 fence with the word "new" is advisory until its slice builds it.
@@ -1745,3 +1745,28 @@ is kept in memory for 30 minutes. So a restart can lose an answer, and never the
 
 Fence: `test_reach_reply_words_r8.py`, on both numbers with two organizations. No
 person tested the words on a real phone yet.
+
+### 20.10 "Urgent items only" (WN-11)
+
+**Built, dark (task 7398).** One card at the top of Settings, Notifications offers to
+keep WhatsApp for approvals, decisions and questions from an assistant. It is no
+pop-up, and it has no flag of its own.
+
+**When it shows.** All of these are true:
+
+- The member said yes to WhatsApp messages, and Reach sends them to this member.
+- `REACH_CARD_PUSH_ORGS` holds the org, so each of those cards has a web push. The
+  server answers both facts as `app_ready` in `GET /reach/settings`.
+- This browser is a phone, it allows notifications, and the newest push to it went
+  through (`reached` in `POST /push/subscriptions/status`). This means that the push
+  service took the push. The phone sends no receipt.
+- A group that is not urgent still goes to WhatsApp.
+
+**Yes** saves `channels` and no other key: `both` for approvals and assistants, and
+`app` for each other group. So a group that was off on both sides comes on in the app.
+The switches below the card undo it, and so does `reach_set_preferences`.
+**No** rests for 30 days on this phone, for this account.
+
+**The morning brief does not change.** Before this slice, a group with no WhatsApp left
+the WhatsApp brief too. Now the brief leaves out only a group that is `none`. The brief
+has its own switch (§20.4).

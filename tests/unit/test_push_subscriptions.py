@@ -386,7 +386,8 @@ class TestTheStatusRead:
             other_org = await routes.push_status(
                 routes.EndpointBody(endpoint=_endpoint("status")), _user(p.org_b, A))
         assert (mine, theirs, other_org) == (
-            {"registered": True}, {"registered": False}, {"registered": False})
+            {"registered": True, "reached": False},
+            *[{"registered": False, "reached": False}] * 2)
 
 
 class TestTheMemberPurge:
@@ -474,6 +475,15 @@ class TestTheSender:
         assert rows[_endpoint("ok")]["failure_count"] == 0
         assert rows[_endpoint("busy")]["last_success_at"] is None
         assert rows[_endpoint("busy")]["failure_count"] == 1
+        # WN-11: a push reached this device of this member, and no other one.
+        async with _as_member(p, p.org_a):
+            got = [await store.status(p.org_a, A, _endpoint(n)) for n in ("ok", "busy", "gone410")]
+            assert await store.status(p.org_a, B, _endpoint("ok")) == (False, False)
+        assert got == [(True, True), (True, False), (False, False)]
+        service.statuses[_endpoint("ok")] = 500
+        async with _as_member(p, p.org_a):
+            await sender.send_to_member(p.org_a, A, sender.TEST_MESSAGE)
+            assert await store.status(p.org_a, A, _endpoint("ok")) == (True, False)
 
     async def test_the_wire_carries_the_signed_test_payload_and_no_content(
             self, promoted, push_on, service):  # noqa: F811

@@ -306,9 +306,9 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
     when it chose the template itself. *own_act* is True for ``POST
     /reach/brief`` only, and the loop never sets it (WN-1). Only the cards that may go on
     WhatsApp are in it (``plan.on_whatsapp``, D114.7), and only the groups that
-    the settings *mine* let through (WN-2). *on* is the local date of the brief."""
+    the settings *mine* let through (``Settings.brief_card``). *on* is the local date of the brief."""
     day = on or snap.local_date
-    cards = [c for c in plan.on_whatsapp(snap.cards) if mine.whatsapp(c)]
+    cards = [c for c in plan.on_whatsapp(snap.cards) if mine.brief_card(c)]
     body = plan.compose_brief(cards, app_url(), day, now=snap.now, hide=mine.hide,
                               org=flags.link_org(org))
     if body is None:
@@ -459,7 +459,7 @@ async def _brief_step(org: str, member: str, snap: Snapshot,
             # The day's brief possibly reached the member, or its run has no
             # end yet, so the full brief does not follow it as a retry (AUTO-2).
             return None, "none"
-        cards = [c for c in plan.on_whatsapp(snap.cards) if mine.whatsapp(c)]
+        cards = [c for c in plan.on_whatsapp(snap.cards) if mine.brief_card(c)]
         body = plan.compose_brief(cards, app_url(), due, now=snap.now, hide=mine.hide,
                                   org=flags.link_org(org))
         if body is None:

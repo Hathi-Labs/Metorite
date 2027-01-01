@@ -117,7 +117,7 @@ class TestTheFlag:
         def refuse(*_a, **_k):
             raise AssertionError("the store must not run with the flag off")
 
-        for name in ("save", "remove", "registered", "devices", "record"):
+        for name in ("save", "remove", "status", "devices", "record"):
             monkeypatch.setattr(store, name, refuse)
         for body in (None, _body(), {"endpoint": ENDPOINT}, {"junk": 1}):
             res = _client().request(method, path, json=body)
@@ -295,14 +295,14 @@ class TestTheBody:
             self, push_on, monkeypatch):
         seen = {}
 
-        async def registered(org, member, endpoint):
+        async def status(org, member, endpoint):
             seen.update(org=org, member=member, endpoint=endpoint)
-            return True
+            return True, False
 
-        monkeypatch.setattr(store, "registered", registered)
+        monkeypatch.setattr(store, "status", status)
         res = _client(email="Member@PN1.test").post(
             "/push/subscriptions/status", json={"endpoint": ENDPOINT})
-        assert res.status_code == 200 and res.json() == {"registered": True}
+        assert res.status_code == 200 and res.json() == {"registered": True, "reached": False}
         assert seen == {"org": ORG, "member": "member@pn1.test", "endpoint": ENDPOINT}
         refused = _client().post("/push/subscriptions/status",
                                  json={"endpoint": ENDPOINT, "member_email": "b@other.test"})

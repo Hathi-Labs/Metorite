@@ -26,6 +26,7 @@ import {
   type NotificationSettings,
   type SettingsPatch,
 } from "@/lib/notificationSettings";
+import UrgentOnlyOffer from "./UrgentOnlyOffer";
 
 const CARD = "rounded-lg border border-border bg-card";
 
@@ -113,12 +114,13 @@ export default function NotificationsPane({ settings }: { settings: Notification
   const [to, setTo] = useDraft(now.quiet.to);
   const [briefAt, setBriefAt] = useDraft(now.brief_at);
 
-  const run = async (at: string, act: () => Promise<string | null>) => {
+  const run = async (at: string, act: () => Promise<string | null>): Promise<boolean> => {
     setBusy(at);
     setFailed(null);
     const text = await act();
     if (text) setFailed({ at, text });
     setBusy(null);
+    return !text;
   };
   const save = (at: string, patch: SettingsPatch) => void run(at, () => saveSettings(patch, setSaved));
   const errorOf = (at: string) => (failed?.at === at ? failed.text : null);
@@ -132,6 +134,12 @@ export default function NotificationsPane({ settings }: { settings: Notification
 
   return (
     <div className="space-y-8 pb-24">
+      <UrgentOnlyOffer
+        settings={saved ?? settings}
+        busy={busy !== null}
+        error={errorOf("offer")}
+        save={(patch) => run("offer", () => saveSettings(patch, setSaved))}
+      />
       <Section
         title="WhatsApp"
         description={`${productName()} can message you on your own WhatsApp when something needs you.`}
@@ -252,7 +260,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
 
       <Section title="Morning brief" error={errorOf("brief")}>
         <div className={`${CARD} divide-y divide-border`}>
-          <Row label="Send me a brief" hint="One message with your day.">
+          <Row label="Send me a brief" hint="One message with your day. It leaves out only a group that is off on both sides above.">
             <Switch
               label="Send me a brief"
               checked={now.brief}

@@ -18,7 +18,12 @@ import {
   removeLink,
   saveNudges,
   saveSettings,
+  urgentOnlyIsDue,
+  urgentOnlyPatch,
   withSwitch,
+  type Channel,
+  type GroupId,
+  type NotificationSettings,
 } from "./notificationSettings";
 
 const BODY = {
@@ -75,6 +80,35 @@ describe("one switch of a row", () => {
     expect(withSwitch("app", "app", false)).toBe("none");
     expect(withSwitch("none", "whatsapp", true)).toBe("whatsapp");
     expect(withSwitch("whatsapp", "app", true)).toBe("both");
+  });
+});
+
+describe("the offer to keep WhatsApp for urgent items only (WN-11)", () => {
+  const state = (nudges: boolean, ready: boolean | undefined, picked: Partial<Record<GroupId, Channel>>) => ({
+    ...BODY,
+    app_ready: ready,
+    whatsapp: { linked: true, nudges },
+    effective: { ...BODY.effective, channels: { ...BODY.effective.channels, ...picked } },
+  }) as unknown as NotificationSettings;
+  const moved = urgentOnlyPatch().channels!;
+
+  it("saves the channel of each group, and no other key", () => {
+    expect(urgentOnlyPatch()).toEqual({
+      channels: {
+        email: "app", tasks: "app", calendar: "app", approvals: "both", agents: "both", crm: "app",
+        knowledge: "app", connections: "app",
+      },
+    });
+  });
+
+  it("is due only with a yes, a ready app and a group that is not urgent on WhatsApp", () => {
+    expect(urgentOnlyIsDue(state(true, true, {}))).toBe(true);
+    expect(urgentOnlyIsDue(state(true, true, { ...moved, crm: "whatsapp" }))).toBe(true);
+    expect(urgentOnlyIsDue(state(false, true, {}))).toBe(false);
+    expect(urgentOnlyIsDue(state(true, false, {}))).toBe(false);
+    expect(urgentOnlyIsDue(state(true, undefined, {}))).toBe(false);
+    expect(urgentOnlyIsDue(state(true, true, moved))).toBe(false);
+    expect(urgentOnlyIsDue(state(true, true, { ...moved, approvals: "whatsapp" }))).toBe(false);
   });
 });
 

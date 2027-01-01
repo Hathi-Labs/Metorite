@@ -128,7 +128,7 @@ async def test_the_pass_reads_the_settings_of_this_org(world: Any) -> None:  # n
     async with _db(p):
         for org in (p.org_a, p.org_b):
             await _begin(world, org, A)
-        await settings.change(p.org_a, A, {"channels": {"approvals": "app"}})
+        await settings.change(p.org_a, A, {"channels": {"approvals": "none"}})
         await loop.member_pass(p.org_a, A)
         assert world.sent == [] and _count(p, "reach_outbox", "state = 'sent'") == 0
         await loop.member_pass(p.org_b, A)

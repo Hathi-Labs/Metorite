@@ -387,6 +387,18 @@ export async function disablePush(othersStay: OthersStay = NO_OTHERS): Promise<v
  * the endpoint stays out of the URL. A failed read answers false.
  */
 export async function registeredHere(endpoint: string): Promise<boolean> {
+  return (await statusHere(endpoint)).registered === true;
+}
+
+/**
+ * Did the newest push of the signed-in member to `endpoint` go through (WN-11).
+ * It means that the push service took it. A failed read answers false.
+ */
+export async function reachedHere(endpoint: string): Promise<boolean> {
+  return (await statusHere(endpoint)).reached === true;
+}
+
+async function statusHere(endpoint: string): Promise<{ registered?: unknown; reached?: unknown }> {
   try {
     const res = await fetch(`${API}/subscriptions/status`, {
       method: "POST",
@@ -394,11 +406,10 @@ export async function registeredHere(endpoint: string): Promise<boolean> {
       body: JSON.stringify({ endpoint }),
       cache: "no-store",
     });
-    if (!res.ok) return false;
-    const body = (await res.json()) as { registered?: unknown };
-    return body.registered === true;
+    if (!res.ok) return {};
+    return ((await res.json()) ?? {}) as { registered?: unknown; reached?: unknown };
   } catch {
-    return false;
+    return {};
   }
 }
 
