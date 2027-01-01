@@ -19,7 +19,7 @@
 > 🟢 **LOG-3 and LOG-4 are on main** (§3.8a.3, §3.8a.5, tasks 7215 and 7216, migrations 915 and 923). The database saves each
 > change of a project, of its sharing, of a task and of its people. `scripts/pm_change_log.py` reads the log.
 > 🟢 **LOG-5 to LOG-8 BUILT 2026-12-31 and 2027-01-01, not merged** (one pull request, after LOG-4).
-> - **LOG-5** (§3.8a.5, task 7217, migration 924). The log also holds each change of a status, a type, a field, a tag, a link, a
+> - **LOG-5** (§3.8a.5, task 7217, migration 927). The log also holds each change of a status, a type, a field, a tag, a link, a
 >   repeat rule and an epic contract. The owner added pinned pages, answer stand-ins, agent policies and agent rules on 2026-12-31.
 > - **LOG-6** (§3.8a.9, task 7218). Two lookup routes and the chat tool `find_deleted_work`, for an admin.
 >   Dark behind `PROJECTS_DELETED_LOOKUP_ORGS`. Turn the flag on only after LOG-5 is live, because its index serves the links.

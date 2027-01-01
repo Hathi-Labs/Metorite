@@ -1,5 +1,5 @@
 -- ============================================================================
--- 924_pm_change_log_parts.sql -- WS-39 LOG-5, task 7217
+-- 927_pm_change_log_parts.sql -- WS-39 LOG-5, task 7217
 --
 -- project-docs/specs/project_management_app.md §3.8a.5 to §3.8a.7 (D288).
 -- pm_change_log (915) now also holds each change of a status, a type, a custom
