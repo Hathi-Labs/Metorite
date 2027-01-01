@@ -216,13 +216,14 @@ class IssuedCode(BaseModel):
     code_ttl_minutes: int
 
 
-async def number_of(org: str) -> str | None:
+async def number_of(org: str, db: Any = None) -> str | None:
     """The number that a member links with: the one of the company when it can
-    write to the team now (WN-10), and else the bot of Metorite."""
+    write to the team now (WN-10), and else the bot of Metorite. *db* is the session
+    of *org* that the caller holds, if it holds one."""
     if team_number_allowed(org):
         from gateway.reach import team_number
 
-        number = await team_number.read(org)
+        number = await team_number.read(org, db)
         if number.ready and number.phone is not None:
             return number.phone
     return flags.display_number() if flags.org_allowed(org) else None

@@ -88,13 +88,14 @@ SELECT u.whatsapp_invited_at
 """
 
 
-async def link_open(org: str | None) -> bool:
+async def link_open(org: str | None, db: Any = None) -> bool:
     """True when a member of *org* can link a phone and choose the messages now: a
     number to write to (the one of the company, or the bot) and the page Notifications
     are on. Else an invite would lead to a page that does not work. The ONE test of it,
-    and the page of the member reads its number from the same place."""
+    and the page of the member reads its number from the same place. A caller that
+    holds a session gives it as *db* (``team_number.read``)."""
     return bool(org and reach_flags.settings_allowed(org)
-                and await link.number_of(org))
+                and await link.number_of(org, db))
 
 
 async def roster(db: Any, org: str) -> list[dict[str, Any]]:

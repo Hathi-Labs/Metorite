@@ -61,6 +61,7 @@ def _wipe(p: Any) -> None:
     with p.admin_engine.begin() as c:
         c.execute(text("DELETE FROM whatsapp_member_links WHERE lower(member_email) LIKE :m"),
                   {"m": f"%{TAG}@wn6.test"})
+        c.execute(text("DELETE FROM team_chat_wa_devices WHERE device_jid LIKE :m"), {"m": f"{TAG}:%"})
         c.execute(text("DELETE FROM app_user WHERE email LIKE :m"), {"m": f"%{TAG}@wn6.test"})
 
 
@@ -244,7 +245,16 @@ class TestTheInvite:
         """The superuser reads past RLS, so only the org clause is left. Mutation: drop
         the clause of one statement, and this fails."""
         _link(world, world.b, CEE)  # the same address in the other org
+        # BEE of org A has a link that names the device of org B. That is no link.
+        _link(world, world.a, BEE)
         with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM team_chat_wa_devices WHERE organization_id = "
+                           "CAST(:o AS uuid)"), {"o": world.b})
+            c.execute(text("INSERT INTO team_chat_wa_devices (organization_id, device_jid, state) "
+                           "VALUES (CAST(:o AS uuid), :d, 'connected')"),
+                      {"o": world.b, "d": f"{TAG}:1@s.whatsapp.net"})
+            c.execute(text("UPDATE whatsapp_member_links SET device_jid = :d WHERE "
+                           "member_email = :m"), {"d": f"{TAG}:1@s.whatsapp.net", "m": BEE})
             rows = c.execute(text(team._ROSTER_SQL), {"org": world.a, "team": True}).mappings().all()
             mine = {r["email"]: r["linked"] for r in rows if TAG in r["email"]}
             assert mine == {ADMIN: False, BEE: False, CEE: False}
@@ -430,6 +440,33 @@ class TestTheNumberOfTheCompany:
         assert await self._linked(paired) == {ADMIN: False, BEE: True, CEE: True}
         monkeypatch.setattr(get_settings(), "whatsapp_team_number_orgs", "")
         assert await self._linked(paired) == {ADMIN: False, BEE: True, CEE: False}
+        # The bot is on for the org, so the invite is open. It reads the same rule.
+        monkeypatch.setattr(get_settings(), "whatsapp_assistant_orgs", paired.a)
+        monkeypatch.setattr(get_settings(), "whatsapp_assistant_display_number", "919800000000")
+        self._run(paired, "UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                          "WHERE member_email = :m", m=CEE)
+        got = await _call(paired, "POST", INVITE, {"emails": [BEE, CEE]})
+        assert got.json()["invited"] == [CEE]
+        assert len(await _bell(paired, CEE)) == 1
+
+    async def test_a_link_with_the_company_ends_the_bell_row(self, paired: Any) -> None:
+        """The phone was linked before the invite, so only the live link can hide it."""
+        await _call(paired, "POST", INVITE, {"emails": [CEE]})
+        self._linked_with(paired, CEE, self.DEV)
+        self._run(paired, "UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                          "WHERE member_email = :m", m=CEE)
+        assert await _bell(paired, CEE) == []
+
+    async def test_the_admin_routes_hold_one_connection(self, paired: Any, monkeypatch) -> None:
+        """A second session inside the first one used up the pool at 11 calls at once."""
+        from gateway.reach import team_number
+
+        def second(_org: str) -> Any:
+            raise AssertionError("a second session inside the session of the route")
+
+        monkeypatch.setattr(team_number, "tenant_session", second)
+        assert (await _call(paired, "GET", READ)).json()["open"] is True
+        assert (await _call(paired, "POST", INVITE, {"emails": [CEE]})).status_code == 200
 
 
 def test_nothing_of_the_invite_can_send() -> None:
