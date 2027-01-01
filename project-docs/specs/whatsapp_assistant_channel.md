@@ -485,6 +485,12 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
 - **One person per phone.** The code redemption refuses a link when the phone
   already has an active link to a different `member_email`. This check runs in
   the same narrow read, so it needs no wider access.
+- **A purge deletes the phone** *(task 7246, 2027-01-01)*. "Delete permanently"
+  deletes each row of the member in that org from the three tables that hold the
+  number: `whatsapp_member_links`, `whatsapp_bot_messages` and
+  `whatsapp_pending_acts`. A link of the same phone in another org stays. Fence:
+  `tests/unit/test_member_purge_whatsapp_r8.py`. What a plain Remove does with the
+  link is an owner decision (task 7415).
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path

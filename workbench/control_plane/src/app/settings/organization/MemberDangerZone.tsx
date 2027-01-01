@@ -71,6 +71,13 @@ const PURGE_LABELS: Record<string, string> = {
   task_accounts: "connected task workspace",
   // WS-CO CO-11: the member's own row on a chat, the pin today.
   chat_member_rows: "personal chat setting",
+  // Task 7246: the member's phone on WhatsApp, and the nudges that they got.
+  whatsapp_cards: "WhatsApp approval card",
+  whatsapp_messages: "WhatsApp message record",
+  whatsapp_links: "WhatsApp phone link",
+  nudges: "notification",
+  nudge_signals: "notification check",
+  nudge_requests: "notification request",
   private_chat_sessions: "private chat session",
   sign_in_requests: "sign-in request",
   // WS-53 CRM-Q33: the member's own business rules of the CRM.
@@ -521,6 +528,10 @@ function PurgeDialog({
             task and project that came from the task workspace.
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
+          <li>
+            The phone that they linked to WhatsApp, and the record of their
+            messages and notifications
+          </li>
           <li>
             Their personal settings, their record of module use, and what the
             assistant remembered about them

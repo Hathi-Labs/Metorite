@@ -995,6 +995,10 @@ Fence: `test_reach_report_r8.py`.
 - **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 888
   adds the nullable column `stopped_at` (§20.3). Expand only. The window needs
   no `last_inbound_at`, because `whatsapp_bot_messages` holds the time.
+- **A purge deletes the nudges of the member** *(task 7246, 2027-01-01)*: each
+  row of `reach_outbox`, `reach_signal_log` and `reach_requests` that names them
+  in that org. So the nudge report of an old day can count fewer messages after a
+  purge. Fence: `tests/unit/test_member_purge_whatsapp_r8.py`.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three

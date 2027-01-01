@@ -1348,7 +1348,7 @@ async def test_15_the_delete_of_a_chat_clears_the_media_of_its_rows(fb) -> None:
     assert _rows(fb)[0].media is None and _on_disk(fb) == []
 
 
-async def test_15_the_purge_of_a_member_clears_the_media_of_their_rows(fb, monkeypatch) -> None:
+async def test_15_the_purge_of_a_member_deletes_their_rows(fb, monkeypatch) -> None:
     from acb_common.db import tenant_session
     from gateway.routes.admin import members as admin
 
@@ -1370,7 +1370,7 @@ async def test_15_the_purge_of_a_member_clears_the_media_of_their_rows(fb, monke
             await admin.purge_member_rows(db, fb.p.org_a, member, actor_email=other)
 
     await _in_scope(fb.bot, _purge)
-    assert _rows(fb)[0].media is None and _rows(fb, phone)[0].media["path"]
+    assert _rows(fb) == [] and _rows(fb, phone)[0].media["path"]
 
 
 async def test_a_chat_shared_during_the_fetch_gets_no_file_and_no_answer(fb) -> None:

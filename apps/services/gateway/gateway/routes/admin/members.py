@@ -1069,6 +1069,27 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # count is each row of the member.
     _PersonRows("chat_join_rows", "chat_join_log",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # Task 7246 (whatsapp_assistant_channel.md §5.3): the phone of the member in
+    # THIS organization. Three tables hold the number: the cards that wait for a
+    # yes, the log of the messages with Mira, and the link with its consent. The
+    # log hangs off the chat by a key that only clears its chat id, so nothing
+    # else deletes it. They stand before their parents, as the rest of this list
+    # does. A link of the same phone in another org stays.
+    _PersonRows("whatsapp_cards", "whatsapp_pending_acts",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("whatsapp_messages", "whatsapp_bot_messages",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("whatsapp_links", "whatsapp_member_links",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # Task 7246 (proactive_reach.md §14): the nudges that Metorite sent to the
+    # member, with their text, the signals behind them, and the requests that
+    # wait to become one. Only the member reads them.
+    _PersonRows("nudges", "reach_outbox",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("nudge_signals", "reach_signal_log",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    _PersonRows("nudge_requests", "reach_requests",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-TOF TOF-2b: the tool failure rows of THIS organization that name the
     # member (``failure_events.member_email``, 30 days of retention). They go
     # with the member. The clause names the bound org beside RLS. The platform
@@ -1757,12 +1778,6 @@ async def purge_member_rows(
     # shared room of the member stays, so its summary is cleared here, in
     # this transaction, through the one module of the column.
     await clear_for_member(db, addr)
-    # FILES-5a: the delete of a private chat above only empties the chat id of a
-    # WhatsApp message. The name of the file that the member sent goes here.
-    await db.execute(
-        text("UPDATE whatsapp_bot_messages SET media = NULL WHERE media IS NOT NULL "
-             f"AND lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
-        {"email": addr})
 
     # WS-64 PJM-6: their roles on the company's projects. The tasks and the
     # personal tree stay (D63).
