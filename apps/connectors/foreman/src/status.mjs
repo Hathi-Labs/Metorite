@@ -16,15 +16,10 @@ import { buildView, defaultMapReader } from './screen/machines.mjs';
 import { screenState } from './screen/state.mjs';
 import { turnOff, turnOn, watchReport } from './watch.mjs';
 
-/**
- * A list that fits in one screen of a terminal. A longer one ends with its count and the command that shows all of it.
- * `--json` holds each line in full.
- * @param {string[]} l @param {number} most @param {number} wide @param {string} all
- */
-const short = (l, most, wide, all) => [
-  ...l.slice(0, most).map((t) => (t.length > wide ? `${t.slice(0, wide - 3)}...` : t)),
-  ...(l.length > most ? [`and ${l.length - most} more. Run: ${all}`] : []),
-];
+/** A list that fits in one screen of a terminal. A longer one ends with its count and the command that shows all of it. @param {string[]} l @param {number} most @param {string} all */
+const short = (l, most, all) => [...l.slice(0, most), ...(l.length > most ? [`and ${l.length - most} more. Run: ${all}`] : [])];
+/** A long line loses words in its middle. Its start says what it is, and its end says what to run. @param {string} t */
+const fold = (t) => (t.length > 240 ? `${t.slice(0, 160).replace(/\s\S*$/, '')} ... ${t.slice(-70).replace(/^\S*\s/, '')}` : t);
 const BAD_SIGNIN = 'The saved sign-in of this machine does not read. Run: foreman connect';
 
 /** The saved sign-in. `ok` is false when its file is damaged. */
@@ -65,19 +60,19 @@ export async function statusReport({ read = defaultMapReader() } = {}) {
   // A pause is a choice of a person, so it is no step that is left. Its own line says how to end it. A watcher that
   // Metorite refuses runs already, and only the step of the sign-in can help.
   const steps = s.setup.filter((t) => !t.done && !(t.id === 'watch' && (!s.watcher.on || refused)));
-  const needs = [
+  const own = [
     ...(q.asks ? [`${q.text}.${q.url ? ` ${q.url}` : ''}`] : []),
     ...(c && !c.ok ? [BAD_SIGNIN] : []),
     ...steps.map((t) => stepLine(t, s)),
-    ...w.needs,
   ];
+  const needs = [...own, ...w.needs];
   const link = !c ? NOT_CONNECTED : !c.ok ? BAD_SIGNIN
     : `${shown(c.email)} on ${shown(c.machine)}. ${refused ? 'Metorite does not accept this machine now.'
       : s.watcher.watching ? `The last check was ${s.watcher.lastLookSeconds} seconds ago. ${s.watcher.state ?? ''}`.trim()
         : 'Foreman does not look for new work now.'}`;
   const jobs = s.jobs.filter((j) => s.here.some((h) => h.id === `job-${j.id}`)).map((j) => ({ ...j, name: j.name && redact(j.name) }));
   const out = {
-    metorite: { connected: Boolean(c), email: c?.email ?? null, machine: c?.machine ?? null, refused, watching: s.watcher.watching, lastLookSeconds: s.watcher.lastLookSeconds, state: s.watcher.state },
+    metorite: { connected: Boolean(c?.ok), email: c?.email ?? null, machine: c?.machine ?? null, refused, watching: s.watcher.watching, lastLookSeconds: s.watcher.lastLookSeconds, state: s.watcher.state },
     on: s.watcher.on, running: s.running, maxRunning: s.maxRunning,
     jobs: jobs.map(({ id, agent, name, task, status, folder, startedAt }) => ({ id, agent, name, task, status, folder, startedAt })),
     questions: q.asks, questionsProblem: q.problem, needs,
@@ -86,9 +81,9 @@ export async function statusReport({ read = defaultMapReader() } = {}) {
     `Metorite: ${link}`,
     s.watcher.on ? 'New agents: on.' : 'New agents: paused. To take them again, run: foreman resume',
     `Agents that run here: ${s.running} of ${s.maxRunning}.`,
-    ...short(jobs.map((j) => `${j.id}  ${j.status}  ${j.agent}${j.name ? ` "${j.name}"` : ''}${j.task ? ` task ${j.task}` : ''}  ${j.folder}${j.startedText ? `  started ${j.startedText}` : ''}`), 8, 150, 'foreman jobs').map((l) => `  ${l}`),
+    ...short(jobs.map((j) => `${j.id}  ${j.status}  ${j.agent}${j.name ? ` "${j.name}"` : ''}${j.task ? ` task ${j.task}` : ''}  ${j.folder}${j.startedText ? `  started ${j.startedText}` : ''}`), 8, 'foreman jobs').map((l) => `  ${l}`),
     needs.length ? 'Needs a person:' : q.problem ? 'Nothing on this machine needs a person.' : 'Nothing needs a person.',
-    ...short(needs, 6, 240, 'foreman status --json').map((l) => `  ${l}`),
+    ...short([...own, ...w.needs.map(fold)], 6, 'foreman status --json').map((l) => `  ${l}`),
     ...(q.problem ? [`Foreman does not know if an agent waits for your answer.${refused ? '' : ` ${q.problem}`}`] : []),
   ].join('\n');
   return { out, text };

@@ -73,12 +73,12 @@ connected('status: no answer of Metorite never reads as "nothing needs a person"
   const no = await statusReport({ read: async () => { throw new MetoriteError('revoked'); } });
   assert.match(no.text, /Metorite does not accept this machine now\./);
   assert.equal(no.out.needs.length, 1);
-  assert.match(no.out.needs[0], /A person revoked this machine in Metorite.*Run: foreman connect --code$/);
+  assert.match(no.text, /\n {2}Not done yet: .*A person revoked this machine in Metorite.*Run: foreman connect --code\n/, 'the terminal shows the command too');
   // It refuses for now, and a watcher runs: no line asks for a second watcher or a new sign-in.
   looked(f.home, { refused: 'later' });
   const later = await statusReport({ read: async () => { throw new MetoriteError('signin'); } });
   assert.equal(later.out.needs.length, 1);
-  assert.match(later.out.needs[0], /Foreman tries again by itself/);
+  assert.match(later.text, /Foreman tries again by itself.*under Connected computers\.\n/);
   assert.doesNotMatch(later.text, /foreman watch|foreman connect/);
 });
 
@@ -103,6 +103,7 @@ connected('status: a long list stays in one screen, and --json holds all of it',
   looked(f.home, { trouble: [null, ...Array.from({ length: 40 }, () => ({ task: '11111111-2222-4333-8444-555555555555', reason: 'why '.repeat(90), dead: true }))] });
   const r = await statusReport({ read: nobodyAsks });
   assert.equal(r.out.needs.length, 40);
+  assert.equal(r.text.match(/ \.\.\. .*To try again, run: foreman watch --on\n/g)?.length, 6, 'a long reason never hides the command');
   assert.match(r.text, /\n {2}and 34 more\. Run: foreman status --json/);
   assert.ok(r.text.split('\n').reduce((n, l) => n + Math.ceil(l.length / 120), 0) <= 24, r.text);
 });
