@@ -1155,7 +1155,7 @@ async def close_cycle(
                 raise _refusal(422, "bad_choice", "A task has two choices. Give each task one.")
             if tid in archived:
                 raise _refusal(422, "task_archived",
-                               "This task is archived. Unarchive it first, or send no choice "
+                               "This task is archived. Restore it first, or send no choice "
                                "for it: it stays in this cycle as part of its record.")
             if tid not in unfinished:
                 raise _refusal(422, "bad_choice",

@@ -489,9 +489,9 @@ ARCHIVED_PROJECT_NEXT = (
 )
 #: Task 7325 (spec ``one_projects_app.md`` 9b.6 rule 5). The 409 detail of NEW
 #: work on an archived task: a new assignee or a new link. ONE source too.
-ARCHIVED_TASK_REFUSAL = "This task is archived. Unarchive it first."
+ARCHIVED_TASK_REFUSAL = "This task is archived. Restore it first."
 ARCHIVED_TASK_NEXT = (
-    "Ask the member if the task must come back. If yes, unarchive it first. "
+    "Ask the member if the task must come back. If yes, restore it from the archive first. "
     "Do not try the same write again."
 )
 

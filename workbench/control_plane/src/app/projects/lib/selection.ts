@@ -134,7 +134,7 @@ export function buildRequest(
 /** Task 7325. The server's sentence for new work on an archived task
  * (`acb_common.tool_refusals.ARCHIVED_TASK_REFUSAL`, pinned by
  * `test_mcp_edge_archived_refusal.py`). */
-export const ARCHIVED_TASK_REFUSED = "This task is archived. Unarchive it first.";
+export const ARCHIVED_TASK_REFUSED = "This task is archived. Restore it first.";
 
 export interface BulkOutcome {
   requested: number;
@@ -168,8 +168,8 @@ export function describeOutcome(outcome: BulkOutcome): string {
   const archived = outcome.failed.filter((f) => f.reason === ARCHIVED_TASK_REFUSED).length;
   const why = [
     refused ? `${ASSIGN_ADD_REFUSED}.` : "",
-    archived === 1 ? "1 task is archived. Unarchive it first." : "",
-    archived > 1 ? `${archived} tasks are archived. Unarchive them first.` : "",
+    archived === 1 ? "1 task is archived. Restore it first." : "",
+    archived > 1 ? `${archived} tasks are archived. Restore them first.` : "",
   ].filter(Boolean);
   return [`${parts.join(", ")}.`, ...why].join(" ");
 }

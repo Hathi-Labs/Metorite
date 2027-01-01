@@ -44,7 +44,7 @@ pytestmark = _DB_GATE
 ALICE = "alice@arc2b-r8.test"
 #: The number of task ``l2`` in the fixture ``world``.
 NUMBER_L2 = 104
-ARCHIVED_TASK = "This task is archived. Unarchive it first."
+ARCHIVED_TASK = "This task is archived. Restore it first."
 SENTENCE = "This project is archived. Restore it to change its work."
 
 

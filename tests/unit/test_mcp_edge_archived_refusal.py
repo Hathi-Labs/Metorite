@@ -17,7 +17,7 @@ ToolError = tools.ToolError
 
 SENTENCE = "This project is archived. Restore it to change its work."
 #: Task 7325 (9b.6 rule 5): a new assignee or a new link on an archived task.
-TASK_SENTENCE = "This task is archived. Unarchive it first."
+TASK_SENTENCE = "This task is archived. Restore it first."
 
 
 def test_the_gateway_the_chat_and_the_edge_share_one_sentence() -> None:
@@ -94,7 +94,7 @@ def test_the_chat_next_line_for_an_archived_task_says_what_works() -> None:
     from skill_projects.refusals import refusal_text
 
     text = refusal_text(_refusal(TASK_SENTENCE))
-    assert TASK_SENTENCE in text and "unarchive it first" in text
+    assert TASK_SENTENCE in text and "restore it from the archive first" in text
     assert "Read the row again" not in text
 
 

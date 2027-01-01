@@ -1567,7 +1567,7 @@ On 2026-11-08 the owner asked whether the archive design was settled. A review f
    - Chat and MCP reach the same routes. So they show the same words, and no tool needs its own check.
 3. **Read-only in the app.** The views of an archived project draw no write control. That means no New task, no quick add, no drag, no inline edit and no bulk bar. The task panel shows its fields as text. Filters, views, search and export stay. ARC-2c builds after ARC-2b, so a control that the app misses still meets the server's refusal.
 4. **What does not change.** Archive still stamps projects and never tasks. Reports and automation still skip archived work. The rail keeps one Archived section (task 2325).
-5. **An archived task takes no new work (task 7325, BUILT 2027-01-01, not merged).** A new assignee or a new link on an archived task answers 409: "This task is archived. Unarchive it first."
+5. **An archived task takes no new work (task 7325, BUILT 2027-01-01, not merged).** A new assignee or a new link on an archived task answers 409: "This task is archived. Restore it first."
    - An archived task is on no list, so the person who got it never saw it. A claim and the add to a cycle already refused it.
    - The doors for a person: the assignees of a task, a move that adds a person, and a bulk assign. The doors for a link: a link that a member or an agent makes at either end. A merge into the task brings both, so it is refused too. A bulk act names each refused task, and the other tasks apply.
    - A plan (`plan_apply.py`) refuses an archived task as a step to wait on, in its own words.
