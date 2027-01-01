@@ -346,6 +346,28 @@ async def test_1_the_person_and_the_time_of_an_agent_delete(admin) -> None:
 
 
 @_DB
+async def test_1_the_story_of_a_task_has_its_links_on_both_sides(admin) -> None:
+    """The rows of LOG-5, from the real triggers. A link with a private task stays out.
+    Mutation: read the rows of the source of a link only."""
+    live, word = admin, uuid.uuid4().hex[:8]
+    pid = _mine(live, f"Links {word}")
+    todo = live.seeder.status(pid, "To do", "todo", 0)
+    task, one, two = (live.seeder.task(pid, todo, f"{word} {n}") for n in range(3))
+    home, lane = _personal(live, f"Own {word}", f"log6-{word}@mcpwrites.test")
+    secret = live.seeder.task(home, lane, f"Secret {word}")
+    for source, target in ((task, one), (two, task), (task, secret), (secret, task)):
+        _sql(live, "INSERT INTO pm_task_links (organization_id, source_task_id, target_task_id,"
+                   " link_type, created_by) VALUES (CAST(:o AS uuid), CAST(:s AS uuid),"
+                   " CAST(:t AS uuid), 'blocks', 'x')", o=live.org, s=source, t=target)
+    await _delete(live, task)
+    r = await _ask(live, f"/task/{task}")
+    said = [c["text"] for c in r.json()["changes"]]
+    assert said.count("Added a link to another task") == 2, said
+    for leak in (secret, home, "Secret"):
+        assert leak not in r.text, leak
+
+
+@_DB
 async def test_2_a_member_gets_403_in_words(live) -> None:
     invalidate(MEMBER)
     for path in ("", f"/task/{uuid.uuid4()}"):
