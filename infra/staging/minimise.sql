@@ -61,6 +61,8 @@ SELECT set_config('staging.keep_slugs', :'keep_slugs', true);
 --     because a `{{ref}}` in the address can have spaces.
 --   * A web step keeps its method only. Its address, headers, body and each
 --     argument that it does not know can hold a key with no address around it.
+--     The runner strips each kind of white space from the name of the action, so
+--     the name only has to be in the text.
 --   * A variable, a value that a `set` step assigns and an input of a module
 --     keep their name. Their text goes, but for a value that is one `{{ref}}`.
 --   * The sample answer of a step (`pin`) goes.
@@ -81,10 +83,11 @@ BEGIN
       RETURN coalesce(res, '[]');
     WHEN 'object' THEN
       SELECT jsonb_object_agg(regexp_replace(k, 'https?://.*', gone, 'i'), pg_temp.no_web_address(
-               v, is_var OR k IN ('variables', 'assignments', 'inputs')))
+               CASE WHEN k = 'data' AND j ? 'id' AND jsonb_typeof(v) = 'object' THEN v - 'pin' ELSE v END,
+               is_var OR k IN ('variables', 'assignments', 'inputs')))
         INTO res FROM jsonb_each(j) AS e(k, v)
        WHERE k <> 'pin' OR NOT (j ? 'config' OR j ? 'label');
-      IF btrim(j ->> 'action') = 'http.request' AND j ? 'args' THEN
+      IF (j ->> 'action') ~* 'http\.request' AND j ? 'args' THEN
         res := res || jsonb_build_object('args', jsonb_build_object('url', gone, 'method',
           CASE WHEN upper(j #>> '{args,method}') IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD')
                THEN j #>> '{args,method}' ELSE 'GET' END));
@@ -93,6 +96,17 @@ BEGIN
     ELSE
       RETURN j;
   END CASE;
+END
+$fn$;
+
+-- The same, and a value that is nested too deep to read goes as a whole. So one
+-- such row does not stop the export.
+CREATE FUNCTION pg_temp.safe_workflow_json(j jsonb, is_var boolean) RETURNS jsonb
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  RETURN pg_temp.no_web_address(j, is_var);
+EXCEPTION WHEN statement_too_complex THEN
+  RETURN CASE jsonb_typeof(j) WHEN 'array' THEN '[]'::jsonb ELSE '{}'::jsonb END;
 END
 $fn$;
 
@@ -241,7 +255,7 @@ BEGIN
        AND a.attnum > 0 AND NOT a.attisdropped
        AND a.attgenerated = '' AND a.atttypid IN ('jsonb'::regtype, 'json'::regtype)
   LOOP
-    EXECUTE format('UPDATE public.%1$I SET %2$I = pg_temp.no_web_address(%2$I::jsonb, %3$L)::%4$s'
+    EXECUTE format('UPDATE public.%1$I SET %2$I = pg_temp.safe_workflow_json(%2$I::jsonb, %3$L)::%4$s'
                    ' WHERE %2$I IS NOT NULL',
                    t.relname, t.attname, t.attname = 'variables', t.kind);
   END LOOP;

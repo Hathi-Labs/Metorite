@@ -726,7 +726,7 @@ def _web_graph(key: str) -> dict:
             _node("keep", "set", {"assignments": {"pass": key}}),
             _node("make", "module", {"module_id": "m1", "inputs": {
                 "api_key": key, "from": "{{ keep.pass }}", "deep": [f"{{{{keep.pass}}}}{key}"]}}),
-            _node("call", "tool", {"action": " http.request", "args": {
+            _node("call", "tool", {"action": "\t\nhttp.request\u00a0", "args": {
                 "url": f"{{{{vars.door}}}}/{key}", "method": "POST", "auth": key,
                 "headers": {"X-Api-Key": key}, "body": {"password": key}}},
                 pin={"body": {"access_token": key}}),
@@ -818,7 +818,7 @@ def test_no_web_address_of_a_workflow_leaves(clone) -> None:
     assert data["make"]["config"] == {"module_id": "m1", "inputs": {
         "api_key": "", "from": "{{ keep.pass }}", "deep": [""]}}
     assert data["call"] == {"label": "call", "config": {
-        "action": " http.request", "args": {"url": gone, "method": "POST"}}}
+        "action": "\t\nhttp.request\u00a0", "args": {"url": gone, "method": "POST"}}}
     assert data["odd"]["config"]["args"] == {"url": gone, "method": "GET"}
     assert data["say"]["config"]["value"] == f"Sent.\nSee {gone}"
     assert got["variables"] == {"door": "", "times": 3, "who": "{{start.who}}", "pin": ""}
@@ -858,6 +858,26 @@ def test_a_workflow_with_no_address_keeps_its_json(clone) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     with clone.connect() as c:
         assert c.execute(text("SELECT graph, variables FROM workflows")).one() == (graph, {})
+
+
+def test_a_workflow_nested_too_deep_does_not_stop_the_export(clone) -> None:
+    """Its JSON goes as a whole, and each other workflow stays. The sample of a
+    step with no name and no settings goes too.
+    Mutations: remove the EXCEPTION of ``safe_workflow_json``, or the ``data``
+    rule of ``no_web_address`` -> red."""
+    deep = '{"a":' * 3000 + '"https://x.test/SENTINELdeep"' + "}" * 3000
+    bare = {"nodes": [{"id": "a", "type": "tool", "data": {"pin": {"token": "SENTINELpin"}}}]}
+    with clone.begin() as c:
+        for name, graph in (("Deep", deep), ("Flat", json.dumps(bare))):
+            c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
+                           " VALUES (:o, :n, 'a@h3rls.test', CAST(:g AS jsonb))"),
+                      {"o": clone.org_a, "n": name, "g": graph})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        rows = c.execute(text("SELECT name, graph FROM workflows ORDER BY name")).all()
+    assert [tuple(r) for r in rows] == [
+        ("Deep", {}), ("Flat", {"nodes": [{"id": "a", "type": "tool", "data": {}}]})]
 
 
 @pytest.mark.parametrize("column, statement", [
