@@ -786,6 +786,65 @@ async def test_a_stop_holds_after_its_link_was_revoked(wa: Any, how: str) -> Non
         assert await requests.may_nudge(wa.a, wa.asha) is True
 
 
+async def test_a_stop_to_the_bot_holds_after_the_number_of_that_phone_ended(wa: Any) -> None:
+    """WN-12. STOP to the bot, then the same phone links with the number of the company,
+    then the ban. The no belongs to the phone, so the older phone gets nothing."""
+    from gateway.reach import consent
+
+    async with _live(wa):
+        old, new = _two_phones(wa)
+        at = datetime.now(UTC)
+        _run_admin(wa.p, "UPDATE whatsapp_member_links SET device_jid = NULL WHERE wa_id = :w",
+                   w=new)
+        await consent.start_phone(wa.a, old, at - timedelta(hours=3))
+        await consent.stop_phone(wa.a, new, at - timedelta(hours=1))
+        await _link(wa, phone=new)
+        assert await reach_channel.linked_phone(wa.a, wa.asha) == new
+        _device(wa, wa.a, DEV_A, state="banned")
+        assert await reach_channel.linked_phone(wa.a, wa.asha) == old
+        assert await requests.may_nudge(wa.a, wa.asha) is False
+        await consent.start_phone(wa.a, old, datetime.now(UTC))
+        assert await requests.may_nudge(wa.a, wa.asha) is True
+
+
+@pytest.mark.parametrize("device", [None, DEV_A])
+async def test_a_removed_phone_stops_no_phone_that_still_works(
+        wa: Any, device: str | None) -> None:
+    """WN-12. Both phones work, and the member removes the one with the STOP. The number
+    did not end, so the other phone keeps its yes, as before."""
+    from gateway.reach import consent
+
+    async with _live(wa):
+        stopped, other = _two_phones(wa)
+        at = datetime.now(UTC)
+        _run_admin(wa.p, "UPDATE whatsapp_member_links SET device_jid = :d "
+                         "WHERE wa_id IN (:x, :y)", d=device, x=stopped, y=other)
+        await consent.start_phone(wa.a, other, at - timedelta(hours=3))
+        await consent.stop_phone(wa.a, stopped, at - timedelta(hours=1))
+        assert await requests.may_nudge(wa.a, wa.asha) is True
+        _run_admin(wa.p, "UPDATE whatsapp_member_links SET status = 'revoked', "
+                         "is_current = false WHERE wa_id = :w", w=stopped)
+        assert await requests.may_nudge(wa.a, wa.asha) is True
+
+
+async def test_the_end_of_one_phone_does_not_bring_up_the_stop_of_a_third(wa: Any) -> None:
+    """WN-12. A removed phone that only had the bot keeps its STOP to itself, also when
+    the number of another phone of the member ends."""
+    from gateway.reach import consent
+
+    async with _live(wa):
+        old, _ = _two_phones(wa)
+        third, _ = _two_phones(wa)
+        at = datetime.now(UTC)
+        await consent.start_phone(wa.a, old, at - timedelta(hours=3))
+        await consent.stop_phone(wa.a, third, at - timedelta(hours=1))
+        _run_admin(wa.p, "UPDATE whatsapp_member_links SET status = 'revoked', "
+                         "is_current = false WHERE wa_id = :w", w=third)
+        _device(wa, wa.a, DEV_A, state="banned")
+        assert await reach_channel.linked_phone(wa.a, wa.asha) == old
+        assert await requests.may_nudge(wa.a, wa.asha) is True
+
+
 async def test_whose_no_holds_and_from_when(wa: Any) -> None:
     """WN-12. The no of a colleague or of another company never counts, also when a
     superuser runs the statement past RLS. A no of the same instant wins."""

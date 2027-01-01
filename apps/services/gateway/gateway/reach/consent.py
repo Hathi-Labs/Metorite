@@ -69,22 +69,30 @@ def usable_sql(alias: str) -> str:
 
 
 def _gone_links_sql(alias: str) -> str:
-    """The other links of the member of *alias* whose number is gone: an active one that
-    does not pass :func:`usable_sql`, and each ended link with a number of the company.
-    So a no holds also after the member removed that phone or linked it again. A link
-    that still works is not one of them: a STOP to the bot never stops a link with the
-    number of the company, and the reverse (``team_chats.md`` §7.12.8)."""
+    """The other links of the member of *alias* on a phone whose company number is gone.
+
+    The no belongs to the phone. So each link of that phone counts that does not work
+    now: the one with the gone number, one that the member removed or linked again, and
+    the link with the bot that the company link ended. A link that still works is not
+    one of them: a STOP to the bot never stops a link with the number of the company,
+    and the reverse (``team_chats.md`` §7.12.8). A phone that never had a gone number
+    is not read either, so a member who uses only the bot sees no change."""
     return ("FROM whatsapp_member_links gone "
             f"WHERE gone.organization_id = {alias}.organization_id "
             f"AND lower(gone.member_email) = lower({alias}.member_email) "
-            f"AND gone.id <> {alias}.id AND gone.device_jid IS NOT NULL "
+            f"AND gone.id <> {alias}.id "
             f"AND (gone.status = 'revoked' OR (gone.status = 'active' "
-            f"AND NOT {usable_sql('gone')}))")
+            f"AND NOT {usable_sql('gone')})) "
+            "AND EXISTS (SELECT 1 FROM whatsapp_member_links ended "
+            "WHERE ended.organization_id = gone.organization_id "
+            "AND lower(ended.member_email) = lower(gone.member_email) "
+            "AND ended.wa_id = gone.wa_id AND ended.device_jid IS NOT NULL "
+            f"AND NOT {usable_sql('ended')})")
 
 
 def binding_yes_sql(alias: str) -> str:
     """The SQL test of a yes that Reach may act on: :func:`yes_sql`, and no later no
-    on a link whose number is gone. It needs ``:team``, as :func:`usable_sql` does."""
+    on another phone whose company number is gone. It needs ``:team``, as :func:`usable_sql` does."""
     return (f"({yes_sql(alias)} AND NOT EXISTS (SELECT 1 {_gone_links_sql(alias)} "
             f"AND gone.stopped_at >= {alias}.opted_in_at))")
 

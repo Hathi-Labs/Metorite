@@ -419,7 +419,8 @@ SEND_RESULTS: dict[tuple[str, str | None], str] = {
                                    "WhatsApp, then ask again.")),
     ("skipped", "no_link"): _NOT_LINKED,
     ("skipped", "number_not_ready"): ("The WhatsApp number of your company cannot send now, so "
-                                      "nothing was sent. Ask again later."),
+                                      "nothing was sent. If the number changed, link your "
+                                      "phone again in My Profile."),
     ("skipped", "link_changed"): ("Your WhatsApp link changed just now, so nothing was sent. "
                                   "Ask again."),
     ("skipped", "channel_off"): ("The WhatsApp channel is off for your organization, so "
