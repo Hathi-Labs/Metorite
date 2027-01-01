@@ -269,6 +269,21 @@ describe("createUndoRunner — one step at a time, the toast included", () => {
     expect(h.stack).toEqual({ past: [older], future: [newest] });
   });
 
+  it("keeps a new step that came in while a failed one ran", async () => {
+    let fail = () => {};
+    const slow = {
+      ...entry("slow"),
+      redo: () => new Promise<void>((_ok, no) => { fail = () => no(new Error("busy")); }),
+    };
+    const newer = entry("newer");
+    const h = host({ past: [], future: [slow] });
+    const running = createUndoRunner(h.host).redo();
+    h.host.write(record(h.host.read(), newer));
+    fail();
+    await expect(running).rejects.toThrow("busy");
+    expect(h.stack).toEqual({ past: [newer], future: [] });
+  });
+
   it("drops a step that was refused for good, both ways, and keeps the others", async () => {
     const older = entry("older");
     const spent = { ...entry("spent"), spent: () => true };

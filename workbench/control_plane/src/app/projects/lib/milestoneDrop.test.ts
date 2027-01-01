@@ -480,6 +480,27 @@ describe("a network fault does not use up the Undo", () => {
     await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
     io.put = put;
     await expect(answer?.redo?.()).resolves.toMatchObject({ moved: true });
+
+    const other = await dropped();
+    const second = await other.result.undo?.();
+    other.io.put = async () => { throw fault(403); };
+    await expect(second?.redo?.()).resolves.toMatchObject({ moved: false, undo: null });
+  });
+
+  it("says that a Redo is in already when its first answer was lost", async () => {
+    const { io, result } = await dropped();
+    const answer = await result.undo?.();
+    const put = io.put;
+    io.put = async () => { await put(); throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
+    await expect(answer?.redo?.()).resolves.toEqual({
+      moved: true,
+      message: {
+        variant: "success",
+        title: "“Paint” is in “Handover” already. This step has no more Undo.",
+      },
+      undo: null,
+    });
   });
 
   it("names no text of the browser when a Redo cannot read the task", async () => {

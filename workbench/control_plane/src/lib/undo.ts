@@ -242,7 +242,11 @@ export function createUndoRunner(host: UndoHost): UndoRunner {
       // The stack of NOW: a new step can have come in while this one ran.
       if (step.entry.spent?.()) host.write(without(host.read(), step.entry));
     } catch (err) {
-      host.write(before);
+      // Back to the stack before, when nothing else wrote it while this one ran.
+      // Else a new step must stay, and a step of another scope must not come
+      // back, so only the failed step leaves.
+      const now = host.read();
+      host.write(now === step.stack ? before : without(now, step.entry));
       throw err;
     } finally {
       running = false;

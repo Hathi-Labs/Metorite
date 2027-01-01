@@ -244,6 +244,9 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
   // What our drop writes. A Redo must find it as the Undo left it.
   const fields = Object.keys(plan.patch ?? {});
   const holds = (row: DropRow, key: string) => (row as unknown as Record<string, unknown>)[key];
+  const target = plan.to?.id ?? null;
+  // True after a try that did not go through for sure.
+  let unsure = false;
   return {
     ...answer,
     redo: async () => {
@@ -260,6 +263,12 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
         if (mendable(err)) throw new Error(`Nothing was done again. ${reason(err)}`);
         return refuse(`“${plan.task.title}” was not read: ${reason(err)}`);
       }
+      // The first try can be in, with its answer lost.
+      if (unsure && target !== (left.parent_task_id ?? null) && (now.parent_task_id ?? null) === target) {
+        const title = `“${plan.task.title}” is ${plan.to ? `in “${plan.to.title}”` : "with no milestone"} `
+          + "already. This step has no more Undo.";
+        return { moved: true, message: { variant: "success", title }, undo: null };
+      }
       // A later step of our own can have written since: its version is ours.
       const version = now.updated_at ?? null;
       const ours = version === (left.updated_at ?? null)
@@ -273,7 +282,10 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
       }
       const again = await dropIntoMilestone(plan, io);
       // A busy server or a lost answer keeps the Redo. A refusal ends it.
-      if (again.retry) throw new Error(again.message.title);
+      if (again.retry) {
+        unsure = true;
+        throw new Error(again.message.title);
+      }
       return again;
     },
   };
