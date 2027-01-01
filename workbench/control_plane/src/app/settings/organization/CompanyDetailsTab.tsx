@@ -289,6 +289,7 @@ function ColumnsCard({ state, store }: { state: DetailsState; store: DetailsStor
       </h2>
       <p className="mt-1 text-xs text-muted-foreground">
         Turn off a column that you do not use. The product, the quantity, the price and the amount always print.
+        A new download of an old quote also follows this choice.
       </p>
       <div className="mt-3 flex flex-col divide-y divide-border">
         {FIELDS.format.map((f) => {
@@ -309,6 +310,7 @@ function ColumnsCard({ state, store }: { state: DetailsState; store: DetailsStor
               </div>
               <Switch
                 id={id}
+                classic="compact"
                 describedBy={`${id}-note`}
                 className={CLEAR_OF_BAR}
                 checked={state.draft.format[f.name] !== HIDE}

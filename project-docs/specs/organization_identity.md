@@ -274,7 +274,7 @@ logo contains that logo and not the fallback caption.
 **OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Columns of a quote" has one switch for each.
 1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
 2. The discount column still prints on a quote that has a discounted line. Without it, the amounts do not add up.
-3. The row holds `format` only while one column is off. An older process refuses a group that it does not know, so a rollback then reads each other row.
+3. The row holds `format` only while one column is off. An older process refuses a group that it does not know, so a rollback then reads each other row. After a rollback, an organization with a column off gets 503 on the form and on each PDF. The repair is to roll forward, or to remove `format` from that row. A rollback of the gateway alone also closes the form in the new web app. No case loses data.
 4. A save with no `format` group is 422, so an old tab never turns a column back on.
 5. Limit: a second download of an old quote has the columns of today. Its lines and sums do not change. The quote on the deal screen shows each column.
 
