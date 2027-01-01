@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { appMapUrl, appTaskUrl, connectionInfo, loadToken } from '../connection.mjs';
 import { MetoriteError, createMapReader } from '../metorite.mjs';
+import { mergeJobs } from './here.mjs';
 import { plain, relTime } from './words.mjs';
 
 export const REFRESH_MS = 15000;
@@ -91,7 +92,7 @@ function localAccount(acc, now) {
 
 /**
  * @typedef {{machine:string,email:string,stamp?:string}|null} Here
- * @typedef {{account:any,maxRunning:number,running:number,noTask:number}} Local
+ * @typedef {{account:any,maxRunning:number,running:number,jobs?:any[]}} Local
  */
 
 /**
@@ -214,7 +215,9 @@ export function buildView(answer, here, local, now = Date.now()) {
   for (const [key, g] of groups) {
     const here_ = g.here;
     const rec = recordOf(g);
-    g.sessions.sort((a, b) => Number(b._asks) - Number(a._asks) || b._last - a._last);
+    if (here_) g.sessions = mergeJobs(g.sessions, local.jobs || []);
+    // An own job goes before the rest, so the limit of the rows never hides it.
+    g.sessions.sort((a, b) => Number(b._asks) - Number(a._asks) || Number(b._job === true) - Number(a._job === true) || b._last - a._last);
     const acc = rec && !here_ ? reportedAccount(rec, now) : localAccount(here_ ? local.account : null, now);
     if (here_ && rec) { const r = reportedAccount(rec, now); if (!acc.name && r.name) acc.name = r.name; if (!acc.state) acc.state = r.state; if (acc.percent === null) { acc.percent = r.percent; acc.resets = r.resets; } }
     const free = rec ? int(rec.mem_free_mb) : here_ ? Math.round(os.freemem() / 1048576) : null;
@@ -227,8 +230,7 @@ export function buildView(answer, here, local, now = Date.now()) {
       room: room === null ? null : room === 0 ? 'No room for more jobs' : `Room for ${room} more ${room === 1 ? 'job' : 'jobs'}`,
       offline: offline ? `Not reporting${relTime(rec.reported_at, now) ? `, last seen ${relTime(rec.reported_at, now, { ago: true })}` : ''}` : null,
       hidden: Math.max(0, g.sessions.length - MAX_ROWS),
-      sessions: g.sessions.slice(0, MAX_ROWS).map(({ _last, _asks, ...r }) => r),
-      noTask: here_ && local.noTask > 0 ? `${plural(local.noTask, 'session', 'sessions')} on this PC ${local.noTask === 1 ? 'has' : 'have'} no task` : null,
+      sessions: g.sessions.slice(0, MAX_ROWS).map(({ _last, _asks, _job, ...r }) => r),
     });
   }
   out.sort((a, b) => Number(b.here) - Number(a.here) || Number(a.name === UNKNOWN) - Number(b.name === UNKNOWN) || a.name.localeCompare(b.name));
@@ -239,7 +241,7 @@ export function buildView(answer, here, local, now = Date.now()) {
   const top = leaders[0];
   const lead = top ? `${nameOf(top.s)} on ${hostOf(top.s)} ${top.n ? `leads ${plural(top.n, 'agent', 'agents')}` : 'leads no agent'}` : null;
   return {
-    top: { lead, asks, asksText: !sessions.length ? 'No agent works on your machines now' : asks === 0 ? 'No agent waits for your answer' : `${plural(asks, 'agent waits', 'agents wait')} for your answer`, answerUrl },
+    top: { lead, asks, asksText: !sessions.length && !(local.jobs || []).length ? 'No agent works on your machines now' : asks === 0 ? 'No agent waits for your answer' : `${plural(asks, 'agent waits', 'agents wait')} for your answer`, answerUrl },
     groups: out.slice(0, MAX_GROUPS),
     hiddenGroups: Math.max(0, out.length - MAX_GROUPS),
     truncated: map.truncated === true,

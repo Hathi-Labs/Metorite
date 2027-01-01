@@ -8054,11 +8054,21 @@ async def resume_agent_run(
       go out. It is a note to the agent, not a comment to people.
     * A replay of the key returns the first answer, and it writes nothing.
     * It never changes the task.
+
+    READY-4 (``metorite_forge.md`` §21.12). While ``FORGE_READY_ORGS`` holds
+    the org, a prompt that no machine acts on is not enough. After the tests
+    above, a new agent goes on at the machine of the run
+    (``agent_run_starts.resume_target``), in the same transaction. The answer
+    then holds the NEW run, its server prompt and ``start``. When no agent can
+    start there now, it is 409 with a code, and nothing is written.
     """
+    from gateway.routes.projects import agent_run_starts as forge
+
     run_id = _parse_uuid(run_id, "Agent run")
     if _agent_via(user) is not None:
         raise HTTPException(status_code=403, detail="Only a member resumes an agent run.")
     written: _Written | None = None
+    on: forge.GoesOn | None = None
     async with _tenant_session() as db:
         await _load_visible_run(db, user, run_id)
         run = await _lock_run(db, run_id)
@@ -8082,6 +8092,7 @@ async def resume_agent_run(
             # can send nothing again, so only Close the run helps (§12.7).
             if (await db.execute(text(_RUN_CONNECTION_GONE_SQL), {"rid": run_id})).scalar():
                 raise HTTPException(status_code=409, detail=RESUME_CONNECTION_GONE)
+            target = await forge.resume_target(db, user, run)
             # `quiet`: a note to the agent, not a comment to people. The
             # timeline keeps the row, and no bell and no event go out.
             written = await _write_activity(
@@ -8096,13 +8107,20 @@ async def resume_agent_run(
             await db.execute(text(_RESUME_KEY_SQL), {"rid": run_id})
             # SW-7b. The label names the quiet session, so it goes too.
             await _clear_run_label(db, run_id)
-        out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
+            if target is not None:
+                on = await forge.resume_at(db, await _load_run(db, run_id), target)
+        else:
+            on = await forge.goes_on(db, run)
+        out_run = (await _runs_out(db, [await _load_run(db, on.run_id if on else run_id)]))[0]
         activity = written.activity if written is not None else replay
+        if on is not None:
+            activity = on.prompt
         out_activity = _activity_out(activity)
     # No `pm.task.comment_added`: a workflow that fires on a comment must not
     # take a note to the agent for a comment to people.
-    return {"run": out_run, "activity": out_activity, "resumed": True,
-            "created": written is not None and written.created}
+    result = {"run": out_run, "activity": out_activity, "resumed": True,
+              "created": written is not None and written.created}
+    return forge.with_start(result, on.order if on else None, on=on is not None)
 
 
 _ANSWER_STALE = "The agent already has your answer. Send a comment instead."

@@ -760,6 +760,15 @@ OWNERS_NAMING_SQL = (
     "SELECT v.manifest, lower(a.owner_email)" + INSTALL_LIVE_FROM_SQL + ORG_LIVE_FILTER_SQL
 )
 
+#: WS-STU CONN-2. :data:`ORG_INSTALLS_SQL` for a live ORG install whose version
+#: names a connection. Most installs name none, so their manifests never leave
+#: the database.
+ORG_NEEDS_SQL = (
+    ORG_INSTALLS_SQL + ORG_LIVE_FILTER_SQL
+    + " AND jsonb_typeof(v.manifest->'connections') = 'array'"
+    " AND v.manifest->'connections' <> CAST('[]' AS jsonb)"
+)
+
 #: WS-STU B6b. The one install of the id ``:install`` that the viewer sees.
 #: It is :data:`INSTALLS_SQL` with one more filter, and never a copy of the
 #: rule, so one rule decides who sees an install. :data:`INSTALL_REACH_SQL`
@@ -822,6 +831,13 @@ async def org_installs(db: Any) -> list[InstallRow]:
     """Each active install of the bound org, with no reach rule (IN-10a).
     No caller may show one of these to a member who does not see it."""
     return [_install_row(r) for r in (await db.execute(text(ORG_INSTALLS_SQL))).all()]
+
+
+async def org_installs_with_needs(db: Any) -> list[InstallRow]:
+    """Each live ORG install of the bound org whose version names a connection
+    (WS-STU CONN-2). It is :func:`org_installs` with two filters more. Only an
+    approver reads it (``studio/account_queue.py``)."""
+    return [_install_row(r) for r in (await db.execute(text(ORG_NEEDS_SQL))).all()]
 
 
 async def read_installs(db: Any, viewer: str, groups: Sequence[str]) -> list[InstallRow]:

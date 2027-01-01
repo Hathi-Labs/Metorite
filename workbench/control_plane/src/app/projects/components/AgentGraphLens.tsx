@@ -127,6 +127,8 @@ import { elsewhereShort, elsewhereWords, teamCountWords, teamRollupParts, topolo
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
 import { CARD_FACE, COUNT_CHIP, COUNT_ROOM, CardFact, CountLine, DownShort, FootPills, HeadAge, MachineChip, PausedLimitChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, narrowCount, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { machineDownWords } from "../lib/machineStates";
+import { MachineDownWords } from "./MachineDown";
 import { MachineLimitBadges } from "./MachineLimit";
 import { BucketRow, Square, Squares, TileCounts, rowSquares } from "./AgentSquares";
 
@@ -543,6 +545,8 @@ export function GraphCard({ data }: { data: NodeData }) {
     const unnamed = machineUnnamed(node.place);
     const hint = unnamed ? noMachineHint(node.sessions.length) : undefined;
     // LIMIT-1c: the limits of the machine, in words for a screen reader.
+    // MCAP-6b: a machine that went down says so first, in the error tone.
+    const down = node.down ?? null;
     const limited = (node.limits ?? []).map((limit) => ` ${limitSpoken(limit, nowMs)}.`).join("");
     return (
       <div className="relative h-full">
@@ -550,13 +554,13 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.${limited}${hint ? ` ${hint}` : ""}`}
+          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}.${down ? ` ${machineDownWords(down, nowMs)}` : ""} ${rollup}.${limited}${hint ? ` ${hint}` : ""}`}
           title={hint}
           data-agent-machine-hint={hint ? "" : undefined}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           data-agent-graph-machine={node.folded ? "folded" : "open"}
-          className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
+          className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-lg border ${down ? "border-destructive" : "border-border"} bg-card px-2.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
         >
           <span className="flex min-w-0 items-center gap-1.5 pr-6">
             <Icon name={hostKindIcon(node.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
@@ -569,6 +573,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               {node.label}
             </span>
           </span>
+          {down ? <MachineDownWords down={down} nowMs={nowMs} large={namesOnly} /> : null}
           {namesOnly ? (
             // Under 60 % zoom only a folded machine keeps its rollup: an open one shows what it holds.
             node.folded ? (
