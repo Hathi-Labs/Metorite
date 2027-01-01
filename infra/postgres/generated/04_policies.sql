@@ -78,6 +78,20 @@ CREATE POLICY agent_file_history_tenant_isolation ON agent_file_history
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE agent_machine_marks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_machine_marks FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS agent_machine_marks_tenant_isolation ON agent_machine_marks;
+CREATE POLICY agent_machine_marks_tenant_isolation ON agent_machine_marks
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE agent_machine_outages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_machine_outages FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS agent_machine_outages_tenant_isolation ON agent_machine_outages;
+CREATE POLICY agent_machine_outages_tenant_isolation ON agent_machine_outages
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE agent_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS agent_run_tenant_isolation ON agent_run;
@@ -961,6 +975,13 @@ ALTER TABLE pm_agent_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_agent_runs FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_agent_runs_tenant_isolation ON pm_agent_runs;
 CREATE POLICY pm_agent_runs_tenant_isolation ON pm_agent_runs
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE pm_change_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_change_log FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_change_log_tenant_isolation ON pm_change_log;
+CREATE POLICY pm_change_log_tenant_isolation ON pm_change_log
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

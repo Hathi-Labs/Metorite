@@ -50,6 +50,8 @@ NO_BUILDER = {
     "deal_quiet": "crm:deal:d-1",
     "deal_close_passed": "crm:deal:d-1",
     "agent_asks": "chat:th-9",
+    # NDG-2: one chat gives one of the two, so they never share a card.
+    "agent_ask_expired": "chat:th-10",
     # WS-ALN ALN-2b: a decision keys on its task, so it folds into the card.
     "decision": f"tasks:{TID}",
     # AO-2: the AI vendor alert gives no feed signal. Its entity is the vendor.
@@ -69,6 +71,8 @@ NO_BUILDER = {
     "form_record": "crm_forms:lead:l-1",
     # LCJ-5: the link bell gives no feed signal. Its entity is the connection.
     "connection_attention": "integrations:link:tally-office:needs_pairing",
+    # WN-6: the invite to WhatsApp gives no feed signal. A member has one.
+    "whatsapp_invite": "whatsapp:invite",
 }
 
 

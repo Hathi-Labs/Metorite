@@ -14,6 +14,7 @@ import { findProgram, launchable, runShort } from './resolve.mjs';
 import { loginOf } from './login.mjs';
 import { BG_ID, isClosed, markClosed, noteStop } from './bg.mjs';
 import { requirePlainValue, validSessionId, withoutTokens } from './safety.mjs';
+import { noMove } from './selfupdate/lock.mjs';
 import { commandsAllowed, jobDir, jobFolder, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
 const SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
@@ -132,8 +133,10 @@ export function startJob(o) {
   if (!o.job || !String(o.job).trim()) throw new Error('The job text is empty. Give it with --job "text", or on stdin.');
   const real = jobFolder(o.folder);
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
+  noMove();
   // The count and the new record are one step. Two starts at once cannot both pass the limit.
   const { id, job } = withLock(() => {
+    noMove(); // the swap of an update takes its own lock first, and then it looks for jobs under this one (§22.5 U19)
     checkLimit();
     const id = newJobId();
     fs.mkdirSync(jobDir(id), { mode: 0o700 });
@@ -168,7 +171,9 @@ export function tellJob(idText, text) {
   const adapter = getAdapter(first.agent);
   if (!adapter.resume) throw new Error(`The agent "${first.agent}" cannot continue a conversation. Start a new job instead.`);
   if (!text || !String(text).trim()) throw new Error('The follow-up text is empty. Give the text after the job id.');
+  noMove();
   const next = withLock(() => {
+    noMove();
     const job = loadJob(id);
     if (holdsSlot(job.status)) throw new Error(`The job ${id} is still running or not answering. Run: foreman wait ${id}, or foreman stop ${id}, then tell it again.`);
     // A lost job may wake later. Its old turn gets its own stop request first.

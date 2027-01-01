@@ -30,7 +30,7 @@ import { type BlockPlace, type PickPlace, type ReadyPlaces, isCloudPlace, picker
 import { leftOfRow, notReadyPlaces, readyMode } from "../lib/agentPlaces";
 
 /** The part of the answer that the block reads. */
-type Held = Pick<MyAgents, "connections" | "cloudPlaces"> & Partial<Pick<MyAgents, "quickStart">>;
+type Held = Pick<MyAgents, "connections" | "cloudPlaces"> & Partial<Pick<MyAgents, "quickStart" | "readyMode">>;
 
 const KEEP_MS = 60_000;
 /** One answer, with the number of its read. A read that started later has a higher number. */
@@ -86,6 +86,8 @@ export interface PlacesState {
   cloudOn: boolean;
   /** True while the server says `quick_start` (`FORGE_ORGS`): a machine takes a start. */
   forgeOn: boolean;
+  /** READY-4: the list answered, and it does not say `ready_mode`. An empty list can say so too. */
+  readyOff: boolean;
   /** True when the member has no connection and no cloud place. */
   none: boolean;
   failed: boolean;
@@ -178,6 +180,7 @@ export function placesState(rows: Held | null, failed: boolean, reload: () => vo
     leftOf: (id) => (id ? leftOfRow(rows?.connections.find((row) => row.id === id)) : null),
     cloudOn: rows?.cloudPlaces !== undefined,
     forgeOn: rows?.quickStart === true,
+    readyOff: rows !== null && !failed && !rows.readyMode,
     none: rows !== null && rows.connections.length === 0 && picker?.length === 0 && !failed,
     failed,
     reload,

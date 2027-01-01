@@ -114,6 +114,8 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A file in `pages/` must not import it. `studio_check` refuses the import, also in a test. Test your logic without a door.
 7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
 
+<!-- studio-kit:connection-reads -->
+
 ## Sensitive fields
 
 Each field is in `data/<object>.json`, with the `access` of its object. Studio refuses `sensitivity` when the organization cannot use it yet. Then remove it, and say so to the member.

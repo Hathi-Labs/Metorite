@@ -166,6 +166,25 @@ def test_done3_unknown_when_merge_sha_cannot_be_resolved(rig: Rig) -> None:
     assert len(rows) == 1 and rows[0][4] == "UNKNOWN" and rows[0][2] == ghost
 
 
+def test_a_done_line_with_no_sha_gives_no_line(rig: Rig) -> None:
+    """Old queue lines have a PR number or a note there, and each one gave UNKNOWN on each run."""
+    a = rig.commit("2026-11-26T01:00:00")
+    rig.queue_log(("1", "5288", "x"), ("2", "", "x"), ("3", "3b695a553 (lane-merge)", "x"), ("4", a[:9], "x"))
+    _, rows = rig.run("2026-11-27T06:00:00", rig.version({"applied_sha": a}))
+    assert [(r[1], r[4]) for r in rows] == [("4", "LIVE")]
+
+
+def test_only_a_commit_that_the_clone_does_not_have_is_fetched(rig: Rig) -> None:
+    """Each fetch is a call to GitHub, and the log keeps each old merge."""
+    a = rig.commit("2026-11-26T01:00:00")
+    ghost = "f" * 40
+    rig.bot_log(("1", a), ("2", ghost))
+    trace = rig.lanes.parent / "trace"
+    rig.run("2026-11-27T06:00:00", rig.version({"applied_sha": a}), GIT_TRACE=str(trace))
+    fetches = [ln for ln in trace.read_text(encoding="utf-8").splitlines() if "built-in: git fetch" in ln]
+    assert [ln.split()[-1] for ln in fetches] == ["main", ghost]
+
+
 def test_short_applied_sha_is_resolved_with_rev_parse(rig: Rig) -> None:
     a = rig.commit("2026-11-26T01:00:00")
     b = rig.commit("2026-11-26T02:00:00")

@@ -31,6 +31,10 @@
  * (`StoppedAgents`). It is the only act of the panel, and it sits under the row,
  * because the row itself is one button.
  *
+ * MCAP-6b (task 7142): with the machine states on, a machine that is down comes
+ * first, in the error tone. A machine that rests says so in muted words. The
+ * machines that nobody uses sit in one closed group at the end.
+ *
  * The panel is the shared `Modal`, as the details dock of the map is: a side
  * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
  * (D87 to D89).
@@ -41,6 +45,7 @@
  */
 import Button from "@/components/ui/Button";
 import Badge from "@/components/ui/Badge";
+import { CollapsibleSection } from "@/components/ui/Collapsible";
 import Modal from "@/components/ui/Modal";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -75,7 +80,17 @@ import {
   switchTimeWords,
 } from "../lib/agentMachines";
 import { machineTone } from "../lib/agentTree";
+import {
+  type MachineState,
+  type PanelRow,
+  NOT_IN_USE,
+  machineStateName,
+  maySetAside,
+  panelRows,
+  stateWords,
+} from "../lib/machineStates";
 import type { MachinesRead } from "../lib/useAgentMachines";
+import { MachineDownWords, MachineUseButton } from "./MachineDown";
 import { MachineLimitBadges } from "./MachineLimit";
 import { StoppedAgents } from "./StoppedAgents";
 
@@ -264,6 +279,8 @@ function MachineRow({
   ownerName,
   account,
   mine,
+  state,
+  mayChange,
   onReread,
   onPick,
 }: {
@@ -274,12 +291,17 @@ function MachineRow({
   account: AccountRowView;
   /** The machine of the reader. Only its person may start an agent there. */
   mine: boolean;
+  /** MCAP-6b. Null while the states are off. */
+  state: MachineState | null;
+  mayChange: boolean;
   /** Reads the machines again, so the notice knows if this one is on. */
   onReread: () => void;
   onPick: () => void;
 }) {
   const quota = quotaChip(machine.quota_state);
   const off = machine.offline;
+  const down = state?.state === "down" ? state : null;
+  const resting = state?.state === "resting" ? state : null;
   return (
     <li>
       <Button
@@ -299,7 +321,7 @@ function MachineRow({
             <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
               {machineName(machine)}
             </span>
-            {off ? (
+            {down || resting ? null : off ? (
               <span className="shrink-0 text-xs text-muted-foreground">
                 {offlineWords(machine, nowMs)}
               </span>
@@ -312,7 +334,14 @@ function MachineRow({
           <span className="truncate text-xs text-muted-foreground">
             {ownerName}
           </span>
+          {resting ? (
+            <span data-machine-resting="" className="text-xs text-muted-foreground">
+              {stateWords(resting, nowMs)}
+            </span>
+          ) : null}
         </span>
+        {/* Outside the dim, as the limit badges are. */}
+        {down ? <MachineDownWords down={down} nowMs={nowMs} /> : null}
         {/* LIMIT-1c: outside the dim of an offline row, so the alarm stays clear. */}
         <MachineLimitBadges limits={machine.limits} nowMs={nowMs} />
         <span className={`flex flex-col gap-2 ${off ? "opacity-60" : ""}`}>
@@ -350,10 +379,45 @@ function MachineRow({
           />
         ) : null}
       </Button>
+      {(down || resting) && state && mayChange ? (
+        <div className="px-2 pb-2">
+          <MachineUseButton machine={state} onChanged={onReread} />
+        </div>
+      ) : null}
       {mine ? (
         <div className="px-2 empty:hidden" data-machine-stopped="">
           <StoppedAgents connectionId={machine.connection_id} machineOff={off} onReread={onReread} />
         </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** MCAP-6b: a machine with no health record in use, or one in the group "Not in use". It has no figure to show. */
+function StateRow({
+  state,
+  nowMs,
+  ownerName,
+  mayChange,
+  onChanged,
+}: {
+  state: MachineState;
+  nowMs: number;
+  ownerName: string;
+  mayChange: boolean;
+  onChanged: () => void;
+}) {
+  const down = state.state === "down";
+  return (
+    <li data-machine-state={state.state} className="flex flex-col gap-2 rounded-lg p-2">
+      <span className={`flex min-w-0 flex-col gap-0.5 ${down || state.state === "active" ? "" : "opacity-60"}`}>
+        <span className="truncate text-sm font-semibold text-foreground">{machineStateName(state)}</span>
+        <span className="truncate text-xs text-muted-foreground">{ownerName}</span>
+        {down ? null : <span className="text-xs text-muted-foreground">{stateWords(state, nowMs)}</span>}
+      </span>
+      {down ? <MachineDownWords down={state} nowMs={nowMs} /> : null}
+      {mayChange && state.state !== "active" && (state.state !== "not_in_use" || state.marked) ? (
+        <MachineUseButton machine={state} onChanged={onChanged} />
       ) : null}
     </li>
   );
@@ -368,6 +432,10 @@ export interface MachinesPanelProps {
   nameOf: (email: string) => string;
   /** The address of the reader. Absent: no row is the reader's own. */
   me?: string | null;
+  /** MCAP-6b: an admin may set the machine of another person aside. */
+  admin?: boolean;
+  /** MCAP-6b: a machine changed its state, so the map also reads again. */
+  onChanged?: () => void;
   /** The `connection_id` of the picked machine. */
   pickedId: string | null;
   onPick: (machine: AgentMachine) => void;
@@ -380,6 +448,8 @@ export function MachinesBody({
   nowMs,
   nameOf,
   me,
+  admin = false,
+  onChanged,
   pickedId,
   onPick,
   onRetry,
@@ -388,6 +458,40 @@ export function MachinesBody({
   const shared = doubleUseIds(rows);
   const advice = bestRoomAdvice(rows);
   const reader = (me ?? "").trim().toLowerCase();
+  const { shown, notInUse } = panelRows(rows, read.kind === "ready" ? read.data.states : undefined);
+  const changed = () => {
+    onRetry();
+    onChanged?.();
+  };
+  const may = (state: MachineState | null) => state !== null && maySetAside(state, me, admin);
+  const row = ({ record: m, state }: PanelRow) =>
+    m ? (
+      <MachineRow
+        key={m.connection_id}
+        machine={m}
+        picked={pickedId === m.connection_id}
+        nowMs={nowMs}
+        ownerName={nameOf(m.member_email)}
+        account={accountRowView(m, nowMs, shared)}
+        mine={reader !== "" && m.member_email.trim().toLowerCase() === reader}
+        state={state}
+        mayChange={may(state)}
+        onReread={state ? changed : onRetry}
+        onPick={() => onPick(m)}
+      />
+    ) : state ? (
+      stateRow(state)
+    ) : null;
+  const stateRow = (state: MachineState) => (
+    <StateRow
+      key={`${state.person} ${state.host ?? ""}`}
+      state={state}
+      nowMs={nowMs}
+      ownerName={nameOf(state.person)}
+      mayChange={may(state)}
+      onChanged={changed}
+    />
+  );
   return (
     <div data-machines-panel="" className="min-h-0 flex-1 overflow-y-auto p-3">
       {read.kind === "loading" ? (
@@ -402,7 +506,7 @@ export function MachinesBody({
             Read again
           </Button>
         </div>
-      ) : rows.length === 0 ? (
+      ) : shown.length + notInUse.length === 0 ? (
         <p className="text-sm text-muted-foreground">{MACHINES_EMPTY}</p>
       ) : (
         <>
@@ -412,20 +516,15 @@ export function MachinesBody({
             </p>
           ) : null}
           <ul className="flex flex-col gap-1">
-            {rows.map((m) => (
-              <MachineRow
-                key={m.connection_id}
-                machine={m}
-                picked={pickedId === m.connection_id}
-                nowMs={nowMs}
-                ownerName={nameOf(m.member_email)}
-                account={accountRowView(m, nowMs, shared)}
-                mine={reader !== "" && m.member_email.trim().toLowerCase() === reader}
-                onReread={onRetry}
-                onPick={() => onPick(m)}
-              />
-            ))}
+            {shown.map(row)}
           </ul>
+          {notInUse.length > 0 ? (
+            <CollapsibleSection label={NOT_IN_USE} count={notInUse.length} defaultOpen={false} className="mt-3 border-t border-border pt-3">
+              <ul data-machines-not-in-use="" className="flex flex-col gap-1">
+                {notInUse.map(({ state }) => (state ? stateRow(state) : null))}
+              </ul>
+            </CollapsibleSection>
+          ) : null}
         </>
       )}
     </div>

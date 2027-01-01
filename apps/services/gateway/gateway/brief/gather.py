@@ -86,6 +86,9 @@ SOURCE_APPS: frozenset[str] = frozenset({
     # OB-16a (task 1357): the Reconnect card of an own mailbox or calendar,
     # `own_account:<app>:<id>`. Only the chat brief shows it (`classes.OFF_WHATSAPP`).
     "own_account",
+    # WN-6 (task 7157): the invite to link WhatsApp, `whatsapp:invite`. The member has
+    # no linked phone, so only the brief in the app and the chat can show it.
+    "whatsapp",
     AUDIT, REACH})
 
 

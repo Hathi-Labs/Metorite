@@ -1627,7 +1627,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
-           "machine health reports, cloud places, Knowledge favourites, calendar entries, connection "
+           "machine health reports, machine marks and outages, cloud places, Knowledge favourites, calendar entries, connection "
            "asks, the record of module use and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
@@ -1636,7 +1636,7 @@ _PURGE_KEEPS: frozenset[str] = frozenset({
     "meetings", "knowledge_proposals", "agent_run_strands", "agent_run_starts", "agent_run_seen",
     "cycle_capacity",
     "shared_app_installs", "shared_private_app_installs", "studio_shared_views",
-    "studio_shared_skills", "crm_member_targets",
+    "studio_shared_skills", "crm_member_targets", "project_changes",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
 _PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, the calendar "
@@ -1654,7 +1654,8 @@ _PURGE_SCRUB_WORDS = ("Cleared: the summaries of the member's chats that stay, s
 #: then revokes the Drive grants. A shorter wait says "may have worked" for
 #: a purge that works.
 PURGE_TIMEOUT_S = 120.0
-_PURGE_KEPT_WORDS = ("Kept: the audit trail, the agent runs, the shared rooms, and the apps, "
+_PURGE_KEPT_WORDS = ("Kept: the audit trail, the agent runs, the shared rooms, the log of changes "
+                     "to shared projects (private ones are not counted), and the apps, "
                      "workflows, meetings, suggested Knowledge page changes and shared Studio items that "
                      "the member made.")
 

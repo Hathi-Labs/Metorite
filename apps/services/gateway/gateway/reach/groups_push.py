@@ -33,7 +33,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.db import current_tenant
 
-from gateway.reach import due_push, outbox, push_channel, push_message
+from gateway.reach import due_push, outbox, push_channel, push_message, settings
 from gateway.team_channels import day_counts
 from gateway.team_channels.flags import team_chats_day_push_allowed
 
@@ -74,7 +74,8 @@ async def plan_org(org: str, now: datetime,
     return await due_push.plan_morning(GROUPS, org, now, stopping)
 
 
-async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> push_channel.Facts:
+async def read_facts(db: Any, row: outbox.PushRow, now: datetime,
+                     mine: settings.Settings = settings.DEFAULT) -> push_channel.Facts:
     """What the claim of ``push_channel._send_one`` reads for one row, on the
     claim's own session. The caller checked the age of the row and quiet hours."""
     from gateway.reminders.loop import member_day
@@ -85,7 +86,7 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> push_channe
     if row.local_date is None:
         return push_channel.Facts("bad_key")
     day = await member_day(db, row.member)
-    if push_channel.too_late(KIND, day.at(row.local_date, day.start_hour), now):
+    if push_channel.too_late(KIND, settings.morning_start(mine, day, row.local_date), now):
         return push_channel.Facts("expired")
     try:
         counts = await _yesterday(db, row.member, day, row.local_date)

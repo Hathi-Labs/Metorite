@@ -13,7 +13,7 @@
 import { dayKey, fromDayKey } from "@/components/timeline/days";
 import type { SearchHit } from "@/components/ui/SearchPicker";
 
-import { call } from "./api";
+import { call, downloadFile } from "./api";
 import { money } from "./format";
 import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
 import { listCatalog, type CatalogProduct } from "./prices";
@@ -32,6 +32,10 @@ export type QuoteRow = {
   currency: string;
   quote_date: string;
   valid_until: string | null;
+  /** The first download. From then on the quote does not change. Null: a draft. */
+  issued_at: string | null;
+  /** The version that takes the place of this one. Then this one does not change (10g-5). */
+  replaced_by: { id: string; version: number } | null;
   state: QuoteState;
   subtotal: string | null;
   item_count: number;
@@ -54,6 +58,8 @@ export type ItemLine = {
   qty: string;
   price: string | null;
   price_day: string | null;
+  /** The price is of an older quote, and the member kept it. */
+  old_price: boolean;
   discount_bp: number;
   amount: string | null;
   needs_price: boolean;
@@ -97,6 +103,27 @@ export function quoteCurrency(deal: Record<string, unknown> | null | undefined):
 
 // ── The calls ──────────────────────────────────────────────────────────────
 
+/** What of a line the catalog has with another value now. */
+export type Changed = "price" | "name" | "sku" | "unit" | "hsn_sac";
+/** A line of a quote that does not exist yet. */
+export type DraftLine = Omit<ItemLine, "id" | "price_day" | "old_price"> | Omit<TextLine, "id">;
+export type DraftSide = { quote_date: string; valid_until: string | null; state: QuoteState; subtotal: string | null; currency: string; lines: DraftLine[] };
+/**
+ * The next version, or a copy, as the gateway would make it now: with the `old` prices and with the
+ * `new` ones. `asks`: a line differs, so the member picks. `ended`: the last day of the old quote, when it is past.
+ */
+export type NextDraft = {
+  version: number;
+  ended: string | null;
+  asks: boolean;
+  notes: { changed: Changed[]; gone: boolean }[];
+  old: DraftSide;
+  new: DraftSide;
+  seen: string;
+};
+/** One press. ⚠️ A retry sends the same key. No key is a price: the gateway reads both sides. */
+export type NextPress = { idem_key: string; today: string; deal_id?: string };
+
 /** An answer with another shape is no answer: the caller then says that it does not know. */
 function checked(answer: Quote): Quote {
   if (!answer || typeof answer.id !== "string" || typeof answer.updated_at !== "string" || !Array.isArray(answer.lines)) {
@@ -121,8 +148,31 @@ export async function saveQuote(id: string, body: QuoteBody): Promise<Quote> {
   return checked(await call<Quote>(`/quotes/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }));
 }
 
+const nextPath = (id: string, press: NextPress) => `/quotes/${encodeURIComponent(id)}/${press.deal_id === undefined ? "next" : "copy"}`;
+
+/** Read both drafts. Nothing is written. `made`: the quote that this press made already. */
+export async function lookNext(id: string, press: NextPress): Promise<{ made: Quote | null; draft: NextDraft | null }> {
+  const got = await call<{ made: Quote | null; draft: NextDraft | null }>(nextPath(id, press), { method: "POST", body: JSON.stringify({ ...press, dry_run: true }) });
+  if (got?.made) return { made: checked(got.made), draft: null };
+  if (typeof got?.draft?.seen !== "string" || !Array.isArray(got.draft.notes)) throw new TypeError("the answer is no draft");
+  return got;
+}
+
+/** Make the next version, or the copy, as *draft* shows it. */
+export async function makeNext(id: string, press: NextPress, draft: NextDraft, prices: "old" | "new"): Promise<Quote> {
+  const body = { ...press, seen: draft.seen, ...(draft.asks ? { prices } : {}) };
+  return checked(await call<Quote>(nextPath(id, press), { method: "POST", body: JSON.stringify(body) }));
+}
+
 export function deleteQuote(id: string): Promise<void> {
   return call<void>(`/quotes/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** The quote as a PDF, saved by the browser. It names the version on the screen, so nobody freezes lines that they did not
+ * see (409 `quote_changed`). ⚠️ The first one ends the changes of the quote. */
+export function downloadQuote(quote: Pick<Quote, "id" | "updated_at">, may: () => boolean): Promise<void> {
+  const body = JSON.stringify({ updated_at: quote.updated_at });
+  return downloadFile(`/quotes/${encodeURIComponent(quote.id)}/pdf`, body, "application/pdf", "Quote DRAFT.pdf", may);
 }
 
 /** The products that a search finds. The catalog searches the SKU only, and the box says so. */
@@ -171,6 +221,23 @@ export const NEEDS_PRICE = "Needs a price";
 export const STATE_WORDS: Record<QuoteState, string> = { empty: "No products yet", needs_price: NEEDS_PRICE, priced: "Priced" };
 export const STATE_TONES = { empty: "neutral", needs_price: "warning", priced: "success" } as const;
 
+/** "30 Dec 2026", the local day of a moment. */
+export function momentDay(moment: string): string {
+  return new Date(moment).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+export const DOWNLOADED = "Downloaded";
+/** The words of a downloaded quote. */
+export const issuedText = (moment: string) =>
+  `Downloaded on ${momentDay(moment)}. This version does not change now. Make the next version for a change.`;
+export const REPLACED = "Replaced";
+export const replacedText = (version: number) => `Version ${version} takes the place of this one, so this one does not change now.`;
+export const NO_PRICE = "No price";
+/** With no day beside it: the gateway knows that the price is not of today, and not when it ended. */
+export const OLD_PRICE = "Old price";
+export const TODAY_COMES = "Today's price, name, SKU, HSN and unit come in when you save.";
+export const goneText = (version: number | null) => `${version === null ? "That quote" : `Version ${version}`} is not there any more.`;
+
 /** The muted line of a quote in the list: "10 Mar 2027 · Valid until 9 Apr 2027". */
 export function rowLine(row: Pick<QuoteRow, "quote_date" | "valid_until">): string {
   return [dayText(row.quote_date), row.valid_until ? `Valid until ${dayText(row.valid_until)}` : ""].filter(Boolean).join(" · ");
@@ -204,3 +271,14 @@ export const OPEN_FIELD_FIRST = "Save or cancel your change on this card first. 
 export const OPEN_FAILED = "Could not open this quote. Try again.";
 export const DELETE_LEFT = "This browser moved to another account, so nothing was deleted. Reload the page.";
 export const DELETE_UNSURE = "The server did not answer. The list shows if the quote is still there.";
+export const DETAILS_LINK = "/settings/organization?tab=company-details";
+export const BEFORE_DOWNLOAD = "After the download, this version does not change.";
+export const LOAD_NEW = "Load the new version";
+export const LOAD_FAILED = "Could not load the new version. Try again.";
+export const SAVE_FIRST = "Save the quote first. Then download it.";
+export const DOWNLOAD_LEFT = "This browser moved to another account, so nothing was downloaded. Reload the page.";
+export const DOWNLOAD_FAILED = "The quote was not downloaded. Try again.";
+export const DOWNLOAD_UNSURE = "The server did not answer, so there is no file. Download the quote again.";
+export const DOWNLOAD_OUT = "Not downloaded. You are signed out. Sign in again in a new tab, then download here.";
+export const DOWNLOAD_NO_RIGHT = "Not downloaded. Your account cannot download quotes now. Ask an admin of the CRM.";
+export const DOWNLOAD_GONE = "Not downloaded. This quote is not in your CRM now. Somebody deleted it, or its deal.";
