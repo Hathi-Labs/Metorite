@@ -25,6 +25,7 @@ import type {
   FinishedReport,
   HygieneReport,
   LoadReport,
+  MilestoneReport,
   OutlookReport,
   PreviewReportBody,
   PulseReport,
@@ -131,6 +132,32 @@ export function loadPanelData(
       : {}),
     // WS-27bn RA-6. Copied. Absent from an older server.
     ...(section.needs_owner ? { needs_owner: { ...section.needs_owner } } : {}),
+  };
+}
+
+/** EM-13a. `milestones` as `MilestoneReportPanel` takes it, with each list there. */
+export function milestonePanelData(
+  section: NonNullable<Sections["milestones"]>
+): MilestoneReport {
+  return {
+    ...section,
+    lines: asList<string>(section.lines),
+    milestones: asList<MilestoneReport["milestones"][number]>(section.milestones),
+    holds_up: {
+      ...section.holds_up,
+      rows: asList<MilestoneReport["holds_up"]["rows"][number]>(section.holds_up?.rows),
+      lines: asList<string>(section.holds_up?.lines),
+    },
+    changed: {
+      ...section.changed,
+      rows: asList<MilestoneReport["changed"]["rows"][number]>(section.changed?.rows),
+      lines: asList<string>(section.changed?.lines),
+    },
+    effort: {
+      ...section.effort,
+      rows: asList<MilestoneReport["effort"]["rows"][number]>(section.effort?.rows),
+      lines: asList<string>(section.effort?.lines),
+    },
   };
 }
 

@@ -21,6 +21,14 @@ const WINDOW = { starts_on: "2026-09-30", ends_on: "2026-10-13", days: 14, ignor
 
 /** Every section, each one clear. */
 const CLEAR = {
+  // WS-39 EM-13a. A project with no milestone, or a report with no project.
+  milestones: {
+    total: 0, met: 0, hidden: 0, answer: "This project has no milestone yet.", summary: "", today: null,
+    period: "", milestones: [], lines: [],
+    holds_up: { total: 0, hidden: 0, rows: [], lines: [] },
+    changed: { rows: [], hidden: 0, lines: [] },
+    effort: { total: 0, hidden: 0, none: 0, line: "", rows: [], lines: [] },
+  },
   finished: { projects: [], total_completed: 0, total_cancelled: 0 },
   throughput: { series: [{ week_start: "2026-09-21", completed: 0 }], median_hours: null, measured: 0 },
   outlook: { velocity: { verdict: "done", remaining_tasks: 0 }, plan: {} },
