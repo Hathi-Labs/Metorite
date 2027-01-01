@@ -2795,6 +2795,10 @@ Not in APP-3b: an Allow button in the browser, a one-time code, macOS and Linux,
 - The service, the app and a command can start the screen at the same moment. The app waits for a screen that answers and did not save its file yet, and for a busy one. It shows an error only after that. When an install or an uninstall stops the screen after the app started, the app opens no screen by itself. It says that the screen was stopped. A later press of a person on Open starts the screen again, and so does the app five minutes after the stop.
 - Each question of the app to the engine gets its own answer, in order. So the error of an older question hides no later press on Open (`wish.rs`).
 - Open shows the window that is there, and it asks the engine also then. When the screen of that window is gone, a new screen starts, and the window goes to it. A window whose screen still runs keeps its page.
+- **A closed window stays closed.** Only a start of the app by a person, a press on Open, and a second start open a window. The app itself asks for an address only for a window that is open now.
+- `wish.rs` knows if the window is open, and the list of Tauri does not decide it. The X closes it there at once and ends each open wish. A new screen asks for an address under the same lock, and only while the window is open.
+- A press on Open during the close counts. The app waits 2 seconds at most for the old window to go, and then it builds the new one.
+- An answer of an older question never opens a window after the X.
 - A stop also ends a screen that still starts. A stop writes its mark, and then it looks for the file of a screen. A new screen writes its file, and then it looks for the mark. A screen that finds a newer stop than its starter knew ends itself. A start at sign-in names no stop, so the start time of its process counts.
 - An install and `foreman update` stop the screen two times: before the copy of the files, and after it. A press on Open during the copy can start the old program, and the second stop ends it.
 - Three limits stay. A stop misses a start at sign-in in its first milliseconds, before Node sets the start time. A screen that gives no answer for 20 seconds goes on, and the command says so. A stop cannot see a screen that still starts, so it reports none, and an update then starts no new one. The next press on Open does, and so does the app after five minutes.
@@ -3242,6 +3246,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. A window that a person just closed could open again (task 7459, §22.4). `wish.rs` now knows if the window is open, and an answer from before the X counts for nothing. No test with a real window ran yet.
 - 2027-01-01. APP-3b (task 7339), after the review: an open session of another organization stops a new sign-in. The check holds the whole code, and a clipboard that does not read has its own sentence.
 - 2027-01-01. APP-3b (task 7339): the connection with no typed command is built. §22.3 holds B17 to B23, B2 holds six asks, and APP-Q3 is decided.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.

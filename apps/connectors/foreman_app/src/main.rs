@@ -12,7 +12,7 @@ mod wish;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asks::{asked, Asks};
 use engine::{Engine, Place, Said, Tray};
@@ -24,7 +24,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::webview::NewWindowResponse;
 use tauri::{include_image, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_notification::NotificationExt;
-use wish::Wish;
+use wish::{Show, Wish};
 
 const NAME: &str = "Metorite Foreman";
 const WINDOW: &str = "main";
@@ -55,7 +55,7 @@ struct App {
     screen: AtomicU64,
     /// Why no engine can run at all.
     broken: Mutex<Option<String>>,
-    /// A person asked for the window, and the engine did not answer yet.
+    /// Who waits for the window, and if it is open.
     wish: Mutex<Wish>,
     told_close: AtomicBool,
     size: Mutex<Option<tauri::PhysicalSize<u32>>>,
@@ -116,22 +116,31 @@ fn browser(u: &Url) {
     let _ = tauri_plugin_opener::open_url(u.as_str(), None::<&str>);
 }
 
+/// Only `follow` calls this, and never the main thread: the build needs that thread.
 fn window(app: &AppHandle, address: &str, screen: u64) {
     let s = app.state::<App>();
-    let there = app.get_webview_window(WINDOW).is_some();
-    if !s.wish.lock().unwrap().opened(screen, there) {
+    // The lock ends with this line. Never hold it while the window is built: the X and a press need it on the main thread.
+    let show = s.wish.lock().unwrap().opened(screen);
+    if show == Show::Nothing {
         return;
     }
     let Some(home) = Url::parse(address).ok().filter(is_engine) else {
+        if show == Show::Build {
+            s.wish.lock().unwrap().not_built();
+        }
         return trouble("Foreman gave an address that is not on this PC.");
     };
-    // A new screen runs, and it does not know this window. The new address signs the window in again.
-    if let Some(w) = app.get_webview_window(WINDOW) {
-        let _ = w.navigate(home);
+    // A new screen runs, and it does not know the open window. The new address signs the window in again.
+    if show == Show::Go {
+        if let Some(w) = app.get_webview_window(WINDOW) {
+            let _ = w.navigate(home);
+        }
         return;
     }
-    if there {
-        return; // the person closed it a moment ago
+    // The window of an X can still be there for a moment, and the new one has the same name.
+    let end = Instant::now() + Duration::from_secs(2);
+    while app.get_webview_window(WINDOW).is_some() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
     }
     let (a, b, me) = (home.clone(), home.clone(), app.clone());
     let mut w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(home))
@@ -169,7 +178,10 @@ fn window(app: &AppHandle, address: &str, screen: u64) {
             }
             let _ = w.set_focus();
         }
-        Err(e) => trouble(&format!("Windows could not open the window. {e}")),
+        Err(e) => {
+            s.wish.lock().unwrap().not_built();
+            trouble(&format!("Windows could not open the window. {e}"));
+        }
     }
 }
 
@@ -251,8 +263,8 @@ fn heard(app: &AppHandle, said: Said) {
     match said {
         Said::Tray { tray, line, paused, screen, app: version } => {
             let old = s.screen.swap(screen, Ordering::SeqCst);
-            if screen != 0 && screen != old && app.get_webview_window(WINDOW).is_some() {
-                s.wish.lock().unwrap().asked(s.engine.say("start"));
+            if screen != 0 && screen != old {
+                s.wish.lock().unwrap().new_screen(|| s.engine.say("start"));
             }
             s.paused.store(paused, Ordering::SeqCst);
             let _ = s.pause.set_text(if paused { "Take new agents" } else { "Pause new agents" });
@@ -290,7 +302,7 @@ fn follow(app: AppHandle, place: Place) {
     let mut wait = 1;
     loop {
         let s = app.state::<App>();
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let first = AtomicBool::new(true);
         let r = s.engine.run(&place, |said| {
             let mut wish = s.wish.lock().unwrap();
@@ -404,7 +416,7 @@ fn main() {
                 // The X ends the window, and not the app. A new window gets a new one-time address, and no memory stays in use.
                 let app = w.app_handle();
                 let s = app.state::<App>();
-                s.wish.lock().unwrap().give_up(); // an answer that comes later opens no window again
+                s.wish.lock().unwrap().closed(); // an answer that comes later opens no window again
                 *s.size.lock().unwrap() = w.inner_size().ok().filter(|_| !w.is_maximized().unwrap_or(false));
                 if !s.told_close.swap(true, Ordering::SeqCst) {
                     let _ = app.notification().builder().title("Foreman still runs").body("Your agents go on. Find Foreman beside the clock.").show();

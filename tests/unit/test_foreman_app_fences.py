@@ -180,10 +180,39 @@ def test_a_press_asks_the_engine_also_with_an_open_window() -> None:
     press = main[main.index("fn open(") : main.index("fn browser(")]
     assert press.index("w.set_focus()") < press.index('say("open")')
     assert re.findall(r"return[^;]*;", press) == ["return trouble(why);"]
-    # Each question counts, and each answer goes through the rules.
-    assert len(re.findall(r'\.asked\(s\.engine\.say\("(?:open|start)"\)\)', main)) == 3
-    for word in (".opened(screen, there)", ".failed()", ".ended();", ".give_up()"):
+    # Each answer goes through the rules.
+    for word in (".opened(screen)", ".failed()", ".ended();", ".give_up()"):
         assert word in main, word
+
+
+def test_only_three_places_ask_for_an_address() -> None:
+    # A press on Open, a new screen of an open window, and the first line of an engine child for a wish that waits.
+    # Each question counts in `wish.rs`.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    found = re.findall(r'(\w+)\((?:\|\| )?s\.engine\.say\("(\w+)"\)\)', main)
+    assert found == [("asked", "open"), ("new_screen", "start"), ("asked", "start")]
+    assert len(re.findall(r'\.say\("(?:open|start)"\)', _rust())) == 3
+    assert "if first.swap(false, Ordering::SeqCst) && wish.wanted()" in main
+
+
+def test_a_closed_window_stays_closed() -> None:
+    # `wish.rs` knows if the window is open (§22.4). The list of Tauri still holds a window for a moment after the X.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    heard = main[main.index("fn heard(") : main.index("fn show(")]
+    assert "new_screen(" in heard and "get_webview_window" not in heard
+    window = main[main.index("fn window(") : main.index("fn ask(")]
+    # One statement takes the decision, so the lock of the wish ends there and the build never holds it.
+    assert "let show = s.wish.lock().unwrap().opened(screen);" in window
+    assert window.index(".opened(screen)") < window.index("get_webview_window(WINDOW)")
+    assert "let mut wish" not in window and "= s.wish.lock().unwrap();" not in window
+    # A window that is not there counts as closed: for a refused address and for a build that failed.
+    assert window.count(".not_built()") == 2
+    assert window.index("Duration::from_secs(2)") < window.index("WebviewWindowBuilder::new(")
+    events = main[main.index(".on_window_event(") : main.index(".build(tauri::generate_context!())")]
+    destroyed, close = events.split("WindowEvent::CloseRequested")
+    assert "s.wish.lock().unwrap().closed();" in close
+    # The event of the old window can come after the new one counts as open.
+    assert ".closed()" not in destroyed and main.count(".closed()") == 1
 
 
 def test_a_new_window_never_asks() -> None:
