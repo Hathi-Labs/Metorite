@@ -270,6 +270,8 @@ OUT: dict[str, str] = {
     "POST /crm/deals/{deal_id}/quotes": "a record write (a quote of a deal)",
     "PUT /crm/quotes/{quote_id}": "a record write (a quote of a deal)",
     "DELETE /crm/quotes/{quote_id}": "a record write (a quote of a deal)",
+    "POST /crm/quotes/{quote_id}/next": "a record write (the next version of a quote)",
+    "POST /crm/quotes/{quote_id}/copy": "a record write (a quote of another deal)",
     "POST /crm/quotes/{quote_id}/pdf": "a record write (the first download of a quote ends its changes)",
 }
 

@@ -54,6 +54,51 @@ WRITERS: dict[str, dict[str, str]] = {
         "evals/search_company/seed.py": "exempt: it seeds a test organization",
         "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
     },
+    "pm_tasks": {
+        "apps/services/email_ingestion/email_ingestion/imap_threads.py":
+            "a job: each caller binds system:email",
+        "apps/services/gateway/gateway/failures/sync.py": "a job: acting_as its own name",
+        "apps/services/gateway/gateway/github_issues.py": "a job: session_actor",
+        f"{_P}/activities.py": _REQUEST,
+        f"{_P}/admin.py": _REQUEST,
+        f"{_P}/agent_review.py": _REQUEST,
+        f"{_P}/automation.py": "a workflow step: routes/workflows/service.py binds its name",
+        f"{_P}/batch.py": _REQUEST,
+        f"{_P}/bulk.py": _REQUEST,
+        f"{_P}/cascade.py": _REQUEST,
+        f"{_P}/checks.py": _REQUEST,
+        f"{_P}/core.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/custom_fields.py": _REQUEST,
+        f"{_P}/epic_tag_move.py": "a script: acting_as its own name",
+        f"{_P}/import_discard.py": f"{_REQUEST}, with acting_through('import')",
+        f"{_P}/import_writer.py": "a job: it binds the admin and the channel import",
+        f"{_P}/intake.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/item_lens.py": _REQUEST,
+        f"{_P}/merge.py": _REQUEST,
+        f"{_P}/move.py": _REQUEST,
+        f"{_P}/personal.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/recurrence.py": "the act that closed the task: its actor stays",
+        f"{_P}/tags.py": _REQUEST,
+        f"{_P}/tasks.py": _REQUEST,
+        f"{_P}/tree.py": _REQUEST,
+        "evals/search_company/seed.py": "exempt: it seeds a test organization",
+        "scripts/demo_seed/aroh_mfg/work.py": "exempt: it seeds a demo organization",
+        "scripts/restore_db.sh": "exempt: a note in words, and it writes no task",
+        "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
+        "workbench/control_plane/src/app/projects/lib/deleteCopy.ts":
+            "exempt: a note in words, and it writes no task",
+    },
+    # ⚠️ `merge.py` also moves the people of a task, in a request. It takes the name
+    # of the table from its list `_MOVE`, so this scan cannot see it.
+    "pm_task_assignees": {
+        f"{_P}/bulk.py": _REQUEST,
+        f"{_P}/core.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/import_writer.py": "a job: it binds the admin and the channel import",
+        f"{_P}/personal.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/recurrence.py": "the act that closed the task: its actor stays",
+        f"{_P}/tasks.py": _REQUEST,
+        "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
+    },
 }
 
 #: The files that may name a word of case 4, and the words that each one names.
@@ -61,6 +106,7 @@ KNOWN: dict[str, set[str]] = {
     "infra/staging/minimise.sql": {"session_replication_role", "TRUNCATE pm_", "pm_change_log"},
     "scripts/aroh/sql_test.sh": {"session_replication_role"},
     "apps/services/gateway/gateway/routes/admin/members.py": {"pm_change_log"},
+    "scripts/pm_change_log.py": {"pm_change_log", "app.change_log_all"},
 }
 _WORDS: dict[str, re.Pattern[str]] = {
     "DISABLE TRIGGER": re.compile(r"\bDISABLE\s+TRIGGER\b", re.I),
