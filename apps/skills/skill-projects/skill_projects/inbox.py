@@ -1355,8 +1355,7 @@ async def project_history(project_id: str, limit: int = HISTORY_PAGE, before: st
 
 #: What the member reads while PROJECTS_DELETED_LOOKUP_ORGS is off.
 DELETED_OFF = "The lookup of deleted work is not on for this organization yet."
-#: What a member who is no admin reads, and the answer for an id with no row.
-DELETED_ADMIN_ONLY = "Only an admin can look up deleted work."
+#: The answer for an id with no row. A 403 has the words of the route, never ours.
 DELETED_NOT_FOUND = (
     "No deleted project or task with this id. A private one is never shown here.")
 #: The first words of the route's 404 while the flag is off.
@@ -1376,7 +1375,7 @@ async def find_deleted_work(
     item_id: str = "", limit: int = HISTORY_PAGE, before: str = "",
 ) -> str:
     """Find a deleted project or task: who deleted it, when, and how it was.
-    Only an admin can read it. query is a part of the name or a number such as
+    The server decides who may read it. query is a part of the name or a number such as
     #12. kind is project or task. by is the email address of the person who
     deleted. since and until are dates in UTC (YYYY-MM-DD), and until is not
     in the range. To read one item with its changes, pass its kind and its item_id. To
@@ -1406,7 +1405,7 @@ async def find_deleted_work(
     except GatewayRefusal as exc:
         status = getattr(exc, "status", None)
         if status == 403:
-            return DELETED_ADMIN_ONLY
+            return exc.detail or "The server refused this lookup."
         if status == 404:
             return DELETED_OFF if _DELETED_OFF_DETAIL in str(exc) else DELETED_NOT_FOUND
         raise

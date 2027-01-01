@@ -48,16 +48,18 @@ async def _hook(db: Any) -> None:
     await prune.prune_hook(db, datetime.now(UTC).date())
 
 
-def _add(live, days: int, *, private: bool = False, org: str = "", count: int = 1) -> str:
+def _add(live, days: int, *, private: bool = False, org: str = "", count: int = 1,
+         entity: str = "task") -> str:
     """*count* rows of one task id, each *days* old. The id finds them again."""
     task = str(uuid.uuid4())
     with live.admin.begin() as c:
         c.execute(text(
             "INSERT INTO pm_change_log (organization_id, at, entity, entity_id, task_id, action,"
             " channel, is_private) SELECT CAST(:o AS uuid), clock_timestamp()"
-            " - make_interval(days => :d), 'task', CAST(:t AS uuid), CAST(:t AS uuid), 'create',"
+            " - make_interval(days => :d), :e, CAST(:t AS uuid), CAST(:t AS uuid), 'create',"
             " 'app', :p FROM generate_series(1, :n)"),
-            {"o": org or live.org, "d": days, "t": task, "p": private, "n": count})
+            {"o": org or live.org, "d": days, "t": task, "p": private, "n": count,
+             "e": entity})
     return task
 
 
@@ -96,13 +98,14 @@ async def _private_rows(db: Any) -> int:
 
 
 async def test_1_a_row_goes_after_one_year_and_not_before(live, lines) -> None:
-    gone = [_add(live, 366), _add(live, 366, private=True)]
+    gone = [_add(live, 366), _add(live, 366, private=True),
+            _add(live, 366, entity="tag"), _add(live, 366, entity="project")]
     kept = [_add(live, 364), _add(live, 364, private=True)]
     async with tenant_engine_scope(live.app_dsn), tenant_session(live.org) as db:
         await _hook(db)
         assert await _private_rows(db) == 0, "the hook left the private rows open"
-    assert [_count(live, t) for t in (*gone, *kept)] == [0, 0, 1, 1]
-    assert lines == [("change_log.pruned", {"deleted": 2})]
+    assert [_count(live, t) for t in (*gone, *kept)] == [0, 0, 0, 0, 1, 1]
+    assert lines == [("change_log.pruned", {"deleted": 4})]
 
 
 @pytest.mark.parametrize("login", ["the app role", "a login that bypasses row security"])

@@ -167,7 +167,7 @@ async def test_the_chat_tool_says_what_it_may_not_show_and_reads_the_rest(monkey
     find = skill_projects.find_deleted_work
     for status, detail, said in (
             (404, _c().LOOKUP_OFF, inbox.DELETED_OFF), (404, _c().NOT_FOUND, inbox.DELETED_NOT_FOUND),
-            (403, _c().ADMIN_ONLY, inbox.DELETED_ADMIN_ONLY)):
+            (403, _c().ADMIN_ONLY, _c().ADMIN_ONLY)):
         answer = FakeResponse({"detail": detail}, status_code=status)
         assert await find(kind="task", item_id=one) == said
     sent = len(calls)
