@@ -493,8 +493,19 @@ async def test_r8_a_member_adds_replaces_and_removes_the_one_picture(pictured, a
     assert _picture_rows(pictured, pictured.org_a) == []
 
 
-async def test_r8_two_uploads_at_once_leave_one_picture(pictured, app_engine) -> None:  # noqa: F811
-    """Mutation: put the row with no lock of the record -> two rows, in some runs."""
+async def test_r8_two_uploads_at_once_leave_one_picture(pictured, app_engine, monkeypatch) -> None:  # noqa: F811
+    """Each write stays open for a moment after it drops the old row. Mutation: put the row
+    with no lock of the record -> two rows."""
+    from gateway.studio import files_store
+
+    drop = files_store.drop_replaced
+
+    async def slow(*args: Any, **kw: Any) -> Any:
+        out = await drop(*args, **kw)
+        await asyncio.sleep(0.5)
+        return out
+
+    monkeypatch.setattr(files_store, "drop_replaced", slow)
     member = _member(pictured.org_a)
     path = await _a_product(pictured, pictured.org_a)
     got = [await c for c in asyncio.as_completed([
@@ -529,6 +540,7 @@ async def test_r8_a_refused_picture_keeps_the_old_one(pictured, app_engine, monk
     with monkeypatch.context() as m:
         m.setattr(files, "ORG_FILE_BYTES", 10)
         full = await _call(pictured, member, "PUT", f"{path}/picture", _photo(600, 600))
+        assert _picture_rows(pictured, pictured.org_a) == held
         small = await _call(pictured, member, "PUT", f"{path}/picture", _photo(8, 8))
     assert (full.status_code, full.json()["detail"]["code"]) == (429, "storage_quota_exhausted")
     # An organization past its limit still takes a picture that is smaller than the old one.
