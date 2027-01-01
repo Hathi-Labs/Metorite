@@ -79,11 +79,13 @@ class ControlError(RuntimeError):
     ``closed`` (no secret), ``not_loopback``, ``unbound`` (no org),
     ``unavailable`` (no answer in time), ``refused`` (a 401),
     ``try_again`` (a signed 503 of ``/v2/pair``: the store of the service did
-    not open) and ``bad_answer``. It holds no value of a body."""
+    not open) and ``bad_answer``. It holds no value of a body. ``unreached`` is True
+    when no connection opened, so the service never got the call."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, unreached: bool = False) -> None:
         super().__init__(code)
         self.code = code
+        self.unreached = unreached
 
 
 @dataclass(frozen=True)
@@ -151,7 +153,8 @@ async def call(path: str, body: dict[str, Any] | None = None) -> ControlAnswer:
     except httpx.HTTPError as exc:
         _log.warning("team_chats.wa_control", path=path, code="unavailable",
                      error=type(exc).__name__)
-        raise ControlError("unavailable") from None
+        raise ControlError("unavailable", unreached=isinstance(
+            exc, (httpx.ConnectError, httpx.ConnectTimeout))) from None
     return _answer(k, path, signature, got)
 
 

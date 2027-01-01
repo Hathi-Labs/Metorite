@@ -371,6 +371,20 @@ def test_an_agent_the_run_calls_gets_no_ui_tool_and_no_web_tools(_no_db: None) -
     assert not names & wui.WITHHELD_TOOLS
 
 
+@pytest.mark.parametrize("name", ["orchestrator", "projects-assistant"])
+def test_a_plain_text_whatsapp_run_gets_no_web_tool(_no_db: None, name: str) -> None:
+    """WN-10b: a run on the number of a company opens the channel and no
+    ``whatsapp_run``. Mutation: read only ``current_run()`` -> red."""
+    from acb_common.assistant_profile import profile_channel
+
+    with profile_channel("whatsapp", writes=False):
+        agent = _build(name, whatsapp=None)
+    names = _names(agent)
+    assert names and not names & wui.WITHHELD_TOOLS, sorted(names & wui.WITHHELD_TOOLS)
+    assert "whatsapp_ui" not in names
+    assert "Rich UI by default" not in agent.default_options["instructions"]
+
+
 def test_a_run_with_no_scope_still_loses_the_web_tools(_no_db: None) -> None:
     """The executor's self-anneal retry injects with no ``tool_scope``. Only
     the final-list union guards that path."""

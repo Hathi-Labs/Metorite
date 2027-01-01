@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("gateway.reach.team_number", reason="gateway not installed")
@@ -131,6 +132,30 @@ async def test_a_lost_answer_is_never_sent_again(
     assert await team_number.send(A, "m@x.test", "1555", kind="answer", message_id="x",
                                   body="b") == team_number.UNSURE
     assert calls == ["/v2/direct"]
+
+
+@pytest.mark.parametrize(("fault", "code"), [
+    (httpx.ConnectError("x"), team_number.RETRY),
+    (httpx.ConnectTimeout("x"), team_number.RETRY),
+    (httpx.ReadTimeout("x"), team_number.UNSURE),
+    (httpx.WriteError("x"), team_number.UNSURE),
+])
+async def test_only_a_service_that_nobody_reached_lets_a_send_go_again(
+        opened: Any, monkeypatch: pytest.MonkeyPatch, fault: Exception, code: str) -> None:
+    """WN-10b, through the real control client. Mutation: no ``unreached`` -> red."""
+    async def post(*_a: Any, **_kw: Any) -> Any:
+        raise fault
+
+    async def yes(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    opened(A)
+    monkeypatch.setattr(get_settings(), "wa_group_trial_secret", "s" * 48, raising=False)
+    monkeypatch.setattr(get_settings(), "wa_group_trial_control", "http://127.0.0.1:9", raising=False)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(team_number, "_recipient", yes)
+    assert await team_number.send(A, "m@x.test", "1555", kind="nudge", message_id="x",
+                                  body="b") == code
 
 
 async def test_a_stop_while_a_nudge_waits_ends_it(
