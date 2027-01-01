@@ -259,7 +259,7 @@ async def test_a_plan_whose_text_that_goes_out_does_not_fit_shows_no_card(monkey
     async def shown(*_a: Any, **_k: Any) -> bool:
         raise AssertionError("a card shows")
 
-    for name, new in (("_checked", checked), ("_plan_app", nothing), ("_plan_files", no_files), ("_must_ask", no_hold)):
+    for name, new in (("_checked", checked), ("_plan_app", nothing), ("_plan_files", no_files), ("_chat_must_ask", no_hold)):
         monkeypatch.setattr(st, name, new)
     monkeypatch.setattr(st, "_code_first", lambda: False)
     monkeypatch.setattr(ask_tools, "request_confirmation", shown)
@@ -272,8 +272,12 @@ def test_the_refusal_of_a_plan_card_names_its_cause() -> None:
     out is too long, or show these lines on the code-first flag, where the publish card names the text."""
     doc, files = _sending(9), ["Files: 1", "- «screens/a/index.tsx»"]
     text = st.plan_card_text(doc, files=files)
-    assert st.CARD_CLIP < len(text)
+    assert len(text) > st.CARD_CLIP
     assert st._plan_unfit(doc, text, files, None, False)["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT
+    # No file, and the lines of the sent text are whole: the cut would hide the consent lines after them.
+    text = st.plan_card_text(doc, closes=["claim"])
+    assert "\n".join(st.sent_lines(doc)) in text[: st.CARD_CLIP] and len(text) > st.CARD_CLIP
+    assert st._plan_unfit(doc, text, [], None, False)["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT
     on = st.plan_card_text(doc, files=files, first=True)
     assert "outside AI service" not in on and st._plan_unfit(doc, on, files, None, True) is None
     quiet, long = {**doc, "shell": {}}, [f"- «screens/{'x' * 60}/{n}.tsx»" for n in range(60)]

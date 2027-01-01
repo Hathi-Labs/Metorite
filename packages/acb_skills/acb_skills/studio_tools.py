@@ -1263,14 +1263,15 @@ def plan_card_text(manifest: Any, held: bool = False,
 
 
 def _plan_unfit(doc: Any, context: str, files: list[str], pid: str | None, first: bool) -> dict[str, Any] | None:
-    """The refusal of a plan card that the channel cuts where it must not, or None. The cut could hide the text
-    that leaves the company (BRAIN-10h), or a code file (G16b decision B). The refusal names the cause: without
-    the lines of that text, the card fits."""
+    """The refusal of a plan card that the channel cuts, or None. A cut could hide a code file (G16b decision B).
+    With lines of text that leaves the company (BRAIN-10h), it could hide them, or the consent lines after them.
+    The files are the cause when the card is too long without those lines too."""
+    if len(context) <= CARD_CLIP:
+        return None
     sent = "" if first else "\n".join(sent_lines(doc))
-    over = bool(files) and len(context) > CARD_CLIP
-    if sent and (sent not in context[:CARD_CLIP] or (over and len(context) - len(sent) - 1 <= CARD_CLIP)):
-        return _refusal(_PLAN_SENT_WONT_FIT, package_id=pid)
-    return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid) if over else None
+    if files and (not sent or len(context) - len(sent) - 1 > CARD_CLIP):
+        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
+    return _refusal(_PLAN_SENT_WONT_FIT, package_id=pid) if sent else None
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
