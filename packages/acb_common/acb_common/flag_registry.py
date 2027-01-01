@@ -335,7 +335,7 @@ class FlagRegistry(BaseSettings):
     # The registry is deployment-wide, a register clones a repo with the
     # operator's GITHUB_TOKEN, and its code runs inside the shared gateway. So
     # only the platform operator's organization belongs here. The one parse
-    # is `gateway.routes.agent._registry_orgs`.
+    # is `acb_auth.agent_operator.registry_operator_orgs`.
     # ⚠️ Exactly ONE id also names the org that owns the deployment
     # `agents.json` (`_agents_file_org`), and the org of each agent run that a
     # signed webhook starts. With `*`, or with a second id, the file has no
