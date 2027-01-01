@@ -163,6 +163,27 @@ def test_1_the_directory_of_org_b_lists_both_of_its_groups(teams, monkeypatch) -
     assert _listed(carol, "alpha") == []
 
 
+@pytest.mark.parametrize("name", ["Équipe Díaz", "E\u0301quipe Di\u0301az", "Equipe Diaz"],
+                         ids=["composed", "decomposed", "plain"])
+@pytest.mark.parametrize("q", ["diaz", "DÍAZ", "di\u0301az", "équipe d"])
+def test_1_an_accent_hides_no_person_and_no_group(teams, monkeypatch, name: str, q: str) -> None:
+    """Task 7520. Mutation: ``lower()`` alone on one side of the search."""
+    with teams.admin_engine.begin() as c:
+        old = c.execute(text("SELECT display_name FROM app_user WHERE email = :e"), {"e": _BOB}).scalar_one()
+        c.execute(text("UPDATE app_user SET display_name = :n WHERE email = :e"), {"n": name, "e": _BOB})
+        c.execute(text("UPDATE org_group SET display_name = :n WHERE slug = :s "
+                       "AND organization_id = CAST(:o AS uuid)"), {"n": name, "s": _SLUG, "o": teams.org_a})
+    try:
+        alice = _client(_ALICE, teams.org_a, monkeypatch)
+        assert _listed(alice, q) == [(f"group:{_SLUG}", name, 2)]
+        people = alice.get("/chat/directory", params={"q": q}).json()["people"]
+        assert [(p["subject"], p["displayName"]) for p in people] == [(_BOB, name)]
+        assert _listed(_client(_CAROL, teams.org_b, monkeypatch), q) == []
+    finally:
+        with teams.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET display_name = :n WHERE email = :e"), {"n": old, "e": _BOB})
+
+
 # ── 2. No organization ──────────────────────────────────────────────────────
 
 

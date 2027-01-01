@@ -13,6 +13,7 @@ Without the database each test SKIPS, and a skip is no pass.
 * ``_write``: no ``restricted`` in the PUT. ``test_r8_the_last_name_off_does_not_open_the_org``.
 * ``_still``: no second read. ``test_r8_a_change_behind_the_card_sends_nothing``.
 * ``_one``: take an address that the directory does not hold. ``test_r8_a_person_of_another_org``.
+* ``rooms._directory``: compare ``lower()`` again. ``test_r8_a_twin_with_an_accent_gives_choices``.
 * ``_write``: no ``if_match``. ``test_r8_a_change_between_the_check_and_the_write``.
 """
 from __future__ import annotations
@@ -199,6 +200,20 @@ def test_r8_a_person_of_another_org_is_nobody(chat, who: str) -> None:
     words = wt._NONE_ADDRESS if "@" in who else wt._NONE_NAME
     assert _said(out) == f"Entry 1: {words}" and chat.cards == [] and chat.sent == []
     assert _stored(chat.w, chat.w.a) is None
+
+
+@pytest.mark.parametrize("twin", ["Ana Díaz", "Ána Díaz", "Ana Di\u0301az"],
+                         ids=["one word", "each word", "decomposed"])
+def test_r8_a_twin_with_an_accent_gives_choices(chat, twin: str) -> None:
+    """Task 7520. A right must not go to one of two people with no choice."""
+    _sql(chat, "UPDATE app_user SET display_name = :n WHERE email = :e", n=twin, e=GUS)
+    try:
+        for words in ("diaz", "ana diaz", "Díaz"):
+            out = _do(chat, "add", words)
+            assert _said(out) == f"Entry 1: {wt._MANY}" and ANA in out["choices"] and GUS in out["choices"]
+        assert chat.cards == [] and chat.sent == []
+    finally:
+        _sql(chat, "UPDATE app_user SET display_name = NULL WHERE email = :e", e=GUS)
 
 
 def test_r8_a_change_behind_the_card_sends_nothing(chat) -> None:

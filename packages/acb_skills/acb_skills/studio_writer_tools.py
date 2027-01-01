@@ -280,16 +280,20 @@ async def _by_name(entry: str, listed: frozenset[str] | None) -> Who:
     wanted = exact_words(entry)
     if not wanted:
         raise _Unclear(_NONE_NAME)
-    # The route finds one raw part of the text, with each accent as written. So "diaz" misses
-    # "Díaz", and the other words of the name find that twin. The longest word alone says if the
-    # answer was full, because a short word such as "de" fills a page in a large company.
+    # The route finds one part of the text, and an accent does not count (task 7520). The other
+    # words find a name that holds a format character. The longest word alone refuses a fit when
+    # its answer was full, because a short word such as "de" fills a page in a large company.
     first, *more = sorted(dict.fromkeys(entry.split()), key=len, reverse=True)[:MAX_NAME_WORDS]
     rows, full = await _directory(first)
+    cut = full
     for word in more:
-        rows += (await _directory(word))[0]
+        found, also = await _directory(word)
+        rows, cut = rows + found, cut or also
     fits = [w for w in {w.subject: w for w in rows}.values() if w.name and wanted <= exact_words(w.name)
             and (listed is None or w.subject in listed)]
     if full:
+        raise _Unclear(_TOO_MANY)
+    if not fits and cut:
         raise _Unclear(_TOO_MANY)
     if not fits:
         raise _Unclear(_NONE_NAME if listed is None else _NONE_LISTED)

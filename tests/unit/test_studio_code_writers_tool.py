@@ -34,6 +34,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from acb_common.card_body import is_cut
+from acb_common.name_match import bare_text
 from acb_skills import ask_tools, egress
 from acb_skills import skill_families as sf
 from acb_skills import studio_tools as st
@@ -87,11 +88,11 @@ class Gateway:
                    for r in routes), f"no route serves {method} {path}"
         self.seen.append((method, path, body, request.headers.get("If-Match")))
         if path == "/chat/directory":
-            q = parse_qs(request.url.query.decode())["q"][0].lower()
-            hit = [r for r in self.people if q in r["subject"] or q in r["displayName"].lower()]
+            q = bare_text(parse_qs(request.url.query.decode())["q"][0])
+            hit = [r for r in self.people if q in r["subject"] or q in bare_text(r["displayName"])]
             return httpx.Response(200, json={
                 "people": hit[:100],
-                "groups": [g for g in self.groups if q in g["subject"][6:] or q in g["displayName"].lower()][:50]})
+                "groups": [g for g in self.groups if q in g["subject"][6:] or q in bare_text(g["displayName"])][:50]})
         if method == "GET":
             return httpx.Response(*self.read[:1], json=self.read[1]) if self.read else httpx.Response(200, json=self.state)
         if isinstance(self.write, Exception):
@@ -358,16 +359,22 @@ async def test_the_title_never_cuts_a_name(gw, card) -> None:
 
 async def test_an_accent_and_a_format_character_do_not_hide_a_name(gw, card) -> None:
     gw.people = [_person("Ana Díaz", "ana@acme.test"), _person("अनीता राव", "anita@acme.test")]
-    # "diaz" misses "Díaz" in the directory, and "ana" finds it.
-    assert (await wt.studio_code_writers("add", ["diaz"]))["ok"] is False
-    assert (await wt.studio_code_writers("add", ["DÍAZ ana", "अनीता"]))["ok"] is True
+    assert (await wt.studio_code_writers("add", ["diaz", "अनीता"]))["ok"] is True
     assert gw.writes[0][2]["writers"][1:] == ["ana@acme.test", "anita@acme.test"]
 
 
-async def test_a_twin_with_an_accent_gives_choices(gw, card) -> None:
-    """Mutation: send the longest word alone -> one card for "Ana Diaz" -> red."""
-    gw.people = [_person("Ana Díaz", "ana1@acme.test"), _person("Ana Diaz", "ana2@acme.test")]
-    out = await wt.studio_code_writers("add", ["ana diaz"])
+async def test_a_full_page_of_a_short_word_never_says_nobody(gw, card) -> None:
+    """Mutation: drop ``cut`` -> "nobody and no group has this name" -> red."""
+    gw.people = [_person(f"De{n}", f"d{n}@acme.test") for n in range(100)] + [_person("De Sil\u200bva", "s@acme.test")]
+    out = await wt.studio_code_writers("add", ["de silva"])
+    assert _said(out) == f"Entry 1: {wt._TOO_MANY}" and card.shown == [] and gw.writes == []
+
+
+@pytest.mark.parametrize("twin", ["Ana Díaz", "Ána Díaz", "Ana Di\u0301az"])
+@pytest.mark.parametrize("words", ["ana diaz", "diaz", "DÍAZ"])
+async def test_a_twin_with_an_accent_gives_choices(gw, card, twin: str, words: str) -> None:
+    gw.people = [_person(twin, "ana1@acme.test"), _person("Ana Diaz", "ana2@acme.test")]
+    out = await wt.studio_code_writers("add", [words])
     assert _said(out) == f"Entry 1: {wt._MANY}" and card.shown == [] and gw.writes == []
     assert "ana1@acme.test" in out["choices"] and "ana2@acme.test" in out["choices"]
 

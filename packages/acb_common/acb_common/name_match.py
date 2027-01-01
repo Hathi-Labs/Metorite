@@ -159,6 +159,23 @@ def words(text: Any) -> list[str]:
     return list(_words(str(text or "")))
 
 
+#: The Latin accents, each as its own character after NFKD. A vowel sign of Hindi is not one.
+ACCENTS = "[\u0300-\u036f]"
+_ACCENTS = re.compile(ACCENTS)
+
+
+def bare_text(text: str) -> str:
+    """*text* in lower case with no Latin accent: "Díaz" gives "diaz". A search by a part of a
+    name compares this on both sides. :func:`bare_sql` is its SQL half."""
+    return _ACCENTS.sub("", unicodedata.normalize("NFKD", text)).lower()
+
+
+def bare_sql(expr: str) -> str:
+    """The SQL of :func:`bare_text` for the column *expr*, which is never text of a caller. The
+    ladder has no ``unaccent``. It needs no index, so use it on the rows of one company."""
+    return f"lower(regexp_replace(normalize({expr}, NFKD), '{ACCENTS}', '', 'g'))"
+
+
 def exact_words(name: str) -> frozenset[str]:
     """The folded words of *name*, for a match of WHOLE words. Case, a Latin accent and a
     format character do not count. It keeps each mark of a script, such as a vowel sign of
@@ -167,7 +184,7 @@ def exact_words(name: str) -> frozenset[str]:
     out = []
     for ch in unicodedata.normalize("NFKD", name.casefold()):
         kind = unicodedata.category(ch)
-        if "\u0300" <= ch <= "\u036f" or kind == "Cf":
+        if kind == "Cf" or _ACCENTS.match(ch):
             continue
         out.append(ch if kind[0] in "LMN" else " ")
     return frozenset("".join(out).casefold().split())

@@ -951,16 +951,20 @@ async def directory(
 
 
 def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
+    from acb_common.name_match import bare_sql, bare_text
     from acb_graph import tenant_session
     from sqlalchemy import text
 
-    like = f"%{q}%" if q else "%"
+    # An accent never hides a person: "diaz" finds "Díaz", and "Díaz" finds "diaz" (task 7520).
+    like = f"%{bare_text(q)}%" if q else "%"
+    shown = bare_sql("COALESCE(display_name, '')")
     with tenant_session(organization_id) as s:
         people = s.execute(
             text(
                 "SELECT email, display_name, avatar_url FROM app_user "
                 "WHERE COALESCE(status, 'active') = 'active' "
-                "  AND (lower(email) LIKE :q OR lower(COALESCE(display_name, '')) LIKE :q) "
+                f"  AND ({bare_sql('email')} LIKE :q "
+                f"       OR {shown} LIKE :q) "
                 "ORDER BY COALESCE(display_name, email) LIMIT 100"
             ),
             {"q": like},
@@ -975,7 +979,7 @@ def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
                 "       (SELECT count(*) FROM org_group_member m WHERE m.group_id = g.id) AS n "
                 "FROM org_group g "
                 "WHERE g.organization_id = CAST(:org AS uuid) "
-                "  AND (lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q) "
+                f"  AND ({bare_sql('g.slug')} LIKE :q OR {bare_sql('g.display_name')} LIKE :q) "
                 "ORDER BY g.display_name LIMIT 50"
             ),
             {"q": like, "org": organization_id},
