@@ -95,6 +95,13 @@ export interface Saved {
 
 export type Group = "company" | "payment" | "defaults" | "format" | "tax";
 /** Each group but the premises. Each loop over the groups reads it, so none forgets one. */
+/** The layouts of a quote. ⚠️ The gateway owns the names (`LAYOUTS` of `document_details.py`). */
+export const LAYOUTS = [
+  { value: "standard", label: "Standard" },
+  { value: "compact", label: "Compact - smaller text and rows, for long quotes" },
+  { value: "spacious", label: "Spacious - larger text, a larger logo and more room" },
+];
+
 const GROUPS: Group[] = ["company", "payment", "defaults", "format", "tax"];
 export const SHOW = "show";
 export const HIDE = "hide";
@@ -153,6 +160,11 @@ export const FIELDS: Record<Group, FieldText[]> = {
     { name: "signatory_name", label: "Name of the signatory", help: "The person who signs your quotes.", wide: true },
   ],
   format: [
+    {
+      name: "layout",
+      label: "Layout of a quote",
+      help: "Each layout prints the same words. Only the sizes and the room change. A new download of an old quote also follows this choice.",
+    },
     { name: "hsn_sac", label: "HSN/SAC column", help: "The tax code of each product." },
     { name: "unit", label: "Unit column", help: "Such as pieces, kilograms or hours." },
     {
@@ -165,7 +177,7 @@ export const FIELDS: Record<Group, FieldText[]> = {
     {
       name: "mode",
       label: "GST on quotes",
-      help: "Each quote then prints the GSTIN that sells. It prints the place of supply when each product has an HSN code of goods and the addresses settle the place. A quote in INR works out the GST when it has all that the tax needs. Else it says \"Tax as applicable\". A quote that has a GST sum keeps it. After a change here, its next download asks for a save or for the next version.",
+      help: "Each quote then prints the GSTIN that sells. It prints the place of supply when each product has an HSN code of goods and the addresses settle the place. A quote in INR works out the GST when it has all that the tax needs. Else it says \"Tax as applicable\". A quote that has a GST sum keeps it. After GST goes off or the selling state changes, its next download asks for a save or for the next version.",
     },
     { name: "seller_gstin", label: "GSTIN that sells", help: "The address of this GSTIN prints at the top of a quote." },
   ],
@@ -377,7 +389,7 @@ export function cleanDoc(doc: DetailsDoc): DetailsDoc {
     company: group("company") as Record<string, string>,
     payment: group("payment") as Record<string, string>,
     defaults: { ...defaults, currency: defaults.currency || "INR" },
-    format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || SHOW])),
+    format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || (k === "layout" ? LAYOUTS[0].value : SHOW)])),
     // With no GST, nobody sells with it, so no old pick stays.
     tax: { mode, seller_gstin: mode === NO_GST ? "" : tax.seller_gstin },
     premises: doc.premises.map(cleanPremises).filter(hasText),

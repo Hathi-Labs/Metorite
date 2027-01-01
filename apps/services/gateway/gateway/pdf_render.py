@@ -1589,8 +1589,30 @@ _QUOTE_NAME_WIDTH = 150.0
 _QUOTE_SIZES = (8.5, 8.0, 7.5, 7.0, 6.5, 6.0)
 #: The longest text of a quote. The longest one of a product name has 2,000.
 _QUOTE_CHARS = 4000
-_QUOTE_KEYS = frozenset({"format", "title", "running", "logo", "seller", "facts", "parties",
-                         "heads", "lines", "totals", "blocks"})
+_QUOTE_KEYS = frozenset({"format", "look", "title", "running", "logo", "seller", "facts",
+                         "parties", "heads", "lines", "totals", "blocks"})
+
+
+@dataclass(frozen=True)
+class _QuoteLook:
+    """The sizes of one layout (OI-6b-2). Each layout draws the same words in the same order
+    with the same code. ⚠️ Add no second drawing function for a layout."""
+
+    #: The size of each text, and of each width that holds a text, against Standard.
+    text: float = 1.0
+    #: The room between two parts and around a row of the table, against Standard.
+    gap: float = 1.0
+    title: float = 20.0
+    #: The most room of the logo, in points.
+    logo: tuple[float, float] = (200.0, 52.0)
+
+
+#: The layouts that an admin picks (``document_details.LAYOUTS``).
+QUOTE_LOOKS = {
+    "standard": _QuoteLook(),
+    "compact": _QuoteLook(text=0.88, gap=0.4, title=16.0, logo=(150.0, 36.0)),
+    "spacious": _QuoteLook(text=1.12, gap=1.8, title=27.0, logo=(260.0, 84.0)),
+}
 #: The large DRAFT mark. It is paler than each line, so the text over it reads well.
 _DRAFT_COLOUR = "#ebeff4"
 #: The room for a letter that stands over or under its line, in points.
@@ -1626,6 +1648,8 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
     """Check the shape and the caps of a quote, and return clean text."""
     if set(layout) - {"logo"} != _QUOTE_KEYS - {"logo"}:
         raise PdfRenderError("The quote does not have its keys.")
+    if not isinstance(layout["look"], str) or layout["look"] not in QUOTE_LOOKS:
+        raise PdfRenderError("The quote names no layout.")
     raw = layout["lines"]
     if not isinstance(raw, list) or len(raw) > MAX_QUOTE_LINES:
         raise PdfRenderError(f"A quote has at most {MAX_QUOTE_LINES} lines.", status=413)
@@ -1638,6 +1662,7 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
         lines.append(_quote_words(
             one, ("kind", *columns) if kind == "item" else ("kind", "text"), "A line"))
     return {
+        "look": layout["look"],
         "title": _record_text(layout["title"], "The title", MAX_RECORD_LABEL_CHARS),
         "running": _record_text(layout["running"], "The title", MAX_RECORD_LABEL_CHARS),
         "seller": _quote_words(layout["seller"], ("name", "text"), "The seller"),
@@ -1682,8 +1707,8 @@ class _QuoteCanvas(_RecordCanvas):
     #: The room of the page number at the foot.
     FOOT = 58.0
 
-    def __init__(self, w: _Writer, running: str) -> None:
-        self.running = running
+    def __init__(self, w: _Writer, running: str, look: _QuoteLook) -> None:
+        self.running, self.look = running, look
         #: What draws the head of the table, while the table runs.
         self.head: Callable[[], None] | None = None
         #: Where the first row of a new page starts.
@@ -1715,6 +1740,15 @@ class _QuoteCanvas(_RecordCanvas):
         box = m.Rect(x1 - wide - 12, 16, x1, 31)
         self.page.draw_rect(box, color=_rgb(self.w.c["fg"]), width=0.8)
         self.text(box.x0 + 6, box.y1 - 4.2, "DRAFT", self.w.c["fg"], bold=True, size=9)
+
+    def words(self, x: float, width: float, text: str, colour: str, size: float = 8.5,
+              **more: bool) -> _Words:
+        """A text in the size of the layout. *size* is the one of Standard."""
+        return _Words(x, width, text, colour, size=size * self.look.text, **more)
+
+    def skip(self, height: float) -> None:
+        """An empty room in the size of the layout."""
+        self.y += height * self.look.gap
 
     def ensure(self, height: float) -> None:
         if self.y + height > self.bottom and self.y > self.top:
@@ -1839,7 +1873,8 @@ def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str
     """The size of the text of the table, and the place and the width of each column. Each
     number gets the room of the longest one, so none wraps and none meets the next."""
     items = [x for x in q["lines"] if x["kind"] == "item"]
-    for size in _QUOTE_SIZES:
+    largest = _QUOTE_SIZES[0] * cv.look.text
+    for size in (largest, *(s for s in _QUOTE_SIZES if s < largest)):
         wide: dict[str, float] = {}
         for key in q["heads"]:
             if key == "name":
@@ -1866,7 +1901,8 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     c, (size, places) = cv.w.c, _quote_columns(cv, q)
 
     def cells(row: dict[str, str], *, bold: bool = False) -> list[_Words]:
-        return [_Words(*places[k], row[k], c["fg"], size=size if k != "name" or bold else 8.5,
+        name = 8.5 * cv.look.text
+        return [_Words(*places[k], row[k], c["fg"], size=size if k != "name" or bold else name,
                        bold=bold, right=k in _QUOTE_RIGHT) for k in q["heads"]]
 
     def head() -> None:
@@ -1879,9 +1915,9 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
                 high = max(high, part)
         cv.y += high + 3
         cv.rule(c["fg"], 0.8)
-        cv.y += 5
+        cv.skip(5)
 
-    cv.y += 10
+    cv.skip(10)
     cv.ensure(70)
     head()
     cv.head = head
@@ -1890,93 +1926,97 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     for line in q["lines"]:
         if line["kind"] == "section":
             # A section never ends a page: it keeps the room of its first line.
-            t = _Words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
+            t = cv.words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
             high = sum(h for h, _ in cv.pieces(t, 700, 700))
             cv.ensure(high + 40)
-            cv.page.draw_rect(cv.m.Rect(cv.MARGIN, cv.y - 3, cv.width - cv.MARGIN, cv.y + high + 3),
+            above = min(3.0, 5 * cv.look.gap)  # never over the line above it
+            cv.page.draw_rect(cv.m.Rect(cv.MARGIN, cv.y - above, cv.width - cv.MARGIN, cv.y + high + 3),
                               color=None, fill=_rgb(c["stripe"]))
             cv.row(t)
-            cv.y += 8
+            cv.y += 3
+            cv.skip(5)
             continue
         if line["kind"] == "note":
-            cv.row(_Words(name_x, wide, line["text"], c["muted"]))
+            cv.row(cv.words(name_x, wide, line["text"], c["muted"]))
         else:
             cv.row(*cells(line))
-        cv.y += 3
+        cv.skip(3)
         cv.rule(c["border"], 0.4)
-        cv.y += 5
+        cv.skip(5)
     cv.head = None
 
 
 def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     """The logo, the seller, the dates and the two addresses."""
-    m, c = cv.MARGIN, cv.w.c
+    m, c, k = cv.MARGIN, cv.w.c, cv.look.text
     right = cv.width - m
     top = cv.y
     if q["logo"]:
         pix = cv.m.Pixmap(q["logo"])
-        scale = min(200.0 / pix.width, 52.0 / pix.height)
+        scale = min(cv.look.logo[0] / pix.width, cv.look.logo[1] / pix.height)
         box = cv.m.Rect(m, top, m + pix.width * scale, top + pix.height * scale)
         cv.page.insert_image(box, stream=q["logo"], keep_proportion=True)
-        cv.y = box.y1 + 10
+        cv.y = box.y1 + 10 * cv.look.gap
     left = cv.y
     # The title sits beside the logo, over the dates.
     cv.y = top
-    cv.row(_Words(right - 220, 220, q["title"], c["fg"], size=20, bold=True, right=True))
+    cv.row(_Words(right - 220, 220, q["title"], c["fg"], size=cv.look.title, bold=True, right=True))
     below = cv.y + 6
     cv.y = left
-    wide = cv.inner - 200  # The dates stand beside it, and the title ends 40 points further in.
-    cv.row(_Words(m, wide - 40, q["seller"]["name"], c["fg"], size=12, bold=True))
+    wide = cv.inner - 200 * k  # The dates stand beside it, and the title ends 40 points further in.
+    cv.row(cv.words(m, wide - 40, q["seller"]["name"], c["fg"], size=12, bold=True))
     cv.y = max(cv.y + 2, below)
-    cv.row(_Words(m, wide, q["seller"]["text"], c["fg"]),
-           _Words(right - 180, 84, "\n".join(f["label"] for f in q["facts"]), c["muted"]),
-           _Words(right - 92, 92, "\n".join(f["value"] for f in q["facts"]), c["fg"], right=True))
-    cv.y += 12
+    labels, values = ("\n".join(f[key] for f in q["facts"]) for key in ("label", "value"))
+    cv.row(cv.words(m, wide, q["seller"]["text"], c["fg"]),
+           cv.words(right - 180 * k, 84 * k, labels, c["muted"]),
+           cv.words(right - 92 * k, 92 * k, values, c["fg"], right=True))
+    cv.skip(12)
     if not q["parties"]:
         return
     cv.rule(c["border"], 0.6)
-    cv.y += 8
+    cv.skip(8)
     half = (cv.inner - 24) / 2
     places = [m + n * (half + 24) for n in range(len(q["parties"]))]
     for key, look in (("title", {"colour": c["muted"], "size": 8}),
                       ("name", {"colour": c["fg"], "size": 9.5, "bold": True}),
                       ("text", {"colour": c["fg"]})):
-        texts = [_Words(x, half, p[key], **look) for x, p in zip(places, q["parties"], strict=True)]
+        texts = [cv.words(x, half, p[key], **look)
+                 for x, p in zip(places, q["parties"], strict=True)]
         if any(t.text for t in texts):
             cv.row(*texts)
-            cv.y += 2
-    cv.y += 4
+            cv.skip(2)
+    cv.skip(4)
 
 
 def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     """The totals, then the terms and the bank."""
-    m, c = cv.MARGIN, cv.w.c
-    x = cv.width - m - 260
-    cv.y += 4
-    cv.ensure(18.0 * len(q["totals"]))
+    m, c, k = cv.MARGIN, cv.w.c, cv.look.text
+    x = cv.width - m - 260 * k
+    cv.skip(4)
+    cv.ensure((12 * k + 6 * cv.look.gap) * len(q["totals"]))
     for total in q["totals"]:
         strong = bool(total["strong"])
         look: dict[str, Any] = {"colour": c["fg"] if strong else c["muted"],
                                 "size": 10.5 if strong else 8.5, "bold": strong}
         if total["value"]:
-            cv.row(_Words(x, 120, total["label"], **look),
-                   _Words(x + 124, 136, total["value"], right=True, **look))
+            cv.row(cv.words(x, 120 * k, total["label"], **look),
+                   cv.words(x + 124 * k, 136 * k, total["value"], right=True, **look))
         else:
-            cv.row(_Words(x, 260, total["label"], right=True, **look))
-        cv.y += 4
+            cv.row(cv.words(x, 260 * k, total["label"], right=True, **look))
+        cv.skip(4)
     for block in q["blocks"]:
-        cv.y += 10
+        cv.skip(10)
         cv.ensure(48)
-        cv.row(_Words(m, cv.inner, block["title"], c["fg"], size=9, bold=True))
-        cv.y += 2
-        cv.row(_Words(m, cv.inner, block["text"], c["fg"]))
+        cv.row(cv.words(m, cv.inner, block["title"], c["fg"], size=9, bold=True))
+        cv.skip(2)
+        cv.row(cv.words(m, cv.inner, block["text"], c["fg"]))
 
 
 def _quote_to_pdf(layout: dict[str, Any]) -> bytes:
     q = _quote_clean(layout)
     w = _Writer()
     try:
-        cv = _QuoteCanvas(w, q["running"])
+        cv = _QuoteCanvas(w, q["running"], QUOTE_LOOKS[q["look"]])
         _quote_head(cv, q)
         _quote_table(cv, q)
         _quote_foot(cv, q)

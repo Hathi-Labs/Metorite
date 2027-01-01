@@ -62,7 +62,7 @@ const DOC: DetailsDoc = {
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
-  format: { hsn_sac: "show", unit: "show", discount: "show" },
+  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
   tax: { mode: "none", seller_gstin: "" },
 };
 const T1 = "2026-12-01T10:00:00+00:00";
@@ -204,6 +204,18 @@ it("one GSTIN needs no pick", async () => {
   await act(async () => named("GST on quotes").press());
   await submit();
   expect(sent.at(-1)!.body.tax).toEqual({ mode: "gst", seller_gstin: "29AAPFU0939F1ZR" });
+});
+
+it("picks a layout of a quote and saves it, and the columns stay", async () => {
+  const compact = { ...DOC, format: { ...DOC.format, layout: "compact" } };
+  await open({ status: 200, body: reply(DOC) }, { status: 200, body: reply(compact, T2) });
+  const control = () => miniDocument.getElementById("details-format-layout")!;
+  expect(control().textContent).toContain("Standard");
+  await act(async () => control().press());
+  await act(async () => { miniDocument.querySelectorAll('[role="option"]').find((o) => o.textContent.startsWith("Compact"))!.press(); });
+  await submit();
+  expect(sent.at(-1)!.body.format).toEqual(compact.format);
+  expect(control().textContent).toContain("Compact");
 });
 
 it("turns a column of a quote off and saves it", async () => {

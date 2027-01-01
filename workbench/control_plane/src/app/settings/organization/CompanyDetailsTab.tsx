@@ -34,6 +34,7 @@ import {
   CHARGE_GST,
   FIELDS,
   HIDE,
+  LAYOUTS,
   LOAD_FAILED,
   NO_GST,
   SHOW,
@@ -373,19 +374,33 @@ function TaxCard({ state, store }: { state: DetailsState; store: DetailsStore })
   );
 }
 
-/** The columns of a quote that an admin can turn off (OI-6b-1, task 7492). */
-function ColumnsCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
+/** The look of a quote: one of three layouts (OI-6b-2, task 7494), and the columns (OI-6b-1, task 7492). */
+function FormatCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
+  const [layout, ...columns] = FIELDS.format;
   return (
     <section aria-labelledby="details-format" className={CARD}>
       <h2 id="details-format" className="text-sm font-semibold text-foreground">
-        Columns of a quote
+        Look of a quote
       </h2>
-      <p className="mt-1 text-xs text-muted-foreground">
+      <div className="mt-3">
+        <Field id="details-format-layout" text={layout} error={state.errors["format.layout"]}>
+          {(props) => (
+            <Choice
+              field={props}
+              label={layout.label}
+              value={state.draft.format.layout}
+              options={LAYOUTS}
+              onChange={(next) => store.setField("format", "layout", next)}
+            />
+          )}
+        </Field>
+      </div>
+      <p className="mt-4 text-xs text-muted-foreground">
         Turn off a column that you do not use. The product, the quantity, the price and the amount always print.
         A new download of an old quote also follows this choice.
       </p>
       <div className="mt-3 flex flex-col divide-y divide-border">
-        {FIELDS.format.map((f) => (
+        {columns.map((f) => (
           <SwitchRow
             key={f.name}
             id={`details-format-${f.name}`}
@@ -630,7 +645,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
         store={store}
       />
       <TaxCard state={state} store={store} />
-      <ColumnsCard state={state} store={store} />
+      <FormatCard state={state} store={store} />
 
       <div className={BAR}>
         {conflict ? (

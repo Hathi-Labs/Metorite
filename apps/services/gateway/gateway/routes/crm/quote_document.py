@@ -15,6 +15,9 @@ the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
 prints while one line has a discount, because the amounts would not add up without it.
 
+**The layout.** ``details["format"]["layout"]`` is one of three (OI-6b-2). It changes sizes
+and room only, so each one prints the same words.
+
 **The seller.** *details* is ``document_details.printable_details``. The text has the
 bank account of the company, so no log line and no JSON answer holds it.
 
@@ -185,6 +188,7 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
              ("Version", str(quote["version"])),
              ("Place of supply", _supply(quote, details)))
     return {
+        "look": details["format"]["layout"],
         "title": "Quotation",
         "running": f"Quotation, version {quote['version']}",
         "logo": logo,

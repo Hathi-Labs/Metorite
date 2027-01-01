@@ -139,9 +139,12 @@ DEFAULTS_FIELDS = (
     FieldSpec("signatory_name", "Name of the signatory", 120),
 )
 SHOW, HIDE = "show", "hide"
-#: The columns of a quote that an admin turns off. The other columns always print.
-#: :func:`_stored` writes the group only when a column is off.
+#: The layouts of a quote. ``pdf_render.QUOTE_LOOKS`` holds the sizes of each one.
+LAYOUTS = ("standard", "compact", "spacious")
+#: The layout of a quote, and the columns that an admin turns off. The other columns always
+#: print. :func:`_stored` writes a layout or a column only when somebody changed it.
 FORMAT_FIELDS = (
+    FieldSpec("layout", "Layout of a quote", 10, picks=LAYOUTS),
     FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),
     FieldSpec("unit", "Unit column", 4, picks=(SHOW, HIDE)),
     FieldSpec("discount", "Discount column", 4, picks=(SHOW, HIDE)),
@@ -507,9 +510,13 @@ async def read_details(db: Any) -> Details:
 
 def _stored(doc: Mapping[str, Any]) -> str:
     """The JSON of the row. It leaves each group of :data:`_LATER` out while it holds
-    the usual values, so an older process can read the row after a rollback."""
+    the usual values, so an older process can read the row after a rollback. The layout
+    came after the columns (OI-6b-2), so the usual one is not in the group either."""
     usual = empty_doc()
-    return json.dumps({k: v for k, v in doc.items() if k not in _LATER or v != usual[k]})
+    kept = {k: v for k, v in doc.items() if k not in _LATER or v != usual[k]}
+    if "format" in kept and kept["format"]["layout"] == LAYOUTS[0]:
+        kept["format"] = {k: v for k, v in kept["format"].items() if k != "layout"}
+    return json.dumps(kept)
 
 
 def _same_time(stored: str | None, expected: datetime) -> bool:

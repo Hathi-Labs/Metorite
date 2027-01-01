@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -20,7 +21,7 @@ from typing import Any
 
 import pymupdf
 import pytest
-from gateway import pdf_render
+from gateway import document_details, pdf_render
 from gateway.document_details import HIDE, empty_doc
 from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
 from gateway.places_data import STATE_NAME
@@ -416,6 +417,75 @@ def test_a_quote_of_too_many_pages_is_a_refusal() -> None:
     with pytest.raises(PdfRenderError) as err:
         _pdf(_quote(*[_note("\n".join("a" * 500)) for _ in range(60)]))
     assert err.value.status == 413
+
+
+# ── The three layouts (OI-6b-2) ─────────────────────────────────────────────
+
+LOOKS = list(pdf_render.QUOTE_LOOKS)
+
+
+def _look(name: str, **company: str) -> dict[str, Any]:
+    details = _details(**company)
+    details["format"]["layout"] = name
+    return details
+
+
+def _plain(doc: pymupdf.Document, skip: str = r"Page \d+ of \d+") -> Counter[str]:
+    """The letters of the lines of a quote, with no break, no head and no foot."""
+    said = re.sub(skip, "", "".join(p.get_text() for p in doc))
+    return Counter(re.sub(r"\s", "", said))
+
+
+def test_the_admin_and_the_page_have_the_same_layouts() -> None:
+    assert tuple(LOOKS) == document_details.LAYOUTS
+    assert document_details.empty_doc()["format"]["layout"] == LOOKS[0]
+
+
+@pytest.mark.parametrize("look", LOOKS)
+@pytest.mark.parametrize("script", ["Printer", *SCRIPTS.values()], ids=["latin", *SCRIPTS])
+@pytest.mark.parametrize("lines", [1, 100])
+def test_each_layout_draws_each_script(look: str, script: str, lines: int) -> None:
+    """Mutation: a size that lets two texts meet, or a page with no mark."""
+    doc = _pdf(_quote(*[_item(f"{script} {n}") for n in range(lines)],
+                      tax=_taxed("CGST", "SGST", rates=_RATES)),
+               _look(look, trade_name=script))
+    _is_clean(doc)
+    for n, page in enumerate(doc, start=1):
+        text = page.get_text()
+        assert text.count("DRAFT") == 2 and f"Page {n} of {doc.page_count}" in text
+        assert ("HSN/SAC" in text) == ("3,470.14" in text), "the head is over each line"
+
+
+def test_each_layout_prints_the_same_words() -> None:
+    """On one page each, so no head or foot comes twice. Mutation: a layout drops a part."""
+    buyer = {"name": "Asha Traders", "address": "12 Mill Road\nCamp", "state_code": "MH",
+             "pin": "411001", "gstin": "29AAGCB7383J1Z4"}
+    quote = _quote(_note("Machines", "section"), *[_item(f"Part {n}") for n in range(4)],
+                   _note("Ships in two boxes."), bill_to=buyer, ship_to=buyer, tax=_taxed("IGST"))
+    docs = [_pdf(quote, _look(look)) for look in LOOKS]
+    assert [d.page_count for d in docs] == [1, 1, 1]
+    assert _plain(docs[0]) == _plain(docs[1]) == _plain(docs[2])
+
+
+def test_the_layouts_differ_in_size() -> None:
+    quote = _quote(*[_item(f"Part {n}") for n in range(100)])
+    standard, compact, spacious = (_pdf(quote, _look(look)).page_count for look in LOOKS)
+    assert compact < standard < spacious
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_numbers_that_fit_in_standard_fit_in_each_layout(look: str) -> None:
+    """Mutation: the smallest size of the numbers grows with the layout."""
+    wide = {"price": "9" * 16 + ".99", "amount": "9" * 19 + ".99", "qty": "9" * 9 + ".999"}
+    _is_clean(_pdf(_quote(_item("Part", **wide)), _look(look)))
+
+
+@pytest.mark.parametrize("look", ["", "tall", None, 1, ["compact"]])
+def test_an_unknown_layout_draws_nothing(look: Any) -> None:
+    source = json.loads(quote_source(quote_document.quote_layout(_quote(), _details(), None)))
+    with pytest.raises(PdfRenderError) as err:
+        document_to_pdf(json.dumps({**source, "look": look}))
+    assert err.value.status == 422
 
 
 # ── The letters ─────────────────────────────────────────────────────────────

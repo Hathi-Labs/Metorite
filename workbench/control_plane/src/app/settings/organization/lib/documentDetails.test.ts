@@ -19,6 +19,7 @@ import {
   FIELDS,
   FIX_FIELDS,
   FORM_CLOSED,
+  LAYOUTS,
   NOT_A_NUMBER,
   NO_RIGHT,
   SAVE_FAILED,
@@ -45,7 +46,7 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
-  format: { hsn_sac: "show", unit: "show", discount: "show" },
+  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
   tax: { mode: "none", seller_gstin: "" },
   ...over,
 });
@@ -93,6 +94,12 @@ const ok = (details = doc(), at = T1): Reply => ({ status: 200, body: answer(det
 const refusal = (status: number, code: string, more: object = {}): Reply => ({
   status,
   body: { detail: { code, message: "words of the gateway", ...more } },
+});
+
+it("offers the layouts of the gateway, in its order", () => {
+  const code = readFileSync(`${process.cwd()}/../../apps/services/gateway/gateway/document_details.py`, "utf8");
+  const names = code.match(/^LAYOUTS = \(([^)]+)\)/m)![1].match(/"(\w+)"/g)!.map((n) => n.slice(1, -1));
+  expect(LAYOUTS.map((l) => l.value)).toEqual(names);
 });
 
 describe("the columns of a quote", () => {
@@ -432,7 +439,7 @@ describe("a 412 on the own save of this page", () => {
       premises: [],
       payment: empty("payment"),
       defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
-      format: { hsn_sac: "show", unit: "show", discount: "show" },
+      format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
       tax: { mode: "none", seller_gstin: "" },
       ...over,
     });

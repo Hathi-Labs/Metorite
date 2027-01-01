@@ -23,6 +23,13 @@
       "clean": ""
     },
     {
+      "name": "an empty layout is the standard one",
+      "group": "format",
+      "field": "layout",
+      "raw": " ",
+      "clean": "standard"
+    },
+    {
       "name": "an empty column shows",
       "group": "format",
       "field": "unit",

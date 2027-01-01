@@ -284,7 +284,7 @@ def test_a_stored_value_with_a_missing_field_reads_it_as_empty() -> None:
 
 
 def test_a_column_shows_until_an_admin_turns_it_off() -> None:
-    shown = {"hsn_sac": "show", "unit": "show", "discount": "show"}
+    shown = {"layout": "standard", "hsn_sac": "show", "unit": "show", "discount": "show"}
     assert store.empty_doc()["format"] == shown
     row = SimpleNamespace(value={"format": {"unit": "hide"}}, updated_by="a@b.c",
                           updated_at=datetime.now(UTC))
@@ -367,6 +367,19 @@ def test_the_row_holds_the_columns_only_when_one_is_off(api: Any) -> None:
     assert api.client.get(PATH).json()["details"]["format"]["unit"] == "hide"
     back = _put(api, _doc(), off.json()["updated_at"])
     assert back.json()["changed"] and "format" not in api.db.row.value
+
+
+def test_the_row_holds_the_layout_only_when_it_is_not_the_usual_one(api: Any) -> None:
+    """A process before OI-6b-2 refuses the field. Mutation: write the usual one too."""
+    first = _put(api, _doc(format={"layout": "compact"}))
+    assert first.status_code == 200 and api.db.row.value["format"]["layout"] == "compact"
+    assert api.client.get(PATH).json()["details"]["format"]["layout"] == "compact"
+    back = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert back.json()["changed"] and "layout" not in api.db.row.value["format"]
+    assert api.client.get(PATH).json()["details"]["format"]["layout"] == "standard"
+    assert [(p.field, p.label) for p in _problems(_doc(format={"layout": "tall"})).values()] == [
+        ("format.layout", "Layout of a quote")]
+    assert _put(api, _doc(format={"layout": "tall"}), back.json()["updated_at"]).status_code == 422
 
 
 def test_the_changed_fields_are_names_only() -> None:
