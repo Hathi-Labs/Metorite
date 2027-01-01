@@ -48,17 +48,21 @@ agent-whatsapp-assistant.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
 import os
 import re
+import unicodedata
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
 import httpx
 from acb_common import form_module_plan, get_logger, get_settings
@@ -74,8 +78,10 @@ from acb_common.card_body import (
     one_line,
     unseen_escaped,
 )
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
+from acb_common.today import DEFAULT_ZONE
 from acb_common.tool_refusals import (
     GatewayRefusal,
     data,
@@ -414,7 +420,7 @@ def _is_listed_write(method: str, path: Any, kwargs: dict[str, Any]) -> bool:
 #: record that a provider owns (WS-53 CRM-Z6, Mirror mode).
 _MIRROR_CODES: frozenset[str] = frozenset({
     "mirrored_record", "mirror_mode_create", "mirror_mode_settings",
-    "mirror_mode_legacy_import",
+    "mirror_mode_legacy_import", "mirror_mode_quote",
 })
 
 _MIRROR_ADVICE = (
@@ -542,7 +548,7 @@ async def _request(
     async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             resp = await client.request(
-                verb, f"{_gateway_url()}{path}", headers=headers, **kwargs
+                verb, f"{_gateway_url()}{gateway_path(path)}", headers=headers, **kwargs
             )
         finally:
             if verb != "GET" and path.startswith(_RULE_WRITES):
@@ -10367,6 +10373,7 @@ _DEFAULT_RECORD_NAMES: dict[str, tuple[str, str]] = {
 _COUNT_WORDS: dict[str, str] = {
     "leads": "Leads", "contacts": "Contacts", "organizations": "Companies",
     "deals": "Deals", "activities": "Activities", "module_records": "Records of other modules",
+    "quotes": "Quotes",
 }
 
 #: The longest record name that the route takes (``settings.LABEL_MAX``).
@@ -13769,6 +13776,503 @@ async def crm_change_price(product: str, price_id: str, amount: str = "",
             f"from {done.get('valid_from')} (id={done.get('id')}).")
 
 
+# ── CRX 10g-4 (task 7297): a draft quote of a deal ──────────────────────────
+#
+# Two tools in the dark pack ``crm-quotes`` (CRM_QUOTES_ORGS), on the two routes of
+# ``routes/crm/quotes.py``. The make tool takes a product and a quantity. It has no
+# parameter for a price, a tax or a sum. The CRM looks up each price and adds up:
+# the card shows the draft of a ``dry_run``, and the write carries the ``seen`` of it.
+# A draft that is another one by then is 409 ``quote_not_as_shown``, and nothing is
+# made. The text of a deal, a company or a product is data.
+
+#: The one answer for a deal in the Recycle bin, a deal of another company and an id
+#: of nothing. It repeats no word of the request.
+_NO_QUOTE_DEAL = "The deal was not found in your CRM."
+_QUOTES_OFF = "Quotes are not on for this organization."
+_QUOTE_NOTHING = "No quote was made."
+_QUOTE_NOTE = "You approve a draft quote. Nothing goes to a customer."
+_QUOTE_ITEM_KEYS = {"product", "quantity"}
+_QUOTE_QTY_RE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,3})?", re.ASCII)
+#: The most matches that one question lists, and the pages of 100 products that a
+#: search by name reads. The catalog searches the SKU only.
+_QUOTE_MATCHES = 10
+_QUOTE_CATALOG_PAGES = 5
+#: The pages of 100 deals that a search by name reads.
+_QUOTE_DEAL_PAGES = 5
+#: The most lines of one request, and the most characters of a name on the card. The
+#: screen draws a name of more than 200 characters without its weight.
+_QUOTE_ITEMS = 100
+_QUOTE_NAME = 120
+_EMOJI_SELECTOR = chr(0xFE0F)
+_QUOTE_JOINERS = frozenset((chr(0x200C), chr(0x200D), _EMOJI_SELECTOR))
+#: The first word of the Unicode name of each letter that a joiner shapes.
+_JOINER_SCRIPTS = frozenset((
+    "ARABIC", "SYRIAC", "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
+    "TELUGU", "KANNADA", "MALAYALAM", "SINHALA", "KHMER", "MYANMAR", "MONGOLIAN"))
+#: The escape of :func:`_quote_seen` in a name that an answer gave.
+_QUOTE_ESCAPE = re.compile(r"\\u([0-9a-f]{4})|\\U([0-9a-f]{8})")
+#: The namespace of the ``idem_key`` of a request.
+_QUOTE_KEYS = UUID("5b0b1b9e-7297-4c1e-9d0a-6f1f6a7c10a4")
+
+_QUOTE_MOVED = (
+    "A price, a day or the deal changed while the card waited, so the numbers of the card "
+    f"are old. {_QUOTE_NOTHING} Tell the member. Call this again only when the member "
+    "wants to see the new numbers."
+)
+_QUOTE_UNSURE = (
+    "The CRM gave no clear answer, so the draft quote may be on the deal already. Read the "
+    "quotes of the deal first. The same request again never makes a second quote."
+)
+
+
+def _quote_seen(value: Any, most: int = 0) -> str:
+    """A value of a customer or a product, for a card or an answer: fenced, on one line,
+    and with each character that a person cannot see as its escape. A direction mark in
+    a name turns the digits after it, so a price can read as another one.
+
+    A joiner of a real word and the selector of an emoji stay (:func:`_quote_joins`).
+    With *most*, a longer value ends in "…". A cut never ends in a joiner."""
+    from acb_skills.hidden_text import find_hidden
+
+    text = data(value)[1:-1]
+    hidden = {at - 1 for at, _ in find_hidden(text, strict=True)}
+    parts: list[str] = []
+    size = 0
+    for i, ch in enumerate(text):
+        parts.append(ch if i not in hidden and _quote_joins(text, i) else unseen_escaped(ch))
+        size += len(parts[-1])
+        if most and size > most:
+            while size > most - 1 or (parts and parts[-1] in _QUOTE_JOINERS):
+                size -= len(parts.pop())
+            parts.append("…")
+            break
+    return f"«{''.join(parts)}»"
+
+
+def _quote_unescaped(name: str) -> str:
+    """*name* with each escape of :func:`_quote_seen` read back, once. An escape of a
+    control character or of half a pair stays as text, because no search takes one."""
+    def char(found: re.Match[str]) -> str:
+        code = int(found[1] or found[2], 16)
+        ch = chr(code) if code <= 0x10FFFF else ""
+        return ch if ch and unicodedata.category(ch) not in ("Cc", "Cs") else found[0]
+
+    return " ".join(_QUOTE_ESCAPE.sub(char, name).split())
+
+
+def _quote_joins(text: str, i: int) -> bool:
+    """True when *text[i]* is a joiner between two letters of a script that uses one, or
+    in an emoji. ``hidden_text`` owns where a joiner can stand. This adds what stands
+    beside it: never a digit, a Latin letter or a letter of another script."""
+    if text[i] not in _QUOTE_JOINERS:
+        return False
+    # The selector of an emoji can stand between the emoji and its joiner. After any other
+    # character the selector is escaped, and so is the joiner.
+    before = text[i - 2] if text[i - 1] == _EMOJI_SELECTOR else text[i - 1]
+    beside = [before] if text[i] == _EMOJI_SELECTOR else [before, *text[i + 1:i + 2]]
+    kinds = {_joiner_kind(ch) for ch in beside if not (ch.isspace() or ch.isascii())}
+    return len(kinds) == 1 and None not in kinds and (
+        text[i] != _EMOJI_SELECTOR or kinds == {"emoji"})
+
+
+def _joiner_kind(ch: str) -> str | None:
+    """The script of a letter that takes a joiner, ``emoji``, or None."""
+    kind = unicodedata.category(ch)
+    if kind in ("So", "Sk"):
+        return "emoji"
+    script = unicodedata.name(ch, "").split(" ")[0]
+    return script if kind[0] in "LM" and script in _JOINER_SCRIPTS else None
+
+
+def _quote_day(value: Any) -> str:
+    """A day of the CRM as the screen writes it: 31 Dec 2026."""
+    return date.fromisoformat(str(value)).strftime("%d %b %Y").lstrip("0")
+
+
+def _quote_refusal(refused: GatewayRefusal, nothing: str) -> str:
+    """The words of a refused quote route, and *nothing* for what did not happen. A
+    refusal of another kind raises."""
+    if isinstance(refused, _MirrorBlocked):
+        return _mirror_message(refused)
+    if refused.status == 404:
+        gone = "deal not found" in str(refused).casefold()
+        return f"{_NO_QUOTE_DEAL if gone else _QUOTES_OFF} {nothing}".strip()
+    if "quote_not_as_shown" in str(refused):
+        return _QUOTE_MOVED
+    if refused.status in (409, 422):
+        said = f" The CRM said: {_quote_seen(refused.detail)}." if refused.detail else ""
+        return f"{nothing}{said}".strip()
+    raise refused
+
+
+def _quote_money(currency: Any, amount: Any) -> str:
+    """An amount of the CRM as text. It adds and rounds nothing."""
+    return f"{unseen_escaped(str(currency))} {Decimal(str(amount)):,.2f}"
+
+
+def _pick_one(head: str, rows: list[str], count: int) -> str:
+    """The question for a name that fits several rows. It never picks one."""
+    more = count - len(rows)
+    return "\n".join([f"{head} Ask the member which one, and never pick one yourself:", *rows,
+                      *([f"- {more} more. Ask for more of the name."] if more > 0 else [])])
+
+
+async def _quote_deal(deal: str) -> tuple[dict[str, Any] | None, str]:
+    """The deal that *deal* names, by its id or by its whole name, or the words."""
+    wanted = " ".join(str(deal or "").split())
+    if not wanted:
+        return None, "Which deal is meant? Give its name or its id."
+    ident = wanted.removeprefix("deal:")
+    if _is_uuid(ident):
+        record = _record_uuid(ident)
+        try:
+            row = await _get(f"/crm/deals/{record}")
+        except GatewayRefusal as refused:
+            if refused.status != 404:
+                raise
+            return None, _NO_QUOTE_DEAL
+        return (row, "") if isinstance(row, dict) and row.get("id") else (None, _NO_QUOTE_DEAL)
+    exact, near, count = await _quote_deals(wanted)
+    # An answer writes a hidden mark as its escape. The name of that answer finds the deal.
+    raw = _quote_unescaped(wanted)
+    if not exact and raw not in ("", wanted):
+        again = await _quote_deals(raw)
+        if again[0] or not near:
+            wanted, (exact, near, count) = raw, again
+    same = _matches_by_name(exact, "name", wanted)
+    if len(same) == 1 and count == len(exact):
+        return same[0], ""
+    if len(same) == 1:
+        head = f"One deal has that name, but only {len(exact)} of {count} matches were read."
+    elif same:
+        head = f"{len(same)} deals have that name."
+    elif count > len(exact) > 0:
+        head = f"Only {len(exact)} of {count} matches were read, and none of those has that name."
+    else:
+        head = "No deal has exactly that name."
+    # The exact names come first, so the list never cuts one off.
+    found = [*same, *(r for r in exact if r not in same)] or near
+    if not found:
+        return None, _NO_QUOTE_DEAL
+    shown = [f"- {_quote_seen(r.get('name'))}"
+             + (f" of {_quote_seen(r.get('organization_name'))}" if r.get("organization_name") else "")
+             + f" (id={r.get('id')})" for n, r in enumerate(found) if n < _QUOTE_MATCHES]
+    return None, _pick_one(head, shown, count if exact else len(near))
+
+
+async def _quote_deals(wanted: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """The deals that hold the words *wanted*, the near spellings, and the count of the
+    first ones. The search also reads the company, so one name can have many matches."""
+    exact: dict[str, dict[str, Any]] = {}
+    near: list[dict[str, Any]] = []
+    count = 0
+    for page in range(1, _QUOTE_DEAL_PAGES + 1):
+        got = await _get("/crm/deals", {"q": wanted, "near": "also", "page_size": 100,
+                                        "page": page})
+        got = got if isinstance(got, dict) else {}
+        rows = _rows_of(got.get("rows"))
+        near.extend(r for r in rows if r.get("near") is True)
+        exact.update({str(r.get("id")): r for r in rows if r.get("near") is not True})
+        count = max(_int(got.get("total")), len(exact))
+        if not rows or len(exact) >= count:
+            break
+    return list(exact.values()), near, count
+
+
+async def _quote_catalog() -> tuple[list[dict[str, Any]], bool]:
+    """The first products of the catalog, and True when that is all of them."""
+    rows: list[dict[str, Any]] = []
+    for page in range(_QUOTE_CATALOG_PAGES):
+        got = await _get("/crm/products", {"limit": 100, "offset": page * 100})
+        part = _rows_of((got if isinstance(got, dict) else {}).get("products"))
+        rows.extend(part)
+        if len(part) < 100:
+            return rows, True
+    return rows, False
+
+
+async def _quote_product(product: str, held: list[Any]) -> tuple[str, str]:
+    """The id of the product that *product* names, by its id, its whole SKU or its whole
+    name, or the words. *held* keeps the catalog for the next line of the request."""
+    wanted = " ".join(str(product or "").split())
+    if not wanted:
+        return "", "Which product is meant? Give its SKU or its name."
+    if _is_uuid(wanted):
+        return wanted.lower(), ""
+    got = await _get("/crm/products", {"q": wanted, "limit": _PRODUCT_PAGE})
+    rows = _rows_of((got if isinstance(got, dict) else {}).get("products"))
+    # Two SKUs of one company can differ in the case only.
+    same = ([r for r in rows if r.get("sku") == wanted]
+            or _matches_by_name(rows, "sku", wanted))
+    if len(same) == 1 and (same[0].get("sku") == wanted or len(rows) < _PRODUCT_PAGE):
+        return str(same[0].get("id")), ""
+    if not held:
+        held.append(await _quote_catalog())
+    every, whole = held[0]
+    named = _matches_by_name(every, "name", wanted)
+    if not same and whole and len(named) == 1:
+        return str(named[0].get("id")), ""
+    words = wanted.casefold().split()
+    found = same or named or rows or [
+        r for r in every
+        if all(w in f"{r.get('sku')} {r.get('name')}".casefold() for w in words)]
+    if not found:
+        return "", (f"No product has the SKU or the name {_quote_seen(wanted)}."
+                    + ("" if whole else " The search by name read the first "
+                       f"{len(every)} products only, so ask for the SKU."))
+    shown = [f"- {_quote_seen(r.get('sku'))} · {_quote_seen(r.get('name'))} (id={r.get('id')})"
+             for n, r in enumerate(found) if n < _QUOTE_MATCHES]
+    return "", _pick_one(f"No single product is {_quote_seen(wanted)}.", shown, len(found))
+
+
+async def _quote_items(items: Any) -> tuple[list[dict[str, Any]], str]:
+    """The lines of the request, each with a product id and a quantity, or the words. One
+    answer names each line that is not clear."""
+    if not isinstance(items, list) or not items:
+        return [], "Which products, and how many of each? Ask the member."
+    lines: list[dict[str, Any]] = []
+    unclear: list[str] = []
+    for item in items:
+        extra = set(item) - _QUOTE_ITEM_KEYS if isinstance(item, dict) else {"text"}
+        if extra:
+            return [], ("Each item is a product and a quantity, and nothing else. The CRM sets "
+                        "each price from the price of today, and it works out each sum. Tell the "
+                        "member to change a price in Products, or a discount on the quote.")
+    held: list[Any] = []
+    for n, item in enumerate(items, 1):
+        raw = item.get("quantity")
+        qty = "" if isinstance(raw, bool) else " ".join(str(raw or "").split())
+        if not _QUOTE_QTY_RE.fullmatch(qty) or not Decimal(qty):
+            unclear.append(f"Line {n}: how many? A quantity is a number above 0 with at most "
+                           "three decimals, and no other word.")
+        ident, words = await _quote_product(str(item.get("product") or ""), held)
+        if words:
+            unclear.append(f"Line {n}: {words}")
+        if not unclear:
+            lines.append({"kind": "item", "product_id": ident,
+                          "qty": f"{Decimal(qty).normalize():f}"})
+    return ([], "\n".join(unclear)) if unclear else (lines, "")
+
+
+def _quote_key(deal: str, currency: str, lines: list[dict[str, Any]]) -> str:
+    """The ``idem_key`` of a request: the same deal, currency and lines in the same chat
+    give the same key. So a second press, a retry and a replay of the chat find the quote
+    that is there. With no chat to name, each call has a key of its own. Then only the
+    two tries of one call share a quote, and a second request makes a second one."""
+    try:
+        from orchestrator.executor import resolve_relay_thread_id
+
+        chat = str(resolve_relay_thread_id() or "")
+    except Exception:
+        chat = ""
+    if not chat:
+        return str(uuid4())
+    return str(uuid5(_QUOTE_KEYS, json.dumps([chat, deal, currency, lines], sort_keys=True)))
+
+
+async def _member_day() -> str:
+    """The local day of the member, as the deal screen sends it. The server knows UTC."""
+    try:
+        from orchestrator.executor import member_zone
+
+        # The read of a zone can ask the database, so it runs in a thread.
+        zone = ZoneInfo(await asyncio.to_thread(member_zone))
+    except Exception:
+        zone = ZoneInfo(DEFAULT_ZONE)
+    return datetime.now(zone).date().isoformat()
+
+
+async def _quote_look(record: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The draft that this create makes, and the quote that it made already. The route
+    writes no quote for it."""
+    return await _post(f"/crm/deals/{record}/quotes", {**body, "dry_run": True})
+
+
+async def _send_quote(record: str, body: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Send the create, and once more after no clear answer. The key of the body makes
+    the second one safe. The words say whose quote it is: ``new`` is of this call. ``old``
+    was there before. ``again`` is the answer of the second try, so the first try or an
+    older request made it. None: still no clear answer."""
+    for old in ("old", "again"):
+        try:
+            answer = await _request("POST", f"/crm/deals/{record}/quotes", json=body)
+            made = answer.json()
+        except GatewayRefusal as refused:
+            if (refused.status or 0) < 500:
+                raise
+        except (httpx.HTTPError, ValueError):
+            pass
+        else:
+            if isinstance(made, dict) and made.get("id"):
+                return made, "new" if answer.status_code == 201 else old
+    return None, ""
+
+
+def _as_shown(made: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """True when the quote *made* holds each value of the draft that the card showed."""
+    lines, shown = _rows_of(made.get("lines")), _rows_of(draft.get("lines"))
+    return (all(made.get(k) == v for k, v in draft.items() if k not in ("deal", "seen", "lines"))
+            and len(lines) == len(shown)
+            and all(got.get(k) == v for got, x in zip(lines, shown, strict=True)
+                    for k, v in x.items()))
+
+
+def _quote_state(row: dict[str, Any]) -> str:
+    """The subtotal of a quote, or why it has none."""
+    if row.get("subtotal") is not None:
+        return f"subtotal {_quote_money(row.get('currency'), row['subtotal'])}"
+    if _quote_fixed(row):
+        return ("no product, so no subtotal" if row.get("state") == "empty"
+                else "a product has no price, so no subtotal")
+    return ("no product yet, so no subtotal" if row.get("state") == "empty"
+            else "a product needs a price, so no subtotal yet")
+
+
+def _quote_fixed(row: dict[str, Any]) -> str:
+    """Why nobody can change this quote now, or an empty text for a draft."""
+    newer = row.get("replaced_by")
+    why = [*(["downloaded"] if row.get("issued_at") else []),
+           *([f"replaced by version {newer.get('version')}"] if isinstance(newer, dict) else [])]
+    return " and ".join(why)
+
+
+def _quote_row(row: dict[str, Any]) -> str:
+    """One quote in words. ⚠️ Only a quote that a member can still change is "a draft"."""
+    fixed = _quote_fixed(row)
+    what = f"{fixed}, so it does not change now" if fixed else "a draft"
+    until = f", valid until {_quote_day(row['valid_until'])}" if row.get("valid_until") else ""
+    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, {what}{until}: "
+            f"{_quote_state(row)}")
+
+
+def _quote_line(line: dict[str, Any], currency: str) -> str:
+    """One line of the card. The names come first, in marks, and the numbers of the CRM
+    after them, each with its word. The total is last, so no name can stand in for it."""
+    name, sku, unit = (_quote_seen(line.get(k), _QUOTE_NAME) for k in ("name", "sku", "unit"))
+    head = f"{name} (SKU {sku}) · quantity {line.get('qty')}" + (f" {unit}" if line.get("unit") else "")
+    if line.get("needs_price"):
+        return f"{head} · needs a price"
+    return (f"{head} · price {_quote_money(currency, line.get('price'))}"
+            f" · total {_quote_money(currency, line.get('amount'))}")
+
+
+def _no_price_lines(lines: list[dict[str, Any]]) -> str:
+    return ", ".join(str(n) for n, x in enumerate(lines, 1) if x.get("needs_price"))
+
+
+async def _deal_quotes(record: str) -> list[dict[str, Any]]:
+    got = await _get(f"/crm/deals/{record}/quotes")
+    return _rows_of((got if isinstance(got, dict) else {}).get("quotes"))
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_deal_quotes(deal: str) -> str:
+    """Read the quotes of one deal: if it has one, and the version, the day,
+    the state and the subtotal of each.
+
+    ``deal`` is the whole name of the deal, or its id."""
+    row, words = await _quote_deal(deal)
+    if row is None:
+        return words
+    record = _record_uuid(str(row.get("id")))
+    try:
+        quotes = await _deal_quotes(record)
+    except GatewayRefusal as refused:
+        return _quote_refusal(refused, "")
+    who = _quote_seen(row.get("name"))
+    if not quotes:
+        return f"The deal {who} has no quote."
+    count = "1 quote" if len(quotes) == 1 else f"{len(quotes)} quotes, the newest first"
+    return "\n".join([f"The deal {who} has {count}.",
+                      *(f"- {_quote_row(q)} (id={q.get('id')})" for q in quotes)])
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str = "") -> str:
+    """Make a draft quote on one deal. The person you act for approves it on a
+    card first, with the prices of the CRM. A held chat does not offer this
+    tool. Nothing goes to a customer.
+
+    ``deal`` is the whole name of the deal, or its id. ``items`` is a list of
+    {"product": the SKU, the whole name or the id, "quantity": a number}. The
+    CRM sets each price and each sum, so an item holds no price, tax,
+    discount or total. ``currency`` is INR, USD, EUR, GBP or AED, and the
+    currency of the deal with none. The same request in this chat gives the
+    same quote."""
+    if isinstance(items, list) and len(items) > _QUOTE_ITEMS:
+        return (f"One request takes at most {_QUOTE_ITEMS} lines. Ask for fewer products, or tell "
+                f"the member to make the quote on the deal.\n{_QUOTE_NOTHING}")
+    row, words = await _quote_deal(deal)
+    if row is None:
+        return f"{words}\n{_QUOTE_NOTHING}"
+    record = _record_uuid(str(row.get("id")))
+    try:
+        lines, words = await _quote_items(items)
+        if words:
+            return f"{words}\n{_QUOTE_NOTHING}"
+        cur = (" ".join(str(currency or "").split()) or str(row.get("currency") or "INR")).upper()
+        body: dict[str, Any] = {"idem_key": _quote_key(record, cur, lines), "currency": cur,
+                                "quote_date": await _member_day(), "lines": lines}
+        held = await _deal_quotes(record)
+        look = await _quote_look(record, body)
+    except GatewayRefusal as refused:
+        return _quote_refusal(refused, _QUOTE_NOTHING)
+    who = _quote_seen(row.get("name"))
+    if look.get("made"):
+        return (f"This request made a quote on {who} already, so nothing new was made. "
+                f"It is {_quote_row(look['made'])} (id={look['made'].get('id')}). The member "
+                "adds another one like it on the deal.")
+    draft = look["draft"]
+    who = _quote_seen(draft["deal"].get("name"))
+    rows, cur = _rows_of(draft.get("lines")), str(draft.get("currency"))
+    missing = _no_price_lines(rows)
+    total = (_quote_money(cur, draft["subtotal"]) if draft.get("subtotal") is not None
+             else f"none yet, because a product needs a price (line {missing})")
+    card: dict[str, Any] = {
+        "deal": _quote_seen(draft["deal"].get("name"), _QUOTE_NAME),
+        "company": _quote_seen(draft["deal"].get("company") or "none", _QUOTE_NAME),
+        **{f"line {n}": _quote_line(x, cur) for n, x in enumerate(rows, 1)},
+        "subtotal": total, "tax": "as applicable, not in this subtotal",
+        "quote day": _quote_day(draft.get("quote_date")),
+        **({"valid until": _quote_day(draft["valid_until"])} if draft.get("valid_until") else {}),
+        "quotes on this deal": (f"{len(held)} now. The newest is {_quote_row(held[0])}"
+                                if held else "none yet"),
+        "what changes": "The CRM keeps a new draft quote on this deal, with these prices.",
+    }
+    try:
+        context = await _held_fields_block(card, note=_QUOTE_NOTE)
+    except CardWontFit:
+        return ("This quote is too long for one card, and the member must see each line. Ask the "
+                f"member to make it on the deal, or ask for fewer products. {_QUOTE_NOTHING}")
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True, fenced=True,
+        # The card cuts a title at 120 characters.
+        title=f"Make a draft quote for {_quote_seen(draft['deal'].get('name'), 80)}?",
+        detail=(f"Draft quote in {cur} · a product needs a price" if missing else f"{total} · draft quote"),
+        context=context,
+    )
+    if not answer:
+        return _not_written(answer, unchanged=_QUOTE_NOTHING)
+    try:
+        made, whose = await _send_quote(record, {**body, "seen": draft["seen"]})
+    except GatewayRefusal as refused:
+        return _quote_refusal(refused, _QUOTE_NOTHING)
+    if made is None:
+        return _QUOTE_UNSURE
+    if whose != "new":
+        there = (f"The deal {who} had a quote of this request already, so nothing new was made."
+                 if whose == "old" else f"The quote of this request is on {who}.")
+        alike = ("It is the quote of the card." if _as_shown(made, draft) else
+                 "It is NOT the quote of the card: a price, a day, an address or a line is different. "
+                 "Tell the member, with the subtotal of this quote.")
+        return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."
+    tail = (f" Line {missing} needs a price, which a member adds in Products." if missing else "")
+    return (f"Made a draft on {who}: {_quote_row(made)} (id={made.get('id')}).{tail} It has no "
+            "address yet, and the member adds one on the deal. Nothing went to a customer.")
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -13905,6 +14409,10 @@ _TOOLS = [
     crm_list_prices,
     crm_add_price,
     crm_change_price,
+    # CRX 10g-4 (task 7297): the quotes of a deal, in the dark pack `crm-quotes`. One
+    # read, and one write on one card. A held chat drops the write.
+    crm_deal_quotes,
+    crm_make_quote,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,

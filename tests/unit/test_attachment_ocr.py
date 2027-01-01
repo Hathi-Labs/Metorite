@@ -424,7 +424,7 @@ class TestThePageCap:
         answers inside the wait of read_email_attachment, with 5 s left for
         the query, Redis and the reply."""
         src = (REPO / "apps/agents/agent-email-assistant/agents.py").read_text(encoding="utf-8")
-        found = re.search(r'/email/attachments/\{aid\}/text", timeout=([0-9.]+)', src)
+        found = re.search(r'/email/attachments/\{path_id\(aid\)\}/text", timeout=([0-9.]+)', src)
         assert found, "read_email_attachment no longer names its wait for the text route"
         wait = float(found.group(1))
         assert wait - 5 >= route.TEXT_ROUTE_BUDGET_S, (route.TEXT_ROUTE_BUDGET_S, wait)
@@ -1578,6 +1578,8 @@ CALLERS: dict[tuple[str, str, str], tuple[bool, str]] = {
         (True, "the file text job: a run of 200 s, and a parse starts with 60 s or more (MIQ-2)"),
     ("apps/services/gateway/gateway/table_preview.py", "text_response", "parse_bounded"):
         (False, "the viewer text preview of an OpenDocument text (FV-4): never a scan"),
+    ("packages/acb_skills/acb_skills/attachment_tools.py", "chat_text_bounded", "parse_bounded"):
+        (False, "the viewer text preview of a chat file up to 50 MB (task 7362): never a scan"),
     ("packages/acb_skills/acb_skills/team_chat_tools.py", "_open", "parse_bounded"):
         (True, "the chat tool open_team_chat_file: a tool call with no budget (FILES-3b)"),
 }

@@ -10,7 +10,7 @@
  * day of its sign-in, and every row is offered.
  */
 
-import { agentHost, type AgentConnection, type AgentPlace } from "@/app/integrations/lib/agents";
+import { agentHost, type AgentConnection, type AgentPlace, type PlaceLeft } from "@/app/integrations/lib/agents";
 
 /** What a screen prints for one place. */
 export interface PlaceView {
@@ -61,6 +61,62 @@ export function offeredPlaces(rows: readonly AgentConnection[] | null | undefine
     return a.index - b.index;
   });
   return ranked.map((entry) => entry.row);
+}
+
+/* ── Ready places (FORGE-READY, `metorite_forge.md` §21.6) ───────────────── */
+
+/**
+ * The ONE test of the ready mode: the server sends the key `ready` only while
+ * `FORGE_READY_ORGS` holds the organization. With the key absent, each screen
+ * reads as before.
+ */
+export function readyMode(rows: readonly AgentConnection[] | null | undefined): boolean {
+  return (rows ?? []).some((row) => typeof row.place?.ready === "boolean");
+}
+
+/** The rows that a member may pick: in the ready mode only the ready ones, else each row. */
+export function pickableRows(rows: readonly AgentConnection[]): AgentConnection[] {
+  return readyMode(rows) ? rows.filter((row) => row.place?.ready === true) : [...rows];
+}
+
+/** One known computer where no agent can start now. The words are the server's. */
+export interface NotReadyPlace extends PlaceLeft {
+  id: string;
+}
+
+/** An editor sign-in (§21.5). It is no place for a start, so no screen shows it. */
+const NOT_A_PLACE = "not_a_place";
+
+/** Why the row is not ready, or null. */
+export function leftOfRow(row: AgentConnection | undefined): PlaceLeft | null {
+  return row?.place?.ready === false ? (row.place.left ?? null) : null;
+}
+
+/** The known computers that are not ready, in the server's order. An offered row only. */
+export function notReadyPlaces(rows: readonly AgentConnection[] | null | undefined): NotReadyPlace[] {
+  return offeredPlaces(rows).flatMap((row) => {
+    const left = leftOfRow(row);
+    return left && left.code !== NOT_A_PLACE ? [{ ...left, id: row.id }] : [];
+  });
+}
+
+/**
+ * Is the folder the reason why no computer takes these tasks? True when the
+ * tasks are of more than one project, and one computer misses only the folder of
+ * some of them. A separate ask for each project then finds that computer.
+ */
+export function splitByProject(
+  rows: readonly AgentConnection[] | null | undefined, projectIds: readonly (string | null | undefined)[],
+): boolean {
+  const asked = new Set(projectIds.filter(Boolean));
+  return asked.size > 1 && offeredPlaces(rows).some(
+    (row) => leftOfRow(row)?.code === "no_folder" && row.place?.projects?.some((id) => asked.has(id)),
+  );
+}
+
+/** The sentence and the next step of the server, on one line. */
+export function leftText(left: Pick<PlaceLeft, "text" | "step">): string {
+  return [left.text, left.step].filter(Boolean).join(" ");
 }
 
 /** One line for a picker option: the name, then what is known of the place. */

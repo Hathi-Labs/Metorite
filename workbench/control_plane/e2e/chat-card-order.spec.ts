@@ -1,7 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
 import {
-  ASK, FIRST_PLAN, NEXT_STEPS, OLD, OLD_STEPS, OWNER_STEPS, PARK_ASK_STEPS, PARK_STEPS, PLAN, PUBLISH, THREE, WORK_STEPS,
+  ASK, FIRST_PLAN, LONG_PIECES, LONG_STEPS, NEXT_STEPS, OLD, OLD_STEPS, OWNER_STEPS, PARK_ASK_STEPS, PARK_STEPS, PLAN, PUBLISH, THREE, WORK_STEPS,
   askRow, bothWait, install, responds, sends, setSrv, srv, startTurn, withPlan,
 } from "./chat-card-order-fixture";
 
@@ -296,4 +296,92 @@ test.describe("the order holds for every card of a Studio build", () => {
       await rightOrder(page);
     });
   }
+});
+
+/**
+ * Task 6032: a member closed the browser while an approval card waited on a
+ * long run. The page that opened the chat again replayed each event of the run
+ * and drew the whole reply again for each one. It froze, it said "running",
+ * and it showed no card. The test counts the redraws and never the seconds, so
+ * a slow machine does not change the result.
+ */
+test.describe("a long run that waits on an approval card (task 6032)", () => {
+  test.describe.configure({ timeout: 180_000 });
+
+  /** Count, from the load of the page on, each length that the reply text had on the screen. */
+  async function countRedraws(page: Page) {
+    await page.addInitScript(() => {
+      const seen = new Set<number>();
+      (window as unknown as { __lengths: Set<number> }).__lengths = seen;
+      new MutationObserver(() => {
+        const text = document.querySelector("main")?.textContent ?? "";
+        if (text.includes("piece0")) seen.add(text.lastIndexOf("piece"));
+      }).observe(document, { subtree: true, childList: true, characterData: true });
+    });
+  }
+  const redraws = (page: Page) => page.evaluate(() => (window as unknown as { __lengths: Set<number> }).__lengths.size);
+
+  /** The first browser starts the run, and it closes while the card waits. */
+  async function closeWhileItWaits(page: Page) {
+    await install(page, { steps: LONG_STEPS }, { build: false });
+    await startTurn(page);
+    await expect.poll(async () => (await srv(page)).threadId, { timeout: 30_000 }).toBeTruthy();
+    await setSrv(page, { state: "needs_input", listed: true });
+    const now = await srv(page);
+    await page.context().close();
+    return now;
+  }
+
+  async function openInNewBrowser(browser: Browser, now: Awaited<ReturnType<typeof srv>>) {
+    const page = await (await browser.newContext()).newPage();
+    await install(page, now, { build: false });
+    await countRedraws(page);
+    await page.goto("/chat");
+    // A new browser holds no chat, so the member picks it from the list.
+    const row = page.getByText("Quote Tracker", { exact: true }).first();
+    const group = page.getByRole("button", { name: /orchestrator/ }).first();
+    await expect(group).toBeVisible({ timeout: 60_000 });
+    await page.getByRole("button", { name: "✕" }).click();
+    if (!(await row.isVisible())) await group.click();
+    await row.click();
+    await expect(approvals(page)).toHaveCount(1, { timeout: 90_000 });
+    return page;
+  }
+
+  test("a new browser shows the card, and it does not draw the reply for each event", async ({ page, browser }) => {
+    const second = await openInNewBrowser(browser, await closeWhileItWaits(page));
+    await expect(second.getByText(`piece${LONG_PIECES - 1}`)).toBeVisible();
+    expect(await redraws(second)).toBeLessThan(LONG_PIECES / 5);
+
+    // A reload shows it again.
+    await second.reload();
+    await expect(approvals(second)).toHaveCount(1, { timeout: 90_000 });
+    expect(await redraws(second)).toBeLessThan(LONG_PIECES / 5);
+
+    // A message that the member sends now waits beside a card that they see.
+    const box = second.getByRole("textbox", { name: /^(Message|Add to) / });
+    await box.fill("Make it blue");
+    await box.press("Enter");
+    await expect(second.getByText("Make it blue").first()).toBeVisible();
+    await expect(approvals(second)).toHaveCount(1);
+
+    await approvals(second).getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(approvals(second)).toHaveCount(0);
+    await expect(second.getByRole("paragraph").filter({ hasText: "The run went on." })).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await responds(second)).map((r) => r.request_id)).toEqual([PLAN]);
+    await second.context().close();
+  });
+
+  test("Reject works on the card in a new browser", async ({ page, browser }) => {
+    const second = await openInNewBrowser(browser, await closeWhileItWaits(page));
+    await approvals(second).getByRole("button", { name: "Reject", exact: true }).click();
+    await expect(approvals(second)).toHaveCount(0);
+    // The chat holds a Reject for 5 s, so that Undo works (`REJECT_HOLD_MS`).
+    // The default wait of a poll is also 5 s, so this one waits longer.
+    await expect
+      .poll(async () => (await responds(second)).map((r) => r.request_id), { timeout: 20_000 })
+      .toEqual([PLAN]);
+    expect(JSON.stringify((await responds(second))[0])).toContain("REJECT");
+    await second.context().close();
+  });
 });

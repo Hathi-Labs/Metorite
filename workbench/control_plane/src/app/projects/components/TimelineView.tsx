@@ -52,6 +52,10 @@
 
 import Icon from "@/components/Icon";
 import { NestedRowMark, ParentCrumb, TaskMeta } from "@/components/TaskMeta";
+import { MilestoneGroupTitle } from "./MilestoneHeading";
+import { MilestoneRules, MilestoneStrip, useMilestoneLines } from "./MilestoneLines";
+import { useMilestoneView } from "./milestoneView";
+import { type MilestoneHead, crumbRepeatsHeader } from "../lib/milestoneGroups";
 import Button from "@/components/ui/Button";
 import { TimelineColumns, TimelineHeader } from "@/components/timeline/TimelineChrome";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -525,6 +529,15 @@ export function TimelineView({
   const todayPx = todayKey >= range.from && todayKey <= range.to
     ? dayPx(todayKey, range) : null;
   const height = Math.max(drawn.length * ROW_H, ROW_H);
+  // WS-39 EM-7: a line at the date of each milestone, and the header of each
+  // milestone band. The strip of names sits under the dates, so the drag maths
+  // count it as part of the header.
+  const milestoneView = useMilestoneView();
+  const { lines: milestoneLines, stripPx } = useMilestoneLines(range);
+  const stripRef = useRef(0);
+  useEffect(() => {
+    stripRef.current = stripPx;
+  }, [stripPx]);
 
   /** Cursor x in CHART coordinates — past the sticky column, past the scroll. */
   const chartX = useCallback((clientX: number): number => {
@@ -625,7 +638,7 @@ export function TimelineView({
     return {
       left: box.left + LEFT_COL,
       right: box.right,
-      top: box.top + HEAD_H,
+      top: box.top + HEAD_H + stripRef.current,
       bottom: box.bottom,
     };
   }, []);
@@ -901,7 +914,7 @@ export function TimelineView({
     // the same cursor position after a scroll simply gives the right answer.
     const point = (at: { x: number; y: number }) => ({
       x: chartX(at.x),
-      y: at.y - box.top - HEAD_H + el.scrollTop,
+      y: at.y - box.top - HEAD_H - stripRef.current + el.scrollTop,
     });
 
     pointerRef.current = { x: event.clientX, y: event.clientY };
@@ -1053,7 +1066,7 @@ export function TimelineView({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className={`isolate overflow-auto rounded-lg border border-border ${
+        className={`page-card isolate overflow-auto rounded-lg border border-border glass:border-(color:--surface-edge) ${
           busy ? "select-none" : ""
         }`}
         style={{ maxHeight: "68vh" }}
@@ -1077,9 +1090,25 @@ export function TimelineView({
             >
               Task
             </div>
+            {stripPx ? (
+              <div
+                className="sticky z-10 flex items-center border-b border-border bg-card px-3 text-xs font-medium text-muted-foreground"
+                style={{ top: HEAD_H, height: stripPx }}
+              >
+                Milestones
+              </div>
+            ) : null}
             {drawn.map((row, index) =>
               row.kind === "band" ? (
                 <BandHeading
+                  head={
+                    groupBy === "milestone"
+                      ? milestoneView.heads.find((h) => h.id === row.band.key)
+                      : undefined
+                  }
+                  onOpen={milestoneView.open}
+                  // The timeline has its own read, with its own cap.
+                  partial={groupBy === "milestone" && truncated}
                   key={`band-${row.band.key}`}
                   band={row.band}
                   collapsed={row.collapsed}
@@ -1150,7 +1179,9 @@ export function TimelineView({
                   </button>
                   {/* A promoted orphan names its parent (D-PM-38 decision 3).
                       ROW_H has room for the second line. */}
-                  {row.orphan ? <ParentCrumb parent={row.task.parent} /> : null}
+                  {row.orphan && !crumbRepeatsHeader(groupBy, row.task) ? (
+                    <ParentCrumb parent={row.task.parent} />
+                  ) : null}
                 </div>
                 {/* The meta column. `shrink-0` against the title's `flex-1`,
                     so the NAME gives way first — a truncated title is still
@@ -1182,6 +1213,7 @@ export function TimelineView({
               heightPx={HEAD_H}
               labelInsetPx={LEFT_COL + 8}
             />
+            <MilestoneStrip lines={milestoneLines} heightPx={stripPx} topPx={HEAD_H} />
 
             <div className="relative" style={{ height }}>
               {/* Column shading, week rules and the today line, under
@@ -1192,6 +1224,7 @@ export function TimelineView({
                 todayPx={todayPx}
                 heightPx={height}
               />
+              <MilestoneRules lines={milestoneLines} heightPx={height} />
 
               {/* Arrows, under the bars so a bar is never un-clickable. */}
               <svg
@@ -1564,7 +1597,14 @@ function BandHeading({
   collapsed,
   accent,
   onToggle,
+  head,
+  onOpen,
+  partial,
 }: {
+  /** More tasks can load, so the count of a milestone group can be short. */
+  partial?: boolean;
+  head?: MilestoneHead;
+  onOpen: (id: string) => void;
   band: TimelineBand;
   collapsed: boolean;
   accent: { soft: string; bar: string; text: string; dot: string };
@@ -1575,6 +1615,18 @@ function BandHeading({
       className={`flex items-center border-b border-border/50 ${accent.soft}`}
       style={{ height: ROW_H }}
     >
+      {head ? (
+        <span className={`flex min-w-0 flex-1 items-center border-l-2 px-2 text-xs ${accent.bar}`}>
+          <MilestoneGroupTitle
+            head={head}
+            count={band.count}
+            folded={collapsed}
+            onToggle={onToggle}
+            onOpen={onOpen}
+            more={Boolean(partial)}
+          />
+        </span>
+      ) : (
       <button
         type="button"
         onClick={onToggle}
@@ -1597,8 +1649,10 @@ function BandHeading({
           }`}
         >
           {band.count}
+          {partial && band.count > 0 ? "+" : ""}
         </span>
       </button>
+      )}
     </div>
   );
 }

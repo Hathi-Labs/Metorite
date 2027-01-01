@@ -50,6 +50,7 @@ type relay struct {
 
 	heard     heardList  // the messages that Mira can answer (send.go)
 	answering sync.Mutex // one answer at a time
+	direct    directLine // the direct messages of the team (direct.go)
 
 	who     sync.Mutex
 	jid     string // the device JID, as "<phone>:<device>@s.whatsapp.net"
@@ -276,6 +277,11 @@ func endCode(e events.PermanentDisconnect) string {
 }
 
 func (r *relay) onMessage(e *events.Message) bool {
+	if r.direct.on.Load() {
+		if one, ok := directOf(e); ok {
+			return r.onDirect(one)
+		}
+	}
 	group := e.Info.Chat.String()
 	msg, reason := readMessage(r.openSecretEdit(e))
 	if reason == dropPrivacy && !r.stop(group) {

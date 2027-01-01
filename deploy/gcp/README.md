@@ -39,6 +39,7 @@ WhatsApp link service is OFF on the test stack (§5e).
 | `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
 | `db_init.sh` | The VM, as `acb` | The steps of `build_database` in `dev_up.sh`, over libpq |
 | `wa_link.sh` | The VM, as root | The WhatsApp link service, behind the key `aroh-wa-link` (§5e) |
+| `web_push.sh` | The VM, as root | The key pair of web push, behind the key `aroh-web-push` (§5f) |
 | `units/` | The VM | The metadata guard, and four drop-ins for the Hostinger units |
 | `caddy/Caddyfile.template` | The VM | Five hosts: `app.`, `api.`, `operator.`, `mcp.` and `forms.` (`/f/*` only) |
 | `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
@@ -160,8 +161,10 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-chat-summary-orgs` | `none` (always written) | The org ids whose private chats get a summary: `ASSISTANT_CHAT_SUMMARY_ORGS` (PZ-33). `AROH_CHAT_SUMMARY_ORGS` of the settings file writes it. The summary job spends the AI credits of each org with no request of a member, so an org goes on the list only after a named approver on task 6305. `*` is refused (task 6439) |
 | `aroh-team-chats-off-orgs` | `none` (always written) | The org ids that support took off Team chats, separated by `;`: `TEAM_CHATS_OFF_ORGS` of the gateway. Set `AROH_TEAM_CHATS_OFF_ORGS` in the conf file. The list wins over the `*` of the parity overlay. `*` and a typo are refused (task 6472, `docs/team_chats_runbook.md` §4) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
+| `aroh-agent-access` | `none` (always written) | `on` opens agent access. `none`, or a missing key, keeps it closed, with the gateway switch off. `off` closes it after an `on`: it empties `AGENT_ACCESS_ORGS` in the env of the gateway and of the MCP edge (§7a, task 7195). Set `AROH_AGENT_ACCESS` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
 | `aroh-wa-link` | `off` (always written) | `on` builds and runs the WhatsApp link service, and renders its secret as `WA_GROUP_TRIAL_SECRET` of the gateway (§5e, task 6398). Set `AROH_WA_LINK` in the conf file. `off` stops and disables the unit, and renders the secret empty |
+| `aroh-web-push` | `off` (always written) | `on` makes the web push key pair on the VM, and renders `WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS` as true (§5f, task 7123). Set `AROH_WEB_PUSH` in the conf file. `off` renders both false and the keys empty. The key pair stays on the VM |
 | `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
 | `aroh-signin-landing` | `off` (always written) | `on` renders `SIGNIN_LANDING_ENABLED` as true in the gateway and the workbench env: the sign-in landing (`signin_and_joining.md` §4.1, task 6733). Set `AROH_SIGNIN_LANDING` in the conf file. It stays off while the deployment-key arm is not armed. `RELEASE.md` §9.5 holds the flip and the way back |
 | `aroh-seat-waiting` | `off` (always written) | `on` renders `SEAT_WAITING_ORGS=*` in the gateway env: a member with no free seat sees the waiting card (`signin_and_joining.md` §4.8, task 6956). Set `AROH_SEAT_WAITING` in the conf file. `infra.sh` refuses `AROH_SIGNIN_LANDING=on` without it |
@@ -204,12 +207,13 @@ may hold this name, because an overlay line wins over the template. Fence:
 ## 5c. Metorite parity (task 6346)
 
 Ishaan, 2026-12-15: "let's give Aroh the same setup as Metorite". Aroh runs
-the same code as Metorite. What differs is the flags. So two overlays in
+the same code as Metorite. What differs is the flags. So the overlays in
 `deploy/gcp/parity/` copy the flags of Metorite production.
 
 | Overlay | Key | What it holds |
 |---|---|---|
 | `metorite_flags.env` | `aroh-metorite-parity` | Each per-org flag that Metorite production opens for every org (`*`), and the AI box switches of Metorite |
+| `agent_edge.env` | `aroh-metorite-parity` | The lines of `metorite_flags.env` that the MCP edge reads too, for the env of the edge (task 7195) |
 | `decide.env` | `aroh-decide` | `DECIDE_ENABLED` and the decide flags (Jev) |
 
 **The merge.** `render_env.sh` fills `app.env.template` first. Then, for each
@@ -217,6 +221,12 @@ overlay whose key is `on`, each `KEY=VALUE` line replaces the line of the same
 key, or goes at the end. So with parity on, `CRM_ORGS` of the template gives
 way to the `*` of Metorite. The render refuses a line that is not `KEY=VALUE`
 or that holds a quote, a space or a placeholder.
+
+**The edge gets its own overlay.** The edge reads only its own env file. So
+`agent_edge.env` holds each flag of `EDGE_FLAGS` (`scripts/flag_flip.py`) that
+`metorite_flags.env` holds, with the same value. It merges under the same key
+and waits for the same guard. So the two services open the same orgs. Fence:
+`tests/unit/test_aroh_metorite_parity.py` §9.
 
 **Turn decide on last.** `aroh-decide` sends tenant content to TypeSafe Jev
 through AI/ML API, as Metorite does (H-166). First, on the operator console:
@@ -244,9 +254,17 @@ writes nothing on the box:
 
 The script prints each flag that it does not copy, with the reason. It skips
 a flag that Metorite opens for HathiLabs only, and a list of Metorite customer
-orgs. It also skips `AGENT_ACCESS_ORGS`, because agent access on Aroh is its
-own owner act. Two lists spend model credits, so they stay with the owner:
+orgs. It skips `MAPS_ROUTE_ORGS` too: task 7196 owns it. Two lists spend model
+credits, so they stay with the owner:
 `ASSISTANT_CHAT_SUMMARY_ORGS` and `EMAIL_INSIGHTS_ORGS` (task 6305).
+
+**Aroh sets `AGENT_ACCESS_ORGS` by its own decision** (D270, task 7195). The
+script writes `*` for it, whatever Metorite holds (`AROH_ORG_FLAGS`). So a list
+of Metorite orgs never crosses. The key `aroh-agent-access` closes it (§7a).
+
+After a change of `metorite_flags.env` or `EDGE_FLAGS`, run
+`python3 scripts/aroh_parity_snapshot.py --edge-only <date>`. It needs no dump.
+Use the date of the snapshot that `metorite_flags.env` names.
 
 **Parity waits for the deployment arm.** Each overlay opens paid AI paths for
 every org of the box. While the Router hop presents the org key of Dewin, the
@@ -440,8 +458,9 @@ finds the deny.
 **To turn it on.**
 
 1. Set `AROH_WA_LINK=on` in `gcp.prod.conf`, and merge.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (§12a). Read the `AROH-WA` line.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   A boot deploys this sha, so never give it a commit that has no backup yet.
+3. Release the new commit (§12a). Read the `AROH-WA` line.
 
 On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
 
@@ -451,8 +470,9 @@ On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
    same pull request, change the pin of
    `test_the_test_stack_is_off_and_production_is_on` in
    `tests/unit/test_aroh_wa_link.py` to `off`. Merge it.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (§12a). Read the line `AROH-WA state=off`.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   A boot deploys this sha, so never give it a commit that has no backup yet.
+3. Release the new commit (§12a). Read the line `AROH-WA state=off`.
 
 The deploy stops and disables the unit, and the render writes the secret
 empty. The store key, the secret and the state of each device stay on the
@@ -491,6 +511,70 @@ again, and each device comes back.
 
 **The ops channel.** `infra.sh status` shows the state of the unit. `logs` and
 `restart` do not take this unit.
+
+## 5f. Phone notifications and calendar reminders (task 7123)
+
+The key `aroh-web-push` turns on two switches of the gateway together:
+`WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS`. The tick of the reminders sends
+each push, so one switch without the other sends no push.
+
+**What members get.** A push goes only to a device where the member turned
+notifications on. These things change for every org:
+
+- The app sends the calendar reminders, the "Notify me" pushes of the email
+  rules and the pushes of due tasks (`DUE_PUSH_ORGS=*` of the parity overlay).
+- A chat on a phone asks the member to turn on notifications
+  (`PUSH_PROMPT_ORGS=*` of the same overlay).
+- Reminders work with no device too. They show cards in My Day. A reminder of an
+  action checks back, and it moves to a new time when nobody answers.
+
+The pushes of `PUSH_INTERRUPTS_ORGS` stay off. No WhatsApp message, no mail and
+no AI call comes from this switch.
+
+**The key pair.** The VM makes one key pair at the first render with `on`
+(`web_push.sh`). It is in `/etc/aroh/web-push-vapid`, for root only. A boot, a
+release and a rollback keep it. It never goes to Secret Manager, the metadata,
+a log or a person.
+
+**To turn it on.** Use a checkout of the newest main.
+
+1. Set `AROH_WEB_PUSH=on` in `gcp.prod.conf`, and merge.
+2. Read the live sha: `curl -s https://api.aroh.si/version`.
+3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   ⚠️ Never give it the new sha. Each boot deploys the sha of `configure`, so a
+   restart before step 4 would then migrate with no backup.
+4. Release the new commit at once:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <new sha>`. A release
+   of the live sha renders nothing.
+5. Read `curl -s https://api.aroh.si/version`. `web_push` and
+   `calendar_reminders` must be true. When they are false, look for the note
+   `!! aroh-web-push is on` in the output of the release.
+6. Turn on notifications on one phone, set a reminder, and wait for it.
+
+**To turn it off at once.**
+
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback` **ONCE**. ⚠️ Do
+   this only while the last release is the one from before the flip. A second
+   rollback turns push on again.
+2. Read the live sha again. It must be the sha from before the flip.
+3. Set `AROH_WEB_PUSH=off` in `gcp.prod.conf`, and run `configure <live sha>` at
+   once. Until then, the next boot or release turns push on again.
+4. Merge the `off` edit. In the same pull request, change the pin in
+   `tests/unit/test_aroh_web_push.py`.
+
+When a rollback does not fit, do step 3, merge, and release a new commit. ⚠️ After
+an `off` release, a rollback turns push on again. The key pair stays, so a later
+`on` needs no new permission from a member.
+
+⚠️ **Do not delete the key file while it holds a good pair.** A browser binds its
+permission to the key pair. A new pair, also after a rebuild of the VM, ends each
+subscription, and each member must turn notifications on again.
+
+**When the file is damaged.** The release prints `holds no valid key pair`, and
+push and reminders go off for every org. First restore the file from a disk
+snapshot, if one exists. If none exists, delete the file as root, and release a
+new commit. The VM then makes a new pair, and each member turns notifications on
+again.
 
 ## 6. How to open the stack
 
@@ -535,16 +619,34 @@ AROH-5 (task 4242) owns Google sign-in for real members.
   production. The fence compares the two lists.
 - **No key file.** The VM uses its attached service account.
 
-## 7a. The MCP edge, dark (AROH-7b, task 4927)
+## 7a. The MCP edge and agent access (AROH-7b, task 4927)
 
 The VM runs `acb-agent-edge`, the MCP server for outside agents, on
 `127.0.0.1:8091`. Caddy serves it as `mcp.<base>`, so Caddy gets the
 certificate of that host. On production, the host is `mcp.aroh.si`.
 
-**The edge is dark.** Its env file sets no `AGENT_ACCESS_ENABLED`, so every
-route answers 404 (`external_agent_access.md` §15.3). The root `.env` does not
-set it either. To turn agent access on is a separate owner act, and these
-files do not do it.
+**The edge is on since 2026-12-17** (CONN-11d, task 6375). Its env file sets
+`AGENT_ACCESS_ENABLED=true`. It then served the local connector only, because
+the gateway had no such line and no org was on the list.
+
+**Agent access is built for every org, for reads** (task 7195). Ishaan,
+2026-12-29: "yes, turn on agent access and map route access" (D270). The metadata
+key `aroh-agent-access` opens it, and it is not set yet. With `on`, two things open it:
+
+- `AGENT_ACCESS_ENABLED=true` in the gateway env. The render writes `false`
+  while the key is not set. The edge template always says `true`, for the
+  connector. No other file of `deploy/gcp/` may set it.
+- `AGENT_ACCESS_ORGS=*` in the two parity overlays (§5c). An empty list opens
+  no org. The gateway and the edge each read their own copy.
+
+⚠️ **The gateway switch opens one more thing.** `APP_REQUESTS_ORGS` is `*`, and
+it waits for the same switch. So `on` also lets the chat create, change and
+delete Studio records, and the member approves each one on a card. The key `off`
+does not close that part. For that, change the line `APP_REQUESTS_ORGS=*` of
+`parity/metorite_flags.env`, and release.
+
+Writes, agent runs and box tokens stay off in both files. Each one waits for
+its own decision. So an outside agent reads, and a write call gets a refusal.
 
 - **The unit.** `bootstrap.sh` installs the Hostinger unit and its sandbox
   `50-hardening.conf` as they are. The edge runs as a systemd `DynamicUser`,
@@ -558,32 +660,121 @@ files do not do it.
   `env/agent_edge.env.template`, as `acb`, mode 0600. systemd reads it as root.
   It holds the database DSN and role of the gateway, `DB_POOL_SIZE=1`,
   `DB_MAX_OVERFLOW=0`, the CA path, the public URLs of this stack and `BRAND`.
-  It holds no bearer, no signing key and no provider key. The edge reuses the
-  secret `db-app-password`, so it needs no new secret.
+  It holds no bearer and no provider key. The edge reuses the secret
+  `db-app-password`.
+- **The signing key.** `AGENT_EDGE_SIGNING_KEY` comes from the secret
+  `agent-edge-signing-key`, in both env files. `infra.sh secrets` makes it. The
+  edge signs each call to the gateway with it, and the gateway checks the
+  signature. With no value, no agent call passes. `AROH-EDGE-CONF` prints
+  `signing_key=set` or `signing_key=missing`, never the value.
 - **The checks.** Step 4b of `deploy.sh` runs before the migrations and the
   restarts. It stops the deploy when the venv Python is under `/home` (the
   sandbox hides `/home`), or when the unit does not deny both metadata
   addresses. A probe then runs `curl` as a `DynamicUser` with the deny. An
   answer from the metadata server stops the deploy.
-- **The restart.** Step 7 restarts the edge last, after the operator console.
-  It waits up to 60 seconds for an HTTP answer on
-  `http://127.0.0.1:8091/.well-known/oauth-authorization-server`, and a 404
-  counts. While the edge is dark, a failure does not stop the deploy. The
-  step prints `AROH-EDGE state=failed` and the journal, and the deploy goes on.
-  When agent access turns on, the edge must restart right after the gateway
-  again, and its failure must stop the deploy again.
+- **The restart.** `deploy.sh` restarts the edge right after the gateway. In a
+  release with no downtime, the switch starts the gateway, and the edge is the
+  next act. The step waits up to 60 seconds for a `200` on
+  `http://127.0.0.1:8091/.well-known/oauth-authorization-server`.
+- **It fails closed.** With no `200`, the step prints `AROH-EDGE state=failed`
+  and the journal, and the deploy stops with an error. In a release, the switch
+  stands: the new gateway serves. The key `aroh-edge-required` set to `off`
+  lets the deploy go on without the edge.
 - **The spec checks.** On this box, four deploy checks stand in for the
   pre-enable checks 1 and 3 of `external_agent_access.md` §15.3. They are the
   `/home` Python check, the metadata deny, its probe and the wait on
-  `/.well-known`. So the box enables the unit dark.
+  `/.well-known`.
 - **The gateway.** `app.env.template` sets the same `AGENT_ISSUER`,
   `AGENT_RESOURCE` and `AGENT_AUTHORIZE_URL` as the edge. Without them, the
   gateway takes the brand host `mcp.aroh.si`, and on a test stack it then
   refuses each consent.
-- **The evidence.** Step 7 prints `AROH-EDGE state=active http=404`.
+- **The consent page.** `/connect/authorize` of the app needs four things:
+  `AGENT_ACCESS_ENABLED` in the gateway, the org of the member in
+  `AGENT_ACCESS_ORGS`, the public names above, and Redis for the ticket. With
+  the switch off, it says that outside agents cannot connect yet. With the org
+  off the list, it says "Your organization has not turned on agent connections
+  yet."
+- **The AI agents view.** `/integrations?view=agents` needs
+  `AGENT_ACCESS_ENABLED` in the gateway. A member sees and ends their own
+  connections there. The list of the whole org needs `integrations:manage`.
+- **The evidence.** The step prints `AROH-EDGE state=active http=200`.
   `AROH-DEPLOYED` also gives the code of
   `https://mcp.<base>/.well-known/oauth-authorization-server` through Caddy.
-  A 404 there proves the certificate and the route.
+  A 200 there proves the certificate, the route and the switch of the edge. It
+  does not prove that an agent can connect. For that, `infra.sh flags` must show
+  `AGENT_ACCESS_ENABLED on` and `AGENT_ACCESS_ORGS all`. Then connect one agent.
+
+### Open and close agent access
+
+The metadata key `aroh-agent-access` has three states. Any other value stops the
+render. `infra.sh configure` always writes it, from `AROH_AGENT_ACCESS` in the
+conf file. Ishaan approves each flip.
+
+| Key | Gateway switch | `AGENT_ACCESS_ORGS` in both files | Result |
+|---|---|---|---|
+| `none`, missing or empty | `false` | empty | Never opened. A release opens no agent access |
+| `on` | `true` | from the overlays, `*` | Agents connect and read |
+| `off` | `true` | empty | Closed. Members can still see and revoke |
+
+The local connector stays open in each state.
+
+- ⚠️ **Never set `off` before the first `on`.** `off` turns the gateway switch on,
+  and that opens the Studio record writes above.
+- After the first `on`, close with `off` and never with an empty line. An empty
+  line hides the revoke page too.
+
+**To open it,** after the yes of Ishaan for aroh.si:
+
+1. Set `AROH_AGENT_ACCESS=on` in `gcp.prod.conf`, and merge.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   It writes the key. It renders nothing, and it restarts nothing.
+3. Release a NEW commit at once, with no restart of the VM before it.
+
+**To close it with no downtime:**
+
+1. Set `AROH_AGENT_ACCESS=off` in `gcp.prod.conf` in your checkout.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   Give the sha that serves now. `configure` also writes the commit that the next
+   boot deploys, and a boot takes no backup.
+3. Release a NEW commit at once: `infra.sh release <sha>`. The release renders both
+   files in the new folder.
+4. Merge the edit of step 1. Without it, the next `configure` opens it again.
+
+⚠️ **A release of the live commit does not apply the key.** It prints "is live
+already" and stops before the render. For the live commit, only
+`infra.sh redeploy <commit SHA>` renders again. It resets the VM, so the app is
+down until the boot ends.
+
+**What `off` does to a connection.** It revokes nothing. Each call gets 401, and
+each refresh gets `invalid_grant`, but the refresh token is not spent. So a
+connection works again when the key goes back to `on`.
+
+A connection stays closed when a
+person revokes it, when somebody replays a spent refresh token, or when it
+passes its idle limit of 90 days. The refresh
+token itself lives 30 days. After that, the member connects again. To end a
+connection for good, revoke it in the AI agents view. The view still works
+while the key is `off`.
+
+**What opens it again by accident:**
+
+- A `configure` from a conf file that says `on`, and then a render.
+- `infra.sh rollback`. It renders nothing. The gateway starts on the `.env` of
+  the older release, so a list that was open then is open again.
+
+⚠️ **A rollback does not restart the edge.** The edge keeps the settings of the
+newer release in memory. So after a rollback across a flip of this key, one
+service can be open and the other closed. No call passes then. Check first:
+
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`, and read
+   `AGENT_ACCESS_ORGS`. It shows the env file of the gateway. The edge file of
+   the same release holds the same list. No such line means closed.
+2. If the line is what you want, run `infra.sh restart acb-agent-edge`.
+3. If it says `all` and you want agent access closed, do NOT restart the edge.
+   A restart loads the open list, and systemd restarts the edge by itself after
+   a crash. So release a NEW commit at once, while the key is `off`.
+
+A `flag_flip.sh` on the box lasts until the next render only (§5c).
 
 ## 8. Blockers, each with its owner
 
@@ -612,7 +803,8 @@ Cloud SQL is on AROH-1. A stopped VM pays for its disk and nothing more.
 
 The backup timer, the health watchdog, the meeting bot,
 the smoke timer and the release timer. The WhatsApp link service runs only with
-`aroh-wa-link` set to `on` (§5e). The MCP edge runs, dark (§7a). Cloud SQL keeps its own
+`aroh-wa-link` set to `on` (§5e). The MCP edge runs, and agent access
+is reads only (§7a). Cloud SQL keeps its own
 backups. The release timer stays on the home server, and this box must never
 hold it.
 
@@ -672,7 +864,8 @@ Task 4257 holds the describe output of each resource.
 `gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|CONSOLE|PROBE|WA)'`.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
-- `AROH-EDGE` gives the state of the MCP edge. `http=404` is the dark edge (§7a).
+- `AROH-EDGE` gives the state of the MCP edge. `http=200` is the
+  healthy value (§7a).
 - `AROH-WA` gives the state of the WhatsApp link service (§5e). `state=active`
   with `door=open` is the healthy line.
 - `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations,

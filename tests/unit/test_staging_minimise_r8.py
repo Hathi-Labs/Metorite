@@ -22,6 +22,9 @@ What it fences:
    (LD-8c). Step 6 also matches ``p256dh``, ``auth`` (the whole name only),
    ``code_hash``, ``encryption_key`` and ``token`` (a part of a name).
 8. It leaves no message, no import and no reader of a team chat (TC-2a).
+9. It leaves no company details, which hold a bank account (OI-6a).
+10. It leaves no change log of the projects, so a token in the text of a project
+    does not stop the export (LOG-3).
 """
 
 from __future__ import annotations
@@ -204,6 +207,27 @@ def test_the_assistant_profile_is_blanked(clone) -> None:
             "SELECT assistant_profile, number_system FROM user_settings "
             "WHERE user_id = 'pz9@h3rls.test'")).one()
     assert row == (None, "international")
+
+
+def test_the_company_details_are_deleted(clone) -> None:
+    """OI-6a (task 7092): the details hold a bank account, and no copy holds it.
+    Each other setting of the organization stays. Mutation: drop the DELETE in
+    ``minimise.sql``."""
+    account = "99887766554433"
+    with clone.begin() as c:
+        for key, value in (("document_details", {"payment": {"account_number": account}}),
+                           ("oi6a-other", {"a": 1})):
+            c.execute(text(
+                "INSERT INTO org_settings (organization_id, key, value, updated_by) "
+                "VALUES (:o, :k, CAST(:v AS jsonb), 'a@h3rls.test')"),
+                {"o": clone.org_a, "k": key, "v": json.dumps(value)})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        left = dict(c.execute(text("SELECT key, value::text FROM org_settings")).all())
+    assert "oi6a-other" in left, "the organization lost another setting"
+    assert "document_details" not in left
+    assert not any(account in value for value in left.values())
 
 
 def test_a_chat_summary_is_blanked(clone) -> None:
@@ -550,3 +574,22 @@ def test_a_token_shaped_json_value_refuses(clone, value: str) -> None:
     res = _run(clone, "h3rls-a")
     assert res.returncode != 0
     assert "zz_j.meta" in res.stderr
+
+
+def test_the_change_log_is_empty_and_its_token_does_not_stop_the_export(clone) -> None:
+    """LOG-3 (``project_management_app.md`` §3.8a.6). The text of a project is not
+    JSON, so step 7 lets it pass. The log holds the same text as JSON. Mutation:
+    remove both TRUNCATE lines -> step 7 names ``pm_change_log.after`` -> red."""
+    token = "ghp_" + "A1b2C3d4E5" * 3
+    with clone.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_projects (name, description, created_by, owns_statuses,"
+            " organization_id) VALUES ('Keys', :d, 'x', true, CAST(:o AS uuid))"),
+            {"d": f"use {token}", "o": clone.org_a})
+        assert c.execute(text(
+            "SELECT count(*) FROM pm_change_log WHERE after::text LIKE :t"),
+            {"t": f"%{token}%"}).scalar_one() == 1
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM pm_change_log")).scalar_one() == 0

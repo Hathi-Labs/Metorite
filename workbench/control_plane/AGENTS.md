@@ -455,6 +455,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    pinned the defect in place. A fence that holds a bug still is worse than none.)*
    The studio proxy is not on that list. Its one non-JSON answer is the file of a record
    (STU-D13d), not a CSV. `app/api/studio/[[...path]]/route.test.ts` is its fence.
+   **A route that passes a body on wraps its headers in `fileHeaders` of `src/lib/fileHeaders.ts`**
+   (task 7262). A file comes from a member, a sender or a model, and an HTML or an SVG file opens as
+   a page on our origin. The guard adds `nosniff` and the `sandbox` policy. Never add
+   `allow-same-origin` to it. Fence: `src/lib/fileHeaders.test.ts`, which reads each `route.ts`.
+   **A `blob:` address of a file that a person picked comes from `pickedFileUrl`** of the same file
+   (task 7268), or after a check on a short list of picture types. A blob address has our origin and
+   no policy, so a file that a browser can run gets none. The same test lists each place that names
+   `createObjectURL`, with its reason.
 
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in
@@ -754,6 +762,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `project-docs/specs/chat_parity.md`. Send each request through a seam or
    with a literal path, so the fence can read it.
    **Fence: `tests/unit/test_chat_parity.py`.**
+16. **A rich editor adds `PasteGuard`** (task 7378). Pasted HTML can name
+   nodes and set their attributes. `src/lib/editor/pasteGuard.ts` gives each
+   attribute a type rule, by name. A new attribute name needs a rule there.
+   **Fence: `src/lib/editor/pasteGuard.test.ts`.**
 
 **What CI cannot catch, and you must.** There is no structural or layout test in
 this tree: nothing asserts panel counts, shell adoption, mobile branches, or that

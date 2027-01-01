@@ -37,6 +37,10 @@ from typing import Any
 
 from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
+from gateway.team_channels.acts import read_act, waiting_line
+from gateway.team_channels.answers import MAX_TEXT
+from gateway.team_channels.audience import channel_audience
+from gateway.team_channels.chat_admin import names_of
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import (
     TASK_KIND,
@@ -49,6 +53,10 @@ UNKNOWN_KIND = "unknown"
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _ANY_UUID = re.compile(_UUID)
+#: An id in the text, with the words of a tool around it: ``(id=...)``, ``full_id: ...``.
+#: A bracket goes only as a pair, and an id inside a link stays.
+_ID_WORDS = r"(?:(?<![?&/\w-])(?:full_)?id[ \t]*[=:][ \t]*|(?<![/=\w-]))" + _UUID
+_BARE_ID = re.compile(rf"[ \t]*\([ \t]*{_ID_WORDS}[ \t]*\)|[ \t]*{_ID_WORDS}", re.IGNORECASE)
 #: A stand-in id. Each CRM link comes from ``retrieval/sources.crm_href``,
 #: the ONE builder of the link, so this module writes no copy of its shape
 #: (fence: ``TestOneLinkBuilder`` in ``test_feed_crm_kinds.py``).
@@ -70,6 +78,16 @@ GUEST_JOINED = "guest_joined"
 
 #: Only this module holds the seal. ``CheckedMessage`` refuses any other.
 _SEAL = object()
+
+
+#: The person who tagged Mira is not the member of the run now (FO-71b).
+ASKER_CHANGED = "asker_changed"
+
+#: The run read a record that the channel may not read now (FO-71b).
+RECORD_CHANGED = "record_changed"
+
+#: An answer in a linked group says this in place of a piece that was removed.
+NOT_HERE = "I cannot share that here. Ask me in the app."
 
 
 class SendRefused(RuntimeError):
@@ -150,6 +168,42 @@ def typed_references(text: str, returned: dict[str, str]) -> list[tuple[int, Typ
     return found
 
 
+async def _with_waiting(db: Any, run: Any, kept: str) -> str:
+    """*kept* with one line for each act that the run parked (FO-76). The server
+    writes the line after the check, because the check removes a link to a
+    private task from the words of the model. The words give way to the link."""
+    # A rollback after the park took the act, and its card is not there.
+    acts = [act for act in run.parked if await read_act(db, act.act_id) is not None]
+    if not acts:
+        return kept
+    name = (await names_of(db, [run.asker])).get(run.asker.lower(), "")
+    lines = "\n".join(waiting_line(name, act, run.organization_id) for act in acts)
+    room = MAX_TEXT - len(lines) - 2
+    return f"{kept[:max(room, 0)].rstrip()}\n\n{lines}".strip()
+
+
+async def _same_asker(db: Any, run: Any) -> bool:
+    audience = await channel_audience(db, run.channel_id)
+    return bool(audience is not None and run.asker and run.asked_as
+                and audience.member_of(*run.asked_as) == run.asker)
+
+
+async def _still_reads(db: Any, scope: Any, returned: dict[str, str]) -> bool:
+    """True when the scope of now reads each record that the run read. A sentence
+    of Mira can hold a record with no reference to it."""
+    for record_id, kind in tuple(returned.items()):
+        if not await reads_record(db, scope, kind, record_id):
+            return False
+    return True
+
+
+def _lost_a_detail(before: Any, now: Any, returned: dict[str, str]) -> bool:
+    """True when an admin took away a detail of a kind that the run read. A phone
+    number in a sentence holds no reference, so no later step finds it."""
+    return any(frozenset(before.fields.get(kind, ())) - frozenset(now.fields.get(kind, ()))
+               for kind in set(returned.values()))
+
+
 async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
     """Check *text* of the channel run *run* before a send.
 
@@ -168,6 +222,14 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         # The run could read records before the guest came, and a sentence of
         # Mira can hold one with no reference. So nothing goes (FO-77).
         return SendVerdict(None, GUEST_JOINED, (), version, changed)
+    if run.answer is not None and not await _same_asker(db, run):
+        # The person is no longer that member: a new match, a new verified phone,
+        # or a person who left. The answer holds what the member may read.
+        return SendVerdict(None, ASKER_CHANGED, (), version, changed)
+    if run.answer is not None and (
+            _lost_a_detail(run.scope, scope, run.pin.returned)
+            or not await _still_reads(db, scope, run.pin.returned)):
+        return SendVerdict(None, RECORD_CHANGED, (), version, changed)
     refs = typed_references(text, run.pin.returned)
     failed: set[TypedRef] = set()
     seen: dict[TypedRef, bool] = {}
@@ -182,6 +244,13 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         line for index, line in enumerate(text.splitlines()) if index not in dropped
     ).strip()
     removed = tuple(sorted(failed, key=lambda r: (r.kind, r.id)))
+    if run.answer is not None:
+        # An id of ours says nothing to a person in WhatsApp. A link keeps its id.
+        kept = _BARE_ID.sub("", kept).strip()
+    if removed and run.answer is not None:
+        kept = f"{kept}\n\n{NOT_HERE}".strip()
+    if run.answer:
+        kept = await _with_waiting(db, run, kept)
     if not kept:
         return SendVerdict(None, "empty", removed, version, changed)
     message = CheckedMessage(

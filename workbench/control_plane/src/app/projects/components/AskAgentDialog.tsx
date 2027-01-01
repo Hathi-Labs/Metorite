@@ -27,12 +27,19 @@
  * **Claude cloud (CLD-3b, §19.4).** Only the short dialog offers it. Start then
  * copies a prompt, opens claude.ai and starts no run here. Two or more tasks,
  * and the long dialog, never offer it.
+ *
+ * **Ready places (FORGE-READY, `metorite_forge.md` §21.6).** The read names the
+ * tasks of the ask. While the server sends `ready`, the list holds only places
+ * that take a start now, and one folded line holds the other computers. With no
+ * place at all, the dialog says why, and it has no Start. A refusal reads the
+ * list again and keeps the words. While a computer is not ready, the open dialog
+ * reads the list each minute, because a person can repair it.
  */
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { listMyAgents, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
+import { listMyAgents, type AgentConnection, type CloudPlaceRow, type MyAgents } from "@/app/integrations/lib/agents";
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -40,22 +47,26 @@ import { Textarea } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 
-import { ProjectsApiError, agentRunsApi } from "../lib/api";
+import { agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
-import { isCloudPlace, pickerPlaces } from "../lib/agentBlock";
+import { isCloudPlace, pickerPlaces, waitsForMember } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
-import { placeLine, placeOf } from "../lib/agentPlaces";
+import { leftText, notReadyPlaces, pickableRows, placeLine, placeOf, readyMode, splitByProject } from "../lib/agentPlaces";
 import {
   ASK_COPY,
   type AskOutcome,
   type AskTarget,
+  BULK_STARTS,
   CONNECT_AGENT_HREF,
   MAX_BULK_ASK,
   MAX_INSTRUCTION,
+  SPLIT_PROJECTS,
   askableConnections,
   bulkDescription,
   bulkLimitText,
+  failureOf,
+  notReadyOf,
   outcomeLine,
   startFailure,
   startMany,
@@ -67,14 +78,20 @@ import {
   isQuickAsk,
   keepPlaceOf,
   keepQuickStart,
+  keepReady,
   knownQuickStart,
+  knownReady,
   lastPlaceOf,
   opensShort,
   quickPlace,
   startQuick,
 } from "../lib/quickAsk";
 import { CloudHandoff } from "./CloudHandoff";
+import { useReread } from "./AgentStarting";
+import { StartNote } from "./AgentWhere";
+import { NoneReady, NotReadyFold } from "./NotReadyPlaces";
 import { QuickAskFields } from "./QuickAskFields";
+import { forgetPlaces } from "./useAgentPlaces";
 
 interface Props {
   open: boolean;
@@ -96,8 +113,12 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const overLimit = targets.length > MAX_BULK_ASK;
   /** The result of each task after a bulk Send. */
   const [outcomes, setOutcomes] = useState<AskOutcome[] | null>(null);
-  /** `null` while the list loads. */
-  const [rows, setRows] = useState<AgentConnection[] | null>(null);
+  /** The connections, or `null` while the list loads. */
+  const [found, setRows] = useState<AgentConnection[] | null>(null);
+  /** The ones that a member may pick. In the ready mode, only the ready ones. */
+  const rows = found && pickableRows(found);
+  /** A press was refused in this open dialog, so the typed words stay on the screen. */
+  const [refused, setRefused] = useState(false);
   const [listFailed, setListFailed] = useState(false);
   /** CLD-3b: the cloud places, or `undefined` while the server sends no such key. */
   const [cloud, setCloud] = useState<CloudPlaceRow[] | undefined>(undefined);
@@ -116,6 +137,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const [quickStart, setQuickStart] = useState(knownQuickStart);
   /** Held from the open, because a refresh of the board can drop the row. */
   const [projectId] = useState(() => targets[0]?.projectId ?? "");
+  const [projectIds] = useState(() => targets.map((t) => t.projectId));
   /** The machine that the member picked in the short dialog. */
   const [picked, setPicked] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -125,6 +147,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const me = useRef(email);
   /** Is the dialog on the screen? A start asks it after its read. */
   const shown = useRef(false);
+  /** The number of the newest read, so an older answer never replaces a newer one. */
+  const reads = useRef(0);
   useEffect(() => {
     shown.current = open;
     return () => {
@@ -138,6 +162,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   useEffect(() => {
     if (!open) return;
     let live = true;
+    const nr = ++reads.current;
     // Each open reads the list again: the member may have connected an agent
     // in another tab since the last open.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -147,10 +172,12 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setNotice(null);
     setOutcomes(null);
     setHandoff(null);
-    void listMyAgents()
+    setRefused(false);
+    void listMyAgents({ taskIds: taskIds.split(",").filter(Boolean) })
       .then(async (found) => {
         const on = found?.quickStart === true;
         keepQuickStart(on);
+        keepReady(readyMode(found?.connections));
         const short = await opensShort({
           quickStart: on,
           taskIds: taskIds.split(","),
@@ -158,13 +185,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           list: (id) => agentRunsApi.list(id, true),
         });
         if (!live) return;
-        const usable = askableConnections(found?.connections);
         setQuickStart(short);
-        setRows(usable);
-        setCloud(found?.cloudPlaces);
-        setConnectionId((current) =>
-          usable.some((row) => row.id === current) ? current : (usable[0]?.id ?? ""),
-        );
+        if (nr === reads.current) show(found);
       })
       .catch(() => {
         if (live) {
@@ -178,10 +200,38 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     };
   }, [open, taskIds]);
 
+  function show(list: MyAgents | null) {
+    const usable = askableConnections(list?.connections);
+    const may = pickableRows(usable);
+    setRows(usable);
+    setCloud(list?.cloudPlaces);
+    setConnectionId((current) => (may.some((row) => row.id === current) ? current : (may[0]?.id ?? "")));
+  }
+
+  /** FORGE-READY. The open dialog reads the list again. A failed read keeps the list. */
+  const reread = useCallback(async () => {
+    const nr = ++reads.current;
+    try {
+      const list = await listMyAgents({ taskIds: taskIds.split(",").filter(Boolean) });
+      if (shown.current && nr === reads.current) show(list);
+    } catch {
+      // The words of a refusal are on the screen, and the next read comes in a minute.
+    }
+  }, [taskIds]);
+
+  /** FORGE-READY (§21.7). A refusal of the place: the list is old, on this dialog and on each card. */
+  function readAgain() {
+    forgetPlaces();
+    setRefused(true);
+    void reread();
+  }
+
   const payload = startPayload(connectionId, text);
   const quick = isQuickAsk(quickStart, targets.length);
   const places = quick ? pickerPlaces(rows, cloud) : [];
   const place = quick ? quickPlace(places, picked, () => lastPlaceOf(email, projectId)) : null;
+  /** Task 7309: a press here starts nothing by itself, so nothing says Start. */
+  const waits = waitsForMember(place);
   const ready = canSend({ quick, place, payload, overLimit });
 
   async function send() {
@@ -221,6 +271,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         return;
       }
       if (!done.ok) {
+        if (done.notReady) readAgain();
         // The dialog keeps the text and the button, for a retry with the same key.
         setError(done.error);
         return;
@@ -241,6 +292,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         const done = await startMany(tasks, connectionId, text, agentRunsApi.start);
         setOutcomes(done);
         if (done.every((o) => o.ok)) setText("");
+        // FORGE-READY: a refusal can say that a place is not ready any more.
+        else if (readyOn) forgetPlaces();
         onFinished?.(done);
       } finally {
         setBusy(false);
@@ -252,15 +305,43 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       setText("");
       onStarted?.(result);
     } catch (err) {
-      const status = err instanceof ProjectsApiError ? err.status : undefined;
-      setError(startFailure(status, err instanceof Error ? err.message : undefined));
+      if (notReadyOf(err)) readAgain();
+      setError(startFailure(...failureOf(err)));
     } finally {
       setBusy(false);
     }
   }
 
   const loading = rows === null;
-  const none = !loading && rows.length === 0 && places.length === 0;
+  /** FORGE-READY: the ready mode, and its known computers that take no start now. */
+  const readyOn = loading ? knownReady() : readyMode(found);
+  const notReady = notReadyPlaces(found);
+  const empty = !loading && rows.length === 0 && places.length === 0;
+  const stuck = empty && notReady.length > 0;
+  const none = empty && !stuck;
+  /** In the ready mode a press starts an agent, so no line says that the request waits. */
+  const startsNow: { description?: string } =
+    readyOn && !quick ? { description: targets.length > 1 && !stuck && !none && !outcomes ? BULK_STARTS : undefined } : {};
+  useReread(
+    open && notReady.length > 0 && !outcomes && !handoff && !busy,
+    useCallback(() => void reread(), [reread]),
+  );
+
+  const instructionBox = (
+    <label className="block space-y-1">
+      <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
+      <Textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={ASK_COPY.instructionPlaceholder}
+        rows={5}
+        inputSize="sm"
+        maxLength={MAX_INSTRUCTION}
+        required
+        disabled={busy}
+      />
+    </label>
+  );
 
   return (
     <Modal
@@ -270,10 +351,14 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       icon="Bot"
       size="md"
       description={quick ? undefined : tasks ? bulkDescription(targets.length) : ASK_COPY.description}
+      {...startsNow}
     >
       <div className="space-y-3 p-3 text-xs" data-ask-agent-dialog="">
         {handoff ? (
           <CloudHandoff handoff={handoff} />
+        ) : outcomes && readyOn ? (
+          /* The list is of before the press, so it goes. After a refusal, the person keeps the words. */
+          quick || outcomes.every((o) => o.ok) ? null : instructionBox
         ) : loading ? (
           <p className="text-muted-foreground">{ASK_COPY.loading}</p>
         ) : listFailed ? (
@@ -290,51 +375,55 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
               </Link>
             </p>
           </div>
-        ) : place ? (
+        ) : quick ? (
           outcomes ? null : (
-            <QuickAskFields
-              places={places}
-              place={place}
-              text={text}
-              onText={setText}
-              picking={picking}
-              onPicking={setPicking}
-              onPick={setPicked}
-              addPlace={cloud !== undefined}
-              busy={busy}
-            />
+            <>
+              {stuck ? (
+                <NoneReady places={notReady} hint={splitByProject(found, projectIds) ? SPLIT_PROJECTS : null} />
+              ) : null}
+              {/* ONE box in both states, so a person who types keeps the words, the focus and the caret. */}
+              {place || refused || text ? (
+                <QuickAskFields
+                  places={places}
+                  place={place}
+                  text={text}
+                  onText={setText}
+                  picking={picking}
+                  onPicking={setPicking}
+                  onPick={setPicked}
+                  addPlace={cloud !== undefined}
+                  notReady={place ? notReady : []}
+                  busy={busy}
+                />
+              ) : null}
+            </>
           )
         ) : (
           <>
-            <div className="space-y-1">
-              <span className="block text-muted-foreground">{ASK_COPY.agentLabel}</span>
-              <SelectButton
-                label={ASK_COPY.agentLabel}
-                value={connectionId}
-                onChange={setConnectionId}
-                options={rows.map((row) => ({
-                  value: row.id,
-                  label: placeLine(placeOf(row)),
-                }))}
-                widthClass="max-w-full"
-                disabled={busy}
-              />
-            </div>
-            <label className="block space-y-1">
-              <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
-              <Textarea
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={ASK_COPY.instructionPlaceholder}
-                rows={5}
-                inputSize="sm"
-                maxLength={MAX_INSTRUCTION}
-                required
-                disabled={busy}
-              />
-            </label>
+            {stuck ? (
+              <NoneReady places={notReady} hint={splitByProject(found, projectIds) ? SPLIT_PROJECTS : null} />
+            ) : (
+              <div className="space-y-1">
+                <span className="block text-muted-foreground">{ASK_COPY.agentLabel}</span>
+                <SelectButton
+                  label={ASK_COPY.agentLabel}
+                  value={connectionId}
+                  onChange={setConnectionId}
+                  options={rows.map((row) => ({
+                    value: row.id,
+                    label: placeLine(placeOf(row)),
+                  }))}
+                  widthClass="max-w-full"
+                  disabled={busy}
+                />
+                <NotReadyFold places={notReady} />
+              </div>
+            )}
+            {!stuck || refused || text ? instructionBox : null}
           </>
         )}
+
+        {place && !outcomes && !handoff ? <StartNote place={place} places={places} /> : null}
 
         {overLimit ? (
           <p role="alert" data-ask-agent-limit="" className="text-destructive">
@@ -352,7 +441,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           </p>
         ) : null}
 
-        {error ? (
+        {/* With no place left, the list above can hold the same sentence. */}
+        {error && !(stuck && notReady.some((p) => leftText(p) === error)) ? (
           <p
             role="alert"
             className="rounded border border-destructive/40 bg-destructive/10 p-2 text-destructive"
@@ -398,17 +488,19 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
             {outcomes || handoff ? ASK_COPY.done : "Cancel"}
           </Button>
-          {none || listFailed || outcomes || handoff ? null : (
+          {none || stuck || listFailed || outcomes || handoff ? null : (
             <Button
               size="sm"
-              icon={quick ? "Play" : "Send"}
+              icon={quick && !waits ? "Play" : "Send"}
               disabled={!ready || busy}
               onClick={() => void send()}
             >
               {quick
                 ? busy
                   ? BLOCK_COPY.starting
-                  : BLOCK_COPY.start
+                  : waits
+                    ? BLOCK_COPY.sendRequest
+                    : BLOCK_COPY.start
                 : busy
                   ? ASK_COPY.sending
                   : ASK_COPY.send}

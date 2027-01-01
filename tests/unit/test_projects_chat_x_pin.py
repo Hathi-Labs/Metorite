@@ -137,6 +137,9 @@ STAYS_X: dict[str, str] = {
     "POST /projects/agent-runs/{run_id}/notices": "map-dock",
     # EOS-3 (task 5463): the same message to each run of a target.
     "POST /projects/agent-notices": "map-dock",
+    # WS-39 EM-5 (task 7177): Undo on the receipt of the plan card. The member
+    # presses it, and the browser calls the route under the member's session.
+    "POST /projects/plan/undo": "card-answer",
     # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
     # figures of the Agents map read them (AMR-14).
     "GET /projects/analytics/stage-times": "map-read",
@@ -257,11 +260,16 @@ def test_the_counts_the_spec_states() -> None:
     routes left class X: 46 stay, and 53 in all. FORGE-4c-1 (task 6139) added
     the read and the press of a silent machine, which waited for the chat tool of
     FORGE-4c-2: 46 stay, and 55 in all. FORGE-4c-2 (task 6139) built that tool,
-    restart_silent_agent, and both routes left class X: 46 stay, and 53 in all."""
-    assert len(STAYS_X) == 46
+    restart_silent_agent, and both routes left class X: 46 stay, and 53 in all.
+    WS-39 EM-2 (task 7174) added the plan door, its undo and its read, which
+    waited for the plan card of EM-5: 46 stay, and 56 in all. EM-5 (task 7177)
+    built propose_plan and get_plan over the door and the read, and both left
+    class X. The undo stays, because the member presses it on the receipt:
+    47 stay, and 54 in all."""
+    assert len(STAYS_X) == 47
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 7
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 54
 
 
 def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:

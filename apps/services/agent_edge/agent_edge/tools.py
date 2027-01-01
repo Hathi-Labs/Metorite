@@ -119,6 +119,7 @@ from acb_common.door_values import is_number as _number
 from acb_common.file_probe import agent_file_ending, agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from acb_common.priority import importance_for
+from acb_common.studio_limits import LIMIT_CODE, LIMIT_EXCEEDED, LIMIT_MANIFEST, source_limit_text
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
 
 from agent_edge import cursor as cursor_mod
@@ -296,6 +297,36 @@ TEXT_EPIC_PARENT = ("An Epic cannot have a parent. Leave out type_id or"
 #: The ``detail`` of that 422. ``test_mcp_edge_write_clarity.py`` pins it equal
 #: to the gateway's own text, so a changed detail fails the test.
 EPIC_PARENT_DETAIL = "An Epic cannot have a parent task; it is the top level."
+_EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
+
+
+def milestone_words(detail: str) -> str:
+    """The form of a gateway refusal where ``PROJECTS_PLAN_VIEW_ORGS`` is on
+    (EM-6): "a milestone" for "an epic". A copy of ``core.epic_words`` of the
+    gateway, and ``test_milestone_state_r8.py`` pins the two equal."""
+    def said(match: re.Match[str]) -> str:
+        article, noun, plural = match.groups()
+        lead = f"{article[0]} " if article else ""
+        return f"{lead}{'Milestone' if noun[0].isupper() else 'milestone'}{plural}"
+
+    return _EPIC_WORD.sub(said, detail)
+
+
+def both_words(details: Mapping[tuple[int, str], str]) -> dict[tuple[int, str], str]:
+    """*details* with each gateway refusal in both forms (EM-6). The edge
+    never reads the flag, so it maps the text of "epic" and the text of
+    "milestone" to the one fixed text of its own."""
+    return {**details, **{
+        (status, milestone_words(detail)): said
+        for (status, detail), said in details.items()}}
+
+
+#: WS-39 EM-5 (``project_management_app.md`` §13.10.7, "An outside agent"). The
+#: wire keeps the word epic, and the app of a member can say Milestone. Each tool
+#: text that names an epic holds this sentence. The edge reads no flag, so it says
+#: "can". Fence: ``tests/unit/test_mcp_edge_coverage.py``.
+EPIC_IS_MILESTONE = " A member can read Milestone for an epic."
+
 #: SP-6. ``update_task`` sets an Epic type on a task that has a parent. The
 #: same gateway rule as :data:`TEXT_EPIC_PARENT`, with the next step.
 TEXT_EPIC_TYPE_HAS_PARENT = (
@@ -1569,7 +1600,8 @@ REPLACE_INPUT = "replace"
 
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
 #: publish that migrates records. An answer holds the outputs only after such a call. The keys of
-#: :data:`_OPENED_PARTS` are not here, because a plain publish names them too (SHARE-2c-2d).
+#: :data:`_OPENED_PARTS` and ``fields_edited`` (S3h) are not here, because a plain publish names them
+#: too (SHARE-2c-2d). A hidden key is an answer that does not fit the closed schema.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
                           "record_problems", "problem_count", "stale_views", "stale_workflows"})
 
@@ -2061,7 +2093,9 @@ LIST_TASKS = Tool(
         "List the tasks this member can see, newest first, one page at a time."
         " Filter by project, status, status stage, tag, assignee, text, title"
         " prefix, dates (updated, created, due), parent, epic type, type (type_id"
-        " or type_name), task number or assigned. Send task_number to read one task"
+        " or type_name), task number or assigned."
+        f"{EPIC_IS_MILESTONE}"
+        " Send task_number to read one task"
         " by its number in one call. Send compact true for small rows with the"
         " type, tags and created date, and a page of up to 500. A project_id reads"
         " the project and every project under it, unless include_subtree is"
@@ -2221,6 +2255,7 @@ BOARD_STATS = Tool(
         " assignee, holder and updated_age to get a count for each group. A group key"
         " is null when the task has no value. It takes the filters of list_tasks."
         " Use it to audit a large board before you read rows." + _UNTRUSTED_NOTE
+        + EPIC_IS_MILESTONE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_BOARD_STATS_INPUT,
@@ -2467,7 +2502,9 @@ GET_PLAN = Tool(
     name="get_plan",
     title="Get the plan of a goal, epic or project",
     description=(
-        "Read the order of work under one goal, epic or project task. The server"
+        "Read the order of work under one goal, epic or project task."
+        f"{EPIC_IS_MILESTONE}"
+        " The server"
         " computes it from the open slices (tasks with no subtasks) and the"
         " blocks links. ready holds the slices that can start now. waves holds"
         " the slices in layers: wave 1 is ready now, and wave 2 is ready when"
@@ -4371,7 +4408,7 @@ EPIC_CHECK_KEYS: tuple[str, ...] = ("id", "text", "done", "evidence")
 #: The rules of a contract. Each is a copy of ``epic_contract.py`` of the
 #: gateway, and ``test_epic_contract_r8.py`` pins each pair equal.
 EPIC_RISK_TIERS: tuple[str, ...] = ("LOW", "STANDARD", "HIGH")
-EPIC_MIN_CHECKS = 3
+EPIC_MIN_CHECKS = 0
 EPIC_MAX_CHECKS = 7
 EPIC_MAX_CHECK_CHARS = 300
 EPIC_MAX_EVIDENCE_CHARS = 1000
@@ -4392,8 +4429,13 @@ NOT_EPIC_DETAIL = (
     "Make it an epic first: set its type to Epic, then save the contract."
 )
 EPIC_CHECK_COUNT_DETAIL = (
-    f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance checks. "
-    f"Nothing changed. Send from {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks."
+    f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks. "
+    f"Nothing changed. Send {EPIC_MAX_CHECKS} checks or fewer."
+)
+EPIC_ACCEPTANCE_REQUIRED_DETAIL = (
+    "The epic contract has no acceptance list, and a save replaces the whole "
+    "contract. Nothing changed. Send acceptance with each check to keep, or an "
+    "empty list for no checks."
 )
 EPIC_DUPLICATE_CHECK_DETAIL = (
     "Two acceptance checks have the same id or the same text. Nothing changed. "
@@ -4405,9 +4447,9 @@ TEXT_NOT_EPIC = (
     " Make it an epic first: send type_id of the Epic type with update_task,"
     " then send epic_contract in a call of its own.")
 TEXT_EPIC_CHECK_COUNT = (
-    f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance"
-    f" checks. Nothing changed. Send from {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS}"
-    " checks in acceptance.")
+    f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks. Nothing"
+    f" changed. Send {EPIC_MAX_CHECKS} checks or fewer in acceptance.")
+TEXT_EPIC_ACCEPTANCE_REQUIRED = EPIC_ACCEPTANCE_REQUIRED_DETAIL
 TEXT_EPIC_DUPLICATE_CHECK = (
     "Two acceptance checks have the same id or the same text. Nothing changed."
     " Give each check its own text.")
@@ -4428,17 +4470,20 @@ TEXT_CREATE_NOT_EPIC = (
 TEXT_CREATE_CONTRACTS_OFF = (
     "Epic contracts are not on for this organization. No task was made. Leave"
     " epic_contract out.")
-_EPIC_DETAILS: Mapping[tuple[int, str], str] = {
+_EPIC_DETAILS: Mapping[tuple[int, str], str] = both_words({
     (422, NOT_EPIC_DETAIL): TEXT_NOT_EPIC,
     (422, EPIC_CHECK_COUNT_DETAIL): TEXT_EPIC_CHECK_COUNT,
+    (422, EPIC_ACCEPTANCE_REQUIRED_DETAIL): TEXT_EPIC_ACCEPTANCE_REQUIRED,
     (422, EPIC_DUPLICATE_CHECK_DETAIL): TEXT_EPIC_DUPLICATE_CHECK,
     (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_EPIC_CONTRACTS_OFF,
-}
+})
 #: The same refusals for ``create_task``, which made no task.
 _CREATE_EPIC_DETAILS: Mapping[tuple[int, str], str] = {
     **_EPIC_DETAILS,
-    (422, NOT_EPIC_DETAIL): TEXT_CREATE_NOT_EPIC,
-    (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_CREATE_CONTRACTS_OFF,
+    **both_words({
+        (422, NOT_EPIC_DETAIL): TEXT_CREATE_NOT_EPIC,
+        (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_CREATE_CONTRACTS_OFF,
+    }),
 }
 
 
@@ -4534,7 +4579,8 @@ _EPIC_CONTRACT_INPUT: dict[str, Any] = {
             "type": "array", "minItems": EPIC_MIN_CHECKS, "maxItems": EPIC_MAX_CHECKS,
             "items": _EPIC_CHECK_INPUT,
             "description": f"{EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks that a"
-                           " reviewer can tick."},
+                           " reviewer can tick. An empty list means no checks, and"
+                           " it removes the saved ones."},
         "out_of_scope": {"type": "string", "maxLength": EPIC_MAX_OUT_OF_SCOPE_CHARS,
                          "description": "What this epic does not do."},
         "risk_tier": {"type": "string", "enum": list(EPIC_RISK_TIERS),
@@ -5028,14 +5074,16 @@ GET_TASK = Tool(
         " short form for a branch name. For an epic, rollup counts the slices and"
         " the estimate done and total over every level below it, lists the"
         " questions that wait on a person, and gives hidden, the number of"
-        " tasks left out because this member cannot see them. cycle is the open"
+        " tasks left out because this member cannot see them."
+        ) + EPIC_IS_MILESTONE + branded(
+        " cycle is the open"
         " cycle (sprint) of the task, with its id, name, state and dates. It is"
         " null when the task is in no open cycle, or when cycles are not on for"
         " this organization. Put url in the"
         " description of each pull"
         " request, and short_id in the branch name, so that the pull request"
         " links itself to the task. epic_contract is the contract of an epic:"
-        " the outcome, 3 to 7 acceptance checks, what is out of scope, the risk"
+        " the outcome, 0 to 7 acceptance checks, what is out of scope, the risk"
         " tier, the appetite in credits and review hours, the workstream and the"
         " spec link. It is null for a task that is not an epic. work_stage holds"
         " the nine delivery stages (audit, build, verify, review, preview, ci,"
@@ -6113,7 +6161,9 @@ GET_TASK_CONTEXT = Tool(
         " oldest 100, and attachments_truncated is true when more exist."
         " images counts the PNG, JPEG, GIF and WebP files of attachments."
         " epic_contract is the contract of an epic, as get_task gives it, or"
-        " null. Its acceptance checks say when the work is done. "
+        " null."
+        f"{EPIC_IS_MILESTONE}"
+        " Its acceptance checks say when the work is done. "
         + TEXT_LINKED_EMAIL + " " + prompts.IMAGE_RULE +
         branded(" A parent that this member cannot"
         " see shows as {\"hidden\": true}, and the parents above it do not"
@@ -7632,7 +7682,9 @@ MY_WORK = Tool(
         " says so. Third, the tasks assigned to"
         " this member that no AI session holds and that no open task blocks"
         " (assigned).[[CHECK_DUE]] When the organization has plan order on, a task under an"
-        " epic is ranked by the plan: a ready slice before a held one, then the least slack. Its plan field then says"
+        " epic is ranked by the plan: a ready slice before a held one, then the least slack."
+        f"{EPIC_IS_MILESTONE}"
+        " Its plan field then says"
         " ready, slack_mins and blocked_by (ids), and blocked_by_hidden counts"
         " the blockers you cannot see. A task under no epic keeps its place."
         " Take the top row. For a waiting run, read it with"
@@ -8549,7 +8601,7 @@ async def _create(ctx: Context, args: dict[str, Any],
     # contract lands in that transaction too, so a refused one makes no task.
     _, row = await _write(ctx, "POST", CREATE_ROUTE, TEXT_PROJECT_NOT_FOUND,
                           json_body=payload,
-                          details={(422, EPIC_PARENT_DETAIL): TEXT_EPIC_PARENT,
+                          details={**both_words({(422, EPIC_PARENT_DETAIL): TEXT_EPIC_PARENT}),
                                    **_CREATE_EPIC_DETAILS,
                                    **_CHECK_WRITE_DETAILS},
                           coded=_assignee_codes(args.get("assignees") or ()))
@@ -8798,6 +8850,7 @@ CREATE_TASK = Tool(
         " type ids and the tag names of the project. Send parent_task_id to"
         " make a subtask of a task in the same project. An Epic cannot have a"
         " parent, so do not send type_id of the Epic type with parent_task_id."
+        f"{EPIC_IS_MILESTONE}"
         " Leave status_id out to"
         " use the default status. A new task cannot start in a done or"
         " cancelled status. importance is 2 for Important or 0 for not"
@@ -8813,7 +8866,7 @@ CREATE_TASK = Tool(
         " the work of a task that you hold, send idempotency_key as its short_id,"
         " a colon and the step, such as mt-ca6db440:2. With"
         " type_id of the Epic type, epic_contract sets the contract of the new"
-        " epic: 3 to 7 acceptance checks and the other parts. A contract on"
+        " epic: 0 to 7 acceptance checks and the other parts. A contract on"
         " another type is refused, and no task is made. Returns the"
         " task with its version." + _UNTRUSTED_NOTE
     ),
@@ -8851,13 +8904,13 @@ MOVE_ROUTE = "/projects/tasks/{task_id}/move"
 #: detail to choose a text, and never sends it. The R8 tests of
 #: ``test_mcp_edge_assignees.py`` meet each one through the real gateway, so
 #: a changed detail fails them.
-_MOVE_DETAILS: Mapping[tuple[int, str], str] = {
+_MOVE_DETAILS: Mapping[tuple[int, str], str] = both_words({
     (422, "The parent task is in another project."): TEXT_MOVE_OTHER_PROJECT,
     (422, "A task cannot be its own parent."): TEXT_MOVE_OWN_PARENT,
     (422, "That move would put the task inside its own subtree."): TEXT_MOVE_CYCLE,
     (422, "Task hierarchy is deeper than the supported maximum."): TEXT_MOVE_TOO_DEEP,
     (422, EPIC_PARENT_DETAIL): TEXT_MOVE_EPIC,
-}
+})
 
 
 async def _updated(ctx: Context, after: Any) -> dict[str, Any]:
@@ -8969,7 +9022,7 @@ async def _update_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         ctx, "PATCH", TASK_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])}, json_body=payload,
         if_match=str(args["expected_version"]),
-        details={(422, EPIC_PARENT_DETAIL): TEXT_EPIC_TYPE_HAS_PARENT,
+        details={**both_words({(422, EPIC_PARENT_DETAIL): TEXT_EPIC_TYPE_HAS_PARENT}),
                  **_CHECK_WRITE_DETAILS})
     return await _updated(ctx, after)
 
@@ -8991,12 +9044,13 @@ UPDATE_TASK = Tool(
         " out stays as it is. type_id is a task type id from get_project, and"
         " null clears the type. An Epic type on a task that has a parent is"
         " refused: move the task to the top level first."
+        f"{EPIC_IS_MILESTONE}"
         " parent_task_id moves the task under another task of the same project,"
         " and null moves it to the top level. An Epic cannot have a parent."
         " Send parent_task_id in a call of"
         " its own. To move a task to another project, call preview_move_tasks"
         " and then move_tasks. epic_contract sets the contract of an epic: the"
-        " outcome, 3 to 7 acceptance checks, out_of_scope, risk_tier,"
+        " outcome, 0 to 7 acceptance checks, out_of_scope, risk_tier,"
         " appetite_credits, appetite_review_hours, workstream and spec_link. It"
         " replaces the whole contract, so read it with get_task and send each"
         " part that you keep. Only a task of the Epic type takes it. Send it in"
@@ -9257,7 +9311,9 @@ UPDATE_TASKS = Tool(
         " title, description, importance, leveraged, due_at, start_date or"
         " estimate_mins. An item with any other field fails alone. Send tags,"
         " custom fields, a status, assignees, a type, a parent, a Check or an"
-        " epic contract with update_task. Metorite checks each item in one"
+        " epic contract with update_task."
+        ) + EPIC_IS_MILESTONE + branded(
+        " Metorite checks each item in one"
         " transaction, and each item has its own version. A failed item never"
         " stops the others. The result lists each item: ok true with the task and"
         " its new version, or ok false with the error. tried false means that"
@@ -10001,8 +10057,6 @@ STUDIO_CREATE_ROUTE = "/studio/packages/tree"
 #: the gateway, which the edge may not import. ``test_mcp_edge_studio_folder.py``
 #: pins the two equal.
 STUDIO_NAME_MAX = 120
-#: The most files in one call. The gateway caps the bytes of the body.
-STUDIO_MAX_FILES = 500
 #: The longest path of one file of the folder.
 STUDIO_PATH_MAX = 300
 
@@ -10016,7 +10070,9 @@ TEXT_STUDIO_STALE = (
 TEXT_STUDIO_INVALID = (
     "The folder is not valid, so nothing was saved. Call studio_check with the"
     " same files to see each problem with its file and its line.")
-TEXT_STUDIO_TOO_LARGE = "The folder is too large to send in one call. Nothing was saved."
+TEXT_STUDIO_TOO_LARGE = (
+    "The folder is too large to send in one call. Nothing was saved. Send the files in"
+    " several studio_push calls: each call takes only the files that changed.")
 TEXT_STUDIO_MODULE = (
     "A file under logic/ changed. Logic modules stay as they are in a folder save."
     " Nothing was saved. Send the logic files as studio_pull gave them, or leave"
@@ -10062,6 +10118,34 @@ TEXT_STUDIO_KEY_UNKNOWN = branded(
 _STUDIO_KEY_TEXTS = _KeyTexts(reused=TEXT_STUDIO_KEY_REUSED,
                               unknown=TEXT_STUDIO_KEY_UNKNOWN)
 
+#: STU-CAP-4. A check with a refusal that names no problem.
+TEXT_STUDIO_NOT_READ = (
+    "Studio refused the folder and named no problem. Nothing was saved. Check that each"
+    " JSON file is valid and is not nested very deep, then call studio_check again.")
+#: STU-CAP-4. The next step after a push over a size limit.
+TEXT_STUDIO_OVER_LIMIT = "limit_exceeded: Nothing was saved. {why} Make the files smaller, then push again."
+
+
+def _over_limit_text(detail: Any) -> str | None:
+    """The text of a push over a size limit (STU-CAP-4), or None for each other
+    detail. It is built from the numbers of the gateway and from the paths in
+    the shape of a path, so no text of the gateway leaves."""
+    if not isinstance(detail, dict) or detail.get("code") != LIMIT_EXCEEDED:
+        return None
+    limit = detail.get("limit")
+    if not isinstance(limit, dict) or limit.get("part") not in (LIMIT_CODE, LIMIT_MANIFEST):
+        return None
+    counts = [_whole(limit.get(k)) for k in ("bytes", "max_bytes", "files", "max_files")]
+    if None in counts:
+        return None
+    size, max_bytes, files, max_files = (c or 0 for c in counts)
+    largest = [(row["file"], count) for row in _dicts(limit.get("largest"))
+               if isinstance(row.get("file"), str) and _STUDIO_PATH_RE.fullmatch(row["file"])
+               and (count := _whole(row.get("bytes"))) is not None]
+    return TEXT_STUDIO_OVER_LIMIT.format(why=source_limit_text(
+        limit["part"], size, max_bytes, files, max_files, largest[:3]))
+
+
 #: The 409 codes of the Studio folder routes, each with its fixed text. The
 #: edge reads the code to choose a text, and never sends the gateway's text.
 _STUDIO_CODES: Mapping[str, str] = {
@@ -10071,14 +10155,51 @@ _STUDIO_CODES: Mapping[str, str] = {
     "package_limit": TEXT_STUDIO_LIMIT,
 }
 
+#: STU-ISO-1. The limit of one Studio write. The gateway checks a large app in its own
+#: process, and that takes some seconds. It stays under :data:`TOOL_TIMEOUT_S`.
+STUDIO_WRITE_TIMEOUT_S = 22.0
+
+#: The codes of ``acb_skills.studio_child``: the check of a large app gave no answer.
+#: None of them says that the folder is wrong, and nothing was saved.
+_CHECK_STOPS: Mapping[str, str] = {
+    "app_check_busy": "Studio checks other apps now. Nothing was saved.",
+    "app_check_timeout": (
+        "The check of this app did not end in time. Nothing was saved. If it stops again,"
+        " make the app smaller."),
+    "app_check_stopped": (
+        "The check of this app stopped before its end. Nothing was saved. If it stops again,"
+        " tell the member."),
+    "app_check_unavailable": (
+        "Studio cannot check a large app now. Nothing was saved. If it stops again, tell the"
+        " member."),
+    "app_check_too_long": (
+        "The check of this app takes too long. Nothing was saved. Make app.json and the files"
+        " under data/ smaller, or split the app into two apps. The same folder stops again."),
+    "app_check_too_large": (
+        "The check of this app needs too much memory. Nothing was saved. Make the app smaller,"
+        " or split it into two apps. The same folder stops again."),
+}
+
+
+def _refuse_check_stop(answer: Answer) -> None:
+    """Raise the fixed text of a check that gave no answer (STU-ISO-1). Such an answer is
+    a 503 or a 422, and its 422 is no problem of the folder."""
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if isinstance(code, str) and code in _CHECK_STOPS:
+        raise ToolError(_CHECK_STOPS[code], answer.retry_after)
+
+
 _PACKAGE_ID_INPUT: dict[str, Any] = {
     "type": "string", "pattern": _UUID_PATTERN,
     "description": "The id of a draft of this member. An id from studio_pull."}
 
 #: A free-form object, path to text or null. ``check_input`` refuses a null
 #: value under an ``additionalProperties`` rule, and null deletes a file
-#: here, so :func:`_studio_files` checks each key and value.
-_FILES_INPUT: dict[str, Any] = {"type": "object", "maxProperties": STUDIO_MAX_FILES}
+#: here, so :func:`_studio_files` checks each key and value. The schema sets no
+#: count: the body cap of the door bounds it, and the gateway counts the code
+#: files and answers ``limit_exceeded`` with the numbers (STU-CAP-4).
+_FILES_INPUT: dict[str, Any] = {"type": "object"}
 
 
 def studio_url(package_id: str) -> str:
@@ -10135,12 +10256,27 @@ def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | No
     return dict(files)
 
 
-def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any:
+def _check_refused(detail: Any) -> dict[str, Any]:
+    """The answer of a check that the gateway refused with 422 (STU-CAP-4). Each
+    problem goes to the caller as a problem of a check, so a check never
+    answers a folder with the general error."""
+    found = detail if isinstance(detail, dict) else {}
+    problems = _dicts(found.get("errors"))
+    if not problems and isinstance(found.get("message"), str):
+        problems = [{"path": "$", "message": found["message"], "code": found.get("code")}]
+    if not problems:
+        raise ToolError(TEXT_STUDIO_NOT_READ)
+    return {"ok": False, "problems": problems, "other_paths": []}
+
+
+def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False,
+                   checks: bool = False) -> Any:
     """The body of one answer of a Studio folder route, or the fixed text of
     its refusal. A 404 is a draft of no one the member knows, or the flag. A
     409 has the text of its code. ``package_exists`` names the id of the
     draft that holds the app id, only in the shape of an id. A 422 of a save
-    is :data:`TEXT_STUDIO_INVALID`. Every other answer takes the write
+    is :data:`TEXT_STUDIO_INVALID`, or the text of :func:`_over_limit_text`. A
+    422 with *checks* is the answer of :func:`_check_refused`. Every other answer takes the write
     mapping of :func:`_written`."""
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
@@ -10160,28 +10296,35 @@ def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any
         raise ToolError(TEXT_STUDIO_CODE_OFF_REPLACE if replace else TEXT_STUDIO_CODE_OFF)
     if answer.status == 413:
         raise ToolError(TEXT_STUDIO_TOO_LARGE)
+    if checks and answer.status == 422:
+        return _check_refused(detail)
     if saves and answer.status == 422:
+        over = _over_limit_text(detail)
+        if over is not None:
+            raise ToolError(over)
         raise ToolError(TEXT_STUDIO_INVALID_REPLACE if replace else TEXT_STUDIO_INVALID)
     return _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
 
 
 async def _studio_write(ctx: Context, method: str, template: str, json_body: Mapping[str, Any],
                         *, path_params: Mapping[str, str] | None = None,
-                        saves: bool, sent: _Sent | None = None) -> Any:
+                        saves: bool, checks: bool = False, sent: _Sent | None = None) -> Any:
     """One signed write of a Studio folder route, mapped by :func:`_studio_answer`."""
     if sent is not None:
         sent.post = True
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
-            path_params=path_params, query=[], session=ctx.session)
+            path_params=path_params, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
-    return _studio_answer(answer, saves=saves, replace=REPLACE_INPUT in json_body)
+    _refuse_check_stop(answer)
+    return _studio_answer(answer, saves=saves, checks=checks, replace=REPLACE_INPUT in json_body)
 
 
 def _problem_out(problem: Any) -> dict[str, Any] | None:
@@ -10197,12 +10340,15 @@ def _problem_out(problem: Any) -> dict[str, Any] | None:
         "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
         "path": shaped(problem.get("path"), _JSON_PATH_RE),
         "message": untrusted(problem.get("message")) or untrusted(""),
+        "code": shaped(problem.get("code"), _PROBLEM_CODE_RE),
     }
 
 
 #: A plain path of the folder, such as ``data/visit.json``. Any other text
 #: leaves as ``untrusted_text``.
 _STUDIO_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,299}")
+#: STU-CAP-4. The code of a problem, such as ``limit_exceeded``.
+_PROBLEM_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: A JSON path of a problem, such as ``$.objects[2].fields``.
 _JSON_PATH_RE = re.compile(r"\$[A-Za-z0-9_.\[\]]{0,299}")
 
@@ -10334,7 +10480,7 @@ _STUDIO_CHECK_INPUT: dict[str, Any] = {
 
 _STUDIO_PROBLEM_SCHEMA = _object({
     "file": _SHAPED_OR_NULL, "line": {"type": ["integer", "null"]},
-    "path": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA,
+    "path": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA, "code": _SHAPED_OR_NULL,
 })
 
 _STUDIO_CHECK_OUTPUT: dict[str, Any] = _object({
@@ -10352,11 +10498,12 @@ async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     files = _studio_files(args, whole=package_id is None)
     if package_id is None:
         body = await _studio_write(ctx, "POST", STUDIO_FOLDER_CHECK_ROUTE, {"files": files},
-                                   saves=False)
+                                   saves=False, checks=True)
     else:
         body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE,
                                    {"files": files, **({REPLACE_INPUT: True} if replace else {})},
-                                   path_params={"package_id": str(package_id)}, saves=False)
+                                   path_params={"package_id": str(package_id)}, saves=False,
+                                   checks=True)
     if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
         raise ToolError(TEXT_BUSY)
     problems = [p for p in (_problem_out(x) for x in body.get("problems") or []) if p]
@@ -10374,7 +10521,8 @@ STUDIO_CHECK = Tool(
         " into one app and runs the validator of Studio. With package_id, send only"
         " the changed files of that draft, and null deletes a file. Without it,"
         " send the whole folder with app.json. Each problem names its file, its"
-        " line, the JSON path and a message. other_paths lists the files that"
+        " line, the JSON path, a message and a code or null. Over a size limit, the code"
+        " is limit_exceeded. other_paths lists the files that"
         " Studio keeps and does not read.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_WRITE,
@@ -10506,7 +10654,8 @@ STUDIO_PUSH = Tool(
         " gave) and only the changed files, and null deletes a file. When the draft"
         " changed since you read it, nothing is saved: read it again. To make a new"
         " private draft, send new_name and the whole folder. The id comes from"
-        " app.json. Then give the member studio_url: the member looks at the app in"
+        " app.json. One call holds at most 1 MiB, so send a larger folder in several"
+        " pushes. Then give the member studio_url: the member looks at the app in"
         " Studio and publishes it there. Send a new idempotency_key for each push."
         " The same key again returns the first push with created false."
     ),
@@ -10650,6 +10799,9 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
         "Each field that this version newly lets other Studio apps keep a copy of. With state"
         " prepared, that starts at the press. Tell the member about them."), strict=True)}
 
+#: STU-MCP S3h. One row of ``sync.fields_edited``. The part is label, options or required.
+_EDITED_PARTS = ("object", "field", "part")
+
 # S3b-2. No one is required: an answer holds them only after a call with backup_id. The three keys of
 # `_OPENED_PARTS` come also after a plain publish that opened something (SHARE-2c-2d).
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
@@ -10674,6 +10826,9 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
     # is a member with more than one role.
     "chat_readers": {"type": "array", "items": _object(
         {k: _SHAPED_OR_NULL for k in ("object", "role", "field")})},
+    # STU-MCP S3h. Each part of a published field that changed in place, with no migration.
+    "fields_edited": {"type": "array", "items": _object(
+        {k: _SHAPED_OR_NULL for k in _EDITED_PARTS})},
 }
 
 #: The name of a table or a field in a manifest.
@@ -10727,6 +10882,12 @@ def _sync_rows(body: Mapping[str, Any], key: str, parts: tuple[str, ...]) -> lis
              for k, v in zip(parts, row, strict=True)}
             for row in (found if isinstance(found, list) else [])
             if isinstance(row, list) and len(row) == len(parts)]
+
+
+def _edited_out(body: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """``fields_edited`` of a publish (STU-MCP S3h), or nothing when no field changed in place."""
+    rows = _sync_rows(body, "fields_edited", _EDITED_PARTS)
+    return {"fields_edited": rows} if rows else {}
 
 
 #: What a publish opens of the sensitive fields: each key of ``sync``, with the parts of one row.
@@ -10812,11 +10973,13 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, "POST", STUDIO_VERSIONS_ROUTE, json_body=body,
-            path_params={"package_id": pid}, query=[], session=ctx.session)
+            path_params={"package_id": pid}, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     if answer.status == 422 and isinstance(detail, dict):
@@ -10859,7 +11022,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     sync = out.get("sync") if isinstance(out.get("sync"), dict) else {}
     if move and out.get("state") == "prepared":
         return {**_publish_refused(pid, "not_valid", []), "reason": None, "version": number,
-                **_exported_out(ctx, sync), **_migrate_out("prepared", out)}
+                **_exported_out(ctx, sync), **_edited_out(out), **_migrate_out("prepared", out)}
     behind = out.get("installs_behind")
     shared = out.get("shared_people")
     screens = out.get("unchecked_screens")
@@ -10881,6 +11044,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
         **_exported_out(ctx, sync),
+        **_edited_out(out),
         # SHARE-2c-2d. A plain publish that opens nothing has no key, as before.
         **{key: rows for key, rows in _opened_out(out).items() if rows},
         **(_migrate_out("done", out) if move else {}),
@@ -10889,6 +11053,8 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
 #: S3b-2. The text that ``studio_publish`` gains with the migration flag.
 _MIGRATE_NOTE = (
+    " A new label, an added option and required to optional need no migration, and fields_edited"
+    " names them."
     " When the reason is objects_out_of_sync, or when you change records, migrate the data: call"
     " studio_export_data for a backup, studio_import_data for each record that changes, and then"
     " this tool with the backup_id. The new version and its records go live in one step, or"
@@ -11449,11 +11615,13 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, "POST", STUDIO_RESTORE_ROUTE,
             json_body={"tree_sha": str(args["tree_sha"]), "key": str(args["idempotency_key"])},
-            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session)
+            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     known = {**_BACKUP_CODES, **_RESTORE_CODES}.get(code) if isinstance(code, str) else None
@@ -11622,6 +11790,12 @@ CLAIM_TEXTS: Mapping[str, str] = {
     "start_order_refused": (
         "This start order does not give you this run. It is not of your member or"
         " of this task, or it does not run now. Claim again without start_order."),
+    # Task 7348: the other 409. A claim with no order would open a run that loses
+    # its agent at the next sync of the machine.
+    "start_order_stopped": (
+        "This start was ended, or another agent took it over. Stop the work on"
+        " this task. Do not claim it again. If your own run still reads stopping,"
+        " call finish_agent_run on it."),
     # FORGE-12 (metorite_forge.md §9 rule B4): the 403 of the claim of a fix.
     "fix_needs_pinned_connection": (
         "This task has a fix order. Only a machine connection that reaches this one"
@@ -11764,10 +11938,11 @@ def skipped_slice_note(written: Any) -> str | None:
 
 
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
-#: space or at the end of the text (SW-107 matches it so on main).
+#: space or at the end of the text (SW-107 matches it so on main). EM-6: the
+#: gateway says "milestone" where ``PROJECTS_PLAN_VIEW_ORGS`` is on.
 _SUBTASKS_WARNING_RE = re.compile(
     r"This task has [0-9]{1,9} open subtasks\. Claim the slice, not"
-    r" the epic\.(?= |$)")
+    r" the (?:epic|milestone)\.(?= |$)")
 
 _CLAIM_INPUT: dict[str, Any] = {
     "type": "object",
@@ -11938,7 +12113,9 @@ CLAIM_TASK = Tool(
         " [[OWN]] that it found, or null when agent"
         " runs are off. A task with open subtasks still claims, and the result"
         " also has warning and open_subtasks, up to 5 ids: claim the slice,"
-        " not the epic. When the organization turned on app scope, a claim of a"
+        " not the epic."
+        ) + EPIC_IS_MILESTONE + branded(
+        " When the organization turned on app scope, a claim of a"
         " task with no assignee outside the apps that this member leads"
         " returns warning, which names the app lead, and the task timeline"
         " records the claim. Where the organization refuses such a claim, the"
@@ -13428,6 +13605,22 @@ _MAP_CHILD_SCHEMA = _object({
     # SW-115: the kind of the child, a fixed word.
     "kind": _NULLABLE_STRING,
 })
+#: MCAP-6a (§3.12.19). The keys and the closed words of the state of a machine.
+#: Copies of ``machine_state.MACHINE_STATE_KEYS``, ``MACHINE_STATES`` and
+#: ``MACHINE_STATE_SOURCES`` of the gateway, which the edge may not import.
+#: ``test_machine_state.py`` pins them equal.
+MACHINE_STATE_KEYS: tuple[str, ...] = (
+    "person", "host", "host_kind", "state", "source", "down_since", "silent_since",
+    "agents", "last_run_at", "marked")
+MACHINE_STATES: tuple[str, ...] = ("active", "down", "resting", "not_in_use")
+MACHINE_STATE_SOURCES: tuple[str, ...] = ("report", "runs")
+AGENT_MACHINE_STATES_MAX = 200
+_MACHINE_STATE_SCHEMA = _object({
+    "person": _UNTRUSTED_OR_NULL, "host": _UNTRUSTED_OR_NULL, "host_kind": _NULLABLE_STRING,
+    "state": _NULLABLE_STRING, "source": _NULLABLE_STRING, "down_since": _NULLABLE_STRING,
+    "silent_since": _NULLABLE_STRING, "agents": {"type": "integer"},
+    "last_run_at": _NULLABLE_STRING, "marked": {"type": "boolean"},
+})
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
     "sessions": {"type": "array", "items": _MAP_SESSION_SCHEMA},
@@ -13441,7 +13634,10 @@ _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "count": {"type": "integer"},
     "truncated": {"type": "boolean"},
     "viewer": _NULLABLE_STRING,
+    "machines": {"type": "array", "items": _MACHINE_STATE_SCHEMA},
 })
+# MCAP-6a: the key is there only while ``AGENT_MACHINE_STATE_ORGS`` holds the org.
+_AGENT_MAP_OUTPUT["required"] = [k for k in _AGENT_MAP_OUTPUT["required"] if k != "machines"]
 
 
 def _map_time(value: Any) -> str | None:
@@ -13478,6 +13674,35 @@ def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
 
 def _map_node(value: Any) -> str | None:
     return value if isinstance(value, str) and _NODE_ID_RE.fullmatch(value) else None
+
+
+def machine_state(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The state of one machine (MCAP-6a), with the pinned keys only. The
+    person and the name of the machine are untrusted text. The state, the
+    source and the kind are fixed words."""
+    person, host = row.get("person"), row.get("host")
+    return {
+        "person": untrusted(person) if isinstance(person, str) and person else None,
+        "host": untrusted(host) if isinstance(host, str) and host else None,
+        "host_kind": _map_word(row.get("host_kind"), _MAP_HOST_KINDS),
+        "state": _map_word(row.get("state"), frozenset(MACHINE_STATES)),
+        "source": _map_word(row.get("source"), frozenset(MACHINE_STATE_SOURCES)),
+        "down_since": _map_time(row.get("down_since")),
+        "silent_since": _map_time(row.get("silent_since")),
+        "agents": _map_count(row.get("agents")),
+        "last_run_at": _map_time(row.get("last_run_at")),
+        "marked": row.get("marked") is True,
+    }
+
+
+def machine_states_of(body: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """``{key: [...]}`` when the gateway sent the states, else ``{}``. Null is a
+    read that failed, and an empty list would say "no machines"."""
+    found = body.get(key)
+    if not isinstance(found, list):
+        return {}
+    rows = [r for r in found if isinstance(r, dict)]
+    return {key: [machine_state(r) for r in rows[:AGENT_MACHINE_STATES_MAX]]}
 
 
 def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -13630,6 +13855,8 @@ def agent_map(body: Any) -> dict[str, Any]:
         # The viewer level of ``agents_view.md`` §4. The gateway sets it from
         # fixed words, so it leaves plain only in the key shape (AD-10).
         "viewer": _key(viewer),
+        # MCAP-6a: the key only while AGENT_MACHINE_STATE_ORGS holds the org.
+        **machine_states_of(body, "machines"),
     }
 
 
@@ -16718,7 +16945,11 @@ _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
     "truncated": {"type": "boolean"},
+    "states": {"type": "array", "items": _MACHINE_STATE_SCHEMA},
 })
+# MCAP-6a: the gateway omits ``states`` while ``AGENT_MACHINE_STATE_ORGS`` does
+# not hold the org, so the key is not required.
+_MACHINES_OUTPUT["required"] = [k for k in _MACHINES_OUTPUT["required"] if k != "states"]
 
 
 def _box_count(value: Any) -> int | None:
@@ -16941,6 +17172,8 @@ def agent_machines(body: Any) -> dict[str, Any]:
         "machines": [machine(r) for r in rows[:cap]],
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": body.get("truncated") is True or len(rows) > cap,
+        # MCAP-6a: the key only while AGENT_MACHINE_STATE_ORGS holds the org.
+        **machine_states_of(body, "states"),
     }
 
 
@@ -16966,7 +17199,11 @@ LIST_AGENT_MACHINES = Tool(
         " last_switch is the newest account switch of the box that an agent of"
         " its member reported, or null. clis names each coding CLI of the box"
         " and its version, when the organization shows them. offline is"
-        " true when the last report is older than 3 minutes. Each value is"
+        " true when the last report is older than 3 minutes. states, when the"
+        " organization shows it, names each machine and its state, also one that"
+        " sends no report: down (it stopped with work on it), active, resting"
+        " (silent, with no work) or not_in_use. A down machine with source runs"
+        " only seems down, because no report confirms it. Each value is"
         " display data that the"
         " box sent. This changes nothing.") + _UNTRUSTED_NOTE
     ),
@@ -18668,6 +18905,7 @@ __all__ = [
     "ENTITY_NAME_MIN",
     "ENTITY_NOTES",
     "ENTITY_REASONS",
+    "EPIC_ACCEPTANCE_REQUIRED_DETAIL",
     "EPIC_CHECK_COUNT_DETAIL",
     "EPIC_CHECK_KEYS",
     "EPIC_CONTRACTS_OFF_DETAIL",
@@ -18901,6 +19139,7 @@ __all__ = [
     "TEXT_DOOR_NOT_FOUND",
     "TEXT_DOOR_READ_CAP",
     "TEXT_ENTITY_OFF",
+    "TEXT_EPIC_ACCEPTANCE_REQUIRED",
     "TEXT_EPIC_CHECK_COUNT",
     "TEXT_EPIC_CONTRACTS_OFF",
     "TEXT_EPIC_CONTRACT_ALONE",

@@ -9,9 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
+import { PERSON } from './forge-helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
-import { startScreen } from '../src/screen/server.mjs';
+import { launchCode, startScreen } from '../src/screen/server.mjs';
 import { forgetAccount } from '../src/screen/account.mjs';
 import { appStatus, hasScreen, installApp, plan, uninstallApp, widePath } from '../src/screen/desktop.mjs';
 
@@ -107,7 +108,7 @@ test('G2 the state holds the list, the program and its commands, and the icon ha
 test('G2 the page: a press on a tab reads the newest state, and a part that failed to draw is drawn again', () => {
   const js = fs.readFileSync(fileURLToPath(new URL('../src/screen/web/screen.js', import.meta.url)), 'utf8');
   assert.match(js, /b\.onclick = \(\) => show\(id\);/, 'the state of the first draw is old');
-  assert.match(js, /\{ draw\(\); drawn\[name\] = sig; \}/);
+  assert.match(js, /\{ keep\(draw\); drawn\[name\] = sig; \}/);
 });
 
 test('G2 the entry: a name outside ASCII, a desktop in OneDrive, and the PATH of a start with no terminal', () => {
@@ -172,7 +173,7 @@ test('the seam: an add-on gives a tab, routes and account fields, and each route
 });
 
 test('an add-on of the list loads from its folder, and a broken one is named', { timeout: 60000 }, async () => {
-  const sb = sandbox();
+  const sb = sandbox({ extraEnv: PERSON }); // an agent may not add one
   const dir = path.join(sb.root, 'addon');
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'index.mjs'), "export default { id: 'demo', title: 'Demo', tab: '/tab', routes: { 'GET /tab': () => ({ body: 'x' }) } };\n");
@@ -227,7 +228,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
 }
 
 test('the package: it holds the screen and no add-on, no login file, no switch', { timeout: 120000 }, () => {
-  const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const bin = path.dirname(process.execPath);
   const npm = [path.join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'), '/usr/share/nodejs/npm/bin/npm-cli.js'].find((p) => fs.existsSync(p));
   if (!npm) return;
@@ -254,7 +255,8 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
     assert.equal(a.code, 0, a.out + a.err);
     const pid = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8')).pid;
     assert.equal(sb.run(['open', '--json']).json.pid, pid, 'the second open uses the same screen');
-    assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
+    // Windows has no such mode. There the home folder of the person keeps others out.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
     assert.match(sb.run(['screen', '--stop']).out, /stopped/);
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
     assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
@@ -272,6 +274,60 @@ test('foreman screen --stop leaves a program alone that got the process id of an
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(stranger.signalCode, null, 'the other program still runs');
   } finally { stranger.kill(); other.run(['screen', '--stop']); other.cleanup(); sb.cleanup(); }
+});
+
+test('foreman screen --stop waits for a screen that is busy with a slow Claude Code', { timeout: 60000 }, async () => {
+  const port = 29100 + (process.pid % 500);
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(port), FAKE_AUTH_MS: '7000' } });
+  try {
+    assert.equal(sb.run(['open', '--json']).code, 0);
+    const f = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8'));
+    const get = (p, headers = {}) => new Promise((resolve, reject) => { http.get({ host: '127.0.0.1', port, path: p, headers: { host: `127.0.0.1:${port}`, ...headers } }, (r) => { r.resume(); resolve(r); }).on('error', reject); });
+    const cookie = String((await get(`/?c=${await launchCode(f)}`)).headers['set-cookie']).split(';')[0];
+    let read = false;
+    get('/api/state', { cookie }).then(() => { read = true; }, () => { read = true; });
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(read, false, 'the read of the page still waits for Claude Code');
+    const r = sb.run(['screen', '--stop']);
+    assert.match(r.out, /The screen is stopped/, r.out + r.err);
+    // `--stop` waits until the port is free, so a new screen can start. The process ends a moment later.
+    await until(() => { try { process.kill(f.pid, 0); return false; } catch { return true; } }, 5000);
+  } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
+});
+
+test('stopScreen uses a new connection for each call, because a busy screen closes an old one', { timeout: 60000 }, async () => {
+  const sb = sandbox();
+  // A screen that closes the connection of a second call, as Node does after its keep-alive time.
+  const fake = spawn(process.execPath, ['-e', `const seen = new WeakSet(); const s = require('node:http').createServer((q, r) => { if (seen.has(q.socket)) return q.socket.destroy(); seen.add(q.socket); r.end(JSON.stringify({ foreman: true, code: 'c' })); }); s.listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    const port = Number(await new Promise((r) => fake.stdout.once('data', (d) => r(String(d)))));
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: fake.pid, port, secret: 'x' }));
+    const c = spawn(process.execPath, ['--input-type=module', '-e', `import { stopScreen } from ${JSON.stringify(new URL('../src/screen/desktop.mjs', import.meta.url).href)}; console.log(await stopScreen(3000)); process.exit(0);`], { env: { ...sb.env, FOREMAN_SCREEN_PORT: String(port) } });
+    let t = ''; c.stdout.on('data', (d) => { t += d; });
+    await new Promise((r) => c.on('close', r));
+    assert.equal(t.trim(), 'true');
+  } finally { fake.kill(); sb.cleanup(); }
+});
+
+test('stopScreen says that a screen with no answer did not stop, and it ends nothing', { timeout: 60000 }, async () => {
+  const silent = net.createServer(() => {}); // it takes each call and never answers
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const port = silent.address().port;
+  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN_PORT: String(port) } });
+  const old = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: old.pid, port, secret: 'x' }));
+    const stop = () => new Promise((resolve) => {
+      const c = spawn(process.execPath, ['--input-type=module', '-e', `import { stopScreen } from ${JSON.stringify(new URL('../src/screen/desktop.mjs', import.meta.url).href)}; console.log(await stopScreen(500)); process.exit(0);`], { env: sb.env });
+      let t = ''; c.stdout.on('data', (d) => { t += d; }); c.stderr.on('data', (d) => { t += d; }); c.on('close', () => resolve(t.trim()));
+    });
+    assert.equal(await stop(), 'null');
+    silent.close(); silent.unref();
+    assert.equal(old.signalCode, null);
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: old.pid, port: port, secret: 'x' }));
+    assert.equal(await stop(), 'false', 'nothing listens there, so no screen runs');
+    assert.equal(old.signalCode, null);
+  } finally { old.kill(); silent.close(); sb.cleanup(); }
 });
 
 test('a screen that ends at once is reported without the long wait', { timeout: 60000 }, async () => {

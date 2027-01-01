@@ -336,3 +336,32 @@ describe("a hidden reply follows the server on each read (task 6875)", () => {
     expect(row.content).toBe("Yes.");
   });
 });
+
+describe("the words of a voice note come from the server (FILES-5b, task 6804)", () => {
+  const VOICE = { customEvents: [{ name: "voice", value: {} }] };
+  const open = msg("wa-in-1", "user", "Voice note");
+  const heard = msg("wa-in-1", "user", "Call Asha", { ...VOICE, authorKind: "human" });
+
+  it("shows words that are shorter than the text on screen", () => {
+    expect(heard.content.length).toBeLessThan(open.content.length);
+    const [row] = mergePolledRows([open], [heard]);
+    expect(row.content).toBe("Call Asha");
+    expect(row.customEvents).toEqual(VOICE.customEvents);
+  });
+
+  it("a read that is a beat behind takes no words away", () => {
+    const longer = msg("wa-in-1", "user", "Voice note, with more text than before");
+    expect(mergePolledRows([heard], [longer])[0]).toBe(heard);
+    expect(mergePolledRows([heard], [open])[0]).toBe(heard);
+  });
+
+  it("the same words again are no change", () => {
+    const local = [heard];
+    expect(mergePolledRows(local, [{ ...heard }])).toBe(local);
+  });
+
+  it("a turn with no voice event still only grows", () => {
+    const typed = msg("u1", "user", "A longer typed text");
+    expect(mergePolledRows([typed], [msg("u1", "user", "Short")])[0]).toBe(typed);
+  });
+});

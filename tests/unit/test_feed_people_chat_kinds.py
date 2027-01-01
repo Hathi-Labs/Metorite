@@ -42,6 +42,7 @@ from fastapi import HTTPException
 from gateway.routes.shell import feed, feed_rank, state
 from gateway.routes.shell import needs as shell
 
+from tests.unit.test_my_day_cache import answer_keys, on, read, redis  # noqa: F401  (fixtures)
 from tests.unit.test_shell_feed import (  # noqa: F401  (fixtures by name)
     FULL,
     FeedFakes,
@@ -57,12 +58,17 @@ from tests.unit.test_shell_needs import ME, ORG
 
 pending_ask = pytest.importorskip("orchestrator.pending_ask")
 
+from gateway.routes.agent import _resolve_room as _REAL_RESOLVE_ROOM  # noqa: E402
+from gateway.routes.chat import _my_chat_titles as _REAL_CHAT_TITLES  # noqa: E402
+
 #: The features of a member who holds both sources.
 EVERY = (*FULL, "people", "chat")
 COLL = "priya@customer.example"
 COLL2 = "ravi@customer.example"
 AGENT = "agent:projects-assistant"
 QUESTION = "Archive the zebra project?"
+#: A detail of the card that no reader of the feed may get.
+PAYLOAD = "payload-of-the-card"
 
 
 def hr(*features: str) -> object:
@@ -110,6 +116,20 @@ def _share(f: FeedFakes, *people: str) -> None:
     f.blocks[ME][0]["assignees"] = [ME, *people]
 
 
+def _platform_agents() -> tuple[str, ...]:
+    """Every agent slug of the platform, from its own lists, so a new agent
+    joins the test with no edit here."""
+    from acb_skills.agent_paths import BROKER_AGENT_NAMES
+    from gateway.routes import agent as routes
+
+    listed = {a["name"] for a in (*routes._AGENT_REGISTRY, *routes._INTERNAL_AGENTS,
+                                  *routes._PACK_OWNER_AGENTS)}
+    return tuple(sorted(listed | routes._KNOWN_AGENTS | BROKER_AGENT_NAMES))
+
+
+_PLATFORM_AGENTS = _platform_agents()
+
+
 class Asks:
     """The chat store (``pending_ask.waiting_asks``) and the room check
     (``agent._resolve_room``), each recording its call. ``leaky`` makes the
@@ -123,15 +143,17 @@ class Asks:
         self.rooms: list[str] = []
         self.error: Exception | None = None
         self.leaky = False
+        self.titles: dict[str, str] = {}
+        self.asked_titles: list[list[str]] = []
 
     def add(self, thread: str, *, actor: str = ME, agent: str | None = "projects-assistant",
-            minutes_ago: int = 30, can_send: bool = True) -> str:
+            minutes_ago: int = 30, can_send: bool = True, question: str = QUESTION) -> str:
         rid = uuid.uuid4().hex
         at = self.f.now - timedelta(minutes=minutes_ago)
         self.rows.append({
             "request_id": rid, "thread_id": thread, "actor_email": actor,
-            "agent_name": agent, "kind": "questions", "question": QUESTION,
-            "payload": {"request_id": rid, "title": QUESTION}, "state": "open",
+            "agent_name": agent, "kind": "questions", "question": question,
+            "payload": {"request_id": rid, "title": question, "detail": PAYLOAD}, "state": "open",
             "asked_at": at.isoformat(), "expires_at": (at + timedelta(hours=168)).isoformat(),
         })
         self.can_send[thread] = can_send
@@ -148,6 +170,10 @@ class Asks:
             out.append(dict(row))
         return out
 
+    async def chat_titles(self, org, email, ids):
+        self.asked_titles.append(list(ids))
+        return {i: self.titles[i] for i in ids if i in self.titles}
+
     def resolve_room(self, thread_id, email, org):
         self.rooms.append(thread_id)
         return SimpleNamespace(can_send=self.can_send.get(thread_id, False))
@@ -157,11 +183,14 @@ class Asks:
 def asks(fakes, monkeypatch) -> Asks:  # noqa: F811
     from acb_common import get_settings
     from gateway.routes import agent as agent_routes
+    from gateway.routes import chat as chat_routes
 
     a = Asks(fakes)
     monkeypatch.setattr(get_settings(), "chat_durable_asks", True)
+    monkeypatch.setattr(get_settings(), "my_day_chat_orgs", ORG)
     monkeypatch.setattr(pending_ask, "waiting_asks", a.waiting_asks)
     monkeypatch.setattr(agent_routes, "_resolve_room", a.resolve_room)
+    monkeypatch.setattr(chat_routes, "_my_chat_titles", a.chat_titles)
     return a
 
 
@@ -181,7 +210,7 @@ class TestDarkUntilListed:
         c = shell.REGISTRY["chat"]
         assert (c.gated, c.needs, c.features, c.app, c.handled, c.permission) == (
             True, False, ("chat",), None, None, None)
-        assert c.kinds == frozenset({"agent_asks"})
+        assert c.kinds == frozenset({"agent_asks", "agent_ask_expired"})
         assert shell.source_app("people") == "people"
         assert shell.source_app("chat") == "chat"
 
@@ -278,23 +307,22 @@ class TestEachKindGivesItsCard:
         c = card(answer, "chat:t-ask")
         assert (c["kind"], c["app"], c["group"], c["why_key"]) == (
             "agent_asks", "chat", "needs_you", "asks")
-        assert c["title"] == "projects-assistant asked you a question"
+        assert c["title"] == "Metorite asked you a question"
         tz = ZoneInfo(fakes.zone)
         at = (fakes.now - timedelta(minutes=30)).astimezone(tz)
         when = "today" if at.date() == _today(fakes) else "yesterday"
-        assert c["why"] == (f"Asked {when} at {at.hour:02d}:{at.minute:02d}. "
-                            "The run waits for your answer.")
+        assert c["why"] == (f"Asked {when} at {at.hour:02d}:{at.minute:02d}.")
         href = "/chat?do=open-chat&fill.session=t-ask"
         assert c["href"] == href
         assert c["acts"] == [{"id": "open-chat", "label": "Open chat", "class": "A",
                               "way": "open", "href": href}]
         assert c["score"] == feed_rank.BASE["agent_asks"] == 43
         assert c["facts"] == {"waiting_since": (fakes.now - timedelta(minutes=30)).isoformat(),
-                              "request_ids": [rid]}
+                              "request_ids": [rid], "ask": QUESTION}
         assert c["expires_at"] == (fakes.now - timedelta(minutes=30)
                                    + timedelta(hours=168)).isoformat()
         assert c["entity"] == {"type": "chat", "id": "t-ask",
-                               "label": "projects-assistant"}
+                               "label": "Metorite"}
 
     def test_two_questions_in_one_thread_key_on_the_newest(self, fakes, asks, monkeypatch):  # noqa: F811
         """§5.9 item 4: the card takes the NEWEST question of the thread, and
@@ -305,8 +333,7 @@ class TestEachKindGivesItsCard:
         c = card(run_feed(hr(*EVERY)), "chat:t-two")
         assert c["facts"] == {
             "waiting_since": (fakes.now - timedelta(minutes=10)).isoformat(),
-            "request_ids": sorted([q1, q2])}
-        assert c["title"] == "second-agent asked you a question"
+            "request_ids": sorted([q1, q2]), "ask": QUESTION}
         assert asks.rooms == ["t-two"]  # one card, one room check
 
     def test_a_new_question_brings_back_a_dismissed_card(self, fakes, asks, monkeypatch):  # noqa: F811
@@ -345,11 +372,25 @@ class TestEachKindGivesItsCard:
         c = card(run_feed(hr(*EVERY)), "chat:t/a&b")
         assert c["href"] == "/chat?do=open-chat&fill.session=t%2Fa%26b"
 
-    def test_a_question_with_no_agent_name(self, fakes, asks, monkeypatch):  # noqa: F811
+    @pytest.mark.parametrize("slug", [None, "", "unknown", "strategy", *_PLATFORM_AGENTS])
+    def test_no_card_shows_an_internal_agent_name(self, fakes, asks, monkeypatch, slug):  # noqa: F811
+        """WAIT-1a: a member reads the assistant's own name. The row holds the
+        slug of the agent that ran, and no part of the card may carry it."""
         _list(monkeypatch, "chat")
-        asks.add("t-anon", agent=None)
-        assert card(run_feed(hr(*EVERY)), "chat:t-anon")["title"] == \
-            "An agent asked you a question"
+        asks.add("t-who", agent=slug)
+        c = card(run_feed(hr(*EVERY)), "chat:t-who")
+        assert c["title"] == "Metorite asked you a question"
+        assert c["entity"]["label"] == "Metorite"
+        if slug:
+            assert slug not in json.dumps(c)
+
+    def test_the_name_follows_the_brand(self, fakes, asks, monkeypatch):  # noqa: F811
+        from acb_common import get_settings
+
+        _list(monkeypatch, "chat")
+        monkeypatch.setattr(get_settings(), "brand", "aroh")
+        asks.add("t-brand", agent="orchestrator")
+        assert card(run_feed(hr(*EVERY)), "chat:t-brand")["title"] == "Aroh asked you a question"
 
     def test_each_card_has_its_label(self, fakes, away, asks, monkeypatch):  # noqa: F811
         from tests.unit.test_feed_task_kinds import _labels
@@ -501,7 +542,10 @@ class TestTheChatNegatives:
         _list(monkeypatch, "chat")
         asks.add("t-none")
         monkeypatch.setattr(agent_routes, "_resolve_room", lambda *_a: None)
-        assert "chat:t-none" not in _signal_ids(run_feed(hr(*EVERY)))
+        answer = run_feed(hr(*EVERY))
+        assert "chat:t-none" not in _signal_ids(answer)
+        # The lookup failed. That is no proof that the member may not send.
+        assert answer["sources"]["chat"] == "failed"
 
     def test_with_durable_asks_off_the_source_is_absent(self, fakes, asks, monkeypatch):  # noqa: F811
         from acb_common import get_settings
@@ -512,6 +556,37 @@ class TestTheChatNegatives:
         answer = run_feed(hr(*EVERY))
         assert answer["sources"]["chat"] == "absent"
         assert asks.reads == 0 and asks.rooms == []
+
+    @pytest.mark.parametrize("orgs", ["", "0c0c0c0c-0000-4000-8000-00000000beef"])
+    def test_an_org_off_the_list_gets_absent_and_no_read_runs(
+        self, fakes, asks, monkeypatch, orgs,  # noqa: F811
+    ):
+        """WAIT-1a: ``chat`` is listed for the process, and ``MY_DAY_CHAT_ORGS``
+        does not hold the org. So the store and the rooms are never asked."""
+        from acb_common import get_settings
+
+        _list(monkeypatch, "chat")
+        monkeypatch.setattr(get_settings(), "my_day_chat_orgs", orgs)
+        asks.add("t-dark")
+        answer = run_feed(hr(*EVERY))
+        assert answer["sources"]["chat"] == "absent"
+        assert "chat:t-dark" not in _signal_ids(answer)
+        assert asks.reads == 0 and asks.rooms == []
+
+    def test_a_flip_of_the_org_list_moves_the_cache_key(self, fakes, asks, monkeypatch):  # noqa: F811
+        """Only while ``chat`` is listed, so no other key changes."""
+        from acb_common import get_settings
+        from gateway.routes.shell import cache
+
+        user = hr(*EVERY)
+        keys = {}
+        for listed in ("", "chat"):
+            for orgs in ("", ORG):
+                _list(monkeypatch, listed)
+                monkeypatch.setattr(get_settings(), "my_day_chat_orgs", orgs)
+                keys[listed, orgs] = cache.features_hash(user)
+        assert keys["", ""] == keys["", ORG]
+        assert keys["chat", ""] != keys["chat", ORG]
 
     def test_a_member_without_chat_gets_absent(self, fakes, asks, monkeypatch):  # noqa: F811
         _list(monkeypatch, "chat")
@@ -526,12 +601,80 @@ class TestTheChatNegatives:
         asks.error = RuntimeError("down")
         assert run_feed(hr(*EVERY))["sources"]["chat"] == "failed"
 
-    def test_the_card_holds_no_question_text(self, fakes, asks, monkeypatch):  # noqa: F811
+    def test_the_question_text_is_a_fact_and_never_a_word_of_the_card(self, fakes, asks, monkeypatch):  # noqa: F811
+        """WAIT-2: a model wrote the question. It sits in ``facts`` alone, so the
+        title, the why line and each reader of them hold fixed words."""
+        _list(monkeypatch, "chat")
+        asks.titles = {"t-ask": "Walrus plan"}
+        asks.add("t-ask")
+        c = card(run_feed(hr(*EVERY)), "chat:t-ask")
+        assert (c["facts"]["ask"], c["facts"]["chat"]) == (QUESTION, "Walrus plan")
+        rest = json.dumps({k: v for k, v in c.items() if k != "facts"}, default=str)
+        assert "zebra" in QUESTION and "zebra" not in rest and "Walrus" not in rest
+
+    def test_two_waiting_chats_give_two_different_cards(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.titles = {"t-1": "Quarterly plan", "t-2": "Hiring"}
+        asks.add("t-1", question="Send the plan to the team?")
+        asks.add("t-2", question="Which role comes first?")
+        answer = run_feed(hr(*EVERY))
+        said = {tid: (card(answer, f"chat:{tid}")["facts"]["chat"],
+                      card(answer, f"chat:{tid}")["facts"]["ask"]) for tid in ("t-1", "t-2")}
+        assert said == {"t-1": ("Quarterly plan", "Send the plan to the team?"),
+                        "t-2": ("Hiring", "Which role comes first?")}
+        assert asks.asked_titles == [["t-1", "t-2"]], "one read for all the chats"
+
+    def test_a_failed_read_of_the_names_costs_no_card(self, fakes, asks, monkeypatch):  # noqa: F811
+        """A partial answer stops Reach for the member, so a missing name must
+        not make one. The real read runs here, on a session that fails."""
+        import acb_graph
+        from gateway.routes import chat as chat_routes
+
+        def down(*_a, **_k):
+            raise RuntimeError("the pool is down")
+
+        _list(monkeypatch, "chat")
+        monkeypatch.setattr(chat_routes, "_my_chat_titles", _REAL_CHAT_TITLES)
+        monkeypatch.setattr(acb_graph, "tenant_session", down)
+        asks.add("t-ask")
+        answer = run_feed(hr(*EVERY))
+        assert answer["sources"]["chat"] == "ok" and "chat" not in answer["capped"]
+        facts = card(answer, "chat:t-ask")["facts"]
+        assert facts["ask"] == QUESTION and "chat" not in facts
+
+    def test_the_card_never_carries_the_payload(self, fakes, asks, monkeypatch):  # noqa: F811
         _list(monkeypatch, "chat")
         asks.add("t-ask")
         answer = run_feed(hr(*EVERY))
         assert "chat:t-ask" in _signal_ids(answer)
-        assert "zebra" not in json.dumps(answer, default=str)
+        assert PAYLOAD not in json.dumps(answer, default=str)
+
+    def test_a_chat_where_the_member_may_not_send_is_never_named(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.titles = {"t-read": "Walrus plan"}
+        asks.add("t-read", can_send=False)
+        answer = run_feed(hr(*EVERY))
+        assert asks.asked_titles == [[]]
+        assert "Walrus" not in json.dumps(answer, default=str)
+
+    def test_the_facts_are_one_clipped_line_with_no_double_quote(self, fakes, asks, monkeypatch):  # noqa: F811
+        """The page puts the text in quotes, so the text cannot end them, hold
+        a line break or turn the line around."""
+        _list(monkeypatch, "chat")
+        asks.titles = {"t-ask": 'A "big"\nplan ' + "x" * 200}
+        asks.add("t-ask", question='Say \u201cyes\u201d\n\nnow \u202egnp ' + "y" * 400)
+        f = card(run_feed(hr(*EVERY)), "chat:t-ask")["facts"]
+        assert f["chat"].startswith("A 'big' plan x") and len(f["chat"]) == feed.CHAT_NAME_CLIP
+        assert f["ask"].startswith("Say 'yes' now gnp y") and len(f["ask"]) == feed.ASK_CLIP
+
+    def test_a_question_with_no_text_and_a_chat_with_no_name_add_no_fact(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-ask", question="  ")
+        assert set(card(run_feed(hr(*EVERY)), "chat:t-ask")["facts"]) == {"waiting_since", "request_ids"}
+
+    def test_the_new_facts_never_move_the_state_fingerprint(self, fakes, asks, monkeypatch):  # noqa: F811
+        """A rename of the chat must not bring a dismissed card back."""
+        assert not {"ask", "chat"} & set(state.STATE_FACTS)
 
     def test_a_thread_id_that_fails_the_pattern_is_skipped(self, fakes, asks, monkeypatch):  # noqa: F811
         _list(monkeypatch, "chat")
@@ -541,6 +684,176 @@ class TestTheChatNegatives:
         assert "chat:t-good" in _signal_ids(answer)
         assert not any(s.startswith("chat:t bad") for s in _signal_ids(answer))
         assert asks.rooms == ["t-good"]
+
+
+# ── WAIT-1a repair: a lookup that failed, and a card that the member hid ────
+
+
+class TestAFailedRoomLookup:
+    """The REAL ``_resolve_room`` on a room store that fails. The question
+    still waits, so the answer must not read as whole and must not be kept."""
+
+    @pytest.fixture()
+    def store(self, asks, monkeypatch):
+        from gateway import rooms
+        from gateway.routes import agent as agent_routes
+
+        broken: set[str] = set()
+
+        def load(session_id, email, organization_id):
+            if session_id in broken:
+                raise RuntimeError("the store is away")
+            return None  # no row yet: a room of one, and its member may send
+
+        monkeypatch.setattr(agent_routes, "_resolve_room", _REAL_RESOLVE_ROOM)
+        monkeypatch.setattr(rooms, "_load_room", load)
+        return broken
+
+    def test_the_other_cards_stay_and_the_answer_is_not_kept(
+        self, fakes, asks, store, redis, on, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-broken")
+        asks.add("t-good")
+        store.add("t-broken")
+        user = hr(*EVERY)
+        answer, _ = read(user)
+        assert [s for s in _signal_ids(answer) if s.startswith("chat:")] == ["chat:t-good"]
+        assert answer["sources"]["chat"] == "ok" and "chat" in answer["capped"]
+        assert "hidden_chats" not in answer
+        assert answer_keys(redis) == []
+        # The next poll finds the store, shows the card, and keeps the answer.
+        store.clear()
+        again, _ = read(user)
+        assert {"chat:t-broken", "chat:t-good"} <= set(_signal_ids(again))
+        assert "chat" not in again["capped"]
+        assert len(answer_keys(redis)) == 1
+
+    def test_no_room_at_all_fails_the_source(self, fakes, asks, store, redis, on, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-broken")
+        store.add("t-broken")
+        answer, _ = read(hr(*EVERY))
+        assert answer["sources"]["chat"] == "failed"
+        assert answer_keys(redis) == []
+
+    def test_a_room_that_i_cannot_send_in_is_no_failure(
+        self, fakes, asks, redis, on, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-viewer", can_send=False)
+        answer, _ = read(hr(*EVERY))
+        assert answer["sources"]["chat"] == "ok" and "chat" not in answer["capped"]
+        assert len(answer_keys(redis)) == 1
+
+    def test_reach_plans_nothing_from_it(self, fakes, asks, store, monkeypatch):  # noqa: F811
+        from gateway.reach import loop
+
+        _list(monkeypatch, "chat")
+        asks.add("t-broken")
+        asks.add("t-good")
+
+        async def working(user, day):
+            return True
+
+        monkeypatch.setattr(feed, "_working_day", working)
+        whole = _bound(lambda: loop.snapshot(ORG, hr(*EVERY)))
+        assert whole.complete is True
+        store.add("t-broken")
+        assert _bound(lambda: loop.snapshot(ORG, hr(*EVERY))).complete is False
+
+
+class TestTheHiddenChats:
+    """``hidden_chats``: the chats that still wait, and whose card the
+    member's own snooze or dismiss hides now."""
+
+    @staticmethod
+    def _act(answer: dict, sid: str, **item) -> None:
+        c = card(answer, sid)
+        body = state.StateBody.model_validate({"items": [{
+            "signal_id": sid, "state_fp": c["state_fp"], "kind": c["kind"], **item}]})
+        assert _bound(lambda: state.post_feed_state(body=body, user=hr(*EVERY))) == {"written": 1}
+
+    def test_a_dismiss_names_the_chat_until_a_new_question(
+        self, fakes, asks, redis, on, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        first, _ = read(user)
+        # An answer with none keeps its bytes.
+        assert "hidden_chats" not in first
+        self._act(first, "chat:t-ask", action="dismiss")
+        after, _ = read(user)
+        assert after["hidden_chats"] == ["chat:t-ask"]
+        assert "chat:t-ask" not in _signal_ids(after)
+        # The kept answer says the same.
+        kept, _ = read(user)
+        assert kept["hidden_chats"] == ["chat:t-ask"]
+        # A new question in the chat brings the card back.
+        asks.add("t-ask", minutes_ago=1)
+        _bound(lambda: feed.cache.bump_member(ORG, ME))
+        back, _ = read(user)
+        assert "chat:t-ask" in _signal_ids(back) and "hidden_chats" not in back
+
+    def test_a_snooze_names_the_chat_until_it_ends(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        self._act(run_feed(user), "chat:t-ask", action="snooze", until="later_today")
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
+        fakes.state_rows[ME]["chat:t-ask"]["snoozed_until"] = fakes.now - timedelta(minutes=1)
+        back = run_feed(user)
+        assert "chat:t-ask" in _signal_ids(back) and "hidden_chats" not in back
+
+    @pytest.mark.parametrize("until", ["later_today", "tomorrow", "next_week"])
+    def test_a_new_question_ends_the_name_of_a_time_snooze(
+        self, fakes, asks, monkeypatch, until,  # noqa: F811
+    ):
+        """The card stays snoozed (rule 1). The row of the run must show the
+        new question, so the answer must not name the chat."""
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        self._act(run_feed(user), "chat:t-ask", action="snooze", until=until)
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
+        asks.add("t-ask", minutes_ago=1)
+        after = run_feed(user)
+        assert "chat:t-ask" not in _signal_ids(after)
+        assert "hidden_chats" not in after
+
+    def test_an_answered_question_and_another_app_are_not_named(
+        self, fakes, asks, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        first = run_feed(user)
+        other = next(c["signal_id"] for c in first["cards"] if c["app"] != "chat")
+        self._act(first, "chat:t-ask", action="dismiss")
+        self._act(first, other, action="dismiss")
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
+        asks.rows.clear()
+        assert "hidden_chats" not in run_feed(user)
+
+    def test_an_expired_card_is_not_named(self, fakes):  # noqa: F811
+        c = {"signal_id": "chat:t", "facts": {"waiting_since": "a"}, "expires_at": None}
+        row = {"state": "dismissed", "fingerprint": state.state_fp("chat:t", c["facts"])}
+        assert state.held_ids([c], {"chat:t": row}, fakes.now) == {"chat:t"}
+        gone = {**c, "expires_at": (fakes.now - timedelta(minutes=1)).isoformat()}
+        assert state.held_ids([gone], {"chat:t": row}, fakes.now) == frozenset()
+
+    def test_the_learned_join_names_it_too(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        self._act(run_feed(user), "chat:t-ask", action="dismiss")
+
+        async def taught(*_a):
+            return state.Learned()
+
+        monkeypatch.setattr(state, "learned", taught)
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
 
 
 # ── done-when 13: the reads ─────────────────────────────────────────────────

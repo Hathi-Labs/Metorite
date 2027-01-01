@@ -9,7 +9,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  COPIES_STAY,
   ERROR_CODES,
+  FILES_NOT_BACK,
   SOMETHING_WRONG,
   cameInLine,
   dateRange,
@@ -31,6 +33,7 @@ import {
   whoReads,
   zoneLine,
 } from "./words";
+import { UNLINK_LINE, disconnectWords, unlinkQuestion } from "./connect";
 
 const APP = path.resolve(__dirname, "..");
 const SPEC = path.resolve(__dirname, "../../../../../../project-docs/specs/team_chats.md");
@@ -83,6 +86,13 @@ describe("plain words only (§7.5)", () => {
 
   it("no sentence of an error holds a banned word", () => {
     expect(ERROR_CODES.map((c) => errorWords(c)).filter((w) => BANNED.test(w))).toEqual([]);
+  });
+
+  it("no sentence about the files holds a banned word (FILES-6b)", () => {
+    const me = { email: "asha@x.test", name: "Asha" };
+    const questions = [0, 1, 3].flatMap((n) => [disconnectWords(true, n), ...Object.values(unlinkQuestion(n))]);
+    const said = [COPIES_STAY, FILES_NOT_BACK, UNLINK_LINE, groupNotice([me], me, true), ...questions];
+    expect(said.filter((w) => BANNED.test(w))).toEqual([]);
   });
 
   it("no text of a component holds a banned word", () => {
@@ -150,9 +160,14 @@ describe("who can read it", () => {
   });
 
   it("writes the notice for the group (team_chats.md §8)", () => {
-    expect(groupNotice([person("Arun"), me], me)).toBe(
+    expect(groupNotice([person("Arun"), me], me, false)).toBe(
       "Our AI, Mira, reads this group for the company. These people can look it up: Arun and Vijay. " +
         "Ask Vijay if you have a question.",
+    );
+    // On TEAM_CHATS_FILES_ORGS (§7.15.9).
+    expect(groupNotice([person("Arun"), me], me, true)).toBe(
+      "Our AI, Mira, reads this group for the company. We keep the messages, the photos and the files. " +
+        "These people can look them up: Arun and Vijay. Ask Vijay if you have a question.",
     );
     expect(joinNames(["A", "B", "C"])).toBe("A, B and C");
   });
@@ -209,7 +224,7 @@ describe("the time to keep, and the remove", () => {
 
   it("says what a shorter time erases", () => {
     expect(erasesWords("30", at(2026, 3, 3), NOW)).toBe(
-      "This erases the messages before 11 Nov. It cannot be undone.",
+      "This erases the messages before 11 Nov. It cannot be undone. Copies of files that a person saved stay with that person.",
     );
   });
 
@@ -220,6 +235,12 @@ describe("the time to keep, and the remove", () => {
   });
 
   it("says what a remove erases", () => {
-    expect(removeWords(12)).toBe("This erases 12 messages. It cannot be undone.");
+    expect(removeWords(12)).toBe(
+      "This erases 12 messages. It cannot be undone. Copies of files that a person saved stay with that person.",
+    );
+  });
+
+  it("a group with no message holds no file, so the remove names no copy", () => {
+    expect(removeWords(0)).toBe("This removes the group. It cannot be undone.");
   });
 });

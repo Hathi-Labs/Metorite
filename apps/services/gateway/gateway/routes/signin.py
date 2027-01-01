@@ -48,6 +48,13 @@ A request that carries ``landing`` asks for the landing decision, and
 older answer, unchanged. The gateway trusts the claims because it trusts the
 bearer, so no control-plane route may pass a browser body here. Fence:
 ``workbench/control_plane/src/lib/signinClaims.test.ts``.
+
+## The join by a mail domain (SGN-4c, §4.4)
+
+``POST /signin/join`` is the press on **Join**. It completes the same sign-in, so
+it takes the same proof and asks the same landing, before the write and after it.
+``signin_join.py`` holds the write. It answers 404 with either flag off. No
+workbench route calls it before SGN-4d.
 """
 
 from __future__ import annotations
@@ -68,8 +75,10 @@ from acb_auth.landing import (
     resolve_landing,
 )
 from acb_common import get_logger
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from acb_common.domain_join_flag import domain_join_orgs
+from fastapi import APIRouter, Depends, HTTPException
+from gateway.routes import signin_join
+from pydantic import BaseModel, ConfigDict, Field
 
 _log = get_logger("gateway.signin")
 
@@ -103,6 +112,22 @@ class SignInResolveRequest(BaseModel):
     display_name: str = Field(default="", max_length=200)
     #: Present only on a landing call. It is also the marker of one.
     landing: LandingClaims | None = None
+
+
+class JoinRequest(BaseModel):
+    """What the press on **Join** may say. ``extra="forbid"`` refuses an address,
+    a domain, a role and a status.
+
+    ⚠️ ``company`` is a CHOICE and not an assertion. The server computes the list
+    of companies again from the session address, and it takes the choice only when
+    it is on that list (contract R11, the second corollary).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    company: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=200)
+    landing: LandingClaims
 
 
 async def _land(req: SignInResolveRequest, claims: LandingClaims, email: str) -> dict[str, Any]:
@@ -224,3 +249,38 @@ async def resolve_sign_in(
         # this False, so the self-serve funnel stays shut on them.
         "signup_eligible": decision.signup_eligible,
     }
+
+
+@router.post("/join")
+async def join_company(
+    req: JoinRequest,
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> dict[str, str]:
+    """Join a company by its mail domain. One word says what comes next
+    (``signin_join.JoinWord``).
+
+    The person must have proved the address, hold no row, and have no company on
+    the Console. The first landing call asks all three, at the press and before
+    any list is read. A person who already holds a row gets the answer of that
+    row, so a second press and an older invite both end well.
+    """
+    if not landing_is_on() or not domain_join_orgs():
+        raise HTTPException(status_code=404, detail="Not Found")
+    if user is None or not user.email or user.agent or user.sandbox or user.run_agent:
+        raise HTTPException(status_code=403, detail="Only a person joins a company.")
+    said = req.landing
+    claims = SignInClaims(said.provider, said.email_verified, said.xms_edov)
+    before = await resolve_landing(user.email, req.display_name, claims=claims)
+    if not before.may_join:
+        return {"join": signin_join.word_of(before).value}
+    pressed = await signin_join.press(
+        email=user.email, display_name=req.display_name,
+        provider=str(said.provider), company=req.company,
+    )
+    word = pressed.word
+    if word is None:
+        after = await resolve_landing(
+            user.email, req.display_name, claims=claims, finish=False)
+        word = await signin_join.settle(pressed, after, user.email)
+    _log.info("signin.join_pressed", word=word.value)
+    return {"join": word.value}

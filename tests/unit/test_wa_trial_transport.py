@@ -93,7 +93,6 @@ from tests.unit.test_wa_connect_routes_r8 import (  # noqa: F401
 )
 
 TAG = uuid.uuid4().hex[:8]
-_REAL_IS_ON = answers.is_on
 _admin = kit.admin
 HELLO = "The demo is on Friday."
 
@@ -326,12 +325,12 @@ async def test_a_run_with_no_tag_posts_nothing(one) -> None:
 @_DB_GATE
 async def test_a_text_that_is_long_or_empty_claims_nothing(one) -> None:
     mid = _tag(one)
-    assert await _post(one, mid, "x" * (answers.MAX_TEXT + 1)) == ("refused", "too_long")
+    assert await _post(one, mid, "x" * (answer.MAX_BODY + 1)) == ("refused", "too_long")
     assert await _post(one, mid, " \n ") == ("refused", "empty")
     assert _rows(one) == []
     # The service refuses a NUL, so it goes before the claim.
-    assert (await _post(one, mid, "é" * answers.MAX_TEXT + "\x00"))[0] == "sent"
-    assert one.svc.posts[-1][1]["text"] == "é" * answers.MAX_TEXT
+    assert (await _post(one, mid, "é" * answer.MAX_BODY + "\x00"))[0] == "sent"
+    assert one.svc.posts[-1][1]["text"] == "é" * answer.MAX_BODY
 
 
 @_DB_GATE
@@ -379,13 +378,6 @@ async def test_with_the_answers_off_no_run_opens(one) -> None:
     async with _as(one) as db:
         assert await open_tag_run(db, one.cid, "wa_id", ASHA) is None
         assert await open_channel_run(db, one.cid, _email("asha")) is None
-
-
-async def test_with_no_setting_of_part_5_the_answers_are_off() -> None:
-    import importlib.util
-
-    if importlib.util.find_spec("gateway.team_channels.answer_settings") is None:
-        assert await _REAL_IS_ON(None, str(uuid.uuid4())) is False
 
 
 @_DB_GATE

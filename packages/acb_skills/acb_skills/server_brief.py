@@ -20,6 +20,12 @@ third-party text, so it sits under :data:`DOCUMENT_HEADER` and gets the rule of
 (:func:`set_api_attached`), so the MCP step and the API step never replace each
 other's lines, and :func:`attached_block` shows both in one block.
 
+Task 7226 (``chat_connected_systems.md`` §3.9): :data:`ANSWER_RULES` says how to
+use an answer of any connected system, and :func:`kind_guide` says which tool of
+an accounting connector fits which question. Metorite wrote both texts. The
+caller reads the flag ``CONNECTOR_ANSWER_RULES_ORGS``, so this module stays pure.
+Fence: ``tests/unit/test_connector_answer_rules.py``.
+
 MIR-4 (task 4709, ``crm_connectors.md`` §7.4 MR15): :data:`MIRROR_LINE` is the
 one fixed Metorite line of the Salesforce copy. It names no object, no host
 and no count. It has a slot of its own too (:func:`set_mirror_attached`).
@@ -113,6 +119,188 @@ RECORDS_RULE = (
 #: Task 5533: the name prefix of an API connection brief
 #: (``orchestrator.api_tools.attach`` names each one ``api:<connection>``).
 API_BRIEF_PREFIX = "api:"
+
+
+#: Task 7226: the rules for each answer of a connected system. One text for each
+#: MCP server, API connection and copy, under :data:`STANDING_RULE`. A pinned text.
+ANSWER_RULES = (
+    "How to use each answer of a connected system:\n"
+    "- An answer that says more: true or truncated: true, or that gives a next cursor, has only a "
+    "PART of the rows. Never give a part as a total, a count or all of the records. Read the "
+    "rest, or say that it is a part. A total that the tool itself gives is whole only when "
+    "the tool or a guide says so.\n"
+    "- State a limit or a rule of a tool only when its answer or its description states it. "
+    "Else say only what you saw, such as how many rows came back.\n"
+    "- Before you ask the member for data, try the reads that you can do: a shorter date "
+    "range, the party, the next page, or another tool that gives the same fact. Ask only "
+    "for what no tool can give, and say in one line what you tried.\n"
+    "- With each number, name the system and the tool that gave it, the date range, and "
+    "whether the data is complete or a part."
+)
+#: Task 7226: the kinds of a local connector that hold the books of a company
+#: (``connector.kind`` of the registry row).
+KIND_BUSINESS_CENTRAL = "business-central"
+KIND_TALLY = "tally"
+#: The header of the guide of one connector.
+GUIDE_HEADER = branded("Metorite's guide to these tools:")
+#: Task 7226: for each kind, ``(the tools that the sentence names, the sentence)``.
+#: A sentence shows only when the server gives each of its tools, so an older
+#: program never gets the name of a tool that it does not have. Pinned texts.
+KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
+    KIND_BUSINESS_CENTRAL: (
+        (("bc_balance_at_date",),
+         "For the total of a G/L account in a period, call bc_balance_at_date with the account "
+         "two times: for the day BEFORE the first day, and for the last day. For each date, "
+         "take balance_debit minus balance_credit. A side that is null counts as zero when "
+         "the other side has a number. Then subtract the first result from the last. A "
+         "result below zero is a net credit, as a sales account has. It is a net total: it "
+         "does not give the debits and the credits apart. When both sides are null, or no row "
+         "comes back, for one date, say for which date no balance came back, and do not call "
+         "the total complete."),
+        (("bc_balance_at_date",),
+         "Read account_type in that answer first. When it is Heading, or starts with Begin, the "
+         "account is only a title in the list. It has no total in any period, also when its "
+         "balance is 0. Say so, give no number for it, and offer the accounts below it."),
+        (("bc_balance_at_date",),
+         "A year account is an income, expense or equity account, a total that has one in it, or an "
+         "account whose name does not show its kind. A total of only equity accounts counts as an "
+         "equity account. For a year account, two balances alone give no safe total when the period "
+         "holds the first or the last day of a financial year: give none from them alone. Take these "
+         "days only from the member or from the admin's text about this system, and do not guess "
+         "them. A day with no year, such as 1 April, holds for each year until a change is given. "
+         "April to March means 1 April. FY2026 gives no day. A financial year can be short or long. "
+         "When the member and the admin's text do not agree, ask which day is right for this period, "
+         "and use the answer. When you do not know the day, go on only for an equity account or for "
+         "a period of three months or shorter. Else ask for it first, and give no total of a year "
+         "account before the answer. Beside each total of a year account, say which first day you "
+         "used and who gave it, or that you do not know it. Say also that the total is wrong when a "
+         "financial year starts or ends in the period on a day that you did not use. When the "
+         "balance of a year account, but not of an equity account, goes much nearer to zero from one "
+         "date to a later one, and you know no first or last day of a year in that time, ask if a "
+         "financial year started or ended there, and give no total before the answer. After a no, "
+         "give the total, and say that the member said so. After a yes, ask for the day if it is not "
+         "given, and use it."),
+        (("bc_gl_entries", "bc_balance_at_date"),
+         "An income or expense account, such as sales, goes back to zero at the end of each "
+         "financial year, and the result goes to an equity account, such as retained earnings. "
+         "For a year account, a period that holds the first or the last day of a financial year is "
+         "a special case. Another account, such as a bank, a "
+         "customer, a vendor or a stock account, has no special case: use the two balances. "
+         "In the special case, first read account_type from bc_balance_at_date, also for a period "
+         "of one day. When it is not Posting, or it is empty, say that you have no safe total for "
+         "this account in this period, because only a Posting account has entries of its own. Then "
+         "offer to do the steps below for the Posting accounts that can belong to it. Find their "
+         "numbers with bc_balance_at_date and no account. A balance in that list is not the total "
+         "of a period. No tool says which accounts a total adds up, so say that you chose them by "
+         "number and name. When more is true, that list is a part: say so, and ask for the "
+         "account numbers. When it is Posting, do these steps: "
+         "(1) Cut the period into one part for each financial year. "
+         "(2) For a part that starts on the first day of a financial year, read bc_gl_entries for "
+         "the account on that day, and add the debits minus the credits. Then add the balance of "
+         "the last day of the part minus the balance of its first day. "
+         "(3) For a part that starts on another day, take the balance of the last day of the part "
+         "minus the balance of the day before the part. "
+         "(4) When the part ends on the last day of the financial year, stop step 2 or 3 one day "
+         "before, and add the entries of that last day. "
+         "(5) Give the total of each year, and then their sum when the member asks for one "
+         "total. When one year has no safe total, say so, and give no sum. "
+         "For an equity account, add all entries of a day, also a closing entry, because it is a "
+         "real change there, and say so. When you saw no closing entry, say that the result of the "
+         "year can be missing. For an income or expense account, leave a closing entry "
+         "out in each step, because it is not a sale or a cost, and say that you left it out. "
+         "No field marks a closing entry, and its text can be any text. So for the last day of a "
+         "financial year of an income or expense account, read the balance of the day before, "
+         "and look at the entries of the last day. Take the first case that fits: "
+         "(a) The texts clearly say that entries close the year or the income statement (closing "
+         "stock or a year-end accrual does not), the balance and all entries of the day add up "
+         "to zero, and no other entry on the other side from that balance has an empty "
+         "document_type: leave all of these out, debits and credits, and give their texts and "
+         "amounts. "
+         "(b) That balance is zero or null, and the day has entries: say that you have no safe "
+         "total. "
+         "(c) No entry is on the other side from that balance: go on, and say that you saw no "
+         "closing entry. "
+         "(d) Exactly one entry is on the other side, the balance and all entries of the day add "
+         "up to zero, its document_type is empty, and no other entry of the day has its "
+         "document_no: leave it out, give its text and amount, and say that it can also be a "
+         "reversal. "
+         "(e) The entries on the other side are together less than half of the balance: keep "
+         "them, and say that the total can include a closing entry. "
+         "(f) Else say that you have no safe total. "
+         "When more is true for one day and you cannot read the rest of the rows, say that you "
+         "have no safe total."),
+        (("bc_totals", "bc_gl_entries", "bc_balance_at_date"),
+         "bc_totals with type gl adds up the entries of up to 20 Posting accounts in a range. Its "
+         "net is the debits minus the credits. For a year account, use it "
+         "only when you know that the range does not hold the last day of a financial year, such "
+         "as in step (2). It can count a closing entry, and it shows no texts. For that last day, "
+         "read all entries with bc_gl_entries, take the sum from bc_totals, and take off the "
+         "closing entries that you leave out."),
+        (("bc_totals",),
+         "When complete is not true in an answer of bc_totals, it gives no total. When it is not "
+         "true, or when the tool refuses a long range, use shorter ranges that share no day, and "
+         "add them up only when each one is complete. When the answer "
+         "has a note, read it. For an account that you know as Posting, zero entries is a true "
+         "zero. In each other case, tell the member what the note says."),
+        (("bc_totals", "bc_sales_documents", "bc_vendor_documents"),
+         "For how many documents there are, or for their amount, call bc_totals with the type of "
+         "the document. It counts drafts and canceled documents too: by_status splits them, so "
+         "say which ones your number holds. It does not subtract credit memos, which are a type "
+         "of their own: say so. To subtract them, leave out drafts on both sides, and keep canceled "
+         "documents on both sides. Say whether an amount is with or without tax. An order that is "
+         "fully invoiced is there as an invoice only, so a total of orders holds only the orders "
+         "that are still there: say so. Never add two currencies."),
+        (("bc_totals", "bc_gl_entries"),
+         "When next_after has a value, call the same tool again with the same inputs and with "
+         "next_after as after, until more is false. The list is then complete. When next_after "
+         "is null and more is true, use a shorter range."),
+        (("bc_document_lines", "bc_sales_documents", "bc_vendor_documents"),
+         "When you know the number of a document, give it as number, and no dates. "
+         "bc_document_lines gives the lines of that document."),
+        (("bc_gl_entries", "bc_balance_at_date"),
+         "Use bc_gl_entries to see single entries. Add them up only when you read "
+         "each range to its end, so that more is false in the last answer of each range."),
+        (("bc_sales_documents", "bc_vendor_documents"),
+         "For one document that you cannot read by its number, call bc_sales_documents or "
+         "bc_vendor_documents with its type, a "
+         "date range of a few days and the party number. When more is true and the document "
+         "is not in the rows, use a shorter range and read again."),
+        (("bc_customers", "bc_vendors"),
+         "bc_customers and bc_vendors give the number of a party from its name."),
+        (("bc_sales_documents", "bc_balance_at_date"),
+         "A list of documents that is a part has no total. The sales G/L account gives the "
+         "POSTED sales of the period, not the orders. Say which of the two you give. More than "
+         "one account can hold sales or purchases. Name the number and the name of each account "
+         "that you used, and say that other accounts can be missing."),
+    ),
+    KIND_TALLY: (
+        (("ledger_statement",),
+         "For the total of a ledger in a period, call ledger_statement and subtract opening "
+         "from closing, with their Dr and Cr sides. These two cover the whole range, also when "
+         "truncated is true. Do not add the rows then. When one of them is null, say that no "
+         "balance came back. When the answer has range_note, say which dates it covers."),
+        (("profit_and_loss",),
+         "For the income, the expenses or the net result of a period, call profit_and_loss. Its "
+         "net covers all groups, also when truncated is true."),
+        (("trial_balance",),
+         "For the totals of each group on one date, call trial_balance."),
+        (("get_voucher", "list_vouchers"),
+         "For one voucher, call get_voucher with its type and number. For a list, call "
+         "list_vouchers, and send next_cursor back as cursor until truncated is false."),
+        (("outstanding",),
+         "For open bills, call outstanding with the side, and with the party for one party. Its "
+         "total covers every bill, also when truncated is true."),
+    ),
+}
+
+
+def kind_guide(kind: str, tools: Iterable[str]) -> str:
+    """Task 7226: the guide line of a connector of *kind* that gives *tools* (the
+    remote names), or "" for another kind or for no tool that it knows. Pure."""
+    held = {str(t) for t in tools}
+    said = [text for needs, text in KIND_GUIDES.get(str(kind or "").strip().lower(), ())
+            if held.issuperset(needs)]
+    return f"  {GUIDE_HEADER} {' '.join(said)}" if said else ""
 
 
 def escape(text: object) -> str:
@@ -536,12 +724,14 @@ def api_attention_line(label: str, name: str, reasons: Iterable[str], *, link: s
     return f"- {shown} ({escape(name)}): This system is not in reach. {need} {act}"
 
 
-def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = ()) -> str:
+def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = (), *,
+          answer_rules: bool = False) -> str:
     """The per-turn block, from ``(server name, brief)`` pairs and ``(server name,
     reason line)`` pairs. Empty for none.
 
     The briefs and the notes go in name order, so the same set gives the same bytes.
-    The standing rule comes only when a system is in reach."""
+    The standing rule comes only when a system is in reach. *answer_rules* (task
+    7226) adds :data:`ANSWER_RULES` after it. False, the default, keeps the bytes."""
     if not briefs and not notes:
         return ""
     lines = [BLOCK_HEADER]
@@ -551,6 +741,8 @@ def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = 
         lines.append(STANDING_RULE)
     if any(str(name).startswith(API_BRIEF_PREFIX) for name, _text in briefs):
         lines.append(RECORDS_RULE)
+    if briefs and answer_rules is True:
+        lines.append(ANSWER_RULES)
     return "\n".join(lines)
 
 
@@ -620,12 +812,13 @@ def set_mirror_attached(briefs: Iterable[tuple[str, str]]) -> None:
     _MIRROR_RUN.set(_run_id())
 
 
-def attached_block() -> str:
+def attached_block(*, answer_rules: bool = False) -> str:
     """The block of the servers and the API connections of this run, or "".
 
     A part that ANOTHER run set gives nothing (a delegated run copies its parent's
     context). A run with no bound id reads them, as the id is then unknown on both
-    sides. With no API line, the bytes are those of CSY-1."""
+    sides. With no API line, the bytes are those of CSY-1. *answer_rules* goes to
+    :func:`block` (task 7226)."""
     now = _run_id()
 
     def _own(owner: str) -> bool:
@@ -639,4 +832,4 @@ def attached_block() -> str:
         briefs, notes = briefs + _API_ATTACHED.get(), notes + _API_NOTES.get()
     if _own(_MIRROR_RUN.get()):
         briefs = briefs + _MIRROR_ATTACHED.get()
-    return block(briefs, notes)
+    return block(briefs, notes, answer_rules=answer_rules)

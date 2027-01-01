@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     };
     const disposition = res.headers.get("content-disposition");
     if (disposition) headers["Content-Disposition"] = disposition;
-    return new Response(await res.arrayBuffer(), { status: res.status, headers });
+    return new Response(await res.arrayBuffer(), { status: res.status, headers: fileHeaders(headers) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }

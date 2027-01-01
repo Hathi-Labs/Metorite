@@ -227,10 +227,16 @@ describe("containFocus (task 4909)", () => {
       "app/crm/components/CrmViewBar.tsx",
       // CRX-HELP (task 6300): the help popover has text and one button, and focus goes in and back.
       "app/crm/components/ModuleHelpLine.tsx",
+      // CRX 10g-2 (task 7295): the state of an address of a quote, as on the Company details form.
+      "app/crm/components/QuoteEditor.tsx",
       "app/crm/components/forms/PlacePicker.tsx",
       // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
       "app/projects/components/AgentOpenSession.tsx",
+      // EM-3 (task 7175): the New menu has three rows. Tab, the arrows, Enter and Escape were checked.
+      "app/projects/components/NewMenu.tsx",
       "app/projects/components/SheetButton.tsx",
+      // OI-6a (task 7092): the state and the currency of the company details, in a form that a keyboard fills in.
+      "app/settings/organization/CompanyDetailsTab.tsx",
       // PLN-5a (task 1284): the tier list of a seat row. Focus goes in, and Escape gives it back.
       "app/settings/organization/SeatsTab.tsx",
       // BRAIN-5d-2 (task 6774): "Fixed value" of the list is the one way back, so Tab must reach it.

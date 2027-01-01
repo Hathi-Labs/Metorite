@@ -1,8 +1,8 @@
 # Organization Identity — the customer's own mark inside the product
 
-**Status: ◐ PARTIAL — OI-1 (logo) BUILT 2026-08-14 on
-`claude/multi-tenancy-ai-metering-nr8zbj`, unmerged. OI-2…OI-5 SPEC ONLY.
-Verified against code on 2026-08-14.**
+**Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is merged
+(PR 5401, `655e992724`). It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`.
+OI-6b is not built. The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
 
 > **This spec was written AFTER OI-1 was built, which is backwards and is
 > recorded as such.** The owner asked for the logo upload mid-session; it was
@@ -32,7 +32,8 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-3b** | **True SSR branding.** The server-rendered HTML itself carries the mark. | 🟢 AGENT-SAFE | 🔴 |
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
-| **OI-6** | **Company details for documents** (task 7092, D280). The details that a quote or a proposal prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
+| **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ merged 2026-12-29 (PR 5401, `655e992724`), dark |
+| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
 
 ### Non-goals
 
@@ -219,26 +220,50 @@ logo contains that logo and not the fallback caption.
 
 ## 4a. OI-6 — the company details for documents
 
-**Objective.** One form in Settings, Organization holds each detail that a quote or a proposal prints. The store is `org_settings`, under a key of its own, and there is no new table.
+**Objective.** One form in Settings, Organization holds each detail that a quote or a proposal prints. The store is `org_settings`, under the key `document_details`. There is no new table.
+
+### OI-6a: the form (merged, dark)
 
 | Group | Fields |
 |---|---|
 | Company | Legal name, trade name, GSTIN, PAN, registered address, phone, email, website |
 | Premises | One row for each: name, address, state, GSTIN |
 | Payment | Bank name, account, IFSC, UPI, payment terms |
-| Defaults | Number series, validity, currency, warranty, delivery terms, tax settings, name of the signatory |
-| Format | One of three fixed layouts, and the columns: HSN, unit, discount, picture |
-
-**Mira drafts it.** A member uploads an old quotation in the chat. Mira shows each value that she found, with its file and page. An admin confirms it. The customer of that quotation, and its prices, never enter the form.
+| Usual terms | Validity, currency, warranty, delivery terms, name of the signatory |
 
 **Done when:**
-1. A company with two premises prints the right address and GSTIN for each one.
-2. Nothing saves before an admin confirms.
-3. Two organizations never read each other's details (R8, live Postgres).
-4. Only an admin reads or changes the bank details on the form.
-5. A wrong GSTIN, PAN or IFSC gives a message that names the field.
+1. The form keeps two premises apart, each with its own address, state and GSTIN.
+2. Two organizations never read each other's details (R8, live Postgres).
+3. Only a holder of `admin:settings:manage` reads or changes the form. For an organization off the flag, the route answers 404 and no tab draws.
+4. A wrong GSTIN, PAN or IFSC gives a message beside its field, and nothing saves.
+5. A save over the newer save of another admin is refused. The first admin then picks which version stays. The own save of the page, after a lost answer, is not refused.
+6. A read fault never draws an empty form.
+7. A reload, a close of the page or a click on a link asks before typed text goes away. Remove, "Discard changes" and "Use their version" each offer Undo. Limit: the Back button of the browser does not ask, because the shared `useLeaveGuard` does not guard it.
+8. A save with no clear answer says that it may have landed. "Discard changes" then reads the details again, and it never shows an old value as saved.
+9. No log line and no audit line holds a value.
+10. The reduced copy of production holds no company details (`infra/staging/minimise.sql`).
 
-**Flag:** `ORG_DOCUMENT_DETAILS_ORGS`, default empty. **Fence:** `test_org_document_details_r8.py` (new).
+**Flag:** `ORG_DOCUMENT_DETAILS_ORGS`, default empty. The owner preview gates the flip.
+
+**Fences:** `test_org_document_details.py`, `test_org_document_details_r8.py`, `test_staging_minimise_r8.py` and `documentDetails.test.ts`.
+
+**For a new quote (CRX 10g-2).** `usual_validity_days` gives the number of days alone, so the server can fill the day that a quote ends. It never raises.
+
+**For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
+
+### OI-6b: the format (not built)
+
+| Group | Fields |
+|---|---|
+| Format | One of three fixed layouts, and the columns: HSN, unit, discount, picture |
+| Numbers | The number series of the quotes |
+| Tax | The tax settings |
+
+**Done when:** an admin picks a layout, the columns, the number series and the tax settings, and a quote prints with them. OI-6b uses the store, the right and the flag of OI-6a.
+
+### The draft of Mira (task 7093)
+
+`company_context.md` CON-6 owns the draft. A member uploads an old quotation in the chat. Mira shows each value that she found, with its file and page. Nothing saves before an admin confirms it. The customer of that quotation, and its prices, never enter the form.
 
 ---
 
@@ -256,6 +281,13 @@ logo contains that logo and not the fallback caption.
 | `workbench/control_plane/src/app/api/settings/branding/route.ts` | BFF |
 | `tests/unit/test_settings_branding.py` | probe + route tests |
 | `workbench/control_plane/e2e/org-branding.spec.ts` | ⚠️ theme + lockup e2e — authored, **unverified**, see §7 |
+| `apps/services/gateway/gateway/document_details.py` | OI-6a: the one store of the company details, the rule of each field, the flag |
+| `apps/services/gateway/gateway/routes/document_details.py` | OI-6a: `GET` and `PUT /settings/document-details` |
+| `workbench/control_plane/src/app/api/settings/document-details/route.ts` | OI-6a: BFF |
+| `workbench/control_plane/src/app/settings/organization/lib/documentDetails.ts` | OI-6a: the store of the form. `useDocumentDetails.ts` beside it holds the store for the page |
+| `workbench/control_plane/src/app/settings/organization/CompanyDetailsTab.tsx` | OI-6a: the tab |
+| `tests/fixtures/document_details_clean_cases.json` | OI-6a: how the gateway cleans a value, for both test runners |
+| `infra/staging/minimise.sql` | OI-6a: the delete of the key from the reduced copy |
 
 ---
 
@@ -274,6 +306,16 @@ npx vitest run src/lib/theme/                                  # 8 conformance r
 npm run test:e2e -- e2e/org-branding.spec.ts
 ```
 
+For OI-6a, start the scratch databases first (`scripts/dev_db.sh`). A skip of an R8 file is not a pass.
+
+```bash
+uv run pytest -q tests/unit/test_org_document_details.py tests/unit/test_staging_export.py
+uv run pytest -q tests/unit/test_org_document_details_r8.py tests/unit/test_staging_minimise_r8.py
+
+cd workbench/control_plane
+npx vitest run src/app/settings/organization src/app/api/settings/document-details
+```
+
 ---
 
 ## 7. Gate labels and standing warnings
@@ -282,6 +324,8 @@ npm run test:e2e -- e2e/org-branding.spec.ts
 - **OI-2 — 🔴 BLOCKED**, not owner-gated: it is dispatchable the moment MT-1b's
   promotion lands, and not before.
 - **OI-5 — 🔴** until D38's invoice renderer exists.
+- **OI-6a and OI-6b — 🟢 AGENT-SAFE, tier HIGH.** They hold a bank account. The flip of `ORG_DOCUMENT_DETAILS_ORGS` is gate `enforcement-flip`, after the owner preview.
+- ⚠️ **Never return the company details from a route for a member who is not an admin.** Never log a value of them.
 
 > ### ⚠️ The e2e suite cannot boot in a container without auth config — and CP-0 is why
 >

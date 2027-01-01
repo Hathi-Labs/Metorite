@@ -30,6 +30,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     DETAIL_MAX,
@@ -37,6 +38,7 @@ from acb_common.tool_refusals import (
     data,
     response_body,
     safe_detail,
+    scrub_text,
     strip_kind_prefix,
 )
 
@@ -46,6 +48,8 @@ __all__ = [
     "AGENT_KEY",
     "DETAIL_MAX",
     "GatewayRefusal",
+    "NeedsAccess",
+    "NotReady",
     "PreconditionFailed",
     "agent_key_of",
     "data",
@@ -275,6 +279,26 @@ class PreconditionFailed(GatewayRefusal):
         self.current = current
 
 
+class NeedsAccess(GatewayRefusal):
+    """The 409 ``needs_access`` of the plan door (WS-39 EM-5): these people
+    cannot open the project, and the member did not confirm them yet.
+
+    ``people`` is ``[{email, name}]`` from the route. It is a
+    :class:`GatewayRefusal`, so any other caller keeps its path."""
+
+    def __init__(self, message: str, *, people: list[dict[str, Any]], **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.people = people
+
+
+def _people_to_confirm(status: int, body: Any) -> list[dict[str, Any]] | None:
+    """The people of a ``needs_access`` 409, or None for any other response."""
+    raw = body.get("detail") if isinstance(body, dict) else None
+    if status != 409 or not isinstance(raw, dict) or raw.get("error") != "needs_access":
+        return None
+    return [dict(p) for p in raw.get("people") or [] if isinstance(p, dict)]
+
+
 def _changed_since(status: int, body: Any) -> dict[str, Any] | None:
     """The row of a precondition 412 (``detail.error`` is
     ``precondition_failed``), ``{}`` when it has no row, or None for each
@@ -286,6 +310,28 @@ def _changed_since(status: int, body: Any) -> dict[str, Any] | None:
         return None
     current = raw.get("current")
     return dict(current) if isinstance(current, dict) else {}
+
+
+class NotReady(GatewayRefusal):
+    """The 409 of a place where no agent can start (FORGE-READY,
+    ``metorite_forge.md`` §21.7).
+
+    ``step`` is the next step of the route, or "" for a code with none. The
+    sentence is ``detail``. Both name a machine by its claim, so a caller
+    fences them. It is a :class:`GatewayRefusal`, as above."""
+
+    def __init__(self, message: str, *, step: str, **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.step = step
+
+
+def _next_step(status: int, body: Any) -> str | None:
+    """The safe ``detail.step`` of a :class:`NotReady`, or None for each other
+    response. Only the rule of a ready place sends the key."""
+    raw = body.get("detail") if status == 409 and isinstance(body, dict) else None
+    if not isinstance(raw, dict) or "step" not in raw:
+        return None
+    return scrub_text(str(raw["step"] or ""), current_user_email())
 
 
 def _raise_if_error(resp: httpx.Response, method: str, path: str) -> None:
@@ -307,6 +353,22 @@ def _raise_if_error(resp: httpx.Response, method: str, path: str) -> None:
             status=resp.status_code,
             detail=detail,
             fields=fields,
+            route=_template(method, path),
+        )
+    people = _people_to_confirm(resp.status_code, body)
+    if people is not None:
+        raise NeedsAccess(
+            f"Projects {method} {path}: {hint}" + (f" {detail}" if detail else ""),
+            people=people, status=resp.status_code, detail=detail, fields=fields,
+            route=_template(method, path),
+        )
+    step = _next_step(resp.status_code, body)
+    if step is not None:
+        raise NotReady(
+            f"Projects {method} {path}: {hint}" + (f" {detail}" if detail else ""),
+            step=step,
+            status=resp.status_code,
+            detail=detail,
             route=_template(method, path),
         )
     raise GatewayRefusal(
@@ -341,7 +403,7 @@ async def request(
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
             method.upper(),
-            f"{gateway_url()}{path}",
+            f"{gateway_url()}{gateway_path(path)}",
             headers=sent,
             **kwargs,
         )

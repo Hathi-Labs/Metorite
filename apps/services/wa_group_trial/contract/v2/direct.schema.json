@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain body of the direct door: one direct message of a linked member, or a link message. The org is in the signed header only",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "device",
+    "id",
+    "kind",
+    "sent_at",
+    "sender_id",
+    "phone",
+    "text",
+    "forwarded"
+  ],
+  "properties": {
+    "device": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "id": {
+      "description": "The id that WhatsApp gave. The same message can come twice.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "kind": {
+      "enum": [
+        "link",
+        "text"
+      ]
+    },
+    "sent_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "sender_id": {
+      "description": "The address of the person: the LID when WhatsApp gave one.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[^@\\s]+@(lid|s\\.whatsapp\\.net)$"
+    },
+    "phone": {
+      "description": "Digits with the country code, and no plus.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{5,19}$"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "forwarded": {
+      "type": "boolean"
+    },
+    "reply_to_id": {
+      "description": "The message of this chat that this one answers. Absent for none.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  }
+}

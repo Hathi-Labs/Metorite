@@ -68,7 +68,9 @@ from gateway.routes.projects.filters import (
     build_task_filters,
     window_links,
 )
-from gateway.routes.projects.mine import attach_my_overlay, check_scope, mine_scope
+from gateway.routes.projects.flags import plan_view_allowed
+from gateway.routes.projects.milestone_rows import attach_milestone
+from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from sqlalchemy import text
 
 #: The widest window that may be asked for, in days.
@@ -231,6 +233,7 @@ async def get_calendar(
     # D-PM-38. The Projects calendar offers Separate and Hidden. Hidden sends
     # this, as the list does, so the two views agree on the SET.
     top_level: bool = False,
+    milestone_children: bool = False,
     # WS-64 OP-11. Declared here as on the list, for the reason `watching`
     # gives: the Calendar and Timeline tabs of My tasks read this endpoint.
     # A word, never an address (R11).
@@ -261,7 +264,10 @@ async def get_calendar(
         if mine:
             # The list's clause and binds (`mine.mine_scope`), so the two
             # views agree on the SET of my tasks.
-            mine_sql, mine_params = await mine_scope(db, vis)
+            mine_sql, mine_params = await mine_scope(db, vis, finished=keeps_finished(
+                project_id=project_id, include_archived=include_archived,
+                archived_only=archived_only,
+            ))
             clauses.append(mine_sql)
             params.update(mine_params)
 
@@ -286,6 +292,8 @@ async def get_calendar(
             archived_only=archived_only,
             watching=watching, viewer=actor(user) if watching else None,
             top_level=top_level,
+            milestone_children=(
+                milestone_children and plan_view_allowed(vis.organization_id)),
         )
         clauses.extend(extra_clauses)
         params.update(extra_params)
@@ -314,6 +322,7 @@ async def get_calendar(
         await attach_assignees(db, window_rows)
         await attach_relation_counts(db, window_rows, vis)
         await attach_parent_context(db, vis, window_rows)
+        await attach_milestone(db, vis, window_rows)
         # WS-55 EA-12c — the agent pill on the Calendar (EA12-10).
         await attach_agent_state(db, window_rows)
         if with_overlay:
@@ -346,6 +355,7 @@ async def get_calendar(
             await attach_assignees(db, unscheduled)
             await attach_relation_counts(db, unscheduled, vis)
             await attach_parent_context(db, vis, unscheduled)
+            await attach_milestone(db, vis, unscheduled)
             await attach_agent_state(db, unscheduled)
             if with_overlay:
                 await attach_my_overlay(db, vis, unscheduled)

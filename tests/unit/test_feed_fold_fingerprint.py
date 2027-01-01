@@ -50,6 +50,8 @@ NO_BUILDER = {
     "deal_quiet": "crm:deal:d-1",
     "deal_close_passed": "crm:deal:d-1",
     "agent_asks": "chat:th-9",
+    # NDG-2: one chat gives one of the two, so they never share a card.
+    "agent_ask_expired": "chat:th-10",
     # WS-ALN ALN-2b: a decision keys on its task, so it folds into the card.
     "decision": f"tasks:{TID}",
     # AO-2: the AI vendor alert gives no feed signal. Its entity is the vendor.
@@ -69,6 +71,8 @@ NO_BUILDER = {
     "form_record": "crm_forms:lead:l-1",
     # LCJ-5: the link bell gives no feed signal. Its entity is the connection.
     "connection_attention": "integrations:link:tally-office:needs_pairing",
+    # WN-6: the invite to WhatsApp gives no feed signal. A member has one.
+    "whatsapp_invite": "whatsapp:invite",
 }
 
 
@@ -197,6 +201,12 @@ def _signal_of(kind: str) -> shell.Signal:
 
         return feed._record_late_signal(LateCard("p-1", "claim", "r-1", "Claim 42", NOW.isoformat(),
                                                  "Acme"))
+    if kind == "email_notify":
+        # WN-5: a mail that I must know about, keyed on the thread.
+        return feed._notice_signal({
+            "account_id": ACCT, "thread_id": THREAD, "message_id": "m-3", "subject": "S",
+            "who": "dana", "received_at": NOW - timedelta(hours=2), "asked_at": NOW,
+            "answer": "now", "reason": "money"}, timedelta(hours=24))
     if kind == "usage_week":
         # ORG-USAGE-4a: the weekly usage totals, keyed on the Monday of the week.
         return feed._usage_week_signal({"members": 3, "used": 2, "questions": 9,

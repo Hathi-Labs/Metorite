@@ -192,6 +192,27 @@ _PRICE_IMPORT = (
     "member adds one price in the chat with crm_add_price."
 )
 
+#: CRX 10g-2 (task 7295): the lines of one quote, on the deal, behind CRM_QUOTES_ORGS.
+_QUOTES = (
+    "CRX 10g-2: a member changes the lines of a quote on the deal, where each price and "
+    "each sum shows (crm_complete.md 10g). The chat makes a draft and lists the quotes "
+    "of a deal (crm_make_quote and crm_deal_quotes). It changes and deletes no line of money."
+)
+#: CRX 10g-3 (task 7296): the PDF of one quote.
+_QUOTE_PDF = (
+    "CRX 10g-3: the download of a quote ends its changes, so a member reads the lines and "
+    "the sums on the deal first (crm_complete.md 10g). The file has the bank account of the "
+    "company, and a chat keeps its files. The chat gives the version and the id of a quote "
+    "(crm_deal_quotes), and says that somebody downloaded it."
+)
+#: CRX 10g-5 (task 7298): the next version of a quote, and a copy to another deal.
+_QUOTE_NEXT = (
+    "CRX 10g-5: a member sees the old and the new price of each line side by side, and picks "
+    "one of the two (crm_complete.md 10g). No chat card holds that table. The chat makes a "
+    "new draft (crm_make_quote), says which version replaced another one (crm_deal_quotes), and "
+    "ends the changes of no version."
+)
+
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
 _OWN_MODULES = (
@@ -296,6 +317,49 @@ _MERGE = (
     "each row of one record to the other, so the chat has no tool for it in this slice, and "
     "no door reaches this route."
 )
+#: BRAIN-8b-2: the columns that a table view of a Studio app may show of each list.
+_LEAD_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("lead_name", "Lead", "text"),
+    ("status_name", "Status", "text"),
+    ("organization_name", "Organization", "text"),
+    ("email", "Email", "text"),
+    ("phone", "Phone", "text"),
+    ("lead_source", "Source", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
+_DEAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("name", "Deal", "text"),
+    ("status_name", "Stage", "text"),
+    ("organization_name", "Organization", "text"),
+    ("amount", "Amount", "money"),
+    ("probability", "Probability", "percent"),
+    ("expected_close_date", "Expected close", "date"),
+    ("next_step", "Next step", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
+_CONTACT_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("first_name", "First name", "text"),
+    ("last_name", "Last name", "text"),
+    ("title", "Job title", "text"),
+    ("email", "Email", "text"),
+    ("phone", "Phone", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
+_ORGANIZATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("name", "Organization", "text"),
+    ("industry", "Industry", "text"),
+    ("phone", "Phone", "text"),
+    ("email", "Email", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -307,7 +371,8 @@ CRM = App(
         # ── records ──
         Route("GET", "/crm/leads", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_leads", studio_title="List the CRM leads that you can read"),
+              studio_op="list_leads", studio_title="List the CRM leads that you can read",
+              studio_columns=_LEAD_COLUMNS),
         Route("GET", "/crm/leads/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_lead", studio_title="Read one CRM lead"),
@@ -334,7 +399,8 @@ CRM = App(
         Route("GET", "/crm/export/leads.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/deals", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_deals", studio_title="List the CRM deals that you can read"),
+              studio_op="list_deals", studio_title="List the CRM deals that you can read",
+              studio_columns=_DEAL_COLUMNS),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_deal", studio_title="Read one CRM deal"),
@@ -368,7 +434,8 @@ CRM = App(
         Route("GET", "/crm/export/deals.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/contacts", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_contacts", studio_title="List the CRM contacts that you can read"),
+              studio_op="list_contacts", studio_title="List the CRM contacts that you can read",
+              studio_columns=_CONTACT_COLUMNS),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_contact", studio_title="Read one CRM contact"),
@@ -390,7 +457,8 @@ CRM = App(
         Route("GET", "/crm/export/contacts.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/organizations", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_organizations", studio_title="List the CRM organizations that you can read"),
+              studio_op="list_organizations", studio_title="List the CRM organizations that you can read",
+              studio_columns=_ORGANIZATION_COLUMNS),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_organization", studio_title="Read one CRM organization"),
@@ -434,6 +502,18 @@ CRM = App(
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
         Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
         Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
+        # ── quotes.py (CRX 10g-1, dark behind CRM_QUOTES_ORGS) ──
+        # 10g-4 (task 7297): the pack crm-quotes reads the list and makes a draft.
+        Route("GET", "/crm/deals/{deal_id}/quotes", "crm_deal_quotes", "A",
+              also=("crm_make_quote",), off_door=_DOOR_READ),
+        Route("POST", "/crm/deals/{deal_id}/quotes", "crm_make_quote", "B",
+              off_door=_DOOR_WRITE),
+        Route("GET", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("PUT", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("DELETE", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("POST", "/crm/quotes/{quote_id}/pdf", "", "X", reason=_QUOTE_PDF),
+        Route("POST", "/crm/quotes/{quote_id}/next", "", "X", reason=_QUOTE_NEXT),
+        Route("POST", "/crm/quotes/{quote_id}/copy", "", "X", reason=_QUOTE_NEXT),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

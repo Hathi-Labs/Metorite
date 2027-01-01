@@ -571,6 +571,7 @@ _CONTRACT_CALLERS = [
     # TOF-3b F4: a skill test names the display tools of the contract. The
     # dry-run door (`skill_dry_run.py`) no longer imports the contract, so it
     # is not a caller here.
+    "apps/services/gateway/gateway/routes/team_chats/tag_run.py",
     "apps/services/gateway/gateway/studio/skill_tests.py",
     "apps/services/orchestrator/orchestrator/_tool_injection.py",
     "apps/services/orchestrator/orchestrator/agents.py",

@@ -12,6 +12,7 @@ Mutation table (R7).
 | M1 | ``kept_groups`` reads each org | ``test_a_link_again_names_the_readers_of_before`` |
 | M2 | ``kept_groups`` gives a group with an open link | ``test_a_link_again_names_the_readers_of_before`` |
 | M3 | the route drops ``kept_channel_id`` | ``test_a_link_again_names_the_readers_of_before`` |
+| M4 | the list of the groups never gives ``files_on`` | ``test_both_cards_name_the_files_on_the_flag`` |
 
 Run (real Postgres)::
 
@@ -57,6 +58,7 @@ from tests.unit.test_wa_connect_routes_r8 import (  # noqa: F401 (a fixture)
     TITLE,
     _link_body,
     _post,
+    seed_files,
     wa,
 )
 
@@ -124,9 +126,33 @@ async def test_an_admin_lists_links_and_unlinks_in_one_chat(wa, gateway, cards) 
     assert [e.action for e in wa.audit if "team_chat_linked" in e.action]
     out, _ = await _ask(wa, "admin", "unlink_whatsapp_group", sid, group=TITLE)
     assert out["ok"] is True, out
+    assert "photos" not in "".join(cards), "off TEAM_CHATS_FILES_ORGS"
     assert _count(wa, "team_chat_wa_links", where="unlinked_at IS NULL") == 0
     assert _count(wa, "team_channels", where="state = 'active'") == 1
     assert not [p for p in gateway.paths if p.endswith(("/whatsapp", "/connect", "/disconnect"))]
+
+
+@_DB_GATE
+async def test_both_cards_name_the_files_on_the_flag(
+    wa, gateway, cards, monkeypatch,  # noqa: F811
+) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", wa.a, raising=False)
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    out, sid = await _ask(wa, "admin", "link_whatsapp_group", group=TITLE,
+                          readers=[_email("asha")])
+    assert out["ok"] is True, out
+    assert "We keep the messages, the photos and the files." in cards[0]
+    # The card of an unlink reads the files that exist, also after the org left the flag.
+    [(chat,)] = _rows(wa.p, wa.a, "SELECT id::text FROM team_channels "
+                                  "WHERE organization_id = CAST(:o AS uuid)")
+    seed_files(wa, wa.a, chat, 3)
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", "", raising=False)
+    out, _ = await _ask(wa, "admin", "unlink_whatsapp_group", sid, group=TITLE)
+    assert out["ok"] is True, out
+    assert "The 3 photos and files that the number brought to the group are deleted." in cards[1]
+    assert _count(wa, "team_channel_files") == 0
 
 
 @_DB_GATE

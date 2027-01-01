@@ -31,7 +31,7 @@ import { useToast } from "@/components/ui/Toast";
 
 import ConnectWorkPanel from "./ConnectWorkPanel";
 import { ShellJob } from "./doJob";
-import { loadFeedPrefs, saveFeedPref } from "./feed";
+import { loadFeedPrefs, saveSetupChange } from "./feed";
 import {
   CONNECT_FAILED,
   EMPTY_PREF,
@@ -51,6 +51,7 @@ import {
   parseSteps,
   noteCleared,
   reopen,
+  setupChanges,
   withoutCleared,
   type ClearedMarks,
   skip,
@@ -190,12 +191,19 @@ function DoneRow({ step, open, onToggle }: { step: SetupStep; open: boolean; onT
   );
 }
 
-/** The state of the "Connect your work" panel. `asked` counts the links that opened it. */
+/**
+ * The state of the "Connect your work" panel. `asked` counts the links that opened
+ * it. `shown` counts each open, by a link or a press, and `pressed` says which.
+ */
 interface ConnectState {
   open: boolean;
   asked: number;
+  shown: number;
+  pressed: boolean;
 }
 const CONNECT_TOAST = "connect-work-failed";
+/** The one confirmation after a clean invite send (task 7135). */
+const INVITED_TOAST = "Added to your team.";
 /** The panel moves between the card and its own place, so what it scrolled to lives outside it. */
 type Scrolled = { current: number };
 
@@ -205,9 +213,16 @@ type Scrolled = { current: number };
  * comes from the chat, and it opens a list that saves nothing.
  */
 export default function GetStartedCard({ className = "" }: { className?: string }) {
-  const [connect, setConnect] = useState<ConnectState>({ open: false, asked: 0 });
-  const setConnectOpen = useCallback((open: boolean) => setConnect((was) => ({ ...was, open })), []);
-  const askConnect = useCallback(() => setConnect((was) => ({ open: true, asked: was.asked + 1 })), []);
+  const [connect, setConnect] = useState<ConnectState>({ open: false, asked: 0, shown: 0, pressed: false });
+  const setConnectOpen = useCallback(
+    (open: boolean) =>
+      setConnect((was) => (open ? { ...was, open, shown: was.shown + 1, pressed: true } : { ...was, open })),
+    [],
+  );
+  const askConnect = useCallback(
+    () => setConnect((was) => ({ open: true, asked: was.asked + 1, shown: was.shown + 1, pressed: false })),
+    [],
+  );
   const scrolled = useRef(0);
   return (
     <>
@@ -244,9 +259,9 @@ function Card({
   // the whole card, and the menu would hand focus to a button that is gone.
   const focusNext = useRef<{ kind: "act"; id: string } | { kind: "heading" } | { kind: "capture" } | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  // One queue for all saves of the key, so an older save never lands last.
+  // One queue for all saves of the key, so an older change never lands last.
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
-  if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
+  if (queue.current === null) queue.current = createSaveQueue(saveSetupChange);
   const setUpWritten = useRef(false);
   // The marks that Undo and Help cleared here. A failed save leaves them on the server.
   const cleared = useRef<ClearedMarks>({ hidden_at: null, done_seen_at: null });
@@ -306,11 +321,11 @@ function Card({
     };
   }, []);
 
-  /** The screen first, then the save. A failed save changes nothing on screen. */
-  const commit = useCallback((next: SetupPref) => {
+  /** The screen first, then the save of what changed from `from`. A failed save changes nothing on screen. */
+  const commit = useCallback((from: SetupPref, next: SetupPref) => {
     prefRef.current = next;
     setPref(next);
-    void queue.current?.push(next);
+    void queue.current?.push(setupChanges(from, next));
   }, []);
 
   // HLP-1: Help → Get started. The menu asks, and the card answers with fresh
@@ -336,7 +351,7 @@ function Card({
       if (!document.activeElement?.matches("input, textarea, [contenteditable='true']")) focusNext.current = { kind: "heading" };
       if (!said) setUpWritten.current = false;
       setSetUp(said);
-      commit(next);
+      commit(from, next);
     };
     void answer();
     const onAsk = () => void answer();
@@ -389,7 +404,7 @@ function Card({
     // "You're set up" shows once: the pref is written as it shows, and the
     // latch keeps the line on screen until the member closes it.
     setSetUp(true);
-    commit(markDoneSeen(prefRef.current, new Date()));
+    commit(prefRef.current, markDoneSeen(prefRef.current, new Date()));
   }, [sayingSetUp, inviteOpen, commit]);
 
   // Runs after each render. It moves focus once, after a menu pick has changed the DOM.
@@ -432,7 +447,12 @@ function Card({
   // opens once, in the place where it stays.
   const connectPanel =
     connect.open && prefRead && steps?.some((s) => s.id === CONNECT_STEP) ? (
-      <ConnectWorkPanel asked={connect.asked} scrolled={scrolled} onClose={() => toggleConnect(false)} />
+      <ConnectWorkPanel
+        asked={connect.shown}
+        takeFocus={connect.pressed}
+        scrolled={scrolled}
+        onClose={() => toggleConnect(false)}
+      />
     ) : null;
   const connectAlone = connectPanel ? (
     <div
@@ -467,7 +487,7 @@ function Card({
     const from = prefRef.current ?? EMPTY_PREF;
     const next = unhide(from);
     cleared.current = noteCleared(cleared.current, from, next);
-    commit(next);
+    commit(from, next);
   };
   const hideList = () => {
     focusNext.current = { kind: "capture" };
@@ -475,7 +495,8 @@ function Card({
     // late result changes nothing on screen, and Undo brings the card back with no form.
     setInviteOpen(false);
     setConnectOpen(false);
-    commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
+    const from = prefRef.current ?? EMPTY_PREF;
+    commit(from, hide(from, new Date()));
     // Undo brings the card back through the same queue. Help does too (HLP-1).
     toast.show({
       key: "get-started-hidden",
@@ -501,6 +522,8 @@ function Card({
    * row may leave with the form still on screen.
    */
   const inviteSent = async ({ clean }: { clean: boolean }) => {
+    // A send with a refusal or a failed mail keeps its own result lines, so no toast.
+    if (clean) toast.show({ key: "get-started-invited", title: INVITED_TOAST });
     const next = await refreshSteps();
     // The member hid the list while the send ran. Focus is the capture box's now.
     if (prefRef.current?.hidden_at) return;
@@ -523,7 +546,8 @@ function Card({
       : view && view.finished.length > 0
         ? { kind: "heading" }
         : null;
-    commit(skip(prefRef.current ?? EMPTY_PREF, id, new Date()));
+    const from = prefRef.current ?? EMPTY_PREF;
+    commit(from, skip(from, id, new Date()));
   };
 
   return (

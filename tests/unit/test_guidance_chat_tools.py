@@ -194,6 +194,27 @@ async def test_a_project_read_walks_up_nearest_first_then_the_org(gw) -> None:
     assert gate.writes() == []
 
 
+async def test_a_project_and_an_org_read_end_with_the_built_in_rules(gw) -> None:
+    """Task 7329: the chat shows the built-in rules that the screen shows.
+    Mutation: drop ``_built_in`` from a read -> red."""
+    default = {"level": "default", "version": 2, "body": "Work from a brief."}
+    answers = _tree()
+    answers[("GET", "/agent-guidance/history", PROJECT)] = (200, {"rows": [
+        _row("p2", 2, "Website rule.", PROJECT)]})
+    answers[("GET", "/agent-guidance/history", SPACE)] = (200, {"rows": []})
+    answers[("GET", "/agent-guidance/history", None)] = (200, {"rows": []})
+    for pid in (PROJECT, None):
+        answers[("GET", "/agent-guidance/effective", pid)] = (200, {"blocks": [
+            {"level": "company", "version": 1, "body": "Not from here."}, default]})
+    gate = gw(answers)
+    for out in (await gt.agent_guidance(project_id=PROJECT), await gt.agent_guidance()):
+        assert "> Work from a brief." in out and "Not from here." not in out
+        assert gt._TASK_LEVELS["default"] in out
+    assert (await gt.agent_guidance(project_id=PROJECT)).index("> Website rule.") < (
+        await gt.agent_guidance(project_id=PROJECT)).index("> Work from a brief.")
+    assert gate.writes() == []
+
+
 async def test_a_project_under_a_hidden_parent_says_so(gw) -> None:
     """The walk stops at a parent that the member cannot see, and says that
     a task read shows each block. Mutation: read the hidden parent -> red."""
@@ -625,5 +646,6 @@ def test_the_parity_rows_name_the_tools_and_the_ceiling_went_down() -> None:
     # Task 4662 paid two rows (10 to 8), and this slice paid two more (8 to 6).
     # PAR-13b (task 4948) exempted the agent-access switch as `member-only` (6 to 5).
     # PAR-14 (task 5117) paid the five profile deletes with profile_delete (5 to 0).
-    assert cp.DEBT_CEILING["settings"] == 0
+    # OI-6a (task 7092) added the read and the save of the company details (0 to 2).
+    assert cp.DEBT_CEILING["settings"] == 2
     assert "packages/acb_skills/acb_skills/guidance_tools.py" in cp.TOOL_SOURCES

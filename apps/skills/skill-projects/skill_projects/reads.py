@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common.paging import bounds, page_line
 
 from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_of
+from skill_projects.milestone_word import milestone_words, type_word
 from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
@@ -864,7 +865,7 @@ def _epic_contract_block(contract: Any) -> list[str]:
     back: ``set_epic_contract`` replaces the whole contract."""
     if not isinstance(contract, dict):
         return []
-    out = ["Epic contract:"]
+    out = [milestone_words("Epic contract:")]
     for key, label in _EPIC_LINES:
         value = contract.get(key)
         if value in (None, ""):
@@ -875,9 +876,11 @@ def _epic_contract_block(contract: Any) -> list[str]:
             # A whole number reads as 40, not 40.0.
             shown = int(value) if isinstance(value, float) and value.is_integer() else value
             out.append(f"  {label}: {shown}")
-    for check in contract.get("acceptance") or ():
-        if not isinstance(check, dict):
-            continue
+    checks = [c for c in contract.get("acceptance") or () if isinstance(c, dict)]
+    if not checks:
+        # EM-1: no checks is a legal contract, and the model reads that it is.
+        out.append("  checks: (none)")
+    for check in checks:
         mark = "[x]" if check.get("done") else "[ ]"
         line = f"  check {mark} {data(check.get('text') or '')}"
         if check.get("evidence"):
@@ -1514,8 +1517,8 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
             scope = "a space or project that is not visible to you"
         else:
             scope = "org-wide" if t.get("project_id") is None else "this project"
-        epic = " · epic" if t.get("is_epic") else ""
-        out.append(f"- {data(t.get('name'))} · {scope}{epic} · id {t.get('id')}")
+        epic = milestone_words(" · epic") if t.get("is_epic") else ""
+        out.append(f"- {data(type_word(t))} · {scope}{epic} · id {t.get('id')}")
     tags = ((await get(f"/projects/nodes/{pid}/tags")) or {}).get("rows") or []
     out.append(f"Tags ({len(tags)}):")
     for g in tags:
@@ -2625,7 +2628,7 @@ ATTENTION_DIGEST_RUNS = 10
 #: either write yet (`resume_agent_run` and `release_agent_run` are PLANNED).
 ATTENTION_ACTIONS = {
     "resume": (
-        "Resume (asks the same agent client to continue, and the run keeps the task)"
+        "Resume (asks an agent to continue, and an agent run keeps the task)"
         " or Close the run (frees the task for anyone)"
     ),
     "close_run": "Close the run (frees the task for anyone, and the task moves to its lane)",
@@ -2719,7 +2722,7 @@ def _digest_lines(row: dict[str, Any]) -> list[str]:
     count = row.get("run_count")
     out = [f"- {count if isinstance(count, int) else '?'} {ATTENTION_KINDS['digest']}",
            f"  next: {ATTENTION_ACTIONS['close_run']}, one run at a time"]
-    groups = (("runs", ""), ("epic_holds", " · holds an epic with open subtasks"))
+    groups = (("runs", ""), ("epic_holds", milestone_words(" · holds an epic with open subtasks")))
     shown = 0
     for key, note in groups:
         for run in row.get(key) or []:

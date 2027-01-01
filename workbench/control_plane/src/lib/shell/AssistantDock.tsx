@@ -195,10 +195,12 @@ import {
   type AssistantMode,
 } from "./assistant";
 import { surfaceOfTurn } from "./surface";
-import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHistory";
+import { chatFilesHref, isPinned, isQuietItemChat, mergeFileEntry, sessionTitle } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
 import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
 import { ContinuedMark } from "./ContinuedMark";
+import { PausedRow, under, usePauseMenu } from "./NudgePause";
+import { PAUSE_HEADING } from "./pauseRules";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
 import { LAYER_CLASS } from "@/lib/layers";
@@ -339,10 +341,11 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       }
       // The newest of the member's own private chats with the one agent. A
       // room or an archived chat is never chosen for them (`barMayJoin`).
-      // A build thread of a Studio app is never chosen here (STU-CF-R2).
+      // A build thread of a Studio app is never chosen here (STU-CF-R2), and
+      // neither is an item chat that the member did not write in (NDG-3).
       const buildIds = buildThreadIds();
       const last = getSessions()
-        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id))
+        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id) && !isQuietItemChat(s))
         .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
       if (last && barMayJoin(last, Date.now())) {
         setRestoredId(last.id);
@@ -1370,6 +1373,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const topicable = topicsOn && active != null && active.messageCount > 0 && !active.archivedAt;
   const moveActive = (topic: SessionTopic | null) => chat.move(chat.activeId, topic);
   const topicMenuOpen = topicMenuIsOpen(topicMenuFor, active?.id);
+  // NDG-6: the pause of the nudges. No control shows until the server says
+  // that the org has it (`REACH_PAUSE_ORGS`).
+  const pause = usePauseMenu(st.open);
+  const { available: canPause, open: openPause } = pause;
   const moreActs = useMemo(
     () =>
       phoneChrome && chat.activeId
@@ -1404,9 +1411,20 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                   },
                 }]
               : []),
+            // NDG-6: the pause, for the same reason as the pin.
+            ...(canPause
+              ? [{
+                  icon: "BellOff",
+                  label: PAUSE_HEADING,
+                  onClick: () => {
+                    const more = rootRef.current?.querySelector<HTMLElement>("[data-chat-more] button, button[data-chat-more]");
+                    if (more) openPause(under(more, true));
+                  },
+                }]
+              : []),
           ]
         : [],
-    [phoneChrome, chat, router, pinnable, activePinned, topicable, active],
+    [phoneChrome, chat, router, pinnable, activePinned, topicable, active, canPause, openPause],
   );
   const pickerProps = {
     sessions: chat.sessions,
@@ -1593,6 +1611,21 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             onClick={() => chat.pin(chat.activeId, !activePinned)}
           />
         ) : null}
+        {pause.available && !phoneChrome ? (
+          // NDG-6: pause the nudges. A row under 360 px has no room for it
+          // beside the title, and there the Chat row of the sidebar holds it.
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            icon="BellOff"
+            aria-label={PAUSE_HEADING}
+            aria-haspopup="menu"
+            title={PAUSE_HEADING}
+            data-nudge-pause=""
+            className={phone ? "" : "@max-[22.5rem]:hidden"}
+            onClick={(e) => pause.open(under(e.currentTarget, e.detail === 0))}
+          />
+        ) : null}
         {columnForm ? <span ref={setHeadSlot} data-dock-head-slot="" className="flex shrink-0 items-center" /> : null}
         {/* The window controls, apart from the chat's own. */}
         <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />
@@ -1637,6 +1670,9 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       </header>
       {/* CO-13: which chat this one continues. A row of its own, under the header. */}
       <ContinuedMark mark={active?.continuedFrom} onOpen={pickerProps.onSelect} />
+      {/* NDG-6: the pause that runs, and the way to end it. */}
+      <PausedRow until={pause.until} onResume={pause.resume} phone={phone} />
+      {pause.menu}
 
       <div className="relative flex min-h-0 flex-1">
         {columnForm && listOpen ? (
@@ -1688,6 +1724,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                 agentName={agent}
                 sessionId={active.id}
                 visible={st.open}
+                // WAIT-1a: the open items of a new chat read again when the strip opens and on a new page.
+                over={strip ? null : pathname}
                 compact={form === "dock"}
                 headSlot={columnForm ? headSlot : null}
                 // CF-8: the sheet's one header row is this dock's. With the

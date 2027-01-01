@@ -192,6 +192,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_list_prices": ("what is the price list of PRN-1?",),
     "crm_add_price": ("add a new price for PRN-1 from next month",),
     "crm_change_price": ("change the price that starts in April",),
+    # CRX 10g-4 (task 7297): the quotes of a deal.
+    "crm_deal_quotes": ("does the Acme deal have a quote?",),
+    "crm_make_quote": ("make a quote for 3 printers for the Acme deal",),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --
@@ -332,6 +335,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                         "unpin the page from the board", "unpin a page"),
     # WS-39 LP-1a: the updates of a project sit in the same pack.
     "list_project_updates": ("show the project updates of Website Relaunch",),
+    # WS-39 LOG-1: the history of a project sits in the cycles pack, which has room.
+    "project_history": ("who changed this project last week?",
+                        "who created the Launch project?", "who made this project?",
+                        "who created the project Launch?",
+                        "who changed the project Acme North last week?",
+                        "who archived this project?", "who changed the project lead?",
+                        "show the project history of Website Relaunch"),
     "post_project_update": ("post a project update: the vendor slipped a week",),
     "delete_project_update": ("remove my last project update",),
     # WS-39 TPL-1a: the project templates of the organization.
@@ -465,6 +475,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-MCP S5 (task 6734): the data backups of an app, in the same pack.
     "studio_backups": ("which backups does my claims app have?",
                        "restore the backup of my claims app",
+                       "back up my claims app",
                        "bring back the records of my claims app"),
     # SHARE-3a-3b (task 6701): the people of an app, in the dark pack studio-people.
     "studio_app_people": ("who can use my claims app?",
@@ -651,6 +662,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                        "give me the daily brief of my group chats for yesterday"),
     # FILES-3b (task 6784): the text of a file of a group.
     "open_team_chat_file": ("what does the PDF in the Dispatch WhatsApp group say?",),
+    # FILES-3c (task 6785): the files themselves, for a zip too.
+    "save_team_chat_files": ("save the files of the Dispatch WhatsApp group as a zip",
+                             "give me the photos from the group chat"),
     # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),
@@ -691,7 +705,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
-    "agent_registry_machines": ("show the agent machines and their room for more agents",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",
+                                "which machines are down?", "tell me when a machine is down"),
+    "agent_registry_set_machine_in_use": ("set the agent machine metorite-home to not in use",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
     "agent_registry_rename": ("rename the sales agent in the agent registry",),
@@ -856,6 +872,12 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("assign this task to one of our agents", ("projects",)),
     ("email the status report to our agents", ("email", "projects-reports")),
     ("list my agents", ("agent-registry",)),
+    # LOG-1: a question about a thing in a project, or of one, is no history of it.
+    ("who created the task in the Launch project?", ("projects",)),
+    ("who created the project report?", ("projects-reports",)),
+    ("who created the project template?", ("projects-structure",)),
+    ("who created the project Launch report?", ()),
+    ("who created the deal for the Acme project?", ()),
 )
 
 
@@ -993,11 +1015,13 @@ def test_the_pattern_of_a_workflow_test_is_linear(part: str) -> None:
 
 def test_the_older_run_tool_sends_a_test_to_the_studio_tool() -> None:
     """Task 6794. A turn that loads no pack holds only ``run_workflow``, which runs the live
-    version with no card. Mutation: drop the line from its docstring -> red."""
+    version after one yes of the member (task 6820). Mutation: drop a line from its docstring
+    -> red."""
     from orchestrator.workflow_tools import run_workflow
 
     text = " ".join((run_workflow.__doc__ or "").split())
     assert "for real" in text.split(".")[0] and "It can send messages." in text
+    assert "It asks the member first." in text
     assert "Never for a test: use studio_workflow_run with safe." in text
     assert ("If it is not visible to you, say that no test can run here, and run nothing."
             in text)
@@ -1040,3 +1064,65 @@ def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
     ``email-setup`` -> red."""
     assert "email-setup" not in _chosen("show my email history with Anita")
     assert "email-setup" in _chosen("extend the mail history of my mailbox")
+
+
+#: WS-39 EM-5 (project_management_app.md §13.10.7): each sentence that names an
+#: epic or a milestone, for an org on ``PROJECTS_PLAN_VIEW_ORGS``.
+MILESTONE_REQUESTS: tuple[str, ...] = (
+    "Make an epic for the launch",
+    "Put these three tasks in a milestone",
+    "Which milestones are late?",
+    "Change the outcome of the Online booking milestone",
+    "Delete the launch milestone",
+    "Add a task to the epic",
+    "Are our epics on track?",
+)
+
+
+@pytest.fixture
+def milestones_on(monkeypatch):
+    from acb_common import get_settings
+    from acb_common.db import bind_tenant, release_tenant
+
+    monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", ORG)
+    token = bind_tenant(ORG)
+    yield
+    release_tenant(token)
+
+
+@pytest.mark.parametrize("words", MILESTONE_REQUESTS)
+def test_an_epic_or_a_milestone_loads_the_plan_and_the_contract_packs(
+    milestones_on, words: str,
+) -> None:
+    """Both packs load: the card of propose_plan, and set_epic_contract.
+    Mutation: drop one word of ``MILESTONE_WORDS``, or one of the two packs."""
+    assert holders("propose_plan") == {"projects-plan"}
+    assert holders("set_epic_contract") == {"projects-authority"}
+    assert {"projects-plan", "projects-authority"} <= set(_chosen(words)), _chosen(words)
+
+
+def test_milestone_or_subproject_loads_the_pack_that_holds_the_answer(milestones_on) -> None:
+    """"subproject" is a word of two more packs, so the authority pack has no
+    room here. It needs none: the answer is a rule of the plan pack, and no
+    write follows. Mutation: drop "milestone" from ``MILESTONE_WORDS``."""
+    assert "projects-plan" in _chosen("Milestone or subproject?")
+    assert "Milestone or subproject?" in tp.pack_rules(tp.PACKS["projects-plan"])
+
+
+@pytest.mark.parametrize("words", [
+    "We want online booking on the website", "What is at risk?",
+    "Move the launch to 20 February", "The payment test passed",
+])
+def test_a_sentence_with_no_such_word_loads_no_plan_pack(milestones_on, words: str) -> None:
+    """The words are too common, so §13.10.7 adds none. The model loads the pack:
+    the catalog line of the pack names the act."""
+    assert not {"projects-plan", "projects-authority"} & set(_chosen(words))
+    line = tp.pack_when(tp.PACKS["projects-plan"])
+    assert "milestone" in line and "at risk" in line
+
+
+@pytest.mark.parametrize(("words", "slugs"), CONTROLS)
+def test_an_ordinary_turn_keeps_its_packs_with_milestones_on(
+    milestones_on, words: str, slugs: tuple[str, ...],
+) -> None:
+    assert _chosen(words) == slugs

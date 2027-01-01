@@ -24,10 +24,11 @@
  * Pure: no React, no DOM and no fetch. The network is `MoveIo`.
  */
 
-import { CLOSING_CATEGORIES, STATUS_CATEGORIES } from "@/lib/statusCategory";
+import { NOT_FINISHED } from "@/lib/statusCategory";
 import type { UndoEntry } from "@/lib/undo";
 
 import type { CycleRow } from "./api";
+import { subtaskReadParams } from "./subtaskView";
 import { registerUndoStep } from "./taskUndo";
 
 // ── Places ──────────────────────────────────────────────────────────────────
@@ -93,11 +94,6 @@ export function cycleDates(row: Pick<CycleRow, "starts_on" | "ends_on">): string
 
 // ── The backlog read ────────────────────────────────────────────────────────
 
-/** Every stage that does not close a task. Triage stays out on the server. */
-export const OPEN_CATEGORIES: readonly string[] = STATUS_CATEGORIES.filter(
-  (category) => !CLOSING_CATEGORIES.has(category),
-);
-
 /** One page of the backlog. The server caps a page at 100. */
 export const BACKLOG_PAGE = 100;
 
@@ -108,14 +104,22 @@ export const BACKLOG_PAGE = 100;
  * most pressing first), so the canvas draws the rows as they come. Only
  * top-level work: a story or a task joins a cycle, and a subtask goes with
  * its parent (§13.8).
+ *
+ * A task of a milestone has a parent, and it is still its own work. So
+ * *planOn* (`PROJECTS_PLAN_VIEW_ORGS`) keeps it, through the one seam of the
+ * Hidden mode (`subtaskView.subtaskReadParams`, §13.10.6).
  */
-export function backlogQuery(nodeId: string, page = 1): Record<string, string | number | boolean> {
+export function backlogQuery(
+  nodeId: string,
+  page: number,
+  planOn: boolean,
+): Record<string, string | number | boolean> {
   return {
     project_id: nodeId,
     include_subtree: true,
     cycle: "none",
-    status_category: OPEN_CATEGORIES.join(","),
-    top_level: true,
+    status_category: NOT_FINISHED,
+    ...subtaskReadParams("hidden", planOn),
     sort: "importance",
     direction: "desc",
     page,

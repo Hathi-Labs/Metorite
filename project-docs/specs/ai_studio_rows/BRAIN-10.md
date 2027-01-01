@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
 Task: 6543
 
-Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27. 10a has migration 864, and 10b has none. 10c is open. Audited at `22ad3fb656`. The flip waits for SHARE-2c-2c.
+Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 885. Audited at `22ad3fb656`. SHARE-2c-2c is merged, so the flip waits for the owner (task 7449).
 
 ## What
 
@@ -93,11 +93,29 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - The `studio` source gets `by_meaning`. It uses `_candidates`, the caps and the clock of C5a. The word hits stay when the vector is late.
 - A distance limit stops a hit for words with no relation. The builder measures it and writes the number here.
 
+**BUILT, 2026-12-28 (task 6773).** `gateway/studio/search_meaning.py` and `objects_store.nearest_records`.
+
+- **Two steps.** Migration 885 adds `studio_record_vectors.bits`, which Postgres computes from the vector. The read ranks each vector of one object by its bits. Then it takes the exact distance of the nearest 100 rows only (`NEAREST_ROWS`), and it compares their md5 with the text of now.
+- **Why the bits.** Production took 0.81 s to read 5,000 vectors of mail, and an organization can hold 50,000 here. On a test database, 50,000 vectors of one object took 444 ms with the exact distance alone and 29 ms with the bits. The bits read 2,500 pages, and the vectors 320,000.
+- The real read ran on 25,000 vectors of one object, with a warm cache. The time was 28 milliseconds for an owner. It was 70 milliseconds for a member with a row rule on half of the records. Nobody measured it on a cold cache.
+- **The rights.** The row rule and the stored level are inside the ranking. So closed records take no place of an open one. The viewer has the surface `search`. No key of `maybe_hidden()` is asked.
+- **Two yeses.** The version that the member runs must opt the object in. The sweep keeps vectors only for what the live version opts in. After a live version leaves the search, an older install has hits for some time. They stop when the next ticks delete the rows.
+- **The apps are read two times**, before and after the wait for the vector. A pause, a raise of a level or a flip of the flag in the wait gives no hit.
+- **An archived app gives no hit to its owner.** The search by words still finds its records, as before.
+- **One late object** removes its own hits only. Several late ones can leave no time for the next. One nearest read takes at most half of the time left. The read of the values has its own 0.3 s. The log line says `timeout`.
+- **A long text is never the title of a hit.** It is the snippet, which company search cuts.
+- **The order.** The hits of all apps are in the order of the distance, with at most 5 of one app. Company search joins them with the word hits by rank, as for Email.
+- **The distance limit is 0.70** (`MAX_DISTANCE`). It is the floor of 0.30 of Email, which has the same model. ⚠️ Nobody has measured it on Studio texts, because that needs calls to the vendor. See "Before the flip".
+
 ## Limits
 
 - Text past 2,000 characters is not found by meaning.
 - Text that went to the vendor before a raise of the level cannot come back.
 - A migration of an app embeds its records again.
+- The bits are an approximation. In a mailbox of 57,366 vectors, the 80 nearest by the bits held 119 of the 120 exact hits (`find_engine.md` §3.2).
+- The bits rank before the md5 test. So after a bulk edit, 100 stale rows that are nearer can hide the good ones until the sweep runs.
+- With the flag on, each company search starts the one embed of the turn, also for a member with no vector in Studio. It costs one small call. Email and Knowledge share it.
+- A late read of one Studio object shows in the log only when another object answered. Company search then says that the search by meaning ran (BRAIN-10e).
 - The first edit after a quiet time is found by meaning after the next tick. The next edits wait for about 12 minutes at most.
 - An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. The objects of one owner share one small request and take turns.
 - So with one busy object of three pages, an edit can wait for about 36 minutes. With two busy objects of one owner, a test measured 58 minutes. More objects or late scans make it longer.
@@ -135,8 +153,12 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 ## Before the flip (owner)
 
 - The owner decides if an install must ask again when a version adds `search`, because the text goes to a vendor. The consent names no `search` now (`studio_consent.NO_REACH`).
-- The publish dialog says when a version starts to send text to a vendor. `manifestDiff.ts` does not compare `search`. When only `search` changes, it adds the general line "changes other parts of the app". When another line exists, it adds nothing. No line names the vendor.
+- **The publish dialog names it (BRAIN-10f, task 7451, 2027-01-01).** `diffSent` of `manifestDiff.ts` gives one line for each record type, with each field whose text starts or stops to go to an outside AI service. No cut of the list in the dialog hides a start. The change bar of the IDE shows the same line, but it shows three lines first and the rest behind "Show all". ⚠️ A publish from the chat, from an agent or of a prepared version takes its list from the server, and that list does not name it yet (BRAIN-10g, task 7452).
 - The owner accepts a known limit. A publish drops a formula, and its target keeps the copied values at the level `normal`. A later raise of the source does not reach that target (SHARE-2a). With `search` on that target, the values also go to the vendor.
+
+- **The word `timed_out` is repaired (BRAIN-10d, task 7288, 2026-12-30).** A slow embed that no source asked for gives `meaning: ran`, and an embed that failed still gives `failed`. The embed still stops with the answer, so the next equal search pays for it again.
+- **A silent fault is repaired (BRAIN-10e, task 7381, 2026-12-31).** When a fault or the clock stops each read of Studio, company search answers `failed` or `timed_out`, unless another source answered. When one object answered, a fault of another object shows in the log only.
+- **Measure the distance limit.** On the first organization, run about 20 known questions and 20 questions with no relation. Then set `MAX_DISTANCE`.
 
 SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vendor cost, the storage and the text that leaves the box, for one named organization first.
 
@@ -144,15 +166,15 @@ SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vend
 
 - 10a: `infra/postgres/<number>_studio_record_vectors.sql`, `infra/AGENTS.md`, `packages/acb_common/acb_common/studio_manifest.py`, `flag_registry.py`, `.env.example`, `docs/flag_reload.md`, `gateway/routes/studio/flags.py`, `gateway/studio/objects_store.py`, `workbench/control_plane/src/lib/studio/manifest.ts`
 - 10b: new `gateway/studio/record_vectors.py`, `gateway/studio/objects_store.py` (the writer of a failure row), `gateway/studio/packages_store.py`, `gateway/main.py`
-- 10c: `gateway/studio/objects_store.py`, `gateway/studio/search.py`, `gateway/retrieval/sources.py`, `gateway/retrieval/company.py`
+- 10c: `infra/postgres/885_studio_record_vector_bits.sql`, new `gateway/studio/search_meaning.py`, `gateway/studio/objects_store.py`, `gateway/studio/search.py`, `gateway/retrieval/sources.py`, `gateway/retrieval/company.py`
 
 ## Verify with
 
 ```text
 export METORITE_SCRATCH_SLOT=<slot>
 eval "$(bash scripts/dev_db.sh --export)"
-timeout 900 uv run pytest -q tests/unit/test_studio_record_vectors.py tests/unit/test_studio_record_vectors_r8.py tests/unit/test_studio_vector_sweep.py tests/unit/test_studio_vector_sweep_r8.py tests/unit/test_studio_search.py tests/unit/test_studio_search_r8.py tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_data_migrate_r8.py tests/unit/test_studio_data_backup_r8.py tests/unit/test_company_search_sources.py tests/unit/test_company_search_vector_read.py tests/unit/test_db_engine_seam.py tests/unit/test_tenant_policy_nullif.py tests/unit/test_flag_reload.py
+timeout 900 uv run pytest -q tests/unit/test_studio_record_vectors.py tests/unit/test_studio_record_vectors_r8.py tests/unit/test_studio_vector_sweep.py tests/unit/test_studio_vector_sweep_r8.py tests/unit/test_studio_search_meaning.py tests/unit/test_studio_search_meaning_r8.py tests/unit/test_studio_search.py tests/unit/test_studio_search_r8.py tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_data_migrate_r8.py tests/unit/test_studio_data_backup_r8.py tests/unit/test_company_search_sources.py tests/unit/test_company_search_vector_read.py tests/unit/test_db_engine_seam.py tests/unit/test_tenant_policy_nullif.py tests/unit/test_flag_reload.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio
 ```
 
-The first four files are new. A skipped R8 test is no pass.
+The first six files are new. A skipped R8 test is no pass.

@@ -67,6 +67,7 @@ import asyncio
 import html as _html
 import json
 import re
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -303,6 +304,9 @@ async def forward_email(
     422 for a file the provider gives no bytes for or a subset on Outlook, and
     a reason for each other provider failure (:func:`_provider_refusal`).
     """
+    from gateway.routes.email.transport.send import SEND_MAX_S
+
+    send_by = time.monotonic() + SEND_MAX_S
     owner = user.email or "anonymous"
     mid = _canonical_uuid(req.message_id)
     if mid is None:
@@ -374,21 +378,22 @@ async def forward_email(
 
     # No session is open from here (EM-T4a-4 slice 3).
     original = await _read_imap_mail(row, *due) if due is not None else None
-    return await _send_forward(mail, req, user, original)
+    return await _send_forward(mail, req, user, original, send_by)
 
 
 async def _send_forward(
     mail: _Mail, req: ForwardEmailRequest, user: UserContext,
-    original: _Original | None,
+    original: _Original | None, send_by: float,
 ) -> dict[str, Any]:
     """The send of a forward whose owner the route proved. *original* is what
-    an IMAP mailbox gave, and None for each other provider.
+    an IMAP mailbox gave, and None for each other provider. *send_by* is the
+    end of the time of the request, as on ``POST /email/send`` (task 7265).
 
     ⚠️ Call it with NO session open (EM-T4a-4). A short session loads the
     mailbox, and it checks the member again. It closes before the sign-in."""
     # ``drafting`` imports ``send``, so the 413 mapper comes in here too.
     from gateway.routes.email.automation.drafting import _mail_too_large
-    from gateway.routes.email.transport.send import _mail_server_refused
+    from gateway.routes.email.transport.send import _mail_server_refused, _sent_in_time
 
     row, chosen, subject = mail.row, mail.chosen, mail.subject
     account_id, mid = str(row.account_id), str(row.id)
@@ -438,7 +443,8 @@ async def _send_forward(
         body_text, body_html = forward_bodies(
             mail.note_text, mail.note_html, forward_header(row),
             original_text, original_html)
-        with _mail_too_large(), _provider_refusal(), _mail_server_refused(provider):
+        with (_mail_too_large(), _provider_refusal(), _mail_server_refused(provider),
+              _sent_in_time(provider, send_by)):
             sent_id = await provider.send_message(
                 to=req.to,
                 subject=subject,

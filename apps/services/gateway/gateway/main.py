@@ -361,16 +361,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.whatsapp_hooks_skipped", error=str(exc))
 
-    # Start the WhatsApp enrichment loop (group summaries + voice transcription).
-    # These are LLM/STT passes, so it is cost-gated OFF unless WHATSAPP_ENRICHMENT
-    # is set; the on-demand routes work regardless.
-    try:
-        from gateway.routes.whatsapp.scheduler import start_whatsapp_enrichment
-        started = await start_whatsapp_enrichment()
-        _log.info("gateway.whatsapp_enrichment", started=started)
-    except Exception as exc:
-        _log.warning("gateway.whatsapp_enrichment_skipped", error=str(exc))
-
     # Nightly auto roll-over of incomplete calendar time-blocks: each user's
     # overdue blocks are packed into their local today once the day rolls over
     # (routes/tasks/calendar.py). Fixes the "fell behind → stale plan" failure.
@@ -419,6 +409,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await start_team_chats_sweep()
     except Exception as exc:
         _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
+
+    # FO-71b part 4: Mira answers a tag in a linked WhatsApp group. It reads
+    # TEAM_CHATS_REPLY_ORGS on each look, so a flip needs no restart.
+    try:
+        from gateway.routes.team_chats.tag_run import start_tags
+        await start_tags()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_tags_skipped", error=str(exc))
 
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
@@ -1001,6 +999,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    try:
+        from gateway.routes.team_chats.tag_run import stop_tags
+        await stop_tags()
+    except Exception:
+        pass
+
     # WS-WB WB-5b: stop the hand-over consumer BEFORE the drain of the org
     # send writes below, so a write of a reply that the stop cancelled is in
     # that drain. Bounded to `CONSUMER_STOP_S` (0.5 s), and the restart gap
@@ -1199,13 +1203,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
-    # Stop the WhatsApp enrichment loop
-    try:
-        from gateway.routes.whatsapp.scheduler import stop_whatsapp_enrichment
-        await stop_whatsapp_enrichment()
-    except Exception:
-        pass
-
     # Stop the inbound Customer Console bootstrap. Unconditional, like every
     # other supervised loop here: a flag-gated loop that never started is still
     # stopped, so the shutdown path never has to know why it is absent.
@@ -1230,8 +1227,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
-    # Stop the ingestion event-bus consumer. Called UNCONDITIONALLY — like
-    # stop_whatsapp_enrichment above, it is a no-op when the flag kept the loop
+    # Stop the ingestion event-bus consumer. Called UNCONDITIONALLY:
+    # it is a no-op when the flag kept the loop
     # from ever starting, and a flag read at shutdown could differ from the one
     # at startup and leak the task.
     try:
@@ -1442,6 +1439,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     "/internal/team-chats/wa-event",
     "/internal/team-chats/voice",
     "/internal/team-chats/file",
+    "/internal/team-chats/direct",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
@@ -2728,6 +2726,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # OI-6a — the company details that a quote prints, for an admin. Each route
+    # answers 404 while ORG_DOCUMENT_DETAILS_ORGS does not hold the org. A failed
+    # import gives the same 404, so test_org_document_details.py reads the mount.
+    from gateway.routes.document_details import router as _document_details_router
+
+    app.include_router(_document_details_router)
+except Exception as exc:  # pragma: no cover
+    _log.warning("gateway.document_details.mount_failed", error=type(exc).__name__)
+
+try:
     # CP-2g — the operator door: tenant-plane organization purge, called only
     # by the operator console's BFF. Ship-dark (503) until the owner sets
     # GATEWAY_OPERATOR_TOKEN on the box.
@@ -2942,6 +2950,16 @@ try:
     from gateway.routes.team_chats.people import router as _team_chats_people_router
 
     app.include_router(_team_chats_people_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # FO-71b part 5 (task 6753): what Mira answers in a linked group, for an
+    # admin. Dark behind TEAM_CHATS_REPLY_ORGS.
+    # `test_team_chats_reply_settings_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.answers import router as _team_chats_answers_router
+
+    app.include_router(_team_chats_answers_router)
 except Exception:  # pragma: no cover
     pass
 

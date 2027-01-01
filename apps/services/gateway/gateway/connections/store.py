@@ -112,6 +112,17 @@ CONNECTED_BY_MEMBER_SQL = (
     "AND provider IN ('google_calendar', 'outlook_calendar', 'google_drive')) "
     "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m)))")
 
+#: SH-12 (``personalization.md`` §18.15 b): the CRM that an admin connected for
+#: the org, in one row: how many connections are not disconnected, the time of
+#: the first one, and how many of them need a fix. The company row ``co.crm`` of
+#: the setup registry runs it, so it names the bound org.
+ORG_CRM_CONNECTION_SQL = (
+    "SELECT count(*) AS n, min(created_at) AS done_at, "
+    "count(*) FILTER (WHERE status <> 'connected') AS broken "
+    "FROM integration_connections "
+    "WHERE organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "AND scope_kind = 'org' AND provider = 'zoho' AND status <> 'disconnected'")
+
 
 class Undecryptable(Exception):
     """The stored blob does not open.
@@ -557,6 +568,15 @@ _OWN_BROKEN_SQL = (
     "AND provider = ANY(CAST(:providers AS text[]))"
 )
 
+#: WS-STU CONN-2. The connected org rows of many providers, for an approver.
+#: The one value that it reads from the meta is the kind of sign-in.
+_ORG_ACCOUNTS_SQL = (
+    "SELECT provider, CAST(id AS text), CAST(consent_id AS text), connected_by, "
+    "provider_meta->>'auth' FROM integration_connections "
+    "WHERE organization_id = CAST(:org AS uuid) AND provider = ANY(CAST(:providers AS text[])) "
+    f"AND scope_kind = '{SCOPE_ORG}' AND status = '{STATUS_CONNECTED}' "
+    f"AND {_MCP_PROVEN_SQL} ORDER BY created_at, id"
+)
 #: WS-STU I9b-2. One ``connected`` ORG row of one provider, by its id, for the
 #: approval of its account. It reads the id, the ``consent_id`` and the
 #: ``scopes`` of the row, never the blob. ``FOR KEY SHARE`` holds the row, so a
@@ -1100,6 +1120,39 @@ async def org_account(db: Any, org: str, connection_id: str, provider: str) -> O
         return None
     return OrgAccount(id=str(row[0]), consent_id=None if row[1] is None else str(row[1]),
                       scopes=_granted(row[2]))
+
+
+@dataclass(frozen=True)
+class OrgAccountFacts:
+    """One ``connected`` org row for the admin who approves it (WS-STU CONN-2):
+    who connected it and how it signs in. It holds no URL, no scope and no
+    blob. ``sign_in`` is ``account`` for an OAuth row, else ``key``."""
+
+    id: str
+    consent_id: str | None
+    connected_by: str | None
+    sign_in: str
+
+
+async def org_accounts(db: Any, org: str,
+                       providers: Iterable[str]) -> dict[str, tuple[OrgAccountFacts, ...]]:
+    """The connected org rows of each of *providers* in *org*, oldest first
+    (WS-STU CONN-2). It has the filters of :func:`org_account`, so it shows no
+    row that an approval would refuse. An empty *providers* sends no statement.
+    ``studio/account_queue.py`` is the one caller."""
+    wanted = sorted({str(p) for p in providers if p})
+    if not wanted:
+        return {}
+    rows = (await db.execute(text(_ORG_ACCOUNTS_SQL), {
+        "org": str(uuid.UUID(str(org))), "providers": wanted})).all()
+    out: dict[str, tuple[OrgAccountFacts, ...]] = {}
+    for r in rows:
+        who = str(r[3] or "").strip()
+        out[str(r[0])] = (*out.get(str(r[0]), ()), OrgAccountFacts(
+            id=str(r[1]), consent_id=None if r[2] is None else str(r[2]),
+            connected_by=who if "@" in who else None,
+            sign_in="account" if r[4] == AUTH_OAUTH else "key"))
+    return out
 
 
 async def get_by_id(db: Any, org: str, connection_id: str) -> Connection | None:

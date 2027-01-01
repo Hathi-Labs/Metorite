@@ -50,6 +50,7 @@ from uuid import uuid4
 from acb_common import get_logger
 from acb_common.tool_refusals import is_refusal
 from acb_llm.message_hygiene import PlaceholderStreamFilter, strip_placeholder_lines
+from acb_skills.ruled_steps import step_text
 
 _log = get_logger("orchestrator.event_translator")
 
@@ -73,7 +74,11 @@ def capped_result(text: str, success: bool = True) -> str:
     server's error (``_maf_mcp.server_error_text``) comes after a long note,
     and the last line of a fault names the fault. The model never reads this
     text, so its own text does not change. The result is never longer than
-    :data:`RESULT_CAP`."""
+    :data:`RESULT_CAP`.
+
+    Task 6984: a result with the rules of a Studio app loses its record values first
+    (``acb_skills.ruled_steps``), because a reader of a shared chat can open the step."""
+    text = step_text(text)
     if success or len(text) <= RESULT_CAP:
         return text[:RESULT_CAP]
     tail = RESULT_CAP - FAILED_HEAD - len(FAILED_CUT_MARK)
@@ -293,10 +298,12 @@ def tool_result_fields(content: Any) -> tuple[str, bool]:
     exc = getattr(content, "exception", None)
     result = getattr(content, "result", "") or ""
     try:
-        from acb_skills.unknown_tool import MEMBER_LINE, unknown_call_name
+        from acb_skills.unknown_tool import MEMBER_LINE, result_without_note, unknown_call_name
 
         if unknown_call_name(content):
             return MEMBER_LINE, False
+        # Task 6983: the rules of a pack that loaded for this call are for the model.
+        result = result_without_note(content) or ""
     except Exception:  # the mapping of before, never a lost result
         _log.warning("event_translator.unknown_call_check_failed", exc_info=True)
     text = str(exc) if exc else str(result)

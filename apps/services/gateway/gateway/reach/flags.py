@@ -1,6 +1,6 @@
 """The switches of Reach (WS-59 RE-1a, ``proactive_reach.md``).
 
-This module is the ONE reader of the seven ``REACH_*`` settings, and of
+This module is the ONE reader of the ``REACH_*`` settings, and of
 ``DUE_PUSH_ORGS``.
 
 * ``REACH_ENABLED`` — the switch of the loop and the routes, default OFF.
@@ -8,6 +8,8 @@ This module is the ONE reader of the seven ``REACH_*`` settings, and of
   and there is no ``*``.
 * ``REACH_MEMBERS`` — the demo allowlist of member emails. Empty allows
   nobody.
+* ``REACH_LINK_ORGS`` — the organization ids whose messages link each item
+  (WN-4, §9.4), or ``*`` for each org. Empty keeps the text without them.
 * ``REACH_DAILY_CAP`` — the most interrupts for one member in one local day.
 * ``REACH_BRIEF_TEMPLATE`` — an approved Meta template for a brief outside
   the 24-hour window. Empty sends no template.
@@ -19,6 +21,14 @@ This module is the ONE reader of the seven ``REACH_*`` settings, and of
   due tasks (RX-5, ``calendar_events_reminders.md`` §5.11), or ``*`` for each
   org. Empty allows none. No ``REACH_*`` switch gates it, because the summary
   goes by web push and never on WhatsApp.
+
+* ``REACH_PAUSE_ORGS`` — the organization ids whose members can pause Reach
+  (NDG-6, ``proactive_reach.md`` §19.4), or ``*`` for each org. Empty allows
+  none. No other ``REACH_*`` switch gates it, because a pause also holds a web
+  push.
+* ``REACH_SETTINGS_ORGS`` — the organization ids whose members can change how
+  Reach reaches them (WN-2, §20.4), or ``*`` for each org. Empty allows none.
+  A stored setting binds without it.
 
 The organization and the member always come from a session or from the loop's
 own list, never from request input (R5, R11).
@@ -52,6 +62,25 @@ def due_push_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def pause_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_PAUSE_ORGS`` holds the org, or holds ``*``. Default OFF,
+    and no org answers False. The org comes from the session or the loop."""
+    if not organization_id:
+        return False
+    listed = _parse(str(getattr(get_settings(), "reach_pause_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def settings_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_SETTINGS_ORGS`` holds the org, or holds ``*``. Default
+    OFF, and no org answers False. It gates the change of a setting and the "seen"
+    rule. A stored setting binds without it (``reach/settings.py``)."""
+    if not organization_id:
+        return False
+    listed = _parse(str(getattr(get_settings(), "reach_settings_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def enabled() -> bool:
     """True when ``REACH_ENABLED`` is on. Default OFF."""
     return get_settings().reach_enabled is True
@@ -79,6 +108,22 @@ def member_allowed(organization_id: str | None, email: str | None) -> bool:
     if not org_allowed(organization_id) or not email:
         return False
     return email.strip().lower() in members()
+
+
+def links_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_LINK_ORGS`` holds the org, or holds ``*``. Default OFF
+    (WN-4). It changes the text of a message only. ``REACH_ORGS`` still decides
+    who gets one."""
+    if not organization_id:
+        return False
+    listed = _parse(str(getattr(get_settings(), "reach_link_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def link_org(organization_id: str) -> str:
+    """The org that ``plan`` writes in the link of each item, or an empty
+    string, which keeps the message without those links."""
+    return organization_id if links_allowed(organization_id) else ""
 
 
 def daily_cap() -> int:

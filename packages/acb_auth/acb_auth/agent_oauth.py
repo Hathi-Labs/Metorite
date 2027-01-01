@@ -643,6 +643,29 @@ def mcp_tools_hint_enabled() -> bool:
     return bool(get_settings().agent_mcp_tools_hint_enabled)
 
 
+#: WS-55 EA-7a (spec §15). The numbers of the request counts on
+#: ``/oauth/token`` and ``/oauth/revoke``. Each route has its own count of a
+#: source, with the same numbers. An IPv6 source is its /64. A client refreshes
+#: about once an hour, so one source has room for a whole office behind one
+#: address, and for the agents of one vendor.
+OAUTH_LIMIT_SOURCE_PER_MINUTE = 3_000
+OAUTH_LIMIT_SOURCE_PER_HOUR = 30_000
+#: The requests of one IPv6 /48, the network of one site, in one minute.
+OAUTH_LIMIT_SITE_PER_MINUTE = 4 * OAUTH_LIMIT_SOURCE_PER_MINUTE
+#: The count of all sources is for the operator: past this number in one
+#: minute, the edge logs one line.
+OAUTH_ALARM_ALL_PER_MINUTE = 9_000
+
+
+def oauth_limit_enabled() -> bool:
+    """True when ``agent_oauth_limit_enabled`` is on (EA-7a, spec §15).
+
+    The ONE reader of the setting. ``agent_edge.oauth_limit`` and
+    ``agent_edge.oauth_turn`` call it, and nothing else does.
+    """
+    return bool(get_settings().agent_oauth_limit_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
@@ -944,6 +967,25 @@ def limit_alerts_allowed(organization_id: object) -> bool:
     if org is None:
         return False
     orgs = _parse_orgs(str(get_settings().agent_limit_alerts_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def machine_state_allowed(organization_id: object) -> bool:
+    """True when ``agent_machine_state_orgs`` allows *organization_id*
+    (MCAP-6a, ``agent_coordination.md`` §3.12.19).
+
+    The ONE reader of ``AGENT_MACHINE_STATE_ORGS``. On, the map read and the
+    machines read say which machine is down, resting or not in use, and a
+    person may set a machine to "Not in use". ``AGENT_BOX_HEALTH_ORGS`` still
+    gates the machines routes. Only the gateway reads it, at each call, so a
+    reload applies a change. The shape and the parser are those of
+    ``agent_limit_alerts_orgs``, and the default is empty. The caller passes
+    the organization of the session, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_machine_state_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 

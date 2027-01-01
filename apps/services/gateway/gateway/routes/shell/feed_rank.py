@@ -109,6 +109,9 @@ BASE: dict[str, int] = {
     # sits between `notification` and `needs_reply`, as in KIND_ORDER. It
     # gives no feed signal, so no card holds it today.
     "form_record": 49,
+    # WN-6: an invite to link WhatsApp. It sits between `form_record` and
+    # `needs_reply`, as in KIND_ORDER.
+    "whatsapp_invite": 48,
     "needs_reply": 47,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6 RM-2b item 4): the
     # reminder kinds are needs kinds. They sit below the five others and
@@ -134,8 +137,15 @@ BASE: dict[str, int] = {
     # BRAIN-11 (ai_studio_rows/BRAIN-11.md): a Studio record that is late and
     # waits on the member. It ties with a promise that the member made.
     "record_late": 42,
+    # WN-5 PR 2 (email_app_master_plan.md §28.9): a mail that I must know
+    # about. Below `needs_reply` (47), so that kind leads the card of the same
+    # thread. Below each kind that waits on an answer, and it ties with a promise.
+    "email_notify": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
+    # NDG-2 (proactive_reach.md §19.2): a question that got too old to answer.
+    # No run waits on it, so it sits below the live questions (43).
+    "agent_ask_expired": 41,
     "block_overlap": 40,
     "absent_on_due": 39,
     "unblocked": 38,
@@ -207,6 +217,12 @@ PROMISE_WEIGHT = 10
 #: promise term, outside ``feed_decide.old_level``, so a judged weight keeps
 #: it. 47 + 6 = 53: above a notification (51), below a task due today (55).
 APPROVAL_WEIGHT = 6
+#: The old path adds this for a mail that I must know about NOW (WN-5,
+#: ``email_app_master_plan.md`` §28.9). 42 + 8 = 50: above a plain
+#: ``needs_reply`` (47), so 15 old threads never cut it from the ``PER_APP``
+#: places of the email app. The base stays 42, so ``needs_reply`` still leads
+#: the card of the same thread. A ``brief`` answer adds nothing.
+NOTICE_WEIGHT = 8
 #: The D78 level of each cell, mapped onto 0 to 4 by its rank:
 #: ``round((7 - rank) * 4 / 6)``. Rank 1 (Critical) is 4, and rank 7 (Low
 #: Priority) is 0. Written out so the table reads at a glance.
@@ -256,13 +272,18 @@ def weight(facts: dict[str, Any], kinds: Iterable[str] = ()) -> int:
 
     APR-3: 6 more (:data:`APPROVAL_WEIGHT`) when ``needs_reply`` is one of
     ``kinds`` and the fact ``approval_ask`` is True. Only a read with the
-    flag on gives that fact, so with the flag off each weight stays."""
+    flag on gives that fact, so with the flag off each weight stays.
+
+    WN-5: 8 more (:data:`NOTICE_WEIGHT`) when ``email_notify`` is one of
+    ``kinds`` and the fact ``notify`` is ``now``. An approval mark and a
+    notice speak of one mail, so the larger of the two counts, never both."""
     kinds = tuple(kinds)
     cell = facts.get("priority")
     level = LEVEL_BY_CELL[cell] * WEIGHT_STEP if cell in CELL_META else 0
     marked = "needs_reply" in kinds and facts.get("approval_ask") is True
+    notice = "email_notify" in kinds and facts.get("notify") == "now"
     return (level + (PROMISE_WEIGHT if "promise_due" in kinds else 0)
-            + (APPROVAL_WEIGHT if marked else 0))
+            + max(APPROVAL_WEIGHT if marked else 0, NOTICE_WEIGHT if notice else 0))
 
 
 def _count(counts: Mapping[str, Any], name: str) -> int:
@@ -324,7 +345,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
                 "provider_alert", "connection_ask", "idle_work", "timer_soon",
                 "connection_broken", "form_record", "connection_attention",
-                "server_down", "record_late"):
+                "server_down", "record_late", "agent_ask_expired", "whatsapp_invite"):
+        # NDG-2: a question that got too old still needs the member: ask again.
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
@@ -336,6 +358,7 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # LCJ-5: a connection that needs an admin waits on an admin of the org.
         # OB-16a: the member's own mailbox or calendar waits on the member.
         # BRAIN-11: a late Studio record waits on the member that it names.
+        # WN-6: an invite to link WhatsApp waits on the invited member.
         return "needs_you"
     if kind in ("unblocked", "followup_offer"):
         # PW-1: the offer is work that Mira can prepare, so it is ready.
@@ -349,6 +372,9 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind == "crm_open_questions":
         # CRM-Q32-4: needs you while a question about money is open.
         return "needs_you" if facts.get("money") is True else "fyi"
+    if kind == "email_notify":
+        # WN-5: `now` is "within the hour", and `brief` is "today".
+        return "now" if facts.get("notify") == "now" else "needs_you"
     if kind in ("promise_due", "crm_followup_due"):
         return "now" if _due_within_soon(facts, now) else "needs_you"
     if kind == "notification":

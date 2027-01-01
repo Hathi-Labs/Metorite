@@ -163,20 +163,48 @@ note "the connector pin says '${dist_state:-none}' for '${dist_link:-none}': LIN
 #                         Before that, an email feature in `on` leaves each
 #                         email undecided (D-EM-8).
 # aroh-metorite-parity also merges parity/workbench.env into the workbench
-# env. A line of an overlay replaces the line of the same key in the template.
+# env, and parity/agent_edge.env into the env of the MCP edge (task 7195). The
+# edge reads only its own file, so both files get the same flags. A line of an
+# overlay replaces the line of the same key in the template.
 parity_overlays=()
 parity_wb=()
+parity_edge=()
 for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
   pv="$(md_key "instance/attributes/${pk%%:*}")" || exit 1
   case "${pv:-off}" in
     on)
       parity_overlays+=("$GCP_DIR/parity/${pk#*:}")
-      [ "${pk%%:*}" = aroh-metorite-parity ] && parity_wb+=("$GCP_DIR/parity/workbench.env")
+      if [ "${pk%%:*}" = aroh-metorite-parity ]; then
+        parity_wb+=("$GCP_DIR/parity/workbench.env")
+        parity_edge+=("$GCP_DIR/parity/agent_edge.env")
+      fi
       note "${pk%%:*} is on: the gateway gets parity/${pk#*:}" ;;
     off) ;;
     *) fail "${pk%%:*} must be on or off" ;;
   esac
 done
+# The off switch of agent access (task 7195, Ishaan 2026-12-29, D270). The
+# metadata key aroh-agent-access has three states (README.md §7a):
+#   none or missing   agent access never opened. AGENT_ACCESS_ENABLED of the
+#                     gateway is false, and AGENT_ACCESS_ORGS is empty in the env
+#                     of the gateway AND of the edge. So a release alone opens
+#                     nothing, whichever lane makes it.
+#   on                the gateway switch is true, and the parity overlay decides
+#                     the list. The switch also opens the approval of Studio
+#                     record writes (APP_REQUESTS_ORGS).
+#   off               the list is empty in both files, so no outside agent
+#                     connects or calls. The gateway switch stays true, so a
+#                     member can still see and revoke a connection.
+# The local connector stays open in each state: it needs the edge line only.
+agent_access="$(md_key instance/attributes/aroh-agent-access)" || exit 1
+agent_access_on=true
+case "$agent_access" in
+  ""|none) agent_access_on=false
+     note "aroh-agent-access is not set: agent access stays closed" ;;
+  on) ;;
+  off) note "aroh-agent-access is off: AGENT_ACCESS_ORGS is empty in the gateway env and in the edge env" ;;
+  *) fail "aroh-agent-access must be on, off or none" ;;
+esac
 # The WhatsApp link service (AROH-WA, task 6398). The metadata key
 # aroh-wa-link is `on` or `off`, and a missing key is OFF. `on` renders the
 # secret of the service as WA_GROUP_TRIAL_SECRET of the gateway, at each
@@ -195,11 +223,35 @@ if [ "${wa_link:-off}" = on ]; then
     note "!! aroh-wa-link is on, but wa_link.sh gave no secret. The door of the gateway stays shut."
   fi
 fi
+# Web push (task 7123). The metadata key aroh-web-push is `on` or `off`, and a
+# missing key is OFF. `on` renders the key pair of the VM (web_push.sh), the
+# subject, WEB_PUSH_ENABLED and CALENDAR_REMINDERS. The one tick of the
+# reminders sends each push (gateway/reach/push_channel.py push_on), so one
+# key turns both switches. A failure there never stops the render: both stay
+# off, and a note says so.
+web_push_key="$(md_key instance/attributes/aroh-web-push)" || exit 1
+case "${web_push_key:-off}" in on|off) ;; *) fail "aroh-web-push must be on or off" ;; esac
+web_push=false
+vapid_private=""
+vapid_public=""
+vapid_subject=""
+if [ "${web_push_key:-off}" = on ]; then
+  if vapid_pair="$(bash "$GCP_DIR/web_push.sh" keys)" && [[ "$vapid_pair" =~ ^([A-Za-z0-9_-]{43})\ (B[A-Za-z0-9_-]{86})$ ]]; then
+    vapid_private="${BASH_REMATCH[1]}"
+    vapid_public="${BASH_REMATCH[2]}"
+    vapid_subject="https://app.$base"
+    web_push=true
+    note "aroh-web-push is on: the gateway gets the web push keys of this VM"
+  else
+    note "!! aroh-web-push is on, but web_push.sh gave no key pair. Web push and the calendar reminders stay off."
+  fi
+  unset vapid_pair
+fi
 # The deployment-key arm of the Router (task 5999). The metadata key
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
 # Kaveri onto the Console, and writes /run/aroh/cc-ai-arm with `armed` only
-# when each member resolves. Only then does this render present the
+# when its proof of the members passes. Only then does this render present the
 # deployment key, set CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true and
 # blank the org key (it wins a tie in router_credential()). In every other
 # case the org key stays as it was, so the flag is never armed with a blank
@@ -406,6 +458,15 @@ case "${start_credits:-none}" in none) start_credits="" ;; esac
 trial_ends_on="$(md_key instance/attributes/aroh-trial-ends-on)" || exit 1
 case "${trial_ends_on:-none}" in none) trial_ends_on="" ;; esac
 [[ "$trial_ends_on" =~ ^(20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "aroh-trial-ends-on must be a date such as 2027-03-31, or none"
+
+# The credit limit and the contact for more credits (task 7139). A missing key
+# is off, so a box with no key serves as before.
+credit_limit="$(md_key instance/attributes/aroh-credit-limit)" || exit 1
+case "${credit_limit:-off}" in on) credit_limit=1 ;; off) credit_limit="" ;; *) fail "aroh-credit-limit must be on or off" ;; esac
+credit_contact="$(md_key instance/attributes/aroh-credit-contact)" || exit 1
+case "${credit_contact:-none}" in none) credit_contact="" ;; esac
+[[ "$credit_contact" =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?$ ]] || fail "aroh-credit-contact must be one email address, or none"
+[ -z "$credit_limit" ] || [ -n "$credit_contact" ] || fail "aroh-credit-limit=on needs aroh-credit-contact"
 
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
 # metadata keys, always written by infra.sh, feed the env of the Customer
@@ -690,6 +751,8 @@ declare -A var=(
   [OPERATOR_CLEAN_START]="${operator_clean_start:-}"
   [CUSTOMER_CONSOLE_STARTER_CREDITS]="${start_credits:-}"
   [CUSTOMER_CONSOLE_TRIAL_ENDS_ON]="${trial_ends_on:-}"
+  [CREDIT_LIMIT]="${credit_limit:-}"
+  [CREDIT_CONTACT]="${credit_contact:-}"
   [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
   [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
   [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"
@@ -706,9 +769,14 @@ declare -A var=(
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
   [GITHUB_APP_ORGS]="${gh_orgs:-}"
   [GITHUB_APP_KEY_PATH]="${gh_key_path:-}"
+  [AGENT_ACCESS_ON]="${agent_access_on:-false}"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"
+  [WEB_PUSH]="${web_push:-false}"
+  [VAPID_PRIVATE_KEY]="${vapid_private:-}"
+  [VAPID_PUBLIC_KEY]="${vapid_public:-}"
+  [VAPID_SUBJECT]="${vapid_subject:-}"
 )
 
 # render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each
@@ -738,6 +806,7 @@ render() {
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
   for ov in "$@"; do overlay "$out" "$ov"; done
+  agent_access_gate "$out" "$target"
   wa_door_gate "$out"
   # acb writes the file, not root. The target is in a tree that acb owns, so
   # a symlink there could point root at any file. As acb, it can reach only
@@ -793,14 +862,28 @@ wa_door_gate() {
   note "!! the env opens no connect flag of Team chats: the secret of the WhatsApp link service is not rendered, and the service holds each message"
 }
 
+# agent_access_gate OUT TARGET: unless aroh-agent-access is `on`, AGENT_ACCESS_ORGS
+# goes empty in the env of the gateway and of the edge, after each overlay. It
+# touches no other line and no other file. An empty list opens no org
+# (agent_oauth.org_allowed). A file with no such line gets the empty one too.
+agent_access_gate() {
+  local out="$1"
+  [ "${agent_access:-}" != on ] || return 0
+  case "$2" in "$APP/.env"|"$APP/apps/services/agent_edge/.env") ;; *) return 0 ;; esac
+  awk 'index($0, "AGENT_ACCESS_ORGS=") != 1 { print } END { print "AGENT_ACCESS_ORGS=" }' "$out" > "$out.n"
+  mv "$out.n" "$out"
+}
+
 # The parity guard (task 6346, review P1). The overlays open paid AI paths for
 # every org of the box. While the Router hop presents the org key of Dewin,
 # the Console bills Dewin for each org (router_credential() returns the org
 # key first). So no overlay is merged until this render presents the
 # deployment key. deploy.sh step 5b renders again after it proves the arm.
+# The overlay of the edge waits too, so the two services never differ.
 if [ "${cc_router_depl:-false}" != true ] && [ -n "${parity_overlays[*]+x}${parity_wb[*]+x}" ]; then
   parity_overlays=()
   parity_wb=()
+  parity_edge=()
   note "the parity overlays wait for the deployment arm: no overlay this render (deploy.sh step 5b)"
 fi
 render "$GCP_DIR/env/app.env.template" "$APP/.env" ${parity_overlays[@]+"${parity_overlays[@]}"}
@@ -809,7 +892,7 @@ render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane
 render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
 # The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
 # edge, a DynamicUser, cannot open it.
-render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
+render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env" ${parity_edge[@]+"${parity_edge[@]}"}
 
 # The public facts that deploy.sh prints. No secret.
 {

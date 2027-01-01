@@ -65,7 +65,7 @@ from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendEmailRequest
 
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_saver, put_sender
 
 SIG = "<p>Jane Doe<br>Acme Works</p>"
 SIG_TEXT = "Jane Doe\nAcme Works"
@@ -743,6 +743,7 @@ async def test_a_draft_save_writes_the_text_part_and_one_signature(monkeypatch) 
     monkeypatch.setattr(drafting, "_assert_account_owner", nothing)
     monkeypatch.setattr(drafting, "_account_forms", signature)
     monkeypatch.setattr(drafting, "provider_session", provider_session)
+    put_saver(monkeypatch)
     monkeypatch.setattr(drafting, "_upsert_local_draft", upsert)
     monkeypatch.setattr(drafting, "_fetch_message_dict", fetch)
     monkeypatch.setattr(drafting, "_is_gmail", lambda _p: False)
@@ -959,25 +960,11 @@ async def test_the_reply_card_draft_and_its_record_get_the_same_text(monkeypatch
     ``_write_draft`` (the bidi control stays) → red."""
     wrote: dict[str, str] = {}
 
-    @contextlib.asynccontextmanager
-    async def session():
-        yield types.SimpleNamespace()
-
-    @contextlib.asynccontextmanager
-    async def provider_session(*_a: Any, **_k: Any):
-        yield types.SimpleNamespace(provider=object())
-
-    async def upsert(_db: Any, _p: Any, _aid: str, **kw: Any) -> Any:
-        wrote["draft"] = kw["body"]
+    async def upsert(_owner: str, _aid: str, **kw: Any) -> Any:
+        wrote.update(draft=kw["body"], record=kw["record"])
         return types.SimpleNamespace(local_id="d1", kept_draft=False)
 
-    async def store(_db: Any, _aid: str, _tid: str, body: str, **_kw: Any) -> None:
-        wrote["record"] = body
-
-    monkeypatch.setattr(rc, "_tenant_session", session)
-    monkeypatch.setattr(rc, "provider_session", provider_session)
     monkeypatch.setattr(rc, "_upsert_reply_draft", upsert)
-    monkeypatch.setattr(rc, "_store_ai_draft", store)
     mail = types.SimpleNamespace(account_id="acc-1", thread_id="t1",
                                  provider_message_id="p1", address=MEMBER)
     await rc._write_draft(mail, MEMBER, ["kim@contoso.test"], [], "Re: Quote",

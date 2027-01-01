@@ -82,3 +82,6 @@ export async function noneLeft(root, ms = 20000) {
 export function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
+
+/** The files below a folder, sorted, with "/" in each name. Node 20.0 ignores `recursive` in a read of a folder. @param {string} dir @returns {string[]} */
+export const filesBelow = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesBelow(path.join(dir, e.name)).map((n) => `${e.name}/${n}`) : [e.name])).sort();

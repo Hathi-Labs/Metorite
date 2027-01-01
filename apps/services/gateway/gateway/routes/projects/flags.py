@@ -1,7 +1,8 @@
 """The switches of Projects: the focus-session log (WS-MDC CC-5a), the task
 vectors (WS-SF SF-1, :func:`task_vectors_allowed`), the similar-tasks
 route (WS-SF SF-2, :func:`similar_tasks_allowed`), the plain flow of a
-capture (WS-64 PF-2, :func:`plain_flow_allowed`), the members of a project
+capture (WS-64 PF-2, :func:`plain_flow_allowed`), the plan door
+(WS-39 EM-2, :func:`plan_view_allowed`), the members of a project
 (WS-64 PJM-1, :func:`project_members_allowed`) and the stored triage
 verdict (WS-SF SF-3b, :func:`triage_verdict_allowed`), and its route
 (SF-4d).
@@ -20,6 +21,7 @@ from __future__ import annotations
 import functools
 
 from acb_common import get_settings
+from acb_common.plan_view_flag import plan_view_on
 
 
 @functools.lru_cache(maxsize=16)
@@ -78,6 +80,20 @@ def plain_flow_allowed(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "plain_flow_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def plan_view_allowed(organization_id: str | None) -> bool:
+    """True when ``PROJECTS_PLAN_VIEW_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-39 EM-2, ``project_management_app.md`` §13.10.5). The flag
+    has one reader, :func:`acb_common.plan_view_flag.plan_view_on`, which the
+    chat tools call too. Off, the three routes of ``plan_apply.py`` answer 404
+    with no SQL. EM-6: it also sets the word of ``core.type_label``, and a
+    milestone carries its state only while it is on. The org comes from the
+    session, never from request input (R5). A flip on a box is gate
+    ``enforcement-flip`` (EM-10). EM-5: the read is
+    ``acb_common.plan_view_flag.plan_view_on``, so the chat reads the same one."""
+    # With no org, the reader would take the bound tenant. A route never does.
+    return bool(organization_id) and plan_view_on(organization_id)
 
 
 def project_members_allowed(organization_id: str | None) -> bool:

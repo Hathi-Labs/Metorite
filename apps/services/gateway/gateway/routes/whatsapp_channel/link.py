@@ -5,6 +5,8 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §5.2 ("The routes
 
     GET  /me/whatsapp-link       → the channel state and MY links in this org
     POST /me/whatsapp-link/code  → a new single-use code and its wa.me link
+    PUT  /me/whatsapp-link/nudges → yes or no to nudges, for MY link (WN-1)
+    DELETE /me/whatsapp-link/{id} → remove MY link in this org (WN-2)
 
 **A router of its own, never the ``/whatsapp`` router.** That router is gated
 on ``feature:whatsapp`` for the inbox app (WS-20). This channel is a Chat
@@ -13,9 +15,11 @@ on ``feature:chat`` (``require_feature_router("chat")``).
 
 **What the routes never take from the request.** The member is the session's
 ``UserContext.email``. The organization is ``current_tenant()``, which
-``acb_auth.deps`` binds from the authenticated identity. Neither route reads a
-body, a query or a path parameter, so there is nothing a caller can claim
-(R5, R11).
+``acb_auth.deps`` binds from the authenticated identity. The first two routes
+read no body, no query and no path parameter. ``PUT /nudges`` reads one boolean
+and refuses any other field. ``DELETE`` reads the id of a row, and the statement
+names the member and the org of the session beside it. So there is nothing a
+caller can claim (R5, R11).
 
 **The refusals come before any write.** With ``WHATSAPP_ASSISTANT_ENABLED``
 off, or the bound organization absent from ``WHATSAPP_ASSISTANT_ORGS``, both
@@ -51,13 +55,16 @@ import hashlib
 import secrets
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Response
 from gateway.db import current_tenant, tenant_session
+from gateway.reach import consent
 from gateway.routes.whatsapp_channel import flags
-from pydantic import BaseModel
+from gateway.team_channels.flags import team_number_allowed
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy import text
 
 _log = get_logger(__name__)
@@ -76,6 +83,8 @@ ISSUE_LIMIT_PER_HOUR = 10
 
 CLOSED_DETAIL = "Chat on WhatsApp is not available for your organization."
 NOT_SET_UP_DETAIL = "Chat on WhatsApp is not set up on this deployment yet."
+NO_LINK_DETAIL = "Link your phone first. Then turn on the messages."
+NO_SUCH_LINK_DETAIL = "This phone is not linked to you here."
 NO_MEMBER_DETAIL = "Sign in as a member of an organization to link a phone."
 TOO_MANY_DETAIL = (
     "You asked for too many link codes in the last hour. Wait, then try again."
@@ -102,6 +111,19 @@ UPDATE whatsapp_member_links
    AND status = 'pending'
 """
 
+#: One active link of the caller, in the bound org only. The same phone can have a
+#: link in another org, and that one stays. The check of migration 235 lets only
+#: an active link be current.
+_REMOVE_SQL = """
+UPDATE whatsapp_member_links
+   SET status = 'revoked', revoked_at = now(), is_current = false
+ WHERE id = CAST(:id AS uuid)
+   AND organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = :email
+   AND status = 'active'
+RETURNING id::text AS id
+"""
+
 _INSERT_PENDING_SQL = f"""
 INSERT INTO whatsapp_member_links
        (organization_id, member_email, status, code_hash, code_expires_at)
@@ -113,11 +135,12 @@ RETURNING id::text AS id, code_expires_at
 #: The member's own rows in the bound org. A revoked row and an expired code
 #: are history, so the page does not show them. RLS binds the org, and the
 #: explicit predicate serves the index.
-_MY_LINKS_SQL = """
+_MY_LINKS_SQL = f"""
 SELECT l.id::text              AS id,
        l.organization_id::text AS organization_id,
        o.display_name          AS organization_name,
-       l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id
+       l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id,
+       {consent.yes_sql("l")} AS nudges
   FROM whatsapp_member_links l
   JOIN organization o ON o.id = l.organization_id
  WHERE l.organization_id = CAST(:org AS uuid)
@@ -147,9 +170,10 @@ def _member(user: UserContext) -> str:
 
 
 def _open_org() -> str:
-    """The bound organization, when the channel is open for it. Else 404."""
+    """The bound organization, when the channel is open for it. Else 404. The
+    number of the company opens it too (WN-10)."""
     org = current_tenant()
-    if not flags.org_allowed(org):
+    if not flags.org_allowed(org) and not team_number_allowed(org):
         raise HTTPException(status_code=404, detail=CLOSED_DETAIL)
     return str(org)
 
@@ -169,6 +193,8 @@ class LinkView(BaseModel):
     is_current: bool
     expires_at: str | None
     phone_hint: str | None
+    #: True when the member said yes to nudges on this phone (WN-1).
+    nudges: bool
 
 
 class LinkState(BaseModel):
@@ -190,6 +216,19 @@ class IssuedCode(BaseModel):
     code_ttl_minutes: int
 
 
+async def number_of(org: str, db: Any = None) -> str | None:
+    """The number that a member links with: the one of the company when it can
+    write to the team now (WN-10), and else the bot of Metorite. *db* is the session
+    of *org* that the caller holds, if it holds one."""
+    if team_number_allowed(org):
+        from gateway.reach import team_number
+
+        number = await team_number.read(org, db)
+        if number.ready and number.phone is not None:
+            return number.phone
+    return flags.display_number() if flags.org_allowed(org) else None
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -206,22 +245,25 @@ def _link_view(row: Any) -> LinkView:
         expires_at=_iso(row["code_expires_at"])
         if row["status"] == "pending" else None,
         phone_hint=wa_id[-4:] if wa_id else None,
+        nudges=row["nudges"] is True,
     )
 
 
-def _audit(*, email: str, org: str, link_id: str, revoked: int) -> None:
-    """Append the issue to the audit log, best-effort (gateway checklist 5).
+def _audit(*, email: str, org: str, link_id: str, action: str = "code_issued",
+           payload: dict[str, Any]) -> None:
+    """Append the act to the audit log, best-effort (gateway checklist 5).
 
-    The payload holds ids and a count. It never holds the code or its hash.
+    The payload holds ids and a count. It never holds the code, its hash or the
+    phone.
     """
     try:
         from acb_audit import AuditEvent, record
 
         record(AuditEvent(
             actor=f"user:{email}",
-            action="whatsapp_link.code_issued",
+            action=f"whatsapp_link.{action}",
             target=f"whatsapp_member_link:{link_id}",
-            payload={"revoked_pending": revoked},
+            payload=payload,
             organization_id=org,
         ))
     except Exception as exc:
@@ -235,7 +277,7 @@ async def get_whatsapp_link(
     """The channel state and the caller's own links in the bound org."""
     email = _member(user)
     org = _open_org()
-    number = flags.display_number()
+    number = await number_of(org)
     async with tenant_session() as db:
         rows = (
             await db.execute(text(_MY_LINKS_SQL), {"org": org, "email": email})
@@ -256,7 +298,7 @@ async def issue_whatsapp_link_code(
     """Issue a single-use link code, and revoke the member's earlier one."""
     email = _member(user)
     org = _open_org()
-    number = flags.display_number()
+    number = await number_of(org)
     if number is None:
         raise HTTPException(status_code=503, detail=NOT_SET_UP_DETAIL)
 
@@ -284,7 +326,7 @@ async def issue_whatsapp_link_code(
     count = revoked.rowcount or 0
     _log.info("whatsapp_channel.code_issued", organization_id=org,
               link_id=row["id"], revoked=count)
-    _audit(email=email, org=org, link_id=row["id"], revoked=count)
+    _audit(email=email, org=org, link_id=row["id"], payload={"revoked_pending": count})
 
     # The answer carries the plain code, so no cache may keep it.
     response.headers["Cache-Control"] = "no-store"
@@ -295,3 +337,57 @@ async def issue_whatsapp_link_code(
         display_number=number,
         code_ttl_minutes=CODE_TTL_MINUTES,
     )
+
+
+class NudgesBody(BaseModel):
+    """The one choice. It names no member, no phone and no organization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nudges: StrictBool
+
+
+class NudgesState(BaseModel):
+    """The state after the write, as the row holds it."""
+
+    nudges: bool
+
+
+@router.put("/nudges")
+async def set_whatsapp_nudges(
+    req: NudgesBody, user: UserContext = Depends(get_current_user),
+) -> NudgesState:
+    """Say yes or no to the messages that Metorite starts (WN-1,
+    ``proactive_reach.md`` §20.3), for the caller's own link in the bound org.
+
+    A yes needs a current link. A no needs none, and it covers each active link
+    of the caller in this org. Both answer 404 while the channel is closed here,
+    and Reach sends nothing then."""
+    email = _member(user)
+    org = _open_org()
+    changed = await consent.member_says(org, email, req.nudges)
+    if req.nudges and not changed.links:
+        raise HTTPException(status_code=409, detail=NO_LINK_DETAIL)
+    return NudgesState(nudges=changed.yes)
+
+
+@router.delete("/{link_id}", status_code=204)
+async def remove_whatsapp_link(
+    link_id: UUID, user: UserContext = Depends(get_current_user),
+) -> None:
+    """Remove one of the caller's own linked phones in the bound org (WN-2,
+    ``proactive_reach.md`` §20.4). Reach sends no nudge to it from then on, and a
+    message from that phone gets the answer of a phone with no link.
+
+    A link of another member and a link of another org both answer 404, with the
+    same words as an id that does not exist."""
+    email = _member(user)
+    org = _open_org()
+    async with tenant_session() as db:
+        await db.execute(text(_LOCK_SQL), {"org": org, "email": email})
+        gone = (await db.execute(text(_REMOVE_SQL), {
+            "id": str(link_id), "org": org, "email": email})).first()
+    if gone is None:
+        raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
+    _log.info("whatsapp_channel.link_removed", organization_id=org, link_id=gone[0])
+    _audit(email=email, org=org, link_id=gone[0], action="removed", payload={"via": "app"})

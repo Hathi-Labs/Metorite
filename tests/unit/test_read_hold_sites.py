@@ -104,6 +104,8 @@ SITES: dict[str, str] = {
     _GW + "main.py::copilot_chat": "write: the memory stores",
     _GW + "routes/agent.py::_extract_run_memory": "write: the memory stores",
     _GW + "routes/agent.py::run_agent_stream_endpoint": "write: the memory stores",
+    _GW + "routes/shell/item_chat.py::_summary":
+        "write: a new item chat keeps no copy of the summary of a held chat (NDG-3)",
     _INJECT + "_drop_mirror_record_writes": "write: the CRM record writes",
     _INJECT + "_run_holds_mail_here": "write: the memory stores",
     _INJECT + "_covered_hold": "write: the card writes of a held chat",
@@ -160,9 +162,11 @@ SITES: dict[str, str] = {
     _PACKS + "tool_packs.py::FindTools._fit": "none: a size",
     _PACKS + "tool_packs.py::_reads_strangers": "none: a fact for the plan",
     _PACKS + "tool_packs.py::marks_chat": "none: marks the chat",
+    _PACKS + "tool_result_spill.py::_of_mail_pack": "none: the frame of a long answer",
     _PACKS + "tool_result_spill.py::_source": "none: the frame of a long answer",
     _PACKS + "tool_result_spill.py::_sync_untrusted": "none: the frame of a long answer",
     _PACKS + "tool_result_spill.py::_untrusted": "none: the frame of a long answer",
+    _PACKS + "tool_result_spill.py::shrink_stored": "none: the frame of a long answer",
 }
 
 RULE = (

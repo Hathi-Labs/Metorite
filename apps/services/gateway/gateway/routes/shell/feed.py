@@ -83,8 +83,12 @@ This file holds the why templates of all eleven MD-3 kinds. Fence:
 
 **People and chat** (MD-3f, §5.9 item 14) come from two gated sources, each
 its own app. ``people`` gives ``colleague_out`` and needs the HR grant.
-``chat`` gives ``agent_asks``, with no question text. Fence:
-``tests/unit/test_feed_people_chat_kinds.py`` and its ``_r8`` twin.
+``chat`` gives ``agent_asks``, with no question text in its title. ``MY_DAY_CHAT_ORGS``
+gates it for each organization (WAIT-1a). Fence:
+``tests/unit/test_feed_people_chat_kinds.py`` and its ``_r8`` twin. With
+``NEW_CHAT_ITEMS_ORGS`` it gives ``agent_ask_expired`` too: a question that got
+too old, with the act "Ask again" (NDG-2, ``proactive_reach.md`` §19.2). Fence:
+``tests/unit/test_feed_ask_again.py`` and its ``_r8`` twin.
 """
 
 from __future__ import annotations
@@ -97,6 +101,8 @@ import json
 import logging
 import math
 import re
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -105,11 +111,12 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import product_name
+from acb_common.chat_continue_flag import my_day_chat_allowed, new_chat_items_allowed
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException, Request, Response
 from gateway.routes.shell import cache, feed_rank, feed_why, handled, needs, state
 from gateway.routes.shell.needs import (
-    PER_APP,
     Found,
     Provider,
     Signal,
@@ -117,7 +124,9 @@ from gateway.routes.shell.needs import (
     _iso,
     day_href,
     link,
+    per_app,
     register,
+    tap,
     task_entity,
     task_href,
 )
@@ -223,8 +232,8 @@ async def _calendar(user: UserContext) -> Found:
                 expires_at=_iso(tomorrow0),
             ))
     signals.extend(_overlaps(rows, level, now, tz))
-    return Found([], 0, capped=len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP], zone=zone,
+    return Found([], 0, capped=len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()], zone=zone,
                  next_edge=_next_block_edge(blocks, now))
 
 
@@ -516,7 +525,7 @@ async def _tasks_followups(user: UserContext) -> Found:
     )
 
     now = needs._now()  # the feed's one clock (needs._now)
-    size = PER_APP + 1  # one row more than the cap, so the cap is known
+    size = per_app() + 1  # one row more than the cap, so the cap is known
     quiet = await my_quiet_tasks(user, limit=size, now=now)
     zone = quiet.get("timezone")
     tz = state.zone_of(zone)
@@ -542,8 +551,8 @@ async def _tasks_followups(user: UserContext) -> Found:
     signals += [s for s in (_absent_signal(t, away, tz) for t in ahead.get("rows") or []) if s]
     signals.sort(key=_followup_order)
     full = any(len(r.get("rows") or []) >= size for r in (quiet, unblocked, ahead))
-    return Found([], 0, capped=full or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP], zone=zone)
+    return Found([], 0, capped=full or len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()], zone=zone)
 
 
 # The gate (§5.9 item 11): the lens reads need `feature:projects`. Gated, so
@@ -658,7 +667,7 @@ async def _email_followups(user: UserContext) -> Found:
     from gateway.routes.email.transport.accounts import feed_mailboxes
 
     now = needs._now()  # the feed's one clock (needs._now)
-    size = PER_APP + 1  # one row more than the cap, so the cap is known
+    size = per_app() + 1  # one row more than the cap, so the cap is known
     # A thread older than the follow-up job's ceiling is left alone, as the
     # job leaves it (`followups._FOLLOW_UP_MAX_AGE_DAYS`).
     after = now - timedelta(days=_FOLLOW_UP_MAX_AGE_DAYS)
@@ -721,8 +730,8 @@ async def _email_followups(user: UserContext) -> Found:
     signals.sort(key=_followup_order)
     # The offer leads, so the cap of the source never cuts it.
     found = ([offer] if offer else []) + signals
-    return Found([], 0, capped=full or failed > 0 or len(found) > PER_APP,
-                 signals=lambda: found[:PER_APP])
+    return Found([], 0, capped=full or failed > 0 or len(found) > per_app(),
+                 signals=lambda: found[:per_app()])
 
 
 # The gate (§5.9 item 12): the mail reads need `feature:email`, and the
@@ -731,6 +740,110 @@ async def _email_followups(user: UserContext) -> Found:
 # `email` app's, and no Handled read: a closed thread is the needs source's.
 register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP_KINDS,
                   needs=False, gated=True, app="email"))
+
+
+# ── The mails that I must know about (WN-5 PR 2, email_app_master_plan.md §28.9) ─
+#
+# The source `email_notify` gives the kind `email_notify`: a mail in my OWN
+# mailbox that the notice question answered with `now` or `brief`. The read is
+# the email app's own (`automation/notify_card.open_notices`), one statement in
+# one tenant session. The signal keys on the thread, exactly as a needs-reply
+# row does, with the same `message_id` and `waiting_since`. So the two fold
+# into ONE card, `needs_reply` leads it, and a dismiss of one holds for both.
+#
+# Two gates, and both are dark. `MY_DAY_PROVIDERS` must list `email_notify`,
+# and the `decide` feature `email.notify` must be `on` for the org. In `off`
+# and in `shadow` the source is `absent`, before any session or statement.
+# The class of the kind is in `reach/classes.py`, so Reach alone decides the
+# time and the channel. This file sends nothing.
+
+#: The kinds of the source.
+MAIL_NOTICE_KINDS = frozenset({"email_notify"})
+#: What each reason says to the member, by the key of ``notify_flag.REASONS``.
+#: Fixed words: no text of the mail and no text of a model goes in. Short,
+#: because a folded reason comes last in a row of one line.
+NOTICE_REASON_WORDS: dict[str, str] = {
+    "someone_waits": "Someone waits.",
+    "deadline": "A deadline is near.",
+    "money": "Money is at risk.",
+    "unhappy_customer": "A customer is unhappy.",
+    "approval": "It needs your approval.",
+    "meeting_changed": "A meeting changed.",
+    "account_security": "An account is at risk.",
+}
+
+
+#: The most characters of the sender in the title of a notice.
+NOTICE_WHO_CHARS = 40
+#: Each double quote of a sender or a subject becomes a single one, so the text
+#: of a stranger cannot end its own quotation.
+_ONE_QUOTE = str.maketrans(dict.fromkeys("\"\u201c\u201d\u201e\u201f\uff02", "'"))
+
+
+def _quotable(value: Any) -> str:
+    """A text of the mail on one line, with no double quote in it. A control
+    character and an invisible format character go too, because one of them can
+    draw the rest of the line in reverse. The two joiners stay: emoji and many
+    Indian scripts need them."""
+    line = " ".join(str(value or "").split())
+    return "".join(
+        c for c in line
+        if c in "\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf")
+    ).translate(_ONE_QUOTE)
+
+
+def _notice_title(who: Any, subject: str) -> str:
+    """``Mail from {who}: "{subject}"``, or ``Mail: "{subject}"``.
+
+    The subject is the text of a stranger. ``reach/plan.line`` gives the title
+    as the line of the brief, and a tap on that line in the chat sends it as the
+    member's own message. So the title says that it quotes a mail."""
+    sender = _quotable(who)
+    if len(sender) > NOTICE_WHO_CHARS:
+        sender = sender[:NOTICE_WHO_CHARS - 1].rstrip() + "\u2026"
+    quoted = _quotable(subject).strip() or "(no subject)"
+    return f'Mail from {sender}: "{quoted}"' if sender else f'Mail: "{quoted}"'
+
+
+def _notice_signal(row: dict[str, Any], max_age: timedelta) -> Signal:
+    """``email_notify``, from one row of ``notify_card.open_notices``."""
+    account_id, message_id = str(row["account_id"]), str(row["message_id"])
+    thread_id = str(row["thread_id"])
+    subject = str(row.get("subject") or "").strip() or "(no subject)"
+    href = needs._email_href(message_id, account_id)
+    came = _iso(row["received_at"])
+    ends = min(t for t in (_instant(row["received_at"]), _instant(row.get("asked_at"))) if t)
+    return Signal(
+        signal_id=f"email:{account_id}:{thread_id}", app="email", kind="email_notify",
+        entity={"type": "thread", "id": thread_id, "label": subject},
+        title=_notice_title(row.get("who"), subject),
+        facts={"who": str(row.get("who") or "").strip() or None, "waiting_since": came,
+               "account": account_id, "message_id": message_id,
+               "notify": row["answer"], "notify_reason": row["reason"]},
+        href=href, acts=(link("open-thread", "Open thread", href),), at=came,
+        expires_at=_iso(ends + max_age),
+    )
+
+
+async def _email_notify(user: UserContext) -> Found:
+    from gateway import decide_features
+    from gateway.routes.email.automation.notify_flag import FEATURE
+
+    if decide_features.mode_for(FEATURE) != "on":
+        raise needs.SourceAbsent("email.notify is not on for the org")
+    from gateway.routes.email.automation import notify_card
+
+    # The feed's one clock, and one row more than the cap, so the cap is known.
+    cap = per_app()
+    rows = await notify_card.open_notices(user, cap + 1, now=needs._now())
+    signals = [_notice_signal(row, notify_card.MAX_AGE) for row in rows[:cap]]
+    return Found([], 0, capped=len(rows) > cap, signals=lambda: signals)
+
+
+register(Provider("email_notify", ("email",), _email_notify, MAIL_NOTICE_KINDS,
+                  needs=False, gated=True, app="email"))
+
+
 # ── The CRM kinds (§5.9 item 13, MD-3e, feed only, gated) ───────────────────
 #
 # The source `crm`: `crm_followup_due`, `deal_quiet` and `deal_close_passed`.
@@ -943,7 +1056,7 @@ async def _crm(user: UserContext) -> Found:
 
     await _crm_gate(user)
     now = needs._now()  # the feed's one clock (needs._now)
-    size = PER_APP + 1  # one row more than the cap, so the cap is known
+    size = per_app() + 1  # one row more than the cap, so the cap is known
     # The CRM app's own read: the zone and the three reads in ONE session.
     rows = await my_day_rows(user, now=now, limit=size)
     zone, today = rows["zone"], rows["today"]
@@ -961,8 +1074,8 @@ async def _crm(user: UserContext) -> Found:
         signals.append(_questions_signal(rows["questions"]))
     signals.sort(key=lambda s: _crm_order(s, today, tz))
     full = any(len(part) >= size for part in (due, quiet, passed))
-    return Found([], 0, capped=full or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP], zone=zone)
+    return Found([], 0, capped=full or len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()], zone=zone)
 
 
 # The gate (§5.9 item 13): `feature:crm`. Gated, so it runs only while
@@ -979,13 +1092,24 @@ register(Provider("crm", ("crm",), _crm, CRM_KINDS, needs=False, gated=True))
 # `chat` gives `agent_asks`: a question of a run that waits for the member,
 # in a room where the member can still send. It reads the chat app's own
 # list of the member's questions (one session), then the room of each thread
-# (one session each), one after another, 15 threads at most.
+# (one session each), one after another, 15 threads at most. WAIT-2: one more
+# session reads the names of the chats that give a card.
 
 #: The kinds of the two sources (§5.9 item 14).
 PEOPLE_KINDS = frozenset({"colleague_out"})
-CHAT_KINDS = frozenset({"agent_asks"})
+CHAT_KINDS = frozenset({"agent_asks", "agent_ask_expired"})
+#: The act of ``agent_ask_expired`` (NDG-2). The client opens the chat and sends
+#: ONE fixed message (``feedAskAgain.ts``). ⚠️ No route takes this act, so it
+#: can never run the stored call of the old card.
+ASK_AGAIN_ACT = "ask_again"
+#: The words of the expired item. Fixed: no text of a model.
+ASK_EXPIRED_TITLE = "This question is too old to answer"
 #: The threads whose room the chat provider checks, at most (§5.9 item 7).
 CHAT_THREADS = 15
+#: WAIT-2: the longest question, and the longest name of a chat, in the facts
+#: of a chat card.
+ASK_CLIP = 140
+CHAT_NAME_CLIP = 80
 #: The prefix of an agent assignee (``projects/agent_dispatch.AGENT_PREFIX``).
 #: An agent is never "away", so it never gives `colleague_out`.
 AGENT_ASSIGNEE = "agent:"
@@ -1042,6 +1166,19 @@ async def _people(user: UserContext) -> Found:
     return Found([], 0, capped=False, signals=lambda: signals, zone=zone)
 
 
+def _ask_facts(question: Any, chat: Any) -> dict[str, str]:
+    """WAIT-2: what tells two waiting chats apart, as FACTS and never as a title.
+
+    ``ask`` is the text that the chat card showed, and a model wrote it.
+    ``chat`` is the name of the chat. ⚠️ Only the page draws them, in quotes and
+    as text (``lib/shell/chatAsk.ts``). The title and the why line stay fixed
+    words, because WhatsApp, the brief, the ranking and the chat tools read
+    those two. No payload of the card is ever here."""
+    facts = {"ask": _clip(_quotable(question), ASK_CLIP),
+             "chat": _clip(_quotable(chat), CHAT_NAME_CLIP)}
+    return {k: v for k, v in facts.items() if v}
+
+
 def _chat_href(thread_id: str) -> str:
     """The chat app's link that opens one thread (§5.9 rule 10.3)."""
     return f"/chat?do=open-chat&fill.session={quote(thread_id, safe='')}"
@@ -1049,7 +1186,7 @@ def _chat_href(thread_id: str) -> str:
 
 async def _chat(user: UserContext) -> Found:
     from gateway.routes.agent import _resolve_room
-    from gateway.routes.chat import _my_waiting_asks
+    from gateway.routes.chat import _my_chat_titles, _my_waiting_asks
     from orchestrator import pending_ask
 
     if not pending_ask.durable_asks_enabled():
@@ -1057,6 +1194,10 @@ async def _chat(user: UserContext) -> Found:
         # source holds nothing to say. A refusal, not a failure.
         raise needs.SourceAbsent("CHAT_DURABLE_ASKS is off")
     org = str(getattr(user, "organization_id", None) or "").strip()
+    if not my_day_chat_allowed(org):
+        # WAIT-1a: MY_DAY_PROVIDERS opens the source for the process, and this
+        # list opens it for one organization. The org is the session's own.
+        raise needs.SourceAbsent("MY_DAY_CHAT_ORGS does not hold the org")
     email = str(user.email or "").strip()
     if not org or not email:
         raise needs.SourceAbsent("no tenant or no member")
@@ -1070,16 +1211,45 @@ async def _chat(user: UserContext) -> Found:
                if re.fullmatch(state.SIGNAL_ID_PATTERN, f"chat:{tid}")
                and str(row.get("actor_email") or "").strip().lower() == me]
     signals: list[Signal] = []
+    # WAIT-1a: the assistant's own name (D99, D-PZ-8). The row holds the slug
+    # of the agent that ran, such as `orchestrator`. No card shows a slug, and
+    # a list of the known slugs would miss a retired or a new one.
+    asker = product_name()
+    # NDG-2: the questions that got too old, only for an org of the new-chat
+    # list. A thread with a live question shows that one: one chat, one card.
+    expired: dict[str, dict[str, Any]] | None = {}
+    if new_chat_items_allowed(org):
+        from gateway.routes.chat import _my_expired_asks
+
+        expired = await _my_expired_asks(org, me)
+    old = [(tid, row) for tid, row in (expired or {}).items()
+           if tid not in asks and re.fullmatch(state.SIGNAL_ID_PATTERN, f"chat:{tid}")
+           and str(row.get("actor_email") or "").strip().lower() == me]
     # The room check costs one session for each thread, so the provider
     # checks CHAT_THREADS threads at most (§5.9 item 7). `capped` then says
     # that some threads were not checked, so they may hold more cards.
-    for tid, row in threads[:CHAT_THREADS]:
+    # The live questions take the room first.
+    checked = [*threads, *old][:CHAT_THREADS]
+    failed = 0
+    rooms: list[tuple[str, dict[str, Any], Any]] = []
+    for tid, row in checked:
         # The rule of `list_pending_asks`: only while the member may send.
         room = await asyncio.to_thread(_resolve_room, tid, email, org)
-        if room is None or not getattr(room, "can_send", False):
+        if room is None or getattr(room, "resolve_failed", False):
+            # The lookup failed. That is not "this member may not send".
+            failed += 1
             continue
-        agent = (str(row.get("newest_agent_name") or row.get("agent_name") or "").strip()
-                 or "An agent")
+        if getattr(room, "can_send", False):
+            rooms.append((tid, row, room))
+    # WAIT-2: the names, for the chats that give a card only. A failed read
+    # costs the names and no card.
+    names = await _my_chat_titles(org, email, [tid for tid, _row, _room in rooms])
+    for tid, row, room in rooms:
+        name = names.get(tid)
+        if tid not in asks:
+            mine = getattr(room, "role", None) == "owner" and not getattr(room, "is_shared", True)
+            signals.append(_expired_signal(tid, row, asker, mine=mine, chat=name))
+            continue
         # The NEWEST question of the thread (§5.9 item 4). So a new question
         # changes the state fingerprint, and a dismissed card comes back.
         asked = _iso(row.get("newest_asked_at") or row.get("asked_at"))
@@ -1087,22 +1257,59 @@ async def _chat(user: UserContext) -> Found:
         href = _chat_href(tid)
         signals.append(Signal(
             signal_id=f"chat:{tid}", app="chat", kind="agent_asks",
-            entity={"type": "chat", "id": tid, "label": agent},
-            # ⚠️ No question text: a model wrote it (§4.1, §5.9 item 14).
-            title=f"{agent} asked you a question",
-            facts={"waiting_since": asked, "request_ids": sorted(str(i) for i in ids)},
+            entity={"type": "chat", "id": tid, "label": asker},
+            # ⚠️ No question text here: a model wrote it (§4.1, `_ask_facts`).
+            title=f"{asker} asked you a question",
+            facts={"waiting_since": asked, "request_ids": sorted(str(i) for i in ids),
+                   **_ask_facts(row.get("newest_question"), name)},
             href=href, acts=(link("open-chat", "Open chat", href),),
             at=asked,
             expires_at=_iso(row.get("latest_expires_at") or row.get("expires_at")),
         ))
-    return Found([], 0, capped=len(threads) > CHAT_THREADS,
-                 signals=lambda: signals[:PER_APP])
+    if checked and failed == len(checked):
+        # No room could be read: the source failed, never an empty `ok`.
+        raise RuntimeError("every chat room lookup failed")
+    # Some lookups failed: the other cards show, and `partial` keeps the
+    # answer out of the read cache, so the next poll looks again. A failed read
+    # of the old questions does the same, and never hides a live one (NDG-2).
+    partial = failed > 0 or expired is None
+    return Found([], 0, capped=partial or len(threads) + len(old) > CHAT_THREADS,
+                 signals=lambda: signals[:per_app()], partial=partial)
+
+
+def _expired_signal(tid: str, row: dict[str, Any], asker: str, *, mine: bool,
+                    chat: str | None = None) -> Signal:
+    """``agent_ask_expired`` (NDG-2): a question that got too old to answer.
+
+    ``waiting_since`` is the ask time, as on the live card, so the state
+    fingerprint does not move at the expiry. A question that the member
+    dismissed stays away, and a new question comes back.
+
+    "Ask again" sends a message, so it shows only where the shell may send for
+    the member: a chat of their own that is not archived. In another chat the
+    member writes, so the act there is "Open chat".
+
+    WAIT-2: the facts name the chat. The read of an old question holds no
+    question text, so the item shows none."""
+    asked = _iso(row.get("asked_at"))
+    href = _chat_href(tid)
+    act = (tap("ask-again", "Ask again", ASK_AGAIN_ACT, tid)
+           if mine and not row.get("archived") else link("open-chat", "Open chat", href))
+    return Signal(
+        signal_id=f"chat:{tid}", app="chat", kind="agent_ask_expired",
+        entity={"type": "chat", "id": tid, "label": asker},
+        title=ASK_EXPIRED_TITLE,
+        facts={"waiting_since": asked, "request_ids": list(row.get("request_ids") or []),
+               **_ask_facts(None, chat)},
+        href=href, acts=(act,), at=asked, expires_at=_iso(row.get("latest_gone_at")),
+    )
 
 
 # The gates (§5.9 item 14). Each is gated, so it runs only while
 # MY_DAY_PROVIDERS lists it (§5.8 item 1). Each source id is its app id, so
 # the carry needs no `source` field. `people` needs the HR grant: a member
-# without it gets the source `absent`, and the provider never runs.
+# without it gets the source `absent`, and the provider never runs. `chat` also
+# needs the org in MY_DAY_CHAT_ORGS (WAIT-1a), and it reads `absent` without it.
 register(Provider("people", ("people", "tasks", "projects"), _people, PEOPLE_KINDS,
                   needs=False, gated=True, permission="admin:members:read"))
 register(Provider("chat", ("chat",), _chat, CHAT_KINDS, needs=False, gated=True))
@@ -1509,7 +1716,7 @@ async def _knowledge(user: UserContext) -> Found:
         raise needs.SourceAbsent("Knowledge does not name the org")
     found = await my_day.read(
         user, gaps_on=kb_flags.knowledge_gaps_allowed(user.organization_id),
-        limit=PER_APP + 1,
+        limit=per_app() + 1,
         sources_on=kb_flags.knowledge_sources_allowed(user.organization_id),
     )
     # The order before the cut of PER_APP: source failures (the connector's
@@ -1518,8 +1725,8 @@ async def _knowledge(user: UserContext) -> Found:
                + [_page_signal(r, "doc_needs_review") for r in found.review]
                + [_gap_signal(r) for r in found.gaps]
                + [_page_signal(r, "doc_shared_with_me") for r in found.shared])
-    return Found([], 0, capped=len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP])
+    return Found([], 0, capped=len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()])
 
 
 # The gate (§9): `feature:knowledge` holds the source. The rest is in
@@ -1627,6 +1834,19 @@ def _reply_line(facts: dict[str, Any], at: Any, tz: ZoneInfo,
     return "asked", asked
 
 
+def _notice_reason(facts: dict[str, Any]) -> str:
+    """The fixed sentence of the stored reason. A key that is not in the list
+    gives a plain sentence, never the key itself."""
+    return NOTICE_REASON_WORDS.get(str(facts.get("notify_reason") or ""),
+                                   "This mail may need you soon.")
+
+
+def _notice_line(facts: dict[str, Any], at: Any, tz: ZoneInfo, today: date) -> str:
+    """The why line of ``email_notify`` (WN-5): the reason, then the time. It
+    holds no text of the mail. The title names the sender."""
+    return f"{_notice_reason(facts)} It came {_when(at, tz, today)} at {_clock(at, tz)}."
+
+
 def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         today: date) -> tuple[str, str]:
     """``(why_key, why)``: the template of a kind, filled from ``facts``."""
@@ -1653,6 +1873,8 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
         return _reply_line(facts, at, tz, today)
+    if kind == "email_notify":
+        return "email_notify", _notice_line(facts, at, tz, today)
     if kind == "block_soon":
         return "starts_in", (f"Starts in {_duration(facts.get('minutes'))}, "
                              f"at {_clock(facts.get('block_start'), tz)}.")
@@ -1777,6 +1999,12 @@ def _provider_line(_facts: dict[str, Any]) -> str:
     signal today, so no card uses it. A fixed sentence: never a word that a
     vendor wrote."""
     return "An AI vendor account needs a look. Open the provider page."
+
+
+def _whatsapp_invite_line(_facts: dict[str, Any]) -> str:
+    """The why line of the ``whatsapp_invite`` card (WN-6). A fixed sentence: it
+    names no admin and no number."""
+    return needs.WHATSAPP_INVITE_WHY
 
 
 def _ask_line(_facts: dict[str, Any]) -> str:
@@ -1906,6 +2134,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
                              lambda f, _tz, _today: _attention_line(f)),
     # CSY-12: an MCP server that stopped answering the chat.
     "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
+    # WN-6: an admin invites the member to link WhatsApp.
+    "whatsapp_invite": ("whatsapp_invite", lambda f, _tz, _today: _whatsapp_invite_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
     # BRAIN-11: a late Studio record that waits on the member. Its key counts
@@ -1965,10 +2195,11 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
         # word of a model.
         template, line = _ORG_CARD_LINES[kind]
         return template, line(facts, tz, today)
-    if kind == "agent_asks":
+    if kind in ("agent_asks", "agent_ask_expired"):
         at = facts.get("waiting_since")
-        return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
-                        "The run waits for your answer.")
+        # The row's own label says "Waiting for your answer", so this line does not.
+        # NDG-2: the title of an old question says that it is too old.
+        return "asks" if kind == "agent_asks" else "ask_expired", f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
     raise KeyError(kind)
 
 
@@ -2080,7 +2311,16 @@ def _folded_clause(kind: str, facts: dict[str, Any], tz: ZoneInfo, today: date) 
         return _colleague_line(facts)
     if kind == "decision":
         return _decision_line(facts, tz, today, folded=True)
+    if kind == "email_notify":
+        return _notice_reason(facts)
     return ""
+
+
+def _repeats_approval(why_key: str, folded: Signal) -> bool:
+    """True when a card that leads with "Asks for your approval." (APR-3) folds
+    a notice with the same reason (WN-5). One card says it one time."""
+    return (why_key == "approval_asked" and folded.kind == "email_notify"
+            and folded.facts.get("notify_reason") == "approval")
 
 
 # ── The fold (§4.5) and the card (§14.1a) ───────────────────────────────────
@@ -2202,7 +2442,8 @@ def build_cards(signals: list[Signal], now: datetime, tz: ZoneInfo,
         clauses = [line]
         clauses += [c for c in (_folded_clause(s.kind, s.facts, tz, today) for s in rest
                                 if not (main.kind == "decision"
-                                        and s.facts.get("notification") == "decision")) if c]
+                                        and s.facts.get("notification") == "decision")
+                                and not _repeats_approval(why_key, s)) if c]
         if main.kind != "block_overlap" and facts.get("overlaps"):
             clauses.append(f"Its block overlaps {_names(facts['overlaps'])}.")
         card: dict[str, Any] = {"signal_id": key, "app": main.app}
@@ -2286,6 +2527,11 @@ class FeedRun:
     #: False when the band read failed, so the answer is served and not stored.
     band_ok: bool = True
 
+    @property
+    def partial(self) -> bool:
+        """True when a source read a part of its rows only (``Found.partial``)."""
+        return any(f.partial for f in self.found.values())
+
 
 async def _reminder_band(user: UserContext, signals: list[Signal],
                          sources: dict[str, str], now: datetime) -> tuple[dict[str, Any], bool]:
@@ -2315,17 +2561,21 @@ async def _reminder_band(user: UserContext, signals: list[Signal],
         return empty, False
 
 
-async def feed_cards(user: UserContext, now: datetime | None = None, *,
-                     read: bool = False) -> FeedRun:
-    """``needs_run``, then ``build_cards``, then ``apply_state``: the cards
-    of one member, unordered. The read (:func:`feed_answer`) and the My Day
-    pass both call it, so there is no second compute path (§10.9 item 1).
+@dataclass(frozen=True)
+class Gathered:
+    """What the providers found for one member, before the fold and the join."""
 
-    ``now`` is the pass's clock. None takes the feed's one clock after the
-    providers ran, as the read always did. ``read=True`` adds what only the
-    read needs: the needs view, taken before the feed-only providers, and
-    the Handled reads, beside the state join.
-    """
+    signals: list[Signal]
+    found: dict[str, Found]
+    sources: dict[str, str]
+    capped: list[str]
+    needs_view: dict[str, Any] | None = None
+
+
+async def _gather(user: UserContext, *, slots: int, read: bool = False) -> Gathered:
+    """Run each provider the member holds: the needs providers, then the
+    feed-only ones. :func:`feed_cards` and :func:`read_item` both call it, so
+    an item opens by the same reads that show it on My Day."""
     # The needs providers first, in today's order and on today's budget.
     run = await needs.needs_run(user)
     # The needs view, at the needs route's own default limit, whatever the
@@ -2334,12 +2584,10 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
     # Then the feed-only providers, on a budget of their own: two at a time,
     # each with its own limit from its start, under one ceiling (MD-3b).
     # MY_DAY_PROVIDERS picks the gated ones (`needs.feed_only_providers`).
-    # The loop's pass takes one slot, so the loop alone cannot fill the pool.
     extra = await needs.run_providers(
         user, needs.feed_only_providers(), budget_s=FEED_BUDGET_S,
         timeout_s=FEED_PROVIDER_TIMEOUT_S, event=needs.FEED_EVENT,
-        slots=FEED_CONCURRENCY if read else FEED_PASS_CONCURRENCY,
-        ceiling_s=FEED_TOTAL_S)
+        slots=slots, ceiling_s=FEED_TOTAL_S)
 
     sources = {**run.sources, **extra.sources}
     capped = [*run.capped, *extra.capped]
@@ -2351,16 +2599,78 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
         try:
             # Each signal is tagged with its source id (MD-3c, §5.9 item 1).
             signals.extend(dataclasses.replace(s, source=s.source or key)
-                           for s in answer.signals()[:PER_APP])
+                           for s in answer.signals()[:per_app()])
         except Exception as exc:
             # The rows stay in the needs view. Only the feed loses them.
             logger.warning("shell.feed signals failed",
                            extra={"provider": key, "error": type(exc).__name__})
             sources[key] = "failed"
+    return Gathered(signals, found, sources, capped, needs_view)
+
+
+def _zone(found: dict[str, Found]) -> ZoneInfo:
+    return state.zone_of(next((a.zone for a in found.values() if a.zone), None))
+
+
+@dataclass(frozen=True)
+class ItemRead:
+    """One item, read again as the member (NDG-3). ``card`` is None when no
+    source gives the item now. ``failed`` says that a source did not answer,
+    and ``capped`` that a source holds more rows than were read. A missing card
+    then proves nothing."""
+
+    card: dict[str, Any] | None
+    failed: bool
+    capped: bool = False
+
+
+async def read_item(user: UserContext, signal_id: str, now: datetime) -> ItemRead:
+    """The card of ``signal_id`` as this member may see it NOW, or no card.
+
+    It runs the providers of the feed, so a grant that the member lost gives
+    no card. It joins no state: a card that the member snoozed or dismissed
+    is still open in its app, and a tap on its push opens it. A source stops at
+    ``PER_APP`` rows, and not each one says that it was cut, so a read that
+    finds no card runs again with the wide cap (``needs.item_lookup``)."""
+
+    async def once() -> ItemRead:
+        got = await _gather(user, slots=FEED_CONCURRENCY)
+        tz = _zone(got.found)
+        cards = build_cards(got.signals, now, tz, now.astimezone(tz).date())
+        card = next((c for c in cards if c["signal_id"] == signal_id
+                     and not state.expired(c, now)), None)
+        # A source can cut its rows and still know its total, as Email does,
+        # so a full source counts as cut too.
+        full = max(Counter(s.source for s in got.signals).values(), default=0) >= per_app()
+        return ItemRead(card, any(v == "failed" for v in got.sources.values()),
+                        bool(got.capped) or full)
+
+    first = await once()
+    if first.card is not None:
+        return first
+    with needs.item_lookup():
+        return await once()
+
+
+async def feed_cards(user: UserContext, now: datetime | None = None, *,
+                     read: bool = False) -> FeedRun:
+    """``needs_run``, then ``build_cards``, then ``apply_state``: the cards
+    of one member, unordered. The read (:func:`feed_answer`) and the My Day
+    pass both call it, so there is no second compute path (§10.9 item 1).
+
+    ``now`` is the pass's clock. None takes the feed's one clock after the
+    providers ran, as the read always did. ``read=True`` adds what only the
+    read needs: the needs view, taken before the feed-only providers, and
+    the Handled reads, beside the state join.
+    """
+    # The loop's pass takes one slot, so the loop alone cannot fill the pool.
+    got = await _gather(user, slots=FEED_CONCURRENCY if read else FEED_PASS_CONCURRENCY,
+                        read=read)
+    signals, found, sources, capped = got.signals, got.found, got.sources, got.capped
 
     if now is None:
         now = needs._now()  # the feed's one clock (needs._now)
-    tz = state.zone_of(next((a.zone for a in found.values() if a.zone), None))
+    tz = _zone(found)
     today = now.astimezone(tz).date()
     # The state join: after the fold, before the order (§6.8 item 7). The
     # Handled reads run at the same time, inside the join's own budget
@@ -2378,7 +2688,7 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
     else:
         joined = await state.apply_state(user, cards, now)
     return FeedRun(joined.cards, joined, signals, found, sources, capped, now, tz,
-                   needs_view, closed, band, band_ok)
+                   got.needs_view, closed, band, band_ok)
 
 
 async def feed_answer(user: UserContext, size: int) -> cache.Computed:
@@ -2431,6 +2741,14 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
         body["reminders_ahead"] = fr.band["rows"]
     if (fr.band or {}).get("subjects"):
         body["reminder_subjects"] = fr.band["subjects"]
+    # WAIT-1a: the chats that still wait, and whose card the member's own
+    # snooze or dismiss hides. "AI waiting on you" then hides its row too.
+    # Sent only when there are some, so an answer with none keeps its bytes.
+    # NDG-2: a question that got too old waits on nobody, so it is not named.
+    old = {c.signal_id for c in fr.signals if c.kind == "agent_ask_expired"}
+    chats = sorted(sid for sid in joined.held if sid.startswith("chat:") and sid not in old)
+    if chats:
+        body["hidden_chats"] = chats
     # The next time edge (§8.4 item 2): what the clock changes, and when.
     edges = [*cache.signal_edges(fr.signals), *cache.day_edges(joined.day, tz, now)]
     edges += [e for e in (needs._instant(a.next_edge) for a in fr.found.values())
@@ -2440,5 +2758,7 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     # LOOP-4a: a fault of the learned path sets `cacheable` False and leaves
     # `ok` True, so the answer is served and not stored.
     # PZ-57 review P2: a failed concern read is served, never stored.
-    kept = joined.ok and joined.cacheable and fr.band_ok and concern_ok
+    # WAIT-1a: a source that read a part of its rows is served, never stored.
+    kept = (joined.ok and joined.cacheable and fr.band_ok and concern_ok
+            and not fr.partial)
     return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=kept))

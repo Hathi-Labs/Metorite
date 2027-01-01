@@ -18,6 +18,7 @@ release keeps the work.
 | S4 — the server saves the prompt at run start | **BUILT** 2026-10-10, branch `ws51-s4-prompt-save` |
 | S5 — unread replies, the toast, the tab title and the phone pill | **BUILT** 2026-10-10, branch `ws51-s5-attention`, no flag |
 | S5 — the amber dot on a waiting chat (task 3600, rung 0, STANDARD, AGENT-SAFE) | **BUILT** 2026-11-17, branch `stu-needs-dot`, no flag. The dot on a chat row in `/chat` and the chat picker says "Needs your answer" in amber when the server marks the thread `needs_input`. It wins over the green and the blue dot. Done when a card opens in chat A, the member opens chat B, and the row of chat A shows the amber dot. The dot goes when the row closes. The side rails keep the old dot. The text of §8 that says `CHAT_DURABLE_ASKS` is off is stale: production has it on |
+| WAIT-1a — a waiting card reaches My Day (§8, task 1550) | **BUILT**, dark behind `MY_DAY_CHAT_ORGS`, 2026-12-29 |
 | S6 — the activity of the other signed-in accounts | Spec only |
 | S7 — browser push for "needs your answer" and "finished" | The transport is BUILT and dark (WS-66 PN-1, 2026-10-25). The two chat events are not built (H-289). D-2 is decided: opt-in per member |
 | The run cap — 5 live runs per member (D-3) | **BUILT** 2026-10-10, branch `ws51-run-cap-and-todos`, no flag |
@@ -1351,6 +1352,12 @@ cut stream all use it.
 - It never starts beside a stream that already reads the thread.
 - It replays the WHOLE run, with no cursor. The gateway resets the stream
   for each run.
+- It redraws the reply at most once in each 100 ms (task 6032). A redraw for each
+  event froze the page of a long run, so the card that waits did not show. A new
+  phase of the run and each other field draw at once, because the order of the
+  cards needs the phase. The pace is `paceSession` in `lib/chatStore.ts`.
+  Fences: `chatStore.test.ts`, and the task 6032 tests in
+  `e2e/chat-card-order.spec.ts`.
 - It replays into the message of the run. That is the message this tab saw,
   else a reply saved mid-stream, else the saved row on the server. Only with
   none of these does it add a placeholder, with no thinking flag.
@@ -1807,8 +1814,10 @@ The fourth is a member who left. Now these rules hold:
 - **An expired row loses its stored call** at the next prune, in each state.
   The arguments of a call never outlive the card.
 - **A row 7 days past `expires_at` goes** (`PENDING_ASK_KEEP_DAYS`), with its
-  payload and its answer, in each state. No reader takes an expired row, so
-  the 7 days only let a person who looks into a fault read the card.
+  payload and its answer, in each state. One reader takes an expired row in
+  those 7 days: `pending_ask.expired_asks` (NDG-2, `proactive_reach.md` §19.2,
+  dark). It gives the ids and the times to the asked member only, so My Day can
+  offer "Ask again". It never reads the payload or the stored call.
 - **A row that has not expired never changes**, in each state. So a card that
   waits, and a call that a claim can still take, stay as they are. A move to
   `answered` or `closed` already sets the stored call to NULL.
@@ -2243,7 +2252,7 @@ Postgres. The exact path adds the native session row.
 The live stream stays 24 h after the park (D-RES-7). The run cap counts no
 parked card. So a card that the chat asked on Friday can resume on Monday.
 
-- **My Day.** WAIT-1 and WAIT-2 (§8, tasks 1550 and 1551) show the waiting
+- **My Day.** WAIT-1 and WAIT-2 (§8, tasks 1550 and 7254) show the waiting
   card on My Day. A tap opens the chat at the card. RESUME-7 adds Approve and
   Not now on the My Day card itself (D-RES-5). That Approve takes the same
   path, and the reply goes on with no chat open.
@@ -2544,7 +2553,7 @@ Each slice is one PR. A foundation rides with the first rung that needs it
 | RESUME-5 (task 3265) | 2 | Park at the stop. **BUILT** 2026-11-19, branch `resume5`, dark behind `CHAT_RESUME_ORGS` AND `CHAT_LATE_APPROVE_ORGS`, with `CHAT_DURABLE_ASKS` on (§4.12.5, "What RESUME-5 built") | A stop with a card open parks its run. The row is `parked`, the reply has no "interrupted" mark, and an Approve after the restart resumes it in the same reply (`sameReply` true). A card that opens after the call does not park. Flags off, the bytes are as before | `tests/unit/test_gateway_drain.py`, `tests/unit/test_pending_ask_flow.py`, `tests/unit/test_resume_continuation.py`, `tests/unit/test_resume_continuation_r8.py` (R8) | HIGH (the deploy path). AGENT-SAFE to build (dark). The flag flip is OWNER-GATE (`enforcement-flip`). The `gateway-drain.sh` edit is under the dated `deploy-write` grant | RESUME-1 |
 | RESUME-6 (task 3266) | 2 | A cut run goes on by itself | A cut run with no open write goes on in the same reply with no notice. A run with an open write shows Continue, as today. Flag off, nothing goes on by itself | `tests/unit/test_resume_after_release.py` | HIGH (the run loop, the deploy path) | RESUME-2, RESUME-3 |
 | RESUME-D2 (task 3267) | 2 | Chat · Rung 2 demo · A release does not stop the chat | The owner runs the script below at a release slot | none | demo | RESUME-4 to RESUME-6, RESUME-D1 |
-| RESUME-7 (task 3268) | 3 | Approve and Not now on the My Day card | An Approve on My Day resumes the card with no chat open. It follows each consent rule of §4.12.4 | `tests/unit/test_my_day_card_approve.py` | HIGH (consent) | RESUME-2, WAIT-1 (1550), WAIT-2 (1551) |
+| RESUME-7 (task 3268) | 3 | Approve and Not now on the My Day card | An Approve on My Day resumes the card with no chat open. It follows each consent rule of §4.12.4 | `tests/unit/test_my_day_card_approve.py` | HIGH (consent) | RESUME-2, WAIT-1 (1550), WAIT-2 (7254) |
 | RESUME-8 (task 3269) | 3 | Retire the HRD-22 grant and the old words | RESUME-8 retires ONLY the 409 resend and the client envelope. It KEEPS `grant_from_offer`, `take_grant` and the offer written at the park, because case C needs them (owner question O1, pending the owner's answer on task 3461). No code path shows "The assistant restarted" | `tests/unit/test_resume_retired_paths.py` | STANDARD | RESUME-D1, and 7 days with RESUME on for each org |
 | RESUME-D3 (task 3270) | 3 | Chat · Rung 3 demo · Approve tomorrow, from My Day | The owner runs the script below | none | demo | RESUME-7, WAIT-1, WAIT-2, H-289 |
 | PARK-LINE (task 3595, slice 3595-a) | 0 | A parked reply says what it ran. **BUILT** 2026-11-17, no flag | See the rule below the table | `tests/unit/test_park_made_line.py` | HIGH (the run loop). AGENT-SAFE to build. No flag, so it is live at the merge | none |
@@ -3006,13 +3015,13 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 
 ## 8. Waiting cards reach My Day (D171, 2026-11-03)
 
-**Status:** 📋 SPEC. The parts exist, and they are dark. Metorite: task 1523.
+**Status:** WAIT-1a is BUILT and dark, 2026-12-29 (task 1550). WAIT-2 is BUILT and dark, 2026-12-31 (task 7254). WAIT-3 is not built. Metorite: task 1523.
 
 **The ask.** A chat card that the member did not answer must not be lost. Today a card waits in memory for one hour (`ASK_USER_TIMEOUT`), and then it closes as TIMEOUT. Outside its chat, nothing shows it.
 
 **What exists, dark.**
 - `chat_pending_ask` (migration 237, `orchestrator/pending_ask.py`) keeps a waiting card. The flag is `CHAT_DURABLE_ASKS`, off. With it on, the run parks after 600 s, and the row stays answerable for 168 h.
-- The My Day feed has an `agent_asks` card (`feed.py:957-1015`). Two gates hide it: `CHAT_DURABLE_ASKS`, and `MY_DAY_PROVIDERS`. In production that list holds `reminders,agent_questions` (read 2026-11-16, deployed `1f482db9e`). The card shows only when `chat` is on the list. Its title says only "{agent} asked you a question".
+- The My Day feed has an `agent_asks` card (`feed.py`, `_chat`). Three gates hide it: `CHAT_DURABLE_ASKS`, `MY_DAY_PROVIDERS`, and since WAIT-1a `MY_DAY_CHAT_ORGS`. In production that list holds `reminders,agent_questions` (read 2026-11-16, deployed `1f482db9e`). The card shows only when `chat` is on the list. Its title says only "{assistant} asked you a question".
 - The "AI waiting on you" group of My Day (`lib/shell/AiWaitingCard.tsx`) reads chats in the state `needs_input`. That state exists only with the flag on.
 - A late answer goes to `POST /agent/respond-input`, and it starts a new run. For an approval, that run asks again on a new card. With `CHAT_LATE_APPROVE_ORGS` on (S2 item 8, HRD-22), the late tap is the member's own consent instead. It approves the same card once, in the same thread, within 30 minutes.
 
@@ -3021,8 +3030,38 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 | Slice | Task | What | Done when | Tier |
 |---|---|---|---|---|
 | WAIT-1 | 1550 | Turn on durable asks: `CHAT_DURABLE_ASKS` and the `agent_asks` provider. First on this PC, then in production for one org, then for all | An unanswered approval in a chat that the member closed shows in My Day after the park. A tap opens that chat at the card. The answer reaches the run, or a new run asks again on a new card | MEDIUM. The production flag flip is named in the PR, with the box and the evidence |
-| WAIT-2 | 1551 | The My Day card names the ask: the approval title or the question, the chat, and the age | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
+| WAIT-1a | 1550 | The code that WAIT-1 needs before its flip. **BUILT, dark** | The list "WAIT-1a, as built" below | STANDARD |
+| WAIT-2 | 7254 | The My Day card names the ask: the approval title or the question, the chat, and the age. **BUILT, dark** | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
 | WAIT-3 | — | The proactive agent (WS-AUTO) and decisions (ALN-2a) use the same group | A proposal of the proactive agent shows in "Needs you" beside the chat cards. WS-AUTO and WS-ALN build it on their own boards | — |
 
-**Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. A new test shows that the feed lists a parked card for its member only. WAIT-2: a test that the card text is fenced and names the chat. Advisory until each slice builds.
+**NDG-2 (task 7004, BUILT, dark, 2026-12-29)** keeps an expired question in My Day for 7 more days (`proactive_reach.md` §19.2). `NEW_CHAT_ITEMS_ORGS` gates it beside the three gates above. `hidden_chats` never names such a chat, because no run waits there.
+
+**WAIT-1a, as built (2026-12-29).** No migration. With `MY_DAY_CHAT_ORGS` empty, production does not change.
+
+- **The switch.** `MY_DAY_CHAT_ORGS` opens the chat source for each listed org. `MY_DAY_PROVIDERS` must list `chat` too, and that list covers the whole process. Either order of the two is safe, because one alone shows nothing. The new-chat list of NDG-1 reads the same feed, so it shows a chat question only after both.
+- **Once, and counted once.** A row of "AI waiting on you" stays unless there is a positive reason (`lib/shell/aiWaiting.ts`). A feed with no card for the chat is no reason. The three reasons are:
+  1. The feed holds the card of the chat, outside Later, and the column draws it. The card is the one item of the chat (`my_day_feed.md` §4.5).
+  2. The member just hid the card with its menu.
+  3. The answer names the chat in `hidden_chats`, because the snooze or the dismiss of the member still holds. A new question ends that.
+- **Later.** After three visits a card folds into Later, which counts nothing. The row then shows and gives the question its one count.
+- **A failed room lookup.** It does not read as "this member may not send". The other cards stay, the source reads as capped, and the read cache does not keep the answer. When every lookup fails, the source reads `failed`. Reach plans nothing from either answer.
+- **A room where the member may only read.** The feed shows no card. The run store does not check that right, so the row stays, as before.
+- **Reach.** Reach reads the same feed, and `agent_asks` has the class `interrupt`. So a member with Reach on can get a WhatsApp message for a chat question.
+- **The order of the slices.** WAIT-2 (7254) must be live before `MY_DAY_CHAT_ORGS` lists a customer organization. Until then, two chats that wait give two cards with the same words.
+- **The name.** The title names the assistant, which is the product name of the brand (D-PZ-8 in `personalization.md`). It never shows the name of an agent.
+- **A local proof.** `scripts/dev_up.sh` takes `DEV_UP_DURABLE_ASKS`, `DEV_UP_ASK_PARK_SECONDS` and `DEV_UP_MY_DAY_PROVIDERS`. `DEV_UP_ORGS_ON="MY_DAY_CHAT_ORGS"` sets the switch.
+
+**Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. WAIT-1a: `tests/unit/test_feed_people_chat_kinds.py` holds the switch and the name. `tests/unit/test_feed_people_chat_kinds_r8.py` (R8) shows that the feed lists a parked card for its member only. They also hold the failed lookup and `hidden_chats`. `lib/shell/aiWaiting.test.ts` and `aiWaiting.live.test.tsx` hold the one place and the one count.
+
+**WAIT-2, as built (2026-12-31, task 7254).** No migration and no new flag.
+
+- **The card.** It shows the question in quotes, the name of the chat and the ask time. The gateway sends the first two as `facts.ask` and `facts.chat` (`feed.py`, `_ask_facts`). The title and the why line stay fixed words, so WhatsApp, the brief and the AI reads never get the text of a model.
+- **What it never shows.** The payload of the card stays on the server. A chat where the member may not send gives no card and no name.
+- **An old question** (NDG-2) names its chat too. Its read holds no question text, so its card shows none.
+- **A cut list.** The new My Day look shows five cards before "See all", and each look shows 20 before "Show more". When the card of a waiting chat is past the cut, its row in "AI waiting on you" stays (`FeedCard.tsx`).
+- **The other lists.** The new-chat list and the "Do first" band show the question and the chat name too.
+- **One name.** The activity list, the phone pill, the toast of a finished run and the page "Waiting on me" say the product name. No flag gates these words. `agentLabel` of `runActivity.ts` is gone.
+- **Reach.** The log line `reach.read_incomplete` names each source that failed.
+
+**Fences of WAIT-2.** `tests/unit/test_feed_people_chat_kinds.py` and its `_r8` twin hold the facts, the fixed title and the names. `lib/shell/chatAsk.test.tsx` holds the quotes. `lib/shell/aiWaiting.test.ts` holds the row past the cut. `tests/unit/test_waiting_seam_r8.py` holds the one name. `tests/unit/test_reach_loop.py` holds the log line.
 

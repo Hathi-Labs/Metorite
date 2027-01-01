@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/agent_coordination.md`` SW-31 (D140.6), and
 ``project-docs/specs/chat_parity.md`` (the P-8 rows of ``/agent-guidance``).
-The owner's chat-first rule: each act of Settings, Agents, Guidance (SW-31b)
+The owner's chat-first rule: each act of Settings, Rules for AI agents (SW-31b)
 also works from the chat. Two tools:
 
 * :func:`agent_guidance` reads. For a task, it gives the blocks that apply,
@@ -56,6 +56,7 @@ import httpx
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.card_body import CARD_CLIP, unseen_escaped
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.company_search_tools import _gateway_url
@@ -87,6 +88,7 @@ NAME_MAX = 120
 GUIDANCE = "/agent-guidance"
 HISTORY = "/agent-guidance/history"
 TASK_GUIDANCE = "/agent-guidance/tasks/{task_id}"
+EFFECTIVE = "/agent-guidance/effective"
 NODE = "/projects/nodes/{project_id}"
 
 #: The first lines of a read. The bodies are data.
@@ -97,7 +99,7 @@ READ_RULE = ('The nearest block wins on a conflict. Each line of a block starts 
 
 #: The refusals that send no request.
 NO_MEMBER = (branded("Nothing changed. Metorite could not confirm who asked in this chat. ")
-             + "Change it in Settings, Agents.")
+             + "Change it in Settings, Rules for AI agents.")
 BAD_PROJECT = "Give the project as its id (full_id) from an earlier read."
 BAD_TASK = "Give the task as its id (full_id) from an earlier read."
 ONE_SCOPE = ("Say one scope: a project_id, or whole_organization true. Nothing changed.")
@@ -107,7 +109,7 @@ TOO_LONG = ("Nothing changed. Guidance holds at most {cap} characters, and this 
 NUL_TEXT = "Nothing changed. The text holds a control character that cannot be saved."
 WONT_FIT = ("Nothing changed. The text is too long to show in full on one card ({n} "
             "characters on the card, and a card holds {cap}). Make it shorter, or change it "
-            "in Settings, Agents.")
+            "in Settings, Rules for AI agents.")
 HELD = ("Nothing changed. This chat read outside content, so it cannot change agent "
         "guidance.")
 HIDDEN_TEXT = "Nothing changed. The text holds hidden characters."
@@ -183,7 +185,7 @@ async def _call(method: str, path: str, member: str, *, params: dict[str, Any] |
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=TIMEOUT_S) as client:
-            resp = await client.request(method, path, headers=headers, params=params,
+            resp = await client.request(method, gateway_path(path), headers=headers, params=params,
                                         json=body)
     except Exception as exc:
         _log.warning("guidance_tools.request_failed", error=type(exc).__name__)
@@ -387,6 +389,16 @@ def _blocks_text(header: str, blocks: list[tuple[str, dict[str, Any]]], notes: l
 # ── The read ───────────────────────────────────────────────────────────────
 
 
+async def _built_in(pid: str | None, member: str) -> list[tuple[str, dict[str, Any]]]:
+    """The built-in rules that end each read, from the route that the screen
+    "Rules for AI agents" reads. No answer gives no block."""
+    params = {"project_id": pid} if pid else None
+    status, data = await _call("GET", EFFECTIVE, member, params=params)
+    blocks = data.get("blocks") if status == 200 and isinstance(data, dict) else None
+    return [(_TASK_LEVELS["default"], b) for b in blocks or []
+            if isinstance(b, dict) and b.get("level") == "default"]
+
+
 _TASK_LEVELS = {"project": "Project", "space": "Space", "company": "Whole organization",
                 "default": branded("Metorite default")}
 
@@ -446,6 +458,7 @@ async def _project_read(pid: str, member: str) -> str:
     status, rows = await _newest(None, member)
     if status == 200 and rows and str(rows[0].get("body") or "").strip():
         blocks.append(("Whole organization", rows[0]))
+    blocks.extend(await _built_in(pid, member))
     return _blocks_text(READ_HEADER, blocks, notes)
 
 
@@ -547,6 +560,7 @@ async def agent_guidance(
     if status != 200:
         return _read_failed(status, None, not_found=OFF)
     blocks = [("Whole organization", rows[0])] if rows and str(rows[0].get("body") or "").strip() else []
+    blocks.extend(await _built_in(None, member))
     return _blocks_text(READ_HEADER, blocks, [])
 
 

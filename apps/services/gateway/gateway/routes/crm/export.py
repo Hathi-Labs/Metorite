@@ -100,6 +100,12 @@ same guard), and the ZIP goes out as it is written. It needs
 ``admin:access:manage``, and the router's CRM access rule runs first. The
 organization is the session's, never the request's (R11), and each read also
 names it. Like the rest of this module, it writes nothing.
+
+CRX 10g-1 (task 7089): an org that has a quote gets ``quotes.csv`` and
+``quote_lines.csv`` too, because the start over deletes the quotes. No sum is
+stored, so ``quotes.copy_pages`` works out each one with ``quote_money``. The two
+files hold no ``idem_key``, and no quote of a deal in the Recycle bin. The whole ZIP
+reads one snapshot (CRX 10g-3): a save during the copy changes no file of it.
 """
 
 from __future__ import annotations
@@ -107,7 +113,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -117,7 +123,7 @@ from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from gateway import xlsx_export
 from gateway.csv_export import csv_cell, csv_document, csv_lines
-from gateway.routes.crm import places, touch
+from gateway.routes.crm import places, quotes, touch
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -128,6 +134,7 @@ from gateway.routes.crm.core import (
     ORGANIZATIONS,
     Entity,
     _tenant_session,
+    count_quotes,
     custom_pairs,
     from_jsonb,
     place_pairs,
@@ -665,21 +672,38 @@ async def _pages(db: Any, table: str, org: str) -> AsyncIterator[list[Any]]:
         after = str(rows[-1]["id"])
 
 
+async def _table_pages(
+    db: Any, table: str, org: str, columns: list[str],
+) -> AsyncIterator[list[list[Any]]]:
+    async for page in _pages(db, table, org):
+        yield [[_zip_cell(row[c]) for c in columns] for row in page]
+
+
+async def _files(
+    db: Any, org: str,
+) -> AsyncIterator[tuple[str, Sequence[str], AsyncIterator[list[list[Any]]]]]:
+    """Each file of the ZIP: its name, its header and its rows, a page at a time."""
+    for filename, table in ZIP_ENTITIES:
+        columns = await _columns(db, table, org)
+        yield filename, columns, _table_pages(db, table, org, columns)
+    if await count_quotes(db, org):
+        yield "quotes.csv", quotes.COPY_QUOTES, quotes.copy_pages(db, org, lines=False)
+        yield "quote_lines.csv", quotes.COPY_LINES, quotes.copy_pages(db, org, lines=True)
+
+
 async def zip_stream(org: str) -> AsyncIterator[bytes]:
     """The ZIP of the whole CRM of *org*, as it is written."""
     sink = _Sink()
-    async with _tenant_session(org) as db:
+    # One snapshot for each file, so a line never names a quote that the ZIP does not
+    # hold. The transaction only reads, so it never fails to serialize.
+    async with _tenant_session(org, isolation="REPEATABLE READ") as db:
         with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for filename, table in ZIP_ENTITIES:
-                columns = await _columns(db, table, org)
+            async for filename, columns, pages in _files(db, org):
                 with archive.open(filename, "w", force_zip64=True) as member:
                     for line in csv_lines(columns, ()):
                         member.write(line.encode("utf-8"))
-                    async for page in _pages(db, table, org):
-                        body = csv_lines(
-                            None, ([_zip_cell(row[c]) for c in columns] for row in page),
-                        )
-                        member.write("".join(body).encode("utf-8"))
+                    async for page in pages:
+                        member.write("".join(csv_lines(None, page)).encode("utf-8"))
                         chunk = sink.take()
                         if chunk:
                             yield chunk

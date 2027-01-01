@@ -60,6 +60,10 @@ install with no version, and caps the list at ``MAX_APP_SKILLS``.
 Fences: ``tests/unit/test_studio_package_viewer.py`` (no database) and
 ``tests/unit/test_studio_package_viewer_r8.py`` (a real database, two orgs).
 F10b-3: ``tests/unit/test_package_skill_packs_r8.py``.
+
+**The rights of the member for the chat (SHARE-1c-2b).** :func:`chat_rights` gives
+the ``can`` of one such app, by the function of the package route
+(:func:`rights_of`).
 """
 
 from __future__ import annotations
@@ -79,7 +83,7 @@ from acb_common.studio_access import (
     Viewer,
     stored_access,
 )
-from acb_common.studio_flags import app_exports_on, app_roles_on
+from acb_common.studio_flags import app_exports_on, app_roles_on, connection_reads_on
 from acb_common.studio_manifest import OutsideReads, manifest_hash, outside_reads, parse_uses
 from acb_common.studio_rules import ROLLUP, ConstraintError, Rule, parse_rules, stored_rules
 
@@ -88,6 +92,7 @@ from gateway.studio.objects_store import (
     Record,
     StudioObject,
     create_never_saves,
+    list_objects,
     object_scope,
     source_scopes,
     unread_keys,
@@ -207,12 +212,27 @@ class InstalledApp:
 
         A publish only adds a field, so the rows can hold a field of a newer
         version. A viewer sees only the fields of the installed version, and
-        its rules. A published field never changes its spec (``objects_store``
-        refuses it), so a kept field is the field that the version declares.
-        Only its ``hot`` flag can differ."""
+        its rules. A publish may give a field a new label, more options or no
+        ``required`` in place (``objects_store.safe_edit``, STU-MCP S3h). The label is
+        the one of the installed version (:meth:`relabel`). The options and
+        ``required`` are those of the store, because a record of now can hold a new
+        option or no value."""
         keys = self.field_keys(obj.name)
-        return replace(obj, fields=tuple(f for f in obj.fields if f.key in keys),
+        shown = self.relabel(obj)
+        return replace(shown, fields=tuple(f for f in shown.fields if f.key in keys),
                        constraints=self._rules(obj.name))
+
+    def relabel(self, obj: StudioObject) -> StudioObject:
+        """The object row *obj* with the field labels of the installed version, which
+        its members agreed to (STU-MCP S3h). A field that the version does not
+        declare keeps the stored label."""
+        entry = self._objects().get(obj.name)
+        fields = entry.get("fields") if entry is not None else None
+        labels = {f["key"]: f.get("label") for f in (fields if isinstance(fields, list) else [])
+                  if isinstance(f, Mapping) and isinstance(f.get("key"), str)}
+        return replace(obj, fields=tuple(
+            replace(f, label=labels[f.key]) if f.key in labels and f.label != labels[f.key] else f
+            for f in obj.fields))
 
     def project_record(self, object_name: str, record: Record) -> Record:
         """The record *record* as a viewer reads it: only the values of the
@@ -292,9 +312,21 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
 async def reads_outside(db: Any, app: InstalledApp) -> OutsideReads:
     """BRAIN-8b. What the installed version of *app*, or any other version of it, reads
     outside the app: CRM records, tasks and exports. A tab can stay open on an old version
-    after an upgrade, so each version counts."""
+    after an upgrade, so each version counts.
+
+    CONN-1: a read of a connected server counts too, while ``STUDIO_CONNECTION_READS_ORGS``
+    holds the bound org. Off, no published app reads one, so the answer is that of before."""
     now = outside_reads(app.manifest)
-    return now if now.core else now | await ever_reads(db, app.id)
+    if not now.core:
+        now = now | await ever_reads(db, app.id)
+    return _open_reads(now)
+
+
+def _open_reads(reads: OutsideReads) -> OutsideReads:
+    """*reads* with no connection read while the flag of CONN-1 leaves the bound org out."""
+    if reads.connections and not connection_reads_on(current_tenant()):
+        return replace(reads, connections=False)
+    return reads
 
 
 @dataclass(frozen=True)
@@ -309,12 +341,14 @@ class CopyRule:
 
 
 async def copy_rule(db: Any, app: InstalledApp) -> CopyRule:
-    """The :class:`CopyRule` of *app*. A core read always closes it. A read of an export
+    """The :class:`CopyRule` of *app*. A core read always closes it, and so does a read of a
+    connected server (CONN-1): the owner may not hold the grant of it. A read of an export
     closes it, unless the flag holds the bound org and the live version of the other app
     allows a copy. One statement reads all the other apps."""
     reads = await reads_outside(db, app)
-    if reads.core or not reads.exports:
-        return CopyRule(closed=reads.core)
+    closed = reads.core or reads.connections
+    if closed or not reads.exports:
+        return CopyRule(closed=closed)
     if not app_exports_on(current_tenant()):
         return CopyRule(closed=True)
     terms = await copy_terms(db, {package for package, _name in reads.exports})
@@ -524,6 +558,23 @@ def can_do(app: InstalledApp, viewer: Viewer,
     return out
 
 
+async def rights_of(db: Any, app: InstalledApp, member: str, org: str | None,
+                    rows: Sequence[StudioObject]) -> tuple[dict[str, dict[str, Any]] | None, bool]:
+    """SHARE-1c-2b. ``(can, core)`` of *member* on *app*: :func:`can_do` and the *core* that it
+    took. The ONE place that joins them, for ``GET /studio/packages/{id}`` and for the pack of the
+    chat (:func:`chat_rights`), so the two never say different rights.
+
+    *member* and *org* come from the session, and *rows* are the stored objects of the package.
+    ``can`` is None while ``STUDIO_APP_ROLES_ORGS`` leaves the org out. A viewer who writes no
+    object gets no write verb, so such a viewer reads no version (BRAIN-9c). SHARE-3a-2b: that
+    viewer gets *core* from the manifest in hand, for the words. It opens no right."""
+    who = row_viewer(member, app, org)
+    named = _open_reads(outside_reads(app.manifest))
+    core = (await core_app(db, app, member) if any(may_write(who, name) for name in app.object_names)
+            else named.core or named.connections)
+    return can_do(app, who, rows, core), core
+
+
 def version_app(app_id: str, version: int, manifest: Any) -> InstalledApp | None:
     """The app *app_id* at *version* with its stored *manifest*, read as a
     viewer of that version reads it, or None for a manifest that is not a JSON
@@ -563,6 +614,15 @@ def _skill_objects(manifest: Mapping[str, Any]) -> list[Any]:
     return out
 
 
+def _skill_actions(manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """SHARE-1c-2b. Each action of *manifest* as ``{id, uses, set}``, in its order. ``set`` keeps
+    its keys and no value: a value that the owner pinned never leaves with a viewer row."""
+    found = manifest.get("actions")
+    return [{"id": a.get("id"), "uses": a.get("uses"),
+             "set": dict.fromkeys(a["set"]) if isinstance(a.get("set"), Mapping) else None}
+            for a in (found if isinstance(found, list) else []) if isinstance(a, Mapping)]
+
+
 def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
                limit: int = MAX_APP_SKILLS) -> list[AppSkill]:
     """The skill of each install of *rows* that an install viewer may load in
@@ -596,7 +656,8 @@ def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
         out.append(AppSkill(
             package_id=row.app_id, name=name if isinstance(name, str) else "",
             version=row.version, content_hash=manifest_hash(manifest), skill=dict(skill),
-            objects=_skill_objects(manifest), viewer=True))
+            objects=_skill_objects(manifest), viewer=True,
+            declared=_skill_actions(manifest)))
     if len(out) > limit:
         _log.info("studio.app_skill.viewer_capped", found=len(out), kept=limit)
         out = out[:limit]
@@ -618,3 +679,19 @@ async def app_skills(db: Any, *, viewer: str,
     if rows is None:
         rows = await resolve.visible_installs(db, viewer=member)
     return skill_rows(rows, member)
+
+
+async def chat_rights(db: Any, skill: AppSkill, *, viewer: str, org: str,
+                      rows: list[resolve.InstallRow]) -> dict[str, dict[str, Any]] | None:
+    """SHARE-1c-2b. The ``can`` of *viewer* on the app of *skill*, for its pack in the chat, or
+    None. It is the ``can`` of the package route (:func:`rights_of`).
+
+    *rows* are the ``visible_installs`` of this member. None when they show another version than
+    *skill* holds: the pack then speaks of a version that does not run. The caller opens a
+    SAVEPOINT and checks the flag. *viewer* and *org* are of the run, never request input."""
+    member = (viewer or "").strip().lower()
+    app = installed(rows, skill.package_id) if "@" in member else None
+    if app is None or app.version != skill.version:
+        return None
+    stored = await list_objects(db, app.id)
+    return (await rights_of(db, app, member, org, stored))[0]

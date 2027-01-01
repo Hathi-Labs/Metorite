@@ -6,7 +6,7 @@ to 14. Code: ``gateway/routes/team_chats/whatsapp.py``, ``wa_link.py``,
 
 Two halves.
 
-* **Hermetic**: the seven routes that the gateway serves, their order of
+* **Hermetic**: the eight routes that the gateway serves, their order of
   dependencies, and the rows of the parity table.
 * **R8** (a REAL Postgres): the world of ``test_team_chats_routes_r8.py``, two
   orgs and the real gateway app under FORCE RLS. The link service is a local
@@ -31,6 +31,11 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M11 | a failed start keeps the pairing of the row | ``test_a_start_that_the_service_refuses_holds_no_pairing`` |
 | M12 | ``_status`` ends a pairing only after ``PAIRING_STALE_S`` | ``test_a_pairing_past_the_grace_ends_when_the_service_holds_none`` |
 | M13 | the audit of a join holds the asked period | ``test_join_binds_the_group_from_a_file`` |
+| M15 | the count takes a file of an export, or a row with no bytes | ``test_the_counts_name_the_files_that_an_unlink_deletes`` |
+| M16 | the count needs the flag of the files | the same test |
+| M17 | the count of the number sums the listed groups only | the same test |
+| M19 | the count joins the messages | ``test_the_count_is_one_cheap_read`` |
+| M18 | the count reads each org | ``test_nobody_else_gets_the_counts`` |
 | M14 | a new start of the same admin keeps the old time | ``test_a_new_start_of_the_same_admin_gives_the_row_a_new_time`` |
 
 Run (real Postgres)::
@@ -44,6 +49,7 @@ not a pass.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -63,6 +69,7 @@ import structlog
 from acb_common import get_settings
 from gateway.routes.team_chats import core, whatsapp
 from gateway.team_channels import wa_control, wa_link
+from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import _wa_door_kit as kit
@@ -90,7 +97,7 @@ BASE = "/team-chats/whatsapp"
 ROUTES = {
     ("GET", BASE), ("POST", f"{BASE}/connect"), ("POST", f"{BASE}/cancel"),
     ("GET", f"{BASE}/groups"), ("POST", f"{BASE}/link"), ("POST", f"{BASE}/unlink"),
-    ("POST", f"{BASE}/disconnect"),
+    ("POST", f"{BASE}/disconnect"), ("POST", f"{BASE}/team"),
 }
 GROUP_A = "120363000000000101@g.us"
 GROUP_B = "120363000000000102@g.us"
@@ -104,7 +111,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 
 # ── Hermetic ────────────────────────────────────────────────────────────────
 
-def test_the_gateway_serves_the_seven_routes_in_their_order() -> None:
+def test_the_gateway_serves_the_eight_routes_in_their_order() -> None:
     from fastapi.routing import APIRoute, iter_route_contexts
     from gateway.main import app
 
@@ -125,7 +132,7 @@ def test_the_gateway_serves_the_seven_routes_in_their_order() -> None:
 
 
 #: The pairing routes. They make and end a credential, so they are member-only.
-PAIRING = ("", "/connect", "/cancel", "/disconnect")
+PAIRING = ("", "/connect", "/cancel", "/disconnect", "/team")
 
 
 def test_the_parity_table_holds_each_route() -> None:
@@ -157,6 +164,11 @@ class _Service:
         self.no_people = False  # a service from before FO-71b
         self.group = ""  # of the last ask for the people
         self.posts: list[tuple[str, dict[str, str]]] = []  # each ask for an answer
+        #: WN-10: each message to one person, each mode, and the next answers of
+        #: `/v2/direct`. With no answer left, the message goes.
+        self.directs: list[tuple[str, dict[str, str]]] = []
+        self.modes: list[tuple[str, bool]] = []
+        self.direct_says: list[tuple[int, dict[str, str]]] = []
         #: What `/v2/answer` says, or a call that gives it (FO-71b part 3).
         self.said: Any = (200, {"sent_at": "2026-12-24T10:00:00Z",
                                 "sender_id": "100000000000009@lid"})
@@ -177,7 +189,13 @@ class _Service:
                     try:
                         asked = json.loads(kit.unseal(raw, aad))
                         ok = set(asked) == {"/v2/people": {"group"}, "/v2/answer": {
-                            "group", "to", "id", "text"}}.get(self.path, set())
+                            "group", "to", "id", "text"}, "/v2/direct": {
+                            "to", "id", "kind", "text"}, "/v2/direct-mode": {"on"}}.get(
+                            self.path, set())
+                        if self.path == "/v2/direct":
+                            me.directs.append((org, asked))
+                        if self.path == "/v2/direct-mode":
+                            me.modes.append((org, asked["on"]))
                         if self.path == "/v2/answer":
                             me.posts.append((org, asked))
                         me.group = asked.get("group", me.group)
@@ -190,6 +208,8 @@ class _Service:
                 me.seen.append((self.path, org))
                 if self.path == "/v2/answer":
                     status, body = me.said() if callable(me.said) else me.said
+                elif self.path.startswith("/v2/direct"):
+                    status, body = me.direct(self.path)
                 else:
                     status, body = me.answer(self.path, org)
                 text = f"answer.{status}.{sig}".encode()
@@ -210,6 +230,15 @@ class _Service:
     def connect(self, org: str, name: str, *groups: tuple[str, str]) -> None:
         self.devices[org] = {"state": "connected", "name": name,
                              "groups": [{"id": g, "title": t, "size": 3} for g, t in groups]}
+
+    def direct(self, path: str) -> tuple[int, dict[str, Any]]:
+        if path == "/v2/direct-mode":
+            return 200, {"on": self.modes[-1][1]}
+        if self.direct_says:
+            return self.direct_says.pop(0)
+        if [i["id"] for _o, i in self.directs].count(self.directs[-1][1]["id"]) > 1:
+            return 409, {"error": "sent"}
+        return 200, {"sent_at": "2026-12-24T10:00:00Z"}
 
     def answer(self, path: str, org: str) -> tuple[int, dict[str, Any]]:
         d = self.device(org)
@@ -299,6 +328,7 @@ async def _every(w: Any, who: str) -> dict[str, Any]:
         "link": await _post(w, who, "/link", _link_body()),
         "unlink": await _post(w, who, "/unlink", {"group_id": GROUP_A}),
         "disconnect": await _post(w, who, "/disconnect"),
+        "team": await _post(w, who, "/team", {"on": True, "risk_read": True}),
     }
 
 
@@ -468,7 +498,7 @@ async def test_the_groups_need_a_connected_number(wa) -> None:
 
 
 @_DB_GATE
-async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
+async def test_a_link_needs_a_reader_and_the_notice(wa, monkeypatch) -> None:
     wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
     cases = {
         "no_readers": _link_body(readers=()),
@@ -485,15 +515,151 @@ async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
     assert r.status_code == 200, r.text
     assert r.json()["chat"]["title"] == TITLE and r.json()["joined"] is False
     assert _count(wa, "team_chat_wa_links") == 1
-    groups = (await _get(wa, "admin", "/groups")).json()["groups"]
-    assert groups == [{"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
-                       "file_channel_id": None, "kept_channel_id": None}]
+    row = {"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
+           "file_channel_id": None, "kept_channel_id": None}
+    # Off TEAM_CHATS_FILES_ORGS, the answer is the one of before FILES-6b.
+    assert (await _get(wa, "admin", "/groups")).json() == {"groups": [row]}
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", wa.a, raising=False)
+    assert (await _get(wa, "admin", "/groups")).json() == {"groups": [row], "files_on": True}
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", wa.b, raising=False)
+    assert (await _get(wa, "admin", "/groups")).json() == {"groups": [row]}
     again = await _post(wa, "admin", "/link", _link_body())
     assert (again.status_code, _code(again)) == (409, "linked")
     audit = [e for e in wa.audit if e.action == "org.team_chat_linked"]
     assert len(audit) == 1
     assert TITLE not in repr(audit[0]) and GROUP_A not in repr(audit[0])
     assert audit[0].payload["readers"] == 1 and audit[0].payload["keep_days"] == 90
+
+
+def seed_files(w: Any, org: str, chat: str, n: int, *, source: str = "trial",
+               state: str = "stored", messages: int = 0) -> None:
+    """*n* messages of *source* in the group, each with a file. *messages* more have none."""
+    _admin(w.p, org, """
+        WITH said AS (
+          INSERT INTO team_channel_messages
+                 (organization_id, channel_id, source, source_key, sent_at, kind, media_name)
+          SELECT CAST(:o AS uuid), CAST(:c AS uuid), CAST(:source AS text),
+                 CAST(:state AS text) || n, now() - n * interval '1 minute', 'media', 'x.pdf'
+            FROM generate_series(1, CAST(:n AS integer) + CAST(:more AS integer)) AS n
+          RETURNING id, source_key)
+        INSERT INTO team_channel_files
+               (organization_id, channel_id, message_id, state, kind, mime, size_bytes, sha256,
+                content)
+        SELECT CAST(:o AS uuid), CAST(:c AS uuid), id, CAST(:state AS text),
+               CASE WHEN kept THEN 'document' END, CASE WHEN kept THEN 'application/pdf' END,
+               CASE WHEN kept THEN 1 END, CASE WHEN kept THEN repeat('a', 64) END,
+               CASE WHEN kept THEN CAST('x' AS bytea) END
+          FROM said, LATERAL (SELECT CAST(:state AS text) = 'stored' AS kept) AS k
+         WHERE CAST(substr(source_key, length(CAST(:state AS text)) + 1) AS integer)
+               <= CAST(:n AS integer)
+    """, c=chat, source=source, state=state, n=n, more=messages)
+
+
+async def _linked(w: Any, who: str = "admin", group: str = GROUP_A, reader: str = "asha",
+                  title: str = TITLE) -> str:
+    r = await _post(w, who, "/link", _link_body(group, readers=(reader,), title=title))
+    assert r.status_code == 200, r.text
+    return str(r.json()["chat"]["id"])
+
+
+async def _counts(w: Any, who: str = "admin") -> tuple[dict[str, Any], Any]:
+    """``live_files`` of each group that has the key, and of the status."""
+    rows = (await _get(w, who, "/groups")).json()["groups"]
+    status = (await _get(w, who)).json()
+    return {g["id"]: g["live_files"] for g in rows if "live_files" in g}, status.get("live_files")
+
+
+@_DB_GATE
+async def test_the_counts_name_the_files_that_an_unlink_deletes(wa, monkeypatch) -> None:
+    """Task 7317. The org is off the flag of the files, and its files still go."""
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE), (GROUP_B, "Other"))
+    one = await _linked(wa)
+    two = await _linked(wa, group=GROUP_B, title="Other")
+    seed_files(wa, wa.a, one, 4, source="export")
+    seed_files(wa, wa.a, one, 5, state="too_large")
+    assert await _counts(wa) == ({}, None), "no file of the live number has bytes"
+    seed_files(wa, wa.a, one, 3)
+    seed_files(wa, wa.a, two, 2)
+    for orgs in ("", wa.a):
+        monkeypatch.setattr(get_settings(), "team_chats_files_orgs", orgs, raising=False)
+        assert await _counts(wa) == ({GROUP_A: 3, GROUP_B: 2}, 5), orgs
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", "", raising=False)
+    # The number left a group, or lost its line. A Disconnect still takes each file.
+    wa.svc.device(wa.a)["groups"] = [{"id": GROUP_A, "title": TITLE, "size": 3}]
+    assert await _counts(wa) == ({GROUP_A: 3}, 5)
+    wa.svc.device(wa.a)["state"] = "disconnected"
+    assert (await _get(wa, "admin")).json()["live_files"] == 5
+    wa.svc.device(wa.a)["state"] = "connected"
+    # The acts take what the counts said, and nothing else.
+    assert (await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})).status_code == 200
+    assert await _counts(wa) == ({}, 2)
+    assert _count(wa, "team_channel_files", where="state = 'stored'") == 4 + 2
+    assert (await _post(wa, "admin", "/disconnect")).status_code == 200
+    assert _count(wa, "team_channel_files") == 4
+
+
+@_DB_GATE
+async def test_nobody_else_gets_the_counts(wa) -> None:
+    for org, name in ((wa.a, "Shop A"), (wa.b, "Shop B")):
+        wa.svc.connect(org, name, (GROUP_A, TITLE))
+    chat = await _linked(wa)
+    await _linked(wa, "bea", reader="bea")
+    seed_files(wa, wa.a, chat, 3)
+    # Asha reads the group, and she is no admin.
+    for path in ("", "/groups"):
+        r = await _get(wa, "asha", path)
+        assert r.status_code == 403 and "live_files" not in r.text, path
+    listed = await _http(wa, "asha", "GET", "/team-chats")
+    assert listed.status_code == 200 and chat in listed.text and "live_files" not in listed.text
+    assert await _counts(wa, "bea") == ({}, None)
+    assert await _counts(wa) == ({GROUP_A: 3}, 3)
+    # RLS alone holds it too, as the role of the app and with no filter in the text.
+    from gateway.team_channels import files
+    from gateway.team_channels.store import _BOUND_ORG
+    from sqlalchemy import text
+
+    bare = files._LIVE_COUNTS_SQL.replace(f"f.organization_id = {_BOUND_ORG}", "true")
+    assert bare != files._LIVE_COUNTS_SQL
+    async with _as(wa, wa.b) as db:
+        assert await files.live_counts(db) == {}
+        assert (await db.execute(text(bare))).all() == []
+
+
+@_DB_GATE
+async def test_the_count_is_one_cheap_read(wa) -> None:
+    """60,000 messages and 2,000 files of the live number, beside another org of the same size.
+    An index gives the message of each file, also with the statistics of before the rows. So
+    the read grows with the files of the org, and never with the messages."""
+    from gateway.team_channels import files
+    from sqlalchemy import text
+
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    wa.svc.connect(wa.b, "Shop B", (GROUP_A, TITLE))
+    chat, other = await _linked(wa), await _linked(wa, "bea", reader="bea")
+    for org, cid in ((wa.a, chat), (wa.b, other)):
+        seed_files(wa, org, cid, 2000, messages=58_000)
+    for fresh in (False, True):
+        if fresh:
+            _admin(wa.p, wa.a, "ANALYZE team_channel_messages")
+            _admin(wa.p, wa.a, "ANALYZE team_channel_files")
+        async with _as(wa) as db:
+            assert await files.live_counts(db) == {chat: 2000}
+            plan = (await db.execute(text(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + files._LIVE_COUNTS_SQL))).scalar_one()
+        [top] = plan if isinstance(plan, list) else json.loads(plan)
+        nodes = list(_nodes(top["Plan"]))
+        [said] = [n for n in nodes if n.get("Relation Name") == "team_channel_messages"]
+        assert said["Node Type"] in ("Index Scan", "Index Only Scan"), said
+        # One lookup for each of the 2,000 files, and none for the 58,000 other messages.
+        assert (said["Actual Loops"], said["Actual Rows"]) == (2000, 1), said
+
+
+def _nodes(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield node
+    for child in node.get("Plans", ()):
+        yield from _nodes(child)
 
 
 @_DB_GATE
@@ -648,3 +814,61 @@ def test_the_control_error_codes_are_fixed() -> None:
                  "try_again"):
         got = whatsapp._control_refusal(wa_control.ControlError(code))
         assert got.detail["code"] in ("wa_unavailable", "try_again")
+
+
+# ── WN-10: "Send to the team" ───────────────────────────────────────────────
+
+@_DB_GATE
+async def test_an_admin_turns_the_messages_to_the_team_on_and_off(wa, monkeypatch) -> None:
+    from gateway.reach import team_number
+
+    monkeypatch.setattr(team_number, "_MODE_WAITS", (0.0,))
+    on = {"on": True, "risk_read": True}
+    s = get_settings()
+
+    def switch(org: str) -> list[Any]:
+        return _rows(wa.p, org, "SELECT team_send_jid = device_jid FROM team_chat_wa_devices "
+                                "WHERE organization_id = CAST(:o AS uuid)")
+
+    def device(org: str, jid: str, state: str) -> None:
+        with wa.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM team_chat_wa_devices WHERE organization_id = "
+                           "CAST(:o AS uuid)"), {"o": org})
+            c.execute(text("INSERT INTO team_chat_wa_devices (organization_id, device_jid, state) "
+                           "VALUES (CAST(:o AS uuid), :d, :s)"), {"o": org, "d": jid, "s": state})
+
+    # With the flag off, the route does not exist and the page does not hear of it.
+    monkeypatch.setattr(s, "whatsapp_team_number_orgs", wa.b, raising=False)
+    r = await _post(wa, "admin", "/team", on)
+    assert (r.status_code, _code(r)) == (404, "not_found")
+    assert "team" not in (await _get(wa, "admin")).json()
+
+    monkeypatch.setattr(s, "whatsapp_team_number_orgs", f"{wa.a},{wa.b}", raising=False)
+    for who in ("asha", "nochat"):
+        r = await _post(wa, who, "/team", on)
+        assert (r.status_code, _code(r)) == (403, "not_allowed"), who
+    for body in ({"on": True}, {"on": True, "risk_read": False}):
+        r = await _post(wa, "admin", "/team", body)
+        assert (r.status_code, _code(r)) == (422, "risk_not_read"), body
+    # No device, and then one that is not connected.
+    r = await _post(wa, "admin", "/team", on)
+    assert (r.status_code, _code(r)) == (409, "not_connected")
+    device(wa.a, "15550000001:11@s.whatsapp.net", "disconnected")
+    r = await _post(wa, "admin", "/team", on)
+    assert (r.status_code, _code(r)) == (409, "not_connected")
+
+    device(wa.a, "15550000001:11@s.whatsapp.net", "connected")
+    device(wa.b, "15550000002:12@s.whatsapp.net", "connected")
+    # A body with an org is refused, and no other org changes.
+    assert (await _post(wa, "admin", "/team", {**on, "org": wa.b})).status_code == 422
+    r = await _post(wa, "admin", "/team", on)
+    assert (r.status_code, r.json()["team"]) == (200, True)
+    assert [tuple(x) for x in switch(wa.a)] == [(True,)]
+    assert [tuple(x) for x in switch(wa.b)] == [(None,)]
+    # "Off" needs no tick.
+    r = await _post(wa, "admin", "/team", {"on": False})
+    assert (r.status_code, r.json()["team"]) == (200, False)
+    if team_number._MODES:
+        await asyncio.wait_for(asyncio.gather(*team_number._MODES), timeout=20)
+    assert wa.svc.modes and {org for org, _ in wa.svc.modes} == {wa.a}
+    assert wa.svc.directs == []

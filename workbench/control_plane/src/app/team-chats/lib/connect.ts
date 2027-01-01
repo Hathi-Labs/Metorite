@@ -15,7 +15,7 @@
  */
 
 import type { Hole, TeamChat, WaGroup, WaState, WaStatus } from "./api";
-import { groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
+import { COPIES_STAY, FILES_NOT_BACK, filesGo, groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
 export const POLL_MS = 2_000;
@@ -101,6 +101,30 @@ export const RISK_WORDS: readonly string[] = [
   "Ask the people in each group first, and post the notice in the group.",
 ];
 
+/** One more line of the risk, for a company that can also turn the team messages on (WN-10). */
+export const TEAM_RISK_LINE =
+  "The number can also send messages to your team. It does this only after you turn it on here.";
+
+/** The words of the risk for this company. */
+export function riskWords(status: WaStatus | null): readonly string[] {
+  return status?.team === undefined ? RISK_WORDS : [...RISK_WORDS, TEAM_RISK_LINE];
+}
+
+/** What an admin reads before the number may write to the team (WN-10, §7.12.8). */
+export const TEAM_WORDS: readonly string[] = [
+  "After you turn this on, the number sends messages about work to the members of your company.",
+  "It writes only to a member who linked their phone and said yes. It never writes to a customer.",
+  "WhatsApp can block a number that sends messages this way. The groups of the number then stop too.",
+  "It also reads what a linked member writes to it, to answer them. It ignores a private message from anyone else.",
+];
+
+/** The line below the heading: on, or off. */
+export function teamLine(on: boolean): string {
+  return on
+    ? "On. Members link their phone in My Profile, under Chat on WhatsApp."
+    : "Off. This number sends no message to your team.";
+}
+
 /** The steps on the phone, next to the QR code. */
 export const SCAN_STEPS: readonly string[] = [
   "Open WhatsApp on the phone of the company.",
@@ -185,9 +209,67 @@ export function stateLine(screen: Screen): string | null {
   }
 }
 
-/** The words of the confirm of Disconnect. */
-export const DISCONNECT_WORDS =
-  "The number stops bringing in new messages. The messages that are here stay. You can connect again later.";
+/**
+ * The words of the confirm of Disconnect. `count` is `live_files` of the status. A
+ * company that left the flag still has its files, so the count alone names them too.
+ * On the flag the words stay with no count, because a file can come in while the
+ * question is open.
+ */
+export function disconnectWords(filesOn: boolean, count = 0): string {
+  const files = filesOn || count > 0 ? `${filesGo(count, "in")} ${COPIES_STAY} ` : "";
+  return `The number stops bringing in new messages. The messages that are here stay. ${files}You can connect again later.`;
+}
+
+/**
+ * A press on Disconnect: the words of the question, and the status that the page read
+ * for them. A file can come in at any minute, and an unlink takes some, so the press
+ * counts them again. With no answer the words name the files with no number. With no
+ * flag and no file there is no request. `words` is null when the number is out already.
+ */
+export async function askDisconnect(
+  filesOn: boolean,
+  known: WaStatus | null,
+  read: () => Promise<WaStatus>,
+): Promise<{ words: string | null; next: WaStatus | null }> {
+  if (!filesOn && !known?.live_files) return { words: disconnectWords(false), next: null };
+  try {
+    const next = await read();
+    const out = !["connected", "lost"].includes(screenOf(next, false));
+    return { words: out ? null : disconnectWords(filesOn, next.live_files), next };
+  } catch {
+    return { words: disconnectWords(true), next: null };
+  }
+}
+
+/** The line under the groups of the number: what an Unlink with no question does. */
+export const UNLINK_LINE = "Unlink stops new messages. The messages that are here stay until you remove the group.";
+
+/** False when each linked group has files, because each Unlink then asks and says it. */
+export function unlinkLineShows(groups: readonly WaGroup[] | null): boolean {
+  const linked = (groups ?? []).filter((g) => g.linked);
+  return linked.length === 0 || linked.some((g) => !g.live_files);
+}
+
+/** True when a press on Unlink reads the list again first: a file can come in, or some are here. */
+export function countsAgain(filesOn: boolean, groups: readonly WaGroup[]): boolean {
+  return filesOn || groups.some((g) => (g.live_files ?? 0) > 0);
+}
+
+/**
+ * The question before an Unlink that deletes `count` files, and its button. A count of
+ * null is a group that the number left: the list does not hold it any more, so nobody
+ * knows how many files it has. Its link can still be open, so the question lets it end.
+ */
+export function unlinkQuestion(count: number | null): { body: string; button: string } {
+  const gone = count === null ? "This group is not in the list any more. " : "";
+  return {
+    body:
+      `${gone}New messages stop coming in. The messages that are here stay. ${filesGo(count ?? 0, "to the group")} ` +
+      `${COPIES_STAY} ${FILES_NOT_BACK}`,
+    button:
+      count === null ? "Unlink" : `Unlink and delete ${count === 1 ? "1 file" : `${count.toLocaleString("en-US")} files`}`,
+  };
+}
 
 /** The people of a group, for the toast after a link. */
 export function linkedLine(title: string, names: readonly string[]): string {
@@ -200,8 +282,8 @@ export function linkedLine(title: string, names: readonly string[]): string {
 export const NO_READER_LINE = "Pick at least one reader first. The notice then names them.";
 
 /** The notice for the picked readers, or null while there is none. */
-export function pickNotice(readers: readonly Person[], admin: Person): string | null {
-  return readers.length === 0 ? null : groupNotice(readers, admin);
+export function pickNotice(readers: readonly Person[], admin: Person, filesOn: boolean): string | null {
+  return readers.length === 0 ? null : groupNotice(readers, admin, filesOn);
 }
 
 /**

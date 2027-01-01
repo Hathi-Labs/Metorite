@@ -1,7 +1,7 @@
 """The gateway's ONE document-to-PDF seam (WS-27bm S8, spec
 ``projects_ai_chat.md`` §14).
 
-Two callers, one renderer:
+The callers, one renderer:
 
 * ``routes/workspace.py`` — ``GET /agent/workspace/{sid}/file?path=x.md&format=pdf``
   turns a Markdown or HTML file the agent wrote into a PDF download.
@@ -12,6 +12,9 @@ Two callers, one renderer:
   ``document``: a JSON layout that ``acb_skills.documents.prepare`` checked,
   with text, and visuals that our own renderers drew. See the section
   "Documents" below.
+* ``routes/crm/quotes.py`` — ``POST /crm/quotes/{id}/pdf``, a quote marked DRAFT
+  (CRX 10g-3). It is the format ``quote`` of the kind ``document``. See the
+  section "The quote" below.
 
 It lives here, beside ``csv_export.py``, for that file's reason: it belongs to
 neither caller, and a security control with two copies is one that does not
@@ -54,6 +57,9 @@ import subprocess
 import sys
 import unicodedata
 import weakref
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -409,6 +415,36 @@ def wrap_pre_lines(clean: str) -> str:
 _PRE_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
+#: A word of more than 40 characters gets break points (task 7357). MuPDF
+#: breaks a line at a space only, so a long web address ran off the page or
+#: made a whole block shrink. ``*`` is out of the class, so a ``**bold**``
+#: mark is never cut in two.
+_LONG_RUN = re.compile(r"[^\s*]{41,}")
+_PIECE = 20
+#: U+200A for the Geist face, U+200B for the built-in one. MuPDF breaks at both.
+_HAIR, _ZERO = "\u200a", "\u200b"
+
+
+def _breakable(text: str, mark: str) -> str:
+    """*text* with a break point every :data:`_PIECE` characters of a long word."""
+    return _LONG_RUN.sub(
+        lambda m: mark.join(m[0][i:i + _PIECE] for i in range(0, len(m[0]), _PIECE)), text)
+
+
+def _break_long_words(clean: str) -> str:
+    """:func:`_breakable` over the text of SANITIZED HTML. ``<pre>`` is left
+    out, because :func:`wrap_pre_lines` wraps it."""
+    out: list[str] = []
+    pre = 0
+    for part in _TAG_SPLIT.split(clean):
+        if part.startswith("<"):
+            pre += (part == "<pre>") - (part == "</pre>" and pre > 0)
+        elif not pre and _LONG_RUN.search(part):
+            part = _html.escape(_breakable(_html.unescape(part), _ZERO), quote=False)
+        out.append(part)
+    return "".join(out)
+
+
 class PdfRenderError(ValueError):
     """The source cannot become a PDF. ``status`` is the HTTP answer.
 
@@ -596,7 +632,7 @@ def _layout(source: str) -> bytes:
     """Sanitize, check the bounds, then lay out. The size check is the caller's."""
     clean = sanitize_html(source)
     check_word_lengths(clean)
-    clean = wrap_pre_lines(clean)
+    clean = _break_long_words(wrap_pre_lines(clean))
     # `pymupdf`, never `fitz`: from 1.28.2 the `fitz` shim prints a deprecation
     # notice to STDOUT on import, and the child sends the PDF on stdout.
     import pymupdf  # a gateway dependency since the résumé parser
@@ -720,7 +756,9 @@ def _rgb(hex_colour: str) -> tuple[float, float, float]:
 
 def _inline(text: str) -> str:
     """One escaped text value as HTML: ``**bold**`` and line breaks only."""
-    escaped = _html.escape(str(text or ""), quote=True)
+    escaped = _html.escape(_breakable(str(text or ""), _HAIR), quote=True)
+    # A break point of 1 px leaves no visible gap in a web address.
+    escaped = escaped.replace(_HAIR, f'<span style="font-size:1px">{_HAIR}</span>')
     return _BOLD.sub(r"<b>\1</b>", escaped).replace("\n", "<br>")
 
 
@@ -745,6 +783,11 @@ class _Writer:
         self.doc = pymupdf.open()
         self.archive, self.faces = _fonts()
         self.c = _palette()
+        #: The cell lines and the extra pages that the tables wrote so far, and
+        #: the most extra pages they may add (:func:`_table_page_budget`).
+        self.table_lines = 0
+        self.table_pages = 0
+        self.table_page_budget = MAX_DOCUMENT_PAGES
 
     def html(self, page: Any, rect: Any, body: str, css: str, *,
              shrink: float = 1.0, where: str | None = None) -> float:
@@ -883,7 +926,14 @@ def _deck(w: _Writer, layout: dict[str, Any]) -> None:
         visual = slide.get("visual")
         css = (f"p {{font-size: 21pt; line-height: 1.3; color: {c['fg']}; margin: 0 0 10pt 0;}}"
                f" li {{font-size: 21pt; line-height: 1.3; color: {c['fg']}; margin: 0 0 8pt 0;}}")
-        if visual and body and not bullets and len(text) <= LEAD_MAX:
+        if slide.get("table") is not None:
+            start = top + 6
+            if body:
+                spare = w.html(page, pymupdf.Rect(m, top + 18, width - m, bottom), body,
+                               css.replace("21pt", "17pt"), shrink=0.45, where=where)
+                start = bottom - max(spare, 0)
+            _slide_table(w, page, start, bottom, title, slide["table"], m)
+        elif visual and body and not bullets and len(text) <= LEAD_MAX:
             # A short lead line over a full-width visual.
             spare = w.html(page, pymupdf.Rect(m, top + 18, width - m, top + 80), body,
                            css, shrink=0.6, where=where)
@@ -898,6 +948,24 @@ def _deck(w: _Writer, layout: dict[str, Any]) -> None:
         elif body:
             w.html(page, pymupdf.Rect(m, top + 24, width - m, bottom), body,
                    css.replace("21pt", "25pt"), shrink=0.45, where=where)
+
+
+def _slide_table(w: _Writer, page: Any, y: float, bottom: float, title: str,
+                 raw: Any, margin: float) -> None:
+    """The table of a slide. Rows past the slide go on to more slides, each
+    with the title and the header again."""
+    table = _table_clean(raw)
+
+    def continued(cv: Any) -> None:
+        spare = w.html(cv.page, w.pymupdf.Rect(margin, 30, DECK_SIZE[0] - margin, 100),
+                       f"<h2>{_inline(title)} (continued)</h2>",
+                       f"h2 {{font-size: 22pt; font-weight: bold; color: {w.c['fg']}; margin: 0;}}",
+                       shrink=0.55, where="A table slide")
+        cv.y = 100 - spare
+
+    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The deck", paper=DECK_SIZE,
+                       margin=margin, size=13.0, on_page=continued)
+    _draw_table(cv, w.c, table)
 
 
 def _report(w: _Writer, layout: dict[str, Any]) -> None:
@@ -959,7 +1027,8 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
         if visual:
             vw, vh = w.visual_size(visual)
             box_w = width - 2 * m
-            box_h = min(box_w * vh / vw if vw else 300, 420)
+            # A tall card may take a whole page, so its text stays readable.
+            box_h = min(box_w * vh / vw if vw else 300, bottom - m - 4)
             if y + box_h > bottom:
                 page, y = w.doc.new_page(width=width, height=height), m
             w.visual(page, pymupdf.Rect(m, y + 4, width - m, y + 4 + box_h), visual)
@@ -981,8 +1050,10 @@ MAX_RECORD_FIELDS = 60
 MAX_RECORD_COLUMNS = 12
 MAX_RECORD_ROWS = 500
 #: A cell or a value is cut at this many characters. A label is cut at 200.
+#: The PDF says so in one plain line (:data:`CUT_TEXT`).
 MAX_RECORD_CELL_CHARS = 2000
 MAX_RECORD_LABEL_CHARS = 200
+CUT_TEXT = "Some very long texts are cut in this PDF."
 #: The logo: bytes and pixels per side.
 MAX_RECORD_LOGO_BYTES = 128 * 1024
 MAX_RECORD_LOGO_SIDE = 2048
@@ -990,7 +1061,7 @@ _RECORD_KEYS = frozenset({"format", "title", "fields", "columns", "rows", "logo"
 _RECORD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
-def record_source(record: dict[str, Any]) -> str:
+def record_source(record: dict[str, Any], *, layout: str = "record") -> str:
     """The JSON source of a record, for ``render_pdf("document", ...)``.
 
     *record* is ``{title, fields: [{label, value}], columns: [str],
@@ -998,7 +1069,7 @@ def record_source(record: dict[str, Any]) -> str:
     This function only builds the JSON. :func:`document_to_pdf` checks it.
     """
     out = {k: v for k, v in record.items() if k != "logo"}
-    out["format"] = "record"
+    out["format"] = layout
     logo = record.get("logo")
     if isinstance(logo, (bytes, bytearray)):
         out["logo"] = base64.b64encode(bytes(logo)).decode("ascii")
@@ -1076,20 +1147,29 @@ def _record_clean(layout: dict[str, Any]) -> dict[str, Any]:
         raise PdfRenderError(f"A table has at most {MAX_RECORD_ROWS} rows.", status=413)
     if rows and not columns:
         raise PdfRenderError("A table with rows needs columns.")
+    cut = False
+
+    def text(value: Any, what: str, limit: int) -> str:
+        nonlocal cut
+        whole = _record_text(value, what, limit + 1)
+        # ``record_document`` cuts to the cap with a final "…" before this.
+        cut = cut or len(whole) > limit or (len(whole) == limit and whole.endswith("\u2026"))
+        return whole[:limit]
+
     pairs = []
     for item in fields:
         if not isinstance(item, dict) or set(item) != {"label", "value"}:
             raise PdfRenderError("Each field must be an object with a label and a value.")
-        pairs.append((_record_text(item["label"], "A label", MAX_RECORD_LABEL_CHARS),
-                      _record_text(item["value"], "A value", MAX_RECORD_CELL_CHARS)))
-    heads = [_record_text(c, "A column", MAX_RECORD_LABEL_CHARS) for c in columns]
+        pairs.append((text(item["label"], "A label", MAX_RECORD_LABEL_CHARS),
+                      text(item["value"], "A value", MAX_RECORD_CELL_CHARS)))
+    heads = [text(c, "A column", MAX_RECORD_LABEL_CHARS) for c in columns]
     body = []
     for row in rows:
         if not isinstance(row, list) or len(row) != len(heads):
             raise PdfRenderError("Each row must be a list with one cell for each column.")
-        body.append([_record_text(c, "A cell", MAX_RECORD_CELL_CHARS) for c in row])
-    return {"title": _record_text(layout.get("title"), "The title", MAX_RECORD_LABEL_CHARS),
-            "fields": pairs, "columns": heads, "rows": body,
+        body.append([text(c, "A cell", MAX_RECORD_CELL_CHARS) for c in row])
+    title = text(layout.get("title"), "The title", MAX_RECORD_LABEL_CHARS)
+    return {"title": title, "fields": pairs, "columns": heads, "rows": body, "cut": cut,
             "logo": _record_logo(layout.get("logo"))}
 
 
@@ -1100,12 +1180,22 @@ class _RecordCanvas:
     the *page* of the report at *y*, and keeps the *bottom* of the report."""
 
     SIZE, LEAD, MARGIN = 9.0, 12.0, 54.0
+    #: The most pages of one document of this canvas.
+    PAGES = MAX_DOCUMENT_PAGES
 
     def __init__(self, w: _Writer, *, page: Any = None, y: float | None = None,
-                 bottom: float | None = None, noun: str = "The record") -> None:
+                 bottom: float | None = None, noun: str = "The record",
+                 paper: tuple[float, float] | None = None, margin: float | None = None,
+                 size: float | None = None, on_page: Any = None) -> None:
         self.w, self.m = w, w.pymupdf
-        paper = self.m.paper_rect("a4")
-        self.width, self.height = paper.width, paper.height
+        a4 = self.m.paper_rect("a4")
+        self.width, self.height = paper or (a4.width, a4.height)
+        if margin is not None:
+            self.MARGIN = margin
+        if size is not None:
+            self.SIZE, self.LEAD = size, round(size * 4 / 3)
+        #: Called with the canvas after each new page (a slide draws its title).
+        self.on_page = on_page
         self.bottom = self.height - self.MARGIN if bottom is None else bottom
         self.noun = noun
         regular, bold = (_GEIST / _GEIST_FACES[0][0], _GEIST / _GEIST_FACES[1][0])
@@ -1114,6 +1204,9 @@ class _RecordCanvas:
                           True: self.m.Font(fontfile=str(bold))}
         else:
             self.fonts = {False: self.m.Font("helv"), True: self.m.Font("hebo")}
+        #: The width of each character at size 1, so a big table measures each
+        #: character once and not once for each use (task 7357).
+        self.advances: dict[bool, dict[str, float]] = {False: {}, True: {}}
         self.writers: dict[tuple[bool, str], Any] = {}
         self.page: Any = None
         self.y = 0.0
@@ -1130,38 +1223,67 @@ class _RecordCanvas:
     def new_page(self) -> None:
         if self.page is not None:
             self.flush()
-        if self.w.doc.page_count >= MAX_DOCUMENT_PAGES:
-            raise PdfRenderError(f"{self.noun} runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
+        if self.w.doc.page_count >= self.PAGES:
+            raise PdfRenderError(f"{self.noun} runs past {self.PAGES} pages.", status=413)
         self.page = self.w.doc.new_page(width=self.width, height=self.height)
+        self.w.table_pages += 1
         self.y = self.MARGIN
+        if self.on_page is not None:
+            self.on_page(self)
+
+    def full(self) -> bool:
+        """True when the document has room for no more table pages."""
+        return self.w.table_pages >= self.w.table_page_budget
+
+    def spent(self) -> bool:
+        """True when the tables of this document wrote all the lines that one
+        render has time for (:data:`MAX_TABLE_LINES`)."""
+        return self.w.table_lines >= MAX_TABLE_LINES
 
     def text(self, x: float, y: float, text: str, colour: str, *, bold: bool = False,
              size: float | None = None) -> None:
         tw = self.writers.setdefault((bold, colour), self.m.TextWriter(self.page.rect))
         tw.append((x, y), text, font=self.fonts[bold], fontsize=size or self.SIZE)
 
+    def length(self, text: str, *, bold: bool = False, size: float | None = None) -> float:
+        """The width of *text* in points. The sum of the advances, as
+        ``Font.text_length`` gives it."""
+        known, font = self.advances[bold], self.fonts[bold]
+        total = 0.0
+        for ch in text:
+            advance = known.get(ch)
+            if advance is None:
+                advance = known[ch] = font.text_length(ch, fontsize=1)
+            total += advance
+        return total * (size or self.SIZE)
+
     def wrap(self, text: str, width: float, *, bold: bool = False,
              size: float | None = None) -> list[str]:
         """The lines of *text* in *width* points. A long word breaks by letter."""
-        font, size = self.fonts[bold], size or self.SIZE
+        size = size or self.SIZE
+        space = self.length(" ", bold=bold, size=size)
         lines: list[str] = []
         for para in text.split("\n"):
-            line = ""
+            line, used = "", 0.0
             for word in para.split(" "):
-                trial = f"{line} {word}" if line else word
-                if font.text_length(trial, fontsize=size) <= width:
-                    line = trial
+                wide = self.length(word, bold=bold, size=size)
+                trial = used + space + wide if line else wide
+                if trial <= width:
+                    line, used = f"{line} {word}" if line else word, trial
                     continue
                 if line:
                     lines.append(line)
-                    line = ""
-                while font.text_length(word, fontsize=size) > width and len(word) > 1:
-                    cut = 1
-                    while cut < len(word) and font.text_length(word[:cut + 1], fontsize=size) <= width:
+                while wide > width and len(word) > 1:
+                    cut, fill = 1, self.length(word[0], bold=bold, size=size)
+                    while cut < len(word):
+                        fill += self.length(word[cut], bold=bold, size=size)
+                        if fill > width:
+                            break
                         cut += 1
                     lines.append(word[:cut])
                     word = word[cut:]
-                line = word
+                    wide = self.length(word, bold=bold, size=size)
+                line, used = word, wide
             lines.append(line)
         return lines
 
@@ -1183,74 +1305,215 @@ def _record_fields(cv: _RecordCanvas, c: dict[str, str], pairs: list[tuple[str, 
         cv.y += 3
 
 
-def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
-                  rows: list[list[str]]) -> None:
-    m, width = cv.MARGIN, cv.width
-    col_w = (width - 2 * m) / len(columns)
-    heads = [cv.wrap(h, col_w - 6, bold=True) for h in columns]
+class _Grid:
+    """The columns of one table on a canvas: widths, header and rows.
 
-    def header() -> None:
-        if cv.y + cv.LEAD * max(len(h) for h in heads) + 8 > cv.bottom:
+    *fit* is a table of a report or a deck: its widths follow the content, a
+    number sits right, a row stays on one page, and many columns take a smaller
+    type. A record PDF keeps equal columns, so it needs no more pages than
+    before and its page cap holds for the same record."""
+
+    def __init__(self, cv: _RecordCanvas, c: dict[str, str], columns: list[str],
+                 rows: list[list[str]], *, fit: bool = False) -> None:
+        from acb_skills.whatsapp_render import _is_numberish
+
+        if fit and len(columns) > 8:
+            cv.SIZE, cv.LEAD = min(cv.SIZE, 7.5), min(cv.LEAD, 10.0)
+        self.cv, self.c, self.fit = cv, c, fit
+        #: The space between a cell text and the next column.
+        self.pad = 8 if fit else 6
+        self.numeric = [fit and bool(rows) and all(not r[j] or _is_numberish(r[j]) for r in rows)
+                        for j in range(len(columns))]
+        avail = cv.width - 2 * cv.MARGIN
+        self.widths = (_column_widths(cv, columns, rows, self.numeric, avail) if fit
+                       else [avail / len(columns)] * len(columns))
+        self.lefts = [cv.MARGIN + sum(self.widths[:j]) for j in range(len(columns))]
+        self.heads = self.cells(columns, bold=True)
+        self.head_h = cv.LEAD * max(len(h) for h in self.heads) + 6
+        #: A very tall header is drawn once, as a first row that may split.
+        self.repeat = self.head_h <= (cv.bottom - cv.MARGIN) / 3
+
+    def cells(self, row: list[str], *, bold: bool = False) -> list[list[str]]:
+        return [self.cv.wrap(cell, max(self.widths[k] - self.pad, 4.0), bold=bold)
+                for k, cell in enumerate(row)]
+
+    def line(self, cells: list[list[str]], i: int, *, bold: bool = False) -> None:
+        cv = self.cv
+        cv.y += cv.LEAD
+        for k, cell in enumerate(cells):
+            if i < len(cell):
+                x = self.lefts[k]
+                if self.numeric[k]:
+                    x += max(self.widths[k] - self.pad - cv.length(cell[i], bold=bold), 0.0)
+                cv.text(x, cv.y, cell[i], self.c["fg"], bold=bold)
+
+    def rule(self, colour: str, thick: float) -> None:
+        cv = self.cv
+        cv.page.draw_line((cv.MARGIN, cv.y), (cv.width - cv.MARGIN, cv.y),
+                          color=_rgb(colour), width=thick)
+
+    def header(self) -> None:
+        cv = self.cv
+        tall = max(len(h) for h in self.heads)
+        if self.repeat and cv.y + self.head_h + cv.LEAD > cv.bottom:
             cv.new_page()
-        for i in range(max(len(h) for h in heads)):
-            cv.y += cv.LEAD
-            for k, h in enumerate(heads):
-                if i < len(h):
-                    cv.text(m + k * col_w, cv.y, h[i], c["fg"], bold=True)
-        cv.y += 4
-        cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["border"]), width=0.8)
-        cv.y += 2
-
-    cv.y += 12
-    header()
-    for row in rows:
-        cells = [cv.wrap(cell, col_w - 6) for cell in row]
-        for i in range(max(len(x) for x in cells)):
+        for i in range(tall):
             if cv.y + cv.LEAD > cv.bottom:
                 cv.new_page()
-                header()
-            cv.y += cv.LEAD
-            for k, cell in enumerate(cells):
-                if i < len(cell):
-                    cv.text(m + k * col_w, cv.y, cell[i], c["fg"])
-        cv.y += 3
-        cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["stripe"]), width=0.4)
+            self.line(self.heads, i, bold=True)
+        cv.y += 4
+        self.rule(self.c["border"], 0.8)
         cv.y += 2
 
+    def turn(self) -> None:
+        self.cv.new_page()
+        if self.repeat:
+            self.header()
 
-#: The keys of a table part of a report section (DATA-2g).
-_TABLE_KEYS = frozenset({"title", "columns", "rows", "notes"})
-#: The most lines under a table: "N of M rows", "Partial" and "No row".
+    def row(self, row: list[str], *, limit: bool) -> bool:
+        """Draw one row. False when *limit* stops the table before it ends."""
+        cv = self.cv
+        cells = self.cells(row)
+        lines = max(len(x) for x in cells)
+        if limit and cv.spent():
+            return False
+        room = cv.bottom - cv.MARGIN - (self.head_h if self.repeat else 0) - cv.LEAD
+        # On the last page a table may use, a row is drawn whole or not at
+        # all, and two lines stay free for the line that says so.
+        if limit and cv.full() and cv.y + cv.LEAD * (lines + 2) > cv.bottom:
+            return False
+        if self.fit and cv.y + cv.LEAD * lines > cv.bottom and cv.LEAD * lines <= room:
+            self.turn()
+        for i in range(lines):
+            if cv.y + cv.LEAD > cv.bottom:
+                if limit and cv.full():
+                    return False
+                self.turn()
+            self.line(cells, i)
+        cv.w.table_lines += sum(len(x) for x in cells)
+        cv.y += 3
+        self.rule(self.c["stripe"], 0.4)
+        cv.y += 2
+        return True
+
+
+def _column_widths(cv: _RecordCanvas, columns: list[str], rows: list[list[str]],
+                   numeric: list[bool], avail: float) -> list[float]:
+    """Widths that follow the content: a short column stays narrow, and the
+    text columns take the rest. The one rule of the table image."""
+    from acb_skills.whatsapp_render import column_widths
+
+    def length(text: str, bold: bool) -> float:
+        # A text wider than the page only needs to read as "wide".
+        return max(cv.length(line[:200], bold=bold) for line in text.split("\n"))
+
+    need = [max([length(head, True)] + [length(r[j], False) for r in rows]) + 8
+            for j, head in enumerate(columns)]
+    return column_widths(need, numeric, avail)
+
+
+def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
+                  rows: list[list[str]], *, limit: bool = False) -> int:
+    """Draw a table from the cursor of *cv*, with every word of every cell.
+    A long text wraps and its row grows. A row that fits one page stays whole,
+    and the header repeats on each page. Returns the count of rows drawn:
+    with *limit*, the table stops before the size limit of the document."""
+    # A report or a deck table has a limit. A record PDF has none.
+    grid = _Grid(cv, c, columns, rows, fit=limit)
+    cv.y += 12
+    if limit and (cv.spent() or (cv.full() and cv.y + grid.head_h + cv.LEAD > cv.bottom)):
+        return 0
+    grid.header()
+    for number, row in enumerate(rows):
+        if not grid.row(row, limit=limit):
+            return number
+    return len(rows)
+
+
+#: The keys of a table part of a report section or a slide.
+_TABLE_KEYS = frozenset({"title", "subtitle", "columns", "rows", "notes", "typed"})
+#: The most lines under a table: "N of M rows", "Partial", "No row" and a caption.
 _MAX_TABLE_NOTES = 4
+#: The most cell lines that the tables of one document write. A line costs
+#: about 0.25 ms, and a render has :data:`RENDER_TIMEOUT_S`. Past it a table
+#: stops and says so, where a timeout would give the member no PDF at all.
+MAX_TABLE_LINES = 24_000
+#: A note or a caption of a table.
+_MAX_NOTE_CHARS = 1200
+#: The line under a table that the page cap of the document stopped.
+ROWS_LEFT_TEXT = ("This PDF shows the first {shown:,} of {total:,} rows of this table. A PDF "
+                  "has a size limit.")
 
 
 def _table_clean(raw: Any) -> dict[str, Any]:
-    """Check a table part of a report as :func:`_record_clean` checks a
-    record: the shape, the caps of ``datasets/bounds.py``, and each text
-    through :func:`_record_text` (DATA-2g, ``datasets.md`` §7a)."""
-    from gateway.datasets.bounds import MAX_TABLE_CELL_CHARS, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS
+    """Check a table part as :func:`_record_clean` checks a record: the shape,
+    the caps, and each text through :func:`_record_text`.
+
+    A table of a dataset keeps the caps of ``datasets/bounds.py`` (DATA-2g,
+    ``datasets.md`` §7a). A table that the model typed (``typed``) keeps the
+    caps of ``documents.py``, which drew it."""
+    from acb_skills.documents import TABLE_MAX_COLUMNS, TABLE_MAX_ROWS
+
+    from gateway.datasets.bounds import MAX_TABLE_COLUMNS, MAX_TABLE_ROWS
 
     if not isinstance(raw, dict) or set(raw) - _TABLE_KEYS:
         raise PdfRenderError("A table of the report has a key that is not allowed.")
     columns, rows, notes = raw.get("columns"), raw.get("rows", []), raw.get("notes", [])
     if not isinstance(columns, list) or not isinstance(rows, list) or not isinstance(notes, list):
         raise PdfRenderError("The columns, the rows and the notes of a table must be lists.")
-    if not 1 <= len(columns) <= MAX_TABLE_COLUMNS:
-        raise PdfRenderError(f"A table has 1 to {MAX_TABLE_COLUMNS} columns.", status=413)
-    if len(rows) > MAX_TABLE_ROWS:
-        raise PdfRenderError(f"A table has at most {MAX_TABLE_ROWS} rows.", status=413)
+    most_columns, most_rows = ((TABLE_MAX_COLUMNS, TABLE_MAX_ROWS) if raw.get("typed")
+                               else (MAX_TABLE_COLUMNS, MAX_TABLE_ROWS))
+    if not 1 <= len(columns) <= most_columns:
+        raise PdfRenderError(f"A table has 1 to {most_columns} columns.", status=413)
+    if len(rows) > most_rows:
+        raise PdfRenderError(f"A table has at most {most_rows} rows.", status=413)
     if len(notes) > _MAX_TABLE_NOTES:
         raise PdfRenderError("A table has too many notes.", status=413)
-    heads = [_record_text(c, "A column", MAX_TABLE_CELL_CHARS) for c in columns]
+    cut = False
+
+    def text(value: Any, what: str, limit: int) -> str:
+        nonlocal cut
+        whole = _record_text(value, what, limit + 1)
+        cut = cut or len(whole) > limit
+        return whole[:limit]
+
+    heads = [text(c, "A column", MAX_RECORD_CELL_CHARS) for c in columns]
     body = []
     for row in rows:
         if not isinstance(row, list) or len(row) != len(heads):
             raise PdfRenderError("Each row must be a list with one cell for each column.")
-        body.append([_record_text(c, "A cell", MAX_TABLE_CELL_CHARS) for c in row])
-    return {"title": _record_text(raw.get("title") or "", "The title of a table",
-                                  MAX_RECORD_LABEL_CHARS),
-            "columns": heads, "rows": body,
-            "notes": [_record_text(n, "A note", MAX_RECORD_LABEL_CHARS) for n in notes]}
+        body.append([text(c, "A cell", MAX_RECORD_CELL_CHARS) for c in row])
+    out = {"title": text(raw.get("title") or "", "The title of a table", MAX_RECORD_LABEL_CHARS),
+           "subtitle": text(raw.get("subtitle") or "", "The subtitle of a table",
+                            MAX_RECORD_LABEL_CHARS),
+           "columns": heads, "rows": body,
+           "notes": [text(n, "A note", _MAX_NOTE_CHARS) for n in notes]}
+    if cut:
+        out["notes"].append(CUT_TEXT)
+    return out
+
+
+def _table_text(cv: _RecordCanvas, text: str, colour: str, *, bold: bool = False,
+                size: float | None = None) -> None:
+    """Lines of text across the width of a table, on as many pages as they need."""
+    size = size or cv.SIZE
+    for line in cv.wrap(text, cv.width - 2 * cv.MARGIN, bold=bold, size=size) if text else []:
+        if cv.y + size + 3 > cv.bottom:
+            cv.new_page()
+        cv.y += size + 3
+        cv.text(cv.MARGIN, cv.y, line, colour, bold=bold, size=size)
+
+
+def _draw_table(cv: _RecordCanvas, c: dict[str, str], t: dict[str, Any]) -> None:
+    """The title, the subtitle, the rows and the notes of a checked table."""
+    _table_text(cv, t["title"], c["fg"], bold=True, size=cv.SIZE + 2)
+    _table_text(cv, t["subtitle"], c["muted"])
+    shown = _record_table(cv, c, t["columns"], t["rows"], limit=True)
+    if shown < len(t["rows"]):
+        _table_text(cv, ROWS_LEFT_TEXT.format(shown=shown, total=len(t["rows"])), c["muted"])
+    for note in t["notes"]:
+        _table_text(cv, note, c["muted"])
+    cv.flush()
 
 
 def _report_table(w: _Writer, page: Any, y: float, bottom: float,
@@ -1259,21 +1522,8 @@ def _report_table(w: _Writer, page: Any, y: float, bottom: float,
     writer, and return the page and the cursor after it. The header repeats
     on each page."""
     t = _table_clean(raw)
-    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report")
-    c, m, inner = w.c, cv.MARGIN, cv.width - 2 * cv.MARGIN
-    for line in cv.wrap(t["title"], inner, bold=True, size=11) if t["title"] else []:
-        if cv.y + 14 > cv.bottom:
-            cv.new_page()
-        cv.y += 14
-        cv.text(m, cv.y, line, c["fg"], bold=True, size=11)
-    _record_table(cv, c, t["columns"], t["rows"])
-    for note in t["notes"]:
-        for line in cv.wrap(note, inner):
-            if cv.y + cv.LEAD > cv.bottom:
-                cv.new_page()
-            cv.y += cv.LEAD
-            cv.text(m, cv.y, line, c["muted"])
-    cv.flush()
+    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report", size=9.5)
+    _draw_table(cv, w.c, t)
     return cv.page, cv.y + 14
 
 
@@ -1289,13 +1539,15 @@ def _record_to_pdf(layout: dict[str, Any]) -> bytes:
             box = w.pymupdf.Rect(m, cv.y, m + pix.width * scale, cv.y + pix.height * scale)
             cv.page.insert_image(box, stream=rec["logo"], keep_proportion=True)
             cv.y = box.y1 + 14
-        for line in cv.wrap(rec["title"], cv.width - 2 * m, bold=True, size=20)[:6]:
+        for line in cv.wrap(rec["title"], cv.width - 2 * m, bold=True, size=20):
             cv.y += 24
             cv.text(m, cv.y, line, c["fg"], bold=True, size=20)
         cv.y += 14
         _record_fields(cv, c, rec["fields"])
         if rec["columns"]:
             _record_table(cv, c, rec["columns"], rec["rows"])
+        if rec["cut"]:
+            _table_text(cv, CUT_TEXT, c["muted"])
         cv.flush()
         return w.finish()
     except PdfRenderError:
@@ -1304,9 +1556,463 @@ def _record_to_pdf(layout: dict[str, Any]) -> bytes:
         raise PdfRenderError("The record could not be laid out as a PDF.") from exc
 
 
+# ── The quote: a fixed A4 layout for one draft quote (CRX 10g-3, task 7296) ──
+#
+# Spec: ``crm_complete.md`` §16 10g. The caller is ``routes/crm/quotes.py``, and
+# ``routes/crm/quote_document.py`` makes the source. ⚠️ Each text comes ready to
+# print: this code adds no number, rounds nothing and formats nothing.
+#
+# Two ways to draw a text. The text writer draws each text that Geist holds, as
+# in a record. It joins no letters, so a text with another character (Devanagari,
+# Tamil, Arabic) goes through the HTML engine of MuPDF, which shapes it. That text
+# is escaped, and the only archive is the font folder. So no markup, link or
+# image of a member gets into the file.
+#
+# A text flows over pages. Nothing is cut, so a quote past MAX_QUOTE_PAGES is a
+# refusal. The DRAFT mark is on each page, and the head of the table is on each
+# page that has a line of the quote.
+
+#: The most lines and the most pages of one quote.
+MAX_QUOTE_LINES = 100
+MAX_QUOTE_PAGES = 300
+#: The columns of the table, in their order. Each number is on the right.
+QUOTE_COLUMNS = ("no", "name", "hsn_sac", "qty", "unit", "price", "discount", "amount")
+_QUOTE_RIGHT = frozenset({"qty", "price", "discount", "amount"})
+#: The widest column of a code or a unit, in points. A longer one wraps.
+_QUOTE_CODE_WIDTH = 62.0
+#: The least width of the product name. With wide numbers, the numbers get smaller.
+_QUOTE_NAME_WIDTH = 150.0
+_QUOTE_SIZES = (8.5, 8.0, 7.5, 7.0, 6.5, 6.0)
+#: The longest text of a quote. The longest one of a product name has 2,000.
+_QUOTE_CHARS = 4000
+_QUOTE_KEYS = frozenset({"format", "title", "running", "logo", "seller", "facts", "parties",
+                         "heads", "lines", "totals", "blocks"})
+#: The large DRAFT mark. It is paler than each line, so the text over it reads well.
+_DRAFT_COLOUR = "#ebeff4"
+#: The room for a letter that stands over or under its line, in points.
+_SHAPED_PAD = 4.0
+
+
+def quote_source(quote: dict[str, Any]) -> str:
+    """The JSON source of a quote, for ``render_pdf("document", ...)``. It only
+    builds the JSON. :func:`document_to_pdf` checks it."""
+    return record_source(quote, layout="quote")
+
+
+def _quote_words(raw: Any, keys: tuple[str, ...], what: str) -> dict[str, str]:
+    """One object of a quote with exactly *keys*, each as clean text."""
+    if not isinstance(raw, dict) or set(raw) != set(keys):
+        raise PdfRenderError(f"{what} of the quote does not have its keys.")
+    return {k: _record_text(raw[k], what, _QUOTE_CHARS) for k in keys}
+
+
+def _quote_list(raw: Any, keys: tuple[str, ...], what: str, most: int) -> list[dict[str, str]]:
+    if not isinstance(raw, list) or len(raw) > most:
+        raise PdfRenderError(f"{what} of the quote is no list, or it is too long.")
+    return [_quote_words(x, keys, what) for x in raw]
+
+
+def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
+    """Check the shape and the caps of a quote, and return clean text."""
+    if set(layout) - {"logo"} != _QUOTE_KEYS - {"logo"}:
+        raise PdfRenderError("The quote does not have its keys.")
+    raw = layout["lines"]
+    if not isinstance(raw, list) or len(raw) > MAX_QUOTE_LINES:
+        raise PdfRenderError(f"A quote has at most {MAX_QUOTE_LINES} lines.", status=413)
+    lines = []
+    for one in raw:
+        kind = one.get("kind") if isinstance(one, dict) else None
+        if kind not in ("item", "section", "note"):
+            raise PdfRenderError("A line of the quote has no kind.")
+        lines.append(_quote_words(
+            one, ("kind", *QUOTE_COLUMNS) if kind == "item" else ("kind", "text"), "A line"))
+    return {
+        "title": _record_text(layout["title"], "The title", MAX_RECORD_LABEL_CHARS),
+        "running": _record_text(layout["running"], "The title", MAX_RECORD_LABEL_CHARS),
+        "seller": _quote_words(layout["seller"], ("name", "text"), "The seller"),
+        "facts": _quote_list(layout["facts"], ("label", "value"), "A fact", 8),
+        "parties": _quote_list(layout["parties"], ("title", "name", "text"), "A party", 2),
+        "heads": _quote_words(layout["heads"], QUOTE_COLUMNS, "The head"),
+        "lines": lines,
+        "totals": _quote_list(layout["totals"], ("label", "value"), "A total", 8),
+        "blocks": _quote_list(layout["blocks"], ("title", "text"), "A block", 8),
+        "logo": _record_logo(layout.get("logo")),
+    }
+
+
+@dataclass(frozen=True)
+class _Words:
+    """One text of a quote: its place across the page, and its look."""
+
+    x: float
+    width: float
+    text: str
+    colour: str
+    size: float = 8.5
+    bold: bool = False
+    right: bool = False
+
+    @property
+    def lead(self) -> float:
+        return round(self.size * 1.38, 1)
+
+
+#: A part of a text that one page holds: its height, and what draws it at *y*.
+_Piece = tuple[float, Callable[[float], None]]
+
+
+class _QuoteCanvas(_RecordCanvas):
+    """The pages of a quote. :meth:`row` puts texts side by side, and each one goes
+    on to the next page when it does not fit."""
+
+    SIZE, LEAD, MARGIN = 8.5, 11.7, 42.0
+    PAGES = MAX_QUOTE_PAGES
+    #: The room of the page number at the foot.
+    FOOT = 58.0
+
+    def __init__(self, w: _Writer, running: str) -> None:
+        self.running = running
+        #: What draws the head of the table, while the table runs.
+        self.head: Callable[[], None] | None = None
+        #: Where the first row of a new page starts.
+        self.top = self.MARGIN
+        super().__init__(w, bottom=w.pymupdf.paper_rect("a4").height - self.FOOT,
+                         noun="The quote")
+        self.inner = self.width - 2 * self.MARGIN
+
+    def new_page(self) -> None:
+        super().new_page()
+        self._draft()
+        if self.w.doc.page_count > 1:
+            self.text(self.MARGIN, self.MARGIN - 14, self.running, self.w.c["muted"], size=8)
+            self.y = self.MARGIN + 6
+        if self.head is not None:
+            self.head()
+        self.top = self.y
+
+    def _draft(self) -> None:
+        """The DRAFT mark: large and pale under the text, and small at the top."""
+        m, font, size = self.m, self.fonts[True], 132.0
+        middle = m.Point(self.width / 2, self.height / 2)
+        tw = m.TextWriter(self.page.rect)
+        tw.append((middle.x - font.text_length("DRAFT", fontsize=size) / 2,
+                   middle.y + size * 0.36), "DRAFT", font=font, fontsize=size)
+        tw.write_text(self.page, color=_rgb(_DRAFT_COLOUR), morph=(middle, m.Matrix(52)))
+        wide = font.text_length("DRAFT", fontsize=9)
+        x1 = self.width - self.MARGIN
+        box = m.Rect(x1 - wide - 12, 16, x1, 31)
+        self.page.draw_rect(box, color=_rgb(self.w.c["fg"]), width=0.8)
+        self.text(box.x0 + 6, box.y1 - 4.2, "DRAFT", self.w.c["fg"], bold=True, size=9)
+
+    def ensure(self, height: float) -> None:
+        if self.y + height > self.bottom and self.y > self.top:
+            self.new_page()
+
+    def plain(self, text: str, bold: bool) -> bool:
+        """The text writer can draw *text*: Geist has each letter, and no mark joins."""
+        font = self.fonts[bold]
+        return all(unicodedata.category(c)[0] != "M" and font.has_glyph(ord(c))
+                   for c in set(text) - {"\n", " "})
+
+    def wrap(self, text: str, width: float, *, bold: bool = False,
+             size: float | None = None) -> list[str]:
+        """As the wrap of a record, in one pass. That one measures the rest of a long
+        word again at each line, and a text of a quote can be one word."""
+        room = width / (size or self.SIZE)
+        lines: list[str] = []
+        for para in text.split("\n"):
+            line, used = "", 0.0
+            for n, word in enumerate(para.split(" ")):
+                part = f" {word}" if n and line else word
+                long = self.length(part, bold=bold, size=1)
+                if used + long <= room:
+                    line, used = line + part, used + long
+                    continue
+                if line:
+                    lines.append(line)
+                line, used = "", 0.0
+                for c in word:
+                    step = self.length(c, bold=bold, size=1)
+                    if line and used + step > room:
+                        lines.append(line)
+                        line, used = "", 0.0
+                    line, used = line + c, used + step
+            lines.append(line)
+        return lines
+
+    def pieces(self, t: _Words, first: float, rest: float) -> list[_Piece]:
+        """*t* cut in parts: the first one is at most *first* high, each other *rest*."""
+        if not t.text:
+            return []
+        if self.plain(t.text, t.bold):
+            return self._written(t, first, rest)
+        return self._shaped(t, first, rest)
+
+    def _written(self, t: _Words, first: float, rest: float) -> list[_Piece]:
+        lines = self.wrap(t.text, t.width, bold=t.bold, size=t.size)
+        out: list[_Piece] = []
+        at, room = 0, first
+        while at < len(lines):
+            part = lines[at:at + int((room + 0.01) // t.lead)]
+            at, room = at + len(part), rest
+
+            def draw(y: float, part: list[str] = part) -> None:
+                for n, line in enumerate(part):
+                    x = t.x
+                    if t.right:
+                        x += t.width - self.fonts[t.bold].text_length(line, fontsize=t.size)
+                    self.text(x, y + n * t.lead + t.lead * 0.77, line, t.colour,
+                              bold=t.bold, size=t.size)
+
+            out.append((len(part) * t.lead, draw))
+        return out
+
+    def _shaped(self, t: _Words, first: float, rest: float) -> list[_Piece]:
+        """One story over several boxes. MuPDF joins the letters and breaks a long word."""
+        m, pad = self.m, _SHAPED_PAD
+        css = (f"{self.w.faces} body {{margin: 0;}} p {{margin: 0; font-size: {t.size}pt; "
+               f"line-height: {t.lead}pt; color: {t.colour}; overflow-wrap: break-word; "
+               f"font-weight: {'bold' if t.bold else 'normal'}; "
+               f"text-align: {'right' if t.right else 'left'};}}")
+        # MuPDF reads a character reference twice, so `&lt;` of a member would print as `<`.
+        # A second escape of each `&` keeps the text as it was written.
+        words = _html.escape(t.text.replace("&", "&amp;"), quote=True).replace("\n", "<br>")
+        story = m.Story(html=f"<p>{words}</p>", user_css=css, archive=self.w.archive)
+        buf = io.BytesIO()
+        writer = m.DocumentWriter(buf)
+        heights: list[float] = []
+        more = 1
+        while more:
+            if len(heights) > self.PAGES:
+                raise PdfRenderError(f"{self.noun} runs past {self.PAGES} pages.", status=413)
+            room = rest if heights else first
+            device = writer.begin_page(m.Rect(0, 0, t.width + 2 * pad, room + 2 * pad))
+            more, filled = story.place(m.Rect(pad, pad, pad + t.width, pad + room))
+            story.draw(device)
+            writer.end_page()
+            heights.append(max(0.0, float(filled[3]) - pad))
+        writer.close()
+        sheet = m.open("pdf", buf.getvalue())
+
+        def draws(n: int, room: float) -> Callable[[float], None]:
+            return lambda y: self.page.show_pdf_page(
+                m.Rect(t.x - pad, y - pad, t.x + t.width + pad, y + room + pad), sheet, n)
+
+        return [(h, draws(n, rest if n else first)) for n, h in enumerate(heights)]
+
+    def row(self, *texts: _Words) -> None:
+        """The *texts* side by side, from the cursor. A low row stays on one page."""
+        self.ensure(max(t.lead for t in texts))
+        rest = self.bottom - self.top
+        cells = [self.pieces(t, self.bottom - self.y, rest) for t in texts]
+        high = max((sum(h for h, _ in c) for c in cells), default=0.0)
+        if max(map(len, cells), default=0) > 1 and self.y > self.top and high < rest / 2:
+            self.new_page()
+            rest = self.bottom - self.top
+            cells = [self.pieces(t, rest, rest) for t in texts]
+        for n in range(max(map(len, cells), default=0)):
+            if n:
+                self.new_page()
+            here = [c[n] for c in cells if n < len(c)]
+            for _, draw in here:
+                draw(self.y)
+            self.y += max(h for h, _ in here)
+
+    def rule(self, colour: str, width: float) -> None:
+        self.page.draw_line((self.MARGIN, self.y), (self.width - self.MARGIN, self.y),
+                            color=_rgb(colour), width=width)
+
+
+def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str, tuple[float, float]]]:
+    """The size of the text of the table, and the place and the width of each column. Each
+    number gets the room of the longest one, so none wraps and none meets the next."""
+    items = [x for x in q["lines"] if x["kind"] == "item"]
+    for size in _QUOTE_SIZES:
+        wide: dict[str, float] = {}
+        for key in QUOTE_COLUMNS:
+            if key == "name":
+                continue
+            wide[key] = max([cv.fonts[True].text_length(q["heads"][key], fontsize=size),
+                             *(cv.fonts[False].text_length(x[key], fontsize=size)
+                               for x in items)]) + 1
+            if key in ("hsn_sac", "unit"):
+                wide[key] = min(wide[key], _QUOTE_CODE_WIDTH)
+        gaps = 9.0 * (len(QUOTE_COLUMNS) - 1)
+        wide["name"] = cv.inner - gaps - sum(wide.values())
+        if wide["name"] >= _QUOTE_NAME_WIDTH:
+            break
+    if wide["name"] < _QUOTE_NAME_WIDTH / 2:
+        raise PdfRenderError("The numbers of the quote are too wide for a page.")
+    x, places = cv.MARGIN, {}
+    for key in QUOTE_COLUMNS:
+        places[key] = (x, wide[key])
+        x += wide[key] + 9.0
+    return size, places
+
+
+def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
+    c, (size, places) = cv.w.c, _quote_columns(cv, q)
+
+    def cells(row: dict[str, str], *, bold: bool = False) -> list[_Words]:
+        return [_Words(*places[k], row[k], c["fg"], size=size if k != "name" or bold else 8.5,
+                       bold=bold, right=k in _QUOTE_RIGHT) for k in QUOTE_COLUMNS]
+
+    def head() -> None:
+        # Drawn by hand: a head never asks for a new page.
+        texts = cells(q["heads"], bold=True)
+        high = 0.0
+        for t in texts:
+            for part, draw in cv.pieces(t, 60, 60)[:1]:
+                draw(cv.y)
+                high = max(high, part)
+        cv.y += high + 3
+        cv.rule(c["fg"], 0.8)
+        cv.y += 5
+
+    cv.y += 10
+    cv.ensure(70)
+    head()
+    cv.head = head
+    name_x = places["name"][0]
+    wide = cv.width - cv.MARGIN - name_x
+    for line in q["lines"]:
+        if line["kind"] == "section":
+            # A section never ends a page: it keeps the room of its first line.
+            t = _Words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
+            high = sum(h for h, _ in cv.pieces(t, 700, 700))
+            cv.ensure(high + 40)
+            cv.page.draw_rect(cv.m.Rect(cv.MARGIN, cv.y - 3, cv.width - cv.MARGIN, cv.y + high + 3),
+                              color=None, fill=_rgb(c["stripe"]))
+            cv.row(t)
+            cv.y += 8
+            continue
+        if line["kind"] == "note":
+            cv.row(_Words(name_x, wide, line["text"], c["muted"]))
+        else:
+            cv.row(*cells(line))
+        cv.y += 3
+        cv.rule(c["border"], 0.4)
+        cv.y += 5
+    cv.head = None
+
+
+def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
+    """The logo, the seller, the dates and the two addresses."""
+    m, c = cv.MARGIN, cv.w.c
+    right = cv.width - m
+    top = cv.y
+    if q["logo"]:
+        pix = cv.m.Pixmap(q["logo"])
+        scale = min(200.0 / pix.width, 52.0 / pix.height)
+        box = cv.m.Rect(m, top, m + pix.width * scale, top + pix.height * scale)
+        cv.page.insert_image(box, stream=q["logo"], keep_proportion=True)
+        cv.y = box.y1 + 10
+    left = cv.y
+    # The title sits beside the logo, over the dates.
+    cv.y = top
+    cv.row(_Words(right - 220, 220, q["title"], c["fg"], size=20, bold=True, right=True))
+    below = cv.y + 6
+    cv.y = left
+    wide = cv.inner - 200  # The dates stand beside it, and the title ends 40 points further in.
+    cv.row(_Words(m, wide - 40, q["seller"]["name"], c["fg"], size=12, bold=True))
+    cv.y = max(cv.y + 2, below)
+    cv.row(_Words(m, wide, q["seller"]["text"], c["fg"]),
+           _Words(right - 180, 84, "\n".join(f["label"] for f in q["facts"]), c["muted"]),
+           _Words(right - 92, 92, "\n".join(f["value"] for f in q["facts"]), c["fg"], right=True))
+    cv.y += 12
+    if not q["parties"]:
+        return
+    cv.rule(c["border"], 0.6)
+    cv.y += 8
+    half = (cv.inner - 24) / 2
+    places = [m + n * (half + 24) for n in range(len(q["parties"]))]
+    for key, look in (("title", {"colour": c["muted"], "size": 8}),
+                      ("name", {"colour": c["fg"], "size": 9.5, "bold": True}),
+                      ("text", {"colour": c["fg"]})):
+        texts = [_Words(x, half, p[key], **look) for x, p in zip(places, q["parties"], strict=True)]
+        if any(t.text for t in texts):
+            cv.row(*texts)
+            cv.y += 2
+    cv.y += 4
+
+
+def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
+    """The totals, then the terms and the bank."""
+    m, c = cv.MARGIN, cv.w.c
+    x = cv.width - m - 260
+    cv.y += 4
+    cv.ensure(18.0 * len(q["totals"]))
+    for n, total in enumerate(q["totals"]):
+        look: dict[str, Any] = {
+            "colour": c["muted"] if n else c["fg"], "size": 8.5 if n else 10.5, "bold": not n}
+        if total["value"]:
+            cv.row(_Words(x, 120, total["label"], **look),
+                   _Words(x + 124, 136, total["value"], right=True, **look))
+        else:
+            cv.row(_Words(x, 260, total["label"], right=True, **look))
+        cv.y += 4
+    for block in q["blocks"]:
+        cv.y += 10
+        cv.ensure(48)
+        cv.row(_Words(m, cv.inner, block["title"], c["fg"], size=9, bold=True))
+        cv.y += 2
+        cv.row(_Words(m, cv.inner, block["text"], c["fg"]))
+
+
+def _quote_to_pdf(layout: dict[str, Any]) -> bytes:
+    q = _quote_clean(layout)
+    w = _Writer()
+    try:
+        cv = _QuoteCanvas(w, q["running"])
+        _quote_head(cv, q)
+        _quote_table(cv, q)
+        _quote_foot(cv, q)
+        cv.flush()
+        total = w.doc.page_count
+        page: Any
+        for n, page in enumerate(w.doc, start=1):  # type: ignore[arg-type]
+            cv.page, cv.y = page, cv.height - 40
+            cv.rule(w.c["border"], 0.5)
+            said = f"Page {n} of {total}"
+            x = cv.width - cv.MARGIN - cv.fonts[False].text_length(said, fontsize=8)
+            cv.text(cv.MARGIN, cv.y + 13, q["running"], w.c["muted"], size=8)
+            cv.text(x, cv.y + 13, said, w.c["muted"], size=8)
+            cv.flush()
+        return w.finish()
+    except PdfRenderError:
+        raise
+    except Exception as exc:
+        raise PdfRenderError("The quote could not be laid out as a PDF.") from exc
+
+
+def _table_page_budget(layout: dict[str, Any]) -> int:
+    """The pages that the tables of a deck or a report may add, so that the
+    whole document keeps to :data:`MAX_DOCUMENT_PAGES`.
+
+    The rest of the document is counted, not guessed: a slide is one page, and
+    a report is laid out once with no table. Each table keeps two pages back,
+    for its last line and for the break it moves."""
+    key = "slides" if layout["format"] == "deck" else "sections"
+    parts = [p for p in layout[key] if isinstance(p, dict)]
+    tables = sum(1 for p in parts if p.get("table") is not None)
+    if not tables:
+        return 0
+    if key == "slides":
+        base = len(parts)
+    else:
+        draft = _Writer()
+        try:
+            _report(draft, {**layout, "sections": [
+                {k: v for k, v in p.items() if k != "table"} for p in parts]})
+            base = draft.doc.page_count
+        finally:
+            draft.doc.close()
+    return max(MAX_DOCUMENT_PAGES - base - 2 * tables, 0)
+
+
 def document_to_pdf(source: str) -> bytes:
-    """A checked document layout as a PDF: a 16:9 deck, an A4 report or an A4
-    record (:func:`record_source`).
+    """A checked document layout as a PDF: a 16:9 deck, an A4 report, an A4
+    record (:func:`record_source`) or an A4 quote (:func:`quote_source`).
 
     Pure, like :func:`html_to_pdf`: no network, and no file but the font
     folder. ⚠️ **It runs in the worker only.** A caller uses
@@ -1319,12 +2025,15 @@ def document_to_pdf(source: str) -> bytes:
         raise PdfRenderError("The document layout is not JSON.", status=422) from exc
     if isinstance(layout, dict) and layout.get("format") == "record":
         return _record_to_pdf(layout)
+    if isinstance(layout, dict) and layout.get("format") == "quote":
+        return _quote_to_pdf(layout)
     if not isinstance(layout, dict) or layout.get("format") not in ("deck", "report") \
             or not isinstance(layout.get(
                 "slides" if layout.get("format") == "deck" else "sections"), list):
         raise PdfRenderError("The document layout has no deck or report.", status=422)
     w = _Writer()
     try:
+        w.table_page_budget = _table_page_budget(layout)
         if layout["format"] == "deck":
             _deck(w, layout)
             w.footers(str(layout.get("title") or ""), DECK_SIZE, 48.0)
@@ -1526,25 +2235,21 @@ def _end_org_turn(tenant: str) -> None:
         done.set()
 
 
-async def render_pdf(
-    kind: str, source: str, *, member: str, org: str | None
-) -> bytes:
-    """The one way a route makes a PDF: in a child process, with a timeout.
+#: What a held turn of :func:`render_turn` gives: a layout in the child process.
+Render = Callable[[str, str], Awaitable[bytes]]
 
-    ``member`` is the caller's authenticated email and ``org`` the tenant the
-    request bound. A second render for the same member while one runs is
-    refused at once with 429. A second render for the same organization
-    waits up to :data:`ORG_WAIT_S` for the first to end, then gets 429. The
-    size check runs first, so an oversize body never starts a child. Each
-    wait is an ``await`` with a bound, so a busy renderer answers 503 and
-    holds no thread. Every failure is a :class:`PdfRenderError` with an HTTP
-    status.
+
+@asynccontextmanager
+async def render_turn(*, member: str, org: str | None) -> AsyncIterator[Render]:
+    """Hold the one render of *member*, the one render of *org* and a slot of the
+    renderer, and give the function that lays out.
+
+    ⚠️ A caller that holds a database session while it renders takes the turn FIRST
+    (``routes/crm/quotes.py``). Each wait of the turn then holds no connection, so a
+    burst of downloads cannot empty the pool. The refusals are of :func:`render_pdf`.
     """
     import asyncio
 
-    if kind not in ("markdown", "html", "document"):
-        raise PdfRenderError(f"A {kind} file cannot become a PDF.", status=415)
-    _check_size(source, MAX_DOCUMENT_BYTES if kind == "document" else MAX_SOURCE_BYTES)
     who = (member or "").strip().lower()
     tenant = str(org) if org else "unbound"
     if who in _members_rendering:
@@ -1566,13 +2271,43 @@ async def render_pdf(
             raise PdfRenderError(
                 "The PDF renderer is busy. Try again in a moment.", status=503
             ) from exc
-        try:
+
+        async def lay_out(kind: str, source: str) -> bytes:
+            _check_render(kind, source)
             return await _run_child(kind, source, RENDER_TIMEOUT_S)
+
+        try:
+            yield lay_out
         finally:
             sem.release()
     finally:
         _members_rendering.discard(who)
         _end_org_turn(tenant)
+
+
+def _check_render(kind: str, source: str) -> None:
+    if kind not in ("markdown", "html", "document"):
+        raise PdfRenderError(f"A {kind} file cannot become a PDF.", status=415)
+    _check_size(source, MAX_DOCUMENT_BYTES if kind == "document" else MAX_SOURCE_BYTES)
+
+
+async def render_pdf(
+    kind: str, source: str, *, member: str, org: str | None
+) -> bytes:
+    """The one way a route makes a PDF: in a child process, with a timeout.
+
+    ``member`` is the caller's authenticated email and ``org`` the tenant the
+    request bound. A second render for the same member while one runs is
+    refused at once with 429. A second render for the same organization
+    waits up to :data:`ORG_WAIT_S` for the first to end, then gets 429. The
+    size check runs first, so an oversize body never starts a child. Each
+    wait is an ``await`` with a bound, so a busy renderer answers 503 and
+    holds no thread. Every failure is a :class:`PdfRenderError` with an HTTP
+    status.
+    """
+    _check_render(kind, source)
+    async with render_turn(member=member, org=org) as lay_out:
+        return await lay_out(kind, source)
 
 
 def _worker_main(kind: str) -> int:
@@ -1618,10 +2353,13 @@ __all__ = [
     "MAX_DOCUMENT_PAGES",
     "MAX_DOCUMENT_PDF_BYTES",
     "MAX_PAGES",
+    "MAX_QUOTE_LINES",
+    "MAX_QUOTE_PAGES",
     "MAX_SOURCE_BYTES",
     "MAX_WORD_CHARS",
     "ORG_WAIT_S",
     "PRE_WRAP_COLUMNS",
+    "QUOTE_COLUMNS",
     "RENDER_TIMEOUT_S",
     "SOURCE_KINDS",
     "PdfRenderError",
@@ -1633,8 +2371,10 @@ __all__ = [
     "markdown_to_html",
     "markdown_to_pdf",
     "pdf_filename",
+    "quote_source",
     "record_source",
     "render_pdf",
+    "render_turn",
     "sanitize_html",
     "source_to_pdf",
     "wrap_pre_lines",

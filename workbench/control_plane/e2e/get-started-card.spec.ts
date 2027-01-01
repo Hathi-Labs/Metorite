@@ -38,6 +38,19 @@ const STEPS = [
   { id: "ask_assistant", app: "chat", status: "done", done_at: "2026-11-02T10:00:00+00:00" },
 ];
 
+/** One save of the card: one field, or one item of `skipped` (SH-12a). */
+type SetupPut = { key: string; change: { field: string; item?: string; value: string | null } };
+
+/** The merge of the gateway (`routes/shell/prefs.py`): one change, and each other field stays. */
+function merged(setup: unknown, { field, item, value }: SetupPut["change"]): Record<string, unknown> {
+  const held = { ...(setup as Record<string, unknown> | undefined) };
+  if (!item) return { ...held, [field]: value };
+  const map = { ...(held[field] as Record<string, unknown> | undefined) };
+  if (value === null) delete map[item];
+  else map[item] = value;
+  return { ...held, [field]: map };
+}
+
 /** What the server holds for `my_day_prefs`. It lives as long as the test, so a reload reads it back. */
 type Held = { prefs: Record<string, unknown>; puts: unknown[] };
 
@@ -61,13 +74,13 @@ async function setup(
     if (path === "/api/shell/setup") return json({ steps: opts.steps ?? STEPS });
     if (path === "/api/shell/feed/prefs") {
       if (req.method() === "PUT") {
-        const body = req.postDataJSON() as { key: string; value: unknown };
+        const body = req.postDataJSON() as SetupPut;
         held.puts.push(body);
         if (opts.failPut) return json({ detail: "down" }, 500);
         // Only the first save is slow: a save that is not queued would arrive last.
         if (opts.slowFirstPut && held.puts.length === 1) await new Promise((r) => setTimeout(r, 2_500));
         if (opts.slowPut) await new Promise((r) => setTimeout(r, 3_000));
-        held.prefs = { ...held.prefs, [body.key]: body.value };
+        held.prefs = { ...held.prefs, setup: merged(held.prefs.setup, body.change) };
       } else {
         // A held read answers late, with what the server held when it came.
         const then = held.prefs;
@@ -107,7 +120,7 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toContainText("Connect your email");
     await expect(rows.nth(1)).toContainText("Invite your team");
-    await expect(rows.nth(2)).toContainText("Start your first project");
+    await expect(rows.nth(2)).toContainText("Make your first space");
     await expect(page.getByTestId("get-started-done-ask_assistant")).toBeVisible();
     // The invite act is a button that opens the form in the card (OB-1c). It is no link.
     await expect(page.getByTestId("get-started-act-invite_team")).toHaveAttribute("aria-expanded", "false");
@@ -197,7 +210,8 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await pressHelp(page);
     // A step is open, so the list shows and not "You're set up".
     await expect(card(page)).toBeVisible();
-    await expect.poll(() => held.puts.length).toBe(1);
+    // Help clears two marks, and each one is its own save.
+    await expect.poll(() => held.puts.length).toBe(2);
     release();
     await page.waitForTimeout(700);
     await expect(card(page)).toBeVisible();
@@ -211,7 +225,8 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(page.getByTestId("my-day")).toBeVisible();
     await pressHelp(page);
     await expect(card(page)).toBeVisible();
-    await expect.poll(() => held.puts.length).toBe(1);
+    // Help clears two marks, and each one is its own save.
+    await expect.poll(() => held.puts.length).toBe(2);
     const read = page.waitForResponse((r) => r.url().includes("/api/shell/feed/prefs") && r.request().method() === "GET");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await read;
@@ -272,9 +287,10 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await page.goto("/");
     await expect(page.getByTestId("get-started-set-up")).toContainText("You're set up");
     await expect.poll(() => held.puts.length).toBe(1);
-    const put = held.puts[0] as { key: string; value: { done_seen_at: string | null } };
+    const put = held.puts[0] as SetupPut;
     expect(put.key).toBe("setup");
-    expect(put.value.done_seen_at).not.toBeNull();
+    expect(put.change.field).toBe("done_seen_at");
+    expect(put.change.value).not.toBeNull();
     // A second write would show here (React StrictMode runs an effect twice in dev).
     await page.waitForTimeout(1_000);
     expect(held.puts).toHaveLength(1);
@@ -308,7 +324,7 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await card(page).getByRole("button", { name: "More for Invite your team" }).click();
     await page.getByRole("menuitem", { name: "Skip" }).click();
     await expect(page.getByTestId("get-started-act-first_project")).toBeFocused();
-    await card(page).getByRole("button", { name: "More for Start your first project" }).click();
+    await card(page).getByRole("button", { name: "More for Make your first space" }).click();
     await page.getByRole("menuitem", { name: "Skip" }).click();
     // No open row is left, so the card says "You're set up", and focus goes to its Close button.
     await expect(page.getByTestId("get-started-set-up-close")).toBeFocused();

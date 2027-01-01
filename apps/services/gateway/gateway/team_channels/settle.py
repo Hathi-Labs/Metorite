@@ -46,8 +46,8 @@ Rules that must stay true:
   ``create_personal_task(announce=True)``. It never calls
   ``resolve_session_access`` (D-CHT-2), ``create_task_in``, the Action
   Broker or ``routes/actions``.
-* With ``TEAM_CHANNELS_ORGS`` or ``DECISIONS_ORGS`` off for the org, it reads
-  and writes nothing.
+* With ``DECISIONS_ORGS`` off for the org, or both ``TEAM_CHANNELS_ORGS`` and
+  ``TEAM_CHATS_REPLY_ORGS``, it reads and writes nothing.
 * An act whose settle raises ends ``refused`` with the reason
   ``settle_failed``, in a second savepoint. It never tries again on each tick.
 * It runs only on the tick of the workflow scheduler. While
@@ -68,7 +68,7 @@ from acb_common import get_logger
 from sqlalchemy import text
 
 from gateway.team_channels import acts
-from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels.flags import acts_allowed
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
 
 _log = get_logger("gateway.team_channels.settle")
@@ -134,12 +134,13 @@ def _norm(value: Any) -> str:
 
 
 def settle_allowed(organization_id: str | None) -> bool:
-    """True when ``TEAM_CHANNELS_ORGS`` AND ``DECISIONS_ORGS`` open the org.
+    """True when ``DECISIONS_ORGS`` and one of the two channel flags open the org.
+    ``acts.parked_acts`` then takes the acts of the open channels only.
     ``WORKFLOW_UNATTENDED_ORGS`` never decides (Q-B)."""
     from gateway.routes.projects.decisions import decisions_allowed
 
     org = _norm(organization_id)
-    return bool(org) and team_channels_allowed(org) and decisions_allowed(org)
+    return bool(org) and acts_allowed(org) and decisions_allowed(org)
 
 
 async def read_decision(db: Any, act: dict[str, Any]) -> Any | None:
@@ -228,6 +229,8 @@ async def settle_act(db: Any, org: str, act: dict[str, Any]) -> Settled:
 
     *act* is a row of ``acts.parked_acts``. Nothing here commits.
     """
+    from acb_common.db import session_actor
+
     from gateway.routes.workflows import park
 
     act_id = str(act.get("id") or "")
@@ -252,7 +255,8 @@ async def settle_act(db: Any, org: str, act: dict[str, Any]) -> Settled:
     if claimed is None:
         return Settled(act_id, None, LOST)
     try:
-        async with db.begin_nested():
+        # LOG-2: the pass has no member. The asker of each act writes it.
+        async with db.begin_nested(), session_actor(db, asker, channel="automation"):
             task_id = await _make_task(db, org, claimed, decision)
     except _Refuse as refused:
         await acts.end_act(db, act_id, from_state=acts.RUNNING, to_state=acts.REFUSED)

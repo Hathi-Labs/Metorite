@@ -34,7 +34,7 @@ from acb_auth.permissions import EffectiveAccess
 from acb_common.settings import get_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from gateway.reach import loop, outbox, plan, requests
+from gateway.reach import consent, loop, outbox, plan, requests, settings
 from gateway.reach import whatsapp as channel
 from gateway.routes.shell import state
 
@@ -146,10 +146,10 @@ class Sent:
         self.state, self.reason = state, reason
 
     async def __call__(self, org, member, *, kind, body, outbox_id, template=None,
-                       template_params=None, reach=None, record=None):
+                       template_params=None, reach=None, record=None, own_act=False):
         self.calls.append({"org": org, "member": member, "kind": kind, "body": body,
                            "template": template, "params": template_params,
-                           "reach": reach, "record": record})
+                           "reach": reach, "record": record, "own_act": own_act})
         regime = None
         if self.state == "sent":
             regime = "template" if template else "free_text"
@@ -176,7 +176,8 @@ def world(monkeypatch):
     monkeypatch.setattr(s, "reach_needs_you_template", "")
     monkeypatch.setattr(s, "reach_template_language", "en")
     w = SimpleNamespace(outbox=fake, sent=sent, cards=[], now=NOW, working=True,
-                        complete=True, wa_id="919800000001", open=True, asks=[])
+                        complete=True, wa_id="919800000001", open=True, asks=[], yes=True,
+                        stopped=None, mine=settings.DEFAULT)
 
     async def undelivered(org, member):
         # The real read: the member's requests that no log row closed (RE-5).
@@ -191,6 +192,20 @@ def world(monkeypatch):
     async def display_name(org, member):
         return "Priya Shah"
 
+    async def consented(org, member, wa_id):
+        if isinstance(w.yes, Exception):
+            raise w.yes
+        return w.yes
+
+    async def stopped_at(org, member, wa_id):
+        return w.stopped
+
+    async def settings_of(org, member):
+        return w.mine
+
+    monkeypatch.setattr(settings, "of", settings_of)
+    monkeypatch.setattr(consent, "consented", consented)
+    monkeypatch.setattr(consent, "stopped_at", stopped_at)
     monkeypatch.setattr(channel, "reach_state", reach_state)
     monkeypatch.setattr(channel, "display_name", display_name)
 
@@ -523,6 +538,87 @@ class TestHoldAndCatchUp:
         assert world.sent.calls == []
 
 
+def wish(rid: str, *, own: bool) -> requests.Request:
+    """An open "Tell me on WhatsApp" request: the member's own, or a rule's."""
+    return requests.Request(
+        id=rid, source="chat" if own else "email_rule", title=f"Ask {rid}", body=None,
+        href=None, entity_type=None, entity_id=None, urgency="normal", requested_by=ME,
+        created_at=NOW, expires_at=NOW + timedelta(hours=48))
+
+
+class TestNoYes:
+    """WN-1: a linked member who never said yes, or who said stop."""
+
+    async def test_no_brief_no_interrupt_and_the_cards_are_closed(self, world):
+        no_brief_yet(world)
+        await loop.member_pass(ORG, ME)
+        world.yes = False
+        world.now = datetime(2026, 10, 15, 4, 0, tzinfo=UTC)  # 09:30, the brief window
+        world.cards = [approval("approvals:1", "Refund"), card("tasks:1", "overdue")]
+        assert await loop.member_pass(ORG, ME) == "no_consent"
+        assert world.sent.calls == [] and world.outbox.rows == []
+        assert world.outbox.log_rows[(ORG, ME, *plan.pair(world.cards[0]))] == "skipped"
+        # A yes of the same morning gets the brief of the day, and no backlog.
+        world.yes = True
+        assert await loop.member_pass(ORG, ME) == "brief:sent"
+        assert await loop.member_pass(ORG, ME) == "nothing"
+        assert [c["kind"] for c in world.sent.calls] == ["brief"]
+        assert world.sent.calls[0]["own_act"] is False
+
+    async def test_a_failed_read_neither_sends_nor_logs(self, world):
+        await loop.member_pass(ORG, ME)
+        world.yes = RuntimeError("db")
+        world.cards = [approval("approvals:1", "Refund")]
+        assert await loop.member_pass(ORG, ME) == "state_failed"
+        assert world.sent.calls == []
+        assert set(world.outbox.log_rows.values()) == {"baseline"}
+
+    async def test_only_the_members_own_request_goes(self, world):
+        await loop.member_pass(ORG, ME)
+        world.yes = False
+        mine, rule = wish("r1", own=True), wish("r2", own=False)
+        world.asks = [mine, rule]
+        got = await loop.member_pass(ORG, ME)
+        assert got.startswith("no_consent") and got.endswith("request:sent"), got
+        (call,) = world.sent.calls
+        assert call["own_act"] is True and "Ask r1" in call["body"]
+        assert "Ask r2" not in call["body"]
+        rows = {k[2]: v for k, v in world.outbox.log_rows.items()}
+        assert rows[mine.signal_id] == "sent" and rows[rule.signal_id] == "skipped"
+
+    @pytest.mark.parametrize(("minutes", "sent"), [(-1, 1), (0, 0), (1, 0)])
+    async def test_a_request_from_before_the_stop_is_closed(self, world, minutes, sent):
+        await loop.member_pass(ORG, ME)
+        world.yes, world.stopped = False, NOW + timedelta(minutes=minutes)
+        mine = wish("r1", own=True)
+        world.asks = [mine]
+        await loop.member_pass(ORG, ME)
+        assert len(world.sent.calls) == sent
+        rows = {k[2]: v for k, v in world.outbox.log_rows.items()}
+        assert rows[mine.signal_id] == ("sent" if sent else "skipped")
+
+    async def test_a_read_that_failed_at_the_send_ends_the_item(self, world):
+        await loop.member_pass(ORG, ME)
+        world.cards = [approval("approvals:1", "Refund")]
+        world.sent.state, world.sent.reason = "failed", "read_failed"
+        assert await loop.member_pass(ORG, ME) == "interrupt:failed:read_failed"
+        world.sent.state, world.sent.reason = "sent", None
+        assert await loop.member_pass(ORG, ME) == "nothing", "never a stuck duplicate"
+        assert len(world.sent.calls) == 1
+
+    @pytest.mark.parametrize("reason", ["no_consent", "read_failed"])
+    async def test_a_stop_after_the_plan_keeps_the_own_request_open(self, world, reason):
+        await loop.member_pass(ORG, ME)
+        mine, rule = wish("r1", own=True), wish("r2", own=False)
+        world.asks = [mine, rule]
+        world.sent.state, world.sent.reason = "skipped", reason
+        await loop.member_pass(ORG, ME)
+        (call,) = world.sent.calls
+        assert call["own_act"] is False, "a mixed message is a nudge"
+        rows = {k[2]: v for k, v in world.outbox.log_rows.items()}
+        assert rows[rule.signal_id] == "skipped" and mine.signal_id not in rows
+
+
 class TestTheTick:
     async def test_it_runs_only_the_allowlisted_member_of_an_allowed_org(self, world, monkeypatch):
         monkeypatch.setattr(get_settings(), "reach_orgs", f"{ORG},*")
@@ -594,16 +690,29 @@ class TestTheChannel:
 
         monkeypatch.setattr(channel, "_record", record)
         provider.recorded = recorded
+        provider.yes = True
+
+        async def consented(org, member, wa_id):
+            if isinstance(provider.yes, Exception):
+                raise provider.yes
+            return provider.yes
+
+        monkeypatch.setattr(consent, "consented", consented)
+
+        async def linked(org, member):
+            return "919800000001", None
+
+        monkeypatch.setattr(channel, "_linked", linked)
         return provider
 
     def _phone(self, monkeypatch, wa_id, is_open):
         async def linked(org, member):
-            return wa_id
+            return None if wa_id is None else (wa_id, None)
 
         async def window(org, w):
             return is_open
 
-        monkeypatch.setattr(channel, "linked_phone", linked)
+        monkeypatch.setattr(channel, "_linked", linked)
         monkeypatch.setattr(channel, "window_open", window)
 
     async def test_no_link_skips(self, wa, monkeypatch):
@@ -646,14 +755,24 @@ class TestTheChannel:
                               template="daily_brief")
         assert wa.templates == [("919800000001", "daily_brief", "en_GB")]
 
-    async def test_a_given_reach_state_is_used_and_not_read_again(self, wa, monkeypatch):
+    async def test_a_given_window_is_used_and_not_read_again(self, wa, monkeypatch):
         async def boom(*a):
             raise AssertionError("read again")
 
-        monkeypatch.setattr(channel, "linked_phone", boom)
+        self._phone(monkeypatch, "919800000001", False)
+        monkeypatch.setattr(channel, "window_open", boom)
         got = await channel.deliver(ORG, ME, kind="interrupt", body="b", outbox_id="x",
                                     reach=("919800000001", True))
         assert got.state == "sent" and wa.texts == [("919800000001", "b")]
+
+    @pytest.mark.parametrize("now", [None, "919800000002"])
+    async def test_a_link_that_changed_after_the_loop_read_it_gets_nothing(
+            self, wa, monkeypatch, now):
+        """WN-10. The bot never writes to a phone that is not its own link now."""
+        self._phone(monkeypatch, now, True)
+        got = await channel.deliver(ORG, ME, kind="interrupt", body="b", outbox_id="x",
+                                    reach=("919800000001", True), own_act=True)
+        assert (got.state, got.reason) == ("skipped", "no_link") and wa.texts == []
 
     async def test_a_closed_window_sends_a_brief_as_the_template(self, wa, monkeypatch):
         self._phone(monkeypatch, "919800000001", False)
@@ -676,6 +795,30 @@ class TestTheChannel:
         await channel.deliver(ORG, ME, kind="interrupt", body="b", outbox_id="x",
                               record="> b")
         assert wa.texts == [("919800000001", "b")] and wa.recorded[0][4] == "> b"
+
+    @pytest.mark.parametrize("kind", ["brief", "interrupt", "request"])
+    @pytest.mark.parametrize("template", [None, "daily_brief"])
+    async def test_no_yes_sends_nothing_also_with_a_given_reach_state(
+            self, wa, kind, template):
+        # WN-1: the check runs at the send, and the default is the strict one.
+        wa.yes = False
+        got = await channel.deliver(ORG, ME, kind=kind, body="b", outbox_id="x",
+                                    template=template,
+                                    reach=("919800000001", template is None))
+        assert (got.state, got.reason) == ("skipped", "no_consent")
+        assert wa.texts == [] and wa.templates == [] and wa.recorded == []
+
+    async def test_a_failed_consent_read_sends_nothing(self, wa):
+        wa.yes = RuntimeError("db")
+        got = await channel.deliver(ORG, ME, kind="brief", body="b", outbox_id="x",
+                                    reach=("919800000001", True))
+        assert (got.state, got.reason) == ("failed", "read_failed") and wa.texts == []
+
+    async def test_the_members_own_act_needs_no_yes(self, wa):
+        wa.yes = False
+        got = await channel.deliver(ORG, ME, kind="brief", body="b", outbox_id="x",
+                                    reach=("919800000001", True), own_act=True)
+        assert got.state == "sent" and wa.texts == [("919800000001", "b")]
 
     async def test_an_org_off_the_channel_skips(self, wa, monkeypatch):
         got = await channel.deliver(OTHER, ME, kind="brief", body="b", outbox_id="x")
@@ -705,11 +848,24 @@ class TestTheRoutes:
         monkeypatch.setattr(get_settings(), "reach_enabled", False)
         assert self._client(ME, ORG).get("/reach/preview").status_code == 404
 
+    def test_the_brief_that_the_member_asks_for_is_an_own_act(self, world):
+        world.yes = False
+        world.cards = [card("tasks:1", "overdue")]
+        assert self._client(ME, ORG).post("/reach/brief").status_code == 200
+        (call,) = world.sent.calls
+        assert call["own_act"] is True
+
+    def test_the_preview_shows_no_interrupt_without_a_yes(self, world):
+        world.cards = [card("email:a:t1")]
+        assert self._client(ME, ORG).get("/reach/preview").json()["interrupts"]
+        world.yes = False
+        assert self._client(ME, ORG).get("/reach/preview").json()["interrupts"] is None
+
     def test_the_preview_sends_nothing(self, world, monkeypatch):
         async def linked(org, member):
             return None
 
-        monkeypatch.setattr(channel, "linked_phone", linked)
+        monkeypatch.setattr(channel, "_linked", linked)
         world.wa_id = None
         world.cards = [card("email:a:t1")]
         got = self._client(ME, ORG).get("/reach/preview")
@@ -744,6 +900,34 @@ class TestTheRoutes:
 class TestAnIncompleteRead:
     """Review of RE-1a, P2: a read with a failed provider or a failed state
     join neither plans nor logs, and the first run writes no baseline."""
+
+    async def test_the_log_names_each_source_that_failed(self, monkeypatch):
+        """WAIT-2: with no name, a long fault of one source stays unfound."""
+        from gateway.routes.shell import feed
+
+        run = SimpleNamespace(
+            cards=[], now=NOW, capped=[], partial=True,
+            joined=SimpleNamespace(ok=False, day=DAY, lowered=()),
+            sources={"tasks": "ok", "email": "failed", "crm": "absent", "chat": "ok"},
+            found={"chat": SimpleNamespace(partial=True, total=0, rows=[]),
+                   "tasks": SimpleNamespace(partial=False, total=0, rows=[])})
+
+        async def feed_cards(user, now=None):
+            return run
+
+        async def working_day(user, day):
+            return True
+
+        async def resolve(org, member):
+            return SimpleNamespace(email=member, organization_id=org)
+
+        said: list[dict] = []
+        monkeypatch.setattr(feed, "feed_cards", feed_cards)
+        monkeypatch.setattr(feed, "_working_day", working_day)
+        monkeypatch.setattr(loop, "resolve", resolve)
+        monkeypatch.setattr(loop, "_log", SimpleNamespace(info=lambda e, **kw: said.append({"event": e, **kw})))
+        assert await loop.member_pass(ORG, ME) == "incomplete"
+        assert said == [{"event": "reach.read_incomplete", "sources": ["chat", "email", "state"]}]
 
     async def test_no_baseline_from_an_incomplete_read(self, world):
         world.cards = [card("email:a:t1")]

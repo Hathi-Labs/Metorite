@@ -49,6 +49,12 @@ reaches the phone of a person. The flip is the owner's only.
 tags her. :func:`team_chats_reply_allowed` is its one reader, and it also needs
 the lists of Connect WhatsApp. It needs no ``TEAM_CHANNELS_ORGS``. The flip is
 the owner's only, because an answer reaches real people.
+
+``WHATSAPP_TEAM_NUMBER_ORGS`` (WN-10, D286, ``team_chats.md`` §7.12.8) lets the
+linked number of a company also write to its own team, and hear a linked member.
+:func:`team_number_allowed` is its one reader, and it also needs the lists of
+Connect WhatsApp. An admin must turn the number on too. The flip is the owner's
+only.
 """
 
 from __future__ import annotations
@@ -114,11 +120,43 @@ def team_chats_reply_allowed(organization_id: str | None) -> bool:
         organization_id)
 
 
+def reply_flag_set() -> bool:
+    """True when ``TEAM_CHATS_REPLY_ORGS`` names any org, so the loop has work."""
+    try:
+        from acb_common import get_settings
+
+        return bool(str(getattr(get_settings(), "team_chats_reply_orgs", "") or "").strip())
+    except Exception:  # no setting, no work
+        return False
+
+
+def team_number_allowed(organization_id: str | None) -> bool:
+    """True when ``WHATSAPP_TEAM_NUMBER_ORGS`` opens the org, and Connect WhatsApp
+    is open for it too (WN-10)."""
+    return _listed("whatsapp_team_number_orgs", organization_id) and team_chats_connect_allowed(
+        organization_id)
+
+
+def team_number_orgs() -> frozenset[str]:
+    """The org ids that the list names, for the sweep of the waiting messages.
+    ``*`` names none."""
+    from acb_common import get_settings
+
+    raw = str(getattr(get_settings(), "whatsapp_team_number_orgs", "") or "")
+    return frozenset(p.strip().lower() for p in raw.split(",") if p.strip()) - {"*"}
+
+
 def channel_open(organization_id: str | None, linked: bool) -> bool:
     """True when the org may run and send in this channel. A linked WhatsApp group
     asks ``TEAM_CHATS_REPLY_ORGS``, and each other channel asks
     ``TEAM_CHANNELS_ORGS`` (FO-71b)."""
     return (team_chats_reply_allowed if linked else team_channels_allowed)(organization_id)
+
+
+def acts_allowed(organization_id: str | None) -> bool:
+    """True when some channel of the org may be open. A park asks ``channel_open``
+    for its own channel too, and the settle does so in its SQL (FO-76)."""
+    return channel_open(organization_id, True) or channel_open(organization_id, False)
 
 
 def team_chats_day_push_allowed(organization_id: str | None) -> bool:

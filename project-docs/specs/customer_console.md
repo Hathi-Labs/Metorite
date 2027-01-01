@@ -1023,9 +1023,10 @@ is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
 **A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
 size of each tool schema and each response schema, with each `$ref` resolved.
-The cap is 1,000,000 bytes for one request. Above the cap, `POST
+The cap is 1,000,000 bytes for one request, and 50,000 objects and lists (task
+7080). One list of choices has 2,000 entries at most (task 7075). Above a cap, `POST
 /v1/chat/completions` answers 400 after the gates and before any provider
-call. The 400 names the rule and the cap, and quotes nothing from the request.
+call. The 400 names the rule and the caps, and quotes nothing from the request.
 It writes no usage row, and it gives the credit hold back.
 
 The count runs once, on a worker thread, and never on the event loop. It reads
@@ -1121,9 +1122,10 @@ automation seam bound it. `acb_common.chat_agent_label` is the one rule.
 
 **The names.** The email features are `rule_match`, `thread_status`,
 `cold_check`, `sender_pin`, `draft`, `compose_assist`, `draft_consult`,
-`reply_memory`, `voice_profile`, `digest`, `template_fill`, `rules_generate`
-and `insights_screen` (`core.EMAIL_AI_FEATURES`). The five `decide` features
-keep their names. The background jobs bind `email.automation`,
+`reply_memory`, `voice_profile`, `digest`, `template_fill`, `rules_generate`,
+`insights_screen` and `notify` (`core.EMAIL_AI_FEATURES`). The six `decide`
+features keep their names. A `notify` question that rides on another request
+counts under the name of that request. The background jobs bind `email.automation`,
 `whatsapp.automation` and `workflows.automation`. WhatsApp names
 `whatsapp.draft`, `whatsapp.group_summary` and `whatsapp.nudge`. Tasks names
 `tasks.capture_email`. Notes, Shell and the custom apps rely on the backstop.
@@ -3406,6 +3408,19 @@ Fences: `test_a_person_who_left_a_can_start_in_b`
   not available. The sign-in works again when the Console answers.
 - The Console never stops the act in the app. Each refusal is one log line. A new
   invitation sends the person again.
+- `PATCH` with `status: removed` runs `remove_member_rows` and tells the Console,
+  as `DELETE` does (task 7138).
+- A removal ends each `allow` row of `user_permission_override` and each team
+  membership (`org_group_member`). A `deny` row stays.
+- A `removed` member who comes back by `PATCH` has the role `member` only.
+  An invitation of a `removed` member ends the `allow` rows and the teams too
+  (task 7138). So the person starts with no team, as a new person does.
+- An admin who may not assign the role `member`, because of a custom role with a
+  higher rank number, gets 403 on that `PATCH`. An invitation has the same rule.
+- When a `removed` member comes back, by `PATCH` or by an invitation, the gateway
+  sends the removal first and then the invitation (task 7138). The Console accepts
+  a repeat of a removal. An invitation sends the removal only for an admin with
+  `admin:members:manage`.
 
 Turn on in this order: `SIGNIN_LANDING_ENABLED`, then
 `CUSTOMER_CONSOLE_RETURN_AS_MEMBER` (task 7134), then `MEMBER_RETURN_MIRROR_ENABLED`, then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
@@ -3416,6 +3431,32 @@ Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
 `test_a_person_who_comes_back_takes_a_seat_at_the_next_sign_in`
 (`test_customer_console_member_write.py`) and
 `test_the_report_asks_with_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
+
+**Dated 2026-12-30 (task 7300). The arm proof of an Aroh box counts a person who
+has two organizations.** `scripts/aroh_console_ai_arm.py` sorts each member of a
+named organization:
+
+- **Resolved:** the member resolves to exactly that organization, with AI.
+- **Skipped:** the member has a row in it, and also a second organization on the
+  box. The proof gives no right. The Router decides at each call, and it answers
+  409 while both organizations are open.
+- **Neither:** the proof holds the arm.
+
+The organization of the key may have a skipped member only when
+`GATEWAY_OPERATOR_ORG_ALIASES` pairs it with the Console organization of that key,
+and when at least one member resolves. With no such pair, each member must
+resolve, as before. No member
+is skipped when the organization itself may not use AI. Only the organization of
+the key can hold the arm. A demo organization that does not pass gets one
+`not-proven` line. But its members must first leave the organization of the key,
+and a failure of that step holds the arm. The `AROH-CC-AI` line
+ends with `skipped=<n>`.
+
+Fences: `test_mirror_counts_a_member_with_a_second_row_and_arms`,
+`test_mirror_needs_the_pair_to_count_a_member`,
+`test_mirror_holds_when_the_key_names_another_company`,
+`test_a_slug_org_that_does_not_pass_never_holds_the_box` and
+`test_the_router_still_refuses_a_counted_member` (`test_aroh_console_ai_arm.py`).
 
 **Dated 2026-12-29 (task 7058). The box says where the person works, and the
 Console compares.**
@@ -6904,8 +6945,8 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 - The audit row is `member.domain_join`. Its actor is the joiner, and never
   `operator`. It commits in the transaction of the write.
 - The client is `console_resolve.join_by_domain_on_console`. It returns
-  `added`, `already`, `refused` or `unavailable`, and it never raises. SGN-4c
-  is its first caller.
+  `added`, `already`, `refused` or `unavailable`, and it never raises. Its one
+  caller is `acb_auth/domain_join.tell_console` (SGN-4c).
 - The client reports `unknown_org` as `unavailable`. A sign-up during a Console
   outage reaches the Console later, so a later press can pass.
 - The Console slug and the tenant slug can differ. Only
@@ -9866,7 +9907,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a, 2b AND 3 BUILT
+### 6A.10d May this organization use AI now? (task 6836) — ALL SLICES BUILT (2026-12-29)
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9893,7 +9934,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | Slice | Caller | State |
 |---|---|---|
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
-| 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
+| 1b | The voice notes of the WhatsApp enrichment loop | Built (PR 5421), then deleted with the loop (task 6787, 2026-12-30) |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
 | 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
 | 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Built, dark behind `STT_LIFECYCLE_ORGS`. Gateway only |
@@ -9962,7 +10003,8 @@ download and no vendor call, and the note stays `pending`. A later click works.
 
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
-button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
+button (R8).
+`tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
 
 In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings and the bot captions (R8).
 `tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).

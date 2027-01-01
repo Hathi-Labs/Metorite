@@ -38,13 +38,15 @@ import {
   parsePref,
   readAndMerge,
   parseSteps,
-  putBody,
+  setupChanges,
   skip,
   noteCleared,
   withoutCleared,
+  type SetupChange,
   type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
+import { saveFeedPref, saveSetupChange } from "./feed";
 
 const step = (id: string, status: SetupStep["status"] = "open"): SetupStep => ({
   id,
@@ -191,7 +193,7 @@ describe("Hide this list (§6)", () => {
     expect(HIDE_TOAST_HELP).toMatch(/^Get started in the account menu/);
     expect(UNDO_LABEL).toBe("Undo");
     const text = code(src("GetStartedCard.tsx"));
-    expect(text.match(/toast\.show\(/g)).toHaveLength(1);
+    expect(text.match(/title: HIDE_TOAST,/g)).toHaveLength(1);
     expect(text).toMatch(/description: getStartedRowDrawn\(\) \? HIDE_TOAST_HELP : undefined,\s*action: \{ label: UNDO_LABEL/);
   });
   it("Undo clears hidden_at and keeps the rest, so the card comes back", () => {
@@ -206,22 +208,40 @@ describe("Hide this list (§6)", () => {
 describe("every way out is optimistic (§6, P3)", () => {
   it("draws before it saves, and never awaits the save", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toMatch(/const commit = useCallback\(\(next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void queue\.current\?\.push\(next\);/);
-    expect(text).not.toMatch(/await saveFeedPref/);
+    expect(text).toMatch(/const commit = useCallback\(\(from: SetupPref, next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void queue\.current\?\.push\(setupChanges\(from, next\)\);/);
+    expect(text).not.toMatch(/await saveSetupChange/);
   });
-  it("sends the whole object under the `setup` key", () => {
-    const body = putBody(skip(EMPTY_PREF, "invite_team", NOW));
-    expect(body.key).toBe("setup");
-    expect(Object.keys(body.value).sort()).toEqual(["done_seen_at", "hidden_at", "skipped"]);
+  it("sends one change of one item, and never the whole object (SH-12a)", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response("{}");
+    }));
+    const changes = setupChanges(EMPTY_PREF, skip(EMPTY_PREF, "invite_team", NOW));
+    await saveSetupChange(changes[0]);
+    expect(bodies).toEqual([
+      { key: "setup", change: { field: "skipped", item: "invite_team", value: NOW.toISOString() } },
+    ]);
+    expect(code(src("GetStartedCard.tsx"))).not.toContain("saveFeedPref");
+  });
+  it("gives one change for each field or item that moved", () => {
+    const at = NOW.toISOString();
+    const from: SetupPref = { hidden_at: at, done_seen_at: at, skipped: { know_me: at } };
+    expect(setupChanges(from, from)).toEqual([]);
+    expect(setupChanges(from, { ...from, hidden_at: null, done_seen_at: null })).toEqual([
+      { field: "hidden_at", value: null },
+      { field: "done_seen_at", value: null },
+    ]);
+    expect(setupChanges(from, { ...from, skipped: {} })).toEqual([{ field: "skipped", item: "know_me", value: null }]);
   });
   it("a failed save does not throw and does not undo the screen", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("offline");
     }));
-    const { saveFeedPref } = await import("./feed");
     await expect(saveFeedPref("setup", hide(EMPTY_PREF, NOW))).resolves.toBeNull();
+    await expect(saveSetupChange({ field: "hidden_at", value: null })).resolves.toBeNull();
     // `commit` ignores the answer, so nothing in it reverts the pref.
-    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/saveFeedPref\([^)]*\)\s*\.then/);
+    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/saveSetupChange\([^)]*\)\s*\.then/);
   });
   it("draws nothing until both reads answer, and nothing when one fails", () => {
     expect(cardView([step("connect_email")], parsePref(undefined))?.mode).toBe("steps");
@@ -266,52 +286,88 @@ describe("the flag", () => {
 });
 
 describe("the save queue", () => {
-  it("runs the saves one at a time, in order, and the last holds every choice", async () => {
+  const skipIt: SetupChange = { field: "skipped", item: "invite_team", value: NOW.toISOString() };
+  const hideIt: SetupChange = { field: "hidden_at", value: NOW.toISOString() };
+  const unhideIt: SetupChange = { field: "hidden_at", value: null };
+
+  it("runs the saves one at a time, in order, and drops none", async () => {
     const log: string[] = [];
-    const bodies: SetupPref[] = [];
+    const sent: SetupChange[] = [];
     const gates: Array<() => void> = [];
     let running = 0;
     let peak = 0;
-    const queue = createSaveQueue(async (value) => {
+    const queue = createSaveQueue(async (change) => {
       running += 1;
       peak = Math.max(peak, running);
-      bodies.push(value);
-      log.push(`start ${bodies.length}`);
+      sent.push(change);
+      log.push(`start ${sent.length}`);
       // The first save is slow. The second would be fast.
-      if (bodies.length === 1) await new Promise<void>((r) => gates.push(r));
+      if (sent.length === 1) await new Promise<void>((r) => gates.push(r));
       running -= 1;
-      log.push(`end ${bodies.length}`);
+      log.push(`end ${sent.length}`);
     });
-    const skipped = skip(EMPTY_PREF, "invite_team", NOW);
-    const hidden = hide(skipped, NOW);
-    const first = queue.push(skipped);
-    const second = queue.push(hidden);
+    const first = queue.push([skipIt]);
+    const second = queue.push([hideIt]);
     await Promise.resolve();
     // The second save has not started while the first one runs.
-    expect(bodies).toHaveLength(1);
+    expect(sent).toHaveLength(1);
     gates[0]();
     await Promise.all([first, second]);
     expect(peak).toBe(1);
     expect(log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
-    // Each save sends the latest state at the time it starts.
-    expect(bodies[1].hidden_at).toBe(NOW.toISOString());
-    expect(bodies[1].skipped).toEqual({ invite_team: NOW.toISOString() });
-    expect(bodies.at(-1)).toEqual(hidden);
+    expect(sent).toEqual([skipIt, hideIt]);
   });
-  it("goes on after a failed save, and throws nothing", async () => {
-    const seen: SetupPref[] = [];
-    const queue = createSaveQueue(async (value) => {
-      seen.push(value);
-      if (seen.length === 1) throw new Error("offline");
+  it("sends every change of one push", async () => {
+    const sent: SetupChange[] = [];
+    await createSaveQueue(async (c) => void sent.push(c)).push([skipIt, hideIt]);
+    expect(sent).toEqual([skipIt, hideIt]);
+  });
+  it("goes on after a failed save, and sends it again with the next push", async () => {
+    const sent: SetupChange[] = [];
+    const queue = createSaveQueue(async (change) => {
+      sent.push(change);
+      if (sent.length === 1) throw new Error("offline");
+      return {};
     });
-    await expect(queue.push(skip(EMPTY_PREF, "invite_team", NOW))).resolves.toBeUndefined();
-    await queue.push(hide(EMPTY_PREF, NOW));
-    expect(seen).toHaveLength(2);
+    await expect(queue.push([skipIt])).resolves.toBeUndefined();
+    await queue.push([hideIt]);
+    expect(sent).toEqual([skipIt, skipIt, hideIt]);
+    await queue.push([]);
+    expect(sent).toHaveLength(3);
+  });
+  it("a newer change of a field replaces the failed one", async () => {
+    const sent: SetupChange[] = [];
+    const queue = createSaveQueue(async (change) => {
+      sent.push(change);
+      return sent.length === 1 ? null : {};
+    });
+    await queue.push([hideIt]);
+    await queue.push([unhideIt]);
+    expect(sent).toEqual([hideIt, unhideIt]);
+  });
+  it("sends a change that the server did not take again with the next push", async () => {
+    const other = { field: "done_seen_at", value: null } as const;
+    const sent: unknown[] = [];
+    // `saveSetupChange` answers null for a failed save, and never throws.
+    const queue = createSaveQueue(async (change) => {
+      sent.push(change);
+      return sent.length === 1 ? null : {};
+    });
+    await queue.push([hideIt]);
+    await queue.push([other]);
+    await queue.push([]);
+    expect(sent).toEqual([hideIt, hideIt, other]);
+  });
+  it("saves the Undo of a hide, so the list also comes back after a reload", () => {
+    const text = code(src("GetStartedCard.tsx"));
+    const undo = text.slice(text.indexOf("const undoHide"), text.indexOf("const hideList"));
+    expect(undo).toMatch(/const next = unhide\(from\);[\s\S]*commit\(from, next\);/);
   });
   it("is the only path of a save in the card", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toContain("queue.current?.push(next)");
-    expect(text.match(/saveFeedPref\(/g)).toHaveLength(1);
+    expect(text).toContain("queue.current?.push(setupChanges(from, next))");
+    expect(text.match(/createSaveQueue\(saveSetupChange\)/g)).toHaveLength(1);
+    expect(text).not.toMatch(/saveSetupChange\(/);
     expect(text).toContain("setUpWritten.current");
   });
 });
@@ -350,7 +406,7 @@ describe("two tabs: the merge of a fresh read", () => {
     // The read starts. The server will say hidden_at is T1.
     const run = readAndMerge(q, () => new Promise((r) => (answer = r)), (remote) => applied.push(remote));
     // The member clicks Undo, and the save ends before the older read answers.
-    await q.push(unhide(hide(EMPTY_PREF, NOW)));
+    await q.push(setupChanges(hide(EMPTY_PREF, NOW), EMPTY_PREF));
     expect(q.idle()).toBe(true);
     answer(hide(EMPTY_PREF, NOW));
     await run;
@@ -360,7 +416,7 @@ describe("two tabs: the merge of a fresh read", () => {
     let release: () => void = () => {};
     const q = createSaveQueue(() => new Promise<void>((r) => (release = r)));
     const applied: SetupPref[] = [];
-    const save = q.push(EMPTY_PREF);
+    const save = q.push([{ field: "hidden_at", value: null }]);
     await Promise.resolve();
     let answer: (v: SetupPref | null) => void = () => {};
     const run = readAndMerge(q, () => new Promise((r) => (answer = r)), (r) => applied.push(r));
@@ -406,7 +462,7 @@ describe("two tabs: the merge of a fresh read", () => {
     let release: () => void = () => {};
     const q = createSaveQueue(() => new Promise<void>((r) => (release = r)));
     expect(q.idle()).toBe(true);
-    const p = q.push(EMPTY_PREF);
+    const p = q.push([{ field: "hidden_at", value: null }]);
     expect(q.idle()).toBe(false);
     await Promise.resolve();
     release();

@@ -48,7 +48,7 @@ import dataclasses
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from acb_skills.team_channel import channel_refusal, pin_channel_run
 from acb_skills.tool_guard import RefuseTools, WithholdTools, tool_name
@@ -67,6 +67,9 @@ from gateway.team_channels.store import (
     normalise_address,
     resolve_channel,
 )
+
+if TYPE_CHECKING:
+    from gateway.team_channels.acts import ParkedAct
 
 #: The ONE named list (limit (c)). Each tool returns rows, and each row is
 #: one record with its id. ``read_earlier_group_messages`` joins by D250: it
@@ -116,6 +119,8 @@ CHANNEL_WRITE_TOOLS: dict[str, str] = {
 #: What the write tool tells the model when it parks the write.
 PARKED_TEXT = ("The task waits for the asker. It is a card in their My Day, and "
                "nothing is made until they answer Yes there.")
+#: The most cards of one run. Each one adds a line to the answer in the group.
+MAX_PARKED = 5
 #: What the write tool tells the model when it parks nothing.
 NOT_PARKED_TEXT = "No task can be asked for here. Nothing was made."
 
@@ -237,9 +242,17 @@ class ChannelRun:
     pin: ChannelPin
     history: tuple[str, ...] = ()
     asker: str | None = None
+    #: The address that named *asker*, as (kind, address). The send check reads its
+    #: member again. Only :func:`open_tag_run` sets it.
+    asked_as: tuple[str, str] | None = None
     #: The claim of ``answers.claim`` for the one answer of this run in a linked
     #: WhatsApp group. Only ``routes/team_chats/answer.py`` sets it.
     answer: str | None = None
+    #: Each act that this run parked. ``send_check`` adds one line for each to the
+    #: answer in a linked group (FO-76). Only :func:`create_task_for_asker` adds one.
+    parked: list[ParkedAct] = field(default_factory=list)
+    #: The places of ``parked`` that are taken, also by a call that still runs.
+    parking: int = 0
     write_tools: Mapping[str, Callable[..., Awaitable[str]]] = field(default_factory=dict)
 
     @property
@@ -253,7 +266,7 @@ class ChannelRun:
             yield pin
 
 
-async def _is_open(db: Any, channel: TeamChannel) -> bool:
+async def is_open(db: Any, channel: TeamChannel) -> bool:
     """True when a run may open in *channel*. A WhatsApp group opens none when its
     link ended, or while its admin has the answers of Mira off."""
     linked = await wa_link.is_linked(db, channel)
@@ -266,7 +279,7 @@ async def open_channel_run(db: Any, channel_id: Any, reader: str) -> ChannelRun 
     """Open a run of *channel_id* in the bound org, as *reader*. None when
     the channel does not resolve, or while the flag does not hold the org."""
     channel = await resolve_channel(db, channel_id)
-    if channel is None or not await _is_open(db, channel):
+    if channel is None or not await is_open(db, channel):
         return None
     scope = await channel_read_scope(db, channel.id, reader)
     return ChannelRun(
@@ -305,7 +318,7 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     read in the caller's session, so FO-43c adds none.
     """
     channel = await resolve_channel(db, channel_id)
-    if channel is None or not await _is_open(db, channel):
+    if channel is None or not await is_open(db, channel):
         return None
     try:
         stored = normalise_address(address_kind, address)
@@ -326,7 +339,7 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     run = await open_channel_run(db, channel.id, member)
     if run is None or run.scope.paused:
         return None
-    tagged = dataclasses.replace(run, asker=member)
+    tagged = dataclasses.replace(run, asker=member, asked_as=(address_kind, stored))
     tagged.write_tools = bind_write_tools(tagged)
     return tagged
 
@@ -393,10 +406,19 @@ async def create_task_for_asker(db: Any, *, run: ChannelRun, title: Any,
     from gateway.routes.projects.decisions import DecisionRefused
     from gateway.team_channels.acts import ActRefused, park_act
 
-    if not write_tool_admitted(run, "create_task_for_asker"):
+    if run.parking >= MAX_PARKED or not write_tool_admitted(run, "create_task_for_asker"):
         return NOT_PARKED_TEXT
+    # Before the first await: one step of the model can call this several times.
+    run.parking += 1
+    parked = None
     try:
         parked = await park_act(db, run, title=title, description=description)
     except (ActRefused, DecisionRefused):
         return NOT_PARKED_TEXT
-    return NOT_PARKED_TEXT if parked is None else PARKED_TEXT
+    finally:
+        if parked is None:
+            run.parking -= 1
+    if parked is None:
+        return NOT_PARKED_TEXT
+    run.parked.append(parked)
+    return PARKED_TEXT

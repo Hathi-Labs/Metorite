@@ -139,7 +139,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from itertools import islice
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_common import get_logger
 from acb_common.studio_manifest import MCP_TOOL_NAME, parse_uses
@@ -1555,10 +1555,35 @@ def _may_use(may_use: Callable[[str], bool] | None, server: str) -> bool:
 member_may_use = _may_use
 
 
+class ReadPin(NamedTuple):
+    """The org account that an admin approved for one app version (CONN-1): the
+    id of the connection row and its ``consent_id`` at the approval."""
+
+    connection_id: str
+    consent_id: str
+
+
+def _check_pin(row: Any, pin: ReadPin | None) -> None:
+    """Raise :data:`LIVE_CHANGED` unless *row* is the account of *pin* (CONN-1).
+
+    A server is found by its NAME, and a name can move to another server. So a
+    read of a published app names the account too. An empty id on either side
+    never matches (fail closed). With no *pin* (the preview of the owner's own
+    draft, I11a), it checks nothing."""
+    if pin is None:
+        return
+    held = (str(getattr(row, "connection_id", "") or ""),
+            str(getattr(row, "consent_id", "") or ""))
+    if not all(held) or held != (str(pin.connection_id or ""), str(pin.consent_id or "")):
+        raise LiveRefused(LIVE_CHANGED)
+
+
 async def call_read_tool(org: str, member: str, server: str, tool: str, args: dict[str, Any], *,
                          may_use: Callable[[str], bool],
-                         lister: Lister | None = None, caller: Caller | None = None) -> LiveRead:
-    """The live read of ONE class A tool for a preview of the door (I11a).
+                         lister: Lister | None = None, caller: Caller | None = None,
+                         pin: ReadPin | None = None) -> LiveRead:
+    """The live read of ONE class A tool for a preview of the door (I11a), or
+    for an installed app (CONN-1), which gives the *pin* of its account.
 
     *org* and *member* come from the session of the caller, never from
     request input (R5). The order:
@@ -1569,7 +1594,10 @@ async def call_read_tool(org: str, member: str, server: str, tool: str, args: di
     1. The server is a connected server of *org* (``enabled_meta``), and its
        ``agent_scope`` holds ``*``. A server that the admin gave to no agent,
        or to named agents only, is :data:`LIVE_NO_SCOPE`: a preview is no
-       agent, so it fails closed.
+       agent, so it fails closed. CONN-1: with a *pin*, the row must be the
+       approved account (:func:`_check_pin`, else :data:`LIVE_CHANGED`), before
+       the cache. The row that gives the credential must be it too, before
+       each network step.
     1a. B1b-3: the approvals of *org* (one query). A tool with no approval
        is :data:`LIVE_TOOL_CHANGED` before any network step, and so is a
        failed read.
@@ -1601,6 +1629,7 @@ async def call_read_tool(org: str, member: str, server: str, tool: str, args: di
         raise LiveRefused(LIVE_NO_SERVER)
     if not _scope_open(meta):
         raise LiveRefused(LIVE_NO_SCOPE)
+    _check_pin(meta, pin)
     approved = await _approvals_or_none(org)
     if approved is None or (server, tool) not in approved:
         raise LiveRefused(LIVE_TOOL_CHANGED)
@@ -1613,14 +1642,16 @@ async def call_read_tool(org: str, member: str, server: str, tool: str, args: di
             _take_live_slot(org)
             held.append(org)
             try:
-                loaded.append(await _stored(org, server))
+                stored = await _stored(org, server)
             except ServerNotFound:
                 raise LiveRefused(LIVE_NO_SERVER) from None
+            _check_pin(stored, pin)
+            loaded.append(stored)
         return loaded[0]
 
     try:
         return await _live(org, member, server, tool, args, meta, _load, lister, caller,
-                           approved)
+                           approved, pin)
     finally:
         for slot in held:
             _free_live_slot(slot)
@@ -1629,13 +1660,16 @@ async def call_read_tool(org: str, member: str, server: str, tool: str, args: di
 async def _live(org: str, member: str, server: str, tool: str, args: dict[str, Any], meta: Any,
                 _load: Callable[[], Awaitable[Any]], lister: Lister | None,
                 caller: Caller | None,
-                approved: Mapping[tuple[str, str], str] | None) -> LiveRead:
-    """Steps 2 to 5 of :func:`call_read_tool`."""
+                approved: Mapping[tuple[str, str], str] | None,
+                pin: ReadPin | None = None) -> LiveRead:
+    """Steps 2 to 5 of :func:`call_read_tool`. The key of the answer holds the
+    *pin* too, so an answer of the old account never serves the new one."""
     listed = await fresh_tool_list(org, meta, _load, lister=lister)
     _class_a_item(listed, meta, tool, approved)
     identity = _identity(meta)
     parts = ("answer", _member_part(member), server, tool,
-             _input_part(_answer_identity(meta), args))
+             _input_part(_answer_identity(meta) if pin is None
+                         else ":".join((_answer_identity(meta), *pin)), args))
     try:
         client = _redis()
         with _scope(org):

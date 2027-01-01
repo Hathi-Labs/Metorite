@@ -7,7 +7,7 @@
 //
 // Pure and framework-free, so `stoppedAgents.test.ts` holds every rule.
 
-import { STEP_WORDS, type StepLeft, placeStepLeft } from "@/app/integrations/lib/runAgents";
+import { FOLDER_NOTE, STEP_WORDS, type StepLeft, placeStepLeft } from "@/app/integrations/lib/runAgents";
 
 import type { BlockPlace } from "./agentBlock";
 import { BLOCK_COPY } from "./agentBlockCopy";
@@ -233,16 +233,18 @@ export const SILENT_COPY = {
   /** The new session holds no answer of its own, so the same press is not there a second time. */
   once: "If the next machine goes silent too, you cannot start again here. Release the task, then ask an agent again.",
   waits: BLOCK_COPY.waitsForMachine,
-  left: (name: string, left: StepLeft) => `${name} is not ready. One step is left: ${STEP_WORDS[left]?.step}.`,
+  left: (name: string, left: StepLeft) => BLOCK_COPY.stepLeft(name, STEP_WORDS[left]?.step),
   /** The server refuses a machine with no folder, so the button waits for one. The card reads the machines each minute. */
   folderFirst: "Use this command there. After that, you can start again here in about a minute.",
-  folderNote: "Put your own folder and a short name in place of the examples.",
+  folderNote: FOLDER_NOTE,
+  /** The machine also reports no folder while its new agents are turned off. */
+  folderThere: "If the machine has a folder already, it takes no new agents now. To allow them, use this command there:",
   orOther: "You can also pick another machine.",
   /** A missing or signed-out CLI. The limit is the one of the server (`ORDER_TTL_HOURS`). */
-  afterStep: "The agent starts after that step. If that takes more than 24 hours, it does not start.",
+  afterStep: BLOCK_COPY.afterStep,
   /** The row of a machine, in place of "Starts right away". */
   notReady: "Not ready",
-  mayNotStart: "Might not be able to start an agent",
+  mayNotStart: "Might not start",
   /** The pill in the header of the task. */
   pill: "Machine is silent",
   noMachine: "No machine can start an agent now. Turn one on first.",

@@ -38,21 +38,27 @@ import functools
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 from acb_auth import AgentScope, UserContext, get_current_user, require_feature_router
-from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
+from acb_auth.actor_via import (
+    DISPATCH_VIA_PATTERN,  # noqa: F401 - a re-export
+    DISPATCH_VIA_PREFIX,
+    actor_stamp,
+)
+from acb_auth.agent_oauth import ACTOR_VIA_PATTERN  # noqa: F401 - a re-export
 from acb_auth.permissions import normalize_grant_subject
 from acb_common import get_logger, get_settings
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL as _ARCHIVED_PROJECT_REFUSAL
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from gateway.db import ACTOR_VIA
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
-from gateway.routes.projects.flags import project_members_allowed
+from gateway.routes.projects.flags import plan_view_allowed, project_members_allowed
 
 # The shared seam (BO-10 → MT-1c/H2). `_tenant_session` IS
 # `acb_common.db.tenant_session`, aliased per-package for the same reason
@@ -69,36 +75,24 @@ from sqlalchemy import text
 
 _log = get_logger("gateway.projects")
 
-#: D-PM-36 (`specs/projects_ai_chat.md` §6) — THROUGH WHAT the member acted.
-#:
-#: A chat write is the member's own write: `created_by` stays their address,
-#: so authorship rules (comment edit, revert) keep working. What the timeline
-#: could not say was that the assistant prepared it. The skill sends
-#: ``X-Actor-Via: chat:projects-assistant`` on every call, the dependency
-#: below binds it for the request, and :func:`record_activity` copies it into
-#: ``meta.via``. One header, one field, no new column and no new actor shape.
-#:
-#: The value is bounded by :data:`ACTOR_VIA_PATTERN` so a header cannot put a
-#: sentence into a JSONB column the timeline renders. An absent or malformed
-#: header binds ``""``, which stamps nothing — the human path is unchanged.
-#: The pattern lives in ``acb_auth.agent_oauth`` (WS-55 EA-3a), because branch
-#: 0 of the auth dependency checks the ``mcp:`` stamp with it. One copy.
-ACTOR_VIA: ContextVar[str] = ContextVar("projects_actor_via", default="")
-
-#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The via of a
-#: call of a dispatched run: ``dispatch:<agent>``. Only
-#: :func:`capture_actor_via` binds it, from ``UserContext.run_agent``. A
-#: header cannot bind it, because the agent comes from the user and not from
-#: ``X-Actor-Via``. :func:`record_activity` then puts the agent in
-#: ``created_by`` and the member in ``meta.on_behalf_of``.
-DISPATCH_VIA_PREFIX = "dispatch:"
-
-#: The one shape of a dispatch via: the prefix and a name of
-#: ``acb_common.settings.RUN_AGENT_PATTERN`` (64 characters at most). It is
-#: wider than :data:`ACTOR_VIA_PATTERN` for this prefix only, because a
-#: registry name of 64 characters must fit. Only :func:`capture_actor_via`
-#: binds it, from ``UserContext.run_agent``, and never from a header.
-DISPATCH_VIA_PATTERN = re.compile(r"dispatch:[a-z0-9][a-z0-9._-]{0,63}")
+# D-PM-36 (`specs/projects_ai_chat.md` §6) — THROUGH WHAT the member acted.
+#
+# A chat write is the member's own write: `created_by` stays their address,
+# so authorship rules (comment edit, revert) keep working. What the timeline
+# could not say was that the assistant prepared it. The skill sends
+# ``X-Actor-Via: chat:projects-assistant`` on every call, the dependency
+# below binds it for the request, and :func:`record_activity` copies it into
+# ``meta.via``. One header, one field, no new column and no new actor shape.
+#
+# The value is bounded by :data:`ACTOR_VIA_PATTERN` so a header cannot put a
+# sentence into a JSONB column the timeline renders. An absent or malformed
+# header binds ``""``, which stamps nothing — the human path is unchanged.
+# The pattern lives in ``acb_auth.agent_oauth`` (WS-55 EA-3a), because branch
+# 0 of the auth dependency checks the ``mcp:`` stamp with it. One copy.
+#
+# LOG-2 (§3.8a.4): the variable lives in ``acb_common.db`` now, so each session
+# can send it, and the rule of the value is ``acb_auth.actor_via``. The auth
+# dependency binds it for every route. This module re-exports the names.
 
 
 async def capture_actor_via(
@@ -111,40 +105,18 @@ async def capture_actor_via(
     refuses: a bad value is dropped, because provenance is a courtesy on the
     row, not a gate on the act.
 
-    SBX-3a (``agent_sandbox.md`` §12.5 decision 5): a request of the sandbox
-    door (``user.sandbox`` set) binds ``user.sandbox.stamp``, the stamp of
-    its ticket, and ignores the header. The door refuses an ``X-Actor-Via``
-    header anyway. ``get_current_user`` is the cached dependency of the
-    request, so the identity step runs once.
+    The rule is :func:`acb_auth.actor_via.actor_stamp`: a sandbox call and a
+    dispatched run ignore the header. ``get_current_user`` already bound the
+    same value (LOG-2). It is the cached dependency of the request, so the
+    identity step runs once. This dependency stays, because a test that
+    replaces ``get_current_user`` still needs the stamp.
 
     ⚠️ ``async``, and that is load-bearing. Starlette runs a SYNC dependency
     in a threadpool with a COPY of the request context, so a ContextVar set
     there never reaches the async handler. Measured 2026-09-22 by the fence
     in ``test_projects_actor_via.py``: the sync form bound nothing.
     """
-    sandbox = getattr(user, "sandbox", None)
-    if sandbox is not None:
-        stamp = sandbox.stamp
-        ACTOR_VIA.set(stamp if ACTOR_VIA_PATTERN.fullmatch(stamp) else "")
-        return
-    # H-444 gap 5 (D-PM-9): a call of a dispatched run binds
-    # ``dispatch:<agent>`` and ignores the header, by the sandbox rule above.
-    # Only branch 1a sets ``run_agent``, after the internal bearer checked.
-    agent = getattr(user, "run_agent", None)
-    if isinstance(agent, str) and agent:
-        stamp = f"{DISPATCH_VIA_PREFIX}{agent}"
-        if DISPATCH_VIA_PATTERN.fullmatch(stamp):
-            ACTOR_VIA.set(stamp)
-        else:
-            _log.warning("projects.dispatch_via_refused", agent=agent[:80])
-            ACTOR_VIA.set("")
-        return
-    value = x_actor_via.strip().lower() if isinstance(x_actor_via, str) else ""
-    # Only ``run_agent`` binds a dispatch via. A header that says one is
-    # forged, and it would move ``created_by`` to the agent. Drop it.
-    if value.startswith(DISPATCH_VIA_PREFIX):
-        value = ""
-    ACTOR_VIA.set(value if ACTOR_VIA_PATTERN.match(value) else "")
+    ACTOR_VIA.set(actor_stamp(user, x_actor_via))
 
 
 router = APIRouter(
@@ -176,6 +148,11 @@ PROJECT_STATUSES: tuple[str, ...] = (
 #: values are not renamed, because R6 forbids renaming in place and `active` is
 #: the DEFAULT on every existing row).
 RUN_STATES: tuple[str, ...] = ("queued", "active", "on_hold", "stopped", "done")
+
+#: The run states of a finished project (§9.8.5). Its open tasks leave each
+#: member's lists: :func:`on_lists_clause`.
+FINISHED_STATES: tuple[str, ...] = ("done", "stopped")
+_FINISHED_LITERAL = ", ".join(f"'{s}'" for s in FINISHED_STATES)
 
 #: The ONE run state in which a project's automation may act on its own.
 #:
@@ -2773,17 +2750,146 @@ WHERE parent_project_id IS NOT NULL
 
 #: The projects that are finished: the run state is done or stopped, on the
 #: project or on a parent (D-PM-25). They still take a task.
-_FINISHED_SQL = """
+_VIS_ORG = "CAST(:vis_org AS uuid)"
+
+#: The tenant of the session, for a reader that binds no ``:vis_org``. An
+#: unbound session reads NULL, and then the read of the tasks is empty too.
+SESSION_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+
+def _finished_sql(org: str) -> str:
+    """*org* is one of the two constants above, never a value of a request."""
+    return f"""
 WITH RECURSIVE finished AS (
     SELECT id FROM pm_projects
-    WHERE organization_id = CAST(:vis_org AS uuid) AND status IN ('done', 'stopped')
+    WHERE organization_id = {org} AND status IN ({_FINISHED_LITERAL})
     UNION
     SELECT c.id FROM pm_projects c
     JOIN finished f ON c.parent_project_id = f.id
-    WHERE c.organization_id = CAST(:vis_org AS uuid)
+    WHERE c.organization_id = {org}
 )
 SELECT id FROM finished
 """
+
+
+_FINISHED_SQL = _finished_sql(_VIS_ORG)
+
+_CLOSING_LITERAL = ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
+
+
+def on_lists_clause(alias: str = "t", *, org: str = _VIS_ORG) -> str:
+    """The task ``alias`` belongs on a member's list, as far as its project goes.
+
+    THE one clause of ``project_management_app.md`` §9.8.5 (owner ruling,
+    2026-12-29). When the project of a task, or a project above it, is done or
+    stopped, the OPEN task leaves each member's lists. A finished task stays,
+    so the Done view keeps its history. Nothing is written on the task
+    (D-PM-26, D-PM-32), so a reopened project gives each task back.
+
+    A reader of "my work" composes it. These readers do not:
+
+    * the board, the list and the reports of a project;
+    * the read of one task, which must answer for a link;
+    * the archive view.
+
+    The set form of :data:`_FINISHED_SQL`, and not a walk for each task: the
+    set is read one time for the query. ``pm_projects.id`` is never NULL, so
+    ``NOT IN`` is safe. The clause needs no join, and it binds ``:vis_org``.
+    A reader with no such bind passes ``org=SESSION_ORG``.
+    An unknown category reads as open.
+
+    Fence: ``tests/unit/test_finished_project_lists_r8.py``.
+    """
+    return (
+        f"({alias}.project_id NOT IN ({_finished_sql(org)})"
+        f" OR EXISTS (SELECT 1 FROM pm_task_statuses fs"
+        f" WHERE fs.id = {alias}.status_id AND fs.category IN ({_CLOSING_LITERAL})))"
+    )
+
+
+async def open_tasks_leaving(db: Any, vis: Visibility, project_id: str) -> int:
+    """How many open tasks leave the lists when *project_id* is finished.
+
+    Read BEFORE the write of the run state. It counts the subtree, and only
+    the tasks that this member can see. It says nothing of a hidden task. A
+    task that is off the lists already does not count: it is archived, or its
+    project is archived or finished, or it is parked in triage.
+    """
+    row = (await db.execute(
+        text(
+            "WITH RECURSIVE sub AS ("
+            " SELECT id, archived_at FROM pm_projects"
+            "  WHERE id = CAST(:finish_id AS uuid)"
+            "    AND organization_id = CAST(:vis_org AS uuid)"
+            " UNION"
+            " SELECT c.id, c.archived_at FROM pm_projects c"
+            "  JOIN sub ON c.parent_project_id = sub.id"
+            "  WHERE c.organization_id = CAST(:vis_org AS uuid))"
+            " SELECT count(*) AS n FROM pm_tasks t"
+            "  JOIN sub ON sub.id = t.project_id AND sub.archived_at IS NULL"
+            "  JOIN pm_task_statuses s ON s.id = t.status_id"
+            f" WHERE t.archived_at IS NULL AND s.category NOT IN ({_CLOSING_LITERAL})"
+            f"   AND t.project_id NOT IN ({_FINISHED_SQL})"
+            f"   AND {task_visibility_clause(vis)}"
+            f"   AND {triage_exclusion_clause()}"
+        ),
+        {**vis.params, "finish_id": str(project_id)},
+    )).fetchone()
+    return int(getattr(row, "n", 0) or 0) if row is not None else 0
+
+
+async def finished_home(
+    db: Any, vis: Visibility, task_ids: Iterable[str],
+) -> dict[str, Any] | None:
+    """The finished project that keeps a new or a moved task off the lists.
+
+    ``None`` when no project on the path is done or stopped, or when each of
+    *task_ids* is itself finished. All of them are in one project. Else
+    ``{name, state, reopen}``. ``name`` is the nearest finished project, and
+    ``reopen`` holds the id of each finished project on the path.
+
+    ⚠️ **A hidden project is never named.** A member can hold a grant on a
+    project and none on its parent. When one finished project of the path is
+    hidden, ``reopen`` is empty, because this member cannot bring the task
+    back. When the NEAREST one is hidden, ``state`` is None, and ``name`` is
+    the task's own project (None when that one is hidden too). That project is
+    not finished itself, so the answer must not say that it is. This tells one
+    bit, as ``company_task_homes`` does.
+    """
+    ids = [str(i) for i in task_ids]
+    if not ids:
+        return None
+    rows = (await db.execute(
+        text(
+            "WITH RECURSIVE up AS ("
+            " SELECT p.id, p.name, p.status, p.parent_project_id, 0 AS depth"
+            "   FROM pm_projects p"
+            "  WHERE p.organization_id = CAST(:vis_org AS uuid)"
+            "    AND p.id = (SELECT t.project_id FROM pm_tasks t"
+            "      JOIN pm_task_statuses s ON s.id = t.status_id"
+            "     WHERE t.id = ANY(CAST(:home_tasks AS uuid[]))"
+            "       AND t.organization_id = CAST(:vis_org AS uuid)"
+            f"       AND s.category NOT IN ({_CLOSING_LITERAL}) LIMIT 1)"
+            " UNION ALL"
+            " SELECT q.id, q.name, q.status, q.parent_project_id, up.depth + 1"
+            "   FROM pm_projects q JOIN up ON q.id = up.parent_project_id"
+            "  WHERE q.organization_id = CAST(:vis_org AS uuid)"
+            f"    AND up.depth < {MAX_DEPTH})"
+            " SELECT id::text AS id, name, depth, status,"
+            f"  status IN ({_FINISHED_LITERAL}) AS finished,"
+            f"  {vis.project_clause('up.id')} AS seen"
+            " FROM up ORDER BY depth"
+        ),
+        {**vis.params, "home_tasks": ids},
+    )).fetchall()
+    closed = [r for r in rows if getattr(r, "finished", False)]
+    if not closed:
+        return None
+    near, own = closed[0], rows[0]
+    if near.seen:
+        return {"name": near.name, "state": near.status,
+                "reopen": [r.id for r in closed] if all(r.seen for r in closed) else []}
+    return {"name": own.name if own.seen else None, "state": None, "reopen": []}
 
 
 def company_home_clause(vis: Visibility, column: str = "id") -> str:
@@ -4122,6 +4228,74 @@ def is_epic_type(row: Any) -> bool:
     )
 
 
+#: WS-39 EM-6 (``project_management_app.md`` §13.10.4). The word that a person
+#: reads for the system type "Epic" where ``PROJECTS_PLAN_VIEW_ORGS`` is on.
+MILESTONE_LABEL = "Milestone"
+
+
+def type_label(row: Any, organization_id: str | None) -> str:
+    """The word that a person reads for this ``pm_task_types`` row. THE one
+    place that decides it (EM-6, rule 3).
+
+    "Milestone" for the system type "Epic" while the plan flag holds the org.
+    The stored name in each other case, so a team's own top-level type keeps
+    its name, and the flag off changes nothing. The stored name never changes:
+    :func:`is_epic_type` and the SQL of the filters read it.
+    """
+    name = str(getattr(row, "name", "") or "")
+    if (
+        bool(getattr(row, "is_system", False))
+        and name == EPIC_TYPE_NAME
+        and plan_view_allowed(organization_id)
+    ):
+        return MILESTONE_LABEL
+    return name
+
+
+def type_wire(row: Any, organization_id: str | None) -> dict[str, Any]:
+    """One type row as a route sends it, with ``label`` beside ``name``."""
+    return {**row_to_dict(row, TypeModel), "label": type_label(row, organization_id)}
+
+
+#: The seeded system type, for the word of a text that names no row.
+_SYSTEM_EPIC = SimpleNamespace(name=EPIC_TYPE_NAME, is_system=True)
+_EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
+
+
+def is_system_label(name: str, organization_id: str | None) -> bool:
+    """True when *name* is the word of the system type "Epic" in this org, and
+    not its stored name: "Milestone" while the flag is on. The case and the
+    outer spaces do not count. The filter by type name and the check of a new
+    type name both ask it (EM-6)."""
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    return word != EPIC_TYPE_NAME and name.strip().lower() == word.lower()
+
+
+def epic_words(sentence: str, organization_id: str | None) -> str:
+    """*sentence*, a fixed text that says "epic", in the word of
+    :func:`type_label` (EM-6, rule 5). The flag off returns it as it is.
+
+    Give it a text of the code only, never a text that a person wrote.
+    ``agent_edge.tools.milestone_words`` is the pinned copy of the edge, which
+    maps both forms.
+    """
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    if word == EPIC_TYPE_NAME:
+        return sentence
+
+    def said(match: re.Match[str]) -> str:
+        article, noun, plural = match.groups()
+        lead = f"{article[0]} " if article else ""
+        return lead + (word if noun[0].isupper() else word.lower()) + plural
+
+    return _EPIC_WORD.sub(said, sentence)
+
+
+#: The 422 of the parent rule. ``agent_edge.tools.EPIC_PARENT_DETAIL`` is the
+#: edge's pinned copy.
+EPIC_PARENT_DETAIL = "An Epic cannot have a parent task; it is the top level."
+
+
 async def assert_epic_has_no_parent(
     db: Any, type_id: str | None, parent_task_id: str | None,
 ) -> None:
@@ -4138,7 +4312,8 @@ async def assert_epic_has_no_parent(
     if is_epic_type(row):
         raise HTTPException(
             status_code=422,
-            detail="An Epic cannot have a parent task; it is the top level.",
+            detail=epic_words(
+                EPIC_PARENT_DETAIL, getattr(row, "organization_id", None)),
         )
 
 
@@ -4207,7 +4382,8 @@ async def assert_goal_link(
     type_row = await load_row(db, "pm_task_types", str(type_id)) if type_id else None
     if type_row is None or not is_epic_type(type_row):
         raise HTTPException(
-            status_code=422, detail="Only an Epic can have a Goal.",
+            status_code=422,
+            detail=epic_words("Only an Epic can have a Goal.", vis.organization_id),
         )
     goal = await load_visible_task(db, vis, str(goal_task_id))
     goal_type = (
@@ -4291,7 +4467,8 @@ async def _refuse_goal_links(
         noun = "epic links" if count == 1 else "epics link"
         raise HTTPException(
             status_code=409,
-            detail=f"{count} {noun} to this Goal, so unlink them first.",
+            detail=epic_words(
+                f"{count} {noun} to this Goal, so unlink them first.", organization_id),
         )
 
 
@@ -4389,15 +4566,19 @@ async def task_is_epic(db: Any, type_id: Any) -> bool:
     return row is not None and is_epic_type(row)
 
 
-async def assert_task_is_epic(db: Any, type_id: Any) -> None:
+async def assert_task_is_epic(
+    db: Any, type_id: Any, organization_id: str | None = None,
+) -> None:
     """Refuse an epic contract on a task that is not an epic, with 422.
 
     The twin of :func:`assert_epic_has_no_parent`. A READ of a task that is
     not an epic gives ``epic_contract: null`` and never this refusal. A task
     whose type stops being an epic keeps its row, and the reads ignore it.
+    *organization_id* is the bound tenant, for the word (:func:`epic_words`).
     """
     if not await task_is_epic(db, type_id):
-        raise HTTPException(status_code=422, detail=NOT_EPIC_DETAIL)
+        raise HTTPException(
+            status_code=422, detail=epic_words(NOT_EPIC_DETAIL, organization_id))
 
 
 async def next_task_number(db: Any, root_id: str) -> int:
@@ -4915,6 +5096,10 @@ async def touch_task(db: Any, *task_ids: Any) -> None:
     satellite write and this bump land on the same instant inside one request,
     so a client cannot receive the parent row stamped before the child change
     that caused it.
+
+    A row that this transaction already stamped is skipped (LOG-4, task 7216). It
+    holds ``now()``, so a second write changes nothing. In a bulk edit of 500
+    tasks, those writes took a fifth of the request.
     """
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
@@ -4922,7 +5107,8 @@ async def touch_task(db: Any, *task_ids: Any) -> None:
     await db.execute(
         text(
             "UPDATE pm_tasks SET updated_at = now() "
-            "WHERE id = ANY(CAST(:touch_ids AS uuid[]))"
+            "WHERE id = ANY(CAST(:touch_ids AS uuid[])) "
+            "AND updated_at IS DISTINCT FROM now()"
         ),
         {"touch_ids": ids},
     )
@@ -5172,6 +5358,38 @@ async def resolve_fk_labels(db: Any, changes: list[dict]) -> list[dict]:
             "new_label": await _label_of(db, table, column, new_id),
         })
     return out
+
+
+async def word_type_changes(
+    db: Any, activities: list[dict], organization_id: str | None,
+) -> None:
+    """EM-6. The labels of a type change in *activities*, in the word of
+    :func:`type_label`. It changes the answer, in place, and never the row.
+
+    The row keeps the stored name, so an old row reads right too, and with the
+    flag off each row reads as before. The id decides and not the text, so a
+    team's own type named "Epic" keeps its name.
+    """
+    if type_label(_SYSTEM_EPIC, organization_id) == EPIC_TYPE_NAME:
+        return
+    ends = [
+        (change, change[f"{end}_id"], f"{end}_label")
+        for activity in activities
+        for change in ((activity.get("meta") or {}).get("changes") or [])
+        if isinstance(change, dict) and change.get("field") == "type_id"
+        for end in ("old", "new")
+        if change.get(f"{end}_id") and change.get(f"{end}_label") == EPIC_TYPE_NAME
+    ]
+    if not ends:
+        return
+    rows = (await db.execute(
+        text("SELECT id, name, is_system FROM pm_task_types"
+             " WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        {"ids": sorted({str(type_id) for _, type_id, _ in ends})},
+    )).fetchall()
+    words = {str(r.id): type_label(r, organization_id) for r in rows}
+    for change, type_id, key in ends:
+        change[key] = words.get(str(type_id), change[key])
 
 
 async def _coalescible_prior(

@@ -45,6 +45,7 @@ import { ProductMark } from "@/components/ProductMark";
 import { productName, supportMail } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
+import { mayLeaveAccount, stayInAccount } from "@/lib/accountLeave";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
 import {
@@ -74,6 +75,7 @@ import { GET_STARTED_ITEM, TAKE_TOUR_ITEM, accountMenu, type AccountLink, type A
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useMyUsageEnabled } from "@/lib/useMyUsage";
+import { useNotificationSettingsEnabled } from "@/lib/notificationSettings";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 
 /**
@@ -116,6 +118,14 @@ export function useAccounts(withOrgs = false) {
   return { accounts, reload, loaded };
 }
 
+/** Each act that ends the account of this page asks an unsaved form first (`onAccountAsk`). */
+function leaveAll(): void {
+  if (mayLeaveAccount()) void signOutAll();
+}
+function leaveToAdd(): void {
+  if (mayLeaveAccount()) void addAccount().then((ok) => ok || stayInAccount(), stayInAccount);
+}
+
 /**
  * One tap to another account: the cover while the page reloads, and the
  * error when the account is no longer signed in. The menu, the phone's
@@ -126,6 +136,8 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
   const [switching, setSwitching] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pick = async (o: OtherAccount) => {
+    // A form with text that is not saved asks first, while this account still holds the page.
+    if (!mayLeaveAccount()) return;
     setError(null);
     setSwitching(o.email);
     onCover?.({ email: o.email });
@@ -135,6 +147,7 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
       onCover?.(null);
       setError(failed.error);
       if (failed.gone) onChanged();
+      stayInAccount();
     }
   };
   return { switching, error, pick };
@@ -500,7 +513,7 @@ function AccountMenu({
             size="none"
             layout="flex items-center"
             icon="UserPlus"
-            onClick={() => void addAccount()}
+            onClick={leaveToAdd}
             className="w-full gap-3 px-3 py-2 text-[13px]"
           >
             Add another account
@@ -511,7 +524,7 @@ function AccountMenu({
           size="none"
           layout="flex items-center"
           icon="LogOut"
-          onClick={() => void signOutAll()}
+          onClick={leaveAll}
           className="w-full gap-3 px-3 py-2 text-[13px]"
         >
           {accounts.others.length > 0 ? "Sign out of all accounts" : "Sign out"}
@@ -695,6 +708,8 @@ export function AccountFoot({
   const agents = useAgentGuidanceEnabled();
   // ORG-USAGE-3a: the "Your usage" row, only on a 200 of the own read.
   const usage = useMyUsageEnabled();
+  // WN-3: the "Notifications" row, only while REACH_SETTINGS_ORGS holds the org.
+  const notifications = useNotificationSettingsEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
   // HLP-1: "Get started" in Help, only while My Day draws the card.
@@ -770,6 +785,7 @@ export function AccountFoot({
       assistant={assistant}
       agents={agents}
       usage={usage}
+      notifications={notifications}
       tour={tour}
       getStarted={getStarted}
       go={router.push}
@@ -906,6 +922,7 @@ export function AccountFootMenu({
   assistant = false,
   agents = false,
   usage = false,
+  notifications = false,
   tour = false,
   getStarted = false,
   go,
@@ -925,6 +942,8 @@ export function AccountFootMenu({
   agents?: boolean;
   /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
   usage?: boolean;
+  /** True adds "Notifications" to Settings (WN-3). `AccountFoot` reads the own settings. */
+  notifications?: boolean;
   /** True adds "Take the tour" to Help, or to Settings with no Help group (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
   /** True adds "Get started" to Help (HLP-1). `AccountFoot` reads the card's flag. */
@@ -959,19 +978,21 @@ export function AccountFootMenu({
   // either account in between. Each good path ends in a navigation, so the
   // cover stays. Only a throw keeps this tab here, and then it comes down.
   const signOut = async () => {
+    if (!mayLeaveAccount()) return;
     setLeaving(true);
     setCover({ email: null, message: "Signing out…" });
     try {
       if (others.length === 0) await signOutAll();
       else if ((await signOutThis(active.email, others[0])) === "all") onChanged();
     } catch {
+      stayInAccount();
       setLeaving(false);
       setCover(null);
       onChanged();
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted, contact: supportMail() });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, notifications, tour, getStarted, contact: supportMail() });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -1049,7 +1070,7 @@ export function AccountFootMenu({
         );
       case "add-account":
         return (
-          <Button variant="ghost" size="none" layout="flex items-center" icon="UserPlus" onClick={() => void addAccount()} className={ROW}>
+          <Button variant="ghost" size="none" layout="flex items-center" icon="UserPlus" onClick={leaveToAdd} className={ROW}>
             Add another account
           </Button>
         );
@@ -1097,7 +1118,7 @@ export function AccountFootMenu({
         );
       case "sign-out-all":
         return (
-          <Button variant="ghost" size="none" layout="flex items-center" icon="LogOut" onClick={() => void signOutAll()} className={ROW}>
+          <Button variant="ghost" size="none" layout="flex items-center" icon="LogOut" onClick={leaveAll} className={ROW}>
             Sign out of all accounts
           </Button>
         );
@@ -1325,7 +1346,7 @@ export function DrawerAccountHeader({ onClose }: { onClose: () => void }) {
           {accounts.enabled && (
             <button
               type="button"
-              onClick={() => void addAccount()}
+              onClick={leaveToAdd}
               className="flex items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition"
             >
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border">
@@ -1428,7 +1449,7 @@ export function DrawerAccountFoot({
         </a>
       )}
       {children}
-      <button type="button" onClick={() => void signOutAll()} className={row}>
+      <button type="button" onClick={leaveAll} className={row}>
         <Icon name="LogOut" size={16} className="shrink-0" />
         {others > 0 ? "Sign out of all accounts" : "Sign out"}
       </button>

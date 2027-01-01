@@ -122,6 +122,7 @@ from acb_common.db import (
     release_tenant,
     tenant_session,
 )
+from acb_skills import studio_child
 from fastapi import HTTPException
 from gateway.routes.apps import _common, lifecycle, pins
 from gateway.studio import packages_store as store
@@ -144,6 +145,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION = next(
     p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
     if "COMMENT ON COLUMN apps.format IS" in p.read_text(encoding="utf-8"))
+#: STU-CAP-1. The file that raised the caps of the files and of the manifest. Found by content (R1).
+_SIZE_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "$studio_app_size$" in p.read_text(encoding="utf-8"))
 
 TAG = uuid.uuid4().hex[:8]
 #: The two members of this suite. The tag lets teardown find their rows.
@@ -241,7 +246,8 @@ def test_the_migration_holds_the_column_the_checks_and_the_trigger() -> None:
     assert "format IS NULL OR format IN ('code', 'manifest')" in sql
     assert "CONSTRAINT apps_manifest_package CHECK" in sql
     assert "jsonb_typeof(manifest -> 'studio') IS NOT DISTINCT FROM 'number'" in sql
-    assert f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}" in sql
+    assert (f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}"
+            in _SIZE_MIGRATION.read_text(encoding="utf-8"))
     assert "BEFORE UPDATE OF format ON apps" in sql
     # Expand only: no new table, no rename, no drop of a column.
     assert "CREATE TABLE" not in sql
@@ -310,7 +316,7 @@ def test_r8_an_insert_of_the_old_shape_reads_as_code(world) -> None:
     pytest.param("manifest", '{"studio": "1"}', "apps_manifest_package", id="studio_text"),
     pytest.param("manifest", '{"studio": null}', "apps_manifest_package", id="studio_null"),
     pytest.param("manifest", "[1]", "apps_manifest_package", id="not_object"),
-    pytest.param("manifest", json.dumps({"studio": 1, "x": "y" * 262144}),
+    pytest.param("manifest", json.dumps({"studio": 1, "x": "y" * store.MAX_MANIFEST_BYTES}),
                  "apps_manifest_package", id="too_big"),
 ])
 def test_r8_the_checks_refuse_a_bad_package(world, fmt: str, manifest: str,
@@ -331,10 +337,12 @@ def test_r8_a_code_app_and_a_null_format_pass_with_any_manifest(world) -> None:
     assert _count(world, "format IS DISTINCT FROM 'manifest'") == 2
 
 
-def test_r8_a_package_at_the_store_limit_passes_the_check(world) -> None:
+def test_r8_a_package_at_the_store_limit_passes_the_check(world, monkeypatch) -> None:
     """The store measures its JSON text, and the CHECK measures the jsonb
     text. A manifest of exactly MAX_MANIFEST_BYTES passes both, and is stored
     at that length. One byte more, and the CHECK refuses it on its own."""
+    # The test calls the store in a session of its own, so the check runs here (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     a = world.p.org_a
     at = manifest_of_size(store.MAX_MANIFEST_BYTES, base=_manifest())
     assert len(store.check_manifest(at).encode("utf-8")) == store.MAX_MANIFEST_BYTES
@@ -479,10 +487,12 @@ def test_r8_an_invalid_manifest_writes_nothing(world) -> None:
     assert _count(world) == 1
 
 
-def test_r8_a_manifest_that_jsonb_refuses_or_grows_writes_nothing(world) -> None:
+def test_r8_a_manifest_that_jsonb_refuses_or_grows_writes_nothing(world, monkeypatch) -> None:
     """A2 passes each of these. Postgres refuses the NUL, and writes 1e308
     with 309 digits, past the CHECK. The store refuses each first, so the
     session stays usable."""
+    # The test calls the store in a session of its own, so the check runs here (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     a = world.p.org_a
     # Python writes `1e+308`, and Postgres writes 309 digits: 303 bytes more.
     grown = manifest_of_size(store.MAX_MANIFEST_BYTES - 200, base=_manifest())

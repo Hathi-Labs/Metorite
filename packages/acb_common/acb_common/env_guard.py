@@ -159,6 +159,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # H-363: the read credential of the agent clones. Only the operator sets it.
     "GITHUB_READ_TOKEN",
     "ENABLE_INSTRUMENTATION", "CI",
+    # GitHub Actions sets it on a runner. The Windows installer test of the daily sweep reads it.
+    "GITHUB_ACTIONS",
     # WS-45 (D90): the agents that the tier policy covers. It moves what an
     # organization pays, so only the operator writes it (ai_tier_routing.md).
     "AI_TIER_ROUTING",
@@ -174,6 +176,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # question. It moves the tier that such a run pays for, so only the
     # operator writes it (ai_tier_routing.md §4.3).
     "AI_TURN_KIND_NOWAIT_ORGS",
+    # Task 7226: the orgs whose question about the books of an accounting connector
+    # takes `tier-powerful`. It moves what an organization pays, so only the
+    # operator writes it (ai_tier_routing.md §4.3b).
+    "AI_ACCOUNTING_TIER_ORGS",
     # WS-48 N1 (D93): the agents that hold `narrow_and_read`. It moves what
     # an organization pays, so only the operator writes it
     # (data_narrowing_pipeline.md §11).
@@ -266,6 +272,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
+    # SH-12 (personalization.md §18.15): the orgs whose admins read the setup list
+    # of the company. The owner approves the flip, so only the operator writes it.
+    "SETUP_HEALTH_ORGS",
     # AP-10b (waiting_on_me.md §8): the orgs whose chat reads what waits on the
     # member. The owner approves the flip, so only the operator writes it.
     "WAITING_CHAT_ORGS",
@@ -294,6 +303,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # move for a message that looks like a new request. Only the operator
     # writes it.
     "CHAT_MOVE_OFFER_ORGS",
+    # proactive_reach.md §19.2 NDG-1: the orgs whose new chat lists the open
+    # items of My Day. Only the operator writes it.
+    "NEW_CHAT_ITEMS_ORGS",
+    # chat_run_continuity.md §8 WAIT-1a: the orgs whose My Day shows a chat
+    # question that waits. Only the operator writes it.
+    "MY_DAY_CHAT_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
@@ -388,6 +403,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # APP-4b: FOREMAN_UPDATE_ON opens the public update files of the Foreman on
+    # the agent edge, and FOREMAN_DIST_DIR names their folder. A wrong folder
+    # serves files to the public, so only the owner writes them.
+    "FOREMAN_UPDATE_ON", "FOREMAN_DIST_DIR",
     # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
     # download. The owner writes it, as for LINK_DOWNLOAD_ON.
     "LINK_DOWNLOAD_MACOS_ON",
@@ -455,6 +474,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the admin's text about each server to the context, so only the operator
     # writes it.
     "CONNECTED_SYSTEMS_ORGS",
+    # Task 7193: the orgs whose chat limits its calls to an MCP server, and
+    # sends a read again after a 429. It changes what each turn sends to the
+    # server, so only the operator writes it.
+    "MCP_CALL_PACE_ORGS",
+    # Task 7226: the orgs whose block also says how to use an answer. It adds text
+    # to the context of each turn, so only the operator writes it.
+    "CONNECTOR_ANSWER_RULES_ORGS",
+    # Task 7239: the orgs whose local connector answers the box counts. It adds a
+    # Redis write to each call, so only the operator writes it.
+    "CONNECTOR_HEALTH_ORGS",
     # CSY-11: the orgs whose chat connects its MCP servers at the same time,
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
@@ -463,6 +492,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 7228: the orgs whose chat defers the connect of a program on a
+    # customer's machine, and the orgs whose stored chat keeps a large tool
+    # answer as a handle. Each changes what a turn sends, so only the operator
+    # writes it.
+    "MCP_LINK_LAZY_ORGS",
+    "CHAT_RESULT_SHRINK_ORGS",
     # Task 6214: the orgs whose vector read of a large mailbox reads the bits
     # table and not the HNSW index. It moves a tenant read, so only the
     # operator writes it.
@@ -590,6 +625,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # An update reaches each member who sees the project, so a tenant must not
     # open it for another org.
     "PROJECTS_UPDATES_ORGS",
+    # WS-39 LOG-1: PROJECTS_HISTORY_ORGS opens the history of a project for an
+    # org. A tenant must not open it for another org, so only the operator
+    # writes it.
+    "PROJECTS_HISTORY_ORGS",
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
@@ -642,6 +681,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-39 EM-2: PROJECTS_PLAN_VIEW_ORGS opens the plan door of Projects for an
+    # org. A tenant must not open it for another org, so only the owner writes it.
+    "PROJECTS_PLAN_VIEW_ORGS",
     # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "PLAIN_FLOW_ORGS",
@@ -678,8 +720,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
+    # WN-10 (task 7171): WHATSAPP_TEAM_NUMBER_ORGS lets the number of a company
+    # write to its team, and WhatsApp can block it. Only the owner writes it.
+    "WHATSAPP_TEAM_NUMBER_ORGS",
     # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
-    # sends to the bot number, and a model reads them. Only the owner writes it.
+    # sends to the bot number, and a model reads them. A speech service gets the
+    # voice notes (FILES-5b). Only the owner writes it.
     "WHATSAPP_BOT_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
@@ -741,6 +787,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # GitHub issues of an org and close them. A tenant must not open it for
     # another org, so only the owner writes it.
     "GITHUB_WRITEBACK_ORGS",
+    # WS-59 NDG-3: ITEM_CHAT_ORGS makes a chat for an item of a member of an
+    # org, so only the owner writes it.
+    "ITEM_CHAT_ORGS",
     # WS-AP AP-1a: WAITING_ORGS opens the list of what waits on a member for
     # an org. The list reads held writes, chat questions, app requests and
     # decisions, so only the owner writes it.
@@ -756,6 +805,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # The report shows the counts of each member to the admins, so only the
     # owner writes it.
     "MEMBER_USAGE_ORGS",
+    # OI-6a: ORG_DOCUMENT_DETAILS_ORGS opens the company details form of an org.
+    # The form holds the bank account of the company, so a tenant must not open
+    # it for another org.
+    "ORG_DOCUMENT_DETAILS_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
@@ -793,6 +846,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # and lets a member store a cloud place. A tenant must not open it for
     # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
+    # FORGE-READY: FORGE_READY_ORGS refuses a start on a machine that is not
+    # ready, for each member of an org. A tenant must not change it for another
+    # org, so only the owner writes it.
+    "FORGE_READY_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.
@@ -804,6 +861,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # WS-MCP MCAP-6a: AGENT_MACHINE_STATE_ORGS tells an org which of its
+    # machines is down, so only the owner writes it.
+    "AGENT_MACHINE_STATE_ORGS",
     # FORGE-W10b: AGENT_ACCOUNT_PRIVACY_ORGS hides the accounts of a machine
     # from each caller who is not the person of that machine. It changes what
     # an admin of an org sees, so only the owner writes it.
@@ -955,6 +1015,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # lane_release.py reads to find the slug of a worktree. A tenant must
     # never save it.
     "METORITE_WT_ROOT",
+    # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
+    # its jobs, the task that gets the comment of stalled.py, the switch of leftovers.py
+    # for a machine where one person uses Docker, and the folder of Foreman that it reads.
+    # A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID", "MAINT_DOCKER_ALONE", "FOREMAN_HOME",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",
@@ -1034,7 +1099,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
+    "PATH", "HOME", "USER", "LOGNAME", "SUDO_USER", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
     "PS4", "SHELLOPTS", "CDPATH", "GLOBIGNORE", "POSIXLY_CORRECT",
     "EPOCHREALTIME",

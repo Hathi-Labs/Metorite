@@ -2088,8 +2088,8 @@ class Settings(FlagRegistry):
     # voice-note transcript) into wa_message_embeddings (pgvector) and blend
     # cosine similarity with the full-text rank on the hybrid=true path of
     # /whatsapp/search. OFF by default: lexical FTS is complete on its own and
-    # embedding history costs tokens + a background sweep. Turn on once migration
-    # 111 has run. Reuses email_embedding_model/dim (one embedder for the app).
+    # embedding history costs tokens. ⚠️ Leave it off: nothing writes embeddings since
+    # task 6787 deleted the background job, so each search would pay for no gain. Reuses email_embedding_model/dim (one embedder for the app).
     whatsapp_semantic_search_enabled: bool = False
 
     # ── The WhatsApp assistant channel (WS-47 WAC-1, 2026-10-09) ────────────
@@ -2306,6 +2306,17 @@ class Settings(FlagRegistry):
     # key, so restart `acb-gateway` to apply it. 🔴 It tightens a live cap: a
     # flip on a box is gate `enforcement-flip`.
     agent_write_move_rows: bool = False
+    # WS-55 EA-7a (external_agent_access.md §15, task 7198): the request counts
+    # of `/oauth/token` and `/oauth/revoke` on the edge, by source address. Past
+    # a limit the edge answers 429 with `Retry-After`. It also turns on the turn
+    # of their database part (`agent_edge.oauth_turn`), which answers 503 when it
+    # is busy. An empty or unknown value is no boolean, so the edge does not start.
+    # `AGENT_OAUTH_LIMIT_ENABLED` turns it on. `acb_auth.agent_oauth.
+    # oauth_limit_enabled` is the one reader, and the numbers are constants
+    # beside it. It is not a `*_ORGS` or `*_MODES` key, so restart
+    # `acb-agent-edge` to apply it (`docs/flag_reload.md`). 🔴 A flip on a box
+    # is gate `enforcement-flip`.
+    agent_oauth_limit_enabled: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive
@@ -2377,6 +2388,16 @@ class Settings(FlagRegistry):
     link_download_on: bool = False
     link_download_macos_on: bool = False
     connector_dist_dir: str = ""
+
+    # APP-4b (metorite_forge.md §22.5, U7 to U11): the update files of the
+    # Foreman. `foreman_update_on` is ONE plain on/off flag, default OFF. While
+    # it is off, the four public routes of the agent edge (`/foreman/update*`)
+    # answer 404, and the answer of a sync holds no `latest`.
+    # `foreman_dist_dir` is the one folder of the files, empty by default. Only
+    # the edge reads them, through `acb_auth.foreman_update`. 🔴 A flip on a box
+    # is gate `enforcement-flip`. Fence: tests/unit/test_foreman_update_door.py.
+    foreman_update_on: bool = False
+    foreman_dist_dir: str = ""
 
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
     # The workbench BFF signs the direct-proof header under this key, and the action
@@ -2516,7 +2537,7 @@ RUN_AGENT_HEADER = "X-Run-Agent"
 #: and 64 characters at most. That is the registry rule
 #: (``acb_skills.agent_registry_tools.AGENT_NAME_PATTERN``), so each name that
 #: the registry takes works. The dispatch sink lowers the name of each
-#: ``agent:`` assignee. ``gateway/routes/projects/core.DISPATCH_VIA_PATTERN``
+#: ``agent:`` assignee. ``acb_auth.actor_via.DISPATCH_VIA_PATTERN``
 #: holds ``dispatch:<name>`` for this length. A name outside it is no signal,
 #: and :func:`run_agent_scope` logs a WARNING for it.
 RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")

@@ -1190,6 +1190,80 @@ Put the data directory of a test database on tmpfs:
 measured about 2.5 ms for each commit on the WSL disk. R8 suites on the box
 then ran 10 to 50 times slower than on GitHub.
 
+### 6.5 The maintenance timers
+
+`scripts/home_server/maint.py` runs the clean-up jobs of this machine (task
+7194). The header of that file is the contract, and its fence is
+`tests/unit/test_maint.py`. `engineering_practice.md` §7b.12 holds the rules.
+
+| Timer | When | What it does |
+|---|---|---|
+| `metorite-maint-reaper.timer` | Each 30 minutes | `reaper.py`: stops a left test stack, a left wait loop and a left `pytest`. It removes no worktree. |
+| `metorite-maint-sweep.timer` | 08:00 UTC each day | `sweep.py --mine`: removes merged worktrees and branches. Never in a merge freeze. |
+| `metorite-maint-leftovers.timer` | 09:30 UTC each day | `leftovers.py`: clears the records of ended sessions with `claude rm`, and the left Docker volumes of tests. |
+| `metorite-maint-stalled.timer` | 10:30 UTC each day | `stalled.py`: reports the work that stopped on this machine. It deletes nothing. |
+
+- Each run fetches `main` and runs the code of that commit. It never runs a
+  file of `~/Metorite`, so an old checkout does no harm.
+- The output of the last run is `~/.local/state/metorite/maint/<job>.log`.
+- Each run adds one line to `runs.tsv` in the same folder. To read the last
+  line of each job, run `python3 ~/.local/lib/metorite/maint.py status`.
+- `stalled.py` adds one comment a day at most to task 7194, and only when the
+  rows changed. It needs the box token (§5.2). A job that did not run is a
+  row of the report. The full list is `stalled.log`.
+- `leftovers.py` removes a Docker volume with no label only on a machine where
+  one person uses Docker. To say so, write `MAINT_DOCKER_ALONE=1` in
+  `~/.config/metorite/maint.env`. ⚠️ **Never write it on `aroh-dev-1`:** two
+  people share its Docker (task 7145). With no such line, only a volume with
+  the label `metorite.user=<you>` goes.
+- A dry run from the shell does not read `maint.env`. Give the value in the
+  command, as the install steps show.
+- To keep a worktree at every run, lock it: `git worktree lock <path>`.
+
+Install the timers. The first run of a job on a machine is a dry run, and
+`enable` refuses without it:
+
+```bash
+cd ~/Metorite && git fetch -q origin main
+mkdir -p ~/.local/lib/metorite
+systemctl --user disable --now metorite-reaper.timer    # only if this older unit is there
+git show origin/main:scripts/home_server/maint.py > ~/.local/lib/metorite/maint.py
+python3 ~/.local/lib/metorite/maint.py install          # maint.py and the units. Starts nothing
+python3 ~/.local/lib/metorite/maint.py run reaper --dry # read the list
+python3 ~/.local/lib/metorite/maint.py enable reaper
+python3 ~/.local/lib/metorite/maint.py run sweep --dry  # read the list. It can take 20 minutes
+python3 ~/.local/lib/metorite/maint.py enable sweep
+MAINT_DOCKER_ALONE=1 python3 ~/.local/lib/metorite/maint.py run leftovers --dry  # aroh-dev-1: without the value
+python3 ~/.local/lib/metorite/maint.py enable leftovers
+python3 ~/.local/lib/metorite/maint.py run stalled --dry
+python3 ~/.local/lib/metorite/maint.py enable stalled
+```
+
+To stop a timer, run `python3 ~/.local/lib/metorite/maint.py disable <job>`.
+Run `install` again only when a merge changes the units or the first step of
+`maint.py`. A change of a job needs no install.
+
+**A Windows PC** gets the sweep and the stalled report, as daily scheduled
+tasks. Run this in PowerShell on the PC, as your own user, in your clone:
+
+```powershell
+cd $HOME\Metorite                        # or the folder of your clone
+git fetch -q origin main
+cmd /c 'git show origin/main:scripts/home_server/laptop_maint.ps1 > "%TEMP%\laptop_maint.ps1"'
+$repo = (git rev-parse --show-toplevel)
+function lm { powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\laptop_maint.ps1" -Repo $repo @args }
+lm -Action Install                       # maint.py from origin/main. Starts nothing
+lm -Action DryRun -Job sweep             # read the list
+lm -Action Enable -Job sweep
+lm -Action DryRun -Job stalled
+lm -Action Enable -Job stalled
+```
+
+`lm -Action Status` shows the last runs, and it warns when a task started and
+wrote no line. `lm -Action Uninstall` removes the two
+tasks and nothing else. The stalled report needs the box token (§5.2) on the
+PC first. With no token its dry run fails, so `Enable` refuses it.
+
 ---
 
 ## 7. Traps
@@ -1218,4 +1292,4 @@ then ran 10 to 50 times slower than on GitHub.
 | `~/.local/lib/metorite/` | The installed copies of `lane_keeper.py` and `nightly_release.sh`. |
 | `~/.local/bin/` | `metorite-rc`, `hub-add-accounts`, `metorite-dev-toolchain`, `metorite-dev-verify`. |
 | `~/.claude/settings.json` | Allows the project MCP servers `metorite`, `supabase` and `codegraph`. |
-| User units of `dev` | `metorite-rc`, `claude-hub`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-close-6379`. |
+| User units of `dev` | `metorite-rc`, `claude-hub`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-maint-<job>.timer` (§6.5), `metorite-close-6379`. |

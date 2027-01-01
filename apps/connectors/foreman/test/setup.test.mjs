@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FOREMAN, WIN } from './helpers.mjs';
+import { FOREMAN, WIN, filesBelow } from './helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { memory } from '../src/screen/offer.mjs';
@@ -56,8 +56,10 @@ async function world(platform, body) {
     run: (cmd, args, opt) => {
       const say = (status, stdout = '') => ({ status, stdout });
       if (cmd === '/opt/n ode/node') {
-        assert.equal(args[0], path.join(base, 'app', 'foreman.mjs'));
+        // The questions run from the folder of the download, before the lock. The service runs from its own place.
+        assert.equal(args[0], args[1] === 'service' ? path.join(base, 'app', 'foreman.mjs') : path.join(root, 'from', 'foreman.mjs'));
         assert.ok(fs.existsSync(args[0]), 'the program is there first');
+        if (args[1] !== 'service') assert.ok(!fs.existsSync(path.join(base, 'update', 'lock')), 'no lock waits for a person');
         assert.deepEqual([opt.shell, opt.stdio], [false, ['inherit', 'pipe', 'inherit']]);
         const line = args.slice(1).join(' ');
         m.kids.push({ line, args, env: opt.env });
@@ -95,7 +97,7 @@ async function world(platform, body) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-const files = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath ?? e.path, e.name))).sort();
+const files = filesBelow; // the paths of this file are POSIX paths
 const each = (name, body) => { for (const p of SYSTEMS) test(`${p}: ${name}`, { skip, timeout: 60000 }, () => world(p, (w) => body(p, w))); };
 /** A checked program, as the installer gives it. */
 function program(root) {
@@ -320,7 +322,9 @@ test('F2 a folder that is refused comes back as a question, three times at most'
   await install({ ...o, from });
   assert.equal(allows(m).length, 2);
   assert.match(m.said.at(-1), /agents can start on this machine/);
-  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; saveBindings([]); m.folderFails = 9; m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
+  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; m.folderFails = 9;
+  saveBindings([{ folder: path.join(home, 'x'), label: 'x', projectId: PROJECT, organizationId: '11111111-2222-4333-8444-555555555555' }]); // a folder of before
+  m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
   await install({ ...o, from });
   assert.equal(allows(m).length, 3);
   assert.match(m.said.at(-1), /One step is left/);
@@ -474,6 +478,11 @@ each('G1 an install stops a screen that runs, and starts the new one after the p
   order.length = 0;
   await install({ ...o, stopScreen: async () => false, startScreen, from: program(root) });
   assert.deepEqual(order, [], 'with no screen before, none starts');
+  assert.doesNotMatch(m.said.join('\n'), /could not stop/);
+  await install({ ...o, stopScreen: async () => null, startScreen, from: program(root) });
+  assert.deepEqual(order, [], 'the old screen still has the port');
+  assert.match(m.said.at(-1), /The Foreman screen gives no answer/, 'the last words, so the person sees it');
+  assert.ok(m.said.at(-1).includes(`${r.command} screen --stop`), 'and knows what to run');
 });
 
 each('A6 uninstall removes the service, the entries, the tokens and the program, and keeps the copies of projects', async (p, { root, home, state, base, m, o }) => {
@@ -494,6 +503,7 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   fs.mkdirSync(copy, { recursive: true });
   fs.writeFileSync(path.join(copy, 'mine.txt'), 'work');
   saveCopy(copy, { repo: root, task: 't', branch: 'b', ready: true });
+  for (const n of ['app.new/foreman.mjs', 'update/state.json', 'update/update.json']) { fs.mkdirSync(path.dirname(path.join(base, n)), { recursive: true }); fs.writeFileSync(path.join(base, n), 'x'); } // §22.5 U17
   assert.ok(connectionInfo() && hasRunner() && m.known);
 
   let said = '';
@@ -506,6 +516,9 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   assert.ok(said.includes(copy) && said.includes(state), 'it names what stays');
   assert.doesNotMatch(said, /npm uninstall/);
   assert.ok(m.sys.includes('screen'), 'the screen stops');
+  assert.doesNotMatch(said, /could not stop/);
+  await uninstallCommand((d, t) => { said = t; }, { ...o, stopScreen: async () => null, program: path.join(base, 'app') });
+  assert.match(said, /The Foreman screen gives no answer/);
 });
 
 test('uninstall from a checkout or an npm install never deletes that program, and says so', { skip }, () => world('linux', async ({ o }) => {

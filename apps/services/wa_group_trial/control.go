@@ -16,7 +16,8 @@ import (
 )
 
 // The control address: the gateway calls it to pair, to read the status, to
-// list the groups, to cancel, to log out and to post one answer (rule 12). It listens on loopback
+// list the groups, to cancel, to log out, to post one answer and to send one direct
+// message (rule 12). It listens on loopback
 // only, it answers a loopback peer only, and each request is sealed and
 // signed. The org comes from the signed header, and never from a body.
 const (
@@ -47,7 +48,7 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	switch req.URL.Path {
-	case pathPair, pathStatus, pathGroups, pathCancel, pathLogout, pathPeople, pathAnswer:
+	case pathPair, pathStatus, pathGroups, pathCancel, pathLogout, pathPeople, pathAnswer, pathDirect, pathDirectMode:
 	default:
 		refuse(http.StatusNotFound)
 		return
@@ -66,6 +67,8 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	plain, err := c.keys.checkRequest(c.now(), req.Header.Get("X-Metorite-Time"), req.URL.Path, org, signature, env)
 	var group types.JID
 	var ask answerAsk
+	var direct directAsk
+	var on bool
 	good := err == nil
 	switch {
 	case !good:
@@ -73,6 +76,10 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		group, good = peopleOf(plain)
 	case req.URL.Path == pathAnswer:
 		ask, good = answerOf(plain)
+	case req.URL.Path == pathDirect:
+		direct, good = directAskOf(plain)
+	case req.URL.Path == pathDirectMode:
+		on, good = directModeOf(plain)
 	default:
 		good = emptyObject(plain)
 	}
@@ -101,6 +108,12 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		ctx, cancel := context.WithTimeout(req.Context(), answerWait)
 		status, body = c.fleet.answer(ctx, org, ask)
 		cancel()
+	case pathDirect:
+		ctx, cancel := context.WithTimeout(req.Context(), answerWait)
+		status, body = c.fleet.sendDirect(ctx, org, direct)
+		cancel()
+	case pathDirectMode:
+		status, body = c.fleet.setDirectMode(req.Context(), org, on)
 	case pathCancel:
 		status, body = c.fleet.cancel(org)
 	case pathLogout:

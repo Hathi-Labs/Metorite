@@ -16,6 +16,7 @@
  * library with main's words (`compileWithEsbuild` with `allowVendors` false), as the server reader fails closed.
  * STU-MAPS MAPS-4 (task 6252): the stamp also holds `maps`. Only with `maps` and `codeFirst` true does the compile take
  * `maplibre-gl` and `@cc/ui/maps`. A missing `maps` reads as off.
+ * STU-CAP-4 (task 7368): the check also prints the size of the code files, as Studio counts it (`codeSize.ts`).
  * Fence: `screenCheck.test.ts`, and `kitFiles.test.ts` for the bundled copy.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -23,6 +24,7 @@ import path from "node:path";
 
 import { draftScreenPaths, screenSource } from "../draftScreens";
 import { compileWithEsbuild, problemLine, type EsbuildApi } from "../screenCompile";
+import { readCodeFiles, sizeLines } from "./codeSize";
 
 /** The folder of the screens in an app folder. */
 export const FOLDER_SCREENS_DIR = "pages";
@@ -135,11 +137,15 @@ export async function runScreenCheck(esbuild: EsbuildApi, root: string, print: (
   if (stamp === null) print(NO_STAMP_LINE);
   const { screens, lines } = await checkFolderScreens(esbuild, readFolderScreens(root), stamp === true, readKitMaps(root));
   for (const line of lines) print(line);
+  // STU-CAP-4: the size of the whole app, counted as the server counts it.
+  const size = sizeLines(readCodeFiles(root));
   if (!screens.length) {
     print("No screen to compile. A screen is the file pages/<name>/index.tsx.");
-    return 0;
+    for (const line of size.lines) print(line);
+    return size.over ? 1 : 0;
   }
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   print(lines.length ? `${count(lines.length, "problem")}. ${count(screens.length, "screen")} checked.` : `${count(screens.length, "screen")} compiled: ${screens.join(", ")}.`);
-  return lines.length ? 1 : 0;
+  for (const line of size.lines) print(line);
+  return lines.length || size.over ? 1 : 0;
 }

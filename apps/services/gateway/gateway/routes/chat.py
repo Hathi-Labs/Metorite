@@ -185,6 +185,28 @@ _IS_BRIEF_SQL = (
     "          LIMIT 1), false)"
 )
 
+#: The start of the id of the first row of an item chat (NDG-3,
+#: ``proactive_reach.md`` §19.1): ``item-`` and 32 hex digits
+#: (``shell.item_chat.item_message_id``).
+ITEM_ID_PREFIX = "item-"
+_ITEM_ID = re.compile(r"item-[0-9a-f]{32}")
+
+#: Whether a chat is the chat of a My Day item. The rules of ``_IS_BRIEF_SQL``
+#: hold here too: a sealed agent row that only the server writes, a bounded
+#: range of ids, and a scalar subquery with ``LIMIT 1``, never ``EXISTS``. The
+#: link on the card cannot be the mark, because it moves to a newer chat. A
+#: client hides such a chat until the member writes in it.
+#: Fence: ``tests/unit/test_item_chat_r8.py``.
+_IS_ITEM_SQL = (
+    "COALESCE((SELECT true FROM chat_message i "
+    "          WHERE i.session_id = s.id "
+    f"           AND i.id BETWEEN 'item-{'0' * 32}' AND 'item-{'f' * 32}' "
+    "            AND i.id ~ '^item-[0-9a-f]{32}$' "
+    "            AND i.author_kind = 'agent' "
+    "            AND i.run_final_at IS NOT NULL "
+    "          LIMIT 1), false)"
+)
+
 #: The session list of ``_get_sessions``. A module constant, so the R8 suite
 #: reads the plan of this exact statement.
 _SESSIONS_SQL = (
@@ -202,6 +224,7 @@ _SESSIONS_SQL = (
     "                 WHERE m.session_id = s.id AND m.role = 'user' "
     "                 LIMIT 1), false) AS has_user_message, "
     f"      {_IS_BRIEF_SQL} AS is_brief, "
+    f"      {_IS_ITEM_SQL} AS is_item, "
     "       me.role AS my_role, s.archived_at, "
     # CO-13: the link of a chat that continues another one. The
     # title is found below, in this same result (§17.5).
@@ -292,6 +315,11 @@ def _get_sessions(user_id: str, *, organization_id: str | None) -> list[dict]:
         }
         for r in rows
     ]
+    # NDG-3: only the chat of an item carries the key, so the answer of an org
+    # with no such chat keeps its bytes.
+    for item, r in zip(listed, rows, strict=True):
+        if r.is_item:
+            item["isItemChat"] = True
     if pins_on:
         # Only the caller's pin: a colleague in the same room reads none of
         # it. An archived chat reads as not pinned (`pin_fields`).
@@ -1416,6 +1444,13 @@ MONOTONIC_MESSAGE_COLUMNS = ("tool_events", "progress_lines", "custom_events")
 #: rule is in the SQL and not in ``save_messages``, because
 #: ``agent._write_prompt_row`` reaches the same row with an id that the
 #: client chose. Fence: ``tests/unit/test_chat_write_under_rls.py`` (R8).
+#:
+#: 🔴 **No save takes the words of a voice note away** (FILES-5b, task 6804).
+#: :func:`write_spoken_words` puts them in the place of "Voice note", with the
+#: custom event ``voice``. A tab that was open before still holds "Voice note",
+#: and it saves its whole list. So the stored text and the event of such a turn
+#: stay. No code decides about money or a right from this event.
+#: Fence: ``tests/unit/test_wac_voice_r8.py`` (R8).
 _MESSAGE_UPSERT_SQL = """
     INSERT INTO chat_message
         (id, session_id, role, content, timestamp_ms,
@@ -1438,7 +1473,10 @@ _MESSAGE_UPSERT_SQL = """
                   WHERE session_id = CAST(:sid AS text)
                     AND id = CAST(:id AS text))
     ON CONFLICT (session_id, id) DO UPDATE SET
-        content        = EXCLUDED.content,
+        content        = CASE
+            WHEN chat_message.role = 'user'
+                 AND chat_message.custom_events @> CAST('[{"name": "voice"}]' AS jsonb)
+            THEN chat_message.content ELSE EXCLUDED.content END,
         timestamp_ms   = CASE WHEN chat_message.content = ''
             THEN GREATEST(chat_message.timestamp_ms, EXCLUDED.timestamp_ms)
             ELSE chat_message.timestamp_ms END,
@@ -1464,10 +1502,15 @@ _MESSAGE_UPSERT_SQL = """
         custom_events  = CASE
             WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
                  AND chat_message.role = 'user'
-                 AND chat_message.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
-                 AND NOT EXCLUDED.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
             THEN EXCLUDED.custom_events
-                 || CAST('[{"name": "forwarded", "value": {}}]' AS jsonb)
+                 || CASE WHEN chat_message.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+                      AND NOT EXCLUDED.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+                    THEN CAST('[{"name": "forwarded", "value": {}}]' AS jsonb)
+                    ELSE CAST('[]' AS jsonb) END
+                 || CASE WHEN chat_message.custom_events @> CAST('[{"name": "voice"}]' AS jsonb)
+                      AND NOT EXCLUDED.custom_events @> CAST('[{"name": "voice"}]' AS jsonb)
+                    THEN CAST('[{"name": "voice", "value": {}}]' AS jsonb)
+                    ELSE CAST('[]' AS jsonb) END
             WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
             THEN EXCLUDED.custom_events ELSE chat_message.custom_events END
     WHERE NOT CAST(:mint AS boolean)
@@ -1532,7 +1575,14 @@ def _replace_once(sql: str, old: str, new: str) -> str:
 #: The lengths are ``char_length``, a count of characters and not of bytes.
 #: ``content`` is ``NOT NULL`` (``02_chat_history.sql``). A NULL would fail
 #: the test and take the plain overwrite.
-_CONTENT_OVERWRITE = "        content        = EXCLUDED.content,\n"
+#: The enforce text drops the ``voice`` rule of the base text, because it writes
+#: agent rows only, and a voice turn is the member's.
+_CONTENT_OVERWRITE = (
+    "        content        = CASE\n"
+    "            WHEN chat_message.role = 'user'\n"
+    "                 AND chat_message.custom_events @> "
+    "CAST('[{\"name\": \"voice\"}]' AS jsonb)\n"
+    "            THEN chat_message.content ELSE EXCLUDED.content END,\n")
 _UPSERT_RETURNING = "    RETURNING id, (xmax = 0) AS inserted\n"
 
 _NO_SHRINK_SHADOW_SQL = (
@@ -1778,8 +1828,10 @@ def _upsert_messages(
             # ``chat_brief._post_row`` seals a brief row, with no fold. The
             # run's final reply is then not saved, and only the log says so.
             # That is accepted: no client of ours sends a ``brief-`` id.
-            if author_from_run and m.id.startswith(BRIEF_ID_PREFIX):
-                _log.warning("chat.brief_id_fold_refused", session_id=session_id[:12])
+            # NDG-3: the same holds for the first row of an item chat.
+            if author_from_run and (
+                    m.id.startswith(BRIEF_ID_PREFIX) or _ITEM_ID.fullmatch(m.id)):
+                _log.warning("chat.server_id_fold_refused", session_id=session_id[:12])
                 declined.append(m.id)
                 continue
             kind, author = _attribute(m, actor_email, agent_name)
@@ -1868,6 +1920,42 @@ def append_member_note(
             """),
             {"sid": session_id, "mid": message_id, "note": note, "member": member},
         ).rowcount > 0
+
+
+#: FILES-5b: the custom event of a member's turn that holds the words of a voice
+#: note. The page reads it (``lib/voiceTurn.ts``). No code decides a right from it.
+VOICE_EVENT = "voice"
+
+
+async def write_spoken_words(db: Any, session_id: str, message_id: str, words: str, *,
+                             member: str) -> str | None:
+    """Put *words* in the place of the text of the voice note that *member* sent,
+    with :data:`VOICE_EVENT`. Returns the text as stored. None: no such turn, and
+    nothing changed.
+
+    For a SERVER caller only (``whatsapp_channel/voice.py``). It runs in the
+    transaction of the caller, and it never inserts a row. A second call writes
+    the same row again. The words pass the filters of a typed text."""
+    from sqlalchemy import text
+
+    row = (await db.execute(
+        text("""
+            UPDATE chat_message
+               SET content = :words,
+                   custom_events = CASE
+                       WHEN COALESCE(custom_events, CAST('[]' AS jsonb)) @> CAST(:probe AS jsonb)
+                       THEN custom_events
+                       ELSE COALESCE(custom_events, CAST('[]' AS jsonb)) || CAST(:event AS jsonb)
+                       END
+             WHERE session_id = :sid AND id = :mid AND role = 'user'
+               AND author_kind = 'human' AND lower(author_email) = lower(:member)
+            RETURNING content
+        """),
+        {"sid": session_id, "mid": message_id, "words": _storable_text(words),
+         "member": member, "probe": json.dumps([{"name": VOICE_EVENT}]),
+         "event": json.dumps([{"name": VOICE_EVENT, "value": {}}])},
+    )).first()
+    return None if row is None else str(row[0])
 
 
 def _attribute(
@@ -3176,6 +3264,8 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
     thread that already waits moves the My Day card. RESUME-3b adds
     ``newest_run_id``: the ``run_id`` of the newest waiting row, which
     ``list_active_sessions`` sends as ``parkedRunId`` of a parked thread.
+    WAIT-2 adds ``newest_question``: the words of that newest row, which a
+    model wrote. Its one reader is ``shell/feed.py``, which quotes them.
     """
     from orchestrator import pending_ask  # noqa: PLC0415
 
@@ -3193,16 +3283,73 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
         entry = out.setdefault(str(row["thread_id"]), {
             **row, "request_ids": [], "newest_asked_at": None,
             "newest_agent_name": None, "latest_expires_at": None,
-            "newest_run_id": None,
+            "newest_run_id": None, "newest_question": None,
         })
         entry["request_ids"] = sorted({*entry["request_ids"], str(row.get("request_id") or "")})
         if _later(row.get("asked_at"), entry["newest_asked_at"]):
             entry["newest_asked_at"] = row.get("asked_at")
             entry["newest_agent_name"] = row.get("agent_name")
             entry["newest_run_id"] = row.get("run_id")
+            entry["newest_question"] = row.get("question")
         if _later(row.get("expires_at"), entry["latest_expires_at"]):
             entry["latest_expires_at"] = row.get("expires_at")
     return out
+
+
+async def _my_expired_asks(org: str, me: str) -> dict[str, dict] | None:
+    """The caller's questions that are too old to answer, by thread (NDG-2,
+    ``proactive_reach.md`` §19.2). ``{}`` when ``CHAT_DURABLE_ASKS`` is off.
+
+    The twin of :func:`_my_waiting_asks`: the same tenant, the same member, and
+    ``None`` on a database error. Its one reader is My Day (``feed._chat``),
+    which asks ``NEW_CHAT_ITEMS_ORGS`` first. Each entry is the NEWEST expired
+    row of the thread, with ``request_ids`` (sorted) and ``latest_gone_at``,
+    the time when the last of the rows goes.
+    """
+    from orchestrator import pending_ask
+
+    if not me or not pending_ask.durable_asks_enabled():
+        return {}
+    try:
+        rows = await asyncio.to_thread(pending_ask.expired_asks, org, actor_email=me)
+    except Exception:
+        _log.warning("chat.expired_asks_read_failed", exc_info=True)
+        return None
+    out: dict[str, dict] = {}
+    for row in rows:  # the newest first
+        entry = out.setdefault(str(row["thread_id"]),
+                               {**row, "request_ids": [], "latest_gone_at": None})
+        entry["request_ids"] = sorted({*entry["request_ids"], str(row.get("request_id") or "")})
+        if _later(row.get("gone_at"), entry["latest_gone_at"]):
+            entry["latest_gone_at"] = row.get("gone_at")
+    return out
+
+
+async def _my_chat_titles(org: str, email: str, ids: list[str]) -> dict[str, str]:
+    """The names of the chats *ids* that the caller may see (WAIT-2,
+    ``chat_run_continuity.md`` §8). One session, under the caller's tenant.
+    A chat with no name is absent. A database error answers ``{}`` and logs: a
+    missing name must cost no card, and it must not stop Reach for the member."""
+    if not ids:
+        return {}
+
+    def _read() -> dict[str, str]:
+        from acb_graph import tenant_session
+        from sqlalchemy import text
+
+        with tenant_session(org) as s:
+            rows = s.execute(
+                text("SELECT s.id, s.title FROM chat_session s WHERE s.id = ANY(:ids) "
+                     "AND s.organization_id = CAST(:org AS uuid) AND " + SESSION_VISIBLE_SQL),
+                {"ids": ids, "org": org, "uid": email},
+            ).fetchall()
+        return {str(r.id): str(r.title).strip() for r in rows if str(r.title or "").strip()}
+
+    try:
+        return await asyncio.to_thread(_read)
+    except Exception:
+        _log.warning("chat.titles_read_failed", exc_info=True)
+        return {}
 
 
 def _later(value: Any, than: Any) -> bool:

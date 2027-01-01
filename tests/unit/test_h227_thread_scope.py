@@ -58,6 +58,7 @@ from typing import Any
 import pytest
 from orchestrator import sandbox_broker as sb
 
+from tests.unit._data_folder import files_below
 from tests.unit._sandbox_broker_fakes import bound_run, configure_env, mounts_of
 from tests.unit._sandbox_tools_fakes import (  # noqa: F401 — fixtures by name
     ORG_A,
@@ -211,7 +212,7 @@ async def test_a_document_with_no_thread_folder_writes_nothing(runs) -> None:
     assert "no thread folder" in out.get("error", ""), out
     assert "no thread folder" in batch.get("error", ""), batch
     assert "names no file" in bare.get("error", ""), bare
-    assert not [p for p in ws.rglob("*") if p.is_file() and p.name != ".cc-instance"]
+    assert not [p for p in files_below(ws) if p.name != ".cc-instance"]
     assert runs["cards"] == [] and runs["mirrored"] == []
 
 
@@ -829,6 +830,7 @@ from tests.unit.test_chat_write_under_rls import (  # noqa: E402,F401 — fixtur
     _BOB,
     _CAROL,
     _user,
+    async_app_db,
     graph_as_app,
     members,
 )
@@ -980,6 +982,7 @@ def test_an_old_flat_document_opens_for_the_thread_that_wrote_it_only(
 
 
 @_DB_GATE
+@pytest.mark.usefixtures("async_app_db")
 def test_an_old_flat_upload_opens_for_its_thread_only(graph_as_app, disk) -> None:  # noqa: F811
     """An upload from before H-229 lies in the flat ``inputs/``, with the row
     that the old route wrote. Bob cannot read, list or promote it."""

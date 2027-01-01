@@ -28,6 +28,7 @@ import subprocess
 
 import pytest
 
+from tests.unit._data_folder import below, names
 from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE, promoted  # noqa: F401
 from tests.unit.test_staging_minimise_r8 import clone  # noqa: F401
 
@@ -175,6 +176,18 @@ def test_the_minimise_step_deletes_every_push_subscription() -> None:
     assert "DELETE FROM public.push_subscriptions;" in code
 
 
+def test_the_minimise_step_deletes_the_company_details() -> None:
+    """OI-6a (task 7092): the details hold a bank account, and the copy goes to
+    a developer's PC. The SQL names the key of the store, so a new name of the
+    key fails here. The behaviour is proven in ``test_staging_minimise_r8.py``."""
+    from gateway.document_details import SETTING_KEY
+
+    sql = (_ROOT / "infra/staging/minimise.sql").read_text(encoding="utf-8")
+    body = sql.split("-- 6. Nothing credential-shaped is left.", 1)[0]
+    code = [ln.strip() for ln in body.splitlines() if not ln.lstrip().startswith("--")]
+    assert f"DELETE FROM public.org_settings WHERE key = '{SETTING_KEY}';" in code
+
+
 def test_a_tenant_cannot_set_the_slugs() -> None:
     """The name decides whose data leaves the production box."""
     from acb_common.env_guard import is_platform_env
@@ -200,9 +213,9 @@ def test_the_export_holds_the_kept_organization_and_safe_switches(
     res = _run(tmp_path, clone.dsn, "h3rls-a")
     assert res.returncode == 0, res.stdout + res.stderr
     cur = tmp_path / "out/current"
-    files = sorted(p.name for p in cur.iterdir())
+    files = names(cur)
     assert files == ["SHA256SUMS", "extensions.txt", "flags.env", "roles.txt", "staging.dump"]
-    for p in cur.iterdir():
+    for p in below(cur):
         assert (p.stat().st_mode & 0o777) == 0o640, p.name
     check = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=cur, capture_output=True, text=True)
     assert check.returncode == 0, check.stdout + check.stderr
@@ -231,7 +244,7 @@ def test_a_refusal_keeps_the_previous_export(tmp_path: pathlib.Path, clone) -> N
     assert bad.returncode == 1
     assert "REFUSED" in bad.stderr
     assert (tmp_path / "out/current/SHA256SUMS").read_text(encoding="utf-8") == before
-    assert len(list((tmp_path / "out").glob("r.*"))) == 1, "a refused export left its scratch"
+    assert len([n for n in names(tmp_path / "out") if n.startswith("r.")]) == 1, "a refused export left its scratch"
     assert (tmp_path / "out/current").is_symlink()
 
 
@@ -249,7 +262,7 @@ def test_a_symlinked_export_folder_refuses(tmp_path: pathlib.Path) -> None:
     res = _run(tmp_path, "postgresql://unused", "h3rls-a")
     assert res.returncode == 2
     assert "symlink" in res.stderr
-    assert list((tmp_path / "elsewhere").iterdir()) == []
+    assert names(tmp_path / "elsewhere") == []
 
 
 def test_the_export_is_capped_in_time() -> None:

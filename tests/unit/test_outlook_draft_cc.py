@@ -174,11 +174,11 @@ def _exact_to(call: ast.Call) -> object:
 
 def test_only_the_composer_save_passes_exact_to() -> None:
     drafting = _create_draft_calls(_GATEWAY / "email" / "automation" / "drafting.py")
-    # PUT /email/drafts: the reply and the new draft. Its update fallback
-    # moved into the shared in-place update (EM-CR, 2026-10-22).
-    assert len(drafting["upsert_draft"]) == 2
-    assert [_exact_to(c) for c in drafting["upsert_draft"]] == [True, True]
-    assert [_exact_to(c) for c in drafting.pop("_update_provider_draft")] == [True]
+    # PUT /email/drafts: one call makes the reply and the new draft (EM-T4a-4
+    # slice 4b). Its update fallback is in the shared in-place update (EM-CR,
+    # 2026-10-22).
+    assert [_exact_to(c) for c in drafting["_write_draft_save"]] == [True]
+    assert [_exact_to(c) for c in drafting.pop("_write_provider_draft")] == [True]
     # The one reply-draft write passes its caller's choice on. Only the
     # reply card asks for exact_to; the AI draft and the chat save keep the
     # default, so a Reply-To stays (`_upsert_reply_draft` callers below).
@@ -191,9 +191,6 @@ def test_only_the_composer_save_passes_exact_to() -> None:
                 and n.func.id == "_upsert_reply_draft"]
     assert helper_calls(_GATEWAY / "email" / "automation" / "drafting.py") == [None, None]
     assert helper_calls(_GATEWAY / "email" / "automation" / "reply_card.py") == [True]
-    reply = [c for c in drafting["upsert_draft"]
-             if any(kw.arg == "reply_to_message_id" for kw in c.keywords)]
-    assert len(reply) == 1
     # The rule REPLY passes exact_to only for a To that the member typed into
     # the rule (EM-T10 review round 1). Its FORWARD makes a new draft.
     actions = _create_draft_calls(_GATEWAY / "email" / "automation" / "actions.py")
@@ -205,7 +202,7 @@ def test_only_the_composer_save_passes_exact_to() -> None:
     assert [_exact_to(c) for c in rule_calls if c is not rule_reply[0]] == [None]
     # Each other caller keeps the To of createReply, so a Reply-To stays.
     others = {
-        "drafting.py": {k: v for k, v in drafting.items() if k != "upsert_draft"},
+        "drafting.py": {k: v for k, v in drafting.items() if k != "_write_draft_save"},
         "actions.py": actions,
         "followups.py": _create_draft_calls(
             _GATEWAY / "email" / "automation" / "followups.py"),

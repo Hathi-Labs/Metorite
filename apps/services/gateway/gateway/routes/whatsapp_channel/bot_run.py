@@ -107,6 +107,10 @@ brings it into the folder of the chat before the model runs (``files.bring``).
 A caption is a question to the model, and never an answer to a card, a code or a
 quick command. With no caption, one plain line goes out and no model runs.
 
+**A voice note (FILES-5b, §20.3).** The same flag. ``voice.hear`` turns the note
+into words with ONE paid call, and the words are the message of the run. They
+answer no card, no code and no quick command. The answer starts with "Heard:".
+
 **A forward is not an order (WS-WB WB-45).** With
 ``WHATSAPP_FORWARD_GUARD_ORGS`` naming the link's org
 (``flags.forward_guard_on``), a turn that Meta marked forwarded opens no
@@ -140,8 +144,8 @@ from acb_common import get_logger
 from acb_common.brand import branded
 from acb_llm.routed import OUT_OF_CREDITS
 from gateway import chat_deleted
-from gateway.db import bind_tenant, release_tenant, tenant_session
-from gateway.routes.whatsapp_channel import files, flags
+from gateway.db import acting_as, bind_tenant, release_tenant, tenant_session
+from gateway.routes.whatsapp_channel import files, flags, voice
 from sqlalchemy import text
 
 _log = get_logger(__name__)
@@ -391,7 +395,10 @@ class RunRequest:
     wa_id: str
     wamid: str
     chat_session_id: str
-    #: The row names a photo or a document (FILES-5a, ``files.py``).
+    #: The linked device of the company that the message came to, or None for
+    #: the bot of Metorite (WN-10). The answer goes out the same way.
+    device_jid: str | None = None
+    #: The row names a photo, a document or a voice note (FILES-5, ``files.py``).
     has_media: bool = False
 
 
@@ -461,9 +468,9 @@ SELECT status FROM app_user
 _INSERT_SQL = """
 INSERT INTO whatsapp_bot_messages
        (organization_id, member_email, wa_id, wamid, direction, state,
-        chat_session_id, error_code, context_wamid, media)
+        chat_session_id, error_code, context_wamid, device_jid, media)
 VALUES (CAST(:org AS uuid), :email, :wa, :wamid, :direction, :state,
-        :sid, :code, :ctx, CAST(:media AS jsonb))
+        :sid, :code, :ctx, :device, CAST(:media AS jsonb))
 ON CONFLICT (wamid) DO NOTHING
 RETURNING id::text AS id
 """
@@ -582,7 +589,7 @@ RETURNING id
 #: The waiting rows of ONE thread, oldest first.
 _NEXT_SQL = """
 SELECT id::text AS id, organization_id::text AS organization_id,
-       member_email, wa_id, wamid, chat_session_id,
+       member_email, wa_id, wamid, chat_session_id, device_jid,
        media IS NOT NULL AS has_media
   FROM whatsapp_bot_messages
  WHERE chat_session_id = :sid
@@ -675,8 +682,11 @@ UPDATE whatsapp_bot_messages
    AND tries >= :max
    AND updated_at < now() - make_interval(secs => CAST(:stale AS double precision))
    AND id::text <> ALL(CAST(:live AS text[]))
+   AND CASE WHEN device_jid IS NULL THEN CAST(:bot AS boolean)
+            ELSE CAST(:company AS boolean) END
 RETURNING id::text AS id, organization_id::text AS organization_id,
-          member_email, wa_id, wamid, chat_session_id
+          member_email, wa_id, wamid, chat_session_id, device_jid,
+          media IS NOT NULL AS has_media
 """
 
 #: A `sending` row that nobody closed (a crash or a cancel between the send
@@ -694,11 +704,12 @@ RETURNING id
 #: The OLDEST waiting row of each thread, when it waited too long. The run
 #: then works the rest of the thread in order.
 _STALE_SQL = """
-SELECT id, organization_id, member_email, wa_id, wamid, chat_session_id, has_media
+SELECT id, organization_id, member_email, wa_id, wamid, chat_session_id, device_jid,
+       has_media
   FROM (
       SELECT DISTINCT ON (chat_session_id)
              id::text AS id, organization_id::text AS organization_id,
-             member_email, wa_id, wamid, chat_session_id, updated_at,
+             member_email, wa_id, wamid, chat_session_id, device_jid, updated_at,
              received_at, media IS NOT NULL AS has_media
         FROM whatsapp_bot_messages
        WHERE direction = 'in'
@@ -706,6 +717,8 @@ SELECT id, organization_id, member_email, wa_id, wamid, chat_session_id, has_med
          AND tries < :max
          AND chat_session_id IS NOT NULL
          AND (error_code IS DISTINCT FROM 'updating' OR :back)
+         AND CASE WHEN device_jid IS NULL THEN CAST(:bot AS boolean)
+                  ELSE CAST(:company AS boolean) END
          AND received_at >= now() - make_interval(secs => CAST(:expire AS double precision))
        ORDER BY chat_session_id, received_at, id
   ) oldest
@@ -738,7 +751,18 @@ def _request(row: Any) -> RunRequest:
     return RunRequest(str(row["id"]), str(row["organization_id"]),
                       str(row["member_email"]), str(row["wa_id"]),
                       str(row["wamid"]), str(row["chat_session_id"]),
+                      row.get("device_jid"),
                       has_media=bool(row.get("has_media")))
+
+
+def _open(org: str, device_jid: str | None) -> bool:
+    """True when the channel of this message is open for *org* now. A message of
+    a company number asks the flag of that number, and never the bot's."""
+    if device_jid is None:
+        return flags.org_allowed(org)
+    from gateway.team_channels.flags import team_number_allowed
+
+    return team_number_allowed(org)
 
 
 async def _member_active(org: str, email: str) -> bool:
@@ -753,7 +777,8 @@ async def _member_active(org: str, email: str) -> bool:
 async def _insert(
     *, org: str, email: str, wa_id: str, wamid: str, direction: str,
     state: str, session_id: str | None, code: str | None = None,
-    context_wamid: str | None = None, media: dict[str, Any] | None = None,
+    context_wamid: str | None = None, device_jid: str | None = None,
+    media: dict[str, Any] | None = None,
 ) -> str | None:
     """Record one message. Returns the new row id, or None for a repeat.
 
@@ -766,6 +791,7 @@ async def _insert(
             "org": org, "email": email, "wa": wa_id, "wamid": wamid,
             "direction": direction, "state": state, "sid": session_id,
             "code": code, "ctx": (context_wamid or None) and context_wamid[:200],
+            "device": device_jid,
             "media": json.dumps(media, ensure_ascii=False) if media else None,
         })).mappings().first()
     return str(row["id"]) if row else None
@@ -1159,6 +1185,7 @@ def current_link(links: list[Any]) -> Any | None:
 async def record_inbound(
     links: list[Any], wa_id: str, wamid: str, body: str,
     context_wamid: str | None = None, forwarded: bool = False,
+    device_jid: str | None = None,
     media: dict[str, Any] | None = None,
 ) -> RunRequest | None:
     """Record one text from a linked phone. Returns the run to start, or None.
@@ -1168,8 +1195,9 @@ async def record_inbound(
     hears that the message arrived. *context_wamid* is the message that a tap
     or a swipe reply answers (Meta's ``context.id``), or None. *forwarded*
     marks the turn (:data:`FORWARDED_EVENT`), so it grounds no profile write.
-    *media* is the photo or the document of the message (FILES-5a). Then *body*
-    is its caption, or one word when it has none.
+    *device_jid* is the linked device of the company that got the text (WN-10).
+    *media* is the photo, the document or the voice note of the message (FILES-5).
+    Then *body* is its caption, or fixed words when it has none.
     """
     hint = wa_id[-4:]
     link = current_link(links)
@@ -1178,7 +1206,7 @@ async def record_inbound(
         return None
     org = str(link["organization_id"])
     email = str(link["member_email"]).strip().lower()
-    if not flags.org_allowed(org):
+    if not _open(org, device_jid):
         _log.info("whatsapp_channel.run.org_closed", phone_hint=hint,
                   organization_id=org)
         return None
@@ -1190,7 +1218,7 @@ async def record_inbound(
         if not await _member_active(org, email):
             await _insert(org=org, email=email, wa_id=wa_id, wamid=wamid,
                           direction="in", state="refused", session_id=None,
-                          code="inactive")
+                          code="inactive", device_jid=device_jid)
             _log.info("whatsapp_channel.run.refused", phone_hint=hint,
                       organization_id=org, reason="inactive")
             return None
@@ -1206,7 +1234,7 @@ async def record_inbound(
             row_id = await _insert(org=org, email=email, wa_id=wa_id,
                                    wamid=wamid, direction="in",
                                    state="received", session_id=session_id,
-                                   context_wamid=context_wamid,
+                                   context_wamid=context_wamid, device_jid=device_jid,
                                    **({"media": media} if media else {}))
     finally:
         release_tenant(token)
@@ -1217,7 +1245,7 @@ async def record_inbound(
         return None
     _log.info("whatsapp_channel.run.received", phone_hint=hint,
               organization_id=org, message_id=row_id)
-    return RunRequest(row_id, org, email, wa_id, wamid, session_id,
+    return RunRequest(row_id, org, email, wa_id, wamid, session_id, device_jid,
                       has_media=media is not None)
 
 
@@ -1314,9 +1342,19 @@ def _quiet_now() -> bool:
 
 
 def _swept(org: str) -> bool:
-    """True when the sweep visits *org*: it is named in the allowlist. An org
+    """True when the sweep visits *org*: it is named in an allowlist. An org
     that only ``*`` admits gets no re-run, so none of its messages waits."""
-    return org.lower() in {o.strip().lower() for o in flags.assistant_orgs()}
+    return org.lower() in _swept_orgs()
+
+
+def _swept_orgs() -> set[str]:
+    """The orgs that the lists name: the one of the bot, with its switch on, and
+    the one of the company numbers (WN-10)."""
+    from gateway.team_channels.flags import team_number_orgs
+
+    bot = {o.strip().lower() for o in flags.assistant_orgs()} \
+        if flags.assistant_enabled() else set()
+    return (bot | team_number_orgs()) - {"*"}
 
 
 def _ai_path_down(code: str, exc: BaseException, run_started: float,
@@ -1439,11 +1477,13 @@ async def _check(req: RunRequest) -> str | None:
     ``later`` means "not now": the row stays ``received`` and the sweep asks
     again. Any other answer refuses the row.
     """
-    if not flags.org_allowed(req.organization_id):
+    if not _open(req.organization_id, req.device_jid):
         return "closed"
-    from gateway.routes.whatsapp_channel import inbound
+    from gateway.routes.whatsapp_channel import company, inbound
 
-    link = current_link(await inbound._active_links_for_phone(req.wa_id))
+    link = current_link(
+        await inbound._active_links_for_phone(req.wa_id) if req.device_jid is None
+        else await company.links_of(req.organization_id, req.device_jid, req.wa_id))
     if (link is None or str(link["organization_id"]) != req.organization_id
             or str(link["member_email"]).strip().lower() != req.member_email):
         return "link"
@@ -1633,14 +1673,28 @@ async def _after_failure(req: RunRequest, attempt: _Attempt) -> None:
 async def _last_word(req: RunRequest, tries: int) -> None:
     """The last try of a ``running`` row: its stored reply, else the general
     text. Each one goes once, under the row's state change."""
-    stored = _resend_text(await _stored_reply(req.chat_session_id, req.wamid))
+    raw = await _stored_reply(req.chat_session_id, req.wamid)
+    stored, (heard, general) = _resend_text(raw), await _spoken(req, raw)
     # "" is a stored answer too: a reaction only (WAC-10e). It closes the row
     # with nothing sent, never with the general text.
     if stored is not None:
         await _deliver(req, stored, _Attempt(tries=tries), frm="running",
-                       last_try=True)
+                       last_try=True, heard=heard)
     elif await _end(req.message_id, "failed", "internal"):
-        await _send(req, [REPLY_FAILED], kind="failed")
+        await _send(req, [general], kind="failed")
+
+
+async def _spoken(req: RunRequest, raw: str | None) -> tuple[str, str]:
+    """For a voice note (FILES-5b): the line "Heard:" of its stored reply *raw*, or
+    "", and the text when no reply is stored. A plain line is code's, so it has no
+    "Heard:". Any other message gives "" and :data:`REPLY_FAILED`."""
+    from acb_skills.whatsapp_ui import VIEW_MARK
+
+    if not req.has_media:
+        return "", REPLY_FAILED
+    state, heard = await voice.standing(req)
+    return ("" if (raw or "").startswith(VIEW_MARK) else heard,
+            voice.REPLY_NOT_READ if state == "working" else REPLY_FAILED)
 
 
 async def _close_used_up(req: RunRequest) -> None:
@@ -1650,12 +1704,13 @@ async def _close_used_up(req: RunRequest) -> None:
     the reply and before ``sending``. Then that reply goes, once, under the
     same send mark. Else the general text goes, once.
     """
-    stored = _resend_text(await _stored_reply(req.chat_session_id, req.wamid))
+    raw = await _stored_reply(req.chat_session_id, req.wamid)
+    stored, (heard, general) = _resend_text(raw), await _spoken(req, raw)
     if stored is not None:  # "" is a reaction-only answer (`_last_word`)
         await _deliver(req, stored, _Attempt(tries=MAX_TRIES), frm="failed",
-                       last_try=True)
+                       last_try=True, heard=heard)
     else:
-        await _send(req, [REPLY_FAILED], kind="tries")
+        await _send(req, [general], kind="tries")
 
 
 def model_turn(turn: dict[str, str]) -> dict[str, str]:
@@ -1859,6 +1914,18 @@ async def _memory_preread(req: RunRequest, message: str, *, shared: bool) -> str
         return ""
 
 
+async def _media_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any],
+                      message: str, *, files_on: bool, shared: bool,
+                      forwarded: bool) -> tuple[str, str] | None:
+    """The message of the run and the note of its file. None: the turn ended here."""
+    if media.get("kind") == voice.KIND:
+        words = await _voice_turn(req, attempt, media, message, files_on=files_on,
+                                  shared=shared, forwarded=forwarded)
+        return None if words is None else (words, "")
+    note = await _file_turn(req, attempt, media, files_on=files_on, shared=shared)
+    return None if note is None else (message, note)
+
+
 async def _file_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any], *,
                      files_on: bool, shared: bool) -> str | None:
     """Bring the file of this message (FILES-5a, §20.2). Returns the upload note
@@ -1876,26 +1943,58 @@ async def _file_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any], 
     got = (files.Brought(stop="shared") if shared
            else await files.bring(req, media) if files_on
            else files.Brought(line=_unread_line()))
-    if got.stop is not None:
-        if got.stop == "gone":
-            await _end(req.message_id, "refused", "deleted")
-        elif got.stop == "shared" and await _end(req.message_id, "refused", "shared"):
-            await _send(req, [REPLY_FAILED], kind="shared", attempt=attempt)
+    if await _stopped(req, attempt, got):
         return None
     if got.path is not None:
         note = upload_note((got.path,))
         await files.note_on_page(req, note)
         if asked:
             return note
-    line = got.line or files.REPLY_HAVE
-    if not asked and not files.line_due(req.wa_id, line):
-        await _end(req.message_id, "failed" if got.failed else "replied",
-                   got.failed or "media_quiet")
-        return None
-    await _plain_line(req, attempt, line, got.failed)
-    if not (attempt.sent or attempt.unsure):
-        files.line_not_sent(req.wa_id, line)
+    await _end_with_line(req, attempt, got.line or files.REPLY_HAVE, got.failed,
+                         once=not asked)
     return None
+
+
+async def _voice_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any],
+                      said: str, *, files_on: bool, shared: bool,
+                      forwarded: bool) -> str | None:
+    """The words of the voice note of this message (FILES-5b, §20.3), or None when
+    the turn ended here. *said* is the text of the turn now. A voice note is a
+    question, so its line always goes out. The line of the cap goes once a minute."""
+    got = (files.Brought(stop="shared") if shared
+           else await voice.hear(req, media, said, forwarded=forwarded) if files_on
+           # The flag went off after the 200: the line of §5.4.
+           else files.Brought(line=_unread_line()))
+    if isinstance(got, str):
+        return got
+    if not await _stopped(req, attempt, got):
+        line = got.line or REPLY_FAILED
+        await _end_with_line(req, attempt, line, got.failed, once=line == voice.REPLY_CAP)
+    return None
+
+
+async def _stopped(req: RunRequest, attempt: _Attempt, got: files.Brought) -> bool:
+    """End a turn whose chat is gone or shared, or whose row another process took."""
+    if got.stop is None:
+        return False
+    if got.stop == "gone":
+        await _end(req.message_id, "refused", "deleted")
+    elif got.stop == "shared" and await _end(req.message_id, "refused", "shared"):
+        await _send(req, [REPLY_FAILED], kind="shared", attempt=attempt)
+    return True
+
+
+async def _end_with_line(req: RunRequest, attempt: _Attempt, line: str,
+                         failed: str | None, *, once: bool) -> None:
+    """:func:`_plain_line`. With *once*, one phone gets one line one time in
+    ``files.LINE_QUIET_S``, and then the row ends with no send."""
+    if once and not files.line_due(req.wa_id, line):
+        await _end(req.message_id, "failed" if failed else "replied",
+                   failed or "media_quiet")
+        return
+    await _plain_line(req, attempt, line, failed)
+    if once and not (attempt.sent or attempt.unsure):
+        files.line_not_sent(req.wa_id, line)
 
 
 async def _read_turns(
@@ -1977,11 +2076,15 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
     # crashed before `sending`) sends that reply again. The agent runs once.
     # The elements of that try are not stored, so a resend is text only: the
     # thread's reply holds each element's rendition (WAC-10a, §12).
-    reply = _resend_text(await _stored_reply(req.chat_session_id, req.wamid))
+    raw = await _stored_reply(req.chat_session_id, req.wamid)
+    reply = _resend_text(raw)
     ui: list[Any] = []
+    spoken = bool(media) and media.get("kind") == voice.KIND
     if reply is None:
-        native = flags.native_ui_enabled()
-        writes = flags.writes_enabled(req.organization_id)
+        # WN-10: a company number sends plain text only, so a run there has no
+        # buttons, no picture and no write (a write needs the Confirm button).
+        native = req.device_jid is None and flags.native_ui_enabled()
+        writes = req.device_jid is None and flags.writes_enabled(req.organization_id)
         from acb_skills.whatsapp_ui import VIEW_MARK, thread_record
         from gateway.routes.whatsapp_channel import acts
 
@@ -2019,17 +2122,18 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         # Task 4715: a forward drops the question in place of an answer to it.
         # A caption is no answer to a question either (FILES-5a).
         if outcome is None and not shared and not act_pending:
-            if forwarded or media:
+            # WN-10: a run of a company number saves no rule either.
+            if forwarded or media or req.device_jid is not None:
                 await _drop_crm_ask(req)
             else:
                 settled = await _crm_text_answer(req, message)
         note = ""
         if media:
-            brought = await _file_turn(req, attempt, media,
-                                       files_on=files_on, shared=shared)
+            brought = await _media_turn(req, attempt, media, message, files_on=files_on,
+                                        shared=shared, forwarded=forwarded)
             if brought is None:
                 return
-            note = brought
+            message, note = brought
         # WAC-10c: a quick command ("today", "calendar", a menu tap) is
         # answered by code, with no AI call. A view that fails falls back
         # to the assistant, so it never costs the member an answer.
@@ -2047,7 +2151,8 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
                                            approved=approved, shared=shared,
                                            forwarded=forwarded,
                                            **({"guard": True} if guard else {}),
-                                           **({"file_note": note} if note else {}))
+                                           **({"file_note": note} if note else {}),
+                                           **({"spoken": True} if spoken else {}))
             if answered is None:
                 return
             reply, ui = answered
@@ -2065,12 +2170,15 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         if view is not None or settled is not None:
             record = VIEW_MARK + record  # code built it (`_offered_ai_choice`)
         await _write_reply(req, record)
+        heard = voice.heard_line(message) if spoken else ""
     else:
+        heard, _general = await _spoken(req, raw)
         _log.info("whatsapp_channel.run.resend_stored", run_id=run_id,
                   message_id=req.message_id)
 
     await _deliver(req, reply, attempt, frm="running",
-                   last_try=attempt.tries >= MAX_TRIES, ui=ui)
+                   last_try=attempt.tries >= MAX_TRIES, ui=ui,
+                   **({"heard": heard} if heard else {}))
 
 
 async def _crm_text_answer(req: RunRequest, message: str) -> str | None:
@@ -2153,6 +2261,8 @@ async def _crm_follow_up(req: RunRequest, holder: Any, reply: str = "",
     an act (its Confirm owns the next message), or when the model's own
     reply asks a numbered choice. Then any earlier pending ask is dropped,
     so a later "2" or "yes" can never pick in it."""
+    if req.device_jid is not None:
+        return None  # an answer at the number of a company picks nothing (WN-10)
     if holder is None or getattr(holder, "ask", None) is None:
         return None
     try:
@@ -2176,7 +2286,7 @@ async def _model_answer(req: RunRequest, message: str,
                         run_id: str, *, native: bool, writes: bool,
                         approved: Any = None, shared: bool = False,
                         forwarded: bool = False, guard: bool = False,
-                        file_note: str = "",
+                        file_note: str = "", spoken: bool = False,
                         ) -> tuple[str, list[Any]] | None:
     """Run the assistant for one message. Returns the reply and its elements.
 
@@ -2201,6 +2311,10 @@ async def _model_answer(req: RunRequest, message: str,
 
     FILES-5a: *message* is the caption alone, and *file_note* names its file. So
     the note is never the member's typed words, and memory never reads it.
+
+    FILES-5b: *spoken* says that a machine wrote *message* from a voice note. So
+    it grounds no profile write, and such a write asks the member first. A task
+    that the run delegates still gets the words (``handoff.member_turns``).
     """
     from acb_common.assistant_profile import member_typed, profile_channel
     from acb_skills.ask_tools import refuse_cards
@@ -2220,7 +2334,9 @@ async def _model_answer(req: RunRequest, message: str,
                             org=req.organization_id,
                             **({"frame": frame, "forwarded": guarded}
                                if frame is not None else {}),
-                            **({"files_rule": files.files_rule(req.organization_id),
+                            **({"files_rule": "\n".join((
+                                    files.files_rule(req.organization_id),
+                                    *((voice.VOICE_RULE,) if spoken else ()))),
                                 "file_note": file_note} if files_on else {}))
     if native:
         await _show_typing(req)
@@ -2236,11 +2352,13 @@ async def _model_answer(req: RunRequest, message: str,
         # WS-63 PZ-6a fix round 1: the channel of the run, native or not, so
         # a profile write labels `whatsapp`, and with the org's writes off
         # the run holds no profile write tool (SCOPE_RULE says the same).
-        typed = "" if approved is not None or forwarded else message
+        sent = "" if approved is not None or forwarded else message
+        typed = "" if spoken else sent
         with refuse_cards(), (_no_egress(req.member_email) if guarded
                               else contextlib.nullcontext()), \
                 profile_channel("whatsapp", writes=writes), \
-                member_typed(typed), _approval(req, approved) as yes, (whatsapp_run(
+                member_typed(typed, sent=sent, spoken=sent if spoken else ""), \
+                _approval(req, approved) as yes, (whatsapp_run(
                 AGENT, org=req.organization_id,
                 views=views.runner(req.member_email, req.organization_id),
                 notify=_notifier(req), writes=writes,
@@ -2613,8 +2731,10 @@ async def _quick_view(req: RunRequest, name: str) -> Any:
         # The resolve sits inside the bound, and the view sits inside a run
         # context that carries the link's org, so each link button names it.
         ctx = await views.member_context(req.member_email, req.organization_id)
-        with whatsapp_run(AGENT, org=req.organization_id):
-            return await views.run(name, ctx)
+        # LOG-2: no request binds the actor here. The member acts in the chat.
+        async with acting_as(req.member_email, channel="chat"):
+            with whatsapp_run(AGENT, org=req.organization_id):
+                return await views.run(name, ctx)
 
     try:
         view = await asyncio.wait_for(_build(), timeout=QUICK_TIMEOUT_S)
@@ -2651,8 +2771,12 @@ async def _show_typing(req: RunRequest) -> None:
 
 
 async def _deliver(req: RunRequest, reply: str, attempt: _Attempt, *,
-                   frm: str, last_try: bool, ui: list[Any] | None = None) -> None:
+                   frm: str, last_try: bool, ui: list[Any] | None = None,
+                   heard: str = "") -> None:
     """Send *reply* under the durable send mark, then close the row.
+
+    *heard* is the line "Heard:" of a voice note (FILES-5b). It goes before the
+    answer, and never alone: a reaction gets none.
 
     *ui* holds the elements that ``whatsapp_ui`` queued (WAC-10a). Each one is
     one more part after the text parts, so the rules below hold for it too.
@@ -2683,8 +2807,10 @@ async def _deliver(req: RunRequest, reply: str, attempt: _Attempt, *,
     reactions = [m for m in (ui or []) if getattr(m, "kind", None) == "reaction"]
     if reactions:
         await _react(req, reactions[-1].emoji)
-    parts: list[Any] = [*split_reply(reply),
-                        *(m for m in (ui or []) if getattr(m, "kind", None) != "reaction")]
+    shown = [m for m in (ui or []) if getattr(m, "kind", None) != "reaction"]
+    if heard and (reply or shown):
+        reply = f"{heard}\n\n{reply}".strip()
+    parts: list[Any] = [*split_reply(reply), *shown]
     sent = await _send(req, parts, kind="answer", attempt=attempt) if parts else 0
     if sent == len(parts):
         to, code = "replied", None
@@ -2733,6 +2859,8 @@ async def _send(req: RunRequest, texts: list[Any], *, kind: str,
     one that fails. *attempt* notes that a part went out, and whether a
     failed send may have delivered its text (:func:`send_surely_failed`).
     """
+    if req.device_jid is not None:
+        return await _send_company(req, texts, kind=kind, attempt=attempt)
     hint = req.wa_id[-4:]
     creds = flags.bot_credentials()
     if creds is None:
@@ -2793,6 +2921,51 @@ async def _send(req: RunRequest, texts: list[Any], *, kind: str,
     return sent
 
 
+async def _send_company(req: RunRequest, texts: list[Any], *, kind: str,
+                        attempt: _Attempt | None) -> int:
+    """:func:`_send` through the linked number of the company (WN-10). It has the
+    same rules: it stops at the first part that fails, and it notes a part that
+    may have gone. The id of a part comes from the message, the kind and its
+    place, so the service refuses the same part twice."""
+    from gateway.reach import team_number
+
+    sent = 0
+    for index, part in enumerate(texts):
+        body = part if isinstance(part, str) else str(getattr(part, "rendition", "") or "")
+        if not body.strip():
+            sent += 1
+            continue
+        out_id = team_number.send_id("answer", req.organization_id, req.wamid, kind, str(index))
+        try:
+            code = await team_number.send(
+                req.organization_id, req.member_email, req.wa_id, kind="answer",
+                message_id=out_id, body=body, needs_yes=False)
+        except asyncio.CancelledError:
+            if attempt is not None:
+                attempt.unsure = True
+            raise
+        if code != team_number.SENT:
+            if attempt is not None and code == team_number.UNSURE:
+                attempt.unsure = True
+            _log.warning("whatsapp_channel.run.reply_failed", kind=kind, code=code,
+                         phone_hint=req.wa_id[-4:], sent=sent, via="company")
+            return sent
+        sent += 1
+        if attempt is not None:
+            attempt.sent = True
+        try:
+            await _insert(org=req.organization_id, email=req.member_email, wa_id=req.wa_id,
+                          wamid=out_id, direction="out", state="replied",
+                          session_id=req.chat_session_id or None,
+                          device_jid=req.device_jid)
+        except Exception as exc:  # the send already happened
+            _log.warning("whatsapp_channel.run.out_record_failed",
+                         error_type=type(exc).__name__)
+    _log.info("whatsapp_channel.run.reply_sent", kind=kind, phone_hint=req.wa_id[-4:],
+              parts=len(texts), via="company")
+    return sent
+
+
 async def _send_part(provider: Any, wa_id: str, part: Any, *,
                      reply_to: str | None = None) -> str:
     """Send one part: a text, an interactive element, an image or a document.
@@ -2828,7 +3001,7 @@ async def _react(req: RunRequest, emoji: str) -> bool:
     Best effort, and never raises: a reaction is a nicety, so a refused one
     never costs the member the answer, and it is never retried.
     """
-    creds = flags.bot_credentials()
+    creds = None if req.device_jid is not None else flags.bot_credentials()
     if creds is None:
         return False
     try:
@@ -2865,6 +3038,9 @@ async def _sweep_org(org: str, *, back: bool = True) -> list[RunRequest]:
     # HRD-6: the stale time of THIS org. The pass binds one org, and FORCE RLS
     # keeps each row of the pass in it, so it is the time of each row.
     stale = stale_for(org)
+    # The sweep visits an org for the bot or for the number of the company (WN-10).
+    # A message waits while its own channel is off, and nothing goes out for it.
+    on = {"bot": _open(org, None), "company": _open(org, "")}
     token = bind_tenant(org)
     try:
         async with tenant_session() as db:
@@ -2875,14 +3051,14 @@ async def _sweep_org(org: str, *, back: bool = True) -> list[RunRequest]:
             # Exhausted first: its own `state` filter is what keeps a
             # `sending` row from the general text, not the order.
             exhausted = (await db.execute(text(_EXHAUSTED_SQL), {
-                "max": MAX_TRIES, "stale": stale, "live": live,
+                "max": MAX_TRIES, "stale": stale, "live": live, **on,
             })).mappings().all()
             unconfirmed = (await db.execute(
                 text(_UNCONFIRMED_SQL), {"stale": stale, "live": live},
             )).fetchall()
             rows = (await db.execute(text(_STALE_SQL), {
                 "max": MAX_TRIES, "stale": stale, "expire": EXPIRE_S,
-                "n": SWEEP_BATCH, "back": back,
+                "n": SWEEP_BATCH, "back": back, **on,
             })).mappings().all()
         for row in exhausted:
             if row["chat_session_id"] is None:
@@ -2908,15 +3084,14 @@ async def sweep_once() -> int:
     Only with the switch on. Each org is bound in turn, so the sweep needs no
     SECURITY DEFINER function. One bad org does not stop the others.
     """
-    if not flags.assistant_enabled():
+    orgs = _swept_orgs()
+    if not orgs:
         return 0
     started = 0
     # WAC-13: a waiting message runs again only when the AI path is back:
     # this process proves it, and the Router's health answers. One read.
     back = _quiet_now() and await _router_healthy()
-    for raw in sorted(flags.assistant_orgs()):
-        if raw == "*":
-            continue  # admits every org at the door; the sweep needs named ids
+    for raw in sorted(orgs):  # `*` names no org, so it is not among them
         org = _uuid_or_none(raw)
         if org is None:
             _log.warning("whatsapp_channel.sweep.bad_org_id", length=len(raw))

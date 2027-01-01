@@ -14,10 +14,14 @@
  *
  * CLD-3b: Start on a Claude cloud place starts NOTHING here. It copies the
  * prompt, opens claude.ai and shows the hand-off card (`lib/cloudHandoff.ts`).
+ *
+ * FORGE-READY (§21.6): with `ready`, `places` holds only places that take a
+ * start now. The computers that are not ready are in one folded line. With no
+ * place at all, the line says why, and it has no Start button.
  */
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -25,6 +29,7 @@ import { Textarea } from "@/components/ui/Input";
 
 import {
   type PickPlace,
+  type ReadyPlaces,
   askLineBody,
   chooseStart,
   instructionOf,
@@ -32,17 +37,21 @@ import {
   pickKey,
   readLastPlace,
   startKey,
+  waitsForMember,
   writeLastPlace,
 } from "../lib/agentBlock";
 import { BLOCK_COPY, STARTERS } from "../lib/agentBlockCopy";
 import { type AgentStartResult, newIdempotencyKey } from "../lib/agentRuns";
-import { CONNECT_AGENT_HREF, MAX_INSTRUCTION, startFailure } from "../lib/askAgent";
-import { ProjectsApiError, agentRunsApi } from "../lib/api";
+import { CONNECT_AGENT_HREF, MAX_INSTRUCTION, failureOf, notReadyOf, startFailure } from "../lib/askAgent";
+import { leftText } from "../lib/agentPlaces";
+import { agentRunsApi } from "../lib/api";
 import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 import { AgentBlockHead } from "./AgentBlockHead";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { StartNote } from "./AgentWhere";
 import { CloudHandoff } from "./CloudHandoff";
+import { NoneReady, NotReadyFold } from "./NotReadyPlaces";
 
 interface Props {
   taskId: string;
@@ -62,8 +71,32 @@ interface Props {
   initialText?: string;
   /** Open the box at once, for "Ask for a change" and "Try again". */
   startOpen?: boolean;
+  /** READY-4: the line is the box of "Ask for a change". It needs words, and the host closes it. */
+  change?: { onText: (text: string) => void; onClose: () => void } | null;
   /** Open the list of machines at once, for "Change". */
   startPicking?: boolean;
+  /** FORGE-READY: the computers of the ready mode. Null or absent: the mode is off. */
+  ready?: ReadyPlaces | null;
+  /** FORGE-READY: a start was refused, so the list is old. The host reads it again. */
+  onRefused?: () => void;
+  /** FORGE-READY (§21.7): the start of the card before this line, which the server refused. */
+  refused?: RefusedStart | null;
+}
+
+/** A refused start: its place, and its key, so a retry of the same words is the same start. */
+export interface RefusedStart {
+  placeId: string;
+  attempt: { sig: string; key: string };
+  error: string;
+}
+
+/**
+ * "Start on <machine>" of the card (FORGE-READY, §21.7): the same request as a
+ * press of the line. It is outside the line, because it must finish for the task
+ * of the press also when the card is closed. It throws on a refusal.
+ */
+export function startOnPlace(taskId: string, placeId: string, body: string, key: string): Promise<AgentStartResult> {
+  return agentRunsApi.start(taskId, askLineBody(placeId, body, key));
 }
 
 export function AgentAskLine({
@@ -78,22 +111,42 @@ export function AgentAskLine({
   onHandoff,
   initialText = "",
   startOpen = false,
+  change = null,
   startPicking = false,
+  ready = null,
+  onRefused,
+  refused = null,
 }: Props) {
   const [open, setOpen] = useState(startOpen);
   const [text, setText] = useState(initialText);
   const [picking, setPicking] = useState(startPicking);
-  const [chosen, setChosen] = useState<string | null>(() => readLastPlace(email, projectId));
+  const [last] = useState<string | null>(() => readLastPlace(email, projectId));
+  const [chosen, setChosen] = useState<string | null>(refused?.placeId ?? null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(refused?.error ?? null);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const line = useRef<HTMLDivElement | null>(null);
   /** The key of the last start that did not finish, for a retry of the same words. */
-  const attempt = useRef<{ sig: string; key: string } | null>(null);
+  const attempt = useRef<{ sig: string; key: string } | null>(refused?.attempt ?? null);
+
+  // The button of the finished card is gone now, so the cursor goes to the box.
+  const forChange = change !== null;
+  useEffect(() => {
+    if (forChange) box.current?.focus();
+  }, [forChange]);
+
+  function write(words: string) {
+    setText(words);
+    change?.onText(words);
+  }
+
+  const notReady = ready?.notReady ?? [];
+  /** FORGE-READY: no place takes a start now, and the block says why. */
+  const stuck = places.length === 0 && notReady.length > 0;
 
   // No place at all: one line, with the link to connect one.
-  if (places.length === 0) {
+  if (places.length === 0 && !stuck) {
     return (
       <AgentBlockFrame state="connect" label={BLOCK_COPY.askLabel}>
         <div className="flex min-w-0 items-center gap-2 text-sm">
@@ -106,10 +159,12 @@ export function AgentAskLine({
     );
   }
 
-  const place = chooseStart(places, chosen) as PickPlace;
+  const place = chooseStart(places, last, chosen);
+  /** A press here starts nothing by itself: it leaves a request. */
+  const waits = waitsForMember(place);
 
-  async function start() {
-    if (busy) return;
+  async function start(place: PickPlace) {
+    if (busy || (change && !text.trim())) return;
     setBusy(true);
     setError(null);
     if (isCloudPlace(place)) {
@@ -126,11 +181,11 @@ export function AgentAskLine({
       const result = await agentRunsApi.start(taskId, askLineBody(place.id, body, attempt.current.key));
       attempt.current = null;
       writeLastPlace(email, projectId, place.id);
-      setText("");
+      write("");
       onStarted(result);
     } catch (err) {
-      const status = err instanceof ProjectsApiError ? err.status : undefined;
-      setError(startFailure(status, err instanceof Error ? err.message : undefined));
+      setError(startFailure(...failureOf(err)));
+      if (ready || notReadyOf(err)) onRefused?.();
     } finally {
       setBusy(false);
     }
@@ -167,22 +222,31 @@ export function AgentAskLine({
 
   return (
     <AgentBlockFrame
-      state="ask"
+      state={stuck ? "none-ready" : "ask"}
       label={BLOCK_COPY.askLabel}
-      foot={<PlaceLine place={place} places={places} picking={picking} onToggle={() => setPicking((v) => !v)} />}
+      foot={place ? <PlaceLine place={place} places={places} picking={picking} onToggle={() => setPicking((v) => !v)} /> : null}
     >
+      {place ? null : <NoneReady places={notReady} />}
+      {/* ONE box in both states, so a person who types keeps the words, the focus and the caret. */}
       {open ? (
         <div className="space-y-2" data-agent-ask-box="">
           <Textarea
             ref={box}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => write(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape" && change) {
+                e.preventDefault();
+                e.stopPropagation();
+                change.onClose();
+                return;
+              }
+              if (!place) return;
               // Enter starts the agent, Shift+Enter makes a new line.
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                void start();
+                void start(place);
               }
               // Escape closes the box, keeps the words, and gives the focus back.
               if (e.key === "Escape") {
@@ -192,43 +256,46 @@ export function AgentAskLine({
                 requestAnimationFrame(() => line.current?.querySelector("button")?.focus());
               }
             }}
-            aria-label={BLOCK_COPY.boxLabel}
+            aria-label={change ? BLOCK_COPY.changeBoxLabel : BLOCK_COPY.boxLabel}
             aria-keyshortcuts="Enter Escape"
-            placeholder={BLOCK_COPY.boxPlaceholder}
+            placeholder={change ? BLOCK_COPY.changePlaceholder : BLOCK_COPY.boxPlaceholder}
             rows={3}
             inputSize="sm"
             maxLength={MAX_INSTRUCTION}
             disabled={busy}
           />
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Starters">
-            {STARTERS.map((chip) => (
+          {place ? (
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={change ? "Start" : "Starters"}>
+              {(change ? [] : STARTERS).map((chip) => (
+                <Button
+                  key={chip.id}
+                  variant="secondary"
+                  size="sm"
+                  data-agent-starter={chip.id}
+                  disabled={busy}
+                  onClick={() => {
+                    setText(chip.text);
+                    box.current?.focus();
+                  }}
+                >
+                  {chip.label}
+                </Button>
+              ))}
               <Button
-                key={chip.id}
-                variant="secondary"
+                className="ml-auto"
                 size="sm"
-                data-agent-starter={chip.id}
-                disabled={busy}
-                onClick={() => {
-                  setText(chip.text);
-                  box.current?.focus();
-                }}
+                icon={waits ? "Send" : "Play"}
+                data-agent-start=""
+                loading={busy}
+                disabled={change !== null && !text.trim()}
+                onClick={() => void start(place)}
               >
-                {chip.label}
+                {waits ? BLOCK_COPY.sendRequest : BLOCK_COPY.startOn(place.name)}
               </Button>
-            ))}
-            <Button
-              className="ml-auto"
-              size="sm"
-              icon="Play"
-              data-agent-start=""
-              loading={busy}
-              onClick={() => void start()}
-            >
-              {BLOCK_COPY.startOn(place.name)}
-            </Button>
-          </div>
+            </div>
+          ) : null}
         </div>
-      ) : (
+      ) : place ? (
         <div ref={line} className="flex min-w-0 items-center gap-2" data-agent-ask-line="">
           <Button
             className="min-w-0 flex-1 gap-2 text-sm font-normal text-muted-foreground"
@@ -241,13 +308,15 @@ export function AgentAskLine({
             <Icon name="Bot" size={14} className="shrink-0" aria-hidden />
             <span className="truncate">{BLOCK_COPY.askLine}</span>
           </Button>
-          <Button size="sm" icon="Play" data-agent-start="" loading={busy} onClick={() => void start()}>
-            {BLOCK_COPY.start}
+          <Button size="sm" icon={waits ? "Send" : "Play"} data-agent-start="" loading={busy} onClick={() => void start(place)}>
+            {waits ? BLOCK_COPY.sendRequest : BLOCK_COPY.start}
           </Button>
         </div>
-      )}
+      ) : null}
 
-      {picking ? (
+      {place ? <StartNote place={place} places={places} /> : null}
+
+      {place && picking ? (
         <PlaceList
           places={places}
           placeId={pickKey(place)}
@@ -259,11 +328,15 @@ export function AgentAskLine({
         />
       ) : null}
 
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
+      {/* With no place, the list above can hold the sentence of the refusal already. */}
+      {error && !(stuck && notReady.some((p) => leftText(p) === error)) ? (
+        <p role="alert" className="break-words text-xs text-destructive">
           {error}
         </p>
       ) : null}
+
+      {/* With one ready place there is no list, so the line is under the place. */}
+      {place && (picking || places.length === 1) ? <NotReadyFold places={notReady} /> : null}
     </AgentBlockFrame>
   );
 }

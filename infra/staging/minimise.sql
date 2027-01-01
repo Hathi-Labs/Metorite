@@ -29,6 +29,8 @@
 --      It blanks the file name and the media id of each message to the bot (FILES-5a).
 --      It deletes the messages, the imports and the readers of each team
 --      chat (TC-2a).
+--      It deletes the company details of each organization, which hold a bank
+--      account (OI-6a). It empties the change log of projects (LOG-3).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
 --   7. Refuses when any JSON value looks like a live token (a bearer header,
@@ -91,6 +93,11 @@ BEGIN
   IF bad IS NOT NULL THEN
     RAISE EXCEPTION 'unclassified table(s) with no organization_id: %. Classify each in infra/staging/minimise.sql.', bad;
   END IF;
+
+  -- The change log of projects (LOG-3, project_management_app.md §3.8a.6) holds
+  -- the text of deleted work, private work too. No copy of it leaves production.
+  -- It goes before the first delete, and again before step 6.
+  TRUNCATE public.pm_change_log;
 
   -- 3. Every other organization's rows go, NULL-org rows included.
   FOR t IN
@@ -198,6 +205,14 @@ BEGIN
   DELETE FROM public.team_channel_gaps;
   DELETE FROM public.team_chat_wa_links;
   DELETE FROM public.team_chat_wa_devices;
+
+  -- The company details for documents hold a bank account and a UPI ID (OI-6a,
+  -- organization_identity.md §4a). The copy goes to a developer's PC. Step 6 reads
+  -- the names of columns, so it does not see a key of this table.
+  DELETE FROM public.org_settings WHERE key = 'document_details';
+
+  -- Again, so that a token in a logged text cannot stop step 7 (LOG-3).
+  TRUNCATE public.pm_change_log;
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

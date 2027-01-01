@@ -38,6 +38,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -354,6 +355,7 @@ class TestTheFeatureGate:
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
                                       "studio_connections": "absent", "mcp_health": "absent",
+                                     "whatsapp_invite": "absent",
                                       "whatsapp_numbers": "absent",
                                       "own_mailboxes": "absent", "own_calendars": "absent",
                                       "crm_forms": "absent"}}
@@ -579,6 +581,7 @@ class TestTheAnswer:
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
                                      "studio_connections": "absent", "mcp_health": "absent",
+                                     "whatsapp_invite": "absent",
                                      "whatsapp_numbers": "absent",
                                      "own_mailboxes": "absent", "own_calendars": "absent",
                                      "crm_forms": "absent"}
@@ -859,6 +862,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("mcp_health") == "absent"
         # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
         assert answer["sources"].pop("whatsapp_numbers") == "absent"
+        # WN-6: `whatsapp_invite` is absent for a member without `feature:chat`.
+        assert answer["sources"].pop("whatsapp_invite") == "absent"
         # OB-16a: the two own-account sources are absent while OWN_RECONNECT_ORGS is off.
         assert answer["sources"].pop("own_mailboxes") == "absent"
         assert answer["sources"].pop("own_calendars") == "absent"
@@ -877,6 +882,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("mcp_health") == "absent"
         # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
         assert answer["sources"].pop("whatsapp_numbers") == "absent"
+        # WN-6: `whatsapp_invite` is absent for a member without `feature:chat`.
+        assert answer["sources"].pop("whatsapp_invite") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         # OB-16a: this member holds no `feature:tasks`. They hold `feature:email`, and no
         # run starts here, so `own_mailboxes` reads `failed`, as `email` does.
@@ -1584,6 +1591,71 @@ class TestTheApiConnectionBell:
         assert asks - set(shell._API_NEED) == {"template_unavailable", "connection_error"}
 
 
+class TestOnePartOfTheIntegrationsBellFails:
+    """FLOW-6b (task 7255): a part that raises leaves the rows of the others.
+
+    Mutations, each killed here: catch nothing (the first test), give an empty
+    ``ok`` when no row is left (the second), drop ``broke`` from ``capped`` (the
+    first), put the text of the error in the log (the first)."""
+
+    PARTS: ClassVar[dict[str, str]] = {
+        "asks": "_connection_asks", "links": "_link_attention", "apis": "_api_attention"}
+
+    @classmethod
+    def _parts(cls, monkeypatch, **found: object) -> None:
+        for part, name in cls.PARTS.items():
+            value = found[part]
+
+            async def read(user, value=value):
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            monkeypatch.setattr(shell, name, read)
+
+    @staticmethod
+    def _item(part: str) -> dict:
+        return shell._item(id=f"integrations:{part}:x", app="integrations",
+                           kind="connection_attention", title=part, detail="d",
+                           href="/integrations", at=None)
+
+    def _found(self, part: str, *, rows: bool = True) -> object:
+        items = [self._item(part)] if rows else []
+        return shell.Found(items, len(items), capped=False) if part == "asks" else items
+
+    @pytest.mark.parametrize("bad", ["asks", "links", "apis"])
+    def test_the_rows_of_the_other_two_parts_stay(self, fakes, monkeypatch, caplog, bad):
+        self._parts(monkeypatch, **{p: RuntimeError("secret text") if p == bad
+                                    else self._found(p) for p in self.PARTS})
+        answer = run(TestTheApiConnectionBell._holder())
+        mine = {i["id"] for i in answer["items"] if i["app"] == "integrations"}
+        assert mine == {f"integrations:{p}:x" for p in self.PARTS if p != bad}
+        assert answer["sources"]["integrations"] == "ok"
+        assert answer["totals"]["integrations"] == 2
+        assert "integrations" in answer["capped"], "the count is a floor"
+        [line] = [r.getMessage() for r in caplog.records if "part failed" in r.getMessage()]
+        assert f"part={bad} error=RuntimeError" in line and "secret" not in line
+
+    @pytest.mark.parametrize("bad", ["asks", "links", "apis"])
+    @pytest.mark.parametrize("rest", ["empty", "dark"])
+    def test_no_row_left_reads_failed_and_never_an_empty_ok(self, fakes, monkeypatch, bad, rest):
+        def other(part: str) -> object:
+            if rest == "empty":
+                return self._found(part, rows=False)
+            return shell.SourceAbsent("dark") if part == "asks" else None
+
+        self._parts(monkeypatch, **{p: RuntimeError("x") if p == bad else other(p)
+                                    for p in self.PARTS})
+        answer = run(TestTheApiConnectionBell._holder())
+        assert answer["sources"]["integrations"] == "failed"
+
+    def test_three_parts_with_no_row_and_no_error_read_ok(self, fakes, monkeypatch):
+        self._parts(monkeypatch, **{p: self._found(p, rows=False) for p in self.PARTS})
+        answer = run(TestTheApiConnectionBell._holder())
+        assert answer["sources"]["integrations"] == "ok"
+        assert "integrations" not in answer["capped"]
+
+
 class TestTheConnectionAskSource:
     """WS-STU I8b-1b (``ai_studio.md`` §8.2): the open asks of the org are ONE
     needs source for a holder of ``integrations:manage``. It gives one row for
@@ -1730,6 +1802,7 @@ class TestTheConnectionAskSource:
         assert order.index("mcp_health") == order.index("whatsapp_numbers") - 1
         # OB-16a: the member's own accounts sit between `whatsapp_numbers` and `studio`.
         assert order[order.index("whatsapp_numbers") + 1:order.index("studio")] == [
+            "whatsapp_invite",  # WN-6
             "own_mailboxes", "own_calendars"]
         assert order[-1] == "approvals"
 
@@ -2562,7 +2635,9 @@ class TestTheFormBell:
     def test_the_kind_comes_after_notification_and_before_needs_reply(self):
         order = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
         assert order.index("form_record") == order.index("notification") + 1
-        assert order.index("form_record") == order.index("needs_reply") - 1
+        # WN-6: the invite to WhatsApp sits between the two.
+        assert order[order.index("form_record") + 1:order.index("needs_reply")] == [
+            "whatsapp_invite"]
         assert "form_record" not in shell.YIELDING_KINDS
         assert shell.NEWEST_FIRST["form_record"] is True
 

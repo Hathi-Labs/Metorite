@@ -102,8 +102,30 @@ def _w_project(db, org, email):
             "VALUES ('First', :u, CAST(:o AS uuid), true)"), {"u": email, "o": org})
 
 
+def _chat(db, org: str, owner: str, *, author: str, role: str = "user",
+          typed: bool | None = True, participant: str | None = None,
+          marks: tuple[str, ...] | None = ()) -> None:
+    """One chat of *owner* with one row. Only a count of it is ever read."""
+    sid = f"ob-{uuid.uuid4().hex}"
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO chat_session (id, user_id, organization_id) "
+            "VALUES (:s, :u, CAST(:o AS uuid))"), {"s": sid, "u": owner, "o": org})
+        if participant:
+            c.execute(text(
+                "INSERT INTO chat_session_participant (session_id, subject, role, organization_id) "
+                "VALUES (:s, :p, 'member', CAST(:o AS uuid))"),
+                {"s": sid, "p": participant, "o": org})
+        c.execute(text(
+            "INSERT INTO chat_message (id, session_id, role, author_email, member_typed, "
+            "organization_id, timestamp_ms, custom_events) "
+            "VALUES (:i, :s, :r, :a, :t, CAST(:o AS uuid), 1, CAST(:e AS jsonb))"),
+            {"i": uuid.uuid4().hex, "s": sid, "r": role, "a": author, "t": typed, "o": org,
+             "e": json.dumps([{"name": m, "value": {}} for m in marks])})
+
+
 def _w_chat(db, org, email):
-    _settings(db, org, email, shell_prefs={"chat_first_message_at": STAMP})
+    _chat(db, org, email, author=email)
 
 
 def _w_profile(db, org, email):
@@ -152,10 +174,11 @@ async def _status(org: str, email: str) -> dict[str, dict]:
 
 
 def test_the_writers_cover_every_registry_step() -> None:
-    from gateway.setup_status import REGISTRY
+    from gateway.setup_status import START, rows_of
 
+    REGISTRY = rows_of(START)  # the steps of the member, not the company rows
     # `connect_surfaces` is dark by a flag. `test_connect_surfaces_r8.py` has it.
-    assert [s.id for s in REGISTRY if s.offered is None] == STEP_IDS
+    assert [s.id for s in REGISTRY if s.id != "connect_surfaces"] == STEP_IDS
     assert set(WRITERS) == set(STEP_IDS)
 
 
@@ -296,6 +319,123 @@ async def test_the_route_reads_the_session_and_filters_by_audience(db_ns) -> Non
     assert [s["id"] for s in as_admin] == STEP_IDS
     assert _by_id(as_member)["phone_push"]["status"] == "done"
     assert set(as_member[0]) == {"id", "app", "status", "done_at"}
+
+
+async def test_closing_the_chat_hint_does_not_finish_ask_assistant(db_ns) -> None:
+    """Task 7135: the hint's X writes this stamp, and the member asked nothing."""
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _settings(db, org, email, shell_prefs={"chat_first_message_at": STAMP})
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert got["ask_assistant"]["status"] == "open"
+
+
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({}, "done"),
+        ({"typed": None}, "done"),  # a client save, or a row from before the mark
+        ({"typed": False}, "open"),  # a tapped chip, a card act
+        ({"role": "assistant"}, "open"),  # the hello and the brief
+        ({"other_author": True}, "open"),  # another member wrote in my room
+        ({"typed": False, "marks": ("example_ask",)}, "done"),  # a tapped example
+        ({"typed": False, "marks": ("steered", "example_ask")}, "done"),  # beside a mark
+        ({"typed": False, "marks": ("edited",)}, "done"),  # the member wrote it again
+        ({"typed": False, "marks": ("card_answer",)}, "open"),  # a card answer
+        ({"typed": None, "marks": ("forwarded",)}, "open"),  # the words of another person
+        ({"typed": None, "marks": ("forwarded", "edited")}, "open"),
+        ({"role": "assistant", "marks": ("example_ask",)}, "open"),
+        ({"other_author": True, "typed": False, "marks": ("example_ask",)}, "open"),
+    ],
+)
+async def test_only_a_question_of_the_member_finishes_ask_assistant(db_ns, row, status) -> None:
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    row = dict(row)
+    author = _addr() if row.pop("other_author", False) else email
+    _chat(db, org, email, author=author, **row)
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert got["ask_assistant"]["status"] == status
+
+
+def test_the_question_read_is_bounded_by_an_index(db_ns) -> None:
+    """EXPLAIN: no node reads the whole of ``chat_message``. The marks sit in a
+    filter on the rows that an index already found."""
+    from gateway.setup_status import REGISTRY
+
+    sql = next(s for s in REGISTRY if s.id == "ask_assistant").done_sql
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _chat(db, org, email, author=email)
+    with db.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+        c.execute(text("SET LOCAL enable_seqscan = off"))
+        [[plan]] = c.execute(text(f"EXPLAIN (FORMAT JSON) {sql}"), {"m": email}).all()
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", []):
+            yield from nodes(child)
+
+    reads = [n for n in nodes(plan[0]["Plan"]) if n.get("Relation Name") == "chat_message"
+             or "chat_message" in str(n.get("Index Name", ""))]
+    assert reads
+    assert all(n["Node Type"] != "Seq Scan" for n in reads), reads
+    assert any(n.get("Index Cond") for n in reads), reads
+
+
+async def test_a_question_in_a_shared_chat_counts_for_the_one_who_asked(db_ns) -> None:
+    db = db_ns
+    org = _new_org(db)
+    owner, guest = _addr(), _addr()
+    _chat(db, org, owner, author=guest, participant=guest)
+    async with tenant_engine_scope(_app_dsn(db)):
+        asked = await _status(org, guest)
+        did_not = await _status(org, owner)
+    assert asked["ask_assistant"]["status"] == "done"
+    assert did_not["ask_assistant"]["status"] == "open"
+
+
+async def test_phone_push_leaves_the_list_where_web_push_is_off(db_ns, monkeypatch) -> None:
+    from gateway.push import flags
+
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _w_push(db, org, email)
+    monkeypatch.setattr(flags, "enabled", lambda: False)
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert "phone_push" not in got
+
+
+async def test_know_me_leaves_the_list_where_the_profile_is_off(db_ns, monkeypatch) -> None:
+    """Task 7399. A member who did the interview before does not see it either."""
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _w_know(db, org, email)
+    monkeypatch.setattr("acb_common.assistant_profile.enabled_for", lambda o: o != org)
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert "know_me" not in got
+
+
+@pytest.fixture(autouse=True)
+def _web_push_on(monkeypatch):
+    """Web push serves and the assistant profile is on, so `phone_push` and
+    `know_me` are in the list (tasks 7135 and 7399)."""
+    from gateway.push import flags
+
+    monkeypatch.setattr(flags, "enabled", lambda: True)
+    monkeypatch.setattr(flags, "public_key", lambda: "k")
+    monkeypatch.setattr(flags, "subject", lambda: "mailto:a@ob1a.test")
+    monkeypatch.setattr("acb_common.assistant_profile.enabled_for", lambda org: True)
 
 
 @pytest.fixture

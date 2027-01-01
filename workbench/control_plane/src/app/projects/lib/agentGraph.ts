@@ -71,7 +71,8 @@ import {
   waitedAgent,
 } from "./agentLenses";
 import type { MachineLimit } from "./agentMachines";
-import { type LineKind, machineLimitsHeight } from "./agentMap";
+import { type LineKind, MACHINE_DOWN_H, machineLimitsHeight } from "./agentMap";
+import type { MachineState } from "./machineStateRows";
 import { type Place } from "./agentPlace";
 import {
   type Block,
@@ -183,6 +184,8 @@ export type GraphNode = {
       canFold: boolean;
       /** LIMIT-1c: the open limits of the machine, at most one of each kind. */
       limits?: MachineLimit[];
+      /** MCAP-6b: the machine went down with work on it. */
+      down?: MachineState;
     }
   /**
    * AMR-5b. An orchestrator outside the project. `person` is the person it
@@ -316,6 +319,10 @@ export interface GraphOptions extends PlanOptions {
   whole?: WholeInput | null;
   /** LIMIT-1c: the limits of the machine of these sessions, for a machine node. */
   limitsOf?: (sessions: readonly LensSession[]) => MachineLimit[];
+  /** MCAP-6b: the state of a machine that is down, for its node. */
+  downOf?: (person: string, host: string | null) => MachineState | null;
+  /** MCAP-6b: the sessions on a machine that is down. Their cards draw muted. */
+  downIds?: ReadonlySet<string>;
 }
 
 export interface RailInput {
@@ -918,7 +925,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     const { shown, more } = cardRows(s, input.subs.get(s.id) ?? []);
     return shown.length + (more > 0 ? 1 : 0);
   };
-  const fadeOf = (s: LensSession) => miss(sessionNodeId(s.id), path?.matches.has(s.id) ?? false) ?? (isActive(s) ? undefined : "quiet");
+  const fadeOf = (s: LensSession) => miss(sessionNodeId(s.id), path?.matches.has(s.id) ?? false) ?? (isActive(s) && !options.downIds?.has(s.id) ? undefined : "quiet");
   /**
    * One agent card, its sub-agent rows, and the line from what holds it.
    * Returns its centre. AMR-20: a lane with no orchestrator stays in the agent
@@ -1202,7 +1209,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
         const limits = options.limitsOf?.(m.sessions.filter((s) => hostLabelMatches(s.host, m.place.host))) ?? [];
         // AMR-20d: a machine node is tall enough for a name on two lines, so it reads whole at Fit.
         // LIMIT-1c: a limit adds a badge and an account, so the card grows.
-        const mH = GRAPH_H.machine + machineLimitsHeight(limits);
+        const down = options.downOf?.(p.person, m.place.host) ?? null;
+        const mH = GRAPH_H.machine + machineLimitsHeight(limits) + (down ? MACHINE_DOWN_H : 0);
         const tall = mH * u;
         const top = centred(mKids, mTop, tall);
         const fade = miss(m.id, false);
@@ -1218,6 +1226,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
             folded: mFolded,
             canFold: true,
             ...(limits.length > 0 ? { limits } : {}),
+            ...(down ? { down } : {}),
             ...(fade ? { fade } : {}),
           },
           TREE_X_BY_MACHINE.machine,

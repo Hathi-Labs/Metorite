@@ -58,12 +58,19 @@ REACH_CLASS: dict[str, str] = {
     # The MD-3 kinds, as the table of proactive_reach.md §4.2 gives them.
     "no_answer": "brief",
     "promise_due": "brief",
+    # WN-5 PR 2 (email_app_master_plan.md §28.9): a mail that the member must
+    # know about. ``facts.notify`` holds ``now`` or ``brief``. Both are in the
+    # brief until the owner approves a class that interrupts.
+    "email_notify": "brief",
     # PW-1 (proactive_agent.md §13.6): the offer "Draft follow-ups for me".
     # An offer asks for a choice in the app, so it never leaves My Day.
     "followup_offer": "none",
     "unblocked": "brief",
     "colleague_out": "brief",
     "agent_asks": "interrupt",
+    # NDG-2 (§19.2): a question that got too old. Nobody can answer it, so it
+    # never leaves My Day. ``OFF_BRIEF`` below keeps it out of each brief.
+    "agent_ask_expired": "none",
     "agent_questions": "interrupt",
     # IDLE-6d (agent_coordination.md §3.12.21 decision 7): the idle work of
     # the machines waits for a person and needs no answer now. So it goes in
@@ -143,6 +150,11 @@ REACH_CLASS: dict[str, str] = {
     # holds an open form task of the member. The item stays in the bell: no
     # mail and no push. A wider class waits for an owner decision.
     "form_record": "none",
+    # WN-6 (proactive_reach.md §20.7): an admin invites the member to link WhatsApp.
+    # The bell row and the My Day card are the whole invite: no mail and no push, and
+    # ``OFF_WHATSAPP`` below keeps it out of the WhatsApp brief. A message to a member
+    # who never said yes is the thing that §20.3 forbids.
+    "whatsapp_invite": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no
@@ -153,12 +165,20 @@ REACH_CLASS: dict[str, str] = {
 #: ``tests/unit/test_reach_loop.py`` holds it.
 NOT_ON_WHATSAPP = frozenset({"reminder_due", "reminder_check", "reminder_unconfirmed"})
 
+#: The kinds that no brief names, on WhatsApp or in the chat (NDG-2). The class
+#: ``none`` alone does not do it, because a brief takes a card by its group.
+#: ``plan.brief_items`` applies it. Fence: ``tests/unit/test_feed_ask_again.py``.
+OFF_BRIEF = frozenset({"agent_ask_expired"})
+
 #: Each kind that ``plan.on_whatsapp`` drops: the reminders, and a late Studio
 #: record (BRAIN-11), whose title is text of an app of the company. The class
 #: ``none`` alone does not do it, because the brief takes a card by its group.
 #: The Reconnect card of an own account (OB-16a) stays in the app too: its title
 #: holds the address of the account.
-OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention"}
+#: The invite to link WhatsApp (WN-6) stays in the app: it is for a member who has not
+#: linked a phone.
+OFF_WHATSAPP = NOT_ON_WHATSAPP | OFF_BRIEF | {
+    "record_late", "connection_attention", "whatsapp_invite"}
 
 #: The notification reasons that interrupt. A comment or a change does not.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})

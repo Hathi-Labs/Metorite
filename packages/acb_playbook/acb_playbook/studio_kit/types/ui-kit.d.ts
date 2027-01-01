@@ -1150,6 +1150,7 @@ export interface ToastApi {
         title: string;
         description?: string;
         action?: ToastAction;
+        secondAction?: ToastAction;
         timeout?: number;
         onClose?: () => void;
     }): string;

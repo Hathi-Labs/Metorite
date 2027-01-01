@@ -67,6 +67,7 @@ from gateway.routes.projects.core import (
     assert_task_project_open,
     drop_lost_goal,
     emit,
+    finished_home,
     from_jsonb,
     load_visible_project,
     load_visible_task,
@@ -80,6 +81,7 @@ from gateway.routes.projects.core import (
     status_order_sql,
     status_owner_id,
     transient_as_409,
+    type_label,
     update_row,
     visible_parent_ids,
     vocabulary_scope,
@@ -363,7 +365,7 @@ async def _status_proposal(
 
 
 async def _type_proposal(
-    db: Any, type_ids: list[str], dest_root: str,
+    db: Any, type_ids: list[str], dest_root: str, organization_id: str | None,
 ) -> list[dict[str, Any]]:
     """Where each distinct source TYPE would land in the destination root.
 
@@ -375,16 +377,18 @@ async def _type_proposal(
     if not type_ids:
         return []
     names = {
-        str(r.id): r.name for r in (await db.execute(
-            text("SELECT id, name FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        str(r.id): (r.name, type_label(r, organization_id)) for r in (await db.execute(
+            text("SELECT id, name, is_system FROM pm_task_types"
+                 " WHERE id = ANY(CAST(:ids AS uuid[]))"),
             {"ids": type_ids},
         )).fetchall()
     }
     out = []
     for type_id in type_ids:
         landing = await remap_one_type(db, type_id=type_id, root_id=dest_root)
+        name, label = names.get(type_id, (None, None))
         out.append({
-            "from": {"id": type_id, "name": names.get(type_id)},
+            "from": {"id": type_id, "name": name, "label": label},
             "to": {"id": landing} if landing else None,
         })
     return out
@@ -601,7 +605,10 @@ async def _plan(
         str(r.type_id) for r in carried
         if r.type_id and str(r.root_project_id) != dest_root
     }
-    types = await _type_proposal(db, sorted(type_ids), dest_root) if type_ids else []
+    types = (
+        await _type_proposal(db, sorted(type_ids), dest_root, vis.organization_id)
+        if type_ids else []
+    )
 
     # Tags ride the row as NAMES, so they always survive the move. What may not
     # survive is their registry entry, and with it the colour. Reported, never
@@ -1017,6 +1024,7 @@ async def move_tasks(
             carried.append(str(child.id))
         # WS-39 SP-1. A task that left the node of its open cycle leaves it.
         await detach_moved_tasks(db, [*moved, *carried], by=actor(user))
+        home = await finished_home(db, vis, [*moved, *carried])
 
     for task_id in [*moved, *carried]:
         await emit("pm.task.moved", {"task_id": task_id})
@@ -1031,4 +1039,7 @@ async def move_tasks(
     if payload.include_subtasks:
         answer["subtasks_moved"] = len(carried)
         answer["subtask_ids"] = carried
+    if home is not None:
+        # §9.8.5. The client offers to reopen the project. Additive (R6).
+        answer["finished_project"] = home
     return answer

@@ -5,8 +5,9 @@
  * `getStartedModel.test.ts`.
  *
  * The state is the `setup` key of `user_settings.my_day_prefs` (§7.2). The
- * server holds three fields. This file reads them leniently and writes them
- * whole, because the server replaces the whole `setup` object.
+ * server holds these fields and `snoozed_until`, which the card does not read
+ * yet. This file reads them leniently. It writes one change of one item at a
+ * time (SH-12a), and the server merges it.
  */
 
 /** The answer of the server for one step (`gateway.setup_status`). */
@@ -72,11 +73,12 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     href: "/settings/organization",
     icon: "UserPlus",
   },
+  // Open only while the company has no project, so the row is always a space (task 7399).
   first_project: {
-    title: "Start your first project",
-    why: "A project holds the tasks of one piece of work.",
-    act: "New project",
-    href: "/projects",
+    title: "Make your first space",
+    why: "A space holds the projects of one team.",
+    act: "New space",
+    href: "/projects?do=new-project",
     icon: "FolderPlus",
   },
   ask_assistant: {
@@ -90,21 +92,21 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     title: "Add your logo and company details",
     why: "Your team sees the name and logo of your company.",
     act: "Add details",
-    href: "/settings/organization",
+    href: "/settings/organization?tab=branding",
     icon: "Building2",
   },
   phone_push: {
     title: "Get notifications on your phone",
     why: "Hear about what needs you when you are away from your desk.",
     act: "Turn on",
-    href: "/people/me",
+    href: "/people/me#notifications-on-this-device",
     icon: "Smartphone",
   },
   know_me: {
     title: "Tell the assistant how you work",
     why: "It tunes its answers to the way you work.",
     act: "Start",
-    href: "/settings/assistant",
+    href: "/settings/assistant#assistant-interview",
     icon: "Brain",
   },
 };
@@ -235,9 +237,21 @@ export function markDoneSeen(pref: SetupPref, now: Date): SetupPref {
   return { ...pref, done_seen_at: now.toISOString() };
 }
 
-/** The value of `PUT /api/shell/feed/prefs` for this pref. */
-export function putBody(pref: SetupPref): { key: string; value: SetupPref } {
-  return { key: SETUP_KEY, value: pref };
+/** One change of one field of the `setup` pref. A null value clears it. */
+export type SetupChange =
+  | { field: "hidden_at" | "done_seen_at"; value: string | null }
+  | { field: "skipped"; item: string; value: string | null };
+
+/** The changes that turn `from` into `next`, one for each field or item. */
+export function setupChanges(from: SetupPref, next: SetupPref): SetupChange[] {
+  const out: SetupChange[] = [];
+  for (const field of ["hidden_at", "done_seen_at"] as const) {
+    if (from[field] !== next[field]) out.push({ field, value: next[field] });
+  }
+  for (const item of new Set([...Object.keys(from.skipped), ...Object.keys(next.skipped)])) {
+    if (from.skipped[item] !== next.skipped[item]) out.push({ field: "skipped", item, value: next.skipped[item] ?? null });
+  }
+  return out;
 }
 
 /** The words of the one toast after "Hide this list". */
@@ -326,16 +340,16 @@ export function mergePref(local: SetupPref, remote: SetupPref): SetupPref {
 }
 
 /**
- * One queue for every save of the `setup` key. Each save sends the whole
- * object, so two saves in parallel can land in the wrong order, and the older
- * one then wipes the newer one (a Skip, then a Hide: the card returns after a
- * reload). The queue starts each save only when the one before it has ended.
- * It reads the LATEST state when a save starts, so no save sends a stale
- * snapshot. A failed save does not stop the chain and does not throw.
+ * One queue for every save of the `setup` key. Each save sends one change, and
+ * the queue starts it only when the one before it has ended, so two changes of
+ * one field land in order (a Hide, then an Undo). A failed save stays in the
+ * queue and goes again with the next push, unless a newer change of the same
+ * field or item replaced it. A failed save does not stop the chain and does not
+ * throw. `save` answers `null` or throws when it fails.
  * Fence: `getStartedModel.test.ts`, "the save queue".
  */
-export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
-  let latest: SetupPref = EMPTY_PREF;
+export function createSaveQueue(save: (change: SetupChange) => Promise<unknown>) {
+  const unsent = new Map<string, SetupChange>();
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
   let started = 0;
@@ -344,22 +358,28 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
     count: () => started,
     /** True when no save waits or runs. A read of the server is safe to merge then. */
     idle: () => pending === 0,
-    /** Note the new state and queue one save. The caller never waits on it. */
-    push(next: SetupPref): Promise<void> {
-      latest = next;
+    /** Note the changes and queue their saves. The caller never waits on it. */
+    push(changes: readonly SetupChange[]): Promise<void> {
+      for (const change of changes) {
+        const slot = change.field === "skipped" ? `skipped:${change.item}` : change.field;
+        unsent.delete(slot);
+        unsent.set(slot, change);
+      }
       pending += 1;
       started += 1;
-      tail = tail.then(
-        async () => {
+      tail = tail.then(async () => {
+        for (const [slot, change] of [...unsent]) {
+          // A newer change took the slot while an earlier save ran.
+          if (unsent.get(slot) !== change) continue;
           try {
-            await save(latest);
+            const answer = await save(change);
+            if (answer !== null && unsent.get(slot) === change) unsent.delete(slot);
           } catch {
             // A failed save keeps the screen as it is. The chain goes on.
-          } finally {
-            pending -= 1;
           }
-        },
-      );
+        }
+        pending -= 1;
+      });
       return tail;
     },
   };

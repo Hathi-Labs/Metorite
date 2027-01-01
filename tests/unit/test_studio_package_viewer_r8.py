@@ -777,6 +777,73 @@ def rworld(world, monkeypatch):
     invoke._IN_FLIGHT.clear()
 
 
+# ── SHARE-1c-1: the ask, the approval and the spend of a chat ───────────────
+
+
+def _plain(got: tuple[int, Any]) -> tuple[int, Any]:
+    """The answer of the door, with the body of a 202 read."""
+    status, body = got
+    return (body.status_code, json.loads(body.body)) if isinstance(body, Response) else (status, body)
+
+
+def _cards(world: Any) -> int:
+    """The Studio requests of Ana, Ben and Zed, in each state."""
+    with world.p.admin_engine.connect() as c:
+        return int(c.execute(text(
+            "SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' "
+            "AND lower(member_email) LIKE :e"), {"e": _EMAIL_LIKE}).scalar_one())
+
+
+def _drop_cards(world: Any) -> None:
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' "
+                       "AND lower(member_email) LIKE :e"), {"e": _EMAIL_LIKE})
+
+
+async def _ask(w: Any, action: str, body: Any, *, email: str = ANA, pid: str | None = None,
+               org: str | None = None) -> tuple[int, Any]:
+    return _plain(await _write_door(org or w.a, email, pid or w.app, action, body,
+                                    query={"ask": "1"}, direct=False))
+
+
+async def _approve(w: Any, rid: str, email: str = ANA) -> None:
+    from gateway import app_requests
+
+    async with tenant_session(w.a) as db:
+        await app_requests.decide(db, org=w.a, member=email, request_id=rid,
+                                  decision="approve", idempotency_key=uuid.uuid4().hex)
+
+
+async def _asked(w: Any, action: str, body: Any, **kw: Any) -> str:
+    """The id of an approved request of *body*."""
+    status, got = await _ask(w, action, body, **kw)
+    assert status == 202 and got["state"] == "awaiting", got
+    await _approve(w, got["request_id"], kw.get("email", ANA))
+    return str(got["request_id"])
+
+
+async def _spend(w: Any, action: str, rid: str, *, email: str = ANA, pid: str | None = None,
+                 org: str | None = None) -> tuple[int, Any]:
+    return _plain(await _write_door(org or w.a, email, pid or w.app, action, None,
+                                    query={"request_id": rid}, direct=False))
+
+
+async def _state(w: Any, rid: str, email: str = ANA) -> Any:
+    from gateway import app_requests
+
+    async with tenant_session(w.a) as db:
+        found = await app_requests.read_request(db, org=w.a, member=email, request_id=rid)
+    return None if found is None else found["state"]
+
+
+@pytest.fixture
+def aworld(rworld, monkeypatch):
+    """:func:`rworld`, with the requests on for each org."""
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    yield rworld
+    _drop_cards(rworld)
+
+
 async def _publish_v2(world: Any, change: Callable[[dict[str, Any]], None]) -> None:
     doc = _roles_manifest(world.rmid)
     change(doc)
@@ -1079,11 +1146,12 @@ def test_r8_a_changed_access_answers_app_changed_until_the_install_moves(rworld)
         ("refused", "app_changed")] * 3
 
 
-def test_r8_each_other_write_path_of_a_viewer_stays_read_only(rworld, monkeypatch) -> None:
-    """Finding 5 of the audit: a preview, an ask, a spend, a call with no proof and
-    a workflow write. Each one runs with a role that writes the object."""
-    w = rworld
-    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+def test_r8_a_preview_and_a_workflow_write_of_a_viewer_stay_closed(aworld, monkeypatch) -> None:
+    """Finding 5 of the audit, with a role that writes the object. SHARE-1c-1 changed this
+    test on purpose: an ask opens a card now, a spend of an unknown request is 404, and a
+    call with no proof says ``approval_required``. Each preview stays ``read_only``, and a
+    workflow finds no app. Nothing is written."""
+    w = aworld
 
     async def holds(*_a: Any) -> bool:
         return True
@@ -1110,7 +1178,11 @@ def test_r8_each_other_write_path_of_a_viewer_stays_read_only(rworld, monkeypatc
         return [*door, (0, flow)]
 
     *door, (_, flow) = _run(w, go)
-    assert _codes(door) == [(403, "read_only")] * 5
+    assert _codes([*door[:2], *door[3:]]) == [
+        (403, "read_only"), (403, "read_only"), (404, "request_not_found"),
+        (403, "approval_required")]
+    assert door[4][1]["message"] == invoke.APPROVAL_ASK
+    assert door[2][1].status_code == 202
     # A workflow runs an app of its owner only, so it finds no app of Owen.
     assert (flow["ok"], flow["code"]) == (False, "not_found"), flow
     assert _record_data(w, w.slip)["text"] == "a"
@@ -1742,12 +1814,13 @@ def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> Non
                              "changed": None}
 
 
-def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
+def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_never_stores_the_mark(
         cworld, monkeypatch) -> None:
     """SHARE-1f with SHARE-2c. A carder reads `card` in the app, and the form sends the
-    whole record back. The door takes it, and the value stays. A chat of the same
-    member reads the mark, and each write of it is ``read_only``, with the mark or with
-    a new value. So no card opens (SHARE-1c)."""
+    whole record back. The door takes it, and the value stays. A chat of the same member
+    reads the mark. SHARE-1c-1 changed the second half on purpose: an ask with a new value
+    opens a card, because the role writes the key. An ask with the mark still gets 422 and
+    opens none. No ask writes the record."""
     w = cworld
     monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
 
@@ -1772,17 +1845,20 @@ def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes
             asked = [await call("update", {"id": rid, "data": {key: v}}, query=q, direct=False)
                      for v in (MARK, "9") for q in (None, {"ask": "1"})]
             out[name] = (seen[key], back[0], back[1]["record"]["data"][key], chat.get(key),
-                         _codes(asked), _record_data(w, rid))
+                         [_plain(a)[0] if a[0] == 200 else (a[0], a[1]["code"]) for a in asked],
+                         _record_data(w, rid))
         return out
 
-    count = "SELECT count(*) FROM pm_agent_run_activities"
-    cards = _admin(w, count)
-    got = _run(w, go)
+    try:
+        got = _run(w, go)
+        cards = _cards(w)
+    finally:
+        _drop_cards(w)
     assert got["can"]["slip"]["closed"] == [] == got["can"]["note"]["closed"]
-    no = [(403, "read_only")] * 4
-    assert got["slip"] == ("4111", 200, "4111", MARK, no, {"text": "b", "card": "4111"})
-    assert got["note"] == ("123", 200, "123", None, no, {"text": "b", "phone": "123"})
-    assert _admin(w, count) == cards, "a card opened"
+    said = [(403, "approval_required"), (422, "field_invalid"), (403, "approval_required"), 202]
+    assert got["slip"] == ("4111", 200, "4111", MARK, said, {"text": "b", "card": "4111"})
+    assert got["note"] == ("123", 200, "123", None, said, {"text": "b", "phone": "123"})
+    assert cards == 2, "a mark opened a card"
 
 
 @pytest.mark.parametrize("roles", [(), ("+editor",), ("clerk",), ("clerk", "+editor")],
@@ -2292,7 +2368,9 @@ def test_r8_an_editor_never_saves_in_an_app_that_reads_the_core(rworld, monkeypa
     read out opens no write, because an old tab can hold what the old version read.
     The same app with no such read in any version saves."""
     w = rworld
-    core = {"id": "deal", "uses": "crm.get_deal"}
+    core = {"id": "deals", "uses": "crm.list_deals"}
+    # BRAIN-8b-2: the read comes with a table view of it, and an upgrade drops the two.
+    table = {"id": "deals", "block": "table", "source": {"action": "deals"}, "columns": ["name"]}
     for flag in ("studio_door_ops_orgs", "studio_core_reads_orgs"):
         monkeypatch.setattr(get_settings(), flag, "*")
 
@@ -2311,7 +2389,7 @@ def test_r8_an_editor_never_saves_in_an_app_that_reads_the_core(rworld, monkeypa
     async def go() -> list[tuple[list[tuple[int, Any]], int]]:
         await _map(w, w.app, {"+editor": [ANA]})
         out = [await saves()]
-        await _publish_v2(w, lambda doc: doc["actions"].append(core))
+        await _publish_v2(w, lambda doc: (doc["actions"].append(core), doc.setdefault("views", []).append(table)))
         out.append(await saves())
         await _publish_v2(w, lambda doc: None)
         out.append(await saves())
@@ -2355,8 +2433,8 @@ def docworld(request, monkeypatch):
 def test_r8_a_viewer_with_a_writing_role_makes_no_pdf_from_the_chat(
         docworld, monkeypatch) -> None:
     """BRAIN-3 beside SHARE-1a. Ana's role ``clerk`` writes ``slip``, and a render stays
-    ``read_only`` on the ask, on the spend and on a direct call, until SHARE-1c. Two guards
-    hold it. Mutation: read ``viewer and not writes`` in the render branch of
+    ``read_only`` on the ask, on the spend and on a direct call. SHARE-1c-1 opened the
+    object writes only, so a render of a member with a role stays closed. Two guards hold it. Mutation: read ``viewer and not writes`` in the render branch of
     ``refusal_for``, and drop the type guard of ``_held_render`` -> red."""
     from gateway import app_requests, pdf_render
     from gateway.routes.studio import invoke as door
@@ -2394,3 +2472,1182 @@ def test_r8_a_viewer_with_a_writing_role_makes_no_pdf_from_the_chat(
     assert wrote[0] == 200, wrote
     assert _codes(ana) == [(403, door.READ_ONLY)] * 3 and made == 0
     assert owen[0] == 200, owen
+
+
+# ── SHARE-1c-1: a member with a role asks, approves and spends ──────────────
+#
+# Red first: the door before this slice answers ``read_only`` to each ask below.
+
+
+async def _upgrade(w: Any, change: Callable[[dict[str, Any]], None]) -> None:
+    """Publish version 2 with *change*, and move the install of ``ops`` to it."""
+    await _publish_v2(w, change)
+    status, got = await _call("install_package", w.a, OWEN, w.app, payload={"scope": OPS},
+                              grants=PUBLISHER)
+    assert status == 200, got
+
+
+def _member(w: Any, group: str, email: str, on: bool) -> None:
+    where = ("FROM org_group g, app_user u WHERE g.slug = :s AND u.email = :e "
+             "AND g.organization_id = u.organization_id")
+    if on:
+        _admin(w, "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+                  f"SELECT g.id, u.id, g.organization_id {where}",
+               s=group.removeprefix("group:"), e=email)
+    else:
+        _admin(w, "DELETE FROM org_group_member WHERE (group_id, user_id) IN "
+                  f"(SELECT g.id, u.id {where})", s=group.removeprefix("group:"), e=email)
+
+
+#: The answer of each refusal of the roles for a chat.
+_NO_ACCESS = (422, {"code": "access_denied", "message": invoke.NO_ACCESS_TEXT, "rule": None,
+                    "fieldErrors": []})
+_SLIP = {"data": {"text": "x"}}
+
+
+def _denied(w: Any, answers: list[tuple[int, Any]]) -> None:
+    """Each of *answers* is the one refusal, it opened no card, and its audit row names
+    no more than the code."""
+    assert answers and all(a == _NO_ACCESS for a in answers), answers
+    rows = _audits(w, w.app, ANA)[-len(answers):]
+    for row in rows:
+        assert (row["outcome"], row["reason"]) == ("refused", "access_denied"), row
+        assert set(row) <= {"org", "action", "uses", "class", "outcome", "reason", "viewer",
+                            "version"}, row
+
+
+def test_r8_a_writer_asks_approves_and_spends_each_verb(aworld) -> None:
+    """The happy path. Nothing is written before the spend, and each spend commits. The
+    history names Ana, the agent and the request. Mutation: drop ``org`` of the write in
+    ``_run_spend`` -> red."""
+    w = aworld
+
+    async def go() -> list[Any]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        out = []
+        rid = None
+        for verb in ("create", "update", "delete"):
+            body = {"create": {"data": {"who": BEN, "text": "new"}},
+                    "update": {"id": rid, "data": {"text": "x"}}, "delete": {"id": rid}}[verb]
+            before = (_records(w, w.app), rid and _record_data(w, rid))
+            asked = await _ask(w, f"slip_{verb}", body)
+            early = await _spend(w, f"slip_{verb}", asked[1]["request_id"])
+            await _approve(w, asked[1]["request_id"])
+            assert before == (_records(w, w.app), rid and _record_data(w, rid)), verb
+            ran = await _spend(w, f"slip_{verb}", asked[1]["request_id"])
+            assert ran[0] == 200, ran
+            rid = rid or ran[1]["record"]["id"]
+            again = await _spend(w, f"slip_{verb}", asked[1]["request_id"])
+            out.append((asked, early, ran, again, rid and _record_data(w, rid),
+                        await _state(w, asked[1]["request_id"])))
+        # Lines too: one save of a record and its two lines.
+        saved = await _asked(w, "job_create", {"data": {
+            "title": "Roof", "tasks": [{"data": {"text": "one"}}, {"data": {"text": "two"}}]}})
+        out.append(await _spend(w, "job_create", saved))
+        return out
+
+    *verbs, job = _run(w, go)
+    for asked, early, _, again, _, state in verbs:
+        assert asked[0] == 202 and early == (409, {
+            "code": "request_awaiting", "message": invoke.SPEND_REFUSALS["awaiting"][2]})
+        assert again[1]["code"] == "request_spent" and state == "done"
+    made, changed, gone = (v[2][1] for v in verbs)
+    rid = made["record"]["id"]
+    assert made["record"]["data"] == {"who": BEN, "text": "new"}
+    assert (made["record"]["created_by"], made["record"]["updated_by"]) == ("", "")
+    assert changed["record"]["data"]["text"] == "x" and gone == {"deleted": True, "id": rid}
+    assert [v[4] for v in verbs] == [{"who": BEN, "text": "new"}, {"who": BEN, "text": "x"}, None]
+    assert job[0] == 200 and len(job[1]["lines"]["tasks"]) == 2, job
+    with w.p.admin_engine.connect() as c:
+        history = c.execute(text(
+            "SELECT actor, via_kind, via_id, op FROM studio_record_changes "
+            "WHERE record_id = CAST(:r AS uuid) ORDER BY id"), {"r": rid}).all()
+    assert [tuple(h) for h in history] == [
+        (ANA_LOW, "agent", v[0][1]["request_id"], op)
+        for v, op in zip(verbs, ("create", "update", "delete"), strict=True)]
+    rows = [r for r in _audits(w, w.app, ANA) if r["action"].startswith("slip_")]
+    assert [(r["outcome"], r["viewer"], r["request_id"]) for r in rows if r["outcome"] != "refused"
+            ] == [(o, True, v[0][1]["request_id"]) for v in verbs for o in ("asked", "ran")]
+    assert [k for k, _p in w.events] == [
+        f"studio.record.{k}" for k in ("created", "updated", "deleted", "created")]
+
+
+@pytest.mark.parametrize("gone", [
+    "role", "group_role", "leaves", "paused", "archived", "app_archived"])
+def test_r8_no_right_at_the_spend_writes_nothing(aworld, gone: str) -> None:
+    """The role, the group, the install or the app goes between Approve and the resend.
+    While Ana sees the app, the first resend is ``read_only`` and it closes the request, so
+    a role that comes back runs nothing. When she does not see the app, the answer is the
+    one 404, and the request stays approved. Mutation: drop a ``_close_lost`` call -> red."""
+    w = aworld
+    body = {"id": w.slip, "data": {"text": "x"}}
+
+    async def install() -> str:
+        async with tenant_session(w.a) as db:
+            found = await host_store.install_at_scope(
+                db, app_id=w.app, scope_kind="group", scope_subject=OPS)
+        assert found is not None
+        return str(found.id)
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [ENG] if gone == "group_role" else [OPS]})
+        if gone == "group_role":
+            _member(w, ENG, ANA, True)
+        rid = await _asked(w, "slip_update", body)
+        iid = await install()
+        if gone == "role":
+            await _map(w, w.app, {"reader": [OPS]})
+        elif gone == "group_role":
+            _member(w, ENG, ANA, False)
+        elif gone == "leaves":
+            _member(w, OPS, ANA, False)
+        elif gone == "app_archived":
+            _admin(w, "UPDATE apps SET status = 'archived' WHERE id = CAST(:p AS uuid)", p=w.app)
+        else:
+            _admin(w, "UPDATE package_install SET state = :s, archived_at = CASE WHEN :s = "
+                      "'archived' THEN now() END WHERE id = CAST(:i AS uuid)", s=gone, i=iid)
+        first = await _spend(w, "slip_update", rid)
+        state = await _state(w, rid)
+        second = await _spend(w, "slip_update", rid)
+        await _map(w, w.app, {"clerk": [ANA]}) if gone in ("role", "group_role") else None
+        back = await _spend(w, "slip_update", rid) if gone in ("role", "group_role") else None
+        return first, state, second, back, rid
+
+    first, state, second, back, rid = _run(w, go)
+    if gone in ("role", "group_role"):
+        assert _codes([first, second, back]) == [
+            (403, "read_only"), (403, "read_only"), (409, "request_closed")]
+        assert state == "refused"
+        rows = [r for r in _audits(w, w.app, ANA) if r["outcome"] == "refused"]
+        # The row of the close names the request, and the next one does not match.
+        assert [(r["reason"], r.get("request_id")) for r in rows[:2]] == [
+            ("read_only", rid), ("read_only", None)]
+    else:
+        assert first == second == (404, NOT_FOUND) and state == "approved"
+    assert _record_data(w, w.slip)["text"] == "a"
+
+
+@pytest.mark.parametrize("how", ["uninstall", "remove", "purge"])
+def test_r8_an_app_or_a_member_that_goes_leaves_the_request_and_writes_nothing(
+        aworld, monkeypatch, how: str) -> None:
+    """Between Approve and the resend, the owner uninstalls the app, or an admin removes or
+    purges Ana. Each runs the real function. Ana does not see the app then, so the answer
+    is the one 404, nothing is written, and the request stays approved until it expires.
+    The role comes from the group ``ops``, so no change of the map ends it."""
+    from acb_common import member_habits
+    from gateway.routes.admin import members
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.crm import questions
+
+    w = aworld
+
+    async def nothing(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        body = {"id": w.slip, "data": {"text": "x"}}
+        rids = {"slip_update": await _asked(w, "slip_update", body),
+                "slip_create": await _asked(w, "slip_create", {"data": {"text": "new"}}),
+                "slip_delete": await _asked(w, "slip_delete", {"id": w.slip})}
+        count, rows = _records(w, w.app), len(_audits(w, w.app, ANA))
+        if how == "uninstall":
+            token = bind_tenant(w.a)
+            try:
+                got = await packages.uninstall_package(
+                    w.app, _Request({"scope": OPS}), user=_user(w.a, OWEN, PUBLISHER))
+            finally:
+                release_tenant(token)
+            assert got["removed"] is True
+        elif how == "remove":
+            token = bind_tenant(w.a)
+            try:
+                gone = await members.remove_member(ANA, _user(w.a, OWEN, ("*",)))
+            finally:
+                release_tenant(token)
+            assert gone["status"] == "removed"
+        else:
+            async with tenant_session(w.a) as db:
+                await members.purge_member_rows(
+                    db, w.a, await get_member(db, w.a, ANA), actor_email=OWEN)
+        said = [await _spend(w, action, rid) for action, rid in rids.items()]
+        said.append(await _ask(w, "slip_update", body))
+        return (said, [await _state(w, rid) for rid in rids.values()],
+                _records(w, w.app) - count, _audits(w, w.app, ANA)[rows:])
+
+    # The hops off this database: Redis, the audit log and the Console.
+    monkeypatch.setattr(questions, "forget_member_keys", nothing)
+    monkeypatch.setattr(member_habits, "forget_member", nothing)
+    monkeypatch.setattr(members, "record_admin_change", lambda *a, **k: None)
+    monkeypatch.setattr(members, "mirror_membership_status", nothing)
+    monkeypatch.setattr(members, "_mirror_removal_to_console", nothing)
+    # An org keeps one owner, so a removal needs Owen in the role `owner`.
+    _admin(w, "INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) "
+              "VALUES (CAST(:o AS uuid), 'owner', 'Owner', true, 0) ON CONFLICT DO NOTHING", o=w.a)
+    _admin(w, "INSERT INTO user_role (user_id, role_id, organization_id) "
+              "SELECT u.id, r.id, u.organization_id FROM app_user u JOIN org_role r "
+              "ON r.organization_id = u.organization_id AND r.slug = 'owner' "
+              "WHERE u.email = :e", e=OWEN)
+    said, states, made, audits = _run(w, go)
+    assert said == [(404, NOT_FOUND)] * 4, said
+    assert states == ["approved"] * 3, states
+    assert made == 0 and audits == [], audits
+    assert _record_data(w, w.slip) == {"who": ANA_LOW, "salary": 10, "text": "a"}
+
+
+def test_r8_a_role_that_goes_at_the_second_check_closes_the_request(aworld, monkeypatch) -> None:
+    """The first check of the resend passes, and the role goes before the second one. The
+    locks come before the second check, so a publish after them waits for the write.
+    Mutation: drop the ``lock_package`` of ``_hold_package`` -> red."""
+    w = aworld
+    real = invoke._hold_package
+    body = {"id": w.slip, "data": {"text": "x"}}
+    late: list[Any] = []
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        lost, kept = await _asked(w, "slip_update", body), await _asked(
+            w, "slip_update", {"id": w.slip, "data": {"text": "y"}})
+
+        async def before(*a: Any) -> bool:
+            await _map(w, w.app, {"reader": [OPS]})
+            return await real(*a)
+
+        async def after(*a: Any) -> bool:
+            held = await real(*a)
+            late.append(asyncio.create_task(
+                _publish_v2(w, lambda doc: doc["objects"][1].pop("access"))))
+            await asyncio.sleep(0.4)
+            late.append(late[0].done())
+            return held
+
+        monkeypatch.setattr(invoke, "_hold_package", before)
+        one = await _spend(w, "slip_update", lost), await _state(w, lost)
+        await _map(w, w.app, {"clerk": [OPS]})
+        monkeypatch.setattr(invoke, "_hold_package", after)
+        two = await _spend(w, "slip_update", kept)
+        await late[0]
+        return one, two, await _state(w, kept)
+
+    (first, state), second, done = _run(w, go)
+    assert _codes([first]) == [(403, "read_only")] and state == "refused"
+    assert late[1] is False, "the publish did not wait for the write"
+    assert second[0] == 200 and done == "done"
+    assert _record_data(w, w.slip)["text"] == "y"
+
+
+def test_r8_a_lost_role_closes_only_the_request_of_this_action(aworld) -> None:
+    """The binding and the digest match first. Ana has no role now, and she resends the
+    ids of other requests on ``slip_update``: of another app, of another action, of a core
+    write with the same binding, and one that still waits. Each stays as it was. Mutation:
+    drop the test of ``approved`` in ``_close_lost`` -> red."""
+    from gateway import app_requests
+
+    w = aworld
+    call = invoke._door_call(w.app, "deal", "crm.update_deal", {"record_id": w.slip, "amount": 1})
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        await _map(w, w.pid, {"+editor": [OPS]})
+        other = await _asked(w, "add", {"data": {"site": "x"}}, pid=w.pid)
+        action = await _asked(w, "slip_delete", {"id": w.slip})
+        binding = invoke.store.studio_binding(ANA, invoke.REQUEST_APP, w.app)
+        async with tenant_session(w.a) as db:
+            opened = await app_requests.open_request(
+                db, org=w.a, member=ANA, source="studio", app=invoke.REQUEST_APP, subject=w.app,
+                op="deal", cls="B", call=call, connection_id=None, via=invoke.REQUEST_VIA,
+                idempotency_key=invoke._ask_key(invoke.store.call_digest(call, binding)))
+        core = str(opened.request_id)
+        await _approve(w, core)
+        waits = str((await _ask(w, "slip_update", {"id": w.slip, **_SLIP}))[1]["request_id"])
+        await _map(w, w.app, {"reader": [OPS]})
+        rids = [other, action, core, waits, str(uuid.uuid4()), "no id"]
+        said = [await _spend(w, "slip_update", r) for r in rids]
+        return said, [await _state(w, r) for r in rids]
+
+    said, states = _run(w, go)
+    assert _codes(said) == [(403, "read_only")] * 6
+    assert states == ["approved", "approved", "approved", "awaiting", None, None]
+    assert _record_data(w, w.slip)["text"] == "a"
+
+
+def test_r8_a_request_of_org_a_is_nothing_in_org_b(aworld) -> None:
+    w = aworld
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        rid = await _asked(w, "slip_update", {"id": w.slip, **_SLIP})
+        zed = [await _ask(w, "slip_update", {"id": w.slip, **_SLIP}, email=ZED, org=w.b),
+               await _spend(w, "slip_update", rid, email=ZED, org=w.b)]
+        # Ben has the role too, and the request is of Ana.
+        ben = await _spend(w, "slip_update", rid, email=BEN)
+        return zed, ben, await _state(w, rid)
+
+    zed, ben, state = _run(w, go)
+    assert zed == [(404, NOT_FOUND)] * 2 and _codes([ben]) == [(404, "request_not_found")]
+    assert state == "approved" and _record_data(w, w.slip)["text"] == "a"
+    assert _audits(w, w.app, ZED) == [] and _cards(w) == 1
+
+
+def test_r8_an_ask_that_the_roles_refuse_opens_no_card_and_names_nothing(aworld) -> None:
+    """A closed key, on an update, with its stored value, with no value, in a declared
+    ``set`` and on a create. A record that Ana cannot read is the plain 404. Mutation: drop
+    ``_ask_access`` of ``_run_ask`` -> red."""
+    w = aworld
+
+    def pins(doc: dict[str, Any]) -> None:
+        doc["actions"].append({"id": "slip_pay", "uses": "object:slip.update",
+                               "set": {"salary": 5}})
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, pins)
+        await _map(w, w.app, {"clerk": [ANA], "reader": [ANA]})
+        denied = [await _ask(w, "slip_update", {"id": w.slip, "data": {"salary": v}})
+                  for v in (10, 11, None, MARK)]
+        denied += [await _ask(w, "slip_pay", {"id": w.slip, **_SLIP}),
+                   await _ask(w, "slip_create", {"data": {"salary": 1, "text": "x"}})]
+        _denied(w, denied)
+        # The row rule: a worker reads and writes its own slips only.
+        await _map(w, w.app, {"worker": [ANA], "+editor": [ANA]})
+        far = [await _ask(w, "slip_update", {"id": w.slip2, **_SLIP}),
+               await _ask(w, "slip_delete", {"id": w.slip2}),
+               await _ask(w, "slip_delete", {"id": str(uuid.uuid4())})]
+        _denied(w, [await _ask(w, "slip_create", {"data": {"who": BEN, "text": "x"}}),
+                    await _ask(w, "slip_create", _SLIP)])
+        bad = await _ask(w, "slip_delete", {"id": "no id"})
+        assert _cards(w) == 0
+        mine = await _asked(w, "slip_create", {"data": {"who": ANA_LOW, "text": "mine"}})
+        # The ask compares nothing with a stored value, so the spend finds a write that
+        # leaves the record to another member. The request closes.
+        away = await _asked(w, "slip_update", {"id": w.slip, "data": {"who": BEN}})
+        return far, bad, await _spend(w, "slip_create", mine), await _spend(
+            w, "slip_update", away), await _state(w, away)
+
+    far, bad, mine, away, state = _run(w, go)
+    assert far == [(404, NOT_FOUND)] * 3
+    assert bad[0] == 422 and bad[1]["code"] == "record_invalid"
+    assert mine[0] == 200 and mine[1]["record"]["data"]["who"] == ANA_LOW
+    assert away == _NO_ACCESS and state == "refused"
+    assert _record_data(w, w.slip) == {"who": ANA_LOW, "salary": 10, "text": "a"}
+
+
+def test_r8_an_ask_with_a_key_of_a_newer_version_opens_no_card(aworld) -> None:
+    w = aworld
+
+    def change(doc: dict[str, Any]) -> None:
+        for at in (0, 3):
+            doc["objects"][at]["fields"].append({"key": "cost", "type": "number"})
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"+editor": [OPS], "clerk": [OPS]})
+        await _publish_v2(w, change)
+        return [await _ask(w, "note_update", {"id": w.note, "data": {"cost": 1}}),
+                await _ask(w, "note_update", {"id": w.note, "data": {"ghost": 1}}),
+                await _ask(w, "job_create", {"data": {"tasks": [{"data": {"cost": 1}}]}})]
+
+    got = _run(w, go)
+    assert {(s, d["code"], d["message"]) for s, d in got} == {
+        (422, "field_invalid", invoke.NOT_INSTALLED_TEXT)}
+    assert "cost" not in json.dumps([got, _audits(w, w.app, ANA)]) and _cards(w) == 0
+
+
+def test_r8_an_ask_answers_the_same_for_each_value_of_a_rule_over_unread_data(
+        cworld, monkeypatch) -> None:
+    """A clerk does not see ``rate``, and a formula reads it with ``qty``. ``base`` of
+    ``wage`` is sensitive. The stored value and another value give one answer. A carder has
+    the right to ``base``, so that ask opens. Mutation: drop the test of ``held.blocked`` in
+    ``_check_step_access`` -> red."""
+    w = cworld
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def go() -> tuple[Any, ...]:
+        w.app = pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA]})
+        quote = await _own(w, pid, "quote", {"text": "a", "qty": 2, "rate": 3})
+        wage = await _own(w, pid, "wage", {"text": "a", "base": 5})
+        _denied(w, [await _ask(w, action, {"id": rid, "data": {key: v}})
+                    for action, rid, key, own in (("quote_update", quote, "qty", 2),
+                                                  ("wage_update", wage, "base", 5))
+                    for v in (own, 99)])
+        _denied(w, [await _ask(w, "quote_create", {"data": {"qty": v}}) for v in (1, 2)])
+        none = _cards(w)
+        free = await _ask(w, "quote_update", {"id": quote, "data": {"text": "b"}})
+        await _map(w, pid, {"carder": [ANA]})
+        rid = await _asked(w, "wage_update", {"id": wage, "data": {"base": 7}})
+        return none, free, await _spend(w, "wage_update", rid), _record_data(w, wage)
+
+    try:
+        none, free, ran, data = _run(w, go)
+    finally:
+        _drop_cards(w)
+    assert none == 0 and free[0] == 202, free
+    assert ran[0] == 200 and (data["base"], data["twice"]) == (7, 14)
+    # The answer goes to a chat, so it holds the mark and not the value.
+    assert ran[1]["record"]["data"]["base"] == MARK, ran
+
+
+def test_r8_a_rule_over_a_value_that_only_the_chat_withholds_blocks_no_ask(
+        aworld, monkeypatch) -> None:
+    """The clerk has the right to the restricted ``fee``, and the chat reads its mark. A
+    range rule reads the key. The right decides a write, and never the surface. The rule
+    itself still refuses a bad value at the spend. Mutation: add the keys with a level to
+    ``hidden`` in ``_held_for_access``, as ``maybe_hidden`` of a read does -> red."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", w.a)
+
+    def change(doc: dict[str, Any]) -> None:
+        job = doc["objects"][2]
+        job["fields"].append({"key": "fee", "type": "number", "sensitivity": "restricted"})
+        job["rules"] = [{"name": "fee_ok", "kind": "range", "field": "fee", "min": 0}]
+        job["access"][0] = {**job["access"][0], "reveal": ["fee"]}
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, change)
+        await _map(w, w.app, {"clerk": [ANA]})
+        good, bad = [await _asked(w, "job_update", {"id": w.job, "data": {"fee": v}})
+                     for v in (5, -5)]
+        ran = await _spend(w, "job_update", good), await _spend(w, "job_update", bad)
+        # A lead writes the job and has no right to the fee.
+        await _map(w, w.app, {"lead": [ANA]})
+        _denied(w, [await _ask(w, "job_update", {"id": w.job, "data": {"fee": v}})
+                    for v in (5, 9)])
+        return *ran, await _state(w, bad)
+
+    good, bad, state = _run(w, go)
+    assert good[0] == 200 and good[1]["record"]["data"]["fee"] == MARK, good
+    assert bad[0] == 422 and bad[1]["code"] != "access_denied" and state == "refused", bad
+    assert _record_data(w, w.job)["fee"] == 5
+
+
+#: Ana holds each of the three roles of :func:`_three_roles`.
+_THREE = {"holder": [ANA], "manager": [ANA], "auditor": [ANA]}
+
+
+def _three_roles(doc: dict[str, Any]) -> None:
+    """Three roles on each of ``slip``, ``job`` and ``task``. The owner of a record writes it
+    and never sets the pay. Its manager writes it and hides nothing. An auditor only reads."""
+    doc["roles"] += ["holder", "manager", "auditor"]
+    for obj in doc["objects"][1:]:
+        have = {f["key"] for f in obj["fields"]}
+        obj["fields"] += [f for f in (
+            {"key": "who", "type": "person", "hot": True}, {"key": "salary", "type": "number"},
+            {"key": "boss", "type": "person", "hot": True}) if f["key"] not in have]
+        obj["access"] += [
+            {"role": "holder", "read": {"where": "who = $me"}, "write": "all", "hide": ["salary"]},
+            {"role": "manager", "read": {"where": "boss = $me"}, "write": "all"},
+            {"role": "auditor", "read": "all"}]
+
+
+def test_r8_a_key_that_the_role_of_this_record_hides_opens_no_card(aworld) -> None:
+    """Ana has three roles. The owner of a slip writes it and never sets the pay. Its
+    manager writes it and hides nothing. An auditor reads each slip and writes none. No
+    role closes ``salary`` on each record, so the record decides: a slip that Ana owns
+    takes no pay, with the stored value too, and a slip that she manages takes one. A
+    change of the manager in the same write counts too. Mutation: drop ``hides`` in
+    ``_check_step_access`` -> red."""
+    w = aworld
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, _three_roles)
+        await _map(w, w.app, _THREE)
+        led = await _own(w, w.app, "slip", {"who": BEN, "boss": ANA_LOW, "salary": 1})
+        both = await _own(w, w.app, "slip", {"who": ANA_LOW, "boss": ANA_LOW, "salary": 1})
+        _denied(w, [
+            *[await _ask(w, "slip_update", {"id": w.slip, "data": {"salary": v}}) for v in (10, 11)],
+            await _ask(w, "slip_update", {"id": both, "data": {"boss": BEN, "salary": 5}}),
+            await _ask(w, "slip_create", {"data": {"who": ANA_LOW, "salary": 5}})])
+        assert _cards(w) == 0
+        out = []
+        for action, body in (
+                ("slip_update", {"id": w.slip, "data": {"text": "x"}}),
+                ("slip_update", {"id": led, "data": {"salary": 5}}),
+                ("slip_update", {"id": both, "data": {"salary": 5}}),
+                ("slip_create", {"data": {"boss": ANA_LOW, "who": BEN, "salary": 5}})):
+            out.append(await _spend(w, action, await _asked(w, action, body)))
+        return out, _record_data(w, w.slip), _record_data(w, led), _record_data(w, both)
+
+    ran, own, led, both = _run(w, go)
+    assert [s for s, _ in ran] == [200] * 4, ran
+    assert (own["salary"], own["text"], led["salary"], both["salary"]) == (10, "x", 5, 5)
+
+
+def _left(w: Any, got: tuple[int, Any]) -> Any:
+    """What one write left: its status and its code, or for each record of the save the
+    stored data and the last history row, with no id. So two saves of one body compare."""
+    status, said = got
+    if status != 200:
+        return status, said["code"]
+    out = []
+    for rid in (said["record"]["id"], *said.get("lines", {}).get("tasks", [])):
+        with w.p.admin_engine.connect() as c:
+            op, changes = c.execute(text(
+                "SELECT op, changes FROM studio_record_changes WHERE record_id = CAST(:r AS uuid) "
+                "ORDER BY id DESC LIMIT 1"), {"r": rid}).one()
+        data = {k: v for k, v in _record_data(w, rid).items() if k != "job"}
+        out.append((data, op, sorted(changes)))
+    return out
+
+
+async def _two_ways(w: Any, action: str, body: Callable[[], Awaitable[Any]]) -> tuple[Any, Any]:
+    """What the click of the app leaves, and what the ask, the approval and the spend of
+    the chat leave. *body* makes new records for each way. A refused ask opens no card, and a
+    card that the store then refuses reads ``late``, so it equals no refusal of the app."""
+    direct = _plain(await _write_door(w.a, ANA, w.app, action, await body()))
+    cards = _cards(w)
+    asked = await _ask(w, action, await body())
+    if asked[0] != 202:
+        assert asked[0] >= 400 and _cards(w) == cards, asked  # an ask never writes with no card
+        return _left(w, direct), _left(w, asked)
+    await _approve(w, asked[1]["request_id"])
+    ran = await _spend(w, action, asked[1]["request_id"])
+    return _left(w, direct), _left(w, ran) if ran[0] == 200 else ("late", *_left(w, ran))
+
+
+_REFUSED = (422, "access_denied")
+_BOTH = {"who": ANA_LOW, "boss": ANA_LOW, "salary": 1, "text": "a"}
+
+
+def test_r8_an_update_with_an_empty_person_asks_as_the_app_writes(aworld) -> None:
+    """Task 7267. Ana owns and manages the slip, so she sets its pay. The store reads an
+    empty manager as no change, and the ask must judge that same record. A manager that the
+    write clears (None) or gives away counts, and both ways refuse the pay. An empty owner
+    changes no answer here, because the manager hides nothing. An empty text for a key that
+    the role closes, or that the role of the record hides, stays a named key, so the chat
+    refuses it. Mutation: read the raw data for ``mark.after`` in ``_check_step_access``, or
+    drop the blanks for ``named`` or for the closed keys -> red."""
+    w = aworld
+
+    async def go() -> list[Any]:
+        await _upgrade(w, _three_roles)
+        await _map(w, w.app, _THREE)
+
+        def slip(data: dict[str, Any], **held: Any) -> Callable[[], Awaitable[Any]]:
+            async def body() -> Any:
+                return {"id": await _own(w, w.app, "slip", {**_BOTH, **held}), "data": data}
+            return body
+
+        return [await _two_ways(w, "slip_update", b) for b in (
+            slip({"boss": "", "salary": 5}), slip({"boss": "  ", "salary": 5}),
+            slip({"who": "", "salary": 5}), slip({"boss": "", "salary": 5}, who=BEN),
+            slip({"boss": None, "salary": 5}), slip({"boss": BEN, "salary": 5}),
+            slip({"boss": "", "salary": 5}, boss=BEN), slip({"boss": "", "salary": 5}, boss=None))]
+
+    async def closed() -> None:
+        both = await _own(w, w.app, "slip", _BOTH)
+        _denied(w, [await _ask(w, "slip_update", {"id": w.slip, "data": {"salary": ""}})])
+        # A manager alone never sets the owner, on any record.
+        await _map(w, w.app, {"manager": [ANA]})
+        _denied(w, [await _ask(w, "slip_update", {"id": both, "data": {"who": ""}})])
+
+    got = _run(w, go)
+    _run(w, closed)
+    saved = [({**_BOTH, "salary": 5}, "update", ["salary"])]
+    led = [({**_BOTH, "who": BEN, "salary": 5}, "update", ["salary"])]
+    assert [direct for direct, _ in got] == [saved, saved, saved, led, *[_REFUSED] * 4]
+    assert [chat for _, chat in got] == [direct for direct, _ in got]
+
+
+def test_r8_a_create_with_an_empty_person_asks_as_the_app_writes(aworld) -> None:
+    """Task 7267. A create with an empty person field is judged as the store makes it, on
+    each way. Mutation: drop ``hides`` of the create in ``_check_step_access`` -> red."""
+    w = aworld
+
+    async def go() -> list[Any]:
+        await _upgrade(w, _three_roles)
+        await _map(w, w.app, _THREE)
+
+        def new(data: dict[str, Any]) -> Callable[[], Awaitable[Any]]:
+            async def body() -> Any:
+                return {"data": data}
+            return body
+
+        return [await _two_ways(w, "slip_create", new(d)) for d in (
+            {"who": ANA_LOW, "boss": "", "text": "n"}, {"who": "", "boss": ANA_LOW, "salary": 5},
+            {"who": ANA_LOW, "boss": "", "salary": 5}, {"who": "", "boss": "", "text": "n"})]
+
+    got = _run(w, go)
+    assert [direct for direct, _ in got] == [
+        [({"who": ANA_LOW, "text": "n"}, "create", ["text", "who"])],
+        [({"boss": ANA_LOW, "salary": 5}, "create", ["boss", "salary"])], _REFUSED, _REFUSED]
+    assert [chat for _, chat in got] == [direct for direct, _ in got]
+
+
+def test_r8_a_save_with_lines_and_an_empty_person_asks_as_the_app_writes(aworld) -> None:
+    """Task 7267. The parent, a changed line and a new line each hold the three roles. An
+    empty manager on the parent or on the line opens the ask, as the app writes it. A line
+    that loses its manager is refused on each way, and the whole save with it. Mutation:
+    read the raw data for ``mark.after`` in ``_check_step_access`` -> red."""
+    w = aworld
+    job = {"who": ANA_LOW, "boss": ANA_LOW, "salary": 1}
+
+    async def go() -> list[Any]:
+        await _upgrade(w, _three_roles)
+        await _map(w, w.app, _THREE)
+
+        def save(data: dict[str, Any], *lines: dict[str, Any]) -> Callable[[], Awaitable[Any]]:
+            async def body() -> Any:
+                rid = await _own(w, w.app, "job", job)
+                old = await _own(w, w.app, "task", {**_BOTH, "job": {"id": rid}})
+                first, *more = lines
+                return {"id": rid, "data": {**data, "tasks": [
+                    {"id": old, "data": first}, *({"data": d} for d in more)]}}
+            return body
+
+        empty = {"boss": "", "salary": 5}
+        return [await _two_ways(w, "job_update", b) for b in (
+            save(empty, {"text": "x"}, {"who": ANA_LOW, "boss": "", "text": "n"}),
+            save({"title": "t"}, empty),
+            save(empty, {"boss": None, "salary": 5}),
+            save(empty, {"text": "x"}, {"who": ANA_LOW, **empty}))]
+
+    got = _run(w, go)
+    assert [direct for direct, _ in got] == [
+        [({**job, "salary": 5}, "update", ["salary"]), ({**_BOTH, "text": "x"}, "update", ["text"]),
+         ({"who": ANA_LOW, "text": "n"}, "create", ["job", "text", "who"])],
+        [({**job, "title": "t"}, "update", ["title"]),
+         ({**_BOTH, "salary": 5}, "update", ["salary"])], _REFUSED, _REFUSED]
+    assert [chat for _, chat in got] == [direct for direct, _ in got]
+
+
+@pytest.mark.parametrize("option", ["append_only", "writer"])
+def test_r8_an_option_of_the_object_opens_no_card_and_blames_no_access(
+        aworld, monkeypatch, option: str) -> None:
+    """OPM-1a. No role changes a record of an append-only object, and only the module
+    writes a record of its object. The ask says so after the scope check, and names no
+    module, also for a line. A create of an append-only record opens. A member with
+    no write role hears ``read_only`` as before. The option comes on between Approve and
+    the resend too. Mutation: drop the ``option_refusal`` loop of ``check_write_access``
+    -> red, and take ``AppendOnly`` out of ``_chat_write_error`` -> red."""
+    w = aworld
+    column = {"append_only": "append_only = true", "writer": "writer = 'post_task'"}[option]
+    text_ = {"append_only": invoke.APPEND_ONLY_TEXT, "writer": invoke.WRITER_ONLY_TEXT}[option]
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [ANA]})
+        task = await _own(w, w.app, "task", {"job": {"id": w.job}, "text": "t"})
+        late = await _asked(w, "task_update", {"id": task, "data": {"text": "x"}})
+        _admin(w, f"UPDATE studio_objects SET {column} WHERE name = 'task' "
+                  "AND package_id = CAST(:p AS uuid)", p=w.app)
+        cards = _cards(w)
+        no = [await _ask(w, "task_update", {"id": task, "data": {"text": "x"}}),
+              await _ask(w, "task_delete", {"id": task}),
+              await _ask(w, "job_update", {"id": w.job, "data": {
+                  "tasks": [{"id": task, "data": {"text": "x"}}]}})]
+        no.append(await _spend(w, "task_update", late))
+        assert _cards(w) == cards
+        new = await _ask(w, "task_create", {"data": {"job": {"id": w.job}, "text": "n"}})
+        await _map(w, w.app, {"lead": [ANA]})
+        return no, new, await _ask(w, "task_delete", {"id": task}), await _state(
+            w, late), _record_data(w, task)
+
+    no, new, reads, state, data = _run(w, go)
+    assert [(s, d["code"]) for s, d in no] == [(422, "access_denied")] * 4, no
+    assert {d["message"] for _, d in no} == {text_} and "post_task" not in str(no)
+    assert (new[0] == 202) if option == "append_only" else (new[1]["message"] == text_), new
+    assert _codes([reads]) == [(403, "read_only")]
+    assert state == "refused" and data["text"] == "t"
+
+
+def _bossed(doc: dict[str, Any]) -> None:
+    """A helper writes each task, and it writes a job only as its boss."""
+    job = doc["objects"][2]
+    job["fields"].append({"key": "boss", "type": "person", "hot": True})
+    job["access"] = [_all("clerk"), _all("lead"), {"role": "helper", "read": "all"},
+                     {"role": "worker", "read": {"where": "boss = $me"}, "write": "all"}]
+
+
+def test_r8_a_line_on_a_parent_that_the_member_cannot_change_opens_no_card(aworld) -> None:
+    """Ana writes tasks, and only the job ``mine``. A create, a change and a delete of a
+    task of the other job are refused, and so is a move out of it or into it. A parent that
+    is not there gets the same answer, and so does a line id of another record. Mutation:
+    drop the ``_check_line_rights`` call of ``check_write_access`` -> red."""
+    w = aworld
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, _bossed)
+        await _map(w, w.app, {"helper": [ANA], "worker": [ANA]})
+        mine = await _own(w, w.app, "job", {"title": "m", "boss": ANA_LOW})
+        far, near = [await _own(w, w.app, "task", {"job": {"id": j}, "text": "t"})
+                     for j in (w.job, mine)]
+        _denied(w, [
+            await _ask(w, "task_create", {"data": {"job": {"id": w.job}, "text": "x"}}),
+            await _ask(w, "task_create", {"data": {"job": {"id": str(uuid.uuid4())}}}),
+            await _ask(w, "task_update", {"id": far, "data": {"text": "x"}}),
+            await _ask(w, "task_delete", {"id": far}),
+            await _ask(w, "task_update", {"id": far, "data": {"job": {"id": mine}}}),
+            await _ask(w, "task_update", {"id": near, "data": {"job": {"id": w.job}}}),
+            await _ask(w, "job_update", {"id": mine, "data": {
+                "tasks": [{"id": far, "data": {"text": "x"}}]}}),
+            await _ask(w, "job_update", {"id": mine, "data": {
+                "tasks": [{"id": str(uuid.uuid4()), "data": {"text": "x"}}]}})])
+        assert _cards(w) == 0
+        rid = await _asked(w, "job_update", {"id": mine, "data": {
+            "tasks": [{"id": near, "data": {"text": "ok"}}, {"data": {"text": "new"}}]}})
+        ran = await _spend(w, "job_update", rid)
+        # The parent goes to another boss between Approve and the resend.
+        late = await _asked(w, "task_update", {"id": near, "data": {"text": "late"}})
+        async with tenant_session(w.a) as db:
+            job = await objects_store.get_object_by_name(db, "job", package_id=w.app)
+            assert job is not None
+            await objects_store.update_record(db, OWEN, job.id, mine, {"boss": BEN},
+                                              package_id=w.app, viewer=Viewer(OWEN))
+        return ran, await _spend(w, "task_update", late), await _state(w, late), _record_data(w, near)
+
+    ran, late, state, near = _run(w, go)
+    assert ran[0] == 200 and len(ran[1]["lines"]["tasks"]) == 2, ran
+    assert late == _NO_ACCESS and state == "refused" and near["text"] == "ok"
+
+
+def test_r8_a_role_on_one_object_writes_no_line_in_an_open_object(aworld) -> None:
+    """``job`` is open here, so only ``+editor`` writes it, and a clerk writes ``task``. A
+    save of a job with a task needs both rights, and so does a task of a job. The ask of a
+    member with one right opens no card, and a spend after a right went writes nothing. (A
+    manifest cannot declare the reverse: open lines of a parent with ``access``.) The last
+    save, with both rights, must run: mutation: drop ``org`` in ``_run_spend`` -> red."""
+    w = aworld
+    body = {"data": {"title": "Roof", "tasks": [{"data": {"text": "one"}}]}}
+    both = {"clerk": [ANA], "+editor": [ANA]}
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, lambda doc: doc["objects"][2].pop("access"))
+        line = {"data": {"job": {"id": w.job}, "text": "one"}}
+        await _map(w, w.app, {"clerk": [ANA]})
+        _denied(w, [await _ask(w, "task_create", line)])
+        await _map(w, w.app, {"+editor": [ANA]})
+        _denied(w, [await _ask(w, "job_create", body)])
+        await _map(w, w.app, both)
+        rid, rid2 = await _asked(w, "job_create", body), await _asked(w, "task_create", line)
+        count = _records(w, w.app)
+        await _map(w, w.app, {"+editor": [ANA]})
+        lost = [await _spend(w, "job_create", rid)]
+        await _map(w, w.app, {"clerk": [ANA]})
+        lost.append(await _spend(w, "task_create", rid2))
+        same = _records(w, w.app) == count
+        await _map(w, w.app, both)
+        return lost, [await _state(w, r) for r in (rid, rid2)], same, await _spend(
+            w, "job_create", await _asked(w, "job_create", body))
+
+    lost, state, same, ran = _run(w, go)
+    assert lost == [_NO_ACCESS] * 2 and state == ["refused"] * 2 and same
+    assert ran[0] == 200, ran
+
+
+@pytest.mark.parametrize("field", ["text", "doc"])
+def test_r8_a_changed_access_is_app_changed_at_the_ask_and_at_the_spend(
+        docworld, monkeypatch, field: str) -> None:
+    """Version 2 changes the grants of ``slip``, and the install stays at version 1. With a
+    file field, the lock of the stamp finds it first. The last ask turns the test of the
+    roles off, so the read of the card meets the change. The error of the store never
+    reaches the member as a 500. Mutation: drop an ``except AccessChanged`` -> red."""
+    w = docworld
+    body = {"id": w.slip, "data": {field: None}}
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        rid = await _asked(w, "slip_update", body)
+        await _publish_v2(w, lambda doc: doc["objects"][1].pop("access"))
+        out = [await _ask(w, "slip_update", body), await _spend(w, "slip_update", rid)]
+        if field == "doc":
+            async def passes(*_a: Any, **_k: Any) -> None:
+                return None
+
+            monkeypatch.setattr(objects_store, "check_write_access", passes)
+            out.append(await _ask(w, "slip_update", body))
+        return out, await _state(w, rid)
+
+    try:
+        got, state = _run(w, go)
+        cards = _cards(w)
+    finally:
+        _drop_cards(w)
+    assert _codes(got) == [(409, "app_changed")] * len(got)
+    assert {d["message"] for _, d in got} == {invoke.ACCESS_CHANGED_TEXT}
+    assert state == "refused" and cards == 1 and _record_data(w, w.slip)["text"] == "a"
+
+
+def test_r8_the_card_of_a_viewer_names_an_upload_and_no_made_pdf(docworld) -> None:
+    """The name of a PDF that the app made can hold a hidden title. The card of Ana says
+    that a file goes, with no name. The card of the owner names it, and each card names an
+    upload. Mutation: call ``held_names`` for a viewer -> red."""
+    from gateway.studio import files_store
+
+    w = docworld
+
+    async def put(name: str) -> None:
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, "slip", package_id=w.app)
+            assert obj is not None
+            w.slip_obj = obj.id
+            fid = await files_store.put_file(
+                db, OWEN, package_id=w.app, object_id=obj.id, record_id=w.slip, field_key="doc",
+                name=name, mime="application/pdf", content=b"%PDF-1.7", app_version=1)
+            await objects_store.update_record(db, OWEN, obj.id, w.slip, {"doc": {"id": fid}},
+                                              package_id=w.app, viewer=Viewer(OWEN))
+        w.file = fid
+
+    async def entries(email: str) -> Any:
+        from gateway import app_requests
+
+        status, got = await _ask(w, "slip_update", {"id": w.slip, "data": {"doc": None}},
+                                 email=email)
+        assert status == 202, got
+        async with tenant_session(w.a) as db:
+            found = await app_requests.read_request(db, org=w.a, member=email,
+                                                    request_id=got["request_id"])
+        assert found is not None
+        return found["card"]["files"]
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        await put("Secret title.pdf")
+        made = await entries(ANA), await entries(OWEN)
+        _drop_cards(w)
+        _admin(w, "UPDATE studio_record_files SET source = 'upload', content = NULL, "
+                  "app_version = NULL, object_key = organization_id::text || "
+                  "'/studio-files/' || repeat('a', 32), sha256 = repeat('a', 64) "
+                  "WHERE id = CAST(:f AS uuid)", f=w.file)
+        return *made, await entries(ANA)
+
+    try:
+        ana, owen, upload = _run(w, go)
+    finally:
+        _drop_cards(w)
+        _admin(w, "UPDATE studio_records SET data = data - 'doc' WHERE id = CAST(:r AS uuid)",
+               r=w.slip)
+    assert ana == [{"field": "doc", "change": "remove"}]
+    assert owen == upload == [{"field": "doc", "change": "remove", "name": "Secret title.pdf"}]
+
+
+def test_r8_a_writer_asks_approves_and_spends_a_file_change(docworld) -> None:
+    """Task 7267. Ana does not own the app, and her role writes the slip. The card names
+    her upload, and nothing is claimed before the spend. The spend puts the file on the
+    record. A second one takes it out and releases it. A record that moves after the ask
+    writes nothing. Mutation: drop ``org`` of ``_record_before`` or the ``_record_unmoved``
+    call of ``_run_spend`` -> red."""
+    from gateway import app_requests
+    from gateway.studio import files_store
+
+    w = docworld
+
+    def held(fid: str) -> tuple[Any, ...]:
+        with w.p.admin_engine.connect() as c:
+            return tuple(c.execute(text(
+                "SELECT record_id::text, released_at IS NOT NULL FROM studio_record_files "
+                "WHERE id = CAST(:f AS uuid)"), {"f": fid}).one())
+
+    async def change(value: Any) -> tuple[Any, str]:
+        """The files of the card, and the approved request."""
+        rid = await _asked(w, "slip_update", {"id": w.slip, "data": {"doc": value}})
+        async with tenant_session(w.a) as db:
+            found = await app_requests.read_request(db, org=w.a, member=ANA, request_id=rid)
+        assert found is not None
+        return found["card"].get("files"), rid
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, "slip", package_id=w.app)
+            assert obj is not None
+            fid = await files_store.stage_file(
+                db, ANA, package_id=w.app, object_id=obj.id, field_key="doc", name="Receipt.pdf",
+                mime="application/pdf", size_bytes=8, sha256="a" * 64,
+                object_key=f"{w.a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}")
+        files, rid = await change({"id": fid})
+        out = [(files, held(fid))]
+        put = await _spend(w, "slip_update", rid)
+        out.append((_codes([put]), held(fid), _record_data(w, w.slip).get("doc")))
+        late = (await change(None))[1]
+        assert (await _write_door(w.a, OWEN, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "moved"}}))[0] == 200
+        out.append((_codes([await _spend(w, "slip_update", late)]), held(fid),
+                    _record_data(w, w.slip).get("doc")))
+        files, rid = await change(None)
+        out.append((files, _codes([await _spend(w, "slip_update", rid)]), held(fid),
+                    _record_data(w, w.slip).get("doc")))
+        return fid, *out
+
+    try:
+        fid, asked, put, moved, gone = _run(w, go)
+    finally:
+        _drop_cards(w)
+        _admin(w, "UPDATE studio_records SET data = data - 'doc' WHERE id = CAST(:r AS uuid)",
+               r=w.slip)
+    assert asked == ([{"field": "doc", "change": "add", "name": "Receipt.pdf"}], (None, False))
+    assert put == ([(200, None)], (w.slip, False), {"id": fid})
+    assert moved == ([(409, "record_changed")], (w.slip, False), {"id": fid})
+    assert gone[0][0]["change"] == "remove" and gone[1:] == ([(200, None)], (w.slip, True), None)
+
+
+def test_r8_two_resends_write_one_record_and_close_one_time(aworld) -> None:
+    w = aworld
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        rid = await _asked(w, "slip_create", {"data": {"text": "once"}})
+        count = _records(w, w.app)
+        both = await asyncio.gather(*(_spend(w, "slip_create", rid) for _ in range(2)))
+        made = _records(w, w.app) - count
+        lost = await _asked(w, "slip_create", {"data": {"text": "never"}})
+        await _map(w, w.app, {"reader": [OPS]})
+        closed = await asyncio.gather(*(_spend(w, "slip_create", lost) for _ in range(2)))
+        return both, made, closed, await _state(w, lost), lost
+
+    both, made, closed, state, lost = _run(w, go)
+    assert sorted(_codes(list(both)), key=str) == [(200, None), (409, "request_spent")]
+    assert made == 1 and _codes(list(closed)) == [(403, "read_only")] * 2 and state == "refused"
+    rows = [r for r in _audits(w, w.app, ANA) if r.get("reason") == "read_only"]
+    assert sorted(str(r.get("request_id")) for r in rows) == sorted([lost, "None"])
+
+
+def test_r8_a_busy_store_keeps_the_approval_and_an_ask_takes_a_reader_slot(
+        aworld, monkeypatch) -> None:
+    w = aworld
+
+    async def busy(*_a: Any) -> bool:
+        raise objects_store.StoreBusy("busy")
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        rid = await _asked(w, "slip_update", {"id": w.slip, **_SLIP})
+        with monkeypatch.context() as m:
+            m.setattr(objects_store, "lock_package", busy)
+            spend = await _spend(w, "slip_update", rid)
+        state = await _state(w, rid)
+        monkeypatch.setitem(invoke._READS_IN_FLIGHT, w.a, invoke.READERS_PER_ORG)
+        ask = await _ask(w, "slip_delete", {"id": w.slip})
+        owner = await _ask(w, "slip_delete", {"id": w.slip}, email=OWEN)
+        return spend, state, ask, owner
+
+    spend, state, ask, owner = _run(w, go)
+    assert _codes([spend, ask]) == [(503, "store_busy")] * 2 and state == "approved"
+    assert ask[1]["message"] == invoke.READ_BUSY_MESSAGE and owner[0] == 202
+    assert _record_data(w, w.slip)["text"] == "a"
+
+
+def test_r8_an_outside_agent_and_a_run_with_no_person_write_and_close_nothing(
+        aworld, monkeypatch) -> None:
+    """Both fail with the role, and without it neither closes the approved request."""
+    import dataclasses
+
+    from acb_auth.roles import AgentScope
+    from acb_common.no_person import no_person_scope
+
+    w = aworld
+    plain = _user
+    body = {"id": w.slip, **_SLIP}
+
+    async def calls(rid: str) -> list[tuple[int, Any]]:
+        return [await _ask(w, "slip_update", body), await _spend(w, "slip_update", rid),
+                _plain(await _write_door(w.a, ANA, w.app, "slip_update", body, direct=False))]
+
+    async def both(rid: str) -> list[list[tuple[int, Any]]]:
+        with no_person_scope():
+            alone = await calls(rid)
+        with monkeypatch.context() as m:
+            m.setattr(sys.modules[__name__], "_user", lambda *a, **k: dataclasses.replace(
+                plain(*a, **k), agent=AgentScope(connection_id="c1")))
+            return [alone, await calls(rid)]
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        rid = await _asked(w, "slip_update", body)
+        have = await both(rid)
+        await _map(w, w.app, {"reader": [OPS]})
+        return have, await both(rid), await _state(w, rid)
+
+    (alone, agent), lost, state = _run(w, go)
+    assert _codes(alone) == [(403, "no_person_present")] * 2 + [(403, "approval_required")]
+    assert "ask=1" not in alone[2][1]["message"]
+    assert _codes(agent) == [(403, "read_only")] * 3
+    assert [_codes(one) for one in lost] == [[(403, "read_only")] * 3] * 2
+    assert state == "approved" and _cards(w) == 1 and _record_data(w, w.slip)["text"] == "a"
+
+
+def test_r8_with_the_flag_off_no_ask_opens_and_an_approval_stays(aworld, monkeypatch) -> None:
+    """The flag goes off between Approve and the resend. Each answer is the one of before,
+    and no new step runs. Mutation: drop ``app_roles_on`` of ``_close_lost`` -> red."""
+    w = aworld
+    body = {"id": w.slip, **_SLIP}
+
+    async def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a new step ran with the flag off")
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        rid = await _asked(w, "slip_update", body)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+        with monkeypatch.context() as m:
+            m.setattr(invoke, "_test_spend", never)
+            m.setattr(objects_store, "check_write_access", never)
+            m.setattr(objects_store, "lock_package", never)
+            off = [await _ask(w, "slip_update", body), await _spend(w, "slip_update", rid),
+                   _plain(await _write_door(w.a, ANA, w.app, "slip_update", body, direct=False))]
+        state = await _state(w, rid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.a)
+        return off, state, await _spend(w, "slip_update", rid)
+
+    off, state, on = _run(w, go)
+    assert off == [(403, {"code": "read_only", "message": invoke.REFUSALS["read_only"]})] * 3
+    assert state == "approved" and on[0] == 200
+
+
+def test_r8_an_app_that_reads_the_core_opens_no_ask(aworld, monkeypatch) -> None:
+    """BRAIN-8a. The app starts to read a deal, so it saves nothing for a member. The ask
+    is ``read_only``, and a resend of an older approval closes it."""
+    w = aworld
+    for flag in ("studio_door_ops_orgs", "studio_core_reads_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"+editor": [ANA]})
+        body = {"id": w.note, **_SLIP}
+        rid = await _asked(w, "note_update", body)
+        await _publish_v2(w, lambda doc: doc["actions"].append(
+            {"id": "deal", "uses": "crm.get_deal"}))
+        return [await _ask(w, "note_update", body), await _spend(w, "note_update", rid)], \
+            await _state(w, rid)
+
+    got, state = _run(w, go)
+    assert _codes(got) == [(403, "read_only")] * 2 and state == "refused"
+    assert _record_data(w, w.note)["text"] == "n"
+
+
+# ── SHARE-1c-2a: what Mira reads of the rights ─────────────────────────────
+
+
+def _tools(w: Any, monkeypatch: Any, email: str = ANA, org: str = "") -> Any:
+    """The chat tools of *email*, wired to the real Studio router with *org* bound. The one
+    fake is the network."""
+    import httpx
+    from acb_auth import get_current_user
+    from acb_skills import studio_tools as st
+    from fastapi import FastAPI
+    from gateway.routes import agent_requests
+    from gateway.routes.studio import router
+
+    org = org or w.a
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(agent_requests.router)
+    app.dependency_overrides[get_current_user] = lambda: _user(org, email)
+    # A second call must not wrap the client of the first one, which holds the other member.
+    w.real_client = getattr(w, "real_client", httpx.AsyncClient)
+    monkeypatch.setattr(st.httpx, "AsyncClient",
+                        lambda **kw: w.real_client(transport=httpx.ASGITransport(app=app), **kw))
+    monkeypatch.setattr(st, "_current_user_email", lambda: email)
+    monkeypatch.setattr(st, "_run_org", lambda: org)
+    return st
+
+
+async def _bound(org: str, fn: Callable[[], Awaitable[Any]]) -> Any:
+    token = bind_tenant(org)
+    try:
+        return await fn()
+    finally:
+        release_tenant(token)
+
+
+def test_r8_the_chat_read_says_what_the_member_may_do(aworld, monkeypatch) -> None:
+    """SHARE-1c-2a, two orgs. A clerk reads the verbs, the closed key and the write actions, and
+    each named write opens a card. A member with no role, the owner and an org off the flag
+    read the answer of before, byte for byte. Zed of org B reads nothing of the app."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+
+    async def read(email: str = ANA, org: str = "") -> Any:
+        st = _tools(w, monkeypatch, email, org)
+        return await _bound(org or w.a, lambda: st.studio_package_get(w.app))
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        await _map(w, w.app, {"reader": [OPS]})
+        got["looks"] = await read()
+        await _map(w, w.app, {})
+        got["none"], got["owner"] = await read(), await read(OWEN)
+        await _map(w, w.app, {"clerk": [OPS]})
+        got["clerk"], got["owner_on"] = await read(), await read(OWEN)
+        got["zed"] = await read(ZED, w.b)
+        st = _tools(w, monkeypatch)
+        got["asked"] = await _bound(w.a, lambda: st.studio_record_create(
+            w.app, "slip", data={"who": BEN, "text": "new"}))
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+        got["off"], got["owner_off"] = await read(), await read(OWEN)
+        return got
+
+    got = _run(w, go)
+    clerk, off = got["clerk"], got["off"]
+    assert {o["name"]: o["can"] for o in clerk["objects"]} == {
+        "note": {"verbs": ["list", "get"], "closed": [], "no_new": [], "changed": None},
+        "slip": {"verbs": ["list", "get", "create", "update", "delete"], "closed": ["salary"],
+                 "no_new": [], "changed": None},
+        "job": {"verbs": ["list", "get", "create", "update", "delete"], "closed": [],
+                "no_new": [], "changed": None},
+        "task": {"verbs": ["list", "get", "create", "update", "delete"], "closed": [],
+                 "no_new": [], "changed": None}}
+    writes = {a["id"] for a in clerk["actions"]} - {a["id"] for a in off["actions"]}
+    assert writes == {f"{o}_{v}" for o in ("slip", "job", "task")
+                      for v in ("create", "update", "delete")}
+    assert "slip (create, update, delete)" in clerk["note"] and "note (" not in clerk["note"]
+    assert got["asked"]["state"] == "awaiting", got["asked"]
+    # No role, no person and no group is in the answer.
+    whole = json.dumps(clerk)
+    assert not any(x in whole for x in ("@", "group:", '"clerk"', "unread")), whole
+    # The answers of before.
+    before = json.dumps(off)
+    assert "can" not in off["objects"][0] and off["note"].endswith("only its owner can change them.")
+    assert json.dumps(got["none"]) == json.dumps(got["looks"]) == before
+    assert json.dumps(got["owner"]) == json.dumps(got["owner_on"]) == json.dumps(got["owner_off"])
+    assert got["zed"]["ok"] is False and got["zed"]["status"] == 404
+    assert "slip" not in json.dumps(got["zed"])
+
+
+def test_r8_an_app_that_reads_the_core_saves_nothing_in_the_words_too(cworld, monkeypatch) -> None:
+    """SHARE-1c-2a. The real ``core`` of the route. A clerk of a core app reads no write action
+    and the sentence, and the door then refuses the ask that a caller sends anyway."""
+    w = cworld
+
+    async def go() -> tuple[Any, Any]:
+        pid = await w.new_app(core=True)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        st = _tools(w, monkeypatch)
+        read = await _bound(w.a, lambda: st.studio_package_get(pid))
+        return read, await _bound(w.a, lambda: st.studio_record_create(
+            pid, "note", data={"text": "x"}))
+
+    read, asked = _run(w, go)
+    assert "This app saves nothing for the member" in read["note"]
+    assert {a["uses"].rsplit(".", 1)[1] for a in read["actions"]} <= {"list", "get"}
+    assert asked["saved"] is False and asked["code"] == "read_only"
+    assert "in Studio" not in json.dumps(asked)
+
+
+def test_r8_a_member_runs_a_named_action_with_a_set_from_the_chat(aworld, monkeypatch) -> None:
+    """SHARE-1c-2a, review. The only update of ``slip`` has a ``set``. The note names it, the plain
+    call asks nothing, and the real door opens and runs the named one for a clerk."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+
+    def change(doc: dict[str, Any]) -> None:
+        doc["actions"] = [a for a in doc["actions"] if a["id"] != "slip_update"] + [
+            {"id": "slip_sign", "uses": "object:slip.update", "set": {"text": "signed"}}]
+
+    async def go() -> list[Any]:
+        await _upgrade(w, change)
+        await _map(w, w.app, {"clerk": [OPS]})
+        st = _tools(w, monkeypatch)
+        read = await _bound(w.a, lambda: st.studio_package_get(w.app))
+        plain = await _bound(w.a, lambda: st.studio_record_update(
+            w.app, "slip", w.slip, data={"text": "x"}))
+        asked = await _bound(w.a, lambda: st.studio_record_update(
+            w.app, "slip", w.slip, action="slip_sign"))
+        assert asked.get("state") == "awaiting", asked
+        await _approve(w, asked["request_id"])
+        ran = await _bound(w.a, lambda: st.studio_record_update(request_id=asked["request_id"]))
+        return [read["note"], plain, ran]
+
+    note, plain, ran = _run(w, go)
+    assert "with a named action only: slip (update: slip_sign)." in note, note
+    assert "slip (create, delete)" in note
+    assert plain["saved"] is False and "no plain action" in plain["errors"][0]["message"]
+    assert ran["saved"] is True, ran
+    assert _record_data(w, w.slip)["text"] == "signed"

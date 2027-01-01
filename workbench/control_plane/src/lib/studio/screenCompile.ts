@@ -10,7 +10,7 @@
  * This module holds three parts:
  *
  *  - the policy, which the worker and the node tests share: the limits of the
- *    source (256 KiB in at most 100 files, `limits.ts`), the import plugin, and
+ *    source (5 MiB in at most 2,000 files, `limits.ts`), the import plugin, and
  *    the compile itself over an esbuild API ({@link compileWithEsbuild}). A screen
  *    imports a relative file of its map, `react`, `react/jsx-runtime`,
  *    `react-dom/client` or `@cc/ui/blocks`, and nothing else. The runtime in the
@@ -27,6 +27,7 @@
  */
 import type { BuildFailure, Message, Plugin, PluginBuild } from "esbuild";
 
+import { filesBytes } from "./filesSize";
 import { STUDIO_LIMITS } from "./limits";
 import { SCREEN_ERRORS, SOURCE_FACT_ERRORS, type ScreenErrorCode } from "./screenErrors";
 
@@ -98,8 +99,21 @@ export interface ScreenVendor {
    * (MAPS-4). So the gateway check takes it only for an org on the fact.
    */
   dark?: "maps";
-  /** A stylesheet of the package, relative to the package. The vendor file puts it first in the head of the frame. */
-  css?: string;
+  /** The stylesheets of the package, relative to the package. The vendor file puts them first in the head of the frame. */
+  css?: string | readonly string[];
+  /**
+   * STU-LIB-2 (task 7367). Subpaths that this file registers too, for the other vendor files that read them. A screen
+   * may not import one. A library that reads one `needs` this entry.
+   */
+  provides?: readonly string[];
+  /** A repo file that the vendor file runs before the package, relative to `workbench/control_plane` (task 7378). */
+  patch?: string;
+  /**
+   * STU-LIB-1 (task 7366). A repo stylesheet that follows {@link ScreenVendor.css}, relative to `workbench/control_plane`.
+   * It points the colours of the package at the app tokens. With a bridge, both sheets go into the `components`
+   * cascade layer, so a Tailwind class of a screen wins over a rule of the package.
+   */
+  bridge?: string;
   /**
    * The worker of the package, relative to the package (MapLibre). The vendor file makes a `blob:` URL of it with the
    * suffix `#.cjs`, and gives it to `setWorkerUrl`, as the spike of task 6235 did. The frame has `worker-src blob:`
@@ -122,10 +136,62 @@ export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "papaparse", version: "5.7.1", needs: [] },
   { spec: "three", version: "0.187.0", needs: [] },
   { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
-  { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
+  { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber", "zustand"] },
   { spec: "mathjs", version: "15.3.0", needs: [] },
-  { spec: "@dnd-kit/core", version: "6.3.1", needs: [] },
-  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] },
+  // STU-LIB-1 (task 7366). `core` and `sortable` read `utilities` from the frame, so each one `needs` it.
+  { spec: "@dnd-kit/core", version: "6.3.1", needs: ["@dnd-kit/utilities"] },
+  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core", "@dnd-kit/utilities"] },
+  { spec: "@dnd-kit/utilities", version: "3.2.2", needs: [] },
+  // STU-LIB-1. Node and line diagrams. The bridge points the colours of the React Flow sheet at the app tokens.
+  { spec: "@xyflow/react", version: "12.11.2", needs: [], css: "dist/style.css", bridge: "src/lib/studio/kit/xyflow-bridge.css" },
+  { spec: "@dagrejs/dagre", version: "3.1.5", needs: [] },
+  // STU-LIB-2 (task 7367). `libraryHints.ts` holds the one line of use for each library.
+  { spec: "motion/react", version: "14.14.0", needs: [] },
+  // One FullCalendar engine for the page. The plugins and the React part read `core` and its subpaths from the frame.
+  {
+    spec: "@fullcalendar/core", version: "6.1.21", needs: [], bridge: "src/lib/studio/kit/fullcalendar-bridge.css",
+    provides: ["@fullcalendar/core/index.js", "@fullcalendar/core/internal", "@fullcalendar/core/internal.js", "@fullcalendar/core/preact.js"],
+  },
+  { spec: "@fullcalendar/react", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/daygrid", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/timegrid", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/list", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/interaction", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  {
+    spec: "react-day-picker", version: "9.14.0", needs: ["date-fns"], css: "src/style.css",
+    bridge: "src/lib/studio/kit/day-picker-bridge.css",
+  },
+  {
+    spec: "react-grid-layout", version: "2.4.0", needs: [], css: ["css/styles.css", "../react-resizable/css/styles.css"],
+    bridge: "src/lib/studio/kit/grid-layout-bridge.css",
+  },
+  { spec: "react-resizable-panels", version: "4.28.2", needs: [] },
+  // The alias `echarts6`: the `echarts` 5 of the app has GHSA-fgmj-fm8m-jvvx.
+  { spec: "echarts", pkg: "echarts6", version: "6.1.0", needs: [] },
+  // `react-konva` reads the one Konva of the frame, so `konva` provides the two subpaths that it imports.
+  { spec: "konva", version: "10.8.0", needs: [], provides: ["konva/lib/Core.js", "konva/lib/Global.js"] },
+  { spec: "react-konva", version: "19.2.7", needs: ["konva"] },
+  { spec: "@tanstack/react-virtual", version: "3.15.6", needs: [] },
+  { spec: "cmdk", version: "1.1.1", needs: [] },
+  { spec: "embla-carousel-react", version: "8.6.0", needs: [] },
+  { spec: "react-markdown", version: "9.1.0", needs: [] },
+  { spec: "remark-gfm", version: "4.0.1", needs: [] },
+  { spec: "fuse.js", version: "7.5.0", needs: [] },
+  { spec: "qrcode", version: "1.5.4", needs: [] },
+  { spec: "jsbarcode", version: "3.12.3", needs: [] },
+  { spec: "signature_pad", version: "5.1.12", needs: [] },
+  { spec: "zustand", version: "5.1.0", needs: [] },
+  // Task 7378. The rich text editor. `react` holds the one Tiptap core and ProseMirror of the frame, and the
+  // starter kit reads them. `kit/tiptap-guard.ts` puts the paste guard on each editor of the frame.
+  {
+    spec: "@tiptap/react", version: "3.30.6", needs: [], patch: "src/lib/studio/kit/tiptap-guard.ts",
+    bridge: "src/lib/studio/kit/tiptap-bridge.css",
+    provides: [
+      "@tiptap/core", "@tiptap/core/jsx-runtime", "@tiptap/pm/dropcursor", "@tiptap/pm/gapcursor",
+      "@tiptap/pm/history", "@tiptap/pm/model", "@tiptap/pm/state", "@tiptap/pm/view",
+    ],
+  },
+  { spec: "@tiptap/starter-kit", version: "3.30.6", needs: ["@tiptap/react"] },
   // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
   // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
   { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps" as const, css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },
@@ -224,23 +290,15 @@ export function problemLine(p: CompileProblem): string {
 
 const PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.(?:tsx|ts|jsx|js)$/;
 
-/** The UTF-8 bytes of the source of a screen: each path and each file. */
-export function sourceBytes(files: ScreenFiles): number {
-  const enc = new TextEncoder();
-  let n = 0;
-  for (const [p, src] of Object.entries(files)) n += enc.encode(p).length + enc.encode(src).length;
-  return n;
-}
-
 /**
- * A refusal of the source before any compile, or null. Over 256 KiB or over 100
- * files is `limit_exceeded`. A path that is not relative and posix, or a map with
+ * A refusal of the source before any compile, or null. Over 5 MiB or over 2,000
+ * files is `limit_exceeded`, counted as the server counts (`filesBytes`). A path that is not relative and posix, or a map with
  * no entry file, is `compile_failed` with the file.
  */
 export function sourceRefusal(files: ScreenFiles, entry: string = SCREEN_ENTRY): ScreenCodeError | null {
   const paths = Object.keys(files);
   const lim = STUDIO_LIMITS.browser;
-  if (paths.length > lim.source_files || sourceBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
+  if (paths.length > lim.source_files || filesBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
   for (const p of paths) {
     if (!PATH_RE.test(p) || p.split("/").some((seg) => seg === "." || seg === "..")) {
       return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen has a relative path that ends in .tsx, .ts, .jsx or .js." }]);
@@ -319,7 +377,8 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
     kind: "refused",
     why:
       `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, ` +
-      `or one of these libraries: ${allowed.join(", ")}.${hint}`,
+      `or a library of the list.${maps ? " The map imports are maplibre-gl and @cc/ui/maps." : ""} ` +
+      `Mira reads the list with studio_describe(part="libraries"), and the outside kit has it in AGENTS.md.${hint}`,
   };
 }
 

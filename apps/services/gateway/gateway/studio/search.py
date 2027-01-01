@@ -80,13 +80,15 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.studio_access import SURFACE_SEARCH, Viewer
-from acb_common.studio_manifest import parse_uses
+from acb_common.studio_flags import app_index_on
+from acb_common.studio_manifest import parse_uses, skill_rules
 from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
 
 from gateway.db import tenant_session as _tenant_session
@@ -129,6 +131,15 @@ class Found:
     title: str
     snippet: str
     updated_at: datetime | None
+    #: The rules of the app for the chat, or "" (task 6984). See :func:`chat_rules`.
+    rules: str = ""
+
+
+def chat_rules(org: str | None, manifest: Any) -> str:
+    """The rules that go to the chat with each record of the app of *manifest*, or "" (BRAIN-1
+    point 13, task 6984). ``studio_record_list`` gives them with a read, behind the same flag,
+    ``STUDIO_APP_INDEX_ORGS``. A hit holds text fields of a record, so it carries them too."""
+    return skill_rules(manifest) if app_index_on(org) else ""
 
 
 def search_objects(manifest: Any) -> list[str]:
@@ -207,25 +218,33 @@ def _share(packages: list[Any], apps: list[Any], places: int) -> list[tuple[Any,
 
 
 async def _candidates(db: Any, member: str, org: str | None,
-                      default: bool = False) -> list[tuple[Any, bool]]:
+                      default: bool = False,
+                      names: Callable[[Any], Any] | None = None) -> list[tuple[Any, bool]]:
     """The packages that *member* reads, as ``(package, is_viewer)``, at most
     :data:`MAX_PACKAGES`. The owner wins over an install of the same app, as
     in the door. BRAIN-6: with *default*, an app that says nothing takes only a
-    place that no app with a ``shell.search`` list takes, and it comes after them."""
+    place that no app with a ``shell.search`` list takes, and it comes after them.
+    BRAIN-10c: *names* gives the objects of a manifest in place of :func:`_names`, so an
+    app with no search by meaning takes no place in that search. An archived app of the
+    member takes none there either, because the sweep drops its vectors."""
     from gateway.package_host.flags import package_host_allowed
     from gateway.package_host.viewer import InstalledApp
 
     # The one gate of the door. Lazy: the route module imports this one.
     from gateway.routes.studio.invoke import connected_apps
 
+    listed = names or _names
     # BRAIN-1: the one merge of the owned apps and the installs.
     packages, apps = await app_index.live_apps(db, member, host=package_host_allowed(org))
+    if names is not None:
+        packages = [p for p in packages if p.status != "archived"]
     opened = await connected_apps(db, member, org, [
-        a for a in (*packages, *apps) if _names(a.manifest, default)])
+        a for a in (*packages, *apps)
+        if listed(a.manifest) or (default and _default_objects(a.manifest))])
     packages = [a for a in opened if not isinstance(a, InstalledApp)]
     apps = [a for a in opened if isinstance(a, InstalledApp)]
-    named = _share([p for p in packages if _names(p.manifest)],
-                   [a for a in apps if _names(a.manifest)], MAX_PACKAGES)
+    named = _share([p for p in packages if listed(p.manifest)],
+                   [a for a in apps if listed(a.manifest)], MAX_PACKAGES)
     if not default:
         return named
     return named + _share([p for p in packages if _default_objects(p.manifest)],
@@ -233,34 +252,58 @@ async def _candidates(db: Any, member: str, org: str | None,
                           MAX_PACKAGES - len(named))
 
 
+async def _open_object(db: Any, package: Any, is_viewer: bool, name: str, *,
+                       fault: Callable[[Exception], None] | None = None) -> Any | None:
+    """The object *name* of one package, or None when the door gives the member no read
+    of it. A viewer of an install gets the fields of the installed version only.
+    BRAIN-10e: *fault* takes the error of a read that failed."""
+    if is_viewer and (name not in package.object_names
+                      or not _reads_declared(package.manifest, name)):
+        return None
+    try:
+        async with db.begin_nested():
+            obj = await objects_store.get_object_by_name(db, name, package_id=package.id)
+    except Exception as exc:  # skip the object, keep the hits
+        _stop_if_cancelled(exc)
+        _log.warning("studio.search.object_failed", error=type(exc).__name__)
+        if fault is not None:
+            fault(exc)
+        return None
+    return package.project(obj) if is_viewer and obj is not None else obj
+
+
+def _text_fields(obj: Any) -> list[Any]:
+    """The fields that give the title and the snippet of a record of *obj*."""
+    return [f for f in obj.fields if f.type in TEXT_TYPES and not f.many][:MAX_FIELDS]
+
+
+def _found(package: Any, obj: Any, rec: Any, keys: list[str], *, org: str | None) -> Found:
+    """The hit of *rec*: the first text of the fields *keys* is the title, and the others
+    are the snippet. Each search builds its hits here, so each hit carries the rules of its app
+    (task 6984). *org* has no default, so a new search cannot leave them out."""
+    parts = [p for p in (_flat(rec.data.get(k)) for k in keys) if p]
+    return Found(
+        package_id=str(package.id), package_name=str(getattr(package, "name", "") or ""),
+        object_name=obj.name, record_id=str(rec.id), title=parts[0] if parts else "",
+        snippet=" · ".join(parts[1:]) if len(parts) > 1 else "", updated_at=rec.updated_at,
+        rules=chat_rules(org, package.manifest))
+
+
 async def _read_package(db: Any, package: Any, is_viewer: bool, who: Viewer,
                         words: str, room: int, deadline: float,
-                        default: bool = False) -> list[Found]:
+                        default: bool = False, *, org: str | None) -> list[Found]:
     """Up to *room* records of the searched objects of one package
     (:func:`_names` with *default*). Each
     statement runs in a SAVEPOINT with the time left as its deadline. An error
     of one statement skips it, and the records found so far stay."""
     found: dict[tuple[str, str], Found] = {}
-    name = str(getattr(package, "name", "") or "")
     for object_name in _names(package.manifest, default):
         if len(found) >= room or deadline - time.monotonic() <= 0:
             break
-        if is_viewer and (object_name not in package.object_names
-                          or not _reads_declared(package.manifest, object_name)):
-            continue
-        try:
-            async with db.begin_nested():
-                obj = await objects_store.get_object_by_name(
-                    db, object_name, package_id=package.id)
-        except Exception as exc:  # skip the object, keep the hits
-            _stop_if_cancelled(exc)
-            _log.warning("studio.search.object_failed", error=type(exc).__name__)
-            continue
+        obj = await _open_object(db, package, is_viewer, object_name)
         if obj is None:
             continue
-        if is_viewer:
-            obj = package.project(obj)
-        fields = [f for f in obj.fields if f.type in TEXT_TYPES and not f.many][:MAX_FIELDS]
+        fields = _text_fields(obj)
         for field in fields:
             left = deadline - time.monotonic()
             if len(found) >= room or left <= 0:
@@ -288,13 +331,7 @@ async def _read_package(db: Any, package: Any, is_viewer: bool, who: Viewer,
                 key = (obj.name, rec.id)
                 if key in found or len(found) >= room:
                     continue
-                parts = [_flat(rec.data.get(f.key)) for f in fields]
-                parts = [p for p in parts if p]
-                found[key] = Found(
-                    package_id=str(package.id), package_name=name, object_name=obj.name,
-                    record_id=str(rec.id), title=parts[0] if parts else "",
-                    snippet=" · ".join(parts[1:]) if len(parts) > 1 else "",
-                    updated_at=rec.updated_at)
+                found[key] = _found(package, obj, rec, [f.key for f in fields], org=org)
     return list(found.values())
 
 
@@ -350,7 +387,7 @@ async def search_records(user: Any, q: str, k: int, *,
                 hits += await _read_package(db, package, is_viewer,
                                             row_viewer(member, package, org,
                                                        surface=SURFACE_SEARCH), words, room,
-                                            deadline, default)
+                                            deadline, default, org=org)
             except Exception as exc:  # one package never fails the search
                 _stop_if_cancelled(exc)
                 _log.warning("studio.search.package_failed", package=str(package.id),

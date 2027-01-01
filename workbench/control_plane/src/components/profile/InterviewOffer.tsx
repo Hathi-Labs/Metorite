@@ -15,7 +15,9 @@
  *   and marks no area, so the offer does not come again.
  * - "Not now" hides the offer for this browser session only.
  *
- * The profile is read once through the data cache. Fence: `InterviewOffer.test.ts`.
+ * The profile is read once through the data cache. `useInterviewOffer` holds
+ * the one state, so the chat can ask whether the card draws (NDG-1).
+ * Fences: `InterviewOffer.test.ts`, and `NewChatItemsList.live.test.tsx` for the reads.
  */
 import Link from "next/link";
 import { useCallback, useState } from "react";
@@ -24,7 +26,7 @@ import Button from "@/components/ui/Button";
 import { fetchProfile, startInterview, type Profile } from "@/app/settings/assistant/lib/profile";
 import { invalidate } from "@/lib/dataCache";
 import { startGetToKnowMe } from "@/lib/shell/interviewMessage";
-import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
+import { useAssistantProfileState, type ProfileState } from "@/lib/useAssistantProfileEnabled";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /** The cache key of the whole profile read. Not the `enabled` key. */
@@ -70,18 +72,43 @@ function safeStore(): Storage | undefined {
   }
 }
 
-export default function InterviewOffer({
+/** `pending`: a read is still out, so nobody knows yet whether the card draws. */
+export type OfferState = "shows" | "none" | "pending";
+
+/** The pure rule of the three states. "shows" is `shouldOffer` and no "Not now". */
+export function offerState(a: {
+  hidden: boolean;
+  profileOn: ProfileState;
+  read: { data: Pick<Profile, "learning" | "interview"> | null | undefined; error: string | null };
+  messageCount: number;
+  isOrchestrator: boolean;
+  isRoom: boolean;
+}): OfferState {
+  if (a.hidden || !a.isOrchestrator || a.isRoom || a.messageCount !== 0) return "none";
+  if (a.profileOn === "pending") return "pending";
+  if (a.profileOn !== "on") return "none";
+  if (a.read.data === undefined && !a.read.error) return "pending";
+  return shouldOffer(a.read.data, true, a.messageCount, a.isOrchestrator, a.isRoom) ? "shows" : "none";
+}
+
+export function useInterviewOffer({
   isOrchestrator,
   messageCount,
   isRoom = false,
+  loadingHistory = false,
 }: {
   isOrchestrator: boolean;
   messageCount: number;
   /** True in a shared room. */
   isRoom?: boolean;
+  /** True while the messages of an old chat still load: nobody knows yet that it is empty. */
+  loadingHistory?: boolean;
 }) {
-  const enabled = useAssistantProfileEnabled();
-  const wanted = enabled && isOrchestrator && !isRoom && messageCount === 0;
+  // The chat calls this hook in each state. Only an empty chat of the one
+  // assistant asks the profile, so a chat with a message sends no read.
+  const mayDraw = isOrchestrator && !isRoom && !loadingHistory && messageCount === 0;
+  const profileOn = useAssistantProfileState(mayDraw);
+  const wanted = mayDraw && profileOn === "on";
   const read = useCachedResource<Profile>(wanted ? OFFER_PROFILE_KEY : null, () => fetchProfile());
   const [hidden, setHidden] = useState(() => hiddenThisSession());
   const [busy, setBusy] = useState(false);
@@ -99,7 +126,14 @@ export default function InterviewOffer({
     }
   }, []);
 
-  if (hidden || !shouldOffer(read.data, enabled, messageCount, isOrchestrator, isRoom)) return null;
+  const state = offerState({ hidden, profileOn, read, messageCount, isOrchestrator, isRoom });
+  const hide = useCallback(() => setHidden(true), []);
+  return { state, busy, decline, hide };
+}
+
+export default function InterviewOffer({ offer }: { offer: ReturnType<typeof useInterviewOffer> }) {
+  const { busy, decline, hide } = offer;
+  if (offer.state !== "shows") return null;
   return (
     <div
       role="region"
@@ -116,7 +150,7 @@ export default function InterviewOffer({
           className="-mr-2 -mt-1.5 shrink-0"
           onClick={() => {
             hideForSession();
-            setHidden(true);
+            hide();
           }}
         />
       </div>

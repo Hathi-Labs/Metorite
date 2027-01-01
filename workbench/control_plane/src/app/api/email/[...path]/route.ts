@@ -7,11 +7,13 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
-// The budget of each POST: 30s, or 120s for the AI/agent endpoints and for
+// The budget of each POST and PUT: 30s, or 120s for the AI/agent endpoints, for
+// a save or a send that carries files (task 7265), and for
 // "Remove older mail from Metorite" (WS-17 EM-T6e, D1). The rule and its
 // reasons live in that module, with a test beside it.
-import { postTimeoutMs } from "./postTimeout";
+import { postTimeoutMs, putTimeoutMs } from "./postTimeout";
 import { refuseUnsafePath, unsafeGatewayPath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +75,7 @@ export async function GET(
         const v = res.headers.get(h);
         if (v) headers.set(h, v);
       }
-      return new NextResponse(res.body, { status: res.status, headers });
+      return new NextResponse(res.body, { status: res.status, headers: fileHeaders(headers) });
     }
     const body = await res.json().catch(() => ({}));
     // A 503 of the HTML prefetch carries `Retry-After`, and the pane waits
@@ -170,7 +172,7 @@ export async function PUT(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(putTimeoutMs(path)),
     });
     const resBody = await res.json().catch(() => ({}));
     return NextResponse.json(resBody, { status: res.status });

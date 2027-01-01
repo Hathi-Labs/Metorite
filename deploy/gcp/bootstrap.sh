@@ -19,7 +19,7 @@
 #   7. The metadata guard: acb cannot reach 169.254.169.254, so an agent
 #      child of the gateway cannot take the VM's Google token.
 #   8. The systemd units: the Hostinger files, then the GCP drop-ins. The
-#      MCP edge is one of them, and it runs dark (AROH-7b, task 4927).
+#      MCP edge is one of them (AROH-7b, task 4927. README.md §7a).
 #   9. Caddy, from deploy/gcp/caddy/Caddyfile.template.
 #  10. The release agent (task 6362): `infra.sh release` with no SSH.
 #
@@ -144,8 +144,8 @@ note "acb gets no answer from 169.254.169.254. OK."
 # The Hostinger files, unchanged, then the GCP drop-ins (60-aroh-*.conf). A
 # drop-in sorts after the Hostinger 40-* and 50-* files, so it wins.
 # acb-agent-edge gets its Hostinger sandbox (50-hardening.conf) and a GCP
-# drop-in that closes the metadata server to it. Its env file sets no
-# AGENT_ACCESS_ENABLED, so every route answers 404 (render_env.sh).
+# drop-in that closes the metadata server to it. Its env file turns agent
+# access on, and AGENT_ACCESS_ORGS opens the orgs (render_env.sh, README.md §7a).
 # units.sh keeps the files as the unit set of the sha of this clone. A
 # release (release.sh) sets AROH_UNITS_STAGE_ONLY=1: the set waits, and the
 # switch installs it when the live units start on the new folder (task 6378).
@@ -185,6 +185,8 @@ if ! cmp -s "$tmp" /etc/caddy/Caddyfile; then
   install -m 0644 "$tmp" /etc/caddy/Caddyfile
   # `admin off` means no reload, so Caddy restarts (deploy/hostinger/caddy/Caddyfile).
   systemctl enable caddy >/dev/null 2>&1
+  # The restart cuts each open answer, so the notice goes first.
+  [ ! -f "$APP_LINK/.env" ] || tell_stop "$APP_LINK/.env" 8080
   systemctl restart caddy
   note "Caddyfile installed for app.$base, api.$base, operator.$base, mcp.$base and forms.$base (tls: $tls)"
 else

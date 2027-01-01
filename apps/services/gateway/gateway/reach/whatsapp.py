@@ -13,9 +13,17 @@ One message goes out like this:
    the message goes as the approved template the caller names, with its body
    parameters. With no template it skips ``window_closed``. The loop decides
    which template, and when it holds a message instead (RE-2a).
-4. **The record.** A sent message becomes an ``out`` row of
+4. **The yes** (WN-1, §20.3). A nudge goes only to a link that holds a yes and
+   no later stop. The read runs right before the send, also when the loop gave
+   the link, so a STOP of a second ago holds. Only an act of the member of
+   this moment (``own_act``) goes without a yes. No yes: skip ``no_consent``.
+5. **The record.** A sent message becomes an ``out`` row of
    ``whatsapp_bot_messages`` and an assistant turn in the member's WhatsApp
    thread, with the id ``reach-<outbox id>``. So a reply to it has context.
+
+**The number of the company** (WN-10, ``team_chats.md`` §7.12.8). A link through
+the linked number of the company goes out through that number only
+(:func:`_deliver_company`), with no window and no template.
 
 The bot's own helpers do the record (``bot_run``). This module imports them
 and copies none. A failed send logs Meta's error fields only, never the
@@ -34,18 +42,22 @@ from sqlalchemy import text
 # The one retry classification lives in the provider package (WS-WB WB-1c).
 from whatsapp_ingestion.providers.failure import send_failure
 
-from gateway.reach import flags
+from gateway.reach import consent, flags
 
 _log = get_logger("reach.whatsapp")
 
 #: Meta's window is 24 hours. Reach keeps 30 minutes of margin.
 WINDOW_HOURS = 23.5
 
+#: A link of the number of the company (WN-10) counts only while the flag of that
+#: number holds the org. With it off, the link is as if it was not there, and
+#: nothing goes through the bot for it.
 _LINK_SQL = (
-    "SELECT wa_id FROM whatsapp_member_links "
+    "SELECT wa_id, device_jid FROM whatsapp_member_links "
     "WHERE organization_id = CAST(:org AS uuid) "
     "AND lower(member_email) = lower(:m) "
     "AND status = 'active' AND is_current AND wa_id IS NOT NULL "
+    "AND (device_jid IS NULL OR CAST(:team AS boolean)) "
     "ORDER BY linked_at DESC NULLS LAST LIMIT 1"
 )
 
@@ -75,11 +87,21 @@ class Delivery:
     provider_message_id: str | None = None
 
 
+async def _linked(org: str, member: str) -> tuple[str, str | None] | None:
+    """The linked phone, and the device of the company that it linked with. The
+    device is None for a link with the bot of Metorite."""
+    from gateway.team_channels.flags import team_number_allowed
+
+    async with tenant_session(org) as db:
+        row = (await db.execute(text(_LINK_SQL), {
+            "org": org, "m": member, "team": team_number_allowed(org)})).first()
+    return None if row is None else (str(row[0]), row[1])
+
+
 async def linked_phone(org: str, member: str) -> str | None:
     """The member's linked phone in *org*, or None."""
-    async with tenant_session(org) as db:
-        row = (await db.execute(text(_LINK_SQL), {"org": org, "m": member})).first()
-    return None if row is None else str(row[0])
+    found = await _linked(org, member)
+    return None if found is None else found[0]
 
 
 async def window_open(org: str, wa_id: str) -> bool:
@@ -91,10 +113,31 @@ async def window_open(org: str, wa_id: str) -> bool:
 
 async def reach_state(org: str, member: str) -> tuple[str | None, bool]:
     """The member's linked phone or None, and True when its window is open."""
-    wa_id = await linked_phone(org, member)
-    if wa_id is None:
+    found = await _linked(org, member)
+    if found is None:
         return None, False
-    return wa_id, await window_open(org, wa_id)
+    # Meta's window binds the bot only (WN-10).
+    return found[0], found[1] is not None or await window_open(org, found[0])
+
+
+async def number_waits(org: str, member: str) -> bool | None:
+    """True when the member linked with the number of the company, and that number
+    cannot send now (WN-10). A request then waits. None when the member has no link
+    with that number. A failed read is True."""
+    from gateway.reach import team_number
+    from gateway.team_channels.flags import team_number_allowed
+
+    if not team_number_allowed(org):
+        return None
+    try:
+        found = await _linked(org, member)
+        if found is None or found[1] is None:
+            return None
+        number = await team_number.read(org)
+    except Exception as exc:
+        _log.warning("reach.whatsapp.read_failed", error_class=type(exc).__name__)
+        return True
+    return not (number.ready and number.device_jid == found[1])
 
 
 async def display_name(org: str, member: str) -> str | None:
@@ -125,24 +168,40 @@ def template_marker(template: str, params: list[str] | None) -> str:
 
 
 def channel_ready(org: str) -> bool:
-    """The assistant channel is on for *org*, and the bot can send."""
+    """The assistant channel is on for *org* and the bot can send, or the number
+    of the company may write to its team (WN-10)."""
     from gateway.routes.whatsapp_channel import flags as wa_flags
+    from gateway.team_channels.flags import team_number_allowed
 
-    return wa_flags.org_allowed(org) and wa_flags.bot_credentials() is not None
+    return team_number_allowed(org) or (wa_flags.org_allowed(org) and wa_flags.bot_credentials() is not None)
 
 
 async def deliver(org: str, member: str, *, kind: str, body: str, outbox_id: str,
                   template: str | None = None, template_params: list[str] | None = None,
                   reach: tuple[str | None, bool] | None = None,
-                  record: str | None = None) -> Delivery:
+                  record: str | None = None, own_act: bool = False) -> Delivery:
     """Send *body* to *member* on WhatsApp. Never raises.
+
+    *own_act* is True only for a message that the member asked for now, such
+    as "Send my brief now". Every other message is a nudge, and it needs the
+    member's yes (WN-1). The default is the strict one.
 
     *reach* is the ``(wa_id, window_open)`` the loop already read, so the
     loop's choice and the send agree. None reads them here. *record* is
     what the thread records for a free-text send, when it is not *body*:
     the loop quotes text that a rule or a workflow wrote (RE-5, P2-4)."""
     from gateway.routes.whatsapp_channel import flags as wa_flags
+    from gateway.team_channels.flags import team_number_allowed
 
+    # Read the link again here, also with the flag off. The loop can hold a phone
+    # that linked with the company, and the flag can go off before this send. That
+    # phone never wrote to the bot, so the bot must not write to it.
+    if not team_number_allowed(org) and not wa_flags.org_allowed(org):
+        return Delivery("skipped", reason="channel_off")
+    done = await _by_company(org, member, None if reach is None else reach[0], kind=kind,
+                             body=body, outbox_id=outbox_id, record=record, own_act=own_act)
+    if isinstance(done, Delivery):
+        return done
     if not wa_flags.org_allowed(org):
         return Delivery("skipped", reason="channel_off")
     creds = wa_flags.bot_credentials()
@@ -150,7 +209,9 @@ async def deliver(org: str, member: str, *, kind: str, body: str, outbox_id: str
         return Delivery("skipped", reason="no_credentials")
     if reach is None:
         try:
-            reach = await reach_state(org, member)
+            # The window of the link of that one read. A second read of the link
+            # could give a phone that linked with the company in between.
+            reach = done, await window_open(org, done)
         except Exception as exc:
             _log.warning("reach.whatsapp.read_failed", error_class=type(exc).__name__)
             return Delivery("failed", reason="read_failed")
@@ -159,6 +220,14 @@ async def deliver(org: str, member: str, *, kind: str, body: str, outbox_id: str
         return Delivery("skipped", reason="no_link")
     if not is_open and not template:
         return Delivery("skipped", reason="window_closed")
+    if not own_act:
+        try:
+            yes = await consent.consented(org, member, wa_id)
+        except Exception as exc:
+            _log.warning("reach.whatsapp.consent_failed", error_class=type(exc).__name__)
+            return Delivery("failed", reason="read_failed")
+        if not yes:
+            return Delivery("skipped", reason="no_consent")
 
     from whatsapp_ingestion.providers.factory import build_provider
 
@@ -189,8 +258,55 @@ async def deliver(org: str, member: str, *, kind: str, body: str, outbox_id: str
     return Delivery("sent", regime=regime, provider_message_id=out)
 
 
+async def _by_company(org: str, member: str, planned: str | None, **kw: Any) -> Delivery | str:
+    """The delivery through the number of the company, or the phone when the link
+    of the member is a link with the bot. *planned* is the phone that the loop read."""
+    try:
+        found = await _linked(org, member)
+    except Exception as exc:
+        _log.warning("reach.whatsapp.read_failed", error_class=type(exc).__name__)
+        return Delivery("failed", reason="read_failed")
+    if found is not None and found[1] is not None:
+        return await _deliver_company(org, member, found[0], found[1], **kw)
+    if found is None or (planned is not None and planned != found[0]):
+        # The link changed after the loop read it. No other number takes over.
+        return Delivery("skipped", reason="no_link")
+    return found[0]
+
+
+async def _deliver_company(org: str, member: str, wa_id: str, device: str, *, kind: str,
+                           body: str, outbox_id: str, record: str | None,
+                           own_act: bool) -> Delivery:
+    """:func:`deliver` through the linked number of the company (WN-10).
+
+    ``team_number.send`` reads the member, the link, the yes and the health of the
+    number right before the send. With no healthy number the item stays in the app
+    channels, and never goes through the bot."""
+    from gateway.reach import team_number
+
+    if not own_act:
+        try:
+            if not await consent.consented(org, member, wa_id):
+                return Delivery("skipped", reason="no_consent")
+        except Exception as exc:
+            _log.warning("reach.whatsapp.consent_failed", error_class=type(exc).__name__)
+            return Delivery("failed", reason="read_failed")
+    out = team_number.send_id("reach", org, outbox_id)
+    code = await team_number.send(org, member, wa_id, kind="nudge", message_id=out, body=body,
+                                  needs_yes=not own_act)
+    if code == team_number.SENT:
+        await _record(org, member, wa_id, out, record or body, outbox_id, device=device)
+        _log.info("reach.whatsapp.sent", kind=kind, regime="company", phone_hint=wa_id[-4:])
+        return Delivery("sent", regime="free_text", provider_message_id=out)
+    reason = {team_number.UNSURE: "send_unsure", "busy": "send_retry",
+              "too_soon": "send_retry"}.get(code, code)
+    _log.info("reach.whatsapp.not_sent", kind=kind, reason=reason)
+    return Delivery("failed" if reason in ("send_unsure", "send_retry", "read_failed")
+                    else "skipped", reason=reason)
+
+
 async def _record(org: str, member: str, wa_id: str, out_id: str | None, body: str,
-                  outbox_id: str) -> None:
+                  outbox_id: str, device: str | None = None) -> None:
     """The ``out`` row and the assistant turn. The send already happened, so a
     failure here only logs."""
     from gateway.chat_fold import persist_channel_reply
@@ -214,7 +330,8 @@ async def _record(org: str, member: str, wa_id: str, out_id: str | None, body: s
                                             organization_id=org)
             if out_id:
                 await bot_run._insert(org=org, email=email, wa_id=wa_id, wamid=out_id,
-                                      direction="out", state="replied", session_id=sid)
+                                      direction="out", state="replied", session_id=sid,
+                                      device_jid=device)
     except Exception as exc:
         _log.warning("reach.whatsapp.record_failed", error_class=type(exc).__name__)
     finally:

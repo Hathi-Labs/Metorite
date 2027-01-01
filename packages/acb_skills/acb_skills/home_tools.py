@@ -78,6 +78,7 @@ import httpx
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.company_search_tools import _gateway_url
@@ -124,7 +125,7 @@ SETUP_STEPS: dict[str, dict[str, str]] = {
     "invite_team": {
         "title": "Invite your team",
         "open": "/settings/organization?do=invite&fill.emails=<addresses>&fill.name=<name>"},
-    "first_project": {"title": "Start your first project",
+    "first_project": {"title": "Make your first space",
                       "open": "/projects?do=new-project&fill.by=chat&fill.name=<name>"},
     "ask_assistant": {"title": "Ask the assistant something", "open": "/chat"},
     "org_profile": {"title": "Add your logo and company details",
@@ -440,7 +441,7 @@ async def _send(method: str, path: str, member: str, *, params: dict[str, Any] |
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=TIMEOUT_S) as client:
-            resp = await client.request(method, path, headers=headers, params=params,
+            resp = await client.request(method, gateway_path(path), headers=headers, params=params,
                                         json=body)
     except Exception as exc:
         _log.warning("home_tools.request_failed", path=path, error=type(exc).__name__)
