@@ -210,6 +210,13 @@ function diffSent(before: Record<string, unknown> | null, after: Record<string, 
   return [...fieldLines("send-add", now, was, after), ...fieldLines("send-remove", was, now, before)];
 }
 
+/** BRAIN-10i. One sentence for each record type whose text goes out with the version *manifest*, also when it went out before. No cut. */
+export function sentSentences(manifest: unknown): string[] {
+  const m = isObject(manifest) ? manifest : null;
+  return fieldLines("send-add", sentOf(m), new Map(), m).map((c) =>
+    `The text of ${(c.fields ?? []).map(q).join(", ")} in each record of ${q(c.name)} goes to an outside AI service, so that search finds it by meaning.`);
+}
+
 /** The part line of an export that changed in another way than its fields. */
 const EXPORT_PART = "list of what other apps can read";
 

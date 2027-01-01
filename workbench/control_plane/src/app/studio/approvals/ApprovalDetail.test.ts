@@ -16,6 +16,11 @@
  * Mutation 11: draw `<ToolCode>` with no `holdsCode` check. "a version with no files draws no code" turns red.
  * Mutation 12: drop the "Try again" button beside the alert. "a failed read offers Try again" turns red.
  * Mutation 13: drop `toolRetry(tool) &&` from the button. "Try again shows only after a failed read" turns red.
+ *
+ * BRAIN-10i (task 7545), each run once on 2027-01-01:
+ * Mutation 14: drop the list of the sent text. "names all text that goes to an outside AI service" turns red.
+ * Mutation 15: cut that list at `MAX_SUMMARY_ROWS`. The same test turns red.
+ * Mutation 16: draw the list for each object with `search`. "says nothing when no text goes out" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -69,6 +74,35 @@ describe("ApprovalDetail", () => {
     expect(html).toContain("send: Send. Uses mcp:gmail.send.");
     expect(html).toContain("gmail. Uses the account of each member. Scopes: gmail.send.");
     expect(html).toContain("crm. Uses the organization account. No scopes.");
+  });
+  it("names all text that goes to an outside AI service, above the summary, with no cut", () => {
+    const names = Array.from({ length: 60 }, (_, i) => `kind_${i}`);
+    const html = draw(row({
+      manifest: {
+        shell: { search: names },
+        objects: names.map((name, i) => ({
+          name, label: `Kind ${i}`, fields: [{ key: "title", label: "Title" }, { key: "notes" }],
+          search: { fields: ["title", "notes"], semantic: true },
+        })),
+      },
+    }));
+    for (const i of names.keys()) {
+      expect(html).toContain(`The text of «Title», «notes» in each record of «Kind ${i}» goes to an outside AI service, so that search finds it by meaning.`);
+    }
+    expect(html.indexOf("Text that leaves the company")).toBeLessThan(html.indexOf("Objects and fields"));
+  });
+  it("says nothing when no text goes out", () => {
+    const visit = { name: "visit", search: { fields: ["notes"], semantic: true } };
+    for (const manifest of [
+      {}, null, "x", { objects: [visit] }, { shell: { search: ["other"] }, objects: [visit] },
+      { shell: { search: ["visit"] }, objects: [{ name: "visit" }] },
+      { shell: { search: ["visit"] }, objects: [{ ...visit, search: { fields: ["notes"], semantic: "true" } }] },
+      { shell: { search: ["visit"] }, objects: [{ ...visit, search: { fields: [], semantic: true } }] },
+    ]) {
+      const html = draw(row({ manifest: manifest as PendingApproval["manifest"] }));
+      expect(html).not.toContain("outside AI service");
+      expect(html).not.toContain("Text that leaves the company");
+    }
   });
   it("draws markup in the manifest as text", () => {
     const html = draw(row({ manifest: { actions: [{ id: "<img src=x>", uses: "<b>x</b>" }] } }));
