@@ -17964,10 +17964,10 @@ async def _rol_scope(pid: str) -> tuple[str, dict[str, Any] | None]:
                        lists_not_shown=more + cut, note=f"{_ROL_WHICH} {frame.note(_ROL_PLACES)}")
 
 
-def _rol_holder(subject: str, reach: Any) -> dict[str, Any]:
+def _rol_holder(subject: str, found: Any) -> dict[str, Any]:
     """One person, team or everyone that has a role, for the list."""
     kind = "person" if "@" in subject else "everyone" if subject == "org" else "team"
-    reach = reach if _rol_reach_ok(reach, kind == "person") else {"reason": None}
+    reach: dict[str, Any] = found if _rol_reach_ok(found, kind == "person") else {"reason": None}
     out = _rol_choice({"kind": kind, "name": reach.get("name"), "subject": subject})
     if reach["reason"] is not None:
         out["why_not"] = (_ROL_WHY.get(reach["reason"], (_ROL_WHY_OTHER,) * 2)[0 if kind == "person" else 1]
@@ -17987,7 +17987,8 @@ async def _rol_list(pid: str, scope: str, names: list[str], holders: bool = True
     if not reply.ok:
         return _rol_fail(reply)
     data = reply.data if isinstance(reply.data, dict) else {}
-    reach, held = data.get("reach"), data.get("role_map")
+    reach = data.get("reach")
+    held: Any = data.get("role_map")
     if not (data.get("scope") == scope and _rol_texts(data.get("roles")) and isinstance(reach, dict)
             and _rol_map_ok(held) and _rol_can_ok(data.get("can")) and _rol_texts(data.get("changed"))
             and _rol_texts(data.get("gone")) and isinstance(data.get("core"), bool)):

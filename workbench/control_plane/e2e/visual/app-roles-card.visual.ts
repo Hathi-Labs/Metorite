@@ -39,7 +39,8 @@ test.describe("the card of a role in an app", () => {
       await install(page, { steps: steps(name) }, { build: false });
       await startTurn(page);
       const card = page.locator("[data-confirmation-card]");
-      await expect(card).toContainText(CARDS[name].title, { timeout: 60_000 });
+      // The card draws the marks « and » as type, and not as characters.
+      await expect(card).toContainText(CARDS[name].title.replace(/[«»]/g, ""), { timeout: 60_000 });
       await page.mouse.move(4, 4);
       await captureContexts(page, `app-role-${name}`, { out: OUT });
     });
