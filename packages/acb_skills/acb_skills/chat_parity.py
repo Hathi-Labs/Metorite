@@ -1155,6 +1155,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "The shell reads the installed packages to draw the sidebar and the command bar, and reads them "
         "again every few seconds (PKG-6). No member click sends it. The chat acts on the same records.",
     ),
+    "POST /api/shell/feed/open-chat": (
+        "chat",
+        "\"Open chat\" of a My Day item opens the one chat of that item (NDG-4). A member in a chat is "
+        "there already. In chat, home_read lists the same items.",
+    ),
     "POST /api/shell/feed/open-item": (
         "stream",
         "The page /open sends it when it loads, to turn the code in the link of a WhatsApp nudge into the "
@@ -1346,6 +1351,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "Pairing makes and ends a linked-device credential of the company number. The QR is "
         "that credential, and it goes only to the browser of the admin who scans it. No agent "
         "pairs a number (team_chats.md section 7.12.6).",
+    ),
+    "POST /api/team-chats/whatsapp/team": (
+        "member-only",
+        "An admin reads that WhatsApp can block the number, ticks it, and lets the number "
+        "write to the team. No agent makes that choice (team_chats.md section 7.12.8).",
     ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (

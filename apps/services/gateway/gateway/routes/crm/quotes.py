@@ -8,6 +8,8 @@ Spec: ``project-docs/specs/crm_complete.md`` §16 10g.
     PUT    /crm/quotes/{quote_id}         save the whole quote
     DELETE /crm/quotes/{quote_id}         delete one quote
     POST   /crm/quotes/{quote_id}/pdf     the quote as a PDF marked DRAFT (10g-3)
+    POST   /crm/quotes/{quote_id}/next    the next version of the quote (10g-5)
+    POST   /crm/quotes/{quote_id}/copy    its lines as a new quote of another deal (10g-5)
 
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403) and
 the access rule (403). Then ``flags.require_crm_quotes`` gives 404 to an org off
@@ -46,6 +48,20 @@ its quote, and a printed version never gives its number again. :func:`quote_pdf`
 the page out with no lock. Then it locks the quote, checks that nobody changed it, commits,
 and only then sends the first byte.
 
+**When a version is read-only** (10g-5, task 7298). A version is read-only when somebody
+downloaded it (``issued_at``), or when a newer version takes its place (``replaces_id`` of
+that one). :func:`_still_draft` is the one check. A save and a delete are then 409, and so
+is a first download of a replaced version. A quote has at most one next version. The
+delete of a next version that nobody downloaded gives the old one its place back.
+
+**The next version and a copy ask about the prices.** With ``dry_run`` the server reads the
+old quote and the catalog of today, and answers both drafts: ``old`` keeps what the old
+quote says, and ``new`` takes what the catalog says. ``seen`` is the hash of the two. When a
+line differs, the write names ``seen`` and ``prices``, and other drafts at that moment are 409
+``quote_not_as_shown``. No body holds a price. An old price that stays keeps an earlier
+``price_day``, so :func:`quote_out` marks it ``old_price``. A copy to a deal in another
+currency is 409 ``copy_other_currency``, because no price is ever converted.
+
 **A Mirror org** makes no quote: ``core.assert_writable`` gives 409
 ``mirror_mode_quote``. A read works in each mode.
 
@@ -64,7 +80,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -157,9 +173,14 @@ NO_TODAY_TEXT = ("This product has no price today in the currency of the quote. 
 LINE_GONE_TEXT = "This line is not in the quote now. Read the quote again."
 LINE_FIXED_TEXT = "A line keeps its kind and its product. Remove it, and add a new line."
 TOO_MUCH_TEXT = "This sum is too large for a quote."
-ISSUED_TEXT = "This quote was downloaded, so it does not change now. Make a new quote for a change."
+ISSUED_TEXT = ("This quote was downloaded, so it does not change now. "
+               "Make the next version for a change.")
 NEEDS_PRICE_TEXT = ("A product in this quote has no price. Add one in Products, use today's "
                     "price on that line, and save. Then download the quote.")
+SAME_DEAL_TEXT = "This is the deal of the quote. Pick another deal, or make the next version."
+TODAY_TEXT = "The date of your computer is not right. Set it, then try again."
+OLD_DISCOUNT_TEXT = ("This quote has a discount above 10%, so an admin makes the new one. "
+                     "Ask an admin of the CRM.")
 EMPTY_TEXT = "This quote has no products. Add one and save, then download the quote."
 DETAILS_OFF_TEXT = ("Your organization does not have the company details yet, and a quote needs "
                     "them. So no quote can be downloaded now.")
@@ -198,7 +219,8 @@ class LineIn(BaseModel):
     """One line. It has no key for a price, a tax or a sum, so each is a 422.
 
     ``id`` names a line that the quote has: it keeps its product and its price.
-    With no ``id`` the line is new, and an item gets the price of today."""
+    With no ``id`` the line is new, and an item gets the price of today.
+    ``use_today_price`` also takes the name, the SKU, the HSN code and the unit of today."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -252,6 +274,28 @@ class QuoteDownload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     updated_at: AwareDatetime
+
+
+class NextIn(BaseModel):
+    """The body of the next version of a quote. ``today`` is the local day of the member.
+
+    ``dry_run`` answers the two drafts and writes nothing. ``seen`` is their hash, and
+    ``prices`` is the answer of the member: ``old`` or ``new``. Both are needed when a line of
+    the old quote differs from the catalog, or its last day is past. No key holds a price."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    idem_key: uuid.UUID
+    today: Day
+    prices: Literal["old", "new"] | None = None
+    dry_run: StrictBool = False
+    seen: StrictStr | None = Field(default=None, max_length=64)
+
+
+class CopyIn(NextIn):
+    """The body of a copy: the same, and the deal that gets the new quote."""
+
+    deal_id: StrictStr = Field(max_length=100)
 
 
 # ── The checks, with no session ─────────────────────────────────────────────
@@ -383,6 +427,9 @@ def _select(fields: str, keys: str, only: str = "") -> str:
     """One statement for a quote and its lines, so no save lands between the two."""
     return (
         "SELECT q.id, q.deal_id, q.version, q.replaces_id, q.currency, q.quote_date, "
+        "(SELECT jsonb_build_object('id', n.id, 'version', n.version) FROM crm_quotes n "
+        "WHERE n.organization_id = q.organization_id AND n.replaces_id = q.id "
+        "ORDER BY n.version DESC LIMIT 1) AS replaced_by, "
         f"q.valid_until, q.issued_at, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
         f"COALESCE((SELECT jsonb_agg(jsonb_build_object({keys}) ORDER BY l.position) "
         "FROM crm_quote_lines l WHERE l.organization_id = q.organization_id "
@@ -397,9 +444,10 @@ _LIST_SQL = _select("", _SUM_KEYS, _ITEMS)
 #: ``quotes.csv`` of "Download a copy": the sums and the addresses.
 _COPY_SQL = _select("q.bill_to, q.ship_to, ", _SUM_KEYS, _ITEMS)
 _INSERT_SQL = (
-    "INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, currency, "
+    "INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, replaces_id, currency, "
     "quote_date, valid_until, bill_to, ship_to, created_by, updated_by) VALUES "
-    "(CAST(:org AS uuid), CAST(:deal AS uuid), CAST(:key AS uuid), :version, :currency, "
+    "(CAST(:org AS uuid), CAST(:deal AS uuid), CAST(:key AS uuid), :version, "
+    "CAST(:replaces AS uuid), :currency, "
     "CAST(:day AS date), CAST(:until AS date), CAST(:bill AS jsonb), CAST(:ship AS jsonb), "
     ":who, :who) ON CONFLICT ON CONSTRAINT crm_quotes_one_idem DO NOTHING RETURNING id"
 )
@@ -470,9 +518,22 @@ async def _open(db: Any, quote_id: str, *, write: bool = False) -> Any:
 
 
 def _still_draft(row: Any) -> None:
-    """Refuse a change of a quote that somebody downloaded. The caller holds its row."""
+    """Refuse a change of a read-only version: somebody downloaded it, or a newer version
+    takes its place. The caller holds its row."""
     if row.issued_at is not None:
         raise _refused(409, "quote_issued", ISSUED_TEXT)
+    if (newer := from_jsonb(row.replaced_by)) is not None:
+        raise _refused(409, "quote_replaced", replaced_text(newer["version"]))
+
+
+def replaced_text(version: int) -> str:
+    return (f"Version {version} takes the place of this one, so this one does not change now. "
+            f"Open version {version}.")
+
+
+def other_currency_text(old: str, new: str) -> str:
+    return (f"This quote is in {old} and that deal is in {new}, so its prices do not fit. "
+            "Make a new quote on that deal.")
 
 
 def _stored(row: Any) -> list[_Line]:
@@ -520,10 +581,10 @@ async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line
         if body[n].id is not None and got.price is None:
             # The old price stays. A press of the button never removes one.
             raise _refused(422, "no_price_today", NO_TODAY_TEXT, f"lines.{n}")
-        if body[n].id is None:
-            product = product_out(got.product)
-            out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
-                             hsn_sac=product["hsn_sac"], unit=product["unit"])
+        # One moment for the whole line: no new price beside an old HSN code or unit.
+        product = product_out(got.product)
+        out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
+                         hsn_sac=product["hsn_sac"], unit=product["unit"])
         if got.price is not None:
             out[n] = replace(out[n], price_minor=int(got.price.data["amount"]["minor"]),
                              price_id=got.price.id, price_day=today.isoformat())
@@ -590,7 +651,7 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
         "id": str(row.id), "deal_id": str(row.deal_id), "version": row.version,
         "replaces_id": wire(row.replaces_id), "currency": row.currency,
         "quote_date": wire(row.quote_date), "valid_until": wire(row.valid_until),
-        "issued_at": wire(row.issued_at),
+        "issued_at": wire(row.issued_at), "replaced_by": from_jsonb(row.replaced_by),
         "state": sums.state, "subtotal": _money(sums.subtotal), "item_count": len(items),
         "created_by": row.created_by, "created_at": wire(row.created_at),
         "updated_by": row.updated_by, "updated_at": wire(row.updated_at),
@@ -601,6 +662,11 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
             out[key] = {k: held.get(k, "") for k in _PARTY}
         amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
         out["lines"] = [_line_out(x, amounts.get(x.id)) for x in stored]
+        # A price that the server read for this quote has the day of the create or a later one.
+        made = row.created_at.astimezone(UTC).date().isoformat()
+        for x in out["lines"]:
+            if x["kind"] == "item":
+                x["old_price"] = x["price_day"] is not None and x["price_day"] < made
     return out
 
 
@@ -697,6 +763,28 @@ async def list_quotes(
     return {"quotes": [quote_out(r, lines=False) for r in rows]}
 
 
+async def _room(db: Any, args: Mapping[str, Any]) -> Any:
+    """The counts of the quotes of a deal, whose lock the caller holds. A full deal is 409.
+    ``last`` is the highest version. A replaced draft does not count as a draft, because
+    nobody can delete it."""
+    n = (await db.execute(text(
+        "SELECT count(*) AS n, count(*) FILTER (WHERE issued_at IS NULL AND NOT EXISTS ("
+        "SELECT 1 FROM crm_quotes x WHERE x.organization_id = q.organization_id "
+        "AND x.replaces_id = q.id)) AS drafts, COALESCE(max(version), 0) AS last "
+        "FROM crm_quotes q WHERE organization_id = CAST(:org AS uuid) "
+        "AND deal_id = CAST(:deal AS uuid)"), args)).first()
+    if n.n >= MAX_ALL_QUOTES:
+        raise _refused(409, "too_many_quotes",
+                       f"A deal has at most {MAX_ALL_QUOTES} quotes. Delete a draft "
+                       "to make a new one." if n.drafts else
+                       f"This deal has reached the limit of {MAX_ALL_QUOTES} quotes.")
+    if n.drafts >= MAX_QUOTES:
+        raise _refused(409, "too_many_quotes",
+                       f"A deal has at most {MAX_QUOTES} quotes that nobody downloaded. "
+                       "Delete one of them first.")
+    return n
+
+
 @router.post("/deals/{deal_id}/quotes", status_code=201, dependencies=_GATES)
 async def create_quote(
     deal_id: str, request: Request, response: Response,
@@ -727,19 +815,7 @@ async def create_quote(
             f"SELECT id, deal_id FROM crm_quotes WHERE {_MINE} "
             "AND idem_key = CAST(:key AS uuid)"), args)).first()
         if old is None:
-            n = (await db.execute(text(
-                "SELECT count(*) AS n, count(*) FILTER (WHERE issued_at IS NULL) AS drafts, "
-                "COALESCE(max(version), 0) AS last FROM crm_quotes "
-                f"WHERE {_MINE} AND deal_id = CAST(:deal AS uuid)"), args)).first()
-            if n.n >= MAX_ALL_QUOTES:
-                raise _refused(409, "too_many_quotes",
-                               f"A deal has at most {MAX_ALL_QUOTES} quotes. Delete a draft "
-                               "to make a new one." if n.drafts else
-                               f"This deal has reached the limit of {MAX_ALL_QUOTES} quotes.")
-            if n.drafts >= MAX_QUOTES:
-                raise _refused(409, "too_many_quotes",
-                               f"A deal has at most {MAX_QUOTES} quotes that nobody downloaded. "
-                               "Delete one of them first.")
+            n = await _room(db, args)
             lines = await _fill(db, user, currency, checked, body.lines, {})
             _check_size(lines)
             until = (body.valid_until if "valid_until" in body.model_fields_set
@@ -754,7 +830,7 @@ async def create_quote(
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
-                "who": actor(user).lower()})).scalar()
+                "who": actor(user).lower(), "replaces": None})).scalar()
         if made is None and (old is None or str(old.deal_id) != found):
             raise _refused(409, "idem_key_used", "This key made a quote of another deal. "
                            "Send a new key.", "idem_key")
@@ -823,6 +899,175 @@ async def delete_quote(
     return Response(status_code=204)
 
 
+# ── The next version, and a copy (10g-5) ────────────────────────────────────
+
+#: What the catalog owns of a line, beside its price. ⚠️ The tax rate is not one of them: a
+#: line holds none until the tax sums of 10g-6.
+_OF_PRODUCT = ("sku", "name", "hsn_sac", "unit")
+
+
+@dataclass(frozen=True)
+class _Both:
+    """The lines of an old quote for a new one: as the old quote says, and as the catalog
+    says today. ``notes`` has one entry for each line, in their order."""
+
+    old: list[_Line]
+    new: list[_Line]
+    notes: list[dict[str, Any]]
+
+
+async def _both(db: Any, user: UserContext, row: Any) -> _Both:
+    """The two versions of each line of *row*. The server reads each value.
+
+    ⚠️ An old price that is not the price of today gets a ``price_day`` before today, so
+    ``old_price`` marks it. That day is only a mark. Somebody can correct a price on the day
+    of the quote, and the old one was then the price of no earlier day. So the screen shows
+    no day beside "Old price". A price that is the same today gets the day of today."""
+    stored, today = _stored(row), prices._today()
+    try:
+        found = await prices.priced_products(
+            db, _viewer(user), [str(x.product_id) for x in stored if x.kind == "item"],
+            row.currency, today)
+    except _REFUSALS as exc:
+        raise prices._price_error(exc) from None
+    before = (today - timedelta(days=1)).isoformat()
+    out = _Both([], [], [])
+    for line in stored:
+        line = replace(line, id=str(uuid.uuid4()))
+        got = found.get(str(line.product_id)) if line.kind == "item" else None
+        if line.kind != "item":
+            old = new = line
+            changed: list[str] = []
+        else:
+            new = replace(line, price_minor=None, price_id=None, price_day=None)
+            if got is not None:
+                product = product_out(got.product)
+                new = replace(new, sku=product["sku"], name=product["name"] or product["sku"],
+                              hsn_sac=product["hsn_sac"], unit=product["unit"])
+                if got.price is not None:
+                    new = replace(new, price_minor=int(got.price.data["amount"]["minor"]),
+                                  price_id=got.price.id, price_day=today.isoformat())
+            changed = [k for k in _OF_PRODUCT if (getattr(line, k) or "") != (getattr(new, k) or "")]
+            old = line
+            if line.price_minor != new.price_minor:
+                changed.append("price")
+                if line.price_day is not None:
+                    old = replace(line, price_day=min(line.price_day, before))
+            elif new.price_minor is not None:
+                old = replace(line, price_id=new.price_id, price_day=new.price_day)
+        out.old.append(old)
+        out.new.append(new)
+        out.notes.append({"changed": changed, "gone": line.kind == "item" and got is None})
+    return out
+
+
+async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Response, *,
+                    to: str | None = None) -> dict[str, Any]:
+    """A new draft from the lines of a quote: its next version, or with *to* a copy on that
+    deal. With ``dry_run`` the answer is ``made``, the quote that this key made or null, and
+    ``draft``, with the drafts ``old`` and ``new``."""
+    look, own = body.dry_run, to is None
+    async with _tenant_session() as db:
+        await assert_writable(db, current_tenant(), CRM_QUOTES, creating=True)
+        # The next version holds the old one, so no save lands under it, and no second member
+        # makes one more next version. A copy changes nothing of the old quote.
+        row = await _open(db, quote_id, write=own and not look)
+        deal = await require_row(db, DEALS.table, str(row.deal_id) if own else str(to),
+                                 DEALS.label, share=not look)
+        found = str(deal.id)
+        if not own and found == str(row.deal_id):
+            raise _refused(422, "copy_same_deal", SAME_DEAL_TEXT, "deal_id")
+        if not look:
+            await db.execute(text(_LOCK_SQL), {"key": f"crm_quotes:{_org()}:{found}"})
+        args = {"org": _org(), "deal": found, "key": str(body.idem_key)}
+        replaces = str(row.id) if own else None
+        old = (await db.execute(text(
+            f"SELECT id, deal_id, replaces_id FROM crm_quotes WHERE {_MINE} "
+            "AND idem_key = CAST(:key AS uuid)"), args)).first()
+        if old is not None and (str(old.deal_id) != found or wire(old.replaces_id) != replaces):
+            raise _refused(409, "idem_key_used", "This key made another quote. Send a new key.",
+                           "idem_key")
+        made = None
+        if old is None:
+            if own and (newer := from_jsonb(row.replaced_by)) is not None:
+                raise _refused(409, "quote_replaced", replaced_text(newer["version"]))
+            theirs = str(deal.currency or "").strip().upper()
+            if not own and theirs and theirs != row.currency:
+                raise _refused(409, "copy_other_currency", other_currency_text(
+                    row.currency, theirs), "deal_id")
+            # A member is at most one day away from UTC.
+            if abs((body.today - prices._today()).days) > 1:
+                raise _refused(422, "day_not_today", TODAY_TEXT, "today")
+            n = await _room(db, args)
+            both = await _both(db, user, row)
+            if not _is_admin(user) and any(x.discount_bp > FREE_DISCOUNT_BP for x in both.old):
+                raise _refused(422, "discount_needs_approval", OLD_DISCOUNT_TEXT)
+            ended = row.valid_until is not None and row.valid_until < body.today
+            day, until = row.quote_date, row.valid_until
+            if ended or not own:
+                day, until = body.today, await _usual_end(db, body.today)
+            # ⚠️ A copy goes to another customer. The two addresses of the old deal stay there.
+            bill, ship = ((from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)) if own
+                          else ({}, {}))
+            bill, ship = ({k: p.get(k, "") for k in _PARTY} for p in (bill, ship))
+            draft: dict[str, Any] = {
+                "version": n.last + 1, "ended": wire(row.valid_until) if own and ended else None,
+                "asks": any(x["changed"] or x["gone"] for x in both.notes),
+                "notes": both.notes,
+                **{side: await _draft_out(db, deal, row.currency, day, until, bill, ship, lines)
+                   for side, lines in (("old", both.old), ("new", both.new))}}
+            # The number is no part of it: another new quote of the deal changes no money.
+            draft["seen"] = hashlib.sha256(json.dumps(
+                {k: v for k, v in draft.items() if k != "version"}, sort_keys=True,
+            ).encode()).hexdigest()
+            if look:
+                return {"made": None, "draft": draft}
+            # Only a missing ``seen`` says that no draft was shown. An empty text is a wrong hash.
+            shown = body.seen is not None
+            told = shown and (body.prices is not None or not draft["asks"])
+            if (shown and body.seen != draft["seen"]) or (
+                    (draft["asks"] or draft["ended"]) and not told):
+                raise _refused(409, "quote_not_as_shown", NOT_SHOWN_TEXT)
+            lines = both.old if body.prices == "old" else both.new
+            _check_size(lines)
+            made = (await db.execute(text(_INSERT_SQL), {
+                **args, "version": n.last + 1, "currency": row.currency, "day": day,
+                "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
+                "who": actor(user).lower(), "replaces": replaces})).scalar()
+            if made is None:
+                raise _refused(409, "idem_key_used", "This key made another quote. "
+                               "Send a new key.", "idem_key")
+            await _put_lines(db, str(made), lines)
+        out = quote_out(await _read(db, str(made or old.id)))
+    if made is None:
+        return {"made": out, "draft": None} if look else out
+    response.status_code = 201
+    _log.info("crm.quotes.next" if own else "crm.quotes.copied", quote_id=out["id"],
+              source=str(row.id), lines=len(out["lines"]), prices=body.prices)
+    return out
+
+
+@router.post("/quotes/{quote_id}/next", dependencies=_GATES)
+async def next_quote(
+    quote_id: str, request: Request, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Make the next version of a quote on the same deal: 201. The old one is read-only from
+    then on. The same key again gives the same version, with 200."""
+    return await _from_old(quote_id, await prices._read_body(request, NextIn), user, response)
+
+
+@router.post("/quotes/{quote_id}/copy", dependencies=_GATES)
+async def copy_quote(
+    quote_id: str, request: Request, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Make a new quote on another deal from the lines of this one: 201. No address and no
+    day of the old deal goes along, and the old quote stays as it is."""
+    body = await prices._read_body(request, CopyIn)
+    return await _from_old(quote_id, body, user, response, to=body.deal_id)
+
+
 async def _company(db: Any) -> dict[str, Any]:
     """The company details that the page prints. ⚠️ They hold the bank account, so no
     answer and no log line gets a part of them."""
@@ -848,6 +1093,7 @@ async def _issue(db: Any, quote_id: str, seen: Any) -> None:
     if now.updated_at != seen.updated_at:
         raise _refused(409, "quote_changed", UNSEEN_TEXT)
     if now.issued_at is None:
+        _still_draft(now)
         await db.execute(text(_ISSUE_SQL), {"org": _org(), "id": str(now.id)})
 
 
@@ -871,6 +1117,8 @@ async def quote_pdf(
                 row = await _open(db, quote_id)
                 if row.updated_at != body.updated_at:
                     raise _refused(409, "quote_changed", UNSEEN_TEXT)
+                if row.issued_at is None:
+                    _still_draft(row)
                 out = quote_out(row)
                 if out["state"] == quote_money.EMPTY:
                     raise _refused(409, "quote_empty", EMPTY_TEXT)

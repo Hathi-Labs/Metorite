@@ -1098,3 +1098,21 @@ class TestTheRunAsConsentFlagInTheKey:
         held = ",".join([*sorted(f"feature:{f}" for f in FULL), "run_as_consent=1"])
         assert cache.features_hash(member(*FULL)) == \
             hashlib.sha256(held.encode("utf-8")).hexdigest()[:16]
+
+
+class TestTheItemChatFlagInTheKey:
+    """NDG-4. ``ITEM_CHAT_ORGS`` adds the marks of "Open chat" to the cards, so
+    ``features_hash`` holds ``item_chat=1`` for a listed org, and any other org
+    keeps its bytes. Mutation: leave the part out -> after the flag goes off,
+    a stored answer still shows an act that the server refuses."""
+
+    @pytest.mark.parametrize("listed, part", [("", []), ("another-org", []), (ORG, ["item_chat=1"])])
+    def test_only_a_listed_org_has_the_part(self, monkeypatch, listed, part):
+        import hashlib
+
+        _list(monkeypatch, "")
+        _learn(monkeypatch, "")
+        monkeypatch.setattr(get_settings(), "item_chat_orgs", listed)
+        held = ",".join([*sorted(f"feature:{f}" for f in FULL), *part])
+        assert cache.features_hash(member(*FULL)) == \
+            hashlib.sha256(held.encode("utf-8")).hexdigest()[:16]

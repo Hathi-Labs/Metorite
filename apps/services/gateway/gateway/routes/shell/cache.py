@@ -155,7 +155,8 @@ def features_hash(user: Any) -> str:
     ``MY_DAY_CHAT_ORGS`` gate of the member's org joins it too (WAIT-1a). While
     ``NEW_CHAT_ITEMS_ORGS`` lists the org as well, ``ask_again=1`` joins it
     (NDG-2). While ``email_notify`` is listed and ``email.notify`` is ``on`` for
-    the bound org, ``notify=1`` joins it too (WN-5)."""
+    the bound org, ``notify=1`` joins it too (WN-5). While ``ITEM_CHAT_ORGS``
+    lists the org, ``item_chat=1`` joins it too (NDG-4)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -242,6 +243,13 @@ def features_hash(user: Any) -> str:
         # cards, so a flip of EMAIL_APPROVAL_ASK_ORGS misses at once. Only for
         # a listed org, so the key of every other org keeps its bytes.
         held.append("approval=1")
+    from gateway.routes.shell.item_chat import item_chat_allowed
+
+    if item_chat_allowed(getattr(user, "organization_id", None)):
+        # NDG-4: the flag adds the marks of "Open chat" to the cards, so a flip
+        # of ITEM_CHAT_ORGS misses at once. Only for a listed org, so the key
+        # of every other org keeps its bytes.
+        held.append("item_chat=1")
     return hashlib.sha256(",".join(held).encode("utf-8")).hexdigest()[:16]
 
 

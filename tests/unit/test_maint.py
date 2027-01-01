@@ -26,7 +26,10 @@ def git(cwd, *args):
 
 @pytest.fixture
 def box(tmp_path, monkeypatch):
-    """An origin with a job script, and a checkout of it that is one commit old."""
+    """An origin with a job script, and a checkout of it that is one commit old.
+
+    ``run_job`` lowers the priority of its own process, and nothing can raise it again. Here
+    that process is the test run, so ``lowered`` records the call (task 7462)."""
     origin, repo = tmp_path / "origin", tmp_path / "Metorite"
     (origin / "scripts" / "home_server").mkdir(parents=True)
     (origin / "scripts" / "home_server" / "maint.py").write_bytes(SCRIPT.read_bytes())
@@ -51,7 +54,12 @@ def box(tmp_path, monkeypatch):
     mod.origin = origin
     mod.log_of = lambda n: (mod.STATE / n).read_text(encoding="utf-8")
     monkeypatch.setattr(mod.time, "sleep", lambda s: None)
-    return mod
+    mod.lowered = []
+    monkeypatch.setattr(mod, "low_priority", lambda: mod.lowered.append(True))
+    nice = []
+    monkeypatch.setattr(os, "nice", nice.append, raising=False)  # Windows has none
+    yield mod
+    assert nice == [], "a test lowers the priority of the whole test run"
 
 
 def test_a_run_uses_the_code_of_origin_main_and_not_the_checkout(box):
@@ -95,6 +103,16 @@ def test_an_error_of_the_runner_leaves_a_line(box, monkeypatch):
     assert [r[4].split(":")[0] for r in box.runs()] == ["error"]
 
 
+def test_a_job_starts_after_the_run_lowered_its_priority(box, monkeypatch):
+    def job(argv, limit_s, log):
+        log.write_text("", encoding="utf-8")
+        return "ok" if box.lowered == [True] else "the priority was not lowered first"
+
+    monkeypatch.setattr(box, "start_job", job)
+    assert box.run_job("reaper", False, "a" * 40) == 0
+    assert box.runs()[-1][4] == "ok"
+
+
 def test_a_broken_runner_on_main_leaves_a_line(box):
     (box.origin / "scripts" / "home_server" / "maint.py").write_text("raise RuntimeError\n", encoding="utf-8")
     git(box.origin, "commit", "-q", "-am", "broken")
@@ -119,7 +137,6 @@ def test_one_copy_of_a_job_runs_at_a_time(box, monkeypatch):
 @pytest.mark.parametrize("codes", [[75], [0, 75], [0, 0, 0, 0, 75], [1]])
 def test_the_sweep_never_runs_in_a_freeze_or_into_one(box, monkeypatch, codes):
     monkeypatch.setattr(box, "start_job", lambda *a: pytest.fail("it ran in a freeze"))
-    monkeypatch.setattr(box, "low_priority", lambda: None)
     real, seen = subprocess.run, []
 
     def run(argv, **kw):

@@ -92,13 +92,16 @@ _START_PHONE_SQL = (
     f"RETURNING id::text AS id, member_email, {yes_sql()} AS yes"
 )
 
-#: The app route. The clock is the database's on both sides.
+#: The app route. The clock is the database's on both sides. The link is the one that
+#: Reach sends to (``whatsapp._LINK_SQL``), so off the flag of the company number it is
+#: never a link of that number.
 _MEMBER_YES_SQL = (
     "UPDATE whatsapp_member_links SET opted_in_at = GREATEST(opted_in_at, now()) "
     "WHERE id = (SELECT id FROM whatsapp_member_links "
     "WHERE organization_id = CAST(:org AS uuid) "
     "AND lower(member_email) = lower(:m) AND status = 'active' AND is_current "
-    "AND wa_id IS NOT NULL ORDER BY linked_at DESC NULLS LAST LIMIT 1) "
+    "AND wa_id IS NOT NULL AND (device_jid IS NULL OR CAST(:team AS boolean)) "
+    "ORDER BY linked_at DESC NULLS LAST LIMIT 1) "
     f"RETURNING id::text AS id, member_email, {yes_sql()} AS yes"
 )
 
@@ -180,8 +183,12 @@ async def member_says(org: str, member: str, yes: bool) -> Changed:
     """The app route: the yes or the no of the signed-in member, for their own
     links in *org*. A yes goes to the link that Reach sends to. A no goes to
     each active link."""
-    return await _change(_MEMBER_YES_SQL if yes else _MEMBER_NO_SQL, org, {"m": member},
-                         said="yes" if yes else "no", via="app")
+    from gateway.team_channels.flags import team_number_allowed
+
+    if yes:
+        return await _change(_MEMBER_YES_SQL, org, {
+            "m": member, "team": team_number_allowed(org)}, said="yes", via="app")
+    return await _change(_MEMBER_NO_SQL, org, {"m": member}, said="no", via="app")
 
 
 def _audit(*, org: str, email: str, link_id: str, said: str, via: str) -> None:

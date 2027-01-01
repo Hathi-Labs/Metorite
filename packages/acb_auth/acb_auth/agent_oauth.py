@@ -643,6 +643,29 @@ def mcp_tools_hint_enabled() -> bool:
     return bool(get_settings().agent_mcp_tools_hint_enabled)
 
 
+#: WS-55 EA-7a (spec §15). The numbers of the request counts on
+#: ``/oauth/token`` and ``/oauth/revoke``. Each route has its own count of a
+#: source, with the same numbers. An IPv6 source is its /64. A client refreshes
+#: about once an hour, so one source has room for a whole office behind one
+#: address, and for the agents of one vendor.
+OAUTH_LIMIT_SOURCE_PER_MINUTE = 3_000
+OAUTH_LIMIT_SOURCE_PER_HOUR = 30_000
+#: The requests of one IPv6 /48, the network of one site, in one minute.
+OAUTH_LIMIT_SITE_PER_MINUTE = 4 * OAUTH_LIMIT_SOURCE_PER_MINUTE
+#: The count of all sources is for the operator: past this number in one
+#: minute, the edge logs one line.
+OAUTH_ALARM_ALL_PER_MINUTE = 9_000
+
+
+def oauth_limit_enabled() -> bool:
+    """True when ``agent_oauth_limit_enabled`` is on (EA-7a, spec §15).
+
+    The ONE reader of the setting. ``agent_edge.oauth_limit`` and
+    ``agent_edge.oauth_turn`` call it, and nothing else does.
+    """
+    return bool(get_settings().agent_oauth_limit_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
@@ -928,6 +951,25 @@ def foreman_map_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def forge_log_allowed(organization_id: object) -> bool:
+    """True when ``forge_log_orgs`` allows *organization_id* (SRV-5a, task 7391,
+    ``metorite_forge.md`` §23.5 F).
+
+    The ONE reader of ``FORGE_LOG_ORGS``, for both units. It keeps the work log
+    of an agent session dark: the edge door and the gateway routes answer 404
+    for an organization that it refuses. The organization has a switch of its
+    own (``org_settings`` key ``agent_work_log``), and text leaves a machine
+    only when both say yes. The shape and the parser are those of
+    ``agent_box_health_orgs``, and the default is empty. The caller passes the
+    organization of the session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().forge_log_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def limit_alerts_allowed(organization_id: object) -> bool:
     """True when ``agent_limit_alerts_orgs`` allows *organization_id*
     (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).
@@ -1141,6 +1183,25 @@ FOREMAN_SYNC_ROUTE = "/foreman/sync"
 #: :data:`MCP_ROUTES` and of :data:`BOX_READ_ROUTES`, with no MCP tool. The
 #: edge door ``agent_edge.foreman_map_door`` sends it.
 FOREMAN_MAP_ROUTE = "/foreman/map"
+#: SRV-5a (task 7391, ``metorite_forge.md`` §23.5 D). The call that brings the
+#: work log of the sessions of a machine. A pair of :data:`MCP_WRITE_ROUTES` and
+#: of :data:`BOX_WRITE_ROUTES`, with no MCP tool. The edge door
+#: ``agent_edge.foreman_log_door`` sends it. It shares the write budget of the
+#: connection (:data:`WRITE_CAP`) with :data:`FOREMAN_SYNC_ROUTE`.
+FOREMAN_LOG_ROUTE = "/foreman/log"
+#: The bounds of one call of the work log, one copy for the gateway and the
+#: edge. The bytes are those of the compact JSON form, as UTF-8.
+FOREMAN_LOG_BODY_BYTES = 96 * 1024
+FOREMAN_LOG_BATCHES_MAX = 12
+FOREMAN_LOG_BATCH_BYTES = 8 * 1024
+FOREMAN_LOG_LINES_MAX = 50
+FOREMAN_LOG_SAID_MAX = 1000
+FOREMAN_LOG_COUNT_MAX = 9999
+#: The seconds until the next call: with the log on, after a full call (more
+#: can wait on the machine), and with the log off.
+FOREMAN_LOG_WAIT_S = 60
+FOREMAN_LOG_CATCH_UP_S = 20
+FOREMAN_LOG_OFF_WAIT_S = 900
 #: The bounds of the report of a Foreman, one copy for the gateway and the edge.
 FOREMAN_INSTANCE_PATTERN = r"[0-9a-f]{16}"
 FOREMAN_MACHINE_PATTERN = r"[0-9a-f]{32}"
@@ -2311,6 +2372,10 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # FORGE-4a: the call of the Foreman. It needs `box:runner` on a box
     # connection too. No MCP tool sends it (`metorite_forge.md` §4.2).
     ("POST", FOREMAN_SYNC_ROUTE),
+    # SRV-5a: the work log of the sessions of a machine. It needs `box:runner`
+    # on a box connection too. No MCP tool sends it, and no pair of this set
+    # reads the log (`metorite_forge.md` §23.5 E).
+    ("POST", FOREMAN_LOG_ROUTE),
     # STU-ONE-5 (ai_studio.md §6.5): `studio_push` and `studio_check`. They
     # need `studio:write` in place of `projects:write` (`STUDIO_ROUTES`). The
     # two check routes write nothing. No route publishes, installs or shares.
@@ -2327,6 +2392,7 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
 BOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
     ("POST", BOX_HEALTH_ROUTE): BOX_RUNNER,
     ("POST", FOREMAN_SYNC_ROUTE): BOX_RUNNER,
+    ("POST", FOREMAN_LOG_ROUTE): BOX_RUNNER,
 })
 
 #: FORGE-W12a. The GET pairs of :data:`MCP_ROUTES` that a box runner reads,
@@ -3037,6 +3103,16 @@ __all__ = [
     "FOREMAN_FOLDER_LABEL_MAX",
     "FOREMAN_INSTANCE_PATTERN",
     "FOREMAN_JOBS_MAX",
+    "FOREMAN_LOG_BATCHES_MAX",
+    "FOREMAN_LOG_BATCH_BYTES",
+    "FOREMAN_LOG_BODY_BYTES",
+    "FOREMAN_LOG_CATCH_UP_S",
+    "FOREMAN_LOG_COUNT_MAX",
+    "FOREMAN_LOG_LINES_MAX",
+    "FOREMAN_LOG_OFF_WAIT_S",
+    "FOREMAN_LOG_ROUTE",
+    "FOREMAN_LOG_SAID_MAX",
+    "FOREMAN_LOG_WAIT_S",
     "FOREMAN_MACHINE_PATTERN",
     "FOREMAN_MAP_ROUTE",
     "FOREMAN_ORDERS_MAX",
@@ -3121,6 +3197,7 @@ __all__ = [
     "file_upload_any",
     "fleet_playbook_allowed",
     "foreman_map_allowed",
+    "forge_log_allowed",
     "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",

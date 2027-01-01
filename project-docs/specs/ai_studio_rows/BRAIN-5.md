@@ -179,7 +179,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 7. **An empty value** leaves its field out, so an update clears nothing. The card says "(empty, not set)". An empty value for a required field gets no card. An update whose values are all empty gets no card.
 8. **The card** shows each value, its field and its app. It says who can read the values after the write. The limit of 8000 characters stays, and nothing is cut.
 9. **No stored value outside the card.** The write reads the record again in its own transaction and compares the digest. A difference writes nothing, and the run says that a value changed. The code resolves one time, so a `{{` inside a value stays text.
-10. **No value in another place.** The question, the notification, the log, the audit row, the pause and the run hold none. A refusal names the key of a field. A fault of the database gives only its type.
+10. **No value in another place.** The question, the notification, the log, the audit row, the pause and the run hold none. A refusal names the key of a field. A fault of the database gives only its type. The change log of Projects keeps one private copy of the card for a year (D288).
 11. **Money.** A money value holds its own currency, and a money field names none. So a create copies the amount with its currency, and the card shows it. An update stops when the record holds another currency now.
 
 **The flag off.** The publish refuses each `{{`, as before. The one change is the schedule run of point 3. On `main`, such a run asks the owner to write the text `{{…}}` itself, and a yes writes that text. A publish refuses such a step there, so no stored workflow needs it.
@@ -192,7 +192,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The target app must belong to the owner of the workflow, as in 5b. The source app can be an installed one.
 - An installed app gives values only from a list that it shows, with a `list` or `get` action.
 - The card shows no old value of an update.
-- The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
+- The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it. The change log keeps the card for a year, also after a delete of the card. That row is private, and no screen shows it.
 - An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
 

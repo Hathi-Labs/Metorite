@@ -168,6 +168,10 @@ export interface FeedCard {
    */
   ask?: string;
   chat?: string;
+  /** NDG-4 (`itemChat.ts`): the card has the act "Open chat". Sent only while `ITEM_CHAT_ORGS` holds the org. */
+  openChat?: true;
+  /** NDG-4: the id of the first message of the item's chat, so that chat finds its card. */
+  chatRow?: string;
 }
 
 /**
@@ -368,6 +372,8 @@ const CARD_STATES = new Set(["new", "seen", "later"]);
 
 /** The patterns of the gateway's POST contract (§6.8). */
 export const STATE_FP = /^[0-9a-f]{8,64}$/;
+/** The id of the first message of the chat of an item (`item_chat.item_message_id`). */
+export const ITEM_ROW = /^item-[0-9a-f]{32}$/;
 export const SIGNAL_ID = /^[a-z_]+:[^\s]{1,200}$/;
 
 /**
@@ -424,7 +430,16 @@ function readCard(raw: unknown): FeedCard | null {
     ...readState(c),
     ...readWhy(c.why_seen),
     ...readDraft(c),
+    ...readDoors(c),
     ...readChatAsk(c),
+  };
+}
+
+/** NDG-4: the marks of the item chat (`item_chat.with_doors`). Only the exact shapes count. */
+function readDoors(c: Record<string, unknown>): Pick<FeedCard, "openChat" | "chatRow"> {
+  return {
+    ...(c.open_chat === true ? { openChat: true as const } : {}),
+    ...(typeof c.chat_row === "string" && ITEM_ROW.test(c.chat_row) ? { chatRow: c.chat_row } : {}),
   };
 }
 
@@ -1513,6 +1528,15 @@ export function handledClaim(
     feedFailedLines(answer.sources, answer.source_apps).length === 0 &&
     answer.capped.length === 0
   );
+}
+
+/** Open the one chat of a My Day item (NDG-4). The rules of the answer are in `itemChat.ts`. */
+export function askOpenChat(signalId: string, ask: typeof fetch = fetch): Promise<Response> {
+  return ask("/api/shell/feed/open-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ signal_id: signalId }),
+  });
 }
 
 /** Ask where the item of a WhatsApp link is (WN-4). The rules of the answer
