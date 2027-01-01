@@ -123,6 +123,7 @@ from gateway.routes.workflows import conversation as convo
 from gateway.routes.workflows import (
     human_step,
     park,
+    record_again,
     record_loss,
     record_write,
     stop_flag,
@@ -1008,9 +1009,13 @@ _LIVE_KEY_SQL = """SELECT id FROM workflow_runs WHERE conversation_key = :ck
 
 
 #: BRAIN-5f-3b. Two sweeps wait for each other here, and the second one finds no waiting row.
-_TAKE_WAITING_SQL = """UPDATE workflow_runs SET status = 'running', error = NULL,
+#: BRAIN-5f-3c: the number of cuts and the first time stay on the row, and the run gets none of it.
+_TAKE_WAITING_SQL = f"""UPDATE workflow_runs SET status = 'running', error = NULL,
        started_at = now(), started_by = :by, version = :v, workflow_name = :name,
-       trigger_payload = CAST(:tp AS jsonb)
+       trigger_payload = CAST(:tp AS jsonb) || jsonb_strip_nulls(jsonb_build_object(
+         '{record_loss.CUTS}', trigger_payload -> '{record_loss.CUTS}',
+         '{record_loss.FIRST}', COALESCE(
+             trigger_payload -> '{record_loss.FIRST}', to_jsonb(started_at))))
  WHERE id = CAST(:id AS uuid) AND workflow_id = CAST(:wid AS uuid) AND status = 'queued'
 RETURNING id"""
 
@@ -1571,7 +1576,8 @@ async def _finish_run(
     """Write the end, or the pause, of a run. *only_running* (a conversation,
     WB-46b-1) writes nothing when the scan already ended the run, so a late
     write never takes its key again."""
-    guard = " AND status = 'running'" if only_running else ""
+    # BRAIN-5f-3c: a process that goes on after its run came again writes nothing.
+    guard = (" AND status = 'running'" if only_running else "") + record_again.NOT_AGAIN
     try:
         async with _run_session(organization_id) as db:
             # A paused run has not finished — finished_at stays NULL until
@@ -1631,7 +1637,8 @@ async def reconcile_orphaned_runs() -> int:
     BRAIN-5b: for an org on ``WORKFLOW_STUDIO_WRITE_ORGS``, a run that died
     between the yes of its owner and the write goes back on its card first
     (``record_write.repark_unwritten``). It is then ``paused``, so the sweep
-    leaves it alone.
+    leaves it alone. BRAIN-5f-3c: a run that died before its card ends, and its
+    record change waits for a new start (``record_again.at_start``).
     """
     if os.getenv("WORKFLOW_SCHEDULER_ENABLED", "").strip().lower() in {
         "0", "false", "no", "off",
@@ -1650,6 +1657,9 @@ async def reconcile_orphaned_runs() -> int:
         try:
             async with _run_session(org) as db:
                 await record_write.repark_unwritten(db, org)
+            # Not in the session above: each run has a transaction of its own.
+            await record_again.at_start(org)
+            async with _run_session(org) as db:
                 result = await db.execute(
                     text(
                         """UPDATE workflow_runs SET
@@ -1876,7 +1886,8 @@ async def _hold_at_gate(
             snapshot=snapshot_with(), organization_id=organization_id,
             owner_of=_workflow_owner, session=_run_session,
         )
-        if ended is not None:
+        if ended is not None and not await record_again.at_gate(
+                str(organization_id or ""), run_id, workflow_id, serialized, ended[1]):
             await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0],
                                    lost=record_loss.at_gate(ended[1]))
         return ended
