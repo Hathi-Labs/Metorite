@@ -25,6 +25,8 @@ import inspect
 import json
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -165,7 +167,9 @@ def test_the_copies_equal_the_server() -> None:
     "who can write code?", "Who is allowed to write code in Studio", "let Ana write code",
     "allow the design team to write code", "stop Ben from writing code", "pause all code",
     "pause code", "resume code please", "turn off custom code", "restrict code to Ana and Ben",
-    "give Ana the right to write code", "who writes code here?",
+    "give Ana the right to write code", "who writes code here?", "Can Ana write code?",
+    "add Ben to the people who write code", "open code to everyone", "Stop all the code now",
+    "let ana@acme.test and the design team write code in Studio", "add Ana to the code list",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
     assert tp.matched_layer("studio-writers", words), words
@@ -175,10 +179,24 @@ def test_the_words_load_the_pack(words: str) -> None:
     "write me some code", "make a custom screen", "can you write code for a claims form?",
     "let me see the code of the screen", "pause the workflow", "stop the code review meeting",
     "who can use my claims app?", "scan the QR code", "turn on the code screen of my app",
-    "let us write code for this", "what is the discount code?",
+    "let us write code for this", "what is the discount code?", "let me write code for this",
+    "let Mira write code that sorts my sales", "Let me check the plan before you write code",
+    "allow my customers to write code in the form", "the code list of our HSN products",
+    "can you write code?", "pause the code review", "Let Ana know. Then write code",
 ])
 def test_other_words_do_not_load_the_pack(words: str) -> None:
     assert tp.matched_layer("studio-writers", words) is None, words
+
+
+def test_a_run_of_spaces_costs_no_time() -> None:
+    """The reference runs for each message, also while the pack is off. A filler that also matches
+    a space took 13 seconds at 3,000 spaces. Mutation: ``_CODE_WHO`` as ``[^.?!]{1,80}?\\s+`` ->
+    the process runs past its limit -> red."""
+    code = ("from acb_skills import tool_packs as tp\n"
+            "for w in ('let', 'can', 'stop', 'pause', 'add', 'who', 'open', 'turn', 'let Ana', 'the code list'):\n"
+            "    for text in (w + ' ' * 30000 + 'x', (w + ' a') * 3000, w + ' ' + 'a.' * 15000):\n"
+            "        tp.PACKS['studio-writers'].references[0].search(text)\n")
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 
 
 # ── The arguments and the read ─────────────────────────────────────────────
@@ -270,6 +288,32 @@ async def test_a_hidden_character(gw, card) -> None:
 
 
 # ── The card and the write ─────────────────────────────────────────────────
+
+
+async def test_the_refusal_names_the_place_of_the_entry(gw, card) -> None:
+    """Mutation: count after the drop of the listed names -> "entry 2" -> red."""
+    gw.people[0] = _person("Ana\u202e Diaz", "ana@acme.test")
+    out = await wt.studio_code_writers("add", ["Cat", "Ben", "ana@acme.test"])
+    assert _said(out) == wt._HIDDEN.format(n=3) and card.shown == []
+
+
+async def test_a_full_page_never_claims_that_a_group_is_gone(gw, card) -> None:
+    gw.groups = [_group(f"A design{n}", f"design{n}", 1) for n in range(50)] + [_group("Z", "design", 4)]
+    assert _said(await wt.studio_code_writers("add", ["group:design"])) == f"Entry 1: {wt._CROWDED}"
+    gw.state["writers"] = ["group:design"]
+    assert (await wt.studio_code_writers("remove", ["group:design"]))["ok"] is True
+    assert f"Group 1: {wt._UNREAD_NAME}, «group:design»." in card.shown[0]["context"]
+
+
+async def test_a_mail_read_while_the_card_waits(gw, card, mark) -> None:
+    card.between = lambda: setattr(mark, "held", True)
+    out = await wt.studio_code_writers("add", ["Ana"])
+    assert "gets the right" in _said(out) and gw.writes == [] and len(card.shown) == 1
+
+
+async def test_a_title_says_that_it_is_a_group(gw, card) -> None:
+    await wt.studio_code_writers("add", ["Design"])
+    assert card.shown[0]["title"] == "Let the group «Design» write code?"
 
 
 async def test_an_add_shows_one_card_and_sends_one_put(gw, card) -> None:

@@ -80,6 +80,7 @@ _HIDDEN = ("The name of entry {n} holds characters that no person sees, so no ca
            "changed.")
 _HIDDEN_KEPT = ("A name on the kept list holds characters that no person sees, so no card showed. "
                 f"Nothing changed. Look at the list in {SETTINGS_PAGE}.")
+_UNREAD_NAME = "a name that could not be read"
 _UNSAFE = "a name that cannot be shown safely"
 _WONT_FIT = "These names do not fit on one card. Nothing changed. Send fewer names."
 _FULL = f"The list holds at most {MAX_WRITERS} names. Nothing changed."
@@ -87,6 +88,8 @@ _ASK = ("No card showed, and nothing changed. When a name fits more than one, as
         "one. Then send the address, or group:<slug>.")
 _NONE_ADDRESS = (f"no active member has this address. An admin can still add it in {SETTINGS_PAGE}.")
 _NONE_GROUP = "no group has this slug."
+_CROWDED = ("too many people or groups hold this text. An admin can still add it in "
+            f"{SETTINGS_PAGE}.")
 _NONE_NAME = "nobody and no group has this name."
 _NONE_LISTED = "this is not on the list."
 _TOO_MANY = "too many people or groups fit this. Ask for the address, or for group:<slug>."
@@ -199,13 +202,13 @@ def _fail_words(reply: st._Reply, broken: str) -> str:
 @dataclass(frozen=True)
 class Who:
     """A person or a group. *subject* is what the list stores. *name* is None for no name.
-    *members* is the count of a group, and *known* is False for a subject that the
-    directory does not hold."""
+    *members* is the count of a group. *known* is False for a subject that the directory
+    does not hold, and None when its answer was full, so nobody can tell."""
 
     subject: str
     name: str | None = None
     members: int | None = None
-    known: bool = True
+    known: bool | None = True
 
     @property
     def group(self) -> bool:
@@ -256,10 +259,11 @@ async def _directory(query: str) -> tuple[list[Who], bool]:
             len(people) >= DIRECTORY_PEOPLE or len(groups) >= DIRECTORY_GROUPS)
 
 
-async def _by_subject(subject: str) -> Who | None:
-    """The member or the group of an exact *subject*, or None."""
-    rows, _full = await _directory(subject.removeprefix("group:"))
-    return next((w for w in rows if w.subject == subject), None)
+async def _by_subject(subject: str) -> Who:
+    """The member or the group of an exact *subject*, or one whose ``known`` is not True."""
+    rows, full = await _directory(subject.removeprefix("group:"))
+    return next((w for w in rows if w.subject == subject),
+                Who(subject, known=None if full else False))
 
 
 def _exact(entry: str) -> str | None:
@@ -296,18 +300,20 @@ async def _one(entry: str, listed: frozenset[str] | None) -> Who:
     if listed is not None:
         if subject not in listed:
             raise _Unclear(_NONE_LISTED)
-        return found or Who(subject, known=False)
-    if found is None:
+        return found
+    if found.known is None:
+        raise _Unclear(_CROWDED)
+    if not found.known:
         raise _Unclear(_NONE_GROUP if subject.startswith("group:") else _NONE_ADDRESS)
     return found
 
 
-async def _everyone_of(who: list[str], listed: frozenset[str] | None) -> list[Who] | dict[str, Any]:
-    """Each entry as one person or group, with no twin, or the answer that names the
+async def _everyone_of(who: list[str], listed: frozenset[str] | None) -> list[tuple[int, Who]] | dict[str, Any]:
+    """Each entry as its place and one person or group, with no twin, or the answer that names the
     entries that are not clear. No card shows then."""
     from acb_skills.untrusted import UntrustedFrame
 
-    found: dict[str, Who] = {}
+    found: dict[str, tuple[int, Who]] = {}
     errors: list[dict[str, str]] = []
     choices: list[dict[str, Any]] = []
     for n, entry in enumerate(who, start=1):
@@ -319,7 +325,7 @@ async def _everyone_of(who: list[str], listed: frozenset[str] | None) -> list[Wh
                 choices.append({"entry": n, "fits": [_row(w) for w in exc.rows[:MAX_KEPT_SHOWN]],
                                 "more": max(0, len(exc.rows) - MAX_KEPT_SHOWN)})
             continue
-        found.setdefault(one.subject, one)
+        found.setdefault(one.subject, (n, one))
     if not errors:
         return list(found.values())
     if not choices:
@@ -355,7 +361,11 @@ def _named(w: Who) -> str:
     if w.group:
         size = "" if w.members is None else f", {st._plural(w.members, 'member')}"
         name = _label(w.name) if w.name else "a group with no name"
-        return f"{name if w.known else 'no group has this slug now'}, {_label(w.subject)}{size}."
+        if not w.known:
+            name = "no group has this slug now" if w.known is False else _UNREAD_NAME
+        return f"{name}, {_label(w.subject)}{size}."
+    if w.known is None:
+        return f"{_UNREAD_NAME}, {_label(w.subject)}."
     if not w.known:
         return f"{_label(w.subject)}. No active member has this address."
     return f"{_label(w.name) if w.name else 'a person with no name'}, {_label(w.subject)}."
@@ -411,7 +421,9 @@ def _title(act: str, who: list[Who]) -> tuple[str, str]:
     if len(who) == 1:
         name = one_line(who[0].name or who[0].subject)
         plain = len(name) <= MAX_TITLE_NAME and not st._ppl_unsafe(name)
-        one = _label(name) if plain else f"this {'group' if who[0].group else 'person'}"
+        group = who[0].group
+        one = (("the group " if group else "") + _label(name) if plain
+               else f"this {'group' if group else 'person'}")
     return {
         "add": (f"Let {one} write code?", "They can then write code for Studio apps."),
         "remove": (f"Take {one} off the code list?", "The rest of the list stays."),
@@ -445,7 +457,10 @@ def _settled(act: str, now: Setting) -> dict[str, Any] | None:
 
 async def _still(now: Setting, act: str, who: list[Who]) -> Setting:
     """The setting after the yes, when each fact of the card is still true. A person who
-    gets the right is read again too, because a name, a group or an account can change."""
+    gets the right is read again too, because a name, a group or an account can change. So
+    is the mail mark: the chat can read a mail while the card waits."""
+    if act in GIVES and await st._chat_is_held():
+        raise st._Refused(st._in_words(_HELD))
     again = await _read()
     if again.facts() != now.facts():
         raise st._Refused(_MOVED)
@@ -498,19 +513,20 @@ async def _act(act: str, who: list[str]) -> dict[str, Any]:
     if act in GIVES and await st._chat_is_held():
         return st._refusal(st._in_words(_HELD))
     listed = frozenset(now.writers)
-    found = await _everyone_of(who, listed if act == "remove" else None)
-    if isinstance(found, dict):
-        return found
+    placed = await _everyone_of(who, listed if act == "remove" else None)
+    if isinstance(placed, dict):
+        return placed
+    found = [w for _n, w in placed]
     already = 0
     if act in ("add", "restrict"):
+        for n, w in placed:  # the place in *who*, before the filter of the next lines
+            if w.subject not in listed and _unsafe(w):
+                return st._refusal(_HIDDEN.format(n=n))
         already = sum(w.subject in listed for w in found)
         found = [w for w in found if w.subject not in listed]
         if act == "add" and not found:
             return st._result(True, [], [], changed=False,
                               note="Each of them is on the list already. Nothing changed.")
-        for n, w in enumerate(found, start=1):
-            if _unsafe(w):
-                return st._refusal(_HIDDEN.format(n=n))
         if act == "restrict" and any(st._ppl_unsafe(w) for w in now.writers):
             return st._refusal(_HIDDEN_KEPT)
     names = [w.subject for w in found]

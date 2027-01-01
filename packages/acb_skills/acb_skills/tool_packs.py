@@ -2531,20 +2531,33 @@ _STUDIO_WRITERS_RULES = """CODE WRITERS TOOL. You hold studio_code_writers, the 
 - Never name a tool to the admin. Say what it does in product words.
 """
 
+#: 1 to 12 words that stay in one sentence, such as a name. ⚠️ A word never matches a space,
+#: so a long run of spaces costs linear time. ``[^.?!]{1,80}?\s+`` is quadratic there.
+_CODE_WHO = r"(?:\S*[^\s.?!]\s+){1,12}?"
+#: The end of a wish about the RIGHT to write code. "write code that sorts my sales" and "write
+#: code in the form" ask for code, so they do not end here.
+_CODE_END = (
+    r"(?=[^\S\n]*(?:$|[\n.?!,]|(?:in|for)\s+(?:ai\s+)?studio\b|(?:again|now|too|today|please)\b))"
+)
 #: J7-CHAT. "who can write code?", "let Ana write code", "stop Ben from writing code", "pause all
-#: code", "add the design team to the code list". "Write me some code" and "make a custom screen"
-#: are out: they ask for code, not for the right to write it.
+#: code", "open code to everyone". "Write me some code" and "make a custom screen" are out: they
+#: ask for code, not for the right to write it.
 _CODE_WRITERS = re.compile(
     r"(?i)\bwho(?:\s+(?:all|else))?\s+(?:can|may|could|is\s+allowed\s+to)\s+(?:write|save|change)\s+(?:the\s+|custom\s+)?code\b"
-    r"|\b(?:let|allow|permit)\s+(?!me\s+(?:see|know)\b|us\b)[^.?!\n]{1,80}?\s+(?:to\s+)?write\s+(?:custom\s+)?code\b"
-    r"|\b(?:stop|block|prevent|keep)\s+[^.?!\n]{1,80}?\s+from\s+writing\s+(?:custom\s+)?code\b"
-    r"|\b(?:pause|resume|unpause|turn\s+(?:off|on)|stop)\s+(?:all\s+|the\s+)?(?:studio\s+|custom\s+)?code"
-    r"(?:\s+(?:in|of)\s+(?:ai\s+)?studio)?(?=\s*(?:$|[.?!,]|\b(?:for|now|again|today|please)\b))"
-    r"|\b(?:give|take|remove|revoke|grant)\b[^.?!\n]{0,80}?\bright\s+to\s+write\s+code\b"
+    r"|\b(?:let|allow|permit)\s+(?!(?:me|us|you|it|mira)\b)" + _CODE_WHO
+    + r"(?:to\s+)?write\s+(?:custom\s+)?code\b" + _CODE_END
+    + r"|\b(?:can|may)\s+(?!(?:you|we|it|this|mira)\b)" + _CODE_WHO
+    + r"write\s+(?:custom\s+)?code\b" + _CODE_END
+    + r"|\b(?:stop|block|prevent|keep)\s+" + _CODE_WHO + r"from\s+writing\s+(?:custom\s+)?code\b"
+    r"|\b(?:pause|resume|unpause|turn\s+(?:off|on)|stop)\s+(?:all\s+)?(?:the\s+)?(?:studio\s+|custom\s+)?code\b"
+    + _CODE_END
+    + r"|\bopen\s+(?:the\s+)?code\s+(?:to|for)\s+(?:all|everyone|everybody)\b"
+    r"|\b(?:add|put|take|remove)\s+" + _CODE_WHO + r"who\s+(?:can\s+|may\s+)?write\s+code\b"
+    r"|\b(?:right|permission)\s+to\s+write\s+code\b|\bcode\s+list\b(?=\s*(?:$|[.?!,]))"
 )
 #: The words of the ``studio-writers`` pack. A bare "code" is out: each coding request holds it.
 _STUDIO_WRITERS_WORDS = (
-    "code writers", "list of code writers", "the code list", "right to write code",
+    "code writers", "list of code writers", "right to write code",
     "who writes code", "restrict code to", "limit code to",
 )
 
