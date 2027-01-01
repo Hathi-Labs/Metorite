@@ -93,6 +93,17 @@ async def test_a_bad_address_of_the_draft_is_left_out_and_counted_once(
     assert out["notices"][0].startswith("2 addresses of this conversation hold ")
 
 
+@HIDDEN
+async def test_the_act_uses_the_list_of_the_card(
+        ch: str, monkeypatch: Any) -> None:
+    """Mutation: ``mail.recipients`` in ``act_reply_card``."""
+    w = _World(monkeypatch, _mail(cc=[ANANDA, _bad(ch)]))
+    out = await w.card()
+    with pytest.raises(HTTPException) as err:
+        await w.act(out, to=[SAGAR], cc=[ANANDA, _bad(ch)])
+    assert err.value.status_code == 409 and not w.sent
+
+
 async def test_a_mail_with_good_addresses_says_nothing_new(monkeypatch: Any) -> None:
     out = await _World(monkeypatch, _mail(cc=[ANANDA])).card()
     assert not any("no copy" in n for n in out["notices"])
