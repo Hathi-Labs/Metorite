@@ -25,7 +25,7 @@
  * Fence: `CodingTrail.test.tsx`.
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 
 import AppIcon, { themedIcon } from "@/components/Icon";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -33,8 +33,8 @@ import {
   KIND_ICON,
   ProseTimelineEntry,
   STATUS_INK,
-  STATUS_WORD,
   TimelineIcon,
+  StepStatusWord,
   ToolStepRow,
   buildTimeline,
   highlightCommand,
@@ -70,7 +70,9 @@ import {
   type TermLine,
   type TerminalView,
 } from "@/lib/studio/terminalView";
-import { describeToolStep, eventFailed, type StepStatus, type ToolStep } from "@/lib/toolSteps";
+import { CardWaitsContext, StepsOpenContext } from "@/lib/cardWaits";
+import { failedTones, undoneSteps, undoneWords, type FailedTone } from "@/lib/stepTone";
+import { describeToolStep, type StepStatus, type ToolStep } from "@/lib/toolSteps";
 import { TRAIL_AXIS, TRAIL_ICON_CELL } from "@/lib/trailLayout";
 
 /** The lines of a diff that show before "Show all" (D6). */
@@ -121,7 +123,7 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
 }
 
 /** One command, as a terminal: `$ command`, the output, and the foot with the exit chip. */
-export function TerminalBlock({ view }: { view: TerminalView }) {
+export function TerminalBlock({ view, calm = false }: { view: TerminalView; /** The row of a failed run is not red, so the chip is not red. */ calm?: boolean }) {
   const [all, setAll] = useState(false);
   const running = view.state === "running";
   const chip = FLOW_STATES[view.state];
@@ -174,7 +176,7 @@ export function TerminalBlock({ view }: { view: TerminalView }) {
         <span
           data-exit-chip={view.state}
           title={`${chip.word}: ${view.word}`}
-          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${termChipOf(view.state)}`}
+          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${calm ? "border-term-fg/20 text-term-muted" : termChipOf(view.state)}`}
         >
           <AppIcon name={chip.icon} size={10} className={running ? "motion-safe:animate-spin" : ""} />
           <span className="sr-only">{chip.word}: </span>
@@ -371,6 +373,7 @@ export function CodingStepRow({
   pkg,
   ideOpen,
   waiting = false,
+  tone,
 }: {
   event: ToolEvent;
   open: boolean;
@@ -380,10 +383,12 @@ export function CodingStepRow({
   ideOpen: boolean;
   /** A card of the turn waits on the member. A running step then waits for them. */
   waiting?: boolean;
+  /** Set when the step failed and is not red (`failedTones`). */
+  tone?: FailedTone;
 }) {
   const step = describeToolStep(event);
   const running = step.status === "running";
-  const failed = step.status === "failed";
+  const failed = step.status === "failed" && !tone;
   const term = terminalOf(event, step);
   // The files again, from a cut result too: the stream cuts a save of a long new file (`changedRows`).
   const files = !term && step.plain && step.files?.length
@@ -394,7 +399,7 @@ export function CodingStepRow({
       <span data-trail-icon="" className={`${TRAIL_ICON_CELL} relative z-10 mt-[0.3rem]`}>
         <TimelineIcon
           iconKey={KIND_ICON[step.kind]}
-          className={running ? `${STATUS_INK.running} drop-shadow-[0_0_4px_currentColor]` : STATUS_INK[step.status]}
+          className={running ? `${STATUS_INK.running} drop-shadow-[0_0_4px_currentColor]` : tone ? STATUS_INK.done : STATUS_INK[step.status]}
         />
       </span>
       <div className="mr-3 min-w-0 flex-1">
@@ -411,8 +416,7 @@ export function CodingStepRow({
           >
             {rowLabel(step)}
           </span>
-          <span className="sr-only">{STATUS_WORD[step.status]}</span>
-          {failed && <span className="shrink-0 text-[10px] text-destructive">failed</span>}
+          <StepStatusWord status={step.status} tone={tone} />
           <span className="ml-auto shrink-0 text-[10px] text-muted-foreground opacity-70 transition-opacity group-hover/tool:opacity-100">
             <AppIcon name="ChevronDown" size={12} className={`transition-transform ${open ? "rotate-180" : ""}`} />
           </span>
@@ -420,7 +424,7 @@ export function CodingStepRow({
         <MetaLine event={event} files={files} running={running} waiting={waiting} />
         {open && (
           <div className="mt-1.5 min-w-0 space-y-1.5">
-            {term && <TerminalBlock view={term} />}
+            {term && <TerminalBlock view={term} calm={!!tone} />}
             {files.map((f, i) => <FileDiff key={`${f.path}:${i}`} file={f} pkg={pkg} ideOpen={ideOpen} stepStatus={step.status} />)}
           </div>
         )}
@@ -550,7 +554,9 @@ export default function CodingTrail({
   );
   const libraries = useMemo(() => librariesByStep(toolEvents), [toolEvents]);
   const ideOpen = useCanOpenInIde(build.pkg);
-  const failedCount = toolEvents.filter(eventFailed).length;
+  const calm = !useContext(CardWaitsContext) && isActive;
+  const tones = useMemo(() => failedTones(toolEvents, calm), [toolEvents, calm]);
+  const undone = undoneSteps(toolEvents, tones);
   const title = headerTitle(toolEvents, isActive, hasProse);
   // Each placed card after the item that it follows (`anchorOf`), keyed by that item.
   const after = new Map<string, TrailInsert[]>();
@@ -588,9 +594,9 @@ export default function CodingTrail({
       const toggle = () => setOverrides((prev) => ({ ...prev, [event.id]: !open }));
       rows.push(
         hasCodingDetail(event, step) ? (
-          <CodingStepRow key={key} event={event} open={open} onToggle={toggle} pkg={build.pkg} ideOpen={ideOpen} waiting={waiting} />
+          <CodingStepRow key={key} event={event} open={open} onToggle={toggle} pkg={build.pkg} ideOpen={ideOpen} waiting={waiting} tone={tones.get(event.id)} />
         ) : (
-          <ToolStepRow key={key} event={event} open={open} onToggle={toggle} evidence={evidenceFor?.(event) ?? null} />
+          <ToolStepRow key={key} event={event} open={open} onToggle={toggle} tone={tones.get(event.id)} evidence={evidenceFor?.(event) ?? null} />
         ),
       );
       const libs = libraries.get(event.id);
@@ -607,6 +613,7 @@ export default function CodingTrail({
   }, [isActive, toolEvents]);
 
   return (
+    <StepsOpenContext.Provider value={calm}>
     <div
       className="my-2 overflow-hidden rounded-lg border border-border/40 bg-card/30 glass:rounded-[10px] glass:border-transparent glass:bg-secondary/50"
       data-trail=""
@@ -621,7 +628,7 @@ export default function CodingTrail({
         className="flex w-full min-w-0 items-center py-2 pr-3 text-left transition-colors hover:bg-secondary/40 disabled:cursor-default"
       >
         <span data-trail-icon="" className={TRAIL_ICON_CELL}>
-          {failedCount > 0 && !isActive ? (
+          {undone > 0 ? (
             <AppIcon name="X" className="text-destructive" size={14} strokeWidth={2} />
           ) : isActive ? (
             <AppIcon name="Code" className="text-info" size={14} strokeWidth={1.5} />
@@ -633,7 +640,7 @@ export default function CodingTrail({
           <span title={title} className={`min-w-0 truncate text-xs font-medium glass:text-label ${isActive ? "chat-shimmer-text glass:glass-shimmer-text" : "text-muted-foreground"}`}>
             {title}
           </span>
-          {!isActive && failedCount > 0 && <span className="shrink-0 text-[10px] text-destructive">{failedCount} failed</span>}
+          {undone > 0 && <span data-trail-undone="" className="shrink-0 text-[10px] text-destructive">{undoneWords(undone)}</span>}
           {totalMs !== null && (
             <span data-step-duration="" className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{durationWord(totalMs)}</span>
           )}
@@ -681,5 +688,6 @@ export default function CodingTrail({
         </div>
       )}
     </div>
+    </StepsOpenContext.Provider>
   );
 }

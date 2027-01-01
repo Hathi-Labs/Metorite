@@ -114,12 +114,12 @@ describe("crmUndoScope", () => {
   });
 
   /**
-   * The scope clear is `setStack(EMPTY_UNDO)` inside the React provider and has
+   * The scope clear is `clear()` inside the React provider and has
    * no pure seam. This drives the same step with the real runner.
    */
   async function ctrlZAfter(from: [string, string], to: [string, string]): Promise<string[]> {
     expect(readFileSync(new URL("../../../components/UndoProvider.tsx", import.meta.url), "utf-8")).toMatch(
-      /if \(scopeRef\.current === next\) return;[\s\S]*?setStack\(EMPTY_UNDO\)/,
+      /if \(scopeRef\.current === next\) return;[\s\S]{0,60}?clear\(\);/,
     );
     const ran: string[] = [];
     let stack = record(EMPTY_UNDO, { label: "x", undo: async () => void ran.push("undo"), redo: async () => {} });

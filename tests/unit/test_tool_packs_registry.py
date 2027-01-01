@@ -110,7 +110,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art",
-        "studio-history", "studio-people", "studio-share", "org-admin", "people",
+        "studio-history", "studio-people", "studio-writers", "studio-share", "org-admin", "people",
         "calendar-connections", "notes",
         "team-chats",  # TC-3b
         "chat-threads", "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
@@ -622,7 +622,7 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
         # WS-STU LOOK-4c-1: studio-look holds one tool, so it has that floor too.
         floor = 300 if slug in ("studio-share", "studio-repair", "calendar-connections",
                                 "studio-look", "studio-logo",
-                                "studio-art", "studio-history", "studio-people") else 1000
+                                "studio-art", "studio-history", "studio-people", "studio-writers") else 1000
         assert by_slug[slug]["token_cost"] > len(tp.rules_for(slug)) + floor, slug
 
 
@@ -844,10 +844,12 @@ ART_TOOLS = ("studio_image", "studio_image_delete")
 HISTORY_TOOLS = ("studio_revisions", "studio_backups")
 #: The one tool of the pack of the people of an app (WS-STU SHARE-3a-3b, task 6701).
 APP_PEOPLE_TOOLS = ("studio_app_people",)
+#: The one tool of the pack of who writes code (WS-STU J7-CHAT, task 5031).
+WRITER_TOOLS = ("studio_code_writers",)
 #: Each pack of the Studio owner, in the order of ``PACKS``.
 STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
                 "studio-apps", "studio-views", "studio-code", "studio-look", "studio-logo",
-                "studio-art", "studio-history", "studio-people", "studio-share")
+                "studio-art", "studio-history", "studio-people", "studio-writers", "studio-share")
 
 
 def _studio_scope() -> set[str]:
@@ -870,7 +872,7 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
             | set(WORKFLOW_WRITES) | set(SHARE_TOOLS) | set(REPAIR_TOOLS)
             | set(APPS_TOOLS) | set(VIEW_TOOLS) | set(CODE_TOOLS)
             | set(LOOK_TOOLS) | set(LOGO_TOOLS) | set(ART_TOOLS)
-            | set(HISTORY_TOOLS) | set(APP_PEOPLE_TOOLS)) == _studio_scope()
+            | set(HISTORY_TOOLS) | set(APP_PEOPLE_TOOLS) | set(WRITER_TOOLS)) == _studio_scope()
     assert tuple(sf.SKILL_FAMILIES["studio-workflows"]["tools"]) == WORKFLOW_WRITES
     assert tuple(sf.SKILL_FAMILIES["studio-share"]["tools"]) == SHARE_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-repair"]["tools"]) == REPAIR_TOOLS
@@ -882,6 +884,7 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     assert tuple(sf.SKILL_FAMILIES["studio-art"]["tools"]) == ART_TOOLS  # STU-ART
     assert tuple(sf.SKILL_FAMILIES["studio-history"]["tools"]) == HISTORY_TOOLS  # BRAIN-4a
     assert tuple(sf.SKILL_FAMILIES["studio-people"]["tools"]) == APP_PEOPLE_TOOLS  # SHARE-3a-3b
+    assert tuple(sf.SKILL_FAMILIES["studio-writers"]["tools"]) == WRITER_TOOLS  # J7-CHAT
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
     assert len(family["tools"]) == 10 and len(more["tools"]) == 13
@@ -982,6 +985,10 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     people = tp.owner_tools("studio-people", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in people) == APP_PEOPLE_TOOLS
     assert all(inspect.iscoroutinefunction(fn) for fn in people)
+    # J7-CHAT: the pack of who writes code, from the same module.
+    writers = tp.owner_tools("studio-writers", load_agent_module(STUDIO_DIR))
+    assert tuple(tool_name(fn) for fn in writers) == WRITER_TOOLS
+    assert all(inspect.iscoroutinefunction(fn) for fn in writers)
     assert all(inspect.iscoroutinefunction(fn) for fn in code)
     assert all(inspect.iscoroutinefunction(fn) for fn in views)
 
@@ -1015,6 +1022,8 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     ("studio-history", HISTORY_TOOLS, frozenset({"next_before", "prepared_version"})),
     # SHARE-3a-3b: the people pack names its one tool only.
     ("studio-people", APP_PEOPLE_TOOLS, frozenset()),
+    # J7-CHAT: the pack of who writes code names its one tool only.
+    ("studio-writers", WRITER_TOOLS, frozenset()),
 ])
 def test_the_studio_rules_name_only_tools_of_the_pack(
     slug: str, own: tuple[str, ...], extra: frozenset[str],
@@ -1164,7 +1173,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack of org-admin comes next.
     # TC-WA-3b (task 6231): the hidden whatsapp-groups pack of org-admin comes next.
     # Task 6764: the hidden whatsapp-answers pack is last, so the cap drops it first.
-    assert list(tp.PACKS)[-34:-20] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-35:-20] == list(STUDIO_PACKS)
     assert list(tp.PACKS)[-20:] == ["org-admin", "people", "calendar-connections", "notes",
                                     "team-chats", "chat-threads", "chat-files", "agent-registry",
                                     "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
@@ -1179,6 +1188,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     assert "studio-art" not in tp.FOLLOWS  # STU-ART: dark
     assert "studio-history" not in tp.FOLLOWS  # BRAIN-4a. Mutation: add it -> red.
     assert "studio-people" not in tp.FOLLOWS  # SHARE-3a-3b. Mutation: add it -> red.
+    assert "studio-writers" not in tp.FOLLOWS  # J7-CHAT. Mutation: add it -> red.
     assert "studio-logo" not in tp.FOLLOWS  # STU-LOGO. Mutation: add it -> the golden split matrix fails.
 
 
@@ -1432,6 +1442,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-art" in plan.offered) is offered, who  # STU-ART
     assert ("studio-history" in plan.offered) is offered, who  # BRAIN-4a
     assert ("studio-people" in plan.offered) is offered, who  # SHARE-3a-3b
+    assert ("studio-writers" in plan.offered) is offered, who  # J7-CHAT
     assert (STUDIO in plan.via_loader) is offered, who
     # The list of a box that names ``studio``: its follower comes in, and the
     # dark ``studio-workflows`` does not. STU-J2b-3a: nor does the dark
@@ -1449,6 +1460,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert "studio-logo" not in alone.offered, who  # STU-LOGO: dark too
     assert "studio-history" not in alone.offered, who  # BRAIN-4a: dark too
     assert "studio-people" not in alone.offered, who  # SHARE-3a-3b: dark too
+    assert "studio-writers" not in alone.offered, who  # J7-CHAT: dark too
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
     # member who holds Studio can hold the core, so only that row asks it.
@@ -1714,6 +1726,7 @@ async def test_the_loader_offers_the_studio_pack_only_where_studio_orgs_holds_th
     assert ("studio-logo" in plan.offered) is open_  # STU-LOGO
     assert ("studio-history" in plan.offered) is open_  # BRAIN-4a
     assert ("studio-people" in plan.offered) is open_  # SHARE-3a-3b
+    assert ("studio-writers" in plan.offered) is open_  # J7-CHAT
     assert ("studio-workflows" in plan.offered) is open_
     assert (STUDIO in plan.via_loader) is open_
 

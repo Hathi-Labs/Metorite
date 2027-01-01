@@ -42,12 +42,14 @@ Mutations that turn a case red:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import re
 import sys
 import types
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -66,6 +68,7 @@ from acb_skills import shared_app_text as sat
 from acb_skills import skill_packs as sp
 from acb_skills import studio_plan_card as plan_card
 from acb_skills import studio_tools as st
+from acb_skills import studio_writer_tools as writers
 from acb_skills import tool_packs as tp
 from acb_skills.write_artifact import (
     artifact_context,
@@ -113,6 +116,7 @@ from tests.unit.test_skill_packs import (  # noqa: F401
     viewer_ti,
 )
 from tests.unit.test_studio_backup_tool import gw as backup_gw  # noqa: F401
+from tests.unit.test_studio_code_writers_tool import gw as writers_gw  # noqa: F401
 from tests.unit.test_studio_install_tool import world as install_world  # noqa: F401
 from tests.unit.test_studio_package_approval_tools import world as approval_world  # noqa: F401
 from tests.unit.test_studio_package_tools import (  # noqa: F401
@@ -541,6 +545,7 @@ GROUPS: dict[str, frozenset[str]] = {
     "studio_workflow_publish": frozenset({"always"}),
     "studio_revisions": frozenset({"always"}),
     "studio_app_people": frozenset({"always"}),
+    "studio_code_writers": frozenset({"always"}),  # J7-CHAT (task 5031)
     "studio_record_create": frozenset({"door"}),
     "studio_record_update": frozenset({"door"}),
     "studio_record_delete": frozenset({"door"}),
@@ -549,7 +554,11 @@ GROUPS: dict[str, frozenset[str]] = {
 
 
 def _write_tools() -> set[str]:
-    every = [fn for name, found in vars(st).items()
+    """Each Studio tool that writes, of each module ``studio_*tools.py`` (J7-CHAT added the second)."""
+    modules = [importlib.import_module(f"acb_skills.{path.stem}")
+               for path in sorted(Path(st.__file__).parent.glob("studio_*tools.py"))]
+    assert writers in modules
+    every = [fn for module in modules for name, found in vars(module).items()
              if name.startswith("STUDIO_") and name.endswith("TOOLS") and isinstance(found, tuple)
              for fn in found if callable(fn)]
     return {fn.__name__ for fn in every if fn.__tool_risk__["read_only"] is not True}
@@ -916,6 +925,16 @@ async def test_a_share_with_people_shows_its_card(people_gw, card, monkeypatch) 
     assert [p for m, p, _b in people_gw.seen if m != "GET"] == ["share/check"], "no share is sent"
 
 
+async def test_a_change_of_who_writes_code_shows_its_card(
+        writers_gw, card, monkeypatch) -> None:  # noqa: F811
+    _on(monkeypatch, ORG_A)
+    card.answer = False
+    with artifact_context_scope():
+        _marked_run()
+        out = await writers.studio_code_writers("add", ["Ana"])
+    assert len(card.shown) == 1 and writers_gw.writes == [], out
+
+
 @pytest.mark.parametrize("tool", ["studio_approve", "studio_reject"])
 async def test_an_approve_and_a_reject_show_their_card(
         approval_world, monkeypatch, tool) -> None:  # noqa: F811
@@ -934,6 +953,7 @@ async def test_an_approve_and_a_reject_show_their_card(
 
 def test_each_tool_that_always_asks_has_a_case() -> None:
     worlds = {"studio_install_package", "studio_revisions", "studio_backups", "studio_app_people",
+              "studio_code_writers",
               "studio_approve", "studio_reject"}
     assert {c.tool for c in _ALWAYS} | worlds == {n for n, g in GROUPS.items() if "always" in g}
 

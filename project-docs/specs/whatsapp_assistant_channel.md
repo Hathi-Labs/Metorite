@@ -1,5 +1,7 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
+**A removal unlinks the phone, and a purge deletes it (2027-01-01, tasks 7246 and 7415).** §5.3 holds the rules. It has no flag.
+
 **CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
 
 **CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is merged (PR 4597, `ed283605b9`, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is merged (PR 4658, `ae0b7c814d`, task 6314)**: the chat tool that moves the level, dark, with no migration. **CH-TEAM-2d-2 is merged (PR 4713, `10744128cd`, task 6327)**: Mira's offer of the next level, with migration 791, dark. **CH-TEAM-2e is merged (PR 4729, `6484a118e3`, task 6332)**: the report at Act and report runs after the node, dark.
@@ -488,6 +490,21 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
 - **One person per phone.** The code redemption refuses a link when the phone
   already has an active link to a different `member_email`. This check runs in
   the same narrow read, so it needs no wider access.
+- **A purge deletes the phone** *(task 7246, 2027-01-01)*. "Delete permanently"
+  deletes each row of the member in that org from the three tables that hold the
+  number: `whatsapp_member_links`, `whatsapp_bot_messages` and
+  `whatsapp_pending_acts`. A link of the same phone in another org stays. Fence:
+  `tests/unit/test_member_purge_whatsapp_r8.py`.
+- **A removal unlinks the phone** *(task 7415, owner decision, 2027-01-01)*. Each
+  link and each open code of the member in that org becomes `revoked`. A member who
+  comes back links the phone again, and says yes to the nudges again. No stop is
+  written, because the member said no to nothing. A suspension keeps the link.
+  Fence: `tests/unit/test_member_remove_whatsapp_r8.py`.
+- **A member who leaves acts as nobody else** *(tasks 7246 and 7415)*. The link is
+  also the proof of who a person in a linked group is (§19.3). So a removal and a
+  purge first end each match and each guest mark that the link outvotes. The group
+  then pauses until an admin looks again. A person with no active member row gets no
+  new code. Fence: `tests/unit/test_member_leaves_group_r8.py`.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path
