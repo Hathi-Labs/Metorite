@@ -180,6 +180,11 @@ export function isReadSource(action: unknown): action is string {
 export interface DeclaredAction {
   id: string;
   uses: string;
+  /**
+   * CONN-3. True when the manifest names the "Add API" connection that `uses` reads (`manifestDetail`). A tool of a
+   * workflow has the same shape, `integration:<name>.<op>`, and no such connection. So without this mark it is no read.
+   */
+  apiRead?: true;
   /** An action that fills values by itself. The door never uses it for a verb. */
   set?: unknown;
 }
@@ -208,7 +213,17 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
  * network, and the blocks offer no edit.
  */
 export function readActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
-  return (actions ?? []).filter((a) => !!a && isReadSource(a.uses));
+  return (actions ?? []).filter((a) => !!a && isDeclaredRead(a));
+}
+
+/** CONN-3. Does the declared action *a* read? A tool of a workflow with the shape of an API read does not. */
+function isDeclaredRead(a: DeclaredAction): boolean {
+  return isReadSource(a.uses) && (!isApiRead(a.uses) || a.apiRead === true);
+}
+
+/** CONN-1 and CONN-3. Does the declared action *a* read a connection of the company? */
+export function readsCompany(a: DeclaredAction): boolean {
+  return isConnectionRead(a.uses) || (isApiRead(a.uses) && a.apiRead === true);
 }
 
 /**
@@ -217,7 +232,7 @@ export function readActions(actions: readonly DeclaredAction[] | undefined): Dec
  * 2026-12-23, task 6612). A write of an object stays out, so a viewer still changes no record of the app.
  */
 export function viewerActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
-  return (actions ?? []).filter((a) => !!a && (isReadSource(a.uses) || isCoreWrite(a.uses)));
+  return (actions ?? []).filter((a) => !!a && (isDeclaredRead(a) || isCoreWrite(a.uses)));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -708,6 +723,8 @@ function listRows(answer: unknown): Row[] {
 export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoor & PlaceDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
   const verbs = verbMap(opts.actions);
+  // CONN-3. The tools of a workflow that have the shape of an API read. The door reads none of them.
+  const tools = new Set((opts.actions ?? []).filter((a) => !!a && isApiRead(a.uses) && a.apiRead !== true).map((a) => a.uses));
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
@@ -845,7 +862,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     async read(source: StudioSource): Promise<Row[]> {
       // THE READ GUARD. No other source reaches the network (see the file header).
       if (!isReadSource(source?.action)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
-      if (isCompanyRead(source.action) && opts.connectionReads !== true) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      if (isCompanyRead(source.action) && (opts.connectionReads !== true || tools.has(source.action))) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
       const id = verbs[source.action];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       if (isCoreRead(source.action)) return coreRead(source.action, id, source.args);
@@ -1425,7 +1442,10 @@ export function manifestDetail(
   id: string, name: string, access: PackageAccess, raw: unknown, objects: readonly ObjectRow[],
 ): PackageDetail {
   const manifest = isObject(raw) ? raw : {};
-  const actions = Array.isArray(manifest.actions) ? (manifest.actions.filter(isObject) as unknown as DeclaredAction[]) : [];
+  const named = new Set((Array.isArray(manifest.connections) ? manifest.connections : []).map((c) => (isObject(c) ? c.name : c)));
+  const actions = Array.isArray(manifest.actions)
+    ? (manifest.actions.filter(isObject) as unknown as DeclaredAction[]).map((a) =>
+      (isApiRead(a.uses) && named.has(connectionServer(a.uses)) ? { ...a, apiRead: true as const } : a)) : [];
   const views = Array.isArray(manifest.views) ? (manifest.views.filter(isObject) as unknown as ViewDef[]) : [];
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];

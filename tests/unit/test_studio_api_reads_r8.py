@@ -24,6 +24,10 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
 * A7. ``studio_manifest.outside_reads``: count ``mcp`` only. The no-save test goes red.
 * A8. ``invoke._connection_call``: drop ``_api_open``. ``test_r8_each_flag_closes_the_read``
   and ``test_r8_a_name_of_a_workflow_tool_closes_the_read`` go red.
+* A9. ``packages_store.ever_reads``: give no connection names. The old version of the no-save
+  test goes red.
+* A10. ``studio_manifest.outside_reads``: count each ref with a ``connection``.
+  ``test_r8_an_app_with_a_tool_of_a_workflow_still_saves`` goes red.
 
 Without the database every test here SKIPS. A skip is not a pass.
 """
@@ -925,13 +929,35 @@ def test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member(world, monkeypat
                 monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", value)
                 async with tenant_session(w.a) as db:
                     app = await viewer.installed_app(db, viewer=ADA, app_id=pid)
-                    out[value] = (await viewer.copy_rule(db, app)).closed
+                    # A later version that reads nothing. The tab of the old one stays open.
+                    later = viewer.InstalledApp(id=app.id, version=2, manifest={
+                        **app.manifest, "actions": app.manifest["actions"][:2], "connections": []})
+                    out[value] = ((await viewer.copy_rule(db, app)).closed,
+                                  (await viewer.copy_rule(db, later)).closed)
         finally:
             release_tenant(token)
         return out
 
     assert outside_reads(_manifest("x")).connections is True
-    assert _run(w, go) == {"*": True, "": False}
+    assert _run(w, go) == {"*": (True, True), "": (False, False)}
+
+
+def test_r8_an_app_with_a_tool_of_a_workflow_still_saves(world) -> None:
+    """A10. The same id with no connection name is a tool. The flag closes no save of its app."""
+    w = world
+
+    async def go() -> bool:
+        await _seed(w.a)
+        pid, mid = await _published(w.a, OWEN, names=False)
+        token = bind_tenant(w.a)
+        try:
+            async with tenant_session(w.a) as db:
+                app = viewer.InstalledApp(id=pid, version=1, manifest=_manifest(mid, names=False))
+                return (await viewer.copy_rule(db, app)).closed
+        finally:
+            release_tenant(token)
+
+    assert _run(w, go) is False
 
 
 # ── The approval screen ────────────────────────────────────────────────────

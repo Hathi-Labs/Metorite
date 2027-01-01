@@ -20,6 +20,8 @@ and its words.
   ``test_both_flags_open_the_read`` goes red.
 * B7. ``invoke._COMPANY_ONLY``: drop ``api:``.
   ``test_a_connection_of_the_company_has_no_member_account`` goes red.
+* B8. ``studio_manifest.outside_reads``: count each ref with a ``connection``.
+  ``test_a_tool_of_a_workflow_is_no_read`` goes red.
 """
 
 from __future__ import annotations
@@ -87,11 +89,24 @@ def test_the_page_takes_the_same_ids_as_the_gateway() -> None:
 
 
 def test_the_read_counts_outside_the_app_and_keeps_its_place_in_the_consent() -> None:
-    manifest = {"studio": 1, "actions": [{"id": "read", "uses": USES}]}
+    name = f"api:{USES.split(':')[1].split('.')[0]}"
+    manifest = {"studio": 1, "connections": [{"name": name, "as": "org"}],
+                "actions": [{"id": "read", "uses": USES}]}
     assert outside_reads(manifest).connections is True
+    assert outside_reads({**manifest, "connections": [name]}).connections is True
     assert outside_reads({"actions": [{"id": "a", "uses": "integration:whatsapp"}]}).connections is False
     # The terms that an owner agreed to before CONN-3 stay the same terms.
     assert "acme.list_orders" in json.dumps(consent(manifest)["sends"]["integrations"])
+
+
+@pytest.mark.parametrize("connections", [
+    None, [], ["google"], [{"name": "api:other", "as": "org"}], "api:mail", [None, 3]])
+def test_a_tool_of_a_workflow_is_no_read(connections: Any) -> None:
+    """B8. A tool has the shape of a read and no connection of the manifest. So an app with one
+    still saves the records of a member, as before CONN-3."""
+    manifest = {"studio": 1, "actions": [{"id": "send", "uses": "integration:mail.send"}],
+                **({} if connections is None else {"connections": connections})}
+    assert not outside_reads(manifest)
 
 
 def test_the_read_is_never_a_write_of_a_set() -> None:

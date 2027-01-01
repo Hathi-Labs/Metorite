@@ -399,7 +399,8 @@ class OutsideReads:
 
     ``core`` is true for a CRM record or a project task. ``exports`` holds the package id
     and the object of each read of another Studio app. ``connections`` is true for an
-    action of a connected server (CONN-1) or of an "Add API" connection (CONN-3).
+    action of a connected server (CONN-1), or of an "Add API" connection that the manifest
+    names (CONN-3). A tool of a workflow has the same shape, and it is no read.
     ``package_host.viewer.reads_outside`` drops it while the flag of the read leaves the org
     out."""
 
@@ -428,10 +429,14 @@ def outside_reads(manifest: object) -> OutsideReads:
     actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
     refs = [r for a in (actions or ()) if isinstance(a, Mapping)
             and (r := parse_uses(a.get("uses"))) is not None]
+    listed = manifest.get("connections") if isinstance(manifest, Mapping) else None
+    named = {item[0] for raw in (listed if isinstance(listed, list) else ())
+             if (item := connection_item(raw)) is not None}
     return OutsideReads(
         core=any(r.source == "manifest" and studio_read_op(r.app, r.op) is not None for r in refs),
         exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"),
-        connections=any(r.connection is not None for r in refs))
+        connections=any(r.source == "mcp" or (r.api is not None and r.connection in named)
+                        for r in refs))
 
 
 def ever_exported(exports: Sequence[object], object_name: str) -> frozenset[str]:

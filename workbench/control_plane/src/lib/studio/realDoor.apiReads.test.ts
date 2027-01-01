@@ -10,13 +10,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { connectionServer, isApiRead, isCompanyRead, isConnectionRead } from "./doorVet";
-import { createLivePreviewDoor, createRealDoor, DoorReadError, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, readActions } from "./realDoor";
+import { createLivePreviewDoor, createRealDoor, DoorReadError, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, manifestDetail, readActions, viewerActions } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
 
 const PKG = "123e4567-e89b-12d3-a456-426614174000";
 const INVOICES = "integration:zoho_books.list_invoices";
 const ACTIONS = [
-  { id: "read_invoices", uses: INVOICES }, { id: "find", uses: "object:visit.list" }, { id: "add", uses: "object:visit.create" },
+  { id: "read_invoices", uses: INVOICES, apiRead: true as const }, { id: "find", uses: "object:visit.list" }, { id: "add", uses: "object:visit.create" },
 ];
 const TABLE = { invoices: { columns: ["invoice_id"], rows: [["1000"]] } };
 const GOOD = { result: TABLE, truncated: false, live_from: { server: "api:zoho_books", fetched_at: "2027-01-01T10:00:00+00:00" } };
@@ -92,6 +92,29 @@ describe("the reads of an API connection", () => {
     expect(await door.ask!(INVOICES, {})).toMatchObject({ ok: false });
     expect(calls).toEqual([]);
     expect(readActions(ACTIONS).map((a) => a.id)).toEqual(["read_invoices", "find"]);
+  });
+
+  it("takes a tool of a workflow for no read, so the door of a viewer does not hold it", async () => {
+    const tool = { id: "send", uses: "integration:mail.send" };
+    expect(readActions([tool])).toEqual([]);
+    expect(viewerActions([tool])).toEqual([]);
+    for (const connectionReads of [true, undefined]) {
+      const spy = vi.fn(async () => new Response("{}")) as unknown as typeof fetch;
+      const door = createRealDoor({ packageId: PKG, actions: [tool], connectionReads, fetchImpl: spy });
+      expect((await failOf(door.read({ action: tool.uses }))).message).toBe(NOT_OPEN_SENTENCE);
+      expect(spy).not.toHaveBeenCalled();
+    }
+  });
+
+  it("marks the read of an API only when the manifest names its connection", () => {
+    const of = (connections: unknown) => manifestDetail(PKG, "x", "viewer", {
+      connections, actions: [{ id: "a", uses: INVOICES }, { id: "send", uses: "integration:mail.send" }] }, []).actions;
+    for (const named of [["api:zoho_books"], [{ name: "api:zoho_books", as: "org" }]]) {
+      expect(of(named)).toEqual([{ id: "a", uses: INVOICES, apiRead: true }, { id: "send", uses: "integration:mail.send" }]);
+    }
+    for (const other of [undefined, [], ["zoho_books"], ["api:other"], "api:zoho_books"]) {
+      expect(of(other).some((a) => a.apiRead), JSON.stringify(other)).toBe(false);
+    }
   });
 
   it("the live preview sends no read of an API, so a draft reads its samples", async () => {

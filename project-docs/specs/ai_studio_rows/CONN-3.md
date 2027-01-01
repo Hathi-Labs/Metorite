@@ -36,7 +36,7 @@ The auditor asked for six decisions. Each one takes the strict default.
 3. **An approved org install only.** This is rule 3 of CONN-1.
 4. **One egress seam.** The door calls `read_for`, and it copies no step of it. Fence: `tests/unit/test_api_call_egress.py`.
 5. **No text of the API in a refusal.** `upstream_error` holds words of the API. The door drops them, and it answers a fixed sentence. Each code of a failed API read starts with `api_`.
-6. **The no-save rule** of CONN-1 counts an API read too.
+6. **The no-save rule** of CONN-1 counts an API read too. An action counts only when a version names `api:<name>` under `connections`. A tool of a workflow has the same shape and no such name, so its app still saves. The page uses the same test.
 7. **The read mark.** With `connection=1`, the door runs an `mcp:` action or an `integration:<name>.<op>` action of an API. It runs nothing else. The page sends that read with `connection_reads` of CONN-1. With `API_CONNECTIONS_ORGS` off, the gateway refuses it.
 8. **A clash of names closes the read.** A workflow tool and an API operation can have one id. Then the catalog holds the tool only, and the door refuses the read.
 
@@ -52,12 +52,13 @@ A write. A `total` or a `summary` of an operation. A live read in a draft previe
 
 ## FILES
 
-- `packages/acb_common/acb_common/studio_manifest.py`, `studio_flags.py`, `studio_connection_rules.py`
+- `packages/acb_common/acb_common/studio_manifest.py`, `studio_flags.py`, `studio_connection_rules.py`, `flag_registry.py`
+- `packages/acb_playbook/acb_playbook/loader.py`, `kit_zip.py`, and `packages/acb_skills/acb_skills/studio_tools.py`
 - `apps/services/gateway/gateway/routes/api_connections.py`, `connections/api_egress.py`, `connections/shared_token.py`, `connections/store.py`, `connections/labels.py`
 - `apps/services/gateway/gateway/routes/studio/actions.py`, `invoke.py`, `connection_read.py`
-- `apps/services/gateway/gateway/studio/account_queue.py`, `routes/agent_kit.py`, and `agent_edge/playbook_gate.py`
+- `apps/services/gateway/gateway/studio/account_queue.py`, `studio/packages_store.py`, `package_host/viewer.py`, `routes/agent_kit.py`, and `agent_edge/playbook_gate.py`
 - `workbench/control_plane/src/lib/studio/doorVet.ts`, `realDoor.ts`
-- `workbench/control_plane/src/app/build/apps/lib/ccBridge.ts`
+- `workbench/control_plane/src/app/build/apps/lib/ccBridge.ts`, `src/app/studio/package-preview/AppFrame.tsx`
 
 ## VERIFY
 
