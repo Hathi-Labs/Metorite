@@ -54,9 +54,16 @@ the spelling of the sign-in, and an agent reads with the lower case.
 * E6. ``A/agent_access_switch.py`` ``put_agent_access``: no ``_SET_ALL_SQL``,
   so the PUT writes its own spelling only.
   ``test_a_new_choice_in_one_spelling_wins_over_a_stale_one``.
+
+Task 7541, the lock order of the spelling rows:
+
+* E7. ``put_agent_access`` or ``A/members.py`` ``forget_member_profile``: no
+  ``_LOCK_SPELLINGS_SQL``. Each one turns its own case of
+  ``test_a_save_of_two_spellings_waits_and_does_not_deadlock`` red.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from pathlib import Path
@@ -390,6 +397,53 @@ class TestTheCaseOfTheAddress:
         assert await _read(world, CAPS) is False
         _set(world, None, email=CAPS, keep_other_spellings=True)
         assert await _read(world, CHOOSER) is True
+
+    @pytest.mark.parametrize("writer", ["switch", "removal"])
+    async def test_a_save_of_two_spellings_waits_and_does_not_deadlock(self, live_app, writer):
+        """Task 7541. The table holds the rows against the lock order, so an UPDATE
+        with no lock takes them the wrong way. A feed preference holds the first row
+        when the other write begins. Without the ordered lock, Postgres stops one."""
+        from gateway.db import tenant_session
+        from gateway.routes.admin.members import forget_member_profile
+        from gateway.routes.shell.prefs import _write
+
+        with live_app.admin.connect() as c:
+            first, second = c.execute(text(
+                "SELECT u FROM unnest(CAST(:us AS text[])) AS t(u) ORDER BY u"),
+                {"us": [CHOOSER, CAPS]}).scalars().all()
+        _set(live_app, NONE)
+        _set(live_app, True, email=second)
+        _set(live_app, True, email=first, keep_other_spellings=True)
+
+        async def other() -> None:
+            if writer == "switch":
+                assert await _put_as(live_app, CAPS, False) == {"delete_enabled": False}
+                return
+            async with tenant_session(live_app.org) as db:
+                await forget_member_profile(db, CAPS)
+
+        async def waits() -> None:
+            for _ in range(200):
+                with live_app.admin.connect() as c:
+                    if c.execute(text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE datname = "
+                            "current_database() AND wait_event_type = 'Lock' "
+                            "AND query LIKE '%user_settings%'")).scalar_one():
+                        return
+                await asyncio.sleep(0.05)
+            raise AssertionError("the other write never waited")
+
+        async def both() -> None:
+            async with tenant_session(live_app.org) as db:
+                await db.execute(text("SELECT 1 FROM user_settings WHERE user_id = :u "
+                                      "FOR UPDATE"), {"u": first})
+                held = asyncio.create_task(other())
+                await waits()
+                await _write(db, CHOOSER, "hide_push_details", True)
+            await held
+        await tw._in_scope(live_app, both)
+        want = writer != "switch"
+        assert [_stored(live_app, email=e) for e in (first, second)] == [want, want]
 
 
 # ── R8: migration 316 ───────────────────────────────────────────────────────

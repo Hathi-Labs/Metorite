@@ -121,7 +121,13 @@ async def forget_member_profile(db: Any, email: str) -> None:
     It then moves the member's change count, so the executor reads the
     block again. A read before the commit can cache the old block until
     its TTL. The member has no access by then, so no turn of theirs runs.
+
+    The clear changes each spelling of the address, so the ordered lock comes
+    first. A save of the member at that moment then waits (task 7541).
     """
+    from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
+
+    await db.execute(text(_LOCK_SPELLINGS_SQL.replace("{org}", _BOUND_ORG)), {"uid": email})
     await db.execute(
         text(CLEAR_FOR_MEMBER_SQL_TEMPLATE.replace("{org}", _BOUND_ORG)),
         {"email": email},
