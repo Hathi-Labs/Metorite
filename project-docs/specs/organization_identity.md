@@ -253,7 +253,7 @@ logo contains that logo and not the fallback caption.
 
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 
-### OI-6b: the format (the columns are built, dark)
+### OI-6b: the format (the columns and the seller are built, dark)
 
 | Group | Fields |
 |---|---|
@@ -268,7 +268,7 @@ logo contains that logo and not the fallback caption.
 | OI-6b-1 | 7492 | The columns HSN, unit and discount, on or off | ◐ built 2027-01-01 on branch `quote-format-424d7fbf`, dark |
 | OI-6b-2 | 7494 | One of three fixed layouts | 🔴 |
 | OI-6b-3 | 7495 | The number series (migration) | 🔴 |
-| OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6 | 🔴 |
+| OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6 | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
 | OI-6b-5 | 7496 | The picture column. A product holds no picture today | 🔴 |
 
 **OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Columns of a quote" has one switch for each.
@@ -279,6 +279,18 @@ logo contains that logo and not the fallback caption.
 5. Limit: a second download of an old quote has the columns of today. Its lines and sums do not change. The quote on the deal screen shows each column.
 
 **Fences of OI-6b-1:** `test_org_document_details.py`, `test_crm_quote_document.py`, `test_crm_quote_pdf_r8.py`, `documentDetails.test.ts` and `companyDetailsTab.live.test.tsx`.
+
+**OI-6b-4, as built.** The group `tax` holds `mode` (`none` or `gst`) and `seller_gstin`. The card "Tax" has a switch, and then the pick of the GSTIN that sells.
+1. With GST on, the GSTIN that sells must be the one of the company or of one premises. Else the save is 422 at that field. So nobody removes the premises that sells by mistake.
+2. The page prints the address and the GSTIN that sell. Two places of one state share a GSTIN. Then the first place with an address prints: the company, or the premises in the order of the form. The form names that place.
+3. The page prints the place of supply: the state of the delivery address. With no delivery address, it is the state of the invoice address. With no state, the page prints no line.
+4. No tax sum and no product rate is on the page. The tax line still says "Tax as applicable".
+5. With GST off, the page is as before, and the store keeps no seller.
+6. The row holds `tax` only while GST is on. A rollback has the effect and the repair of OI-6b-1, point 3.
+
+**Defaults that the owner can change.** The prices are before tax. One GSTIN sells for all quotes. A seller with no GST leaves the switch off.
+
+**Fences of OI-6b-4:** the same files as OI-6b-1.
 
 ### The draft of Mira (task 7093)
 

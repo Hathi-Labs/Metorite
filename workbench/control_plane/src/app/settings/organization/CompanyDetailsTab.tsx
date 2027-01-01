@@ -31,11 +31,14 @@ import { useToast } from "@/components/ui/Toast";
 import type { UndoEntry } from "@/lib/undo";
 import { IDLE_ACTION, useAction, type UseAction } from "@/lib/useAction";
 import {
+  CHARGE_GST,
   FIELDS,
   HIDE,
   LOAD_FAILED,
+  NO_GST,
   SHOW,
   isDirty,
+  sellersOf,
   type DetailsState,
   type DetailsStore,
   type FieldText,
@@ -280,6 +283,96 @@ function GroupCard({
   );
 }
 
+/** One choice of on or off: the label and the help on the left, the switch on the right. */
+function SwitchRow({
+  id,
+  text,
+  error,
+  checked,
+  onChange,
+}: {
+  id: string;
+  text: Pick<FieldText, "label" | "help">;
+  error?: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+      <div className="min-w-0">
+        <label htmlFor={id} className="text-xs font-medium text-foreground">
+          {text.label}
+        </label>
+        <p id={`${id}-note`} className={`break-words text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>
+          {error ?? text.help}
+        </p>
+      </div>
+      <Switch
+        id={id}
+        classic="compact"
+        describedBy={`${id}-note`}
+        className={CLEAR_OF_BAR}
+        checked={checked}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
+/** GST on or off, and who sells (OI-6b-4, task 7493). */
+function TaxCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
+  const [mode, seller] = FIELDS.tax;
+  const on = state.draft.tax.mode === CHARGE_GST;
+  const picked = state.draft.tax.seller_gstin;
+  const sellers = sellersOf(state.draft);
+  const options: SelectOption[] = [
+    { value: "", label: sellers.length > 0 ? "Choose a GSTIN" : "Type a GSTIN under Company or Premises first" },
+    ...sellers.map((s) => ({ value: s.gstin, label: `${s.gstin} - ${s.place}` })),
+  ];
+  // The admin changed or removed the address that sells. The gateway refuses it, so show it as it is.
+  if (picked && !sellers.some((s) => s.gstin === picked)) {
+    options.push({ value: picked, label: `${picked} - not in this form now` });
+  }
+  return (
+    <section aria-labelledby="details-tax" className={CARD}>
+      <h2 id="details-tax" className="text-sm font-semibold text-foreground">
+        Tax
+      </h2>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Turn this on when your company is registered for GST and your prices are before tax.
+      </p>
+      <div className="mt-3 flex flex-col">
+        <SwitchRow
+          id="details-tax-mode"
+          text={mode}
+          error={state.errors["tax.mode"]}
+          checked={on}
+          onChange={(next) => {
+            store.setField("tax", "mode", next ? CHARGE_GST : NO_GST);
+            // With one GSTIN there is nothing to choose.
+            if (next && !picked && sellers.length === 1) store.setField("tax", "seller_gstin", sellers[0].gstin);
+          }}
+        />
+        {on ? (
+          <div className="mt-3">
+            <Field id="details-tax-seller_gstin" text={seller} error={state.errors["tax.seller_gstin"]}>
+              {(props) => (
+                <Choice
+                  field={props}
+                  label={seller.label}
+                  value={picked}
+                  options={options}
+                  onChange={(next) => store.setField("tax", "seller_gstin", next)}
+                />
+              )}
+            </Field>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 /** The columns of a quote that an admin can turn off (OI-6b-1, task 7492). */
 function ColumnsCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
   return (
@@ -292,33 +385,16 @@ function ColumnsCard({ state, store }: { state: DetailsState; store: DetailsStor
         A new download of an old quote also follows this choice.
       </p>
       <div className="mt-3 flex flex-col divide-y divide-border">
-        {FIELDS.format.map((f) => {
-          const id = `details-format-${f.name}`;
-          const error = state.errors[`format.${f.name}`];
-          return (
-            <div key={f.name} className="flex items-center justify-between gap-4 py-3 last:pb-0">
-              <div className="min-w-0">
-                <label htmlFor={id} className="text-xs font-medium text-foreground">
-                  {f.label}
-                </label>
-                <p
-                  id={`${id}-note`}
-                  className={`break-words text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}
-                >
-                  {error ?? f.help}
-                </p>
-              </div>
-              <Switch
-                id={id}
-                classic="compact"
-                describedBy={`${id}-note`}
-                className={CLEAR_OF_BAR}
-                checked={state.draft.format[f.name] !== HIDE}
-                onChange={(on) => store.setField("format", f.name, on ? SHOW : HIDE)}
-              />
-            </div>
-          );
-        })}
+        {FIELDS.format.map((f) => (
+          <SwitchRow
+            key={f.name}
+            id={`details-format-${f.name}`}
+            text={f}
+            error={state.errors[`format.${f.name}`]}
+            checked={state.draft.format[f.name] !== HIDE}
+            onChange={(on) => store.setField("format", f.name, on ? SHOW : HIDE)}
+          />
+        ))}
       </div>
     </section>
   );
@@ -553,6 +629,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
         state={state}
         store={store}
       />
+      <TaxCard state={state} store={store} />
       <ColumnsCard state={state} store={store} />
 
       <div className={BAR}>

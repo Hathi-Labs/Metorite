@@ -23,6 +23,7 @@ import pytest
 from gateway import pdf_render
 from gateway.document_details import HIDE, empty_doc
 from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
+from gateway.places_data import STATE_NAME
 from gateway.routes.crm import quote_document
 
 HINDI = "क्षत्रिय प्रिंटर की स्थापना"
@@ -185,6 +186,65 @@ def test_a_column_that_is_off_is_not_in_the_file(off: set[str]) -> None:
     _is_clean(doc)
     boxes = {w: box for box, w in _words(doc[0])}
     assert round(boxes["3,470.14"].x1) == 553, "the amount stays at the margin"
+
+
+def _with_gst(gstin: str) -> dict[str, Any]:
+    """Three places: the company and a shop in Maharashtra, and a works in Karnataka."""
+    details = _details()
+    details["premises"] = [
+        {"name": "Shop", "address": "5 Shop Road", "state": "MH", "gstin": "27AAPFU0939F1ZV"},
+        {"name": "Works", "address": "9 Works Road", "state": "KA", "gstin": "29AAPFU0939F1ZR"}]
+    details["tax"].update(mode="gst", seller_gstin=gstin)
+    return details
+
+
+def _said(quote: Any, details: Any) -> str:
+    return _pdf(quote, details)[0].get_text()
+
+
+@pytest.mark.parametrize(("gstin", "address"), [
+    ("27AAPFU0939F1ZV", "1 Mill Road"), ("29AAPFU0939F1ZR", "9 Works Road")])
+def test_the_page_names_the_place_that_sells(gstin: str, address: str) -> None:
+    """Mutations: always the company; the address of one place with the GSTIN of another."""
+    text = _said(_quote(), _with_gst(gstin))
+    assert f"GSTIN {gstin}" in text and address in text
+    others = {"1 Mill Road", "5 Shop Road", "9 Works Road"} - {address}
+    assert [x for x in others if x in text] == [] and text.count("GSTIN ") == 1
+    assert "Kite Private Limited" in text and "Tax as applicable" in text
+
+
+def test_a_shared_gstin_prints_the_first_place_with_an_address() -> None:
+    details = _with_gst("27AAPFU0939F1ZV")
+    details["company"]["registered_address"] = ""
+    assert "5 Shop Road" in _said(_quote(), details)
+
+
+def test_with_gst_off_the_page_is_as_before() -> None:
+    buyer = {**BLANK, "name": "Asha", "state_code": "KA"}
+    off = _with_gst("29AAPFU0939F1ZR")
+    off["tax"]["mode"] = "none"
+    assert _said(_quote(bill_to=buyer), off) == _said(_quote(bill_to=buyer), _details())
+
+
+@pytest.mark.parametrize(("bill", "ship", "said"), [
+    ({"state_code": "MH"}, {"state_code": "KA"}, "Karnataka"),
+    ({"state_code": "MH"}, {}, "Maharashtra"),
+    ({"state_code": "MH"}, {"address": "1 Dock Road, Dubai"}, None),  # no guess
+    ({"name": "Asha"}, {}, None),
+    ({}, {}, None),
+])
+def test_the_place_of_supply_is_never_a_guess(bill: Any, ship: Any, said: str | None) -> None:
+    quote = _quote(bill_to={**BLANK, **bill}, ship_to={**BLANK, **ship})
+    facts = quote_document.quote_layout(quote, _with_gst("27AAPFU0939F1ZV"), None)["facts"]
+    assert {f["label"]: f["value"] for f in facts}.get("Place of supply") == said
+
+
+def test_the_longest_state_fits_beside_the_dates() -> None:
+    longest = max(STATE_NAME, key=lambda c: len(STATE_NAME[c]))
+    doc = _pdf(_quote(ship_to={**BLANK, "state_code": longest}), _with_gst("29AAPFU0939F1ZR"))
+    text = " ".join(doc[0].get_text().split())
+    assert "Place of supply" in text
+    _is_clean(doc)
 
 
 def test_a_discount_prints_while_one_line_has_it() -> None:

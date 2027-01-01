@@ -29,6 +29,7 @@ import {
   createDetailsStore,
   isDirty,
   readSaved,
+  sellersOf,
   type DetailsDoc,
   type DetailsStore,
   type Group,
@@ -45,6 +46,7 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
   format: { hsn_sac: "show", unit: "show", discount: "show" },
+  tax: { mode: "none", seller_gstin: "" },
   ...over,
 });
 
@@ -123,6 +125,42 @@ describe("the columns of a quote", () => {
   it("an answer with no columns is a fault, so a save never sends a form without them", async () => {
     const { format: _gone, ...rest } = doc();
     expect(readSaved(answer(rest as DetailsDoc))).toBeNull();
+  });
+});
+
+describe("the GSTIN that sells", () => {
+  const MH = "27AAPFU0939F1ZV";
+  const KA = "29AAPFU0939F1ZR";
+
+  it("names each GSTIN once, with the place that prints", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("company", "gstin", " 27 aapfu-0939 f1zv");
+    expect(sellersOf(store.get().draft)).toEqual([
+      // The registered address is empty, so the premises with the same GSTIN prints.
+      { gstin: MH, place: "Pune factory" },
+      { gstin: KA, place: "Bengaluru office" },
+    ]);
+    store.setField("company", "registered_address", "1 Mill Road");
+    expect(sellersOf(store.get().draft)[0]).toEqual({ gstin: MH, place: "Registered address" });
+  });
+
+  it("an edit of a GSTIN clears the message of the one that sells", async () => {
+    const bad = refusal(422, "bad_fields", { errors: [{ field: "tax.seller_gstin", message: "gone" }] });
+    const { store } = make(ok(), bad, bad, bad);
+    await store.load();
+    const key = store.get().draft.premises[0].key;
+    for (const repair of [
+      () => store.setPremises(key, "gstin", KA),
+      () => store.setField("company", "gstin", KA),
+      () => store.setField("tax", "mode", "none"),
+    ]) {
+      await expect(store.save()).rejects.toThrow(FIX_FIELDS);
+      expect(store.get().errors["tax.seller_gstin"]).toBe("gone");
+      repair();
+      expect(store.get().errors).toEqual({});
+      expect(store.get().refusal).toBeNull();
+    }
   });
 });
 
@@ -375,6 +413,7 @@ describe("a 412 on the own save of this page", () => {
       payment: empty("payment"),
       defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
       format: { hsn_sac: "show", unit: "show", discount: "show" },
+      tax: { mode: "none", seller_gstin: "" },
       ...over,
     });
     expect(cases.fields.length).toBeGreaterThan(10);

@@ -236,6 +236,27 @@ async def test_r8_each_org_prints_its_own_columns(pq, app_engine) -> None:
     assert [w in b for w in ("HSN/SAC", "Discount", "Unit")] == [True] * 3
 
 
+async def test_r8_each_org_prints_its_own_seller(pq, app_engine) -> None:
+    """Org A sells from its works in Karnataka. Org B has no GST on."""
+    mine = _company("Kite", "27AAPFU0939F1ZV")
+    mine["premises"] = [{"name": "Works", "address": "9 Works Road", "state": "KA",
+                         "gstin": "29AAPFU0939F1ZR"}]
+    mine["tax"].update(mode="gst", seller_gstin="29AAPFU0939F1ZR")
+    _details(pq, pq.org_a, mine)
+    blank = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
+    said = {}
+    for org in (pq.org_a, pq.org_b):
+        quote = await _quote(pq, org, _make(pq, org, "crm_deals"),
+                             _item(await _product(pq, org, "1250.50")),
+                             ship_to={**blank, "name": "Asha", "state_code": "MH"})
+        said[org] = _text((await _pdf(pq, _member(org), quote)).content)
+    a, b = said[pq.org_a], said[pq.org_b]
+    for word in ("9 Works Road", "GSTIN 29AAPFU0939F1ZR", "Place of supply", "Tax as applicable"):
+        assert word in a, word
+    assert "27AAPFU0939F1ZV" not in a and "1 Kite Road" not in a
+    assert "GSTIN 29AAGCB7383J1Z4" in b and "1 Heron Road" in b and "Place of supply" not in b
+
+
 # ── 3. The money ────────────────────────────────────────────────────────────
 
 

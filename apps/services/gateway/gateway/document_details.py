@@ -1,8 +1,8 @@
 """The company details that a quote or a proposal prints (OI-6a, task 7092).
 
 Spec: ``project-docs/specs/organization_identity.md`` §4a. One admin form holds
-the company, its premises, the payment details, the defaults and the columns of a
-quote (OI-6b-1, task 7492).
+the company, its premises, the payment details, the defaults, the columns of a
+quote (OI-6b-1, task 7492) and the GSTIN that sells (OI-6b-4, task 7493).
 
 **The store.** The details live in the generic ``org_settings`` table under
 :data:`SETTING_KEY`. This module is the ONE module that names the key (fence:
@@ -139,12 +139,18 @@ DEFAULTS_FIELDS = (
 )
 SHOW, HIDE = "show", "hide"
 #: The columns of a quote that an admin turns off. The other columns always print.
-#: ⚠️ A process before OI-6b-1 raises :class:`DetailsCorrupt` for this group, so
-#: :func:`_stored` writes it only when a column is off.
+#: :func:`_stored` writes the group only when a column is off.
 FORMAT_FIELDS = (
     FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),
     FieldSpec("unit", "Unit column", 4, picks=(SHOW, HIDE)),
     FieldSpec("discount", "Discount column", 4, picks=(SHOW, HIDE)),
+)
+NO_GST, CHARGE_GST = "none", "gst"
+#: The tax of a quote. ⚠️ Only an admin turns GST on. ``seller_gstin`` names who sells:
+#: it is the GSTIN of the company or of one premises, so the row holds no second address.
+TAX_FIELDS = (
+    FieldSpec("mode", "GST on quotes", 4, picks=(NO_GST, CHARGE_GST)),
+    FieldSpec("seller_gstin", "GSTIN that sells", 15),
 )
 #: The one number field. It sits in ``defaults`` and it is an int or null.
 VALIDITY = FieldSpec("validity_days", "Validity", 3)
@@ -154,10 +160,14 @@ GROUPS: dict[str, tuple[FieldSpec, ...]] = {
     "payment": PAYMENT_FIELDS,
     "defaults": DEFAULTS_FIELDS,
     "format": FORMAT_FIELDS,
+    "tax": TAX_FIELDS,
 }
+#: The groups that came after OI-6a. ⚠️ An older process raises :class:`DetailsCorrupt`
+#: for a group that it does not know, so :func:`_stored` leaves a usual one out.
+_LATER = ("format", "tax")
 
 #: A code that a person can type with spaces, hyphens or small letters.
-_CODES = frozenset({"gstin", "pan", "ifsc"})
+_CODES = frozenset({"gstin", "pan", "ifsc", "seller_gstin"})
 _PAN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
 _IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
 
@@ -343,6 +353,22 @@ def _state_problem(premises: Mapping[str, Any], path: str, row: int) -> FieldPro
     return FieldProblem(f"{path}.state", "State", words, row)
 
 
+PICK_SELLER = "Choose the GSTIN that sells."
+SELLER_GONE = ("No address of this form has this GSTIN now. Choose another one, or put "
+               "the address back.")
+
+
+def _tax_problem(doc: Mapping[str, Any]) -> FieldProblem | None:
+    """With GST on, the GSTIN that sells is one of this form. So nobody removes the
+    premises that sells by mistake."""
+    seller = doc["tax"]["seller_gstin"]
+    if doc["tax"]["mode"] != CHARGE_GST or seller in {
+            one["gstin"] for one in (doc["company"], *doc["premises"]) if one["gstin"]}:
+        return None
+    return FieldProblem("tax.seller_gstin", "GSTIN that sells",
+                        SELLER_GONE if seller else PICK_SELLER)
+
+
 def clean_doc(raw: Any) -> dict[str, Any]:
     """The document of a request, cleaned and checked. Raises
     :class:`DetailsShape` for another shape, and :class:`DetailsInvalid` with
@@ -384,6 +410,11 @@ def clean_doc(raw: Any) -> dict[str, Any]:
         if any(one.values()):
             premises.append(one)
     out["premises"] = premises
+    if out["tax"]["mode"] == NO_GST:
+        out["tax"]["seller_gstin"] = ""  # nobody sells with GST, so no old pick stays
+    wrong = _tax_problem(out)
+    if wrong is not None:
+        problems.append(wrong)
     if problems:
         raise DetailsInvalid(problems)
     return out
@@ -459,10 +490,10 @@ async def read_details(db: Any) -> Details:
 
 
 def _stored(doc: Mapping[str, Any]) -> str:
-    """The JSON of the row. It leaves the group ``format`` out while each column
-    shows, so an older process can read the row after a rollback."""
-    usual = {s.name: s.default for s in FORMAT_FIELDS}
-    return json.dumps({k: v for k, v in doc.items() if k != "format" or v != usual})
+    """The JSON of the row. It leaves each group of :data:`_LATER` out while it holds
+    the usual values, so an older process can read the row after a rollback."""
+    usual = empty_doc()
+    return json.dumps({k: v for k, v in doc.items() if k not in _LATER or v != usual[k]})
 
 
 def _same_time(stored: str | None, expected: datetime) -> bool:

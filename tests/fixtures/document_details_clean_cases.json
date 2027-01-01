@@ -9,6 +9,20 @@
       "clean": "INR"
     },
     {
+      "name": "an empty mode of the tax is no GST",
+      "group": "tax",
+      "field": "mode",
+      "raw": " ",
+      "clean": "none"
+    },
+    {
+      "name": "with no GST, an old pick of the seller goes",
+      "group": "tax",
+      "field": "seller_gstin",
+      "raw": "27AAPFU0939F1ZV",
+      "clean": ""
+    },
+    {
       "name": "an empty column shows",
       "group": "format",
       "field": "unit",

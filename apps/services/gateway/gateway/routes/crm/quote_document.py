@@ -6,8 +6,8 @@ page itself is the format ``quote`` of ``gateway/pdf_render.py``.
 **It works out no money.** Each price and each sum is a text of ``quotes.quote_out``, so
 of ``quote_money.py``. :func:`_grouped` only puts the commas in that text.
 
-**The tax.** No tax settings exist (OI-6b), so the page says :data:`TAX_LINE` and shows
-no tax sum. ⚠️ Never read the ``gst_rate`` of a product here.
+**The tax.** The page says :data:`TAX_LINE` and shows no tax sum (10g-6). With GST on
+(OI-6b-4), it prints the address and the GSTIN that sell, and the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
 
 **The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
@@ -28,7 +28,7 @@ from typing import Any
 
 from acb_skills.hidden_text import strip_hidden
 from gateway import pdf_render
-from gateway.document_details import HIDE
+from gateway.document_details import CHARGE_GST, HIDE
 from gateway.places_data import STATE_NAME
 
 TAX_LINE = "Tax as applicable"
@@ -78,12 +78,35 @@ def _party(title: str, party: Mapping[str, str]) -> dict[str, str] | None:
         ("", party["address"]), ("", place), ("GSTIN ", party["gstin"]))}
 
 
-def _seller(company: Mapping[str, str]) -> dict[str, str]:
+def _selling(details: Mapping[str, Any]) -> tuple[str, str]:
+    """The address and the GSTIN that sell. Two places of one state share a GSTIN. Then it
+    is the first one with an address: the company, or the premises in the order of the
+    form. ⚠️ ``sellersOf`` of ``documentDetails.ts`` names the same place to the admin."""
+    company, tax = details["company"], details["tax"]
+    usual = (company["registered_address"], company["gstin"])
+    if tax["mode"] != CHARGE_GST:
+        return usual
+    sells = [x for x in (usual, *((p["address"], p["gstin"]) for p in details["premises"]))
+             if x[1] == tax["seller_gstin"]]
+    return next((x for x in sells if x[0]), sells[0] if sells else usual)
+
+
+def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
+    """The state that the goods go to, or "". ⚠️ Never a guess: a delivery address with no
+    state names no place, and the invoice address does not stand in for it."""
+    if details["tax"]["mode"] != CHARGE_GST:
+        return ""
+    to = quote["ship_to"] if any(quote["ship_to"].values()) else quote["bill_to"]
+    return STATE_NAME.get(to["state_code"], "")
+
+
+def _seller(details: Mapping[str, Any]) -> dict[str, str]:
+    company, (address, gstin) = details["company"], _selling(details)
     trade = company["trade_name"]
     return {"name": company["legal_name"], "text": _lines(
         ("", trade if trade != company["legal_name"] else ""),
-        ("", company["registered_address"]),
-        ("GSTIN ", company["gstin"]), ("PAN ", company["pan"]),
+        ("", address),
+        ("GSTIN ", gstin), ("PAN ", company["pan"]),
         ("Phone ", company["phone"]), ("Email ", company["email"]), ("", company["website"]))}
 
 
@@ -131,12 +154,13 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
     facts = (("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
-             ("Version", str(quote["version"])))
+             ("Version", str(quote["version"])),
+             ("Place of supply", _supply(quote, details)))
     return {
         "title": "Quotation",
         "running": f"Quotation, version {quote['version']}",
         "logo": logo,
-        "seller": _seller(details["company"]),
+        "seller": _seller(details),
         "facts": [{"label": k, "value": v} for k, v in facts if v],
         "parties": [p for p in parties if p],
         "heads": shown({"no": "No.", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
