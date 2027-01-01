@@ -1,0 +1,361 @@
+"""WN-6, R8: an admin invites the team to WhatsApp, on a REAL Postgres with two orgs
+(``proactive_reach.md`` §20.7, task 7157).
+
+The REAL admin routes, the SQL of ``whatsapp_channel/team.py`` and the bell source run
+here as the non-privileged app role, with RLS forced. Nothing leaves: no provider, no
+mail and no push is in the path, and the last test reads the source for one.
+
+⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_auth import UserContext, UserRole, build_access, get_current_user
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
+from fastapi import FastAPI
+from gateway.brief import gather
+from gateway.routes.admin import router
+from gateway.routes.shell import feed, feed_rank, needs
+from gateway.routes.whatsapp_channel import team
+from sqlalchemy import text
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_wac_bot_link_r8 import (  # noqa: F401  (fixtures used by name)
+    _DB_GATE,
+    app_engine,
+    granted,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+TAG = uuid.uuid4().hex[:8]
+_REPO = Path(__file__).resolve().parents[2]
+READ = "/admin/whatsapp-team"
+INVITE = "/admin/whatsapp-team/invites"
+
+
+def _mail(name: str) -> str:
+    return f"wn6-{name}-{TAG}@wn6.test"
+
+
+ADMIN, BEE, CEE, GONE = _mail("admin"), _mail("bee"), _mail("cee"), _mail("gone")
+OTHER = _mail("other")
+
+
+def _wipe(p: Any) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM whatsapp_member_links WHERE lower(member_email) LIKE :m"),
+                  {"m": f"%{TAG}@wn6.test"})
+        c.execute(text("DELETE FROM app_user WHERE email LIKE :m"), {"m": f"%{TAG}@wn6.test"})
+
+
+@pytest.fixture()
+def world(granted: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:  # noqa: F811
+    s = get_settings()
+    both = f"{granted.org_a},{granted.org_b}"
+    for name, value in (("whatsapp_team_invite_orgs", both), ("reach_settings_orgs", both),
+                        ("whatsapp_assistant_enabled", True), ("whatsapp_assistant_orgs", both),
+                        ("whatsapp_assistant_display_number", "919800000000")):
+        monkeypatch.setattr(s, name, value, raising=False)
+    _wipe(granted)
+    with granted.admin_engine.begin() as c:
+        for org, email, status in ((granted.org_a, ADMIN, "active"), (granted.org_a, BEE, "active"),
+                                   (granted.org_a, CEE, "active"), (granted.org_a, GONE, "suspended"),
+                                   (granted.org_b, OTHER, "active")):
+            c.execute(text("INSERT INTO app_user (organization_id, email, display_name, status) "
+                           "VALUES (CAST(:o AS uuid), :e, 'N', :s)"),
+                      {"o": org, "e": email, "s": status})
+    yield SimpleNamespace(p=granted, a=str(granted.org_a), b=str(granted.org_b))
+    _wipe(granted)
+
+
+def _user(org: str, email: str, *permissions: str) -> UserContext:
+    return UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org,
+                       access=build_access(list(permissions)))
+
+
+ADMIN_RIGHTS = ("admin:members:read", "admin:members:invite")
+
+
+async def _call(w: Any, method: str, path: str, body: Any = None, *, org: str | None = None,
+                email: str = ADMIN, rights: tuple[str, ...] = ADMIN_RIGHTS) -> httpx.Response:
+    org = org or w.a
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: _user(org, email, *rights)
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(org)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://t") as client:
+                return await client.request(method, path, json=body)
+        finally:
+            release_tenant(token)
+
+
+def _link(w: Any, org: str, email: str, status: str = "active") -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, status, "
+            "is_current, linked_at) VALUES (CAST(:o AS uuid), :m, :wa, :s, false, now())"),
+            {"o": org, "m": email, "wa": "93" + str(uuid.uuid4().int)[:10], "s": status})
+
+
+def _age(w: Any, email: str, days: int) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET whatsapp_invited_at = now() - make_interval(days => :d) "
+                       "WHERE email = :e"), {"d": days, "e": email})
+
+
+def _invited(w: Any) -> dict[str, Any]:
+    with w.p.admin_engine.connect() as c:
+        return dict(c.execute(text(
+            "SELECT email, whatsapp_invited_by FROM app_user WHERE email LIKE :m "
+            "AND whatsapp_invited_at IS NOT NULL"), {"m": f"%{TAG}@wn6.test"}).all())
+
+
+async def _bell(w: Any, email: str, org: str | None = None) -> list[dict[str, Any]]:
+    org = org or w.a
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(org)
+        try:
+            found = await needs._whatsapp_invite(_user(org, email, "feature:chat"))
+        finally:
+            release_tenant(token)
+    cards = [(c.signal_id, c.title, c.href) for c in (found.signals or list)()]
+    assert cards == [(r["id"], r["title"], r["href"]) for r in found.rows], "a row and no card"
+    return found.rows
+
+
+async def _card(w: Any, email: str) -> Any:
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(w.a)
+        try:
+            return await needs._whatsapp_invite(_user(w.a, email, "feature:chat"))
+        finally:
+            release_tenant(token)
+
+
+def _mine(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The rows of this file. The two orgs hold members of other suites too."""
+    return {m["email"]: m for m in body["members"] if TAG in m["email"]}
+
+
+class TestTheMigration:
+    def test_it_only_adds_two_nullable_columns_and_runs_twice(self, promoted: Any) -> None:  # noqa: F811
+        found = [f for f in (_REPO / "infra/postgres").glob("[0-9]*_*.sql")
+                 if "ADD COLUMN IF NOT EXISTS whatsapp_invited_at" in f.read_text(encoding="utf-8")]
+        assert len(found) == 1, found
+        sql = "\n".join(line for line in found[0].read_text(encoding="utf-8").splitlines()
+                        if not line.startswith("--"))
+        words = [" ".join(s.split()) for s in sql.split(";") if s.strip()]
+        assert words == ["BEGIN", "ALTER TABLE app_user ADD COLUMN IF NOT EXISTS whatsapp_invited_at "
+                         "TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS whatsapp_invited_by TEXT", "COMMIT"]
+        with promoted.admin_engine.begin() as c:
+            for _ in range(2):
+                c.execute(text(words[1]))
+            cols = c.execute(text(
+                "SELECT is_nullable, column_default FROM information_schema.columns WHERE "
+                "table_name = 'app_user' AND column_name LIKE 'whatsapp_invited%'")).all()
+        assert [tuple(r) for r in cols] == [("YES", None)] * 2
+
+
+class TestTheRead:
+    async def test_an_admin_sees_linked_or_not_of_the_own_org_and_nothing_more(self, world: Any) -> None:
+        _link(world, world.a, BEE.upper())
+        _link(world, world.b, CEE)  # the other org says nothing about this one
+        _link(world, world.a, CEE, status="revoked")
+        rows = _mine((await _call(world, "GET", READ)).json())
+        assert {e: m["linked"] for e, m in rows.items()} == {ADMIN: False, BEE: True, CEE: False}
+        # No phone, no yes or no, no setting. A new key here is a new thing that an admin sees.
+        assert set(rows[BEE]) == {"email", "display_name", "linked", "invited_at"}
+
+    @pytest.mark.parametrize("rights", [(), ("admin:members:read",), ("admin:members:invite",)])
+    async def test_both_rights_are_needed(self, world: Any, rights: tuple[str, ...]) -> None:
+        for method, path, body in (("GET", READ, None), ("POST", INVITE, {"everyone": True})):
+            assert (await _call(world, method, path, body, rights=rights)).status_code == 403
+        assert _invited(world) == {}
+
+    async def test_off_the_flag_each_route_is_a_404(self, world: Any, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "whatsapp_team_invite_orgs", world.b)
+        assert (await _call(world, "GET", READ)).status_code == 404
+        assert (await _call(world, "POST", INVITE, {"everyone": True})).status_code == 404
+        assert _invited(world) == {}
+
+
+class TestTheInvite:
+    async def test_everyone_is_each_active_member_of_the_own_org_who_did_not_link(
+            self, world: Any) -> None:
+        _link(world, world.a, BEE)
+        got = (await _call(world, "POST", INVITE, {"everyone": True})).json()
+        assert [e for e in got["invited"] if TAG in e] == sorted([ADMIN, CEE])
+        assert _invited(world) == {ADMIN: ADMIN, CEE: ADMIN}  # not the suspended one, not org B
+        assert _mine(got["team"])[CEE]["invited_at"]
+
+    async def test_an_invite_moves_the_feed_of_the_org_and_an_empty_one_does_not(
+            self, world: Any, monkeypatch) -> None:
+        from gateway.routes.shell import cache
+
+        moved: list[str] = []
+
+        async def bump(org: Any) -> None:
+            moved.append(str(org))
+
+        monkeypatch.setattr(cache, "bump_org_safe", bump)
+        for _ in range(2):
+            await _call(world, "POST", INVITE, {"emails": [CEE]})
+        assert moved == [world.a]
+
+    async def test_one_invite_in_seven_days_and_then_again(self, world: Any) -> None:
+        body = {"emails": [CEE.upper()]}
+        assert (await _call(world, "POST", INVITE, body)).json()["invited"] == [CEE]
+        _age(world, CEE, 6)
+        assert (await _call(world, "POST", INVITE, body)).json()["invited"] == []
+        _age(world, CEE, 8)
+        assert (await _call(world, "POST", INVITE, body)).json()["invited"] == [CEE]
+
+    async def test_two_admins_at_once_invite_a_member_one_time(self, world: Any) -> None:
+        url = world.p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url):
+            from gateway.db import tenant_session
+
+            async def one() -> list[str]:
+                async with tenant_session(world.a) as db:
+                    return await team.invite(db, world.a, by=ADMIN, emails=[CEE])
+
+            assert sorted(await asyncio.gather(one(), one())) == [[], [CEE]]
+
+    def test_each_statement_holds_the_org_also_without_rls(self, world: Any) -> None:
+        """The superuser reads past RLS, so only the org clause is left. Mutation: drop
+        the clause of one statement, and this fails."""
+        _link(world, world.b, CEE)  # the same address in the other org
+        with world.p.admin_engine.begin() as c:
+            rows = c.execute(text(team._ROSTER_SQL), {"org": world.a}).mappings().all()
+            mine = {r["email"]: r["linked"] for r in rows if TAG in r["email"]}
+            assert mine == {ADMIN: False, BEE: False, CEE: False}
+            got = c.execute(text(team._INVITE_SQL), {
+                "org": world.a, "by": ADMIN, "everyone": False,
+                "emails": [OTHER, CEE]}).scalars().all()
+            assert got == [CEE]
+            bell = text(team._OPEN_SQL)
+            assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
+            assert c.execute(bell, {"org": world.b, "email": CEE}).scalar() is None
+            # CEE linked in org B after this invite. That answers nothing in org A.
+            c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() + interval "
+                           "'1 minute' WHERE member_email = :m"), {"m": CEE})
+            assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
+
+    async def test_an_address_of_another_org_answers_as_an_unknown_one(self, world: Any) -> None:
+        for email in (OTHER, _mail("nobody"), GONE):
+            res = await _call(world, "POST", INVITE, {"emails": [email]})
+            assert (res.status_code, res.json()["invited"]) == (200, [])
+        assert _invited(world) == {}
+
+    @pytest.mark.parametrize("body", [
+        {}, {"everyone": False}, {"everyone": True, "emails": ["a@x.test"]}, {"emails": []},
+        {"everyone": True, "phone": "919800000001"}, {"everyone": True, "org": "x"},
+        {"emails": ["a@x.test"] * 201}])
+    async def test_a_phone_an_org_or_a_double_target_is_refused(self, world: Any, body: Any) -> None:
+        assert (await _call(world, "POST", INVITE, body)).status_code == 422
+        assert _invited(world) == {}
+
+    @pytest.mark.parametrize("name", ["whatsapp_assistant_orgs", "reach_settings_orgs",
+                                      "whatsapp_assistant_display_number"])
+    async def test_no_invite_while_a_member_cannot_link(self, world: Any, monkeypatch, name) -> None:
+        monkeypatch.setattr(get_settings(), name, "")
+        assert (await _call(world, "GET", READ)).json()["open"] is False
+        assert (await _call(world, "POST", INVITE, {"everyone": True})).status_code == 409
+        assert _invited(world) == {}
+
+    async def test_an_invite_is_no_link_and_no_yes(self, world: Any) -> None:
+        await _call(world, "POST", INVITE, {"everyone": True})
+        with world.p.admin_engine.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM whatsapp_member_links WHERE member_email "
+                                  "LIKE :m"), {"m": f"%{TAG}@wn6.test"}).scalar_one() == 0
+
+
+class TestTheBell:
+    async def test_only_the_invited_member_gets_the_row_until_the_link(self, world: Any) -> None:
+        assert await _bell(world, CEE) == []
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        [row] = await _bell(world, CEE)
+        assert (row["kind"], row["href"]) == ("whatsapp_invite", "/settings/notifications")
+        assert await _bell(world, BEE) == [] and await _bell(world, OTHER, world.b) == []
+        # The same address with the session of the other org reads nothing.
+        assert await _bell(world, CEE, world.b) == []
+        _link(world, world.a, CEE)
+        assert await _bell(world, CEE) == []
+
+    async def test_a_phone_that_was_linked_before_the_invite_hides_the_row(self, world: Any) -> None:
+        """An old phone can become active again in a race with the invite."""
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        _link(world, world.a, CEE)
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                           "WHERE member_email = :m"), {"m": CEE})
+        assert await _bell(world, CEE) == []
+
+    async def test_a_removed_phone_does_not_bring_the_invite_back(self, world: Any) -> None:
+        _link(world, world.a, CEE, status="revoked")  # an older phone answers no new invite
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                           "WHERE member_email = :m"), {"m": CEE})
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        assert len(await _bell(world, CEE)) == 1
+        _link(world, world.a, CEE, status="revoked")
+        assert await _bell(world, CEE) == []
+
+    async def test_my_day_has_a_card_with_one_act_and_the_brief_can_claim_it(
+            self, world: Any) -> None:
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        found = await _card(world, CEE)
+        [card] = found.signals()
+        assert [(a["label"], a["way"], a["href"]) for a in card.acts] == [
+            ("Link", "open", "/settings/notifications")]
+        now = datetime.now(UTC)
+        assert 0 < (datetime.fromisoformat(found.next_edge) - now).total_seconds() <= 60
+        assert feed_rank.group(card.kind, card.facts, now, now.date()) == "needs_you"
+        assert feed._whatsapp_invite_line(card.facts) == found.rows[0]["detail"]
+        assert gather.source_app(card.signal_id) == "whatsapp"
+        first = card.facts["waiting_since"]
+        _age(world, CEE, 8)
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        [again] = (await _card(world, CEE)).signals()
+        assert again.facts["waiting_since"] > first, "a new invite is a new card"
+
+    async def test_the_row_goes_after_seven_days(self, world: Any) -> None:
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        _age(world, CEE, 8)
+        assert await _bell(world, CEE) == []
+
+    @pytest.mark.parametrize("name", ["whatsapp_team_invite_orgs", "whatsapp_assistant_orgs",
+                                      "reach_settings_orgs"])
+    async def test_a_flag_that_goes_off_hides_an_open_invite(self, world: Any, monkeypatch, name) -> None:
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        monkeypatch.setattr(get_settings(), name, "")
+        with pytest.raises(needs.SourceAbsent):
+            await _bell(world, CEE)
+
+
+def test_nothing_of_the_invite_can_send() -> None:
+    """R7. A mail, a push or a WhatsApp message to a member who said no yes is what
+    §20.3 forbids. Mutation: import a sender in either file, and this fails."""
+    for name in ("admin/whatsapp_team.py", "whatsapp_channel/team.py"):
+        src = (_REPO / "apps/services/gateway/gateway/routes" / name).read_text(encoding="utf-8")
+        for word in ("send_text", "whatsapp_ingestion", "web_push", "outbox", "smtp", "notify("):
+            assert word not in src, (name, word)
