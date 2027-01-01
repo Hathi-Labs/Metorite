@@ -70,7 +70,7 @@ no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
   Replay as a superuser, or skip the 9 old files. A CI ladder runs as a
   superuser, so it replays.
 - **`MIGRATION_REPLAY_ALL=1` on a database with links of a company number** can
-  stop at 235. It makes an index again that 904 drops, and one phone can now hold
+  stop at 235. It makes an index again that 925 drops, and one phone can now hold
   a current link with the bot and one with a company. Skip 235 there.
 - **A grant on one of the 9:** the owner keeps EXECUTE with GRANT OPTION, so
   `GRANT EXECUTE` works. `ALTER FUNCTION` on one of the 9 needs

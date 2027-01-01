@@ -245,20 +245,20 @@ class TestTheInvite:
         the clause of one statement, and this fails."""
         _link(world, world.b, CEE)  # the same address in the other org
         with world.p.admin_engine.begin() as c:
-            rows = c.execute(text(team._ROSTER_SQL), {"org": world.a}).mappings().all()
+            rows = c.execute(text(team._ROSTER_SQL), {"org": world.a, "team": True}).mappings().all()
             mine = {r["email"]: r["linked"] for r in rows if TAG in r["email"]}
             assert mine == {ADMIN: False, BEE: False, CEE: False}
             got = c.execute(text(team._INVITE_SQL), {
-                "org": world.a, "by": ADMIN, "everyone": False,
+                "org": world.a, "team": True, "by": ADMIN, "everyone": False,
                 "emails": [OTHER, CEE]}).scalars().all()
             assert got == [CEE]
             bell = text(team._OPEN_SQL)
-            assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
-            assert c.execute(bell, {"org": world.b, "email": CEE}).scalar() is None
+            assert c.execute(bell, {"org": world.a, "team": True, "email": CEE}).scalar() is not None
+            assert c.execute(bell, {"org": world.b, "team": True, "email": CEE}).scalar() is None
             # CEE linked in org B after this invite. That answers nothing in org A.
             c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() + interval "
                            "'1 minute' WHERE member_email = :m"), {"m": CEE})
-            assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
+            assert c.execute(bell, {"org": world.a, "team": True, "email": CEE}).scalar() is not None
 
     async def test_an_address_of_another_org_answers_as_an_unknown_one(self, world: Any) -> None:
         for email in (OTHER, _mail("nobody"), GONE):
@@ -350,6 +350,86 @@ class TestTheBell:
         monkeypatch.setattr(get_settings(), name, "")
         with pytest.raises(needs.SourceAbsent):
             await _bell(world, CEE)
+
+
+class TestTheNumberOfTheCompany:
+    """WN-10: a member can link with the number of the company, and no bot."""
+
+    DEV = "919811100001:7@s.whatsapp.net"
+    NEW = "919811100001:8@s.whatsapp.net"
+
+    @pytest.fixture()
+    def paired(self, world: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+        """Org A has a healthy number with its switch on. No bot, and org B has nothing."""
+        s, org = get_settings(), {"o": world.a}
+        for name, value in (("whatsapp_assistant_orgs", ""), ("whatsapp_assistant_display_number", ""),
+                            ("team_chats_orgs", world.a), ("team_chats_connect_orgs", world.a),
+                            ("whatsapp_team_number_orgs", world.a)):
+            monkeypatch.setattr(s, name, value, raising=False)
+        gone = text("DELETE FROM team_chat_wa_devices WHERE organization_id = CAST(:o AS uuid)")
+        with world.p.admin_engine.begin() as c:
+            c.execute(gone, org)
+            c.execute(text("INSERT INTO team_chat_wa_devices (organization_id, device_jid, state, "
+                           "team_send_jid) VALUES (CAST(:o AS uuid), :d, 'connected', :d)"),
+                      {**org, "d": self.DEV})
+        yield world
+        with world.p.admin_engine.begin() as c:
+            c.execute(gone, org)
+
+    def _linked_with(self, w: Any, email: str, device: str) -> None:
+        _link(w, w.a, email)
+        self._run(w, "UPDATE whatsapp_member_links SET device_jid = :d WHERE member_email = :m",
+                  d=device, m=email)
+
+    @staticmethod
+    def _run(w: Any, sql: str, **params: str) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(sql), params)
+
+    async def _linked(self, w: Any) -> dict[str, bool]:
+        members = (await _call(w, "GET", READ)).json()["members"]
+        return {m["email"]: m["linked"] for m in members if TAG in m["email"]}
+
+    async def test_an_admin_can_invite_with_no_bot(self, paired: Any, monkeypatch) -> None:
+        assert (await _call(paired, "GET", READ)).json()["open"] is True
+        assert (await _call(paired, "POST", INVITE, {"emails": [CEE]})).json()["invited"] == [CEE]
+        assert len(await _bell(paired, CEE)) == 1
+        # The number belongs to org A. Org B is on the flag too, and it has no number.
+        both = f"{paired.a},{paired.b}"
+        for name in ("team_chats_orgs", "team_chats_connect_orgs", "whatsapp_team_number_orgs"):
+            monkeypatch.setattr(get_settings(), name, both)
+        other = await _call(paired, "GET", READ, org=paired.b, email=OTHER)
+        assert other.json()["open"] is False
+
+    @pytest.mark.parametrize("sql", [
+        "UPDATE team_chat_wa_devices SET state = 'disconnected' WHERE device_jid = :d",
+        "UPDATE team_chat_wa_devices SET team_send_jid = NULL WHERE device_jid = :d",
+    ], ids=["no line", "the switch is off"])
+    async def test_no_invite_while_the_number_cannot_write(self, paired: Any, sql: str) -> None:
+        self._run(paired, sql, d=self.DEV)
+        assert (await _call(paired, "GET", READ)).json()["open"] is False
+        assert (await _call(paired, "POST", INVITE, {"everyone": True})).status_code == 409
+
+    async def test_a_new_pairing_makes_each_member_link_again(self, paired: Any) -> None:
+        self._linked_with(paired, CEE, self.DEV)
+        assert await self._linked(paired) == {ADMIN: False, BEE: False, CEE: True}
+        assert (await _call(paired, "POST", INVITE, {"emails": [CEE]})).json()["invited"] == []
+        self._run(paired, "UPDATE team_chat_wa_devices SET device_jid = :n, team_send_jid = :n "
+                          "WHERE device_jid = :d", n=self.NEW, d=self.DEV)
+        assert await self._linked(paired) == {ADMIN: False, BEE: False, CEE: False}
+        self._run(paired, "UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                          "WHERE member_email = :m", m=CEE)
+        assert (await _call(paired, "POST", INVITE, {"emails": [CEE]})).json()["invited"] == [CEE]
+        assert len(await _bell(paired, CEE)) == 1
+
+    async def test_off_the_flag_a_company_link_is_no_link_and_a_bot_link_stays(
+        self, paired: Any, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._linked_with(paired, CEE, self.DEV)
+        _link(paired, paired.a, BEE)
+        assert await self._linked(paired) == {ADMIN: False, BEE: True, CEE: True}
+        monkeypatch.setattr(get_settings(), "whatsapp_team_number_orgs", "")
+        assert await self._linked(paired) == {ADMIN: False, BEE: True, CEE: False}
 
 
 def test_nothing_of_the_invite_can_send() -> None:

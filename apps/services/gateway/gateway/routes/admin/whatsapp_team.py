@@ -91,7 +91,7 @@ async def _open_org(db: Any, admin: UserContext) -> str:
 
 async def _team(db: Any, org: str) -> WhatsAppTeam:
     return WhatsAppTeam(
-        open=team.link_open(org), again_days=team.AGAIN_DAYS,
+        open=await team.link_open(org), again_days=team.AGAIN_DAYS,
         members=[TeamMember(email=r["email"], display_name=r["display_name"] or "",
                             linked=bool(r["linked"]), invited_at=_iso(r["invited_at"]) or None)
                  for r in await team.roster(db, org)])
@@ -111,7 +111,7 @@ async def invite_whatsapp_team(
 ) -> Invited:
     async with _tenant_session() as db:
         org = await _open_org(db, admin)
-        if not team.link_open(org):
+        if not await team.link_open(org):
             raise HTTPException(status_code=409, detail=LINK_CLOSED)
         invited = await team.invite(
             db, org, by=(admin.email or "").lower(),

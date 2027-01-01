@@ -216,7 +216,7 @@ class IssuedCode(BaseModel):
     code_ttl_minutes: int
 
 
-async def _number(org: str) -> str | None:
+async def number_of(org: str) -> str | None:
     """The number that a member links with: the one of the company when it can
     write to the team now (WN-10), and else the bot of Metorite."""
     if team_number_allowed(org):
@@ -276,7 +276,7 @@ async def get_whatsapp_link(
     """The channel state and the caller's own links in the bound org."""
     email = _member(user)
     org = _open_org()
-    number = await _number(org)
+    number = await number_of(org)
     async with tenant_session() as db:
         rows = (
             await db.execute(text(_MY_LINKS_SQL), {"org": org, "email": email})
@@ -297,7 +297,7 @@ async def issue_whatsapp_link_code(
     """Issue a single-use link code, and revoke the member's earlier one."""
     email = _member(user)
     org = _open_org()
-    number = await _number(org)
+    number = await number_of(org)
     if number is None:
         raise HTTPException(status_code=503, detail=NOT_SET_UP_DETAIL)
 

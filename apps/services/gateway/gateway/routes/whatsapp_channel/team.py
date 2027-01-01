@@ -14,7 +14,9 @@ number and no code, it gives no access, and it is never a yes.
 * :func:`open_invite` is the bell row of ONE member (``routes/shell/needs.py``). It
   sends nothing: no mail, no push and no WhatsApp message.
 
-"Linked" is any active link of the member in the org. Each read and write names the
+"Linked" is any active link of the member in the org that can still work. A link with
+the number of the company (WN-10) ends with its device, so after a new pairing each
+member links again, and an admin can invite them again. Each read and write names the
 org beside RLS (R5), and the org is the one of the session.
 
 Fence: ``tests/unit/test_whatsapp_team_r8.py`` (R8).
@@ -27,7 +29,8 @@ from typing import Any
 
 from gateway.db import tenant_session
 from gateway.reach import flags as reach_flags
-from gateway.routes.whatsapp_channel import flags
+from gateway.routes.whatsapp_channel import link
+from gateway.team_channels.flags import team_number_allowed
 from sqlalchemy import text
 
 #: One invite of a member in this many days, and the row shows for as long.
@@ -37,7 +40,12 @@ _LINKED = """EXISTS (
     SELECT 1 FROM whatsapp_member_links l
      WHERE l.organization_id = u.organization_id
        AND lower(l.member_email) = lower(u.email)
-       AND l.status = 'active')"""
+       AND l.status = 'active'
+       AND (l.device_jid IS NULL
+            OR (CAST(:team AS boolean) AND EXISTS (
+                SELECT 1 FROM team_chat_wa_devices d
+                 WHERE d.organization_id = l.organization_id
+                   AND d.device_jid = l.device_jid))))"""
 
 _ROSTER_SQL = f"""
 SELECT u.email, u.display_name, u.whatsapp_invited_at AS invited_at,
@@ -80,25 +88,25 @@ SELECT u.whatsapp_invited_at
 """
 
 
-def link_open(org: str | None) -> bool:
-    """True when a member of *org* can link a phone and choose the messages now: the
-    channel, its number and the page Notifications are all on. Else an invite would
-    lead to a page that does not work. The ONE test of it, because WN-10 changes
-    which number a member writes to."""
-    return bool(flags.org_allowed(org) and flags.display_number()
-                and reach_flags.settings_allowed(org))
+async def link_open(org: str | None) -> bool:
+    """True when a member of *org* can link a phone and choose the messages now: a
+    number to write to (the one of the company, or the bot) and the page Notifications
+    are on. Else an invite would lead to a page that does not work. The ONE test of it,
+    and the page of the member reads its number from the same place."""
+    return bool(org and reach_flags.settings_allowed(org)
+                and await link.number_of(org))
 
 
 async def roster(db: Any, org: str) -> list[dict[str, Any]]:
     """The active members of *org*, in the tenant session *db*."""
-    rows = await db.execute(text(_ROSTER_SQL), {"org": org})
+    rows = await db.execute(text(_ROSTER_SQL), {"org": org, "team": team_number_allowed(org)})
     return [dict(r) for r in rows.mappings().all()]
 
 
 async def invite(db: Any, org: str, *, by: str, emails: list[str] | None) -> list[str]:
     """Invite *emails*, or everyone with None. The addresses that got an invite now."""
     rows = await db.execute(text(_INVITE_SQL), {
-        "org": org, "by": by, "everyone": emails is None,
+        "org": org, "team": team_number_allowed(org), "by": by, "everyone": emails is None,
         "emails": [e.lower() for e in emails or []]})
     return sorted(str(r[0]) for r in rows.all())
 
@@ -107,4 +115,5 @@ async def open_invite(org: str, email: str) -> datetime | None:
     """The time of the invite that waits on this member, or None."""
     async with tenant_session(org) as db:
         return (await db.execute(
-            text(_OPEN_SQL), {"org": org, "email": email.strip().lower()})).scalar()
+            text(_OPEN_SQL), {"org": org, "team": team_number_allowed(org),
+                              "email": email.strip().lower()})).scalar()
