@@ -62,6 +62,7 @@ import {
   autosaveWait,
   base64Bytes,
   createAutosave,
+  draftToSend,
   draftToUpdate,
   draftsToDiscard,
   errorStatus,
@@ -72,6 +73,7 @@ import {
   saveFailureText,
   sendFailureText,
   supersededDraft,
+  type SendPress,
 } from "./draftAutosave";
 
 const ROOT = join(__dirname, "..");
@@ -126,10 +128,11 @@ const settle = async () => {
 /** The scheduled save of a composer: from `autosave.schedule` to its wait. */
 const scheduledRun = (src: string) => between(src, "autosave.schedule(async () => {", "}, autosaveWait(");
 
-/** The drain of the send of each composer, with its session (EM-G3c-3 item 1). */
+/** The drain of the send of each composer, with its session (EM-G3c-3 item 1).
+ *  It is the session that the send started in (task 7503). */
 const SEND_DRAINS = {
-  compose: "await autosave.drain(sessionRef.current);",
-  detail: "await autosave.drain(replySessionRef.current);",
+  compose: "await autosave.drain(session);",
+  detail: "await autosave.drain(session);",
   conversation: "await autosave.drain(0);",
 } as const;
 
@@ -720,8 +723,16 @@ describe("email-autosave-flush: each composer flushes on a close, a switch and a
   it("reads the draft id of a send only after the drain (review round 2)", () => {
     for (const [name, send, drain] of SENDS.slice(0, 2)) {
       const before = between(send, "async", drain);
-      expect(before, name).not.toContain("draftIdRef.current");
-      comesBefore(send, drain, "draftIdRef.current ||");
+      // Before the drain, only the record of the press names it (task 7503).
+      expect(before.match(/draftIdRef\.current/g)?.length, name).toBe(1);
+      expect(before, name).toMatch(/const press: SendPress = \{\s*session, from: fromId, draftId: draftIdRef\.current, stale,?/);
+      // The fields are read-only while it sends, and no save of it starts.
+      expect(before, name).toContain("pressRef.current = press;");
+      comesBefore(send, drain, "const held = draftToSend(");
+      comesBefore(send, "const held = draftToSend(", "draftId ||");
+      // After the drain, no save and no file record reads the draft of now.
+      expect(send, name).not.toContain("draftId: draftIdRef.current ?? undefined");
+      expect(send, name).not.toContain("{ id: draftIdRef.current, session }");
     }
   });
 
@@ -887,7 +898,7 @@ describe("email-autosave-flush: each composer flushes on a close, a switch and a
     expect(prep).toContain('const bccArr = replyBcc.split(",").map((s) => s.trim()).filter(Boolean);');
     expect(effect).toContain("autosave.schedule(async () => {");
     // An edit of the Cc or of the Bcc starts a save too.
-    expect(detail).toContain("}, [replyBody, replyQuote, replyTo, replyCc, replyBcc, replyMode, fromId, email?.id]);");
+    expect(detail).toContain("}, [replyBody, replyQuote, replyTo, replyCc, replyBcc, replyMode, fromId, email?.id, resave]);");
   });
 
   it("carries each recipient that its composer holds, in each autosave", () => {
@@ -1551,7 +1562,7 @@ describe("email-draftcard-recipients: a draft card keeps the recipients of its d
   });
 
   it("saves after an edit of the Cc or the Bcc (item 4, EM-G3c-2-f2)", () => {
-    expect(conversation).toContain("}, [body, quote, to, cc, bcc]);");
+    expect(conversation).toContain("}, [body, quote, to, cc, bcc, resave]);");
     expect(conversation).toContain("onChange={(v) => { dirty.current = true; setCc(v); }}");
     expect(conversation).toContain("onChange={(v) => { dirty.current = true; setBcc(v); }}");
     expect(conversation).not.toContain("onChange={setCc}");
@@ -1581,7 +1592,7 @@ describe("email-draftcard-recipients: a draft card keeps the recipients of its d
     comesBefore(send, "sendingRef.current = true;", "setSending(true);");
     comesBefore(send, "setSending(true);", SEND_DRAINS.detail);
     expect(between(send, "setSending(true);", SEND_DRAINS.detail)).toContain("try {");
-    expect(send).toMatch(/\} finally \{\s*sendingRef\.current = false;\s*setSending\(false\);\s*\}/);
+    expect(send).toMatch(/\} finally \{\s*sendingRef\.current = false;\s*setSending\(false\);/);
     expect(detail.match(/sendingRef\.current = true;/g)?.length).toBe(1);
   });
 
@@ -1615,5 +1626,52 @@ describe("the error of saveDraft carries the status and the text of the gateway"
     const err = await saveDraft({ accountId: "a" }).catch((e: unknown) => e);
     expect(failedSaveStatus(err)).toBe("not-saved");
     expect(sendFailureText(err)).toBe(file);
+  });
+});
+
+// ── The draft of a send (task 7503) ──────────────────────────────────────
+
+describe("draftToSend", () => {
+  const press = (draftId: string | null, more: Partial<SendPress> = {}): SendPress =>
+    ({ session: 1, from: "box-1", draftId, stale: [], ...more });
+  const now = (session: number, draftId: string | null) => ({ session, draftId });
+  const saved = (id: string, from = "box-1", session = 1) => ({ session, from, id });
+  const go = (draftId: string | null) => ({ changed: false, draftId });
+  const stop = (draftId: string | null) => ({ changed: true, draftId });
+
+  it("gives the draft of the composer in the same session", () => {
+    expect(draftToSend(press("a"), now(1, "a"), null)).toEqual(go("a"));
+    expect(draftToSend(press(null), now(1, "first-save"), saved("first-save"))).toEqual(go("first-save"));
+    expect(draftToSend(press(null), now(1, null), null)).toEqual(go(null));
+  });
+
+  it("gives the draft of its session after a new session starts", () => {
+    expect(draftToSend(press("a"), now(2, "b"), null)).toEqual(go("a"));
+    expect(draftToSend(press("a"), now(2, "b"), saved("b", "box-1", 2))).toEqual(go("a"));
+    expect(draftToSend(press(null), now(2, "b"), saved("first-save"))).toEqual(go("first-save"));
+    expect(draftToSend(press(null), now(2, "b"), null)).toEqual(go(null));
+  });
+
+  it("skips a draft of an old mailbox and a stale draft", () => {
+    expect(draftToSend(press(null), now(2, null), saved("old", "box-2"))).toEqual(go(null));
+    expect(draftToSend(press(null, { stale: ["old"] }), now(2, null), saved("old"))).toEqual(go(null));
+  });
+
+  it("stops on a change of From, in each session, with a draft and with none", () => {
+    for (const session of [1, 2]) {
+      expect(draftToSend(press(null, { picked: "box-2" }), now(session, null), null)).toEqual(stop(null));
+      expect(draftToSend(press("a", { picked: "box-2" }), now(session, null), null)).toEqual(stop("a"));
+      expect(draftToSend(press("a", { stale: ["a"] }), now(session, null), null)).toEqual(stop("a"));
+    }
+    expect(draftToSend(press("a", { picked: "box-1" }), now(1, "a"), null)).toEqual(go("a"));
+  });
+
+  it("stops on a discard", () => {
+    expect(draftToSend(press("a", { discarded: true }), now(2, null), null).changed).toBe(true);
+  });
+
+  it("gives no draft that a new session holds", () => {
+    expect(draftToSend(press("a"), now(2, "a"), null)).toEqual(stop(null));
+    expect(draftToSend(press(null), now(2, "first-save"), saved("first-save"))).toEqual(go(null));
   });
 });

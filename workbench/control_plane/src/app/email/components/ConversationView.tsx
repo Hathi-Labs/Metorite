@@ -35,7 +35,7 @@ import {
 import {
   fileToSendAttachment, listThread, type SendAttachment, type ArtifactAttachmentRef,
 } from "../lib/api";
-import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
+import { clearSendFailure, holdDrafts, sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import {
@@ -453,6 +453,12 @@ export function DraftCard({
     }
   };
   const [sending, setSending] = useState(false);
+  // True while the card sends. No save starts then (task 7503).
+  const sendingRef = useRef(false);
+  // True when the mail changed while it sends. A failed send then saves it.
+  const changedRef = useRef(false);
+  // Each step asks the autosave to save the card again after a send failed.
+  const [resave, setResave] = useState(0);
   // The text of a failed send. Before EM-G3c-2 the card dropped it (item 14).
   const [sendError, setSendError] = useState<string | null>(null);
   // Task 3812: files the member adds to this reply, from the computer or from
@@ -610,7 +616,8 @@ export function DraftCard({
   // provider Drafts and survive a refresh — keyed on the draft's own id.
   useEffect(() => {
     const accountId = draft.accountId || selectedAccountId;
-    if (!accountId || !dirty.current) {
+    if (sendingRef.current) changedRef.current = true;
+    if (!accountId || !dirty.current || sendingRef.current) {
       autosave.cancel();
       return;
     }
@@ -639,7 +646,7 @@ export function DraftCard({
     return () => autosave.hold();
     // An edit of the Cc or the Bcc saves too (EM-T10 item 4, EM-G3c-2-f2).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [body, quote, to, cc, bcc]);
+  }, [body, quote, to, cc, bcc, resave]);
 
   // An unmount, and a switch of the card to another draft, run the pending
   // save at once (EM-G3c-2 item 11). The save names the draft of before.
@@ -648,6 +655,14 @@ export function DraftCard({
   const send = async () => {
     const accountId = draft.accountId || selectedAccountId;
     if (!accountId || recipients().length === 0) return;
+    sendingRef.current = true;
+    changedRef.current = false;
+    const press = {};
+    holdDrafts(press, [draft.id], true);
+    clearSendFailure();
+    // True once a save holds the text of this send.
+    let stored = false;
+    let sent = false;
     setSending(true);
     setSendError(null);
     setSendStopped(false);
@@ -660,6 +675,7 @@ export function DraftCard({
     // the pending save runs first.
     const direct = sendsFilesDirect(provider, attachments.length + artifacts.length);
     if (direct) await settleSaves(autosave);
+    stored = direct;
     await autosave.drain(0);
     try {
       // The provider ADDS the files of each save, so a retry of a failed send
@@ -725,6 +741,7 @@ export function DraftCard({
         draftFilesRef.current = filesSaved(
           draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts,
           draft.hasAttachments);
+        stored = true;
         if (noticeAfterSave(saved)) markLost();
         // A `lost` stops the first press, and the card shows the notice. The
         // next press sends the text only (D-G3a-f7-12). A `lost` of an earlier
@@ -737,6 +754,7 @@ export function DraftCard({
         // until the member saw the notice. Each other send is as on main.
         await sendDraft(accountId, draft.id, gmail ? textOnlyConfirmed : undefined);
       }
+      sent = true;
       // Surface the reply in the conversation at once + pull the real copy.
       const sentThreadId = replyTo?.threadId || draft.threadId;
       onSent?.(
@@ -770,7 +788,10 @@ export function DraftCard({
       if (isHtmlUnavailable(err)) stopSend();
       else setSendError(sendFailureText(err));
     } finally {
+      sendingRef.current = false;
       setSending(false);
+      holdDrafts(press, []);
+      if (!sent && (!stored || changedRef.current)) setResave((n) => n + 1);
     }
   };
 
@@ -843,6 +864,7 @@ export function DraftCard({
             <button
               type="button"
               onClick={() => applyReplyAll(false)}
+              disabled={sending}
               title="Reply to sender only"
               className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap transition-colors ${
                 replyAll === false ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
@@ -853,6 +875,7 @@ export function DraftCard({
             <button
               type="button"
               onClick={() => applyReplyAll(true)}
+              disabled={sending}
               title="Reply to everyone"
               className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap transition-colors ${
                 replyAll === true ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
@@ -875,6 +898,7 @@ export function DraftCard({
           <RecipientInput
             value={to}
             onChange={(v) => { dirty.current = true; setTo(v); }}
+            readOnly={sending}
             accountId={draft.accountId || selectedAccountId}
             ariaLabel="To recipients"
             placeholder="To (comma-separated)"
@@ -891,6 +915,7 @@ export function DraftCard({
             <RecipientInput
               value={cc}
               onChange={(v) => { dirty.current = true; setCc(v); }}
+              readOnly={sending}
               accountId={draft.accountId || selectedAccountId}
               ariaLabel="Cc recipients"
               placeholder="Cc (comma-separated)"
@@ -900,6 +925,7 @@ export function DraftCard({
             <RecipientInput
               value={bcc}
               onChange={(v) => { dirty.current = true; setBcc(v); }}
+              readOnly={sending}
               accountId={draft.accountId || selectedAccountId}
               ariaLabel="Bcc recipients"
               placeholder="Bcc (comma-separated)"
@@ -922,6 +948,7 @@ export function DraftCard({
           onPaste={drop.onPaste}
           value={body}
           onChange={(e) => { dirty.current = true; setSendStopped(false); setBody(e.target.value); }}
+          readOnly={sending}
           rows={7}
           placeholder="Write your reply…"
           className={`${INPUT} resize-none leading-relaxed`}
