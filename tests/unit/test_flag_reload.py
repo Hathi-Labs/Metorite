@@ -422,6 +422,7 @@ _READERS = {
     "STUDIO_DATA_MIGRATE_ORGS": ("gateway.routes.studio.flags", "data_migrate_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_DRAFT_BLOBS_ORGS": ("acb_common.studio_flags", "draft_blobs_on"),
     "STUDIO_FIELD_SENSITIVITY_ORGS": ("acb_common.studio_flags", "field_sensitivity_on"),
     "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),

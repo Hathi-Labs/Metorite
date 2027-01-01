@@ -3407,7 +3407,8 @@ async def get_draft_revision(
     async with _tenant_session() as db:
         if await store.get_package(db, user.email, pid) is None:
             raise _not_found()
-        found = await store.get_revision(db, user.email, pid, number)
+        with _store_errors():  # STU-CAP-3: a revision with a missing file text is 422
+            found = await store.get_revision(db, user.email, pid, number)
     if found is None or found.manifest is None:
         raise _not_found()
     return {"revision": {**_revision_out(found), "manifest": found.manifest,

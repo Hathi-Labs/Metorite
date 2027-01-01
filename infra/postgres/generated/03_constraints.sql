@@ -3400,6 +3400,18 @@ ALTER TABLE pm_agent_run_seen ADD CONSTRAINT pm_agent_run_seen_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_agent_run_seen_org_idx ON pm_agent_run_seen (organization_id);
 
+-- studio_draft_blobs
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_draft_blobs WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_draft_blobs still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_draft_blobs ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_draft_blobs ADD CONSTRAINT studio_draft_blobs_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_draft_blobs_org_idx ON studio_draft_blobs (organization_id);
+
 -- studio_draft_revisions
 DO $$
 BEGIN

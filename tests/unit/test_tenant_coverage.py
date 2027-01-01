@@ -1285,7 +1285,7 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
               "studio_saved_views", "studio_object_counters", "integration_attention",
               "studio_mcp_tool_approvals", "member_action",
               "studio_record_files", "studio_org_account_approvals",
-              "studio_code_lists", "studio_codes", "studio_code_favourites",
+              "studio_code_lists", "studio_codes", "studio_code_favourites", "studio_draft_blobs",
               "studio_package_logos",
               "studio_app_assets", "studio_data_backups",
               "studio_backup_rows", "studio_backup_files",

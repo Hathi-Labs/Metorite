@@ -399,6 +399,8 @@ BEGIN
   -- 7. A name says little about a JSON column, so its VALUES are checked too:
   --    nothing that looks like a live token may leave. A hit names the column,
   --    and the export stops until the column is blanked above.
+  --    `studio_draft_blobs.body` is TEXT, and it holds the code of an app. The
+  --    full form of a revision holds the same code as JSON (STU-CAP-3).
   FOR t IN
     SELECT c.relname, a.attname
       FROM pg_attribute a
@@ -406,14 +408,15 @@ BEGIN
       JOIN pg_namespace ns ON ns.oid = c.relnamespace
      WHERE ns.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
        AND a.attnum > 0 AND NOT a.attisdropped
-       AND a.atttypid IN ('jsonb'::regtype, 'json'::regtype)
+       AND (a.atttypid IN ('jsonb'::regtype, 'json'::regtype)
+            OR (c.relname, a.attname) = ('studio_draft_blobs', 'body'))
   LOOP
     EXECUTE format(
       'SELECT count(*) FROM public.%I WHERE %I::text ~ %L', t.relname, t.attname,
       '(Bearer [A-Za-z0-9._~+/=-]{16,}|sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)')
       INTO n;
     IF n > 0 THEN
-      RAISE EXCEPTION 'JSON column %.% holds % value(s) shaped like a live token. Blank it in infra/staging/minimise.sql.',
+      RAISE EXCEPTION 'Column %.% holds % value(s) shaped like a live token. Blank it in infra/staging/minimise.sql.',
         t.relname, t.attname, n;
     END IF;
   END LOOP;
