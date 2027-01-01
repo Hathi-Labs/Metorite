@@ -2,7 +2,7 @@
 
 **Status: ACTIVE, 2026-12-10 (D271, task 6030). D286 (2026-12-29, task 7171) adds §7.12.8: the company number also writes to its own team. Its part 1 is built dark, fence `direct_test.go` of the service. Its part 2 is built dark, fences `tests/unit/test_wa_direct_r8.py` and `tests/unit/test_wa_direct.py`. D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). On Aroh, a conf key holds `TEAM_CHATS_OFF_ORGS` (task 6472), and a digest pins the Go image (task 6404). The cap of numbers stays 20 (task 6406, §7.12). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b (task 6464) is built dark behind `TEAM_CHATS_VOICE_ORGS`: migration 802, the door of the audio, the confined decoder, the claim and the write (§7.11). Its fences are `tests/unit/test_team_chats_voice_r8.py` and `tests/unit/test_voice_note.py`. TC-8c (task 6465) is built: the service fetches a note only when the gateway asks for it. Its fence is `apps/services/wa_group_trial/voice_test.go`. TC-8d (task 6466) is built: the page and Mira say why a note has no text. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c (task 6322, PR 4601) is built: the Daily brief on the page. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is built dark behind `TEAM_CHATS_DAY_PUSH_ORGS`, with migration 803. Its fence is `tests/unit/test_team_chats_day_push_r8.py`. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`. TC-L7 (task 6170) is built dark: an Android phone shares the export to the app (§7.14). Its fence is `src/lib/sharedFile.test.ts`.**
 
-**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 860, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 861, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`. FILES-3b (task 6784) is built dark: `open_team_chat_file` reads one file, fence `tests/unit/test_team_chats_file_tool.py`. FILES-3c (task 6785) is built dark: `save_team_chat_files` saves files to the chat (§7.15.7), fences `tests/unit/test_team_chats_save_tool.py` and `tests/unit/test_team_chats_files_read_r8.py`. Its two locks have no flag, so they are live at the merge: a chat that read a team chat saves no file to a shared folder, and Promote answers 409 there. FILES-4a and FILES-4b (task 6807) are built: the page shows the files and has the tab "Files" (§7.15.8), fences `files.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`. FILES-6a (task 6839) is built dark: the gateway takes the files of an export (§7.15.9), fence `tests/unit/test_team_chats_files_export_r8.py`. An unlink and a Disconnect leave its files (D275 point 2). FILES-6b and FILES-6c are not built.**
+**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 860, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 861, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`. FILES-3b (task 6784) is built dark: `open_team_chat_file` reads one file, fence `tests/unit/test_team_chats_file_tool.py`. FILES-3c (task 6785) is built dark: `save_team_chat_files` saves files to the chat (§7.15.7), fences `tests/unit/test_team_chats_save_tool.py` and `tests/unit/test_team_chats_files_read_r8.py`. Its two locks have no flag, so they are live at the merge: a chat that read a team chat saves no file to a shared folder, and Promote answers 409 there. FILES-4a and FILES-4b (task 6807) are built: the page shows the files and has the tab "Files" (§7.15.8), fences `files.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`. FILES-6a (task 6839) is built dark: the gateway takes the files of an export (§7.15.9), fence `tests/unit/test_team_chats_files_export_r8.py`. An unlink and a Disconnect leave its files (D275 point 2). FILES-6b (task 6840) is built dark: the words of the flag, and the page that opens the zip and sends its files (§7.15.9). Its fences are `zipReadBlob.test.ts`, `exportFiles.test.ts`, `route.test.ts`, `words.test.ts`, `connect.test.ts`, `thread.test.ts`, `teamChats.test.tsx`, `e2e/team-chats.spec.ts` and `test_whatsapp_group_tools.py`. FILES-6c is not built. Task 7317 is built: an Unlink that deletes files asks first (§7.12.9). Its fences are `test_wa_connect_routes_r8.py`, `test_whatsapp_group_tools.py`, `connect.test.ts` and `e2e/team-chats.spec.ts`.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp, the voice notes and the files each have a flag of their own (§7.12.1, §7.11 item 10, §7.15). Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -414,7 +414,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **FILES-4a** | 3 | The page shows the picture and the file in the message (§7.15.8) | STANDARD, UI, owner preview | FILES-2 | 6748 |
 | **FILES-4b** | 3 | The tab "Files" shows all files of the group (§7.15.8) | STANDARD, UI, owner preview | FILES-4a | 6748 |
 | **FILES-6a** | 3 | The gateway takes the files of an export with media (§7.15.9) | HIGH | FILES-1a | 6839 |
-| **FILES-6b** | 3 | The page opens the zip and sends its files (§7.15.9) | STANDARD, UI | FILES-6a, FILES-4 | 6840 |
+| **FILES-6b** | 3 | The page opens the zip and sends its files (§7.15.9). One pull request with two parts: the words and the zip. Built dark | STANDARD, UI | FILES-6a, FILES-4 | 6840 |
 | **FILES-6c** | 3 | Names for older imports, and the documents of an iPhone (§7.15.9) | HIGH | FILES-6a, two real zips | 6841 |
 
 FILES-5 is the bot number. `whatsapp_assistant_channel.md` §5.4 and §5.7 own it.
@@ -445,7 +445,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 
 | Route | Who | Request | Answer |
 |---|---|---|---|
-| `GET /team-chats` | Any member | | `{"chats": [chat], "can_manage": bool}` |
+| `GET /team-chats` | Any member | | `{"chats": [chat], "can_manage": bool}`. On `TEAM_CHATS_FILES_ORGS`, an admin also gets `"files_on": true` (§7.15.9) |
 | `POST /team-chats` | Admin | Multipart: `file`, `title`, `readers`, `tz`, `keep_days`, `date_order` | 201, `{"chat": chat, "counts": counts}` |
 | `POST /team-chats/{id}/import` | Admin | Multipart: `file`, `tz`, `date_order` | `{"counts": counts}` |
 | `GET /team-chats/{id}/messages` | A reader | One of `around`, `before` and `after` (a message id) and `at` (a time), or none. `limit` is 50, and 100 at most | `{"chat": {"id", "title", "kind"}, "messages": [message], "has_older": bool, "has_newer": bool}` |
@@ -772,13 +772,13 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 
 | Route | What |
 |---|---|
-| `GET /team-chats/whatsapp` | The state, the name of the number, the last message and the open holes. `qr` only for the admin who started the pairing. Another admin gets `pairing_by_other` true |
+| `GET /team-chats/whatsapp` | The state, the name of the number, the last message and the open holes. `live_files` in the two states with a Disconnect (§7.12.9). `qr` only for the admin who started the pairing. Another admin gets `pairing_by_other` true |
 | `POST /team-chats/whatsapp/connect` | Body `{"risk_read": true}`. Starts a pairing. 409 `pairing_by_other` when another admin pairs. 409 `exists` when a device is connected |
 | `POST /team-chats/whatsapp/cancel` | Ends the pairing of this admin |
-| `GET /team-chats/whatsapp/groups` | The groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again) |
+| `GET /team-chats/whatsapp/groups` | `files_on` true on the flag of the files (§7.15.9), and the groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again). `live_files` on a linked group (§7.12.9) |
 | `POST /team-chats/whatsapp/link` | `{"group_id","title","readers":[emails],"keep_days","notice_confirmed":true,"join_channel_id"?}`. 422 with no reader or no notice |
-| `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The history stays |
-| `POST /team-chats/whatsapp/disconnect` | Logs the device out. The history stays |
+| `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The messages stay. The photos and files that the number brought go, on the flag of the files and off it (§7.15.4) |
+| `POST /team-chats/whatsapp/disconnect` | Logs the device out. The messages stay. The photos and files that the number brought go, on the flag of the files and off it (§7.15.4) |
 | `POST /team-chats/whatsapp/team` | WN-10 (§7.12.8). Body `{"on","risk_read"}`. Turns "Send to the team" on or off. It needs `WHATSAPP_TEAM_NUMBER_ORGS` too, and else it answers 404. 422 for "on" with no tick. 409 `not_connected` with no connected device |
 
 `acb_skills/chat_parity.py` names the four pairing routes and `POST /team-chats/whatsapp/team` as page-only, with no chat tool. The list, the link and the unlink have chat tools (§7.12.7).
@@ -788,9 +788,9 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 3. A second admin of the same org sees "A connection is in progress", and no QR.
 4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link. A group that goes on from an earlier link or a file keeps its readers, so the notice names them too (task 6470).
 5. A group whose title matches a group from a file offers "Join the history from the file". The two sources then fill one record. The read shows one row for a message of both (§5, `chat_messages._first`).
-6. An admin unlinks a group. The history stays until the group is removed.
+6. An admin unlinks a group. The messages stay until the group is removed. The photos and files that the number brought go, and then the page asks first (§7.12.9).
 7. The status shows Connected, Not connected, "WhatsApp logged this device out" and "WhatsApp blocked or banned this number". It shows the time of the last message and each open hole. A logged-out device says what to do: connect again.
-8. **Disconnect** logs the device out and keeps the history.
+8. **Disconnect** logs the device out and keeps the messages. The photos and files that the number brought go, and the question says it (§7.12.9).
 9. A member who is not named on a group's list reads no message of it, also an admin. Only an admin sees the titles in the pick (§4).
 10. The owner approves the captures on task 6218 before the merge.
 
@@ -802,7 +802,7 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 |---|---|
 | `whatsapp_groups` | The groups of the connected number, with the size and `linked`. It changes nothing |
 | `link_whatsapp_group` | Links one group for the people that the admin names, after one card |
-| `unlink_whatsapp_group` | Ends the link of one group, after one card. The history stays |
+| `unlink_whatsapp_group` | Ends the link of one group, after one card. The messages stay. The card says how many photos and files go (§7.12.9) |
 
 1. **Dark.** The pack is hidden for an org off `TEAM_CHATS_CONNECT_ORGS` or `TEAM_CHATS_ORGS`. `TOOL_PACKS` must also name `whatsapp-groups`, because the pack follows no parent. A sub-agent and a read-only turn hold none of the tools.
 2. **The route decides.** Each tool calls its route of §7.12.6 as the member. A member without `admin:access:manage` gets a refusal, no title and no card.
@@ -812,7 +812,7 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 6. **A chat that read outside text changes no group.** A message of a team chat or a mail closes both writes for that chat. The tool says to start a new chat or to use the page.
 7. **The card is the consent.** It shows the group, each person who can read it after the link, the period and the whole notice (§8). Approve says that the admin posted the notice, and only then the tool sends `notice_confirmed`. No argument of a tool says it. A change that does not fit on one card shows no card.
 8. **The people of before.** A group with a history keeps its earlier readers and its period. The card and the notice name those readers too. The tool joins the history of a file with the same title.
-9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, it sends nothing. The size of the group does not count.
+9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, or `files_on` of the list changed (§7.15.9), it sends nothing. The size of the group does not count. An unlink has one more rule for its files (§7.12.9).
 10. No log line holds a title, a name, an address or a group id. The model gets a short made-up id in place of the WhatsApp id, because an old WhatsApp id starts with the phone number of a person.
 11. **The right group.** A name that fits one group exactly never opens the card of another group. A group with no name gets no card.
 12. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
@@ -899,7 +899,7 @@ The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A t
 - **The time-out.** `/v2/direct` waits 15 seconds in `wa_control.py`, as `/v2/answer` does.
 - **A repeated id.** The door gives the same `person` as before for an id that it knows, and it does nothing else.
 - **The flag** is `WHATSAPP_TEAM_NUMBER_ORGS`, and it ships empty. The number is healthy when three things are true: the flag holds the org, the switch is on for the device of now, and its state is `connected`. This path asks no flag of the bot. With `*`, the sweep visits no org, so a stopped answer gets no second try.
-- **The migration** is `infra/postgres/904_whatsapp_company_number_links.sql`. It adds `device_jid` and `sender_id` to `whatsapp_member_links`, `device_jid` to `whatsapp_bot_messages` and `team_send_jid` to `team_chat_wa_devices`. It changes "one current link for each phone" to bind the links of the bot only. It adds the filter `device_jid IS NULL` to the two lookups of the bot, so the bot sees no link of a company number. R6: the new index allows each row that the old one allowed, and no device link exists while the flag is off.
+- **The migration** is `infra/postgres/925_whatsapp_company_number_links.sql`. It adds `device_jid` and `sender_id` to `whatsapp_member_links`, `device_jid` to `whatsapp_bot_messages` and `team_send_jid` to `team_chat_wa_devices`. It changes "one current link for each phone" to bind the links of the bot only. It adds the filter `device_jid IS NULL` to the two lookups of the bot, so the bot sees no link of a company number. R6: the new index allows each row that the old one allowed, and no device link exists while the flag is off.
 - **The purge and the staging copy.** The purge of an org or a member deletes these rows as before. The staging copy deletes the devices, so no kept link can send. It keeps `sender_id` and `device_jid`, as it keeps the phone. An empty `device_jid` would make the row a link of the bot.
 - **The link step.** My Profile, Chat on WhatsApp, gives the number of the company when it is healthy, and else the number of the bot. A new link of the same phone in this org ends the older one.
 - **The link.** The org is the org of the signed header. A code of another org links nobody. The link row records that it came through this device, with the address of the person. A text counts as the member's only when its `sender_id` is that address.
@@ -935,6 +935,25 @@ The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A t
 | 13 | The flag ships empty, and it needs Connect WhatsApp too | `tests/unit/test_wa_direct.py`, `tests/unit/test_flag_reload.py` |
 
 **What only a live number can prove.** That WhatsApp gives the LID and the phone of a person who writes to the number. That a connection stays up while some messages have no acknowledgement. That a direct message never delays an answer of Mira in a group, because both use one send line of whatsmeow. That WhatsApp gives a direct message again after a new connection. That a direct message reaches the phone. That WhatsApp does not block the number at this volume. The first live send is an owner act.
+
+#### 7.12.9 An Unlink that deletes files asks first (task 7317)
+
+**Why.** An unlink deletes the photos and files that the live number brought (§7.15.4). The page did it with one press, and its words stood under the whole list. On a phone nobody saw them.
+
+1. **The count.** `files.live_counts` counts the files with bytes that the live number brought, for each group. `GET /team-chats/whatsapp/groups` gives it as `live_files` on each linked group. `GET /team-chats/whatsapp` gives the sum of the whole number. With 0, the key is absent. Only an admin of the org gets it.
+2. **The files decide, and not the flag alone.** An org that left the flag still has its files, and both acts delete them. So the count reads no flag. The notice of a group still reads the flag only.
+3. **The question of an Unlink.** The shared `ConfirmDialog` names the group and how many files go. It says that the messages, the files of an export and the saved copies stay. Its button says "Unlink and delete 3 files". The focus opens on Cancel.
+4. **No question.** A group with no file of the live number unlinks at once.
+5. **A new file.** A press reads the list again before it asks or unlinks, when the newest list says `files_on` or any group has files. With no answer, it unlinks nothing. The flag of the page itself does not count, because it can be older. With the flag off and no file, there is no request more. One gap stays: the flag goes on under an open dialog, and a file comes in before the press. The page then unlinks with no question.
+6. **Disconnect** always asks. Its count is the one of the whole number, also for a group that the number left. On the flag it names the files with no count too, because a file can come in while the question is open. It reads the flag from the page, and the page renews it with each list of the groups. So the gap of item 5 is here too: until then, the question can name no file.
+7. **One act at a time.** From the press on Unlink or Disconnect to the end of its read, its question and its request, no other Unlink, Disconnect or Pick starts. The buttons are off. Cancel, Escape, a failed read, a failed request and a closed dialog end the act. A press that still reads when the dialog closes unlinks nothing.
+8. **An open question does not change.** It holds the group, the count and the button of its press. A later list changes none of them, and the confirm sends the id of that group.
+9. **A group that is not in the new list.** The number left it, but its link can still be open. The question then says "This group is not in the list any more." and gives no number, and its button is "Unlink". The page opens no such question after a reload, because the list holds only the groups that the number is in. A group that another admin unlinked gets the words "This group is not linked." and no question.
+10. **The line under the list** names no file. It goes when each linked group has files, because each Unlink then asks.
+11. **The card of `unlink_whatsapp_group`** says the same with the count. After Approve the tool reads the count again. When files came in and the card named none, it sends nothing and says to ask again. A card that named some stays good with another count. An exact match would block a busy group for ever.
+12. **The read is cheap.** It is one grouped statement in the session of the route. An index gives the message of each file. So it grows with the files of the org, and never with its messages.
+
+Fences: `test_wa_connect_routes_r8.py` (R8: the count, who gets it and the plan), `test_whatsapp_group_tools.py` and its R8 half, `connect.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`.
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 
@@ -1362,14 +1381,18 @@ FILES-6 is in §7.15.9.
 
 #### 7.15.9 An export brings its files (FILES-6)
 
-**FILES-6a is built dark (task 6839), and the rest is not built. Audited on 2026-12-25: GO-NARROWED.** FILES-6a is the gateway (`routes/team_chats/export_files.py`), and FILES-6b is the page. FILES-6c waits for one real zip of an Android phone and one of an iPhone. Each part is dark behind `TEAM_CHATS_FILES_ORGS`, and needs FILES-1a on `main`. FILES-6b also needs FILES-4.
+**FILES-6a is built dark (task 6839). Audited on 2026-12-25: GO-NARROWED.** FILES-6a is the gateway (`routes/team_chats/export_files.py`), and FILES-6b is the page.
+
+**FILES-6b is built dark, in one pull request with two parts (task 6840). Audited on 2026-12-30: GO-NARROWED.** The parts are "the words" and "the zip". No part has run with a zip of a real phone yet.
+
+FILES-6c waits for one real zip of an Android phone and one of an iPhone. Each part is dark behind `TEAM_CHATS_FILES_ORGS`, and needs FILES-1a on `main`. FILES-6b also needs FILES-4.
 
 **The demo.** An admin who reads the group exports it from the phone with "Include media" and picks the zip. The messages come in, and then a line counts the files. A named reader opens a photo of last month in its message, and asks Mira about it.
 
 **Why.** The live number brings only the files from after the switch-on. The old photos and offers of a group are in the export only.
 
-1. **The page opens the zip (6b).** An import holds about 380 MB in the gateway and takes 30 MB at most. A zip with media can be larger. So the page sends the text of the chat first, through the import route of today. Then it sends one request for each file. The gateway never opens a zip with media. The chat in the zip is the only `.txt`, else `_chat.txt`, else the one with the name of the zip. Else the page refuses with `zip_many_chats`, because a person can share a `.txt` file too.
-2. **The reader of the zip (6b).** A zip has 256 MB and 20,000 entries at most, and it is no zip64. `src/lib/zipRead.ts` gains a reader of a `Blob`. It reads the list at the end of the zip, then one entry at a time with `slice`. It never reads the whole zip. It counts the real bytes and stops at 16 MB. `GET /team-chats` tells an admin if the flag is on. Off the flag, the page behaves as today.
+1. **The page opens the zip (6b).** An import holds about 380 MB in the gateway and takes 30 MB at most. A zip with media can be larger. So the page sends the text of the chat first, through the import route of today. Then it sends one request for each file. The gateway never opens a zip with media. The chat in the zip is the only `.txt`, else `_chat.txt`, else the one with the name of the zip. Else the page refuses with `zip_many_chats`, because a person can share a `.txt` file too. The gateway refuses a zip with two `.txt` files. So on the flag, the page always sends the text, and never the zip.
+2. **The reader of the zip (6b).** A zip has 256 MB and 20,000 entries at most, and it is no zip64. `src/lib/zipRead.ts` gains a reader of a `Blob`. It reads the list at the end of the zip, then one entry at a time with `slice`. It never reads the whole zip. It counts the real bytes and stops at the declared size, which is 16 MB at most. It refuses an entry whose packed size is more than its size plus 1/16 and 1,024 bytes, before it reads the data. `GET /team-chats` tells an admin if the flag is on. Off the flag, the page behaves as today.
 3. **The gateway says which files it wants (6a).** On the flag, the answer of an import gains `files` and `files_more`. The caller must also read the group. Else both keys are absent, because the list says which messages the group holds.
    - `files` holds `{message_id, name}` for a stored message of the source `export` with no file. Its key AND its `media_name` equal those of this export.
    - The list comes from the rows of the store. So it never names a forgotten sender, or a message that is too old. For a new group, it is read after the readers are set.
@@ -1377,18 +1400,21 @@ FILES-6 is in §7.15.9.
    - It leaves out a message when the live number holds a stored file or a deleted message of the same minute. Else each photo after the switch-on shows two times, and a deleted photo comes back.
    - It holds 1,000 entries at most, the newest first.
    - The list and the door use one statement. So the door also refuses each message that the list leaves out. An import just wrote the rows, so the statement does not lean on the counts of the planner.
-4. **A key alone never places a file.** The key is the minute, the kind, the caption and a repeat number. That number is not stable. An export can start in the middle of a minute, or a person can delete a photo before it. So 6a changes no message, and it asks for an equal name too. A group that came in without media has no names. Its files wait for 6c, and the page says that they could not be placed.
+4. **A key alone never places a file.** The key is the minute, the kind, the caption and a repeat number. That number is not stable. An export can start in the middle of a minute, or a person can delete a photo before it. So 6a changes no message, and it asks for an equal name too. A group that came in without media has no names, and its files wait for 6c. The answer of an import does not say why a name is absent, so the page cannot count these files alone. Item 7 has the words.
 5. **The door (6a).** `POST /team-chats/{id}/files/{message_id}` takes one file. It asks for `MANAGE`, the flag and `readable`. It checks the message before it reads the body, and the name after it. The body holds the fields `name` and `file`. It ends after 120 seconds. `read_form` takes the cap and the refusal as arguments. The message must be of the source `export`, with the same name and no file. Each other case gives one 404 `no_file`.
 6. **The store (6a).** The steps after the check are the ones of `group_files.take`, and the two paths share one function. The link and the device play no part, because the file comes from a person. This door writes a row for `stored` only, so a later run can bring each other file. The last session is `write_session(turn=False)`. When the lock does not come in 5 seconds, the door deletes the object at once and answers `busy`. Else a few busy uploads stop the sweep at its brake. A put that failed gives its key to the sweep as a drop. One audit row says who brought the file, with no name of it.
-7. **Two files of one name.** A name that two entries of the zip hold brings no file. The page counts them in "could not be placed".
+7. **Two files of one name.** A name that two entries of the zip hold brings no file. The answer of an import names only the files that the gateway wants. A file that is here already looks the same as one with no clear place, one past the keep period and one of a forgotten sender. So the end line says "N other files are here already, or we cannot match them to a message that we keep." A file that the server asked for and then refused has a line of its own, because a flag that went off gives the same refusal.
 8. **What does not come.** A sticker, a contact card, a voice note and a file over 16 MB. The zip holds no view-once message. A name with a path counts by its last part, and nothing is written to a disk.
 9. **The caps.** This door takes 1,000 files a day for each org, apart from the 300 of the live number. With the bytes in Postgres, it stops at 400 MB of the 500 MB. So the live number keeps its room. The codes are `too_large` (413), `org_full` (409) and `daily_cap` (429).
-10. **The places.** The door takes 1 file at a time for each org and 2 in total. The next one waits 10 seconds, and then it gets a 503 `busy`, as in §7.15.6. The page tries again with a longer wait each time, until the person presses Stop. The same zip a second time sends only what is missing.
+10. **The places.** The door takes 1 file at a time for each org and 2 in total. The next one waits 10 seconds, and then it gets a 503 `busy`, as in §7.15.6. The page tries again with a longer wait each time, until the person presses Stop. A file that gets no answer in 8 tries goes aside, and the next one starts. A file that the store refuses 3 times does too. Two such files in a row end the run with the cause. The same zip a second time sends only what is missing.
 11. **The page (6b).** The dialog shows "Files: 12 of 80", and a button "Stop". At the end one line says how many came in and how many did not, with the cause. The dialog closes at any time after the messages are in, and the files that came in stay.
-    - Under a photo of an export, the page shows the caption only, and never the line of the phone.
-    - The steps, the notice of the group and the end line of the tab change with the flag.
-    - The question before a Disconnect says today that the messages stay. On the flag, it also says that the photos and files of the number go, and that the ones of an export stay.
-    - The proxy passes the new POST as an upload, with a cap and words of its own. `chat_parity.py` gets its row.
+    - Under a photo of an export, the page shows the caption only, and never the line of the phone. Built.
+    - The notice of the group changes with the flag (§8). The chat tool `link_whatsapp_group` shows the same notice on its card. Built.
+    - On the flag, the question before a Disconnect also says that the photos and files of the number go, and that the ones of an export stay. It names the copies that a person saved. The question of Unlink says the same for the group. So does the card of `unlink_whatsapp_group`. Both hold a count, and both also show off the flag while files are here (§7.12.9). Built.
+    - `GET /team-chats` gives an admin `files_on`, and each of these words reads it. The list `GET /team-chats/whatsapp/groups` gives it too, so the two chat tools ask no route more. With no answer, they show no card. Built.
+    - The steps of the phone and the end line of the tab "Files" change with the flag. For an admin, the end line says that an export with media can bring in older photos. Built.
+    - The proxy passes the new POST as an upload, with a cap and words of its own. It reads each other POST as JSON text, with a cap of 128 KB. `chat_parity.py` has its row. Built.
+    - During a run, a press beside the dialog or Escape does not close it. Close ends the run. Stop ends it too, and shows the end line. Built.
 12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. An unlink and a Disconnect take the files of the live number only, so a file of an export stays (D275 point 2). When the live number stored a photo first, the export brings no second copy of it. An unlink takes the copy of the live number, and the same zip then brings the file again. A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
 13. **No log line** holds a name of a file, a sender or a key. The audit line alone names the admin, the group and the message.
 
@@ -1398,7 +1424,7 @@ FILES-6 is in §7.15.9.
 
 FILES-6c also reads the documents of an iPhone, and a photo with its caption on the same line. The iPhone writes the name before `<attached: ...>`, as far as we know, and `_classify` then reads a text. Such a fix changes the kind and so the key, and it must not double an old row.
 
-**Done when** (6a: a real database, `tests/unit/test_team_chats_files_export_r8.py`. 6b: `lib/exportFiles.test.ts` and `src/lib/zipRead.test.ts`):
+**Done when** (6a: a real database, `tests/unit/test_team_chats_files_export_r8.py`. 6b: `lib/exportFiles.test.ts` and `src/lib/zipReadBlob.test.ts`):
 
 1. (6a) An export with a photo and a PDF comes in through the real parser and both routes. A reader opens both. A second run of the same zip adds nothing.
 2. (6a) No row comes from a wrong name. A member with no right and an admin who is no reader get none. A message of the live number, of another group or of another org gets none. A message that has a file gets no second one. All these messages give one equal refusal.
@@ -1408,9 +1434,63 @@ FILES-6c also reads the documents of an iPhone, and a photo with its caption on 
 6. (6a) A forgotten sender, an old message and a photo that the live number deleted are not in `files`.
 7. (6a) An export that starts in the middle of a minute places no file on another message. A photo that a person deleted between two exports does not either.
 8. (6a) A forget, `keep_days` and the removal of the group take the file, with its object. An unlink and a Disconnect leave it, and they take the file of the live number.
-9. (6b) A name that comes two times brings no file. A name with `../` finds its last part only.
-10. (6b) A test counts the bytes that the reader takes from a zip of 256 MB. It holds the list and one entry at most. A zip that lies about a size is refused.
-11. (6b) Off the flag, the page behaves as today.
+
+**Done when, FILES-6b, "the words"** (built):
+
+1. `GET /team-chats` gives an admin `files_on: true` on the flag. The key is absent off the flag, and for a member who is no admin (`test_the_list_tells_only_an_admin_that_the_files_are_on`, R8).
+2. On the flag, the notice also says that Metorite keeps the photos and the files. "Add a group" and "Link group" show the same text (`words.test.ts`, `connect.test.ts`).
+3. The card of `link_whatsapp_group` shows the notice of the page, on the flag and off it, also for a new group. With no answer of the list, it shows no card and sends nothing. The requests are the ones of before (`test_the_requests_of_a_write`).
+4. On the flag, the Disconnect question says that the messages stay. The photos and files that the number brought go. The ones from an exported file stay. It also holds `COPIES_STAY` (`connect.test.ts`).
+5. The Unlink question and the card of `unlink_whatsapp_group` say the same for the group, with a count (§7.12.9).
+6. Under a stored file of an export, the page shows the caption only, for the Android line and the iPhone line. A live caption stays whole (`thread.test.ts`).
+7. No new sentence holds a banned word of `words.test.ts`, such as "import" or "reader".
+8. Off the flag and with no file in the store, each answer, card and sentence is equal to the one of before, apart from three wanted changes. They are the tool description of `unlink_whatsapp_group`, its line in the text of the pack, and one failure. When `GET /team-chats` does not answer, a link that joins a history says "Team chats did not answer. Nothing changed. Try again in a minute."
+
+**Done when, FILES-6b, "the zip"** (built).
+
+The reader, in `src/lib/zipReadBlob.test.ts`:
+
+1. A test counts the bytes that the reader takes from a zip of 256 MB. The reader takes the end of the zip, 65,577 bytes at most, and the list. For each entry that it opens, it takes the header and the packed bytes. It takes 0 bytes of a skipped entry, and it holds the list and one entry at most.
+2. The list has a cap of 8 MB and 20,000 entries. A zip over 256 MB, over 20,000 entries or with a longer list is refused before an entry is read.
+3. An entry whose real size is not its declared size does not come back. The reader stops at the declared size, which is 16 MB at most, also for a bomb. An entry with a wrong CRC-32 does not come back. A bad entry does not stop the next one.
+4. The reader refuses a packed size that no packer needs, a place outside the zip, a header with a wrong mark, and an entry that lies over the list. A cut zip and a file that is no zip give `zip_bad`.
+5. A zip64 is refused with words of its own. The page does not say that the file is damaged.
+6. An encrypted chat gives `zip_encrypted`. An encrypted photo is skipped and counted. The reader reads the methods 0 and 8 only.
+7. An entry with a data descriptor reads in full, because the sizes come from the list.
+8. The tests of the Knowledge import and of the Studio upload pass with no change.
+
+The choice of the files and the loop, in `lib/exportFiles.test.ts`:
+
+1. The chat is the only `.txt`, else `_chat.txt`, else the one with the name of the zip, with no " (1)". Else the code is `zip_many_chats`. No `.txt` gives `zip_no_chat`. `__MACOSX/` and `._` names do not count. A text over 25 MiB gives `too_large`, by its real bytes.
+2. A name that comes two times brings no file. A name with `../`, `\` or a folder finds its last part only. The match takes out the direction marks and compares in NFC. A name with no UTF-8 flag is read as UTF-8 first. The request holds the `name` of the answer, and never the one of the zip.
+3. The end line has true words for each count: came in, too large, and not in the zip or not readable. It names the cause that ended the run. One line counts the other files, with the words of item 7. It leaves out a sticker, a contact card and a voice note.
+4. The files go one at a time, the newest first. The next request starts after the answer of the one before.
+5. After a `busy`, the wait is 2 s, then two times as long, and 60 s at most. It ends at a 201 or at Stop. A good answer sets it back to 2 s.
+6. A file whose answer was lost, and whose next try gives `no_file`, counts as "came in".
+7. `org_full` and `daily_cap` end the run. The line says how many came in and what to do.
+8. `store_failed` gets two more tries for one file, and a file with no answer gets 8 tries. The file then goes aside, and the next one starts. Two such files in a row end the run. A file that went aside counts as left, and the end line says how many. 20 `no_file` answers in a row end the run too. No line says that such a file is here.
+9. A lost session, a lost group or a lost right ends the run at once, with its words. A removed group and a group that the person cannot read give one answer, so the words are true for both.
+10. On `files_more`, the line says that more files wait, and to bring the same file again tomorrow. The page does not start again by itself.
+11. A second run of the same zip adds no message, and it sends only the files of the new answer. With an empty list, it sends no file and says that nothing new came.
+12. An answer with no `files` key ends as today. An admin who does not read the group sees one line that says why no photo came. A `.txt` file with no zip sends no file.
+13. A zip that the browser cannot read any more ends the run, with the words to choose it again.
+
+The proxy, the parity and the dialog (`route.test.ts`, `dialog.test.ts`, `teamChats.test.tsx`, `files.test.ts` and `e2e/team-chats.spec.ts`):
+
+1. `POST {id}/files/{message}` goes to the gateway byte for byte, with its boundary. Its cap is 16 MB and 512 KB, by `Content-Length`, before the body is read. Its 413 and its 504 have words of their own.
+2. No other POST of three or four parts is an upload. A Stop also stops the call to the gateway, for this POST only. The proxy sends the POST one time.
+3. The new POST has its row in `chat_parity.py` and in `tests/unit/test_chat_parity.py`, with the reason `file-upload`.
+4. On the flag, a zip sends the text first, and then the files. After the date question, the text goes again and no file goes twice.
+5. The dialog shows "Files: 12 of 80" and "Stop", with the notice in view for a new group. A screen reader hears the start, each quarter at most and the end, and not each file.
+6. Stop ends the run in one second, also during a wait. The end line shows what came in, and those files stay.
+7. A closed dialog, a move to another page and a closed tab end the run. No request starts after them, also when the person leaves while the zip opens or during the import. The words say to keep the window open. The same zip then brings the rest.
+8. When a file came in, the open group reads its messages and its tab "Files" again, one time.
+9. On the flag, a zip of 256 MB and a `.txt` of 30 MB pass `refuseFile`. The steps say "Include media". The share sheet follows the same rule.
+10. On the flag, the tab "Files" ends with a new line for an admin. It says that an export with media can bring older photos. A member sees the line of today. This point moved here from "the words", because the page cannot open such a zip before.
+11. Off the flag, the zip goes whole, the limit is 30 MB, and each text is equal to the one of today. The present e2e tests pass with no change.
+12. At 390 px, the count, Stop, the end line and the notice show with no sideways scroll. A person can reach each button.
+13. No name of a file is in a URL, a log, a store or an error report.
+14. The captures are light, compact, a changed accent and 390 px, on the flag. The states are the steps, a run, a wait, a Stop and an end with causes.
 
 ## 8. The page and the Shell manifest (R9)
 
@@ -1432,6 +1512,8 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 A web address in a message is a link (`lib/links.ts`). It must start with `http://` or `https://`, hold only plain ASCII, and have no user or password. It opens in a new tab with `noopener noreferrer nofollow`. A link shows its real address. The marks `. , ) ! ?` at its end stay outside it.
 
 **The notice.** "Our AI, Mira, reads this group for the company. These people can look it up: (the names). Ask (the admin) if you have a question."
+
+On `TEAM_CHATS_FILES_ORGS` (FILES-6b, §7.15.9): "Our AI, Mira, reads this group for the company. We keep the messages, the photos and the files. These people can look them up: (the names). Ask (the admin) if you have a question." A copy is in `whatsapp_group_tools.py`, and `test_the_notice_is_the_one_of_the_page` keeps the two equal.
 
 ---
 
@@ -1459,7 +1541,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - The flip of `WHATSAPP_TEAM_NUMBER_ORGS` (D286, §7.12.8), and the first live direct message of a company number.
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
-- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device, one file of 16 MB and one answer of Mira (FO-71b) at the same time. Nobody measured a connected device yet.
+- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files, and on the flag it does (§8). The flip asks one question: is this notice right, and must a linked group get it again? The recommendation is yes to both. Before the flip, read `VmHWM` of the link service with a paired device, one file of 16 MB and one answer of Mira (FO-71b) at the same time. Nobody measured a connected device yet.
 - The flip of `TEAM_CHATS_DAY_PUSH_ORGS` (TC-9d, §7.13.5), after the owner sees the push on a phone.
 - The build flag `NEXT_PUBLIC_TEAM_CHATS_SHARE` (TC-L7, §7.14), after one test on a real Android phone. The test is: "Export chat", "Without media", the app in the sheet, and the dialog with the file.
 

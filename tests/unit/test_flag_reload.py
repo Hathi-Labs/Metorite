@@ -335,6 +335,7 @@ _READERS = {
     "CRM_PLACES_ORGS": ("gateway.routes.crm.flags", "places_allowed"),
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
+    "CRM_QUOTES_ORGS": ("gateway.routes.crm.flags", "quotes_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
     "CRM_RULE_FIELDS_ORGS": ("gateway.routes.crm.flags", "rule_fields_allowed"),
     "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
@@ -371,6 +372,7 @@ _READERS = {
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "FORGE_PLACES_ORGS": ("gateway.routes.projects.forge_checks", "places_allowed"),
+    "FORGE_READY_ORGS": ("gateway.routes.projects.forge_checks", "forge_ready_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
@@ -393,6 +395,7 @@ _READERS = {
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PLAIN_FLOW_ORGS": ("gateway.routes.projects.flags", "plain_flow_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
+    "PROJECTS_PLAN_VIEW_ORGS": ("gateway.routes.projects.flags", "plan_view_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
     "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
@@ -489,9 +492,12 @@ _NEEDS = {
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_APP_LINKS_ORGS": ("CRM_MERGE_ORGS", "CRM_RECYCLE_BIN_ORGS"),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    # A line of a quote takes its price from the Products of the CRM.
+    "CRM_QUOTES_ORGS": ("CRM_PRICES_ORGS", "CRM_PRODUCTS_ORGS"),
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
     ),
+    "FORGE_READY_ORGS": ("FORGE_ORGS",),
     "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
     "STUDIO_SEARCH_DEFAULT_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_SEARCH_ORGS"),
     "STUDIO_SEARCH_MEANING_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_ORGS", "STUDIO_SEARCH_ORGS"),
@@ -1178,6 +1184,20 @@ def test_ai_accounting_tier_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert fr.reload_flags().applied == ("AI_ACCOUNTING_TIER_ORGS",)
     assert accounting_tier_on("ACME ")
     assert not accounting_tier_on("globex")
+
+
+def test_connector_health_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7239: the count of connector answers opens and closes with a reload."""
+    from acb_common import connector_health
+
+    assert fr.reloadable("CONNECTOR_HEALTH_ORGS")
+    monkeypatch.setenv("CONNECTOR_HEALTH_ORGS", "")
+    get_settings.cache_clear()
+    assert not connector_health.enabled("acme")
+    env(**{**_START, "CONNECTOR_HEALTH_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CONNECTOR_HEALTH_ORGS",)
+    assert connector_health.enabled("acme")
+    assert not connector_health.enabled("other")
 
 
 def test_connector_answer_rules_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

@@ -1402,7 +1402,32 @@ async def _studio_app_rows(user: UserContext) -> tuple[list[Item], bool]:
             detail=f"{name}, version {version}. Asked by {_who(row.get('requested_by'))}.",
             href=f"{STUDIO_HREF}?pkg={row.get('package_id')}&v={version}", at=row.get("requested_at"),
         ))
-    return out, bool(answer.get("truncated"))
+    out += _studio_account_rows(answer, me)
+    return out, bool(answer.get("truncated") or answer.get("accounts_truncated"))
+
+
+def _studio_account_rows(answer: dict[str, Any], me: str) -> list[Item]:
+    """CONN-2 (task 7421). One row for each approved app whose connection waits
+    for an approval: a new account, or one that was connected again. An account
+    that is not connected gives no row, because an approval cannot end it."""
+    out = []
+    for row in answer.get("account_approvals") or []:
+        if _same_person(row.get("owner_email"), me) or _same_person(row.get("published_by"), me):
+            continue
+        names = [str(a.get("label")) for a in row.get("accounts") or []
+                 if a.get("state") in ("new", "changed")]
+        if not names:
+            continue
+        name = str(row.get("name") or "").strip() or "An app"
+        version = row.get("version")
+        out.append(_item(
+            id=f"studio-account:{row.get('package_id')}:{version}", app="studio",
+            kind="approval", title="A connection of an app waits for your approval",
+            detail=f"{name}, version {version}. Uses {', '.join(names)}.",
+            href=f"{STUDIO_HREF}?pkg={row.get('package_id')}&v={version}",
+            at=row.get("published_at"),
+        ))
+    return out
 
 
 async def _studio_skill_rows(user: UserContext) -> tuple[list[Item], bool]:
@@ -2051,7 +2076,7 @@ async def _whatsapp_invite(user: UserContext) -> Found:
     from gateway.routes.whatsapp_channel import team
 
     org = str(getattr(user, "organization_id", None) or "")
-    if not wa_flags.team_invite_on(org) or not team.link_open(org):
+    if not wa_flags.team_invite_on(org) or not await team.link_open(org):
         raise SourceAbsent("WHATSAPP_TEAM_INVITE_ORGS does not hold the org, "
                            "or a member cannot link yet")
     me = str(getattr(user, "email", None) or "").strip()

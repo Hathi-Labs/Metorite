@@ -434,9 +434,9 @@ async def test_a_stop_binds_the_org_of_its_number_only(wa: Any) -> None:
 
 async def test_the_page_of_the_member_gives_the_number_of_the_company(wa: Any) -> None:
     async with _live(wa):
-        assert await link._number(wa.a) == "15550000001"
+        assert await link.number_of(wa.a) == "15550000001"
         _device(wa, wa.a, DEV_A, on=False)
-        assert await link._number(wa.a) == link.flags.display_number()
+        assert await link.number_of(wa.a) == link.flags.display_number()
 
 
 async def test_start_and_stop(wa: Any) -> None:
@@ -599,6 +599,27 @@ def test_the_unique_rules_of_the_links(wa: Any) -> None:
     with pytest.raises(IntegrityError):
         add(wa.b, two, device=DEV_B, lid=lid)  # one person, one link
     add(wa.a, two, device=DEV_A, lid=lid)
+
+
+async def test_the_yes_of_the_app_goes_to_the_link_that_reach_sends_to(
+    wa: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member holds an old phone with the bot and a newer one with the company."""
+    from gateway.reach import consent, whatsapp
+
+    old, new = _phone(), _phone()
+    for phone, device, age in ((old, None, 2), (new, DEV_A, 1)):
+        _run_admin(wa.p, "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
+                         "status, is_current, linked_at, device_jid) VALUES (CAST(:o AS uuid), :e, "
+                         ":w, 'active', true, now() - make_interval(days => :n), :d)",
+                   o=wa.a, e=wa.asha, w=phone, d=device, n=age)
+    async with _live(wa):
+        for org_list, phone in (("", old), (f"{wa.a},{wa.b}", new)):
+            monkeypatch.setattr(get_settings(), "whatsapp_team_number_orgs", org_list)
+            assert await whatsapp.linked_phone(wa.a, wa.asha) == phone
+            assert await consent.consented(wa.a, wa.asha, phone) is False
+            assert (await consent.member_says(wa.a, wa.asha, True)).yes is True
+            assert await consent.consented(wa.a, wa.asha, phone) is True
 
 
 # ── A request waits for the number (review, finding 3) ──────────────────────

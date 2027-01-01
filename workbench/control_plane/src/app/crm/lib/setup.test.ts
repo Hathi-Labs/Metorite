@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { firstOpen, type ConnectionInfo } from "./connect";
-import { connectionLabel, countLines, countRows, hubNote, hubState, modeLabel } from "./setup";
+import { connectionLabel, COUNT_LABELS, countLines, countNoun, countRows, hubNote, hubState, modeLabel } from "./setup";
 
 const conn = (status: string): ConnectionInfo =>
   ({ connected: status === "connected", status, mode: "mirror" }) as ConnectionInfo;
@@ -38,6 +38,22 @@ describe("the setup hub's words", () => {
       ["activities", 0],
       ["module_records", 0],
     ]);
+  });
+
+  it("shows the quotes after the deals, and only when there is one", () => {
+    const lines = countLines({ deals: 3, quotes: 2 });
+    expect(lines).toHaveLength(7);
+    expect(lines[4]).toEqual({ key: "quotes", label: "Quotes", count: 2 });
+    expect(countLines({ deals: 3, quotes: 0 })).toEqual(countLines({ deals: 3 }));
+  });
+
+  it("has a word for one of each kind", () => {
+    const counts = Object.fromEntries([...COUNT_LABELS.map(([key]) => key), "quotes"].map((key) => [key, 1]));
+    expect(countLines(counts).map(countNoun)).toEqual([
+      "lead", "contact", "company", "deal", "quote", "activity", "other Zoho record",
+    ]);
+    expect(countLines({ quotes: 2 }).map(countNoun)[4]).toBe("quotes");
+    expect(countLines({}).map(countNoun)[0]).toBe("leads");
   });
 
   it("lands on the first-open choice once the start over leaves no mode", () => {

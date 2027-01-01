@@ -52,6 +52,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
+from acb_skills import studio_child
 from gateway.studio import packages_store as store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -269,14 +270,14 @@ def test_files_never_change(world) -> None:
 
 
 def test_the_check_holds_size_and_shape(world) -> None:
-    """Done when 2. An object of 262,145 bytes fails the CHECK, and an
-    object of 262,144 bytes passes. A JSON array, a string and a number fail.
+    """Done when 2. An object of 5,242,881 bytes fails the CHECK, and an
+    object of 5,242,880 bytes passes (STU-CAP-1). A JSON array, a string and a number fail.
     A hash that is not 64 lowercase hex digits fails. Files with no hash
     fail, and a hash with no files fails (the NULL rule of this slice)."""
     a = world.p.org_a
     good = _sha(FILES_ONE)
     limit = store.MAX_FILES_BYTES
-    assert limit == 262144
+    assert limit == 5242880
 
     async def go() -> dict[str, Any]:
         pkg = await _create(a)
@@ -315,10 +316,12 @@ def test_the_check_holds_size_and_shape(world) -> None:
     assert out["at_limit"] == 1 and out["size"] == limit
 
 
-def test_the_store_limit_is_the_limit_of_the_check(world) -> None:
+def test_the_store_limit_is_the_limit_of_the_check(world, monkeypatch) -> None:
     """The store counts the bytes as the CHECK does: files of exactly
     :data:`MAX_FILES_BYTES` bytes publish, and one byte more is refused
     before any statement."""
+    # The test calls the store in a session of its own, so the check runs here (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     a = world.p.org_a
     limit = store.MAX_FILES_BYTES
     # {"main.py": "x..x"} is 15 bytes and the run of x.

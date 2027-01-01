@@ -59,7 +59,6 @@ from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email.automation.drafting import (
     FORMATTING_TEXT_ONLY,
     DraftReplyRequest,
-    _store_ai_draft,
     _upsert_reply_draft,
     chat_draft_record,
     draft_reply_smart,
@@ -69,9 +68,10 @@ from gateway.routes.email.automation.drafting import (
 from gateway.routes.email.automation.identity import resolve_self
 from gateway.routes.email.core import (
     _log,
+    _provider_for_message,
     _tenant_session,
-    provider_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
@@ -408,22 +408,32 @@ async def _reply_row(db: Any, message_id: str, owner: str) -> Any:
     return row
 
 
-async def _read_reply_to(db: Any, owner: str, row: Any) -> list[str]:
+async def _reply_to_mailbox(db: Any, owner: str, row: Any) -> tuple[Any, ...] | None:
+    """The mailbox of the mail, for :func:`_read_reply_to`. It calls no
+    provider. A mailbox that does not load gives None."""
+    try:
+        return await _provider_for_message(db, str(row.id), owner)
+    except Exception as exc:  # the class only
+        _log.warning("email.reply_card_reply_to_failed", error=type(exc).__name__)
+        return None
+
+
+async def _read_reply_to(mailbox: tuple[Any, ...] | None, row: Any) -> list[str]:
     """The Reply-To of the mail, from its provider. A fault names none, so
     the reply goes to the sender, as before this card existed. The act route
-    reads it again, and refuses when the answer changed.
+    reads it again, and refuses when the answer changed. It runs with NO
+    session open (EM-T4a-4 slice 4c-1).
 
     The stored folder and Message-ID go with the read: an IMAP UID is unique
     in one folder only, so the provider checks that the message it read is
     this one (review of #1191). IMAP keeps the Message-ID as the thread id."""
+    if mailbox is None:
+        return []
+    provider, provider_message_id, account_id, store = mailbox
     try:
-        async with provider_session(
-            db, owner, message_id=str(row.id), require_auth=False,
-        ) as sess:
-            if not sess.authed:
-                return []
-            return list(await sess.provider.get_reply_to(
-                sess.provider_message_id, folder=getattr(row, "folder", None),
+        async with signed_in_provider(provider, store, account_id):
+            return list(await provider.get_reply_to(
+                provider_message_id, folder=getattr(row, "folder", None),
                 message_id=(getattr(row, "internet_message_id", None)
                             or getattr(row, "thread_id", None))))
     except Exception as exc:  # noqa: BLE001 - the class only
@@ -506,7 +516,8 @@ async def _load_mail(message_id: str, owner: str) -> _Mail:
         # WS-17 SG-2 (D-EM-66): the signature of a reply. While reply_mode is
         # `full`, the default, it is the bytes of before.
         signature = await resolve_signature(db, str(row.account_id), "reply")
-        reply_to = await _read_reply_to(db, owner, row)
+        mailbox = await _reply_to_mailbox(db, owner, row)
+    reply_to = await _read_reply_to(mailbox, row)
     return _Mail(row, me, reply_to, signature)
 
 
@@ -1692,25 +1703,19 @@ async def _write_draft(
     part of ``markdown_mail.mail_bodies``, the same string. A plain text
     does not change."""
     body = draft_text(body)[0]
-    async with _tenant_session() as db:
-        async with provider_session(db, owner, account_id=mail.account_id) as sess:
-            wrote = await _upsert_reply_draft(
-                db, sess.provider, mail.account_id, thread_id=mail.thread_id,
-                reply_to_provider_id=mail.provider_message_id,
-                owner_email=mail.address, to=to, cc=cc, subject=subject,
-                # Item 9 (owner, 2026-10-24): the draft names exactly the
-                # people that the card starts ticked. The card carries the Cc
-                # of the thread's draft as added people, so no Cc is lost.
-                body=body, exact_to=True, prior=prior, exact_cc=True,
-                # §21.15: a card with a Bcc writes the ticked Bcc. A card with
-                # none keeps the Bcc of the draft, as before.
-                **({"bcc": bcc, "exact_bcc": True} if bcc is not None else {}),
-            )
-            if progress is not None:
-                progress["provider"] = True
-        if chat_wrote and mail.thread_id:
-            await _store_ai_draft(db, mail.account_id, mail.thread_id, body,
-                                  commit=False)
+    wrote = await _upsert_reply_draft(
+        owner, mail.account_id, thread_id=mail.thread_id,
+        reply_to_provider_id=mail.provider_message_id,
+        owner_email=mail.address, to=to, cc=cc, subject=subject,
+        # Item 9 (owner, 2026-10-24): the draft names exactly the
+        # people that the card starts ticked. The card carries the Cc
+        # of the thread's draft as added people, so no Cc is lost.
+        body=body, exact_to=True, prior=prior, exact_cc=True,
+        record=body if chat_wrote else None, progress=progress,
+        # §21.15: a card with a Bcc writes the ticked Bcc. A card with
+        # none keeps the Bcc of the draft, as before.
+        **({"bcc": bcc, "exact_bcc": True} if bcc is not None else {}),
+    )
     return wrote.local_id, wrote.kept_draft
 
 
@@ -1806,11 +1811,11 @@ async def reply_card_discard(
     text that Metorite wrote. A draft that the member edited stays, and so
     does each other draft of the thread. It sends nothing."""
     owner = user.email or "anonymous"
-    mail = await _load_mail(req.message_id, owner)
+    # Only the row: a Discard needs no Reply-To, so it makes no read for one.
+    async with _tenant_session() as db:
+        mail = await _reply_row(db, req.message_id, owner)
     if not mail.thread_id:
         return {"ok": True, "trashed": False}
-    async with (_tenant_session() as db,
-                provider_session(db, owner, account_id=mail.account_id) as sess):
-        gone = await trash_chat_draft(
-            db, sess.provider, mail.account_id, mail.thread_id, req.draft_id)
+    gone = await trash_chat_draft(
+        owner, str(mail.account_id), mail.thread_id, req.draft_id)
     return {"ok": True, "trashed": gone}

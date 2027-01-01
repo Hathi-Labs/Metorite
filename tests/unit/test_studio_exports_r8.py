@@ -1454,6 +1454,53 @@ def test_r8_the_answer_to_the_viewer_names_nothing_of_a(copies) -> None:
         assert secret not in text
 
 
+def test_r8_the_role_check_says_for_each_person_what_the_door_says(copies) -> None:
+    """SHARE-1c-3a. Ana and Cat get the same role on one card. Ana holds an older version of A,
+    and Cat holds none. So ``core`` is true for Ana only, and the top ``core`` knows no person.
+    The upgrade of A opens the app for Ana, and it moves the hash. A team and everyone have no
+    ``core``. Mutation: the row takes the ``core`` of ``role_facts``."""
+    from gateway.routes.studio import packages
+
+    from tests.unit.test_studio_package_viewer_r8 import _Request
+
+    w = copies
+
+    async def route(name: str, body: dict[str, Any]) -> dict[str, Any]:
+        token = bind_tenant(w.a)
+        try:
+            return await getattr(packages, name)(
+                w.solo, request=_Request(body), user=_user(w.a, BEN, PUBLISHER))
+        finally:
+            release_tenant(token)
+
+    async def check(*people: str) -> dict[str, Any]:
+        got = await route("check_install_roles", {
+            "scope": "private", "act": "give", "role": "+editor", "people": list(people)})
+        assert w.stock not in json.dumps(got)
+        return got
+
+    async def go() -> list[Any]:
+        w.solo = await _app(w, BEN, _keeper(_mid(), (w.stock, "item")), scope=None)
+        await _mark(w, install=False)
+        await route("share_package", {"people": [ANA, CAT]})
+        first = await check(ANA, CAT)
+        await route("set_install_roles", {"scope": "private", "role_map": first["role_map"],
+                                          "based_on": first["map_hash"]})
+        doors = [await _save(w, ANA, w.solo), await _save(w, CAT, w.solo)]
+        wide, old = await check(OPS, "org"), await check(ANA, CAT)
+        await _install(w, OWEN, w.stock)
+        return [first, wide, old, await check(ANA, CAT), doors, await _save(w, ANA, w.solo)]
+
+    first, wide, old, new, doors, after = _run(w, go)
+    assert {p["subject"]: p["core"] for p in first["people"]} == {ANA_LOW: True, CAT: False}
+    assert first["core"] is False and all(p["in_scope"] for p in first["people"])
+    assert doors == [READ_ONLY, SAVED]
+    assert [p["core"] for p in wide["people"]] == [None, None]
+    assert {p["subject"]: p["core"] for p in new["people"]} == {ANA_LOW: False, CAT: False}
+    assert new["map_hash"] == old["map_hash"] and new["roles_hash"] != old["roles_hash"]
+    assert after == SAVED
+
+
 def test_r8_the_share_check_and_the_role_facts_say_what_the_door_says(copies, monkeypatch) -> None:
     """The card of a share says that a person saves, for each person apart: Ana holds an older
     version of A, and Cat holds none. The facts of the roles name no person, so the live version

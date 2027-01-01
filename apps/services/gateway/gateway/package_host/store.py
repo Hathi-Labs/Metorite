@@ -79,7 +79,9 @@ setter and the consent, for the consent screen and the Studio needs row.
 **The roles of an install (WS-STU SHARE-1a, task 6550).** :func:`set_role_map`
 writes ``role_map`` of one install under the org lock, and answers the counts
 of the old map. :func:`read_role_map` reads it with no lock. Each one answers
-the ``map_hash`` that a save sends back as *based_on* (SHARE-1g-1). NULL gives no
+the ``map_hash`` that a save sends back as *based_on* (SHARE-1g-1).
+:func:`checked_role_map` gives the map that a save would store, or its refusal, with
+no lock and no write (SHARE-1c-3a). NULL gives no
 role. A key is a role that the INSTALLED version declares, or the reserved
 role ``+editor``. A subject passes ``normalize_grant_subject`` (D12), and a
 group must exist in the bound org (``org_groups``, the group list of the grant
@@ -177,8 +179,9 @@ because the holder can be the private install of another member.
 
 **The groups.** A member of a group is an ACTIVE member. That is the rule of
 the one group query, ``routes/projects/core._MY_GROUPS_SQL``. The store
-reuses that query, and adds the bound org. The remove route keeps the rows
-of ``org_group_member`` of a removed member (``remove_member_rows`` of
+reuses that query, and adds the bound org. With
+``MEMBER_RETURN_MIRROR_ENABLED`` off, the remove route keeps the rows of
+``org_group_member`` of a removed member (``remove_member_rows`` of
 ``routes/admin/members.py``). So the store counts that member in no group,
 as each other reader does.
 
@@ -240,7 +243,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cache
@@ -2492,6 +2495,56 @@ async def _check_map_people(db: Any, raw: Any, role_map: Mapping[str, tuple[str,
             "organization. Remove that person, then save again.", role=role, position=place)
 
 
+def refuse_unknown_roles(version: int | None, roles: Sequence[str], named: Iterable[str]) -> None:
+    """Refuse a role map that names *named* on an install at *version* with *roles*:
+    ``no_version`` for a draft install, and ``unknown_role``. Pure. No role passes."""
+    asked = sorted(named)
+    if asked and version is None:
+        raise RoleMapRefused("no_version", "This install runs no published version, so it "
+                             "takes no roles.")
+    for place, role in enumerate(asked, start=1):
+        if role not in roles:
+            raise RoleMapRefused(
+                "unknown_role", f"Role {place} of the map is no role of the installed version. "
+                f"Use one of: {', '.join(roles)}.")
+
+
+async def _passed_map(db: Any, row: Sequence[Any], before: RoleMap, role_map: Any,
+                      based_on: str | None) -> dict[str, tuple[str, ...]]:
+    """*role_map* in its stored form, after each refusal of a save (SHARE-1c-3a). The
+    save calls it under its locks, and :func:`checked_role_map` with no lock. *row* is
+    the row of :data:`_ROLE_MAP_SQL`, and *before* is its map. It writes nothing. The
+    docstring of :func:`set_role_map` holds the refusals and their order."""
+    if based_on is not None and based_on != before.map_hash:
+        raise RolesChanged(
+            "roles_changed", "The roles of this app changed after you read them, so nothing was "
+            "saved. Read them again, then save.")
+    clean = clean_role_map(role_map)
+    refuse_unknown_roles(before.version, before.roles, clean)
+    if clean and row[3] == "group" and not await group_exists(db, group=str(row[4])):
+        raise RoleMapRefused(
+            "unknown_group", "The group of this install is gone, so it takes no roles. "
+            "Install the app for a group that your organization has.")
+    await _check_map_groups(db, role_map, clean)
+    await _check_map_people(db, role_map, clean)
+    return clean
+
+
+async def checked_role_map(db: Any, *, install_id: str, role_map: Any,
+                           based_on: str) -> RoleMap:
+    """The map that :func:`set_role_map` would store, or its refusal (SHARE-1c-3a).
+
+    A plain read: no lock and no write, so the save runs each refusal again. *based_on*
+    is the ``map_hash`` that the caller read in this session. The answer holds the hash
+    of the NEW map, so a save never sends it."""
+    install = _install_id(install_id)
+    row = (await db.execute(text(_ROLE_MAP_SQL), {"install": install})).first()
+    if row is None:
+        raise InstallNotFound("install_not_found", "No install has this id.")
+    before = _role_map(install, row, _stored_map(row[0]))
+    return _role_map(install, row, await _passed_map(db, row, before, role_map, based_on))
+
+
 async def set_role_map(db: Any, *, install_id: str, role_map: Any,
                        based_on: str | None = None) -> tuple[RoleMap, dict[str, int]]:
     """Set the role map of the install *install_id*, and answer the new map and
@@ -2516,26 +2569,7 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any,
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
     before = _role_map(install, row, _stored_map(row[0]))
-    if based_on is not None and based_on != before.map_hash:
-        raise RolesChanged(
-            "roles_changed", "The roles of this app changed after you read them, so nothing was "
-            "saved. Read them again, then save.")
-    clean = clean_role_map(role_map)
-    roles = before.roles
-    if clean and row[1] is None:
-        raise RoleMapRefused("no_version", "This install runs no published version, so it "
-                             "takes no roles.")
-    for place, role in enumerate(sorted(clean), start=1):
-        if role not in roles:
-            raise RoleMapRefused(
-                "unknown_role", f"Role {place} of the map is no role of the installed version. "
-                f"Use one of: {', '.join(roles)}.")
-    if clean and row[3] == "group" and not await group_exists(db, group=str(row[4])):
-        raise RoleMapRefused(
-            "unknown_group", "The group of this install is gone, so it takes no roles. "
-            "Install the app for a group that your organization has.")
-    await _check_map_groups(db, role_map, clean)
-    await _check_map_people(db, role_map, clean)
+    clean = await _passed_map(db, row, before, role_map, based_on)
     await db.execute(text(_SET_ROLE_MAP_SQL), {
         "install": install,
         "map": json.dumps({r: list(s) for r, s in clean.items()}) if clean else None})

@@ -339,6 +339,9 @@ describe("the Starting state", () => {
   it("gives a place that starts when opened no clock", () => {
     const editor = place({ name: "VS Code on Ingenuity", starts: "when_open" });
     expect(startingView({ created_at: made }, editor, "x", at(9999), "p1").kind).toBe("waits");
+    // An agent took it (task 7383): no person and no clock is left to wait for.
+    expect(startingView({ created_at: made, agent_has_it: true }, editor, "x", at(9999), "p1").kind).toBe("taken");
+    expect(startingView({ created_at: made, agent_has_it: true }, place(), "x", at(9999), "p1").kind).toBe("taken");
   });
 
   // Mutation caught: the wait has another length than the one of the server, or no end.
@@ -383,6 +386,9 @@ describe("the Starting state", () => {
     expect(cut).toHaveLength(MAX_INSTRUCTION);
     expect(cut).toMatch(/^My answer: Fast\nQuestion: q+$/);
     expect(await long("How?", "a".repeat(MAX_INSTRUCTION))).toBe("a".repeat(MAX_INSTRUCTION));
+    // The fixed text of Resume is no words of the person (READY-4).
+    expect(await wordsToSend([act(1, { body: "Resume this work", resume: true })], read)).toBe("");
+    expect(await wordsToSend([act(1, { body: "Resume this work", resume: true }), act(2, { body: "Do it" })], read)).toBe("Do it");
     // A server prompt that names no session gives no words at all.
     expect(await wordsToSend([act(1, { body: "Go on", system: true })], read)).toBe("");
     expect(await wordsToSend([act(1, { body: HANDOFF_MARKER })], read)).toBe("");

@@ -52,7 +52,8 @@ export function noteStop(dir, bgId, ok) {
   try { writeJson(stopsFile(dir), failedStops(dir) + 1); } catch { /* disk */ }
 }
 
-const claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.claude');
+/** The folder where Claude Code keeps its settings and its sign-in. */
+export const claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.claude');
 
 /** The id in the line `backgrounded · <id> · <name>`, or null. @param {string} text */
 export function bgIdOf(text) {

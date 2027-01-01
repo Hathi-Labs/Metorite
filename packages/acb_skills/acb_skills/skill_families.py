@@ -1032,7 +1032,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Projects cycles",
         "summary": (
             "The cycles (sprints) of a project: list them, read one, plan one, "
-            "add or remove tasks, then start or close it."
+            "add or remove tasks, then start or close it, and read the "
+            "history of a project."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the cycles "
@@ -1040,7 +1041,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "a cycle or a sprint. The pack holds the tools to list the "
             "cycles of a project and to read one with its tasks. It also "
             "holds the tools to plan a cycle, to add tasks to it or take "
-            "them out, to start it and to close it. Each change asks the "
+            "them out, to start it and to close it. It also reads who "
+            "changed a project. Each change asks the "
             "member first. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
         ),
@@ -1050,6 +1052,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "cycle_detail",
             "list_cycles",
             "plan_cycle",
+            # LOG-1: the other Projects packs are full. One tool more in them
+            # takes a pack away from a member's turn.
+            "project_history",
             "start_cycle",
         ),
         "owner": "projects-assistant",
@@ -1886,7 +1891,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "to load when a turn asks about the agents of the organization. Each tool "
             "calls the routes as the member. The tools change the skills, the display "
             "name and the avatar of an agent, and register, pull or remove an agent, each "
-            "on one card. They reject, clear for a new try, delete or dismiss a row of "
+            "on one card. One tool sets a machine aside, on one card. They reject, clear for a new try, delete or dismiss a row of "
             "the self-mutation queue, each on one card. No tool approves a commit or reads "
             "a diff. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
@@ -1902,6 +1907,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",
+            "agent_registry_set_machine_in_use",
             "agent_registry_register",
             "agent_registry_pull",
             "agent_registry_remove",
@@ -2003,6 +2009,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_change_price",
             "crm_list_prices",
             "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX 10g-4 (task 7297): the two tools of the quotes of a deal. A dark pack, as
+    # ``crm-prices`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_QUOTES_ORGS, CRM_PRICES_ORGS
+    # and CRM_PRODUCTS_ORGS that already has ``crm-records``.
+    "crm-quotes": {
+        "label": "CRM quotes",
+        "summary": "See if a deal has a quote, and make a draft quote for it.",
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the quotes of a deal. One "
+            "reads them. One makes a draft from products and quantities, with the "
+            "prices of the CRM, and it asks the member first. A run loads a pack only "
+            "where tool packs are on, and this one only for a company on the quotes "
+            "switch."
+        ),
+        "tools": (
+            "crm_deal_quotes",
+            "crm_make_quote",
         ),
         "owner": "crm-assistant",
         "core": False,

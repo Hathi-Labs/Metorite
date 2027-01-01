@@ -1,0 +1,1299 @@
+/**
+ * The quotes of a deal, live (CRX 10g-2, task 7295). The real hook, the real store and the real
+ * controls run on the small DOM, with a scripted gateway. All the values here are invented.
+ *
+ * Mutations, run by hand: draw `sumText` with no "Was" on a dirty form, and "old sums do not look
+ * current" fails. Drop `holdQuote`, and "asks before the record closes" fails.
+ */
+import { MiniElement, MiniEvent, miniDocument } from "@/lib/testing/miniDom";
+
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { act as reactAct, createElement, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import ts from "typescript";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com" } }) }));
+interface Shown { key?: string; variant?: string; title: string; action?: { label: string; onClick: () => void } }
+let toasts: Map<string, Shown>;
+const toastApi = {
+  show: (t: Shown) => { toasts.set(t.key ?? t.title, t); return ""; },
+  dismiss: (key: string) => { toasts.delete(key); },
+};
+vi.mock("@/components/ui/Toast", async (real) => ({ ...(await real<object>()), useToast: () => toastApi }));
+// Base UI's dialog asks the DOM for more than the small one has. The words and the press stay.
+vi.mock("@/components/ui/ConfirmDialog", () => ({
+  default: (p: { open: boolean; title: string; subject: string; body: string; confirmLabel: string; onConfirm: () => void }) =>
+    p.open
+      ? createElement("div", null, p.title, p.subject, p.body, createElement("button", { onClick: p.onConfirm }, p.confirmLabel))
+      : null,
+}));
+
+vi.mock("./RecordPlaceMap", () => ({ default: () => null }));
+const files = vi.hoisted(() => [] as string[]);
+vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: (_: Blob, name: string) => files.push(name) }));
+import { UndoProvider } from "@/components/UndoProvider";
+import { leaveAccount, mayLeaveAccount, onAccountAsk, resetAccountLeft, stayInAccount } from "@/lib/accountLeave";
+import { invalidate } from "@/lib/dataCache";
+import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
+import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
+import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
+import { useQuotesFlag } from "../lib/useCrmMode";
+import { CONNECTION_DROPPED } from "@/lib/failureWords";
+import type { RecordTab } from "../lib/urlState";
+import { fieldNow, keepField, partOf } from "../lib/quotePlace";
+import { useDealQuotes } from "../lib/useDealQuotes";
+import QuoteEditor from "./QuoteEditor";
+import RecordQuotes from "./RecordQuotes";
+import RecordSheet from "./RecordSheet";
+import RecordTags from "./RecordTags";
+
+const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
+const LINE = {
+  id: "a", kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS",
+  qty: "3", price: "1250.50", price_day: "2027-03-10", discount_bp: 750, amount: "3470.14", needs_price: false,
+};
+const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
+const quote = (more: Partial<Quote> = {}): Quote => ({
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, state: "priced",
+  subtotal: "3470.14", item_count: 1, updated_by: "asha@example.com", updated_at: "2027-03-10T10:00:00+00:00",
+  bill_to: NONE, ship_to: NONE, lines: [LINE, NOTE], ...more,
+});
+const NEEDS = quote({ state: "needs_price", subtotal: null, lines: [{ ...LINE, price: null, price_day: null, amount: null, needs_price: true }] });
+
+// A busy box draws the card slowly. A test that hangs still ends.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
+
+/** The number of the test that runs. A test that ran out of time goes on, in the page of the next one. */
+let turn = 0;
+/** The `act` that runs. The cleanup waits for it, because two of them break React. */
+let running: Promise<void> = Promise.resolve();
+/** `act` of React. A test that ran out of time stops here for good, so it presses nothing in the next test. */
+async function act(work: () => Promise<unknown>) {
+  const mine = turn;
+  const run = (async () => { await reactAct(async () => { await work(); }); })();
+  running = run.catch(() => {});
+  await run;
+  if (turn !== mine) await new Promise(() => {});
+}
+
+type Reply = { status: number; body: unknown } | Error;
+let root: Root | undefined;
+let list: Quote[];
+let script: Reply[];
+let sent: { method: string; url: string; body: Record<string, unknown> | null }[];
+let answer: boolean;
+let confirm: ReturnType<typeof vi.fn>;
+let deal = 0;
+let id: string;
+
+/** True: the tests run in the whole card of the deal, with each flag of the CRM on. */
+let full = false;
+const PLACE = { country_code: "IN", state_code: "KA", state_name: "Karnataka", district: "Bengaluru Urban", city: "Whitefield", pin: "560066", lat: 12.97, lng: 77.75, precision: "pin", source: "pin" };
+/** All that `page.tsx` gives the card, with each flag on. A test below reads that page, so no prop is left out. */
+function cardProps(on: boolean, tab: RecordTab, onTab: (tab: RecordTab) => void) {
+  const none = () => {};
+  return {
+    journey: true, tasks: true, map: true, quotes: on, onDelete: none, pipelineName: null, labels: null, places: new Map<string, number>(),
+    entity: "deals" as const, id, tab, onTab, order: ["d0", id, "d999"], onStep: none, onClose: none,
+    record: { id, name: "Showroom", currency: "INR", status_id: "s1", place: PLACE, touch: { came_from: "Web form: Showroom", latest: "Web form: Fair", latest_at: "2027-03-01T00:00:00Z" } },
+    statuses: [], timeline: [], dealContacts: [], saving: false,
+    tags: createElement(RecordTags, { key: `tags:${id}`, entity: "deals", id, all: [], onChanged: none }),
+    onPatch: none, onMoveStatus: none, onLog: none, onToggleTask: none, onConvert: none, onSetPrimary: none, onDetach: none, onOpenContact: none,
+    onNearby: none, related: undefined, callRequest: 0, onOpenRelated: none, onRetryRelated: none, onViewAll: none,
+  };
+}
+function Card({ on }: { on: boolean }) {
+  const [tab, setTab] = useState<RecordTab>("overview");
+  return createElement(RecordSheet, cardProps(on, tab, setTab));
+}
+/** The reads of the other parts of the card. No test here asks for them. */
+function otherRead(url: string): unknown {
+  if (/\/tasks$/.test(url)) return { available: true, rows: [], has_more: false };
+  if (/\/journey/.test(url)) return { lead: null, deal: null, items: [] };
+  if (/\/tags/.test(url)) return { tags: [] };
+  if (/\/fields\//.test(url)) return [];
+  return undefined;
+}
+function Host({ on = true }: { on?: boolean }) {
+  return createElement(full ? Card : Alone, { on });
+}
+function Alone({ on }: { on: boolean }) {
+  const quotes = useDealQuotes(id, on);
+  if (!quotes) return null;
+  return quotes.state.openId !== null
+    ? createElement(QuoteEditor, { quotes })
+    : createElement(RecordQuotes, { key: id, quotes, currency: "INR" });
+}
+/** The page: the flag comes from the read of the mode, as in `page.tsx`. */
+function FlagHost() {
+  return createElement(Host, { on: useQuotesFlag() });
+}
+let mode: Reply;
+/** Safari gives a pressed button no focus, so the page has it. */
+let safari = false;
+/** The next answers wait for this. */
+let held: Promise<void> | null = null;
+let said: ReturnType<typeof vi.spyOn>;
+const settle = (ms = 0) => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, ms)); });
+const count = (mark: string) => miniDocument.querySelectorAll(`[${mark}]`).length;
+const text = () => miniDocument.body.textContent;
+const button = (label: string) =>
+  miniDocument.querySelectorAll("button").filter((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === label).at(-1);
+const field = (label: string) => miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === label)!;
+async function press(label: string) {
+  await act(async () => button(label)!.press());
+  await settle();
+}
+const type = (label: string, value: string) => act(async () => field(label).enter(value));
+async function draw(on = true, what: Parameters<typeof createElement>[0] = Host) {
+  const box = miniDocument.createElement("div");
+  miniDocument.body.appendChild(box);
+  root = createRoot(box as unknown as Element);
+  await act(async () => root!.render(createElement(UndoProvider, null, createElement(what as typeof Host, { on }))));
+  await settle();
+}
+/** The page reads the mode again, as it does at a focus of the window. */
+async function readModeAgain() {
+  const reads = () => sent.filter((s) => s.url.endsWith("/mode")).length;
+  const before = reads();
+  await act(async () => invalidate("crm:mode"));
+  await settle(60);
+  expect(reads()).toBeGreaterThan(before);
+}
+/** Another deal under the open sheet, as `j` and `k` do. */
+async function nextDeal() {
+  id = `d${++deal}`;
+  await act(async () => root!.render(createElement(UndoProvider, null, createElement(Host, { on: true }))));
+  await settle();
+}
+async function openQuote(q = quote(), what?: typeof FlagHost) {
+  list = [q];
+  await draw(true, what);
+  script.push({ status: 200, body: q });
+  await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+  await settle();
+  sent = [];
+}
+function reloadAsks(): boolean {
+  const event = new MiniEvent("beforeunload");
+  (window as unknown as { hear: (e: MiniEvent, capture: boolean) => void }).hear(event, false);
+  return event.defaultPrevented;
+}
+
+beforeEach(() => {
+  id = `d${++deal}`;
+  list = [];
+  script = [];
+  sent = [];
+  toasts = new Map();
+  files.length = 0;
+  mode = { status: 200, body: { mode: "native", quotes: true } };
+  answer = true;
+  said = vi.spyOn(console, "error");
+  safari = false;
+  held = null;
+  confirm = vi.fn(() => answer);
+  (window as unknown as { confirm: unknown }).confirm = confirm;
+  const Watch = class { observe() {} disconnect() {} };
+  vi.stubGlobal("ResizeObserver", Watch);
+  vi.stubGlobal("MutationObserver", Watch);
+  vi.stubGlobal("getComputedStyle", () => ({ fontSize: "16px", getPropertyValue: () => "" }));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const other = full && method === "GET" ? otherRead(url) : undefined;
+    if (other !== undefined) return new Response(JSON.stringify(other), { status: 200 });
+    sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (method === "GET" && /\/deals\/[^/]+\/quotes$/.test(url)) return new Response(JSON.stringify({ quotes: list }), { status: 200 });
+    const next = url.endsWith("/crm/mode") ? mode : script.shift();
+    if (!next) throw new Error(`no reply is scripted for ${method} ${url}`);
+    if (held) await held;
+    if (next instanceof Error) throw next;
+    if (next.body === "%PDF") return new Response("%PDF", { headers: { "content-type": "application/pdf" } });
+    return new Response(next.status === 204 ? null : JSON.stringify(next.body), { status: next.status });
+  });
+});
+afterEach(async () => {
+  turn++;
+  const wrong: unknown[] = [];
+  // Each step runs, also when the step before it fails or the test ran out of time.
+  const step = async (work: () => unknown) => {
+    try { await work(); } catch (error) { wrong.push(error); }
+  };
+  await step(() => running);
+  // Two parts of the card with one key: React keeps old copies of one of them on the screen.
+  const clash = said.mock.calls.filter((c: unknown[]) => String(c[0]).includes("same key"));
+  await step(() => reactAct(async () => root?.unmount()));
+  root = undefined;
+  await step(() => { while (miniDocument.body.firstChild) miniDocument.body.removeChild(miniDocument.body.firstChild); });
+  await step(releaseQuote);
+  await step(resetAccountLeft);
+  await step(() => invalidate("crm:"));
+  await step(() => vi.unstubAllGlobals());
+  await step(() => vi.restoreAllMocks());
+  expect(wrong).toEqual([]);
+  expect(clash).toEqual([]);
+});
+
+describe.each([["alone", false], ["in the card of the deal, with every flag on", true]])("the quotes %s", (_, whole) => {
+beforeEach(() => {
+  full = whole;
+});
+
+it("draws nothing and sends nothing off the flag", async () => {
+  await draw(false);
+  await settle();
+  expect(full ? count("data-record-quotes") : text()).toEqual(full ? 0 : "");
+  expect(sent).toEqual([]);
+});
+
+it("makes one quote for a double press, and opens it", async () => {
+  await draw();
+  expect(text()).toContain("No quotes yet.");
+  script.push({ status: 201, body: quote({ lines: [], state: "empty", subtotal: null }) });
+  const make = button("Make a quote")!;
+  await act(async () => { make.press(); make.press(); });
+  await settle();
+  expect(sent.filter((s) => s.method === "POST")).toHaveLength(1);
+  expect(sent.find((s) => s.method === "POST")!.body).not.toHaveProperty("valid_until");
+  expect(text()).toContain("Quote, version 1");
+  expect(text()).toContain("No products yet");
+  expect(text()).toContain("Tax as applicable");
+  expect(text()).not.toMatch(/₹\s?0/);
+});
+
+it("after a lost answer, offers only Try again, and claims nothing", async () => {
+  await draw();
+  script.push(new TypeError("Failed to fetch"), { status: 200, body: quote() });
+  await press("Make a quote");
+  expect(text()).toContain(MAKE_UNSURE);
+  expect(button("Make a quote")).toBeUndefined();
+  expect(toasts.size).toBe(0);
+  await press("Try again");
+  const posts = sent.filter((s) => s.method === "POST");
+  expect(posts).toHaveLength(2);
+  expect(posts[1].body).toEqual(posts[0].body);
+  expect(text()).toContain("Quote, version 1");
+});
+
+it("shows each sum of the gateway, and old sums do not look current", async () => {
+  await openQuote();
+  expect(text()).toMatch(/Sum₹\s?3,470\.14/);
+  expect(text()).toMatch(/Subtotal₹\s?3,470\.14/);
+  expect(text()).not.toContain(SAVE_FOR_SUMS);
+  expect(button("Save quote")!.hasAttribute("disabled")).toBe(true);
+  await type("Quantity of Kite printer, in NOS", "4");
+  expect(text()).toMatch(/SumWas ₹\s?3,470\.14/);
+  expect(text()).toMatch(/SubtotalWas ₹\s?3,470\.14/);
+  expect(text()).toContain(SAVE_FOR_SUMS);
+  script.push({ status: 200, body: quote({ subtotal: "4626.85", lines: [{ ...LINE, qty: "4", amount: "4626.85" }, NOTE] }) });
+  await press("Save quote");
+  expect(text()).toMatch(/Subtotal₹\s?4,626\.85/);
+  expect(text()).not.toContain("Was ");
+});
+
+it("says Needs a price, waits with the subtotal, and never shows 0", async () => {
+  await openQuote(NEEDS);
+  expect(text()).toContain("Needs a price.");
+  expect(text()).toContain("SubtotalWaits for a price");
+  expect(text()).not.toMatch(/₹\s?0/);
+  const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Products")!;
+  expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
+  await press("Use today's price for Kite printer");
+  expect(text()).toContain("Today's price comes in when you save.");
+  expect(text()).toContain("SubtotalAfter you save");
+  script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
+  await press("Save quote");
+  expect((sent[0].body!.lines as { use_today_price: boolean }[])[0].use_today_price).toBe(true);
+  expect(text()).toContain("This product has no price in INR today.");
+  expect(miniDocument.activeElement.textContent).toBe("This product has no price in INR today.");
+});
+
+it("puts a refused discount at its field, and the focus in it", async () => {
+  await openQuote();
+  const name = "Discount on Kite printer, in percent";
+  await type(name, "25");
+  script.push({ status: 422, body: { detail: { code: "discount_needs_approval", message: "Ask an admin for a discount over 10%.", field: "lines.0.discount_bp" } } });
+  await press("Save quote");
+  expect(text()).toContain("Ask an admin for a discount over 10%.");
+  expect([field(name).getAttribute("aria-invalid"), field(name).value]).toEqual(["true", "25"]);
+  expect(miniDocument.activeElement).toBe(field(name));
+});
+
+it("a save with a lost answer claims no success, and keeps the text", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  script.push(new TypeError("Failed to fetch"));
+  await press("Save quote");
+  expect(text()).toContain(SAVE_UNSURE);
+  expect(text()).toContain("Unsaved");
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
+  expect(button("Try again")).toBeDefined();
+});
+
+it("lets the member choose after a 409, and takes the choice back", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  const theirs = quote({ updated_by: "ravi@example.com", updated_at: "2027-03-10T11:00:00+00:00", lines: [{ ...LINE, qty: "9" }] });
+  script.push({ status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } }, { status: 200, body: theirs });
+  await press("Save quote");
+  expect(text()).toContain("ravi@example.com saved it on");
+  expect(miniDocument.activeElement.getAttribute("data-quote-conflict")).toBe("");
+  await press("Use the saved version");
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("9");
+  await act(async () => [...toasts.values()].at(-1)!.action!.onClick());
+  await settle();
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
+  script.push({ status: 200, body: quote({ lines: [{ ...LINE, qty: "4" }, NOTE] }) });
+  await press("Keep what I typed and save");
+  expect(sent.at(-1)!.method === "PUT" ? sent.at(-1)!.body!.updated_at : sent.at(-2)!.body!.updated_at).toBe(theirs.updated_at);
+  expect(text()).not.toContain("Somebody else changed this quote");
+});
+
+it("takes today's price back with Cancel", async () => {
+  await openQuote();
+  await press("Use today's price for Kite printer");
+  expect(text()).toContain("Unsaved");
+  await press("Do not use today's price for Kite printer");
+  expect(text()).not.toContain("Today's price comes in when you save.");
+  expect(text()).not.toContain("Unsaved");
+});
+
+it("keeps the focus in the save bar after a save, and says the result", async () => {
+  await openQuote();
+  const mark = () => miniDocument.querySelector("[data-save-mark]")!;
+  await type("Quantity of Kite printer, in NOS", "4");
+  script.push({ status: 200, body: quote({ updated_at: "T2", lines: [{ ...LINE, qty: "4" }, NOTE] }) });
+  await press("Save quote");
+  expect(miniDocument.activeElement).toBe(mark());
+  expect(mark().querySelector('[role="status"]')!.textContent).toBe("Saved ✓");
+  // "Keep what I typed" goes away with its box.
+  await type("Quantity of Kite printer, in NOS", "5");
+  const theirs = quote({ updated_by: "ravi@example.com", updated_at: "T3" });
+  script.push({ status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } }, { status: 200, body: theirs });
+  await press("Save quote");
+  expect(miniDocument.activeElement.getAttribute("data-quote-conflict")).toBe("");
+  script.push({ status: 200, body: quote({ updated_at: "T4", lines: [{ ...LINE, qty: "5" }, NOTE] }) });
+  await press("Keep what I typed and save");
+  expect(miniDocument.activeElement).toBe(mark());
+  expect(mark().querySelector('[role="status"]')!.textContent).toBe("Saved ✓");
+});
+
+it("moves a line with the keys, keeps the focus on it, and says it", async () => {
+  await openQuote();
+  await press("Move Kite printer down");
+  const rows = miniDocument.querySelectorAll("li").map((l) => l.textContent);
+  expect(rows[0]).toContain("Note");
+  expect(rows[1]).toContain("Kite printer");
+  // The last place turns "down" off, so the focus goes to "up".
+  expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Move Kite printer up");
+  expect(miniDocument.querySelectorAll('[role="status"]').map((s) => s.textContent).join()).toContain("Moved to line 2 of 2.");
+});
+
+const QTY = "Quantity of Kite printer, in NOS";
+const PIN = '[id="quote-bill_to-pin"]';
+const THEIRS = quote({ updated_by: "ravi@example.com", updated_at: "2027-03-10T11:00:00+00:00", lines: [{ ...LINE, qty: "9" }] });
+const CHANGED_409: Reply = { status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } };
+/** Each scroll of the form, with the words of the save bar at that moment. */
+function watchScroll() {
+  const seen: { on: MiniElement; bar: string }[] = [];
+  const spy = vi.spyOn(MiniElement.prototype, "scrollIntoView").mockImplementation(function (this: MiniElement) {
+    seen.push({ on: this, bar: miniDocument.querySelector("[data-save-mark]")?.textContent ?? "" });
+  });
+  return { seen, stop: () => spy.mockRestore() };
+}
+/** Press Save, and hold the answer. The result lets it come. */
+async function saveAndWait(...replies: Reply[]) {
+  let go = () => {};
+  held = new Promise((done) => (go = done));
+  script.push(...replies);
+  await press("Save quote");
+  return async () => {
+    held = null;
+    await act(async () => go());
+    await settle(80);
+  };
+}
+
+it("brings the words of a refused save into view, while the focus waits at Save", async () => {
+  await openQuote();
+  await type(QTY, "4");
+  const scroll = watchScroll();
+  script.push({ status: 403, body: {} });
+  await press("Save quote");
+  scroll.stop();
+  expect(scroll.seen.map((s) => s.bar)).toEqual([expect.stringContaining(NO_RIGHT)]);
+});
+
+it.each<[string, Reply[], string]>([
+  ["422 on a field", [{ status: 422, body: { detail: { code: "x", message: "Write a quantity over 0.", field: "lines.0.qty" } } }], "Write a quantity over 0."],
+  ["409", [CHANGED_409, { status: 200, body: THEIRS }], "ravi@example.com saved it on"],
+  ["401", [{ status: 401, body: {} }], "You are signed out"],
+  ["403", [{ status: 403, body: {} }], NO_RIGHT],
+  ["404", [{ status: 404, body: {} }], "is not in your CRM now"],
+  ["500", [{ status: 500, body: { detail: { code: "x", message: "" } } }], "Not saved."],
+  ["lost answer", [new TypeError("Failed to fetch")], SAVE_UNSURE],
+  ["save", [{ status: 200, body: quote({ lines: [{ ...LINE, qty: "0" }, NOTE] }) }], "Saved"],
+])("a late %s moves neither the focus nor the view of a member who types on", async (name, replies, words) => {
+  await openQuote();
+  await type(QTY, "0");
+  const come = await saveAndWait(...replies);
+  const pin = miniDocument.querySelector(PIN)!;
+  await act(async () => { pin.focus(); pin.enter("41100"); });
+  const scroll = watchScroll();
+  await come();
+  scroll.stop();
+  expect(scroll.seen).toEqual([]);
+  expect(miniDocument.activeElement).toBe(pin);
+  expect(text()).toContain(words);
+  // The save bar is on the screen and says it, so no toast says it again.
+  expect([...toasts.values()].filter((t) => t.action?.label === "Show the problem")).toEqual([]);
+  // The next digit goes where the member types, and the refused field keeps its mark and its value.
+  await act(async () => (miniDocument.activeElement as MiniElement).enter("411002"));
+  expect([field(QTY).value, pin.value]).toEqual(["0", "411002"]);
+  expect(field(QTY).getAttribute("aria-invalid")).toBe(name === "422 on a field" ? "true" : null);
+  if (name === "422 on a field") {
+    expect(miniDocument.querySelectorAll('[role="status"]').some((e) => e.textContent.includes("Not saved. Write a quantity over 0."))).toBe(true);
+    await press("Show the problem");
+    expect(miniDocument.activeElement).toBe(field(QTY));
+    await act(async () => pin.focus());
+  }
+  script.push({ status: 200, body: quote() });
+  await press(name === "409" ? "Keep what I typed and save" : "Save quote");
+  const body = sent.filter((s) => s.method === "PUT").at(-1)!.body as { lines: { qty: string }[]; bill_to: { pin: string } };
+  expect([body.lines[0].qty, body.bill_to.pin]).toEqual(["0", "411002"]);
+});
+
+it("says a problem that is off the screen in a toast, with the way to it", async () => {
+  await openQuote();
+  await type(QTY, "0");
+  const come = await saveAndWait({ status: 422, body: { detail: { code: "x", message: "Write a quantity over 0.", field: "lines.0.qty" } } });
+  await act(async () => miniDocument.querySelector(PIN)!.focus());
+  const low = vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, right: 100, width: 100, height: 20, top: 1000, bottom: 1020 });
+  await come();
+  low.mockRestore();
+  const toast = [...toasts.values()].find((t) => t.action?.label === "Show the problem")!;
+  expect(toast.title).toBe("Not saved. Write a quantity over 0.");
+  await act(async () => toast.action!.onClick());
+  expect(miniDocument.activeElement).toBe(field(QTY));
+});
+
+/** A layout for the form: each line is 100 high, and *view* scrolls. The box of a 409 can change *view*. */
+function layout(view: () => MiniElement, tall = () => 300, ask = 0) {
+  vi.stubGlobal("getComputedStyle", (el: MiniElement) => ({ fontSize: "16px", overflowY: el === view() ? "auto" : "visible", getPropertyValue: () => (ask ? `${ask}px` : "") }));
+  return vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockImplementation(function (this: MiniElement) {
+    const all = miniDocument.querySelectorAll("[data-line]");
+    const line = this.closest("[data-line]");
+    const at = line ? all.indexOf(line) * 100 - view().scrollTop : this === view() ? 0 : (/^quote-(date|until)$/.test(this.id) ? -100 : 5000) - view().scrollTop;
+    const height = this === view() ? tall() : line === this ? 100 : 20;
+    return { left: 0, right: 100, width: 100, height, top: at, bottom: at + height };
+  });
+}
+/** Longer than the 300 of the form, and no longer: each line costs time in each draw. */
+const MANY = Array.from({ length: 8 }, (_, n) => ({ ...LINE, id: `l${n}`, name: `Part ${n}` }));
+const form = () => miniDocument.querySelector("[data-quote-title]")!.closest("[data-quote-form]")!;
+const page = () => miniDocument.querySelector("[data-quote-editor]")!;
+const lineTop = (n: number) => miniDocument.querySelector(`[data-line-id="l${n}"]`)?.getBoundingClientRect().top;
+
+it.each([
+  ["Use the saved version", "one scroller while the box shows"], ["Keep what I typed and save", "one scroller while the box shows"],
+  ["Use the saved version", "one scroller"], ["Keep what I typed and save", "one scroller"],
+  ["Use the saved version", "two scrollers"], ["Keep what I typed and save", "two scrollers"],
+])("%s gives the old place in a long quote back, with %s", async (choice, how) => {
+  await openQuote(quote({ lines: MANY }));
+  const one = () => how === "one scroller" || (how !== "two scrollers" && miniDocument.querySelector("[data-quote-conflict]") !== null);
+  const rects = layout(() => (one() ? page() : form()));
+  const own = field("Quantity of Part 6, in NOS");
+  // The small DOM tells nobody of a focus, and a browser does.
+  await act(async () => { own.focus(); own.dispatchEvent(new MiniEvent("focusin")); });
+  await act(async () => own.enter("7"));
+  (one() ? page() : form()).scrollTop = one() ? 4900 : 550;
+  script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  await press("Save quote");
+  if (one()) page().scrollTop = 5000;
+  if (how === "one scroller while the box shows") form().scrollTop = 0;
+  script.push({ status: 200, body: quote({ lines: MANY }) });
+  await press(choice);
+  // In one scroller the member had to go to the foot for Save, so the line of the last edit comes back.
+  expect(how === "one scroller" ? lineTop(6) : lineTop(5)).toBe(how === "one scroller" ? 100 : -50);
+  const on = miniDocument.activeElement;
+  if (choice.startsWith("Keep")) expect(on.hasAttribute("data-save-mark")).toBe(true);
+  else expect(on.getAttribute("data-line-id")).toBe(how === "one scroller" ? "l6" : "l5");
+  rects.mockRestore();
+});
+
+it.each([
+  ["the smaller form", 0, 474, 126], ["the Ask bar", 74, 548, 52],
+])("a field that would go under %s moves up, and no more than that", async (_, ask, scrolled, top) => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(form, () => (boxed() ? 150 : 400), ask);
+  await type("Quantity of Part 1, in NOS", "7");
+  const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  const own = field("Quantity of Part 6, in NOS");
+  form().scrollTop = 350;
+  await act(async () => own.focus());
+  await come();
+  expect([form().scrollTop, own.getBoundingClientRect().top]).toEqual([scrolled, top]);
+  rects.mockRestore();
+});
+
+it("an open list of a field keeps the place of the form too", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(() => (boxed() ? page() : form()));
+  await type("Quantity of Part 1, in NOS", "7");
+  const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  form().scrollTop = 4900;
+  const state = miniDocument.querySelector('[id="quote-bill_to-state_code"]')!;
+  await act(async () => state.press());
+  await settle();
+  // The list draws at the end of the page, and its filter has the focus.
+  const filter = miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-controls") === state.getAttribute("aria-controls"))!;
+  filter.focus();
+  await act(async () => { filter.dispatchEvent(new MiniEvent("focusin")); });
+  expect(form().contains(filter)).toBe(false);
+  await come();
+  expect([page().scrollTop, state.getBoundingClientRect().top, miniDocument.activeElement === filter]).toEqual([4900, 100, true]);
+  // Work in the list under the box makes that field the last place, so "Keep" comes back to it.
+  await act(async () => { filter.dispatchEvent(new MiniEvent("focusin")); });
+  miniDocument.activeElement.blur();
+  page().scrollTop = 9000;
+  script.push({ status: 200, body: quote({ lines: MANY }) });
+  await press("Keep what I typed and save");
+  expect(state.getBoundingClientRect().top).toBe(140);
+  rects.mockRestore();
+});
+
+it("work under the box of a 409 is the newer place", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(() => (boxed() ? page() : form()));
+  form().scrollTop = 550;
+  await type("Quantity of Part 6, in NOS", "7");
+  script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  await press("Save quote");
+  const own = field("Quantity of Part 2, in NOS");
+  await act(async () => { own.focus(); own.dispatchEvent(new MiniEvent("focusin")); });
+  miniDocument.activeElement.blur();
+  script.push({ status: 200, body: quote({ lines: MANY }) });
+  await press("Keep what I typed and save");
+  expect([lineTop(2), lineTop(5)]).toEqual([100, 400]);
+  rects.mockRestore();
+});
+
+it("goes to the title when the saved version does not have the line", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const rects = layout(form);
+  form().scrollTop = 550;
+  await type("Quantity of Part 6, in NOS", "7");
+  script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY.slice(0, 5) }) });
+  await press("Save quote");
+  await press("Use the saved version");
+  expect(miniDocument.activeElement.hasAttribute("data-quote-title")).toBe(true);
+  rects.mockRestore();
+});
+
+it("keeps the field of a member who types on in its place, when the box of a 409 changes the scroller", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(() => (boxed() ? page() : form()));
+  await type("Quantity of Part 1, in NOS", "7");
+  const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  const own = field("Quantity of Part 6, in NOS");
+  form().scrollTop = 550;
+  await act(async () => own.focus());
+  await come();
+  expect(boxed()).toBe(true);
+  expect([page().scrollTop, own.getBoundingClientRect().top, miniDocument.activeElement === own]).toEqual([550, 50, true]);
+  rects.mockRestore();
+});
+
+it("brings the box of a 409 into view again, after the room above the Ask bar came", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  const seen: MiniElement[] = [];
+  const scroll = vi.spyOn(MiniElement.prototype, "scrollIntoView").mockImplementation(function (this: MiniElement) { seen.push(this); });
+  script.push({ status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } }, { status: 200, body: quote({ updated_by: "ravi@example.com", updated_at: "2027-03-10T11:00:00+00:00", lines: [{ ...LINE, qty: "9" }] }) });
+  await press("Save quote");
+  await settle(80);
+  scroll.mockRestore();
+  expect(seen.map((e) => e.hasAttribute("data-quote-conflict"))).toEqual([true]);
+});
+
+it("removes a line with an Undo", async () => {
+  await openQuote();
+  await press("Remove Kite printer");
+  expect(text()).not.toContain("Kite printer");
+  const toast = [...toasts.values()].at(-1)!;
+  expect(toast.title).toBe("Removed Kite printer");
+  await act(async () => toast.action!.onClick());
+  await settle();
+  expect(text()).toContain("Kite printer");
+  expect(text()).not.toContain(SAVE_FOR_SUMS);
+});
+
+it("adds a product by search, and asks no price of the browser", async () => {
+  await openQuote();
+  const box = miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-label")?.startsWith("Add a product"))!;
+  const found = { products: [{ id: "p2", sku: "SCAN-2", name: "Kite scanner", unit: "NOS", hsn_sac: null }], total: 1 };
+  script.push({ status: 200, body: found }, { status: 200, body: found });
+  await act(async () => box.enter("SCAN"));
+  await settle(80);
+  const option = miniDocument.querySelectorAll('[role="option"]').find((o) => o.textContent.includes("Kite scanner"))!;
+  await act(async () => { option.dispatchEvent(new MiniEvent("mousedown")); });
+  await settle();
+  expect(text()).toContain("The price of today comes in when you save.");
+  expect(text()).toContain("After you save");
+  expect(field("Quantity of Kite scanner, in NOS").value).toBe("1");
+});
+
+it("takes no more lines at the cap", async () => {
+  await openQuote(quote({ lines: Array.from({ length: 100 }, (_, n) => ({ ...NOTE, id: `n${n}` })) }));
+  expect(text()).toContain(FULL);
+  expect(button("Add a note")!.hasAttribute("disabled")).toBe(true);
+});
+
+it("asks before the record closes, a reload and a change of account, and not without a change", async () => {
+  await openQuote();
+  expect([mayLeaveQuote("/crm"), reloadAsks(), mayLeaveAccount()]).toEqual([true, false, true]);
+  expect(confirm).not.toHaveBeenCalled();
+  await type("Quantity of Kite printer, in NOS", "4");
+  answer = false;
+  expect([mayLeaveQuote("/crm?tab=deals"), mayLeaveAccount(), reloadAsks()]).toEqual([false, false, true]);
+  await press("All quotes");
+  expect(text()).toContain("Quote, version 1");
+  // A yes to the change of account asks no second time at the reload.
+  answer = true;
+  expect(mayLeaveAccount()).toBe(true);
+  expect(reloadAsks()).toBe(false);
+  // The act failed and the page stayed: the next change brings the question back.
+  await type("Quantity of Kite printer, in NOS", "5");
+  expect(reloadAsks()).toBe(true);
+  // Another tab changed the account: no save goes out as the other member.
+  leaveAccount();
+  const before = sent.length;
+  await press("Save quote");
+  expect(sent).toHaveLength(before);
+  expect(text()).toContain("This browser moved to another account.");
+});
+
+it("goes back to the list, and lists each quote with its version, date, state and subtotal", async () => {
+  await openQuote();
+  list = [quote({ id: "q2", version: 2, state: "needs_price", subtotal: null }), quote()];
+  await press("All quotes");
+  await settle();
+  expect(miniDocument.activeElement.getAttribute("data-quote-row")).toBe("q1");
+  expect(text()).toMatch(/Version 2Needs a price10 Mar 2027/);
+  expect(text()).toContain("Version 1");
+  expect(text()).toContain("10 Mar 2027 · Valid until 9 Apr 2027");
+  expect(text()).toMatch(/Priced₹\s?3,470\.14/);
+});
+
+it.each<[string, Reply]>([
+  ["a lost line", new TypeError("Failed to fetch")],
+  ["a 401", { status: 401, body: {} }],
+  ["a 500", { status: 500, body: {} }],
+  ["a flag that is off now", { status: 200, body: { mode: "native" } }],
+])("keeps the text, the guard and the save when the read of the mode gives %s", async (_, reply) => {
+  await openQuote(quote(), FlagHost);
+  await type("Quantity of Kite printer, in NOS", "4");
+  mode = reply;
+  await readModeAgain();
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
+  answer = false;
+  expect([mayLeaveQuote("/crm"), mayLeaveAccount(), reloadAsks()]).toEqual([false, false, true]);
+  script.push({ status: 200, body: quote({ lines: [{ ...LINE, qty: "4" }, NOTE] }) });
+  await press("Save quote");
+  expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
+  expect(reloadAsks()).toBe(false);
+  // With no quote open, nothing is at risk, so the section goes as the flag says.
+  await press("All quotes");
+  expect(full ? count("data-record-quotes") : text()).toEqual(full ? 0 : "");
+});
+
+it("keeps a new quote with no clear answer through a failed read of the mode", async () => {
+  await draw(true, FlagHost);
+  script.push(new TypeError("Failed to fetch"));
+  await press("Make a quote");
+  mode = { status: 500, body: {} };
+  await readModeAgain();
+  script.push({ status: 200, body: quote() });
+  await press("Try again");
+  const posts = sent.filter((s) => s.method === "POST");
+  expect(posts[1].body).toEqual(posts[0].body);
+  expect(text()).toContain("Quote, version 1");
+});
+
+it("moves the focus once on the way back, and never on another deal", async () => {
+  await openQuote();
+  await press("All quotes");
+  expect(miniDocument.activeElement.getAttribute("data-quote-row")).toBe("q1");
+  miniDocument.activeElement.blur();
+  await nextDeal();
+  expect(miniDocument.activeElement.getAttribute("data-quotes-make")).toBeNull();
+  expect(miniDocument.activeElement.getAttribute("data-quote-row")).toBeNull();
+});
+
+it("asks again after a change of account that failed, with no other edit", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  expect([mayLeaveAccount(), reloadAsks()]).toEqual([true, false]);
+  await act(async () => stayInAccount());
+  expect(reloadAsks()).toBe(true);
+  // Another form says no after this one said yes: the act does not run, so this one asks again.
+  const stop = onAccountAsk(() => false);
+  expect([mayLeaveAccount(), reloadAsks()]).toEqual([false, true]);
+  stop();
+});
+
+it("writes nothing on the next deal after another tab changed the account", async () => {
+  await openQuote();
+  list = [quote()];
+  leaveAccount();
+  await nextDeal();
+  sent = [];
+  await press("Make a quote");
+  expect(text()).toContain(MAKE_LEFT);
+  await press("Delete version 1");
+  await press("Delete quote");
+  expect([...toasts.values()].at(-1)!.title).toBe(DELETE_LEFT);
+  expect(sent.filter((s) => s.method !== "GET")).toEqual([]);
+});
+
+it("asks before a delete, and reads a gone quote as deleted", async () => {
+  list = [quote()];
+  await draw();
+  await press("Delete version 1");
+  expect(text()).toContain("Its 1 product line goes with it. This cannot be undone.");
+  expect(sent.filter((s) => s.method === "DELETE")).toHaveLength(0);
+  list = [];
+  script.push({ status: 404, body: { detail: { code: "quote_not_found", message: "x", field: null } } });
+  await press("Delete quote");
+  expect([...toasts.values()].at(-1)!.title).toBe("Version 1 is not there any more.");
+  expect(text()).toContain("No quotes yet.");
+});
+
+it("says a failed read, with a way back", async () => {
+  list = null as never;
+  vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+  await draw();
+  expect(text()).toContain("Could not load the quotes.");
+  expect(button("Try again")).toBeDefined();
+});
+
+it("each act that ends the account asks first", () => {
+  const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
+  const acts = [...src.matchAll(/^.*\b(?:signOutAll|addAccount)\(\).*$/gm)].map((m) => m[0]).filter((l) => !/^\s*(?:\/\/|\*)/.test(l));
+  // `signOut` asks at its start, so its own call has the ask above it.
+  expect(acts.filter((l) => !l.includes("if (mayLeaveAccount())")).map((l) => l.trim())).toEqual(["if (others.length === 0) await signOutAll();"]);
+  expect(src).toMatch(/const signOut = async \(\) => \{\s*if \(!mayLeaveAccount\(\)\) return;/);
+  expect(src).toMatch(/const pick = async [^]{0,200}if \(!mayLeaveAccount\(\)\) return;/);
+});
+
+});
+
+it("draws each part of the card once, through a quote, the tabs and the next deal", async () => {
+  full = true;
+  const parts = ["data-record-place", "data-record-quotes", "data-record-tasks"];
+  await openQuote();
+  expect(count("data-record-place")).toBe(0);
+  for (let n = 0; n < 3; n++) {
+    await press("All quotes");
+    expect(parts.map(count)).toEqual([1, 1, 1]);
+    script.push({ status: 200, body: quote() });
+    await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+    await settle();
+  }
+  await press("All quotes");
+  await press("Timeline");
+  expect(parts.map(count)).toEqual([0, 0, 0]);
+  await press("Overview");
+  await nextDeal();
+  expect(parts.map(count)).toEqual([1, 1, 1]);
+});
+
+it("the card of these tests has each prop that the page gives it", () => {
+  // Not the props with a flag in their value, because a flag can come under any name. A new prop
+  // of the card is red here until these tests give it too.
+  const file = ts.createSourceFile("page.tsx", readFileSync(join(__dirname, "../page.tsx"), "utf-8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const cards: string[][] = [];
+  const walk = (node: ts.Node) => {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText() === "RecordSheet")
+      cards.push(node.attributes.properties.map((p) => (ts.isJsxAttribute(p) ? p.name.getText() : `a spread: ${p.getText()}`)));
+    ts.forEachChild(node, walk);
+  };
+  walk(file);
+  expect(cards).toHaveLength(1);
+  expect(Object.keys(cardProps(true, "overview", () => {})).sort()).toEqual(cards[0].sort());
+});
+
+const EDIT_NAME = () => miniDocument.querySelectorAll("button").find((b) => b.textContent === "Showroom")!;
+const OK: Reply = { status: 201, body: quote({ id: "q2", version: 2 }) };
+/** Press Make a quote, or the row of a quote, and hold the answer. The result lets it come. */
+async function pressAndWait(what: "make" | "open", ...replies: Reply[]) {
+  full = true;
+  list = [quote()];
+  await draw();
+  let go = () => {};
+  held = new Promise((done) => (go = done));
+  script.push(...replies);
+  const control = what === "make" ? button("Make a quote")! : miniDocument.querySelector('[data-quote-row="q1"]')!;
+  await act(async () => (safari ? control.dispatchEvent(new MiniEvent("click")) : control.press()));
+  await settle();
+  return async () => {
+    held = null;
+    if (what === "make") list = [quote({ id: "q2", version: 2 }), quote()];
+    await act(async () => go());
+    await settle(30);
+  };
+}
+const status = () => miniDocument.querySelectorAll('[role="status"]').map((e) => e.textContent).join("|");
+
+it.each<["make" | "open", string, Reply, string]>([
+  ["make", "200", OK, "Quote 2 is ready."],
+  ["make", "lost answer", new TypeError("Failed to fetch"), MAKE_UNSURE],
+  ["make", "409", { status: 409, body: { detail: { code: "mirror_mode_quote", message: "Zoho owns this CRM.", field: null } } }, "Zoho owns this CRM."],
+  ["open", "200", { status: 200, body: quote() }, "Quote 1 is ready."],
+  ["open", "lost answer", new TypeError("Failed to fetch"), CONNECTION_DROPPED],
+])("a late answer to %s (%s) leaves the field and the text of a member who types", async (what, _, reply, words) => {
+  const come = await pressAndWait(what, reply);
+  await act(async () => EDIT_NAME().press());
+  await type("Name", "Showroom two");
+  const name = field("Name");
+  name.focus();
+  await come();
+  expect([count("data-quote-editor"), field("Name") === name, name.value, miniDocument.activeElement === name]).toEqual([0, true, "Showroom two", true]);
+  expect(text()).toContain(words);
+  await press("Cancel");
+
+  if (words.startsWith("Quote")) {
+    expect(status()).toContain(words);
+    expect(text().includes("New")).toBe(what === "make");
+    script.push({ status: 200, body: what === "make" ? (OK as { body: unknown }).body : quote() });
+    await press("Open it");
+    expect(count("data-quote-editor")).toBe(1);
+    await press("All quotes");
+    expect(text()).not.toContain("is ready.");
+  }
+});
+
+it.each(["make", "open"] as const)("a late answer to %s leaves an open tag box, and a dirty field with no focus", async (what) => {
+  const come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  await act(async () => EDIT_NAME().press());
+  await type("Name", "Showroom two");
+  await press("Add a tag");
+  const tag = miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === "Find or name a tag")!;
+  tag.focus();
+  await act(async () => tag.enter("Fai"));
+  await come();
+  expect([count("data-quote-editor"), field("Name").value, tag.value, miniDocument.activeElement === tag]).toEqual([0, "Showroom two", "Fai", true]);
+  // The press of "Open it" with the open field says why nothing opens, and the text stays.
+  miniDocument.activeElement.blur();
+  script.push({ status: 200, body: quote({ id: what === "make" ? "q2" : "q1", version: what === "make" ? 2 : 1 }) });
+  let go = () => {};
+  held = new Promise((done) => (go = done));
+  await press("Open it");
+  // The button does not turn off while it reads, so the keyboard keeps its place.
+  const busy = miniDocument.querySelectorAll("button").find((b) => b.textContent === "Opening…" && b.getAttribute("aria-busy") === "true")!;
+  expect([miniDocument.activeElement === busy, busy.disabled]).toEqual([true, false]);
+  held = null;
+  await act(async () => go());
+  await settle(30);
+  expect([count("data-quote-editor"), field("Name").value]).toEqual([0, "Showroom two"]);
+  expect(status()).toContain(OPEN_FIELD_FIRST);
+  expect(miniDocument.activeElement.textContent).toBe("Open it");
+});
+
+it.each(["make", "open"] as const)("the answer to %s opens the quote while the focus waits", async (what) => {
+  const come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  expect(count("data-quote-editor")).toBe(0);
+  await come();
+  expect(count("data-quote-editor")).toBe(1);
+  expect(miniDocument.activeElement.hasAttribute("data-quote-title")).toBe(true);
+});
+
+it.each([["make", false], ["open", false], ["make", true], ["open", true]] as const)("the answer to %s opens nothing on another tab, or on the next deal (Safari: %s)", async (what, noFocus) => {
+  safari = noFocus;
+  let come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  await press("Timeline");
+  miniDocument.activeElement.blur();
+  await come();
+  await press("Overview");
+  expect(count("data-quote-editor")).toBe(0);
+  expect(status()).toContain("is ready.");
+  await act(async () => root!.unmount());
+  invalidate("crm:");
+  come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  await nextDeal();
+  await come();
+  expect([count("data-quote-editor"), count("data-record-quotes")]).toEqual([0, 1]);
+  expect(text()).not.toContain("is ready.");
+});
+
+it("a focus outside the card keeps a new quote in the list, and a delete takes the offer away", async () => {
+  const come = await pressAndWait("make", OK);
+  const filter = miniDocument.createElement("input");
+  miniDocument.body.appendChild(filter);
+  filter.focus();
+  await come();
+  expect([count("data-quote-editor"), miniDocument.activeElement === filter]).toEqual([0, true]);
+  expect(status()).toContain("Quote 2 is ready.");
+  expect(status()).not.toContain(OPEN_FIELD_FIRST);
+  miniDocument.body.removeChild(filter);
+  await press("Delete version 2");
+  list = [quote()];
+  script.push({ status: 204, body: null });
+  await press("Delete quote");
+  expect(status()).not.toContain("is ready.");
+});
+
+it("reads a quote once for a double press on its row", async () => {
+  const come = await pressAndWait("open", { status: 200, body: quote() });
+  await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+  await come();
+  expect(sent.filter((s) => s.url.endsWith("/quotes/q1"))).toHaveLength(1);
+  expect(count("data-quote-editor")).toBe(1);
+});
+
+it("keeps an open that waits through a failed read of the mode", async () => {
+  full = true;
+  list = [quote()];
+  await draw(true, FlagHost);
+  let go = () => {};
+  const wait = new Promise<void>((done) => (go = done));
+  script.push({ status: 200, body: quote() });
+  held = wait;
+  await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+  await settle();
+  held = null;
+  mode = { status: 500, body: {} };
+  await readModeAgain();
+  await act(async () => go());
+  await settle(30);
+  expect(count("data-quote-editor")).toBe(1);
+});
+
+it("offers no quote that is gone", async () => {
+  for (const gone of ["delete", "open"] as const) {
+    const come = await pressAndWait("open", { status: 200, body: quote() });
+    await press("Timeline");
+    await come();
+    await press("Overview");
+    expect(status()).toContain("Quote 1 is ready.");
+    script.push({ status: 404, body: {} });
+    if (gone === "delete") {
+      await press("Delete version 1");
+      await press("Delete quote");
+    } else {
+      await press("Open it");
+      expect(count("data-quote-editor")).toBe(1);
+      await press("All quotes");
+    }
+    expect([gone, status().includes("is ready.")]).toEqual([gone, false]);
+    await act(async () => root!.unmount());
+    invalidate("crm:");
+  }
+  // A member who went on gets no offer of it either.
+  const come = await pressAndWait("open", { status: 404, body: {} });
+  await act(async () => EDIT_NAME().press());
+  await come();
+  expect([count("data-quote-editor"), button("Open it"), button("Try again")]).toEqual([0, undefined, undefined]);
+});
+
+it("an open edit with no text box keeps a quote closed, and a tick box does not", async () => {
+  for (const [tag, name, value, opens] of [["div", "data-crm-editing", "", 0], ["input", "type", "checkbox", 1]] as const) {
+    const come = await pressAndWait("open", { status: 200, body: quote() });
+    const edit = miniDocument.createElement(tag);
+    edit.setAttribute(name, value);
+    miniDocument.querySelector("[data-crm-record-page]")!.appendChild(edit);
+    await come();
+    expect([tag, count("data-quote-editor")]).toEqual([tag, opens]);
+    await act(async () => root!.unmount());
+    invalidate("crm:");
+  }
+  await draw();
+  // The edit of a custom field can hold a picker only, so it carries the mark.
+  expect(readFileSync(join(__dirname, "FieldsPanel.tsx"), "utf-8")).toMatch(/\) : editing \? \(\s*<div\s*\/\/[^\n]*\n\s*data-crm-editing=""/);
+});
+
+it("draws the touch, and an open quote hides it with the tags on the Overview only", async () => {
+  full = true;
+  await openQuote();
+  const over = (mark: string) => miniDocument.querySelector(`[${mark}]`)!.parentElement!.getAttribute("class");
+  const rows = () => ["data-record-touch", "data-record-tags"].map(over);
+  expect(text()).toContain("Came from: Web form: Showroom");
+  expect(rows()).toEqual(Array(2).fill("contents [@media(max-height:740px)]:hidden"));
+  for (const tab of ["Timeline", "Related", "Fields"]) {
+    await press(tab);
+    expect(rows()).toEqual(["contents", "contents"]);
+  }
+  await press("Overview");
+  await press("All quotes");
+  expect(rows()).toEqual(["contents", "contents"]);
+});
+
+/** A form that scrolls, with two list buttons and a field. *shift* is what an answer adds over them. */
+function smallForm() {
+  const add = (tag: string, to: MiniElement, marks: Record<string, string> = {}) => {
+    const el = miniDocument.createElement(tag);
+    for (const [name, value] of Object.entries(marks)) el.setAttribute(name, value);
+    to.appendChild(el);
+    return el;
+  };
+  const at = { shift: 0 };
+  const view = add("form", miniDocument.body);
+  const [invoice, delivery] = ["list-1", "list-2"].map((id) => add("button", view, { "aria-haspopup": "listbox", "aria-controls": id }));
+  const own = add("input", view);
+  vi.stubGlobal("getComputedStyle", (el: MiniElement) => ({ overflowY: el === view ? "auto" : "visible", getPropertyValue: () => "" }));
+  vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockImplementation(function (this: MiniElement) {
+    const top = this === view ? 0 : 100 + at.shift - view.scrollTop;
+    const height = this === view ? 300 : 20;
+    return { left: 0, right: 100, width: 100, height, top, bottom: top + height };
+  });
+  return { add, at, view, invoice, delivery, own };
+}
+
+it("an open list belongs to its own button, not to the first list button of the form", () => {
+  const { add, view, invoice, delivery } = smallForm();
+  const real = (el: MiniElement) => el as unknown as Element;
+  for (const [n, button] of [[1, invoice], [2, delivery]] as const) {
+    const filter = add("input", miniDocument.body, { "aria-controls": `list-${n}` });
+    const option = add("li", add("ul", miniDocument.body, { role: "listbox", id: `list-${n}` }), { role: "option" });
+    expect([filter, option].map((el) => partOf(real(view), real(el)) === real(button))).toEqual([true, true]);
+  }
+  expect(partOf(real(view), real(add("input", miniDocument.body, { "aria-controls": "list-3" })))).toBeNull();
+});
+
+it("holds the place of a field only while the member is in it", () => {
+  const { at, view, own } = smallForm();
+  const moved = (leave: boolean) => {
+    view.scrollTop = 40;
+    at.shift = 0;
+    own.focus();
+    const before = fieldNow(view as unknown as Element)!;
+    at.shift = 70;
+    if (leave) own.blur();
+    keepField(before);
+    return view.scrollTop;
+  };
+  expect([moved(false), moved(true)]).toEqual([110, 40]);
+});
+
+it("no other file of the quotes moves the focus or the view", () => {
+  const files = [...["QuoteEditor.tsx", "QuoteIssued.tsx", "RecordQuotes.tsx"].map((f) => join(__dirname, f)),
+    ...readdirSync(join(__dirname, "../lib")).filter((f) => /quote/i.test(f) && !f.includes(".test.") && f !== "quotePlace.ts").map((f) => join(__dirname, "../lib", f))];
+  expect(files.length).toBeGreaterThanOrEqual(6);
+  const moves = files.flatMap((f) => readFileSync(f, "utf-8").split("\n").filter((l) => /\.focus\b|\["focus"\]|scrollIntoView|scrollTo\b|scrollBy|scrollTop|autoFocus/.test(l)));
+  expect(moves).toEqual([]);
+});
+
+it("in a low window the form and its save bar share one scroller", () => {
+  const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
+  // The limits are measured, with each flag of the CRM on: `crm_complete.md`, "10g-2, as built".
+  const variant = read("../../globals.css").split("@custom-variant short {")[1].split("\n}\n")[0];
+  expect(variant.match(/max-height: \d+px/g)).toEqual(["max-height: 600px", "max-height: 840px"]);
+  // The page of the record scrolls, so the rule names it too, not only the parts in it.
+  expect(variant).toContain("&:where([data-crm-record-page]:has([data-quote-conflict]), [data-crm-record-page]:has([data-quote-conflict]) *) {");
+  expect(read("QuoteEditor.tsx")).toContain("data-quote-conflict=");
+  expect(read("RecordSheet.tsx")).toContain('quoteOpen ? "contents [@media(max-height:740px)]:hidden" : "contents"');
+  expect(read("RecordSheet.tsx")).toContain('shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0"');
+  const editor = read("QuoteEditor.tsx");
+  expect(editor).toContain("flex min-h-0 flex-1 flex-col short:flex-none");
+  expect(editor).toContain("overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible");
+  expect(editor).toContain("pb-askbar shrink-0 scroll-mb-[var(--askbar-extra,0px)] short:pb-3!");
+  // 24 px at each density. A rem gives 21 px at compact.
+  expect(editor).toContain('const ACT = "min-h-[24px]');
+  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(3);
+  // The box of a 409 stops above the Ask bar.
+  expect(editor.match(/data-quote-conflict=""\s+className="([^"]*)"/)![1].split(" ")).toEqual(expect.arrayContaining(["scroll-mb-[var(--askbar-extra,0px)]", "short:max-h-none"]));
+});
+
+it("each caller of a sign-out or an account change asks first, or has no app page behind it", () => {
+  const src = join(__dirname, "../../..");
+  // A whole page of its own: no deal is open there, so nothing can hold text.
+  const OWN_PAGE = ["app/signup/SignUpForm.tsx", "app/signup/SignupOffActs.tsx", "components/onboarding/accountActs.ts",
+    "components/onboarding/MembershipStateScreen.tsx", "components/onboarding/NoMembership.tsx", "components/OrgLinkGate.tsx"];
+  const callers = readdirSync(src, { recursive: true, encoding: "utf-8" })
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => /\.tsx?$/.test(f) && !f.includes(".test.") && f !== "lib/accountSwitch.ts")
+    .map((f) => [f, readFileSync(join(src, f), "utf-8")])
+    // The two names first: the long pattern is slow, and few files have one of them.
+    .filter(([, code]) => code.includes("next-auth/react") || code.includes("@/lib/accountSwitch"))
+    .filter(([, code]) => /import\s*\{[^}]*\b(?:signOut|signOutAll|signOutThis|addAccount|trySwitch|switchTo)\b[^}]*\}\s*from\s*"(?:next-auth\/react|@\/lib\/accountSwitch)"/.test(code))
+    .map(([f]) => f);
+  expect(callers.filter((f) => !OWN_PAGE.includes(f)).sort()).toEqual(["components/AccountSwitcher.tsx", "components/Sidebar.tsx"]);
+  // The old foot of the sidebar: the question comes before the device is forgotten.
+  const foot = readFileSync(join(src, "components/Sidebar.tsx"), "utf-8");
+  expect([...foot.matchAll(/\bsignOut\(/g)]).toHaveLength(1);
+  expect(foot).toMatch(/if \(!mayLeaveAccount\(\)\) return;\s*clearOutbox\(\);[^\n]*\s*void forgetThisDevice\(\)\.then\(\(\) => signOut\(\{ callbackUrl: "\/signin" \}\)\)\.catch\(stayInAccount\);/);
+});
+
+it("each account act that fails brings the question back", () => {
+  const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
+  expect(src).toContain("void addAccount().then((ok) => ok || stayInAccount(), stayInAccount)");
+  expect(src).toMatch(/if \(failed\.gone\) onChanged\(\);\s*stayInAccount\(\);/);
+  expect(src).toMatch(/\} catch \{\s*stayInAccount\(\);\s*setLeaving\(false\);/);
+});
+
+it("the page asks before it changes the list behind the card", () => {
+  const src = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+  // One place sets a list, and it asks first. Each other call only forgets the list, after the same question.
+  const sets = src.split("\n").filter((l) => /setCameFrom\(/.test(l)).map((l) => l.trim());
+  expect(sets.filter((l) => l !== "setCameFrom(null);")).toEqual(["setCameFrom(from);"]);
+  expect(src).toMatch(/if \(!mayLeaveQuote\(viewHref\(next\)\)\) return false;\s*setCameFrom\(from\);\s*openInCard\(next\);/);
+  const forgets = [...src.matchAll(/([^\n]*\n){4}\s*setCameFrom\(null\);/g)].map((m) => m[0]);
+  expect(forgets).toHaveLength(3);
+  expect(forgets.every((f) => /mayLeaveQuote\(viewHref\(next\)\)|releaseQuote\(\)/.test(f))).toBe(true);
+});
+
+it("the record sheet holds the quotes, and shows them on a deal on the flag only", () => {
+  const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
+  expect(read("RecordSheet.tsx")).toContain('useDealQuotes(id, quotes && entity === "deals")');
+  expect(read("../page.tsx")).toContain("quotes={quotesFlag}");
+  expect(read("../page.tsx")).toContain("const quotesFlag = useQuotesFlag();");
+});
+
+// ── The download (CRX 10g-3, task 7296) ─────────────────────────────────────
+
+const WHEN = "2027-03-11T09:00:00+00:00";
+const row = (id: string) => miniDocument.querySelector(`[data-quote-row="${id}"]`)!;
+const focusOn = () => miniDocument.activeElement;
+
+describe("a download", () => {
+  /** Mutations: a field in the view of a downloaded quote; no words before the first one. */
+  it("gives the file, then shows the quote as text with its day", async () => {
+    await openQuote();
+    expect(text()).toContain(BEFORE_DOWNLOAD);
+    script.push({ status: 200, body: "%PDF" }, { status: 200, body: quote({ issued_at: WHEN }) });
+    await act(async () => button("Download")!.focus());
+    await press("Download");
+    expect(files).toEqual(["Quote DRAFT.pdf"]);
+    expect(count("data-quote-form")).toBe(0);
+    expect(miniDocument.querySelectorAll("input, textarea")).toHaveLength(0);
+    expect(text()).toContain("Downloaded on 11 Mar 2027. This version does not change now. Make a new quote for a change.");
+    for (const words of ["Kite printer", "3 NOS", "7.5% discount", "3,470.14", "Installation is included.", "9 Apr 2027"]) expect(text()).toContain(words);
+    expect(text()).not.toContain(BEFORE_DOWNLOAD);
+    expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
+    // The same file again, with no read.
+    sent = [];
+    script.push({ status: 200, body: "%PDF" });
+    await press("Download");
+    expect([files.length, sent.map((s) => s.url)]).toEqual([2, ["/api/crm/quotes/q1/pdf"]]);
+  });
+
+  it("asks for a save first", async () => {
+    await openQuote();
+    await type("Quantity of Kite printer, in NOS", "5");
+    await press("Download");
+    expect(sent).toHaveLength(0);
+    expect(text()).toContain(SAVE_FIRST);
+    expect(field("Quantity of Kite printer, in NOS").value).toBe("5");
+  });
+
+  it("with no legal name shows the way to the company details", async () => {
+    await openQuote();
+    script.push({ status: 409, body: { detail: { code: "company_details_missing", message: "No legal name.", field: null } } });
+    await press("Download");
+    expect(text()).toContain("No legal name.");
+    const link = miniDocument.querySelectorAll("a").find((a) => a.getAttribute("href") === DETAILS_LINK)!;
+    expect([link.textContent, link.getAttribute("target")]).toEqual(["Open Company details", "_blank"]);
+    expect(count("data-quote-form")).toBe(1);
+  });
+
+  it("of a quote that changed loads the new version by a button, and the title takes the focus", async () => {
+    await openQuote();
+    script.push({ status: 409, body: { detail: { code: "quote_changed", message: "This quote changed after you opened it.", field: null } } });
+    await press("Download");
+    expect(text()).toContain("This quote changed after you opened it.");
+    script.push({ status: 200, body: quote({ updated_at: "T2", lines: [{ ...LINE, qty: "8" }, NOTE] }) });
+    await act(async () => button("Load the new version")!.focus());
+    await press("Load the new version");
+    expect(field("Quantity of Kite printer, in NOS").value).toBe("8");
+    expect([button("Load the new version"), files.length]).toEqual([undefined, 0]);
+    expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
+  });
+
+  /** Mutation: a form that takes words while the page of the saved quote is made. */
+  it("turns the form off while it runs, and its button keeps the focus", async () => {
+    await openQuote();
+    let go = () => {};
+    held = new Promise((r) => (go = r));
+    script.push({ status: 503, body: { detail: { code: "pdf_failed", message: "The renderer is busy.", field: null } } });
+    await act(async () => button("Download")!.focus());
+    await press("Download");
+    const form = miniDocument.querySelectorAll("fieldset").find((f) => f.contains(field("Quantity of Kite printer, in NOS")) && f.contains(field("Discount on Kite printer, in percent")) && f.contains(miniDocument.querySelectorAll("input").find((i) => i.getAttribute("id") === "quote-date")!))!;
+    expect(form.hasAttribute("disabled")).toBe(true);
+    expect(focusOn()).toBe(button("Making the PDF…"));
+    go();
+    held = null;
+    await settle();
+    expect(form.hasAttribute("disabled")).toBe(false);
+    expect(focusOn()).toBe(button("Download"));
+    expect(text()).toContain("The renderer is busy.");
+  });
+});
+
+/** Mutation: a late answer of an older download that draws or moves the focus. */
+it.each([
+  ["file", { status: 200, body: "%PDF" }, ""],
+  ["refusal", { status: 503, body: { detail: { code: "pdf_failed", message: "The renderer is busy.", field: null } } }, "Version 1: The renderer is busy."],
+])("a late %s of version 1 leaves the focus in version 2, and the list has the reason", async (what, answer, words) => {
+  await openQuote();
+  const two = quote({ id: "q2", version: 2 });
+  list = [quote(), two];
+  let go = () => {};
+  held = new Promise((r) => (go = r));
+  script.push(answer);
+  await press("Download");
+  held = null;
+  await press("All quotes");
+  await settle();
+  script.push({ status: 200, body: two }, { status: 200, body: quote({ issued_at: WHEN }) });
+  await act(async () => row("q2").press());
+  await settle();
+  const qty = field("Quantity of Kite printer, in NOS");
+  await act(async () => qty.focus());
+  go();
+  await settle();
+  expect([focusOn() === qty, text().includes("Quote, version 2"), files.length]).toEqual([true, true, what === "file" ? 1 : 0]);
+  await press("All quotes");
+  await settle();
+  const said = miniDocument.querySelectorAll('[role="status"]').map((e) => e.textContent).join("|");
+  if (words) expect(said).toContain(words);
+  else expect(said).not.toContain("Version 1");
+});
+
+/** Mutation: a Delete on a downloaded row. */
+it("the list marks a downloaded quote, and offers no Delete for it", async () => {
+  list = [quote({ issued_at: WHEN }), quote({ id: "q2", version: 2 })];
+  await draw();
+  expect([row("q1").textContent.includes("Downloaded"), row("q2").textContent.includes("Downloaded")]).toEqual([true, false]);
+  expect([button("Delete version 1"), button("Delete version 2")].map(Boolean)).toEqual([false, true]);
+  // A hidden button keeps the place of Delete, so the sums stand in one line.
+  const place = miniDocument.querySelector("[data-quote-no-delete]")!;
+  expect([place.getAttribute("aria-hidden"), place.hasAttribute("disabled"), /\binvisible\b/.test(place.getAttribute("class")!)]).toEqual(["true", true, true]);
+});
+
+/** Mutations: a row that goes away with no words; a move of the focus. */
+it("a quote that is gone says so in the status row, and the focus stays", async () => {
+  list = [quote({ version: 3 }), quote({ id: "q2", version: 2 })];
+  await draw();
+  let go = () => {};
+  held = new Promise((r) => (go = r));
+  script.push({ status: 404, body: { detail: { code: "quote_not_found", message: "No.", field: null } } });
+  await act(async () => row("q1").press());
+  const other = miniDocument.createElement("input");
+  miniDocument.body.appendChild(other);
+  other.focus();
+  list = [list[1]];
+  go();
+  held = null;
+  await settle();
+  expect(count("data-quote-row")).toBe(1);
+  const said = miniDocument.querySelectorAll('[role="status"]').map((p) => p.textContent).filter((t) => t.includes("not there"));
+  expect(said).toEqual(["Version 3 is not there any more."]);
+  expect(focusOn()).toBe(other);
+  miniDocument.body.removeChild(other);
+});

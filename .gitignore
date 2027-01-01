@@ -141,6 +141,7 @@ workbench/control_plane/ux-shots/
 # 2026-08-31): the HIG design-review skill every checkout must load.
 !.claude/skills/apple-design/
 # Adopted from github.com/anthropics/skills @ 53048666 (owner ask, 2026-09-03).
+# frontend-design was refreshed from 41bbe19d on 2026-12-30.
 # Claude Code reads .claude/skills/ only. Adoption is this line, and nothing else.
 # ⚠️ Three of the five carry a METORITE ADOPTION NOTE below their frontmatter,
 # because their advice fights DESIGN_SYSTEM.md §0. A refresh drops that note.
@@ -155,6 +156,8 @@ workbench/control_plane/ux-shots/
 # asks for and the conformance suite cannot supply, so every checkout needs it.
 # The STE linter DOES bind it — it is our prose.
 !.claude/skills/visual-review/
+# Ours: the design work that comes before a build (owner ask, 2026-12-30, task 7344).
+!.claude/skills/product-design/
 skill-observations/
 
 # Runtime caches / secrets / junk that must never be committed (foundation audit F2).

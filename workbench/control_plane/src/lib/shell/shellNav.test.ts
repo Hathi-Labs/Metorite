@@ -187,7 +187,7 @@ describe("the Agents row of the account menu (SW-31b)", () => {
       "/settings/assistant",
       "/settings/agents",
     ]);
-    expect(AGENTS_LINK).toEqual({ href: "/settings/agents", label: "Agents", icon: "Bot" });
+    expect(AGENTS_LINK).toEqual({ href: "/settings/agents", label: "Rules for AI agents", icon: "Bot" });
   });
 
   it("sits in Settings, not in You", () => {

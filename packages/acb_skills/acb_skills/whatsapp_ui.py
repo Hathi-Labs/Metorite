@@ -557,9 +557,49 @@ def printing() -> Iterator[None]:
     :data:`PRINT_SCALE`. A chat image is built as before outside it."""
     token = _PRINT.set(True)
     try:
-        yield
+        with render.whole_text():  # a PDF cuts no text (task 7357)
+            yield
     finally:
         _PRINT.reset(token)
+
+
+#: The longest title, subtitle and other string that the chart engine draws
+#: with no "…" (``kinds.mjs`` cuts a text at the width of its place).
+_ENGINE_TITLE, _ENGINE_SUBTITLE, _ENGINE_LABEL = 36, 60, 16
+
+
+#: The keys that our own renderers read, and the most labels of each kind. A
+#: spec past these goes to the engine, which alone can draw it.
+_OWN_KEYS = frozenset({"type", "title", "subtitle", "caption", "labels", "values", "unit",
+                       "totals", "tones", "rows", "today", "numbering"})
+_OWN_LABELS = {"bar": render.MAX_BARS, "line": render.MAX_POINTS,
+               "progress": cards.MAX_TILES, "donut": cards.MAX_SLICES,
+               "gantt": cards.MAX_GANTT_ROWS}
+
+
+def _own_renderer_takes(spec: dict[str, Any]) -> bool:
+    """True when our own renderer draws every part of *spec*."""
+    kind = spec.get("type")
+    if kind not in _OWN_LABELS or set(spec) - _OWN_KEYS:
+        return False
+    items = spec.get("rows" if kind == "gantt" else "labels")
+    return isinstance(items, list) and len(items) <= _OWN_LABELS[kind]
+
+
+def _engine_would_cut(spec: dict[str, Any]) -> bool:
+    """True when a print of *spec* by the chart engine can cut a text."""
+    if len(str(spec.get("title") or "")) > _ENGINE_TITLE:
+        return True
+    if len(str(spec.get("subtitle") or "")) > _ENGINE_SUBTITLE:
+        return True
+    stack = [v for k, v in spec.items() if k not in ("title", "subtitle", "caption", "type")]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str) and len(value) > _ENGINE_LABEL:
+            return True
+        stack.extend(value.values() if isinstance(value, dict)
+                     else value if isinstance(value, list) else ())
+    return False
 
 
 def _engine_png(spec: dict[str, Any]) -> bytes | None:
@@ -608,7 +648,11 @@ def _chart(data: dict[str, Any]) -> OutMessage:
     from acb_skills.write_artifact import run_numbering
 
     spec = stamp_chart({**data, "type": kind}, run_numbering())
-    png = _engine_png(spec)
+    # In print, a text that the engine would cut goes to our own renderer,
+    # which wraps it. A kind with no such renderer stays with the engine.
+    wrap_instead = (_PRINT.get() and kind in _OLD_KINDS and _own_renderer_takes(spec)
+                    and _engine_would_cut(spec))
+    png = None if wrap_instead else _engine_png(spec)
     if png is None and kind not in _OLD_KINDS:
         raise _Refused(f'chart "type" must be one of: {", ".join(_OLD_KINDS)}')
     rendition = _chart_rendition(kind, title, data) + (f"\n{caption}" if caption else "")
@@ -717,7 +761,10 @@ def _gantt(data: dict[str, Any]) -> OutMessage:
              + (f", {r.get('progress')}%" if r.get("progress") is not None else "")
              for r in rows]
     rendition = f"[Schedule: {title}]\n" + "\n".join(lines)
-    png = _engine_png({**data, "type": "gantt"})  # the chart language (WAC-10f)
+    spec = {**data, "type": "gantt"}
+    # The chart language (WAC-10f), unless a print of it would cut a text.
+    own = _PRINT.get() and _own_renderer_takes(spec) and _engine_would_cut(spec)
+    png = None if own else _engine_png(spec)
     if png is not None:
         caption = _text(data, "caption", limit=CAPTION_MAX, required=False)
         return OutMessage("image", rendition + (f"\n{caption}" if caption else ""),

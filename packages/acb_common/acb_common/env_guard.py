@@ -159,6 +159,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # H-363: the read credential of the agent clones. Only the operator sets it.
     "GITHUB_READ_TOKEN",
     "ENABLE_INSTRUMENTATION", "CI",
+    # GitHub Actions sets it on a runner. The Windows installer test of the daily sweep reads it.
+    "GITHUB_ACTIONS",
     # WS-45 (D90): the agents that the tier policy covers. It moves what an
     # organization pays, so only the operator writes it (ai_tier_routing.md).
     "AI_TIER_ROUTING",
@@ -401,6 +403,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # APP-4b: FOREMAN_UPDATE_ON opens the public update files of the Foreman on
+    # the agent edge, and FOREMAN_DIST_DIR names their folder. A wrong folder
+    # serves files to the public, so only the owner writes them.
+    "FOREMAN_UPDATE_ON", "FOREMAN_DIST_DIR",
     # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
     # download. The owner writes it, as for LINK_DOWNLOAD_ON.
     "LINK_DOWNLOAD_MACOS_ON",
@@ -475,6 +481,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # Task 7226: the orgs whose block also says how to use an answer. It adds text
     # to the context of each turn, so only the operator writes it.
     "CONNECTOR_ANSWER_RULES_ORGS",
+    # Task 7239: the orgs whose local connector answers the box counts. It adds a
+    # Redis write to each call, so only the operator writes it.
+    "CONNECTOR_HEALTH_ORGS",
     # CSY-11: the orgs whose chat connects its MCP servers at the same time,
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
@@ -616,6 +625,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # An update reaches each member who sees the project, so a tenant must not
     # open it for another org.
     "PROJECTS_UPDATES_ORGS",
+    # WS-39 LOG-1: PROJECTS_HISTORY_ORGS opens the history of a project for an
+    # org. A tenant must not open it for another org, so only the operator
+    # writes it.
+    "PROJECTS_HISTORY_ORGS",
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
@@ -668,6 +681,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-39 EM-2: PROJECTS_PLAN_VIEW_ORGS opens the plan door of Projects for an
+    # org. A tenant must not open it for another org, so only the owner writes it.
+    "PROJECTS_PLAN_VIEW_ORGS",
     # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "PLAIN_FLOW_ORGS",
@@ -830,6 +846,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # and lets a member store a cloud place. A tenant must not open it for
     # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
+    # FORGE-READY: FORGE_READY_ORGS refuses a start on a machine that is not
+    # ready, for each member of an org. A tenant must not change it for another
+    # org, so only the owner writes it.
+    "FORGE_READY_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.
@@ -841,6 +861,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # WS-MCP MCAP-6a: AGENT_MACHINE_STATE_ORGS tells an org which of its
+    # machines is down, so only the owner writes it.
+    "AGENT_MACHINE_STATE_ORGS",
     # FORGE-W10b: AGENT_ACCOUNT_PRIVACY_ORGS hides the accounts of a machine
     # from each caller who is not the person of that machine. It changes what
     # an admin of an org sees, so only the owner writes it.
@@ -993,8 +1016,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs, and the task that gets the comment of stalled.py. A tenant must never save these.
-    "METORITE_DEADLINE", "MAINT_TASK_ID",
+    # its jobs, the task that gets the comment of stalled.py, the switch of leftovers.py
+    # for a machine where one person uses Docker, and the folder of Foreman that it reads.
+    # A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID", "MAINT_DOCKER_ALONE", "FOREMAN_HOME",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

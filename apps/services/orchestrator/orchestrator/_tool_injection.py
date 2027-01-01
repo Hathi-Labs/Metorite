@@ -2301,6 +2301,8 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
     # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
     "crm_add_price", "crm_change_price",
+    # CRX 10g-4 (task 7297): and the quotes, so the make is 409 `mirror_mode_quote`.
+    "crm_make_quote",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2349,6 +2351,23 @@ def _crm_prices_open() -> bool:
         return bool(prices_allowed(org) and products_allowed(org))
     except Exception as exc:  # fail closed
         _log.info("executor.crm_prices_flag_unread", error=str(exc)[:200])
+        return False
+
+
+#: The CRM tools that ``CRM_QUOTES_ORGS`` keeps out of a run (CRX 10g-4, task 7297). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+QUOTE_TOOLS: frozenset[str] = frozenset({"crm_deal_quotes", "crm_make_quote"})
+
+
+def _crm_quotes_open() -> bool:
+    """True when ``CRM_QUOTES_ORGS`` holds the org of this run (CRX 10g-4). The reader is
+    ``gateway.routes.crm.flags.quotes_allowed``, which needs the prices and the products
+    too. The org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import quotes_allowed
+        return bool(quotes_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_quotes_flag_unread", error=str(exc)[:200])
         return False
 
 
@@ -2468,6 +2487,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PRICE_TOOLS and not _crm_prices_open():
         _drop_own_tools(agents, PRICE_TOOLS)
         _log.info("executor.crm_price_tools_dropped", tools=sorted(PRICE_TOOLS))
+    # CRX 10g-4: the same for the quote tools, off CRM_QUOTES_ORGS.
+    if held & QUOTE_TOOLS and not _crm_quotes_open():
+        _drop_own_tools(agents, QUOTE_TOOLS)
+        _log.info("executor.crm_quote_tools_dropped", tools=sorted(QUOTE_TOOLS))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -5061,6 +5084,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PRICE_TOOLS]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_price_tools_dropped", tools=gone, source="pack")
+    # CRX 10g-4: an org off `CRM_QUOTES_ORGS` builds no quote tool.
+    if any(_tool_name(t) in QUOTE_TOOLS for t in tools) and not _crm_quotes_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in QUOTE_TOOLS]
+        tools = [t for t in tools if _tool_name(t) not in QUOTE_TOOLS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_quote_tools_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped
@@ -5765,6 +5794,15 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
 _PACK_OWNER_TOOLS: dict[str, tuple[Any, Any, dict[str, list[Any]]]] = {}
 
 
+def _pack_tools_key(slug: str, source: Any) -> str:
+    """The key of the built tools of pack *slug*. EM-5: an owner whose tools of
+    a pack differ by the bound tenant names the variant (``_pack_variant``), so
+    no org ever holds the tools that were built for another one."""
+    variant = getattr(source, "_pack_variant", None)
+    tag = str(variant(slug) or "") if callable(variant) else ""
+    return f"{slug}#{tag}" if tag else slug
+
+
 def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
     """The tools of pack *slug* from *source* (``tool_packs.owner_tools``),
     built once for each owner module (:data:`_PACK_OWNER_TOOLS`)."""
@@ -5781,9 +5819,10 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         if entry is None or entry[0] is not source or entry[1] is not builder:
             entry = (source, builder, {})
             _PACK_OWNER_TOOLS[owner] = entry
-        if slug not in entry[2]:
-            entry[2][slug] = tool_packs.owner_tools(slug, source)
-        return list(entry[2][slug])
+        key = _pack_tools_key(slug, source)
+        if key not in entry[2]:
+            entry[2][key] = tool_packs.owner_tools(slug, source)
+        return list(entry[2][key])
 
 
 def measure_pack(slug: str) -> int | None:
@@ -5822,7 +5861,7 @@ def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] |
     entry = _PACK_OWNER_TOOLS.get(owner)
     if entry is None or entry[0] is not source or entry[1] is not getattr(source, "_agent_tools", None):
         return None
-    built = entry[2].get(slug)
+    built = entry[2].get(_pack_tools_key(slug, source))
     return list(built) if built is not None else None
 
 
@@ -9051,6 +9090,8 @@ async def _inject_mcp_servers(
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models,
                              since=breaker if maf_servers else None)
             await _count_left_out(str(org), reasons)
+            # Task 7239: a local connector that this turn could not use.
+            await _count_connectors_left_out(str(org), [*servers, *parked, *stale], reasons)
         return
 
     for srv in servers:
@@ -9551,6 +9592,30 @@ async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> Non
         _LINK_SOURCES.set(lines)
     except Exception as exc:  # the class only
         _log.warning("mcp.link_source_unavailable", error=type(exc).__name__)
+
+
+#: Task 7239: the reasons that say a local connector is not connected.
+_NOT_CONNECTED_REASONS = frozenset({"unreachable", "reconnect", "link_no_poll"})
+
+
+async def _count_connectors_left_out(org: str, rows: list[Any], reasons: dict[str, str]) -> None:
+    """Task 7239: add ONE ``not_connected`` for each local connector that is not
+    connected in this turn. It counts turns, not calls. A URL server is not a
+    connector. A fault never blocks the run."""
+    try:
+        from acb_common import connector_health
+
+        if not org or not reasons or not connector_health.enabled(org):
+            return
+        from gateway import outbound_guard
+
+        links = {str(row.name) for row in rows if outbound_guard.is_link_server(row)}
+        out = [n for n, reason in reasons.items()
+               if str(n) in links and str(reason) in _NOT_CONNECTED_REASONS]
+        # At the same time, so a slow Redis costs the turn one time limit, not one each.
+        await asyncio.gather(*(connector_health.count(org, "not_connected") for _ in out))
+    except Exception as exc:  # the class only
+        _log.warning("connector_health.fault", op="left_out", error=type(exc).__name__)
 
 
 async def _count_left_out(org: str, reasons: dict[str, str]) -> None:

@@ -1378,14 +1378,16 @@ class TestTheTables:
 
         src = Path(invoke.__file__).read_text(encoding="utf-8")
         assert src.count("packages_store.get_package(") == 1
-        assert src.count("await _check(") == 11
+        # CONN-1: the second check of a connection read is the twelfth.
+        assert src.count("await _check(") == 12
         assert src.count("_declared(package") == 1
 
     def test_each_refusal_is_one_short_sentence(self):
         # J2a adds read_only, the write of a viewer. B2b-2b adds outside_agent.
         assert set(invoke.REFUSALS) == {"not_declared", "class_x", "not_in_catalog",
                                         "approval_required", "source_not_open",
-                                        "no_person_present", "read_only", "outside_agent"}
+                                        "no_person_present", "read_only", "outside_agent",
+                                        "connection_not_open"}
         messages = {**invoke.REFUSALS, "catalog_unavailable": invoke.CATALOG_DOWN,
                     "object_missing": invoke.NO_OBJECT, "bad_input": invoke.BAD_RECORD_ID,
                     "bad_list": invoke.BAD_LIST_INPUT, "body_too_large": invoke.BODY_OVER_CAP,
@@ -3102,6 +3104,9 @@ def test_only_an_object_write_of_a_role_opens_for_a_viewer():
                 assert _refusal(uses, "B", **proof, **closed) == "read_only", (verb, proof, closed)
         assert _refusal(uses, "B", direct=False) == "approval_required"
         assert _refusal(uses, "B", direct=False, writes=False) == "read_only"
+        # Task 7267: a preview with no proof and no ask, with a role and without one.
+        for writes in (True, False):
+            assert _refusal(uses, "B", direct=False, preview=True, writes=writes) == "read_only"
         assert _refusal(uses, "X") == "class_x"
     # No other class B or C action opens, whatever the role writes.
     for uses in ("object:visit.render", "logic:post_entry", "knowledge.propose"):

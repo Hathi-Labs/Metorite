@@ -1561,6 +1561,7 @@ MCAP-4 (task 4491) took agents from 6 to 5. PAR-10b-2b (task 4835) took
 agents from 5 to 1. The total of `DEBT_CEILING` is 97, the sum of its rows on
 2026-12-08, when PAR-10b-2b merged main. The rows of main summed to 101, and
 PAR-10b-2b takes 4 off.
+MCAP-6b (task 7142) took agents from 1 to 2, and MCAP-6c (task 7143) took it back to 1.
 The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
@@ -2141,6 +2142,7 @@ for a decision of the owner in §7.
 | Row | Decision | Label | Task |
 |---|---|---|---|
 | `PUT /api/agent/{}/skills` | COVERED, `agent_registry_set_skills` | AGENT-SAFE | 4018 (PAR-10b-1) |
+| `POST /api/agent-machines/in-use` | COVERED, `agent_registry_set_machine_in_use`, always after one card. BUILT, dark behind `AGENT_MACHINE_STATE_ORGS` | AGENT-SAFE | 7143 (MCAP-6c) |
 | `PATCH /api/agent/{}` | COVERED, `agent_registry_rename`, with `display_name` only. OPERATOR ONLY: only the org of the platform operator passes the route | AGENT-SAFE | 4018 (PAR-10b-1) |
 | `POST /api/agent/register` | COVERED, `agent_registry_register`. BUILT, dark. §7 item 17 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
 | `POST /api/agent/{}/pull` | COVERED, `agent_registry_pull`. BUILT, dark. §7 item 18 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |

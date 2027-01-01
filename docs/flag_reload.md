@@ -142,6 +142,15 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_MACHINE_STATE_ORGS` says which machine is down, resting or not in use
+(`agent_coordination.md` §3.12.19, MCAP-6a). For a listed org, the map read
+gets `machines` and `GET /agent-machines` gets `states`. A person there may set
+a machine to "Not in use". `*` lists every org, and the default is empty. Empty
+means that both reads are as before. The machines routes still need
+`AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
 (`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
 lead and an owner or admin may post a steer or a pause through
@@ -920,6 +929,14 @@ the default is empty. Empty keeps the bytes of the block. The org also needs
 `orchestrator._maf_mcp.answer_rules_org_allowed`, on each turn. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
+(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
+adds one to a count in Redis for each call of a local connector. It keeps no
+text, name or argument. `*` lists every org, and the default is empty. Its one
+reader is `acb_common.connector_health.enabled`, on each call, so a reload
+applies a change. The count of `not_connected` also needs
+`CONNECTED_SYSTEMS_ORGS` for the org, because that flag finds the reason.
+
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
 connections read sends `connect_guide: true`. The Add menu of Connections then
@@ -1212,7 +1229,8 @@ Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a re
 of an app record that names the record that goes then names the one that stays. `*`
 lists every org, and the default is empty. Empty reads and writes no table of an app. An
 org needs a place on `CRM_MERGE_ORGS` too. A save of an app record that still names the
-merged record then saves the one that stayed (slice 12d). A flip back changes no record,
+merged record then saves the one that stayed (slice 12d). A link that no merge can
+move shows the name of the one that stayed (slice 12b, with `STUDIO_CORE_NAMES_ORGS`). A flip back changes no record,
 and an Undo still gives the links back.
 
 Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
@@ -1331,6 +1349,20 @@ the system package `crm`.
 Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
+
+`CRM_QUOTES_ORGS` lets the members make a quote on a deal (`crm_complete.md` §16,
+slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
+Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
+`GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
+is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
+The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
+has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.
+
+Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks it,
+so a reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`. The owner approves the flip first (D218). Name organizations,
+and do not write `*`. A company that still makes its quotes in Odoo stays off.
 
 `CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
 §12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
@@ -1849,6 +1881,19 @@ reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
 
+`FORGE_READY_ORGS` shows a machine as ready only when an agent can start there
+now (`metorite_forge.md` §21, FORGE-READY). For a listed org, each place of
+`GET /agent-access/connections` gets `ready`, and `left` says what to do when it
+is false. A start on a place that is not ready gets 409, and it writes no run. A
+waiting start is taken only when the machine passes the same rule.
+
+The default of `FORGE_READY_ORGS` is empty, and `*` lists every org. It needs
+`FORGE_ORGS` too. Its one reader is
+`gateway.routes.projects.forge_checks.forge_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`). Before the flip, each Foreman in use must send
+`takes_tasks`. Else it gets no order.
+
 `FORGE_STEER_ORGS` turns on the reach of a live session for each org
 (`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
 started a session reports how to reach it with `report_session_reach`. A member
@@ -2357,6 +2402,16 @@ owner preview (D218).
 (`proactive_reach.md` §19.2, NDG-1). For each listed org, a new chat shows the
 count and at most 3 items of the "Needs you" group of My Day. It calls no model.
 
+The same list shows a chat question that got too old to answer, with "Ask again"
+(NDG-2). That part also needs `CHAT_DURABLE_ASKS`, `MY_DAY_CHAT_ORGS`, and `chat`
+in `MY_DAY_PROVIDERS`. Each feed read asks it, and the read cache keys on it.
+
+⚠️ Read the limits of "Ask again" before a flip (`proactive_reach.md` §19.2). An
+open question can leave My Day with no word, when the member settles another
+card in the same chat. In a rare case, the item offers an act that already ran.
+A second run always needs a new yes. WAIT-2 (task 7254) names the chat on the
+card, and it comes first.
+
 `*` lists every org, and the default is empty. Its one reader is
 `acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
 `GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
@@ -2455,6 +2510,40 @@ OWNER-GATE (`enforcement-flip`, task 6580).
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
 org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`PROJECTS_HISTORY_ORGS` opens the history of a project
+(`project_management_app.md` §3.8a, LOG-1). For each listed org, the Overview
+shows who made the project and who leads it, and the History dialog and the
+chat list its changes. `*` lists every org, and the default is empty. Empty
+means that `GET /projects/nodes/{project_id}/history` answers 404. Its one
+reader is `gateway.routes.projects.project_history.history_allowed`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`PROJECTS_PLAN_VIEW_ORGS` opens the plan door of Projects
+(`project_management_app.md` §13.10.5, EM-2). For each listed org,
+`POST /projects/plan/apply` saves milestones and tasks in one transaction,
+`POST /projects/plan/undo` takes that save back, and
+`GET /projects/nodes/{project_id}/plan` reads the plan. `*` lists every org, and
+the default is empty. Its one reader is
+`acb_common.plan_view_flag.plan_view_on`. The routes ask it through
+`gateway.routes.projects.flags.plan_view_allowed`. While the list does not hold
+the org, each of the three routes answers 404.
+
+The flag also sets the word that a person reads (EM-6). On, the server says
+"Milestone" for the system type "Epic", in the `label` of the type and in each
+refusal. A milestone read then carries its state. Off, `label` equals `name` and
+each text says "epic".
+
+The chat reads the same flag (EM-5). On, `propose_plan` and `get_plan` take a
+project, and the card of a plan is a form. Off, each tool and each text is the
+one of before. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`, EM-10).
+
+**Set `PROJECTS_PLAN_VIEW_ORGS` and `EPIC_CONTRACT_ORGS` on together, for the
+same organizations.** The outcome and the checks of a milestone need both. With
+the plan flag alone, the plan door refuses an outcome or a check with a 404. The
+chat then drafts none, and its card has no field for them. The one reader of
+`EPIC_CONTRACT_ORGS` is `acb_common.epic_contract_flag.epic_contracts_on`.
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of
@@ -2902,6 +2991,23 @@ An `org` need fails in an org with no approved org install. It fails in a privat
 Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
+
+`STUDIO_CONNECTION_READS_ORGS` lets an installed Studio app read a class A MCP
+action live (`ai_studio_rows/CONN-1.md`, task 7421). The app must have an
+approved org install. The read uses the org account that an admin approved for
+that version. The credential stays in the gateway. `*` lists every org, and the
+default is empty. Empty means each MCP action of a published app stays
+`source_not_open`.
+
+Its one reader is `acb_common.studio_flags.connection_reads_on`, and each call
+asks it. The same flag opens the account part of `/studio/approvals` (CONN-2).
+With it on, a member who does not own the app saves nothing in an app that
+reads a connection. The door also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The MCP edge asks the same reader for the topic `studio-app`. The part on a
+connected server is absent for an org off the list. `scripts/flag_flip.py`
+writes the edge env too, and it restarts the edge.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,

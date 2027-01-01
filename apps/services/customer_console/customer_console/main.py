@@ -171,7 +171,6 @@ from customer_console.credits import (
     LEDGER_REASON_MANUAL,
     LEDGER_REASON_PURCHASE,
     LEDGER_REASONS,
-    NOTICE_BURN_DAYS,
     SANDBOX_RECORD_SLACK_S,
     SANDBOX_TASK,
     SANDBOX_TIER,
@@ -194,7 +193,14 @@ from customer_console.credits import (
     sandbox_hold_credits,
     sandbox_step_credits,
 )
-from customer_console.cut_answer import AnswerTally, bill_cut_answers, cached_share
+from customer_console.cut_answer import (
+    AnswerTally,
+    bill_cut_answers,
+    cached_share,
+    note_restart,
+    restarting,
+    watch_own_stop,
+)
 from customer_console.db import get_engine
 from customer_console.decide import (
     DecideQuestion,
@@ -410,6 +416,7 @@ def _chain_watch(
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    watch_own_stop()
     hours = _feed_sync_hours()
     task = asyncio.create_task(_feed_autosync(hours)) if hours else None
     # Always on. An abandoned hold is a customer's credits held for nothing.
@@ -1347,6 +1354,9 @@ class OrgSummaryView(BaseModel):
     credit_balance: str
     #: ``out``, ``low`` or None. None while the spend gate is off (task 7139).
     credit_notice: str | None = None
+    #: The open request of an admin: ``credits``, ``at`` and ``by``. A top-up
+    #: closes it. None with the gate off.
+    credit_request: dict[str, Any] | None = None
     #: The usage pages count from here (migration 052). None: from the beginning.
     counts_from: str | None = None
     mrr_paise: int
@@ -2021,13 +2031,33 @@ def _credit_notice_fields(conn, org_id: str) -> dict[str, Any]:
     """
     if not _spend_gate_enabled():
         return {}
-    burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
+    top_ups = store.last_top_up_by_org(conn, org_id=org_id)
+    asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
     # The reserve of a running answer is not spent, with each of the settings.
     balance = store.settled_balance(conn, org_id=org_id)
     return {
-        "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
+        "creditNotice": credit_notice(balance, _topped_up_to(top_ups, org_id)),
+        "creditRequest": _credit_request(asks, with_person=False),
+        # A number and no name: each member of the company can read this answer.
+        "creditAsks": len({a.actor for a in asks if a.action == store.CREDITS_ASKED}),
         "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
     }
+
+
+def _topped_up_to(top_ups: dict[str, store.TopUp], org_id: str) -> Decimal:
+    top_up = top_ups.get(org_id)
+    return Decimal(0) if top_up is None else top_up.balance
+
+
+def _credit_request(
+    asks: list[store.CreditAsk], *, with_person: bool
+) -> dict[str, Any] | None:
+    """The newest open request of an admin. Only staff read who sent it."""
+    found = next((a for a in asks if a.action == store.CREDITS_REQUESTED), None)
+    if found is None:
+        return None
+    body: dict[str, Any] = {"credits": found.credits, "at": _iso(found.at)}
+    return {**body, "by": found.actor} if with_person else body
 
 
 def _overdraft() -> OverdraftPolicy:
@@ -3101,6 +3131,23 @@ def _admin_refusal(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status, detail=str(exc))
 
 
+def _live_caller(conn: Any, staff: StaffIdentity) -> None:
+    """Read the session of the caller again, and answer **401** when it is over.
+
+    A route that makes a key calls it after the write of the credential, in the same
+    transaction. Another write calls it after its last lock.
+    The shared key has no session, so there is nothing to read.
+    """
+    if staff.session_id is None:
+        return
+    try:
+        operator_sessions.verify_again(
+            store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
+        )
+    except operator_sessions.SessionRejected:
+        raise HTTPException(status_code=401, detail="Unauthorized") from None
+
+
 def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
     """Take the lock of the staff list, and say who writes. **403** when not allowed,
     and **401** when the session ended while this call waited.
@@ -3111,13 +3158,7 @@ def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
     person (:func:`patch_operator_scope`) is a staff write too.
     """
     store.lock_staff_list(conn)
-    if staff.session_id is not None:
-        try:
-            operator_sessions.verify_again(
-                store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
-            )
-        except operator_sessions.SessionRejected:
-            raise HTTPException(status_code=401, detail="Unauthorized") from None
+    _live_caller(conn, staff)
     me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
     writer = operators.StaffWriter(
         role=str(me["role"]) if me and me["status"] == "active" else None,
@@ -4952,9 +4993,12 @@ class HealthFixRequest(BaseModel):
     entries: list[HealthFixEntry] = Field(min_length=1, max_length=100)
 
 
+#: The SQLSTATE of a lock wait past `lock_timeout`.
+_LOCK_NOT_AVAILABLE = "55P03"
+
 #: The SQLSTATEs a fix answers 409 "try again": a deadlock, a serialization
 #: failure, and a lock wait past `_FIX_LOCK_TIMEOUT`. Never a 500.
-_FIX_RETRY_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
+_FIX_RETRY_SQLSTATES = frozenset({"40P01", "40001", _LOCK_NOT_AVAILABLE})
 
 #: How long a fix waits for the chain lock. A test sets it shorter.
 _FIX_LOCK_TIMEOUT = "5s"
@@ -5991,7 +6035,8 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                     status_code=409,
                     detail=f"The key under '{alias}' changed. Read the health list again",
                 )
-            if store.live_credential_id(conn, provider=target, lock=True) is not None:
+            taken = store.live_credential_id(conn, provider=target, lock=True) is not None
+            if taken:
                 action = "revoked_alias"
             elif sealed is None:
                 raise HTTPException(
@@ -6009,6 +6054,7 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                 )
                 action = "copied"
             store.provider_credential_revoke(conn, provider=alias, organization_id=None)
+            _live_caller(conn, staff)
             _audit(
                 conn,
                 None,
@@ -6980,6 +7026,20 @@ def provider_health_for_box(caller: ServeReadCaller) -> dict[str, Any]:
     return {"providers": provider_balance.alert_rows(report)}
 
 
+@app.post("/registry/serving/stops")
+def serving_box_stops(caller: ServeReadCaller) -> Response:
+    """The gateway of a box says that it stops now (task 7069).
+
+    The answers that this stop cuts are then free (:mod:`cut_answer`). It writes
+    nothing and names no organization. The notice holds for each box of this
+    Console, for :data:`cut_answer.RESTART_SECONDS`.
+    """
+    if caller is None:
+        raise HTTPException(status_code=400, detail="only a box that serves AI says this")
+    note_restart()
+    return Response(status_code=204)
+
+
 @app.post("/providers/health/check")
 def provider_health_check(staff: Operator) -> dict[str, Any]:
     """Probe every vendor NOW, then answer as `GET /providers/health` does.
@@ -7039,6 +7099,7 @@ def _store_credential(
         label=label,
         organization_id=org_id,
     )
+    _live_caller(conn, staff)
     # ⚠️ The audit row records the PROVIDER and the LABEL, never the key
     # and never a fragment of it. `key.issue` set that precedent and
     # `test_operator_activity.py` fences the trail as a whole.
@@ -7628,6 +7689,7 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                             conn, req, caller, org_id=existing[0],
                             deployment_id=deployment_id, actor=actor, changed=False,
                         )
+                    _live_caller(conn, request.state.staff)
                 return _provision_answer(existing[0], req.slug, created=False, minted=minted)
 
         org_id = store.ensure_organization(
@@ -7771,10 +7833,10 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # seats (D-SEAT-4) — recorded as a handoff, not faked here.
         #
         # ⚠️ Idempotent on LIVE keys, because provisioning is re-run by design.
-        minted = (
-            None if caller is not None
-            else _mint_missing_key(conn, org_id=org_id, actor=actor)
-        )
+        minted = None
+        if caller is None:
+            minted = _mint_missing_key(conn, org_id=org_id, actor=actor)
+            _live_caller(conn, request.state.staff)
 
     return _provision_answer(
         org_id, req.slug, created=existing is None, minted=minted
@@ -7927,6 +7989,10 @@ def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, staff: Operator) -
     )
 
 
+#: How long an ask waits for one lock. Then it answers 503, and it holds nothing.
+_ASK_LOCK_TIMEOUT = "2s"
+
+
 @app.post("/orgs/tickets")
 def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
     """Make the ticket of ONE act at the gateway door, for the person who asks.
@@ -7944,26 +8010,36 @@ def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
     if staff.is_session and operator_roles.rank(staff.role) < operator_roles.rank(rule.min_role):
         raise HTTPException(status_code=403, detail="Forbidden")
     minted = mint_key(env=ENV_TICKET)
-    with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug, staff)
-        if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
-            raise HTTPException(status_code=403, detail="Forbidden")
-        if not store.hold_organization(conn, org_id, slug=req.org_slug):
-            raise _no_such_org(req.org_slug)
-        row = {
-            "prefix": minted.prefix,
-            "key_hash": minted.key_hash,
-            "kind": staff.actor_kind,
-            "operator_id": staff.operator_id,
-            "organization_id": org_id,
-            "act": req.act,
-            "target": target,
-            "value": value,
-            "label": req.label,
-        }
-        store.act_ticket_sweep(conn)
-        ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
-        _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
+    try:
+        with get_engine().begin() as conn:
+            conn.execute(text("SELECT set_config('lock_timeout', :t, true)"), {"t": _ASK_LOCK_TIMEOUT})
+            org_id = _org_id(conn, req.org_slug, staff)
+            if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            # The lock order of `store`: the person, then the customer.
+            if staff.operator_id is not None:
+                store.operator_hold(conn, staff.operator_id)
+            if not store.hold_organization(conn, org_id, slug=req.org_slug):
+                raise _no_such_org(req.org_slug)
+            _live_caller(conn, staff)
+            row = {
+                "prefix": minted.prefix,
+                "key_hash": minted.key_hash,
+                "kind": staff.actor_kind,
+                "operator_id": staff.operator_id,
+                "organization_id": org_id,
+                "act": req.act,
+                "target": target,
+                "value": value,
+                "label": req.label,
+            }
+            store.act_ticket_sweep(conn)
+            ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
+            _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
+    except DBAPIError as exc:
+        if _sqlstate(exc) != _LOCK_NOT_AVAILABLE:
+            raise
+        raise HTTPException(status_code=503, detail="another act runs now. Try again") from None
     return {
         "record": ticket_id,
         "ticket": minted.token,
@@ -9374,7 +9450,8 @@ def list_organizations(_: Operator) -> OrgListView:
         # one page's question is how a shared read grows a tail nobody needs.
         live_keys = store.live_key_count_by_org(conn)
         gate_on = _spend_gate_enabled()
-        burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
+        top_ups = store.last_top_up_by_org(conn) if gate_on else {}
+        asks = store.open_credit_asks(conn, top_ups=top_ups) if gate_on else {}
         held = store.open_holds_by_org(conn) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
@@ -9410,10 +9487,11 @@ def list_organizations(_: Operator) -> OrgListView:
                 export_until=_iso(r["export_until"]),
                 credit_balance=str(balance),
                 credit_notice=(
-                    credit_notice(balance, burn.get(str(r["id"]), Decimal(0)))
+                    credit_notice(balance, _topped_up_to(top_ups, str(r["id"])))
                     if gate_on
                     else None
                 ),
+                credit_request=_credit_request(asks.get(str(r["id"]), []), with_person=True),
                 counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
@@ -10222,6 +10300,7 @@ def save_app_connection(req: AppConnectionSettingsRequest, staff: Operator) -> d
             operator_token_last4=last4,
             actor=staff.actor,
         )
+        _live_caller(conn, staff)
         _audit(
             conn,
             None,
@@ -10264,6 +10343,7 @@ def connect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
             )
         except deployment_keys.KeyRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        _live_caller(conn, staff)
         old_prefix = row["key_prefix"]
 
     try:
@@ -12127,6 +12207,61 @@ def billing_summary_for_member(
     return _billing_summary(org_id)
 
 
+class CreditRequestBody(AdminSchemeRequest):
+    """How many credits an admin asks for. It names no member and no org (R11)."""
+
+    credits: int = Field(ge=1, le=1_000_000)
+
+    model_config = {"extra": "forbid"}
+
+
+def _ask_for_credits(
+    req: AdminSchemeRequest, caller: DeploymentCaller | None, *, credits: int | None = None
+) -> dict[str, Any]:
+    """Record one ask for credits, or keep the open one. It moves no credit.
+
+    With *credits*, an admin asks us, and the company has one such open request.
+    Without, a member asks their admin, at most once a day. The lock on the
+    organization makes a double press one record.
+    """
+    with get_engine().begin() as conn:
+        org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
+        if not _spend_gate_enabled():
+            raise HTTPException(status_code=409, detail="no credit limit is on")
+        store.locked_balance(conn, org_id=org_id)
+        top_ups = store.last_top_up_by_org(conn, org_id=org_id)
+        asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
+        if credits is not None:
+            sent = _credit_request(asks, with_person=False) is not None
+        else:
+            day_ago = datetime.now(UTC) - timedelta(days=1)
+            sent = any(
+                a.action == store.CREDITS_ASKED and a.actor == actor and a.at > day_ago
+                for a in asks)
+        if not sent:
+            _audit(conn, org_id,
+                   "credits.requested" if credits is not None else "credits.asked",
+                   {} if credits is None else {"credits": credits},
+                   actor=Actor(actor, "member"), target_kind="org", target_id=org_id)
+    return {"sent": True, "already": sent}
+
+
+@app.post("/registry/billing/credit-request")
+def request_credits(req: CreditRequestBody, caller: BillingReadCaller) -> dict[str, Any]:
+    """An admin asks us for credits, until they can pay by themselves (task 7139).
+
+    ⚠️ The gateway decides who may spend (`billing:purchase`), as for the
+    checkout. The door needs only the read capability, because it moves no credit and no money.
+    """
+    return _ask_for_credits(req, caller, credits=req.credits)
+
+
+@app.post("/registry/billing/credit-ask")
+def ask_for_credits(req: BillingReadRequest, caller: BillingReadCaller) -> dict[str, Any]:
+    """A member asks the admins of their own company to get credits (task 7139)."""
+    return _ask_for_credits(req, caller)
+
+
 @app.post("/registry/billing/seats")
 def billing_seats_for_member(
     req: BillingReadRequest, caller: BillingReadCaller
@@ -12367,6 +12502,7 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
             label=req.label,
             created_by=staff.audit_actor.name,
         )
+        _live_caller(conn, staff)
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,
@@ -13634,6 +13770,10 @@ def _meter_stream(
     """
     if not started:
         return
+    ours = client_left and restarting()
+    if ours and prompt_estimate is not None and not usage.prompt_tokens:
+        # A warning, because it reaches the journal: this is how we count them.
+        _log.warning("router.restart_cut org=%s request=%s", org_id, request_id)
     _record_completion(
         usage,
         org_id=org_id,
@@ -13654,8 +13794,9 @@ def _meter_stream(
         cut=(
             None
             # No text, or a long silence before the end: the provider hung, and
-            # the caller gave up. That one is free.
-            if prompt_estimate is None or tally is None or not tally.chars or tally.stalled
+            # the caller gave up. That one is free. So is one that our restart cut.
+            if ours or prompt_estimate is None or tally is None
+            or not tally.chars or tally.stalled
             else ExtractedUsage(
                 prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
             )
@@ -19354,6 +19495,7 @@ def issue_discount(req: IssueDiscountRequest, staff: Operator) -> dict[str, Any]
             expires_at=req.expires_at,
             created_by="operator",
         )
+        _live_caller(conn, staff)
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,

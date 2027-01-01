@@ -183,6 +183,8 @@ A second admin who opens the dialog while a pairing runs sees "A connection is i
 
 **Unlink** stops the new messages of one group. **Disconnect** logs the number out. In both cases the messages that are here stay until an admin removes the group.
 
+The two acts also delete photos and files (`team_chats.md` §7.15.4). **Unlink** deletes the ones that the number brought to that group. **Disconnect** deletes the ones that it brought to each group. The ones from an exported file stay, and so does each copy that a person saved. The page and the chat tool ask before the act, and they say how many files go (§7.12.9). An org that left `TEAM_CHATS_FILES_ORGS` still has its files, and the two acts delete them. The question then shows too. An **Unlink** of a group with no such file asks nothing.
+
 | State on the page | What the admin does |
 |---|---|
 | Not connected | Click **Connect WhatsApp**. |
@@ -217,6 +219,8 @@ On Aroh, there is no shell, and `infra.sh logs` does not show that line. Read `d
 ## 7. Common questions from an admin
 
 **The file is too big.** Export the chat again and choose **Without media**. The limit is 30 MiB.
+
+On `TEAM_CHATS_FILES_ORGS`, the page opens the zip in the browser (`team_chats.md` §7.15.9). The limit of a zip is then 256 MB, and the steps say **Include media**. A photo or a file over 16 MB does not come in. When the run stops, bring in the same zip again. It sends only what is missing.
 
 **What does "4/5" mean?** A phone writes 4/5 for the 4th of May or for the 5th of April. The file does not say which. The page asks the admin to choose. The code is `date_order_unknown`.
 

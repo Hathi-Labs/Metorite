@@ -39,6 +39,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tracemalloc
 import types
 import zipfile
@@ -458,7 +459,7 @@ def test_the_tool_refuses_an_oversized_file_before_it_reads_it(ws, monkeypatch) 
     path = ws / upload_dir_rel(KEY, SID_A) / "huge.txt"
     path.parent.mkdir(parents=True)
     with open(path, "wb") as fh:
-        fh.truncate(at.MAX_FILE_BYTES + 1)  # sparse: no disk space used
+        fh.truncate(at.CHAT_MAX_FILE_BYTES + 1)  # sparse: no disk space used
     reads: list[int] = []
     real_open = tools.safe_open.open_read
 
@@ -487,7 +488,7 @@ def test_the_tool_refuses_an_oversized_file_before_it_reads_it(ws, monkeypatch) 
 
     monkeypatch.setattr(tools.safe_open, "open_read", _spy_open)
     out = _read(ws, SID_A, "huge.txt")
-    assert "I read files of at most" in out
+    assert "I read chat files of at most 50 MB" in out
     assert reads == []
     # The control: a small file is read through the same spy.
     _attach(ws, SID_A, "small.txt", b"small")
@@ -807,6 +808,36 @@ def test_an_older_flat_upload_is_tied_to_its_thread_by_the_real_store(graph_as_a
     assert _run_read(disk, a, sb, name).startswith(f"No file named {name}")
 
 
+@_DB_GATE
+def test_a_50_mb_upload_is_in_the_store_and_reads_after_the_disk_copy_goes(
+    graph_as_app, disk,  # noqa: F811
+) -> None:
+    """Task 7362. The write-through swallows its errors, so a copy that the
+    store refused would be lost at the next restart with no word. This reads
+    the 50 MB back from the real store."""
+    from acb_memory import get_file
+
+    a = graph_as_app.org_a
+    sa = _seed_session(graph_as_app, a, _ALICE, None, agent=_S)
+    head = b"name,hours\n"
+    data = head + b"Priya,12\n" * ((at.CHAT_MAX_FILE_BYTES - len(head)) // 9)
+    data += b" " * (at.CHAT_MAX_FILE_BYTES - len(data))
+    started = time.monotonic()
+    up = _client(_user(_ALICE, a)).post(
+        f"/agent/workspace/{sa}/upload", files={"files": ("hours.csv", data)},
+    )
+    print(f"50 MB upload and store: {time.monotonic() - started:.1f} s")
+    assert up.status_code == 200, up.text
+    rel = up.json()[0]["path"]
+    ws = ensure_state_dir(_S, tenant_instance(a))
+    (ws / rel).unlink()
+    stored = asyncio.run(get_file(
+        _S, rel, instance=tenant_instance(a), organization_id=a,
+    ))
+    assert stored is not None, "the store kept no copy"
+    assert hashlib.sha256(stored).hexdigest() == hashlib.sha256(data).hexdigest()
+
+
 # ── 9. A container cannot switch the thread rule off ────────────────────────
 # WS-43d (#603): in a covered run a container writes the tenant dir it mounts,
 # also its `.cc-instance` marker. So neither the tool nor the upload route
@@ -974,7 +1005,6 @@ def test_a_covered_run_reads_its_own_attachment_and_no_other(
 # quadratic close that took 313 s.
 
 import threading  # noqa: E402
-import time  # noqa: E402
 import zlib  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 

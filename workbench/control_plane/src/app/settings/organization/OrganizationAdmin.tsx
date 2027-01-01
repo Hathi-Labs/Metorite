@@ -475,12 +475,12 @@ export default function OrganizationAdmin() {
               >
                 Roles
               </Link>
-              {/* SW-31b: the written rules for agents (Settings → Agents). */}
+              {/* SW-31b: Settings → Rules for AI agents (task 7329). */}
               <Link
                 href="/settings/agents"
                 className="rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground tech-transition hover:border-primary/30 hover:text-foreground"
               >
-                Agents
+                Rules for AI agents
               </Link>
               {/* PKG-17c-2: the org default of the Home layout. */}
               <Link

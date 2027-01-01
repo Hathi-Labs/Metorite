@@ -286,8 +286,9 @@ def test_the_libraries_of_agents_md_equal_screen_imports_json():
     agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
     imports = screen_imports()
     assert libraries_section(imports) in agents
-    rows = re.findall(r"^\| `([^`]+)` \| ([0-9][^ |]*) \| ([^|]*) \|$", agents, re.M)
-    got = [{"spec": spec, "version": version, "needs": re.findall(r"`([^`]+)`", needs)} for spec, version, needs in rows]
+    rows = re.findall(r"^\| `([^`]+)` \| ([0-9][^ |]*) \| ([^|]*) \| (.*) \|$", agents, re.M)
+    got = [{"spec": spec, "version": version, "needs": re.findall(r"`([^`]+)`", needs), "use": use}
+           for spec, version, needs, use in rows]
     assert got == imports["vendors"]
     for spec in imports["runtime"]:
         assert f"`{spec}`" in agents, spec
@@ -299,12 +300,15 @@ def test_the_kit_package_pins_each_library():
     package = json.loads(files["package.json"])
     imports = screen_imports()
     dev = package["devDependencies"]
-    vendors = {v["spec"]: v["version"] for v in imports["vendors"]}
+    # STU-LIB-2: `motion/react` is a subpath, so the kit pins its package.
+    vendors = {"/".join(v["spec"].split("/")[: 2 if v["spec"].startswith("@") else 1]): v["version"]
+               for v in imports["vendors"]}
     for spec, version in vendors.items():
         assert dev[spec] == version, spec
         assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"{spec} is not pinned"
     types = {k for k in dev if k.startswith("@types/")}
-    assert {"@types/three", "@types/papaparse", "@types/react", "@types/react-dom"} == types
+    assert {"@types/three", "@types/papaparse", "@types/qrcode", "@types/react",
+            "@types/react-dom"} == types
     tools = {"react", "react-dom", "typescript", "esbuild"}
     assert set(dev) == set(vendors) | types | tools
     assert dev["esbuild"] == imports["compiler"].split("@")[-1]
@@ -554,6 +558,69 @@ def test_read_playbook_serves_the_topic():
     assert build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8") == want
 
 
+# ── (v) The read of a connected server is dark for each org (CONN-1) ───────
+
+_CONN_HEAD = "### Read from a connected server"
+_OTHER_ORG = "22222222-2222-4222-8222-222222222222"
+
+
+def _names_connections(text: str) -> bool:
+    return "connected server" in text or "mcp:erp" in text or "studio-kit:connection-reads" in text
+
+
+def test_each_reader_of_the_topic_drops_the_connection_part_by_default():
+    """Mutation: make ``connections`` True by default, or keep the marker. Red.
+    The text with the part taken out is the text of before CONN-1."""
+    from acb_common.studio_connection_rules import CONNECTION_MARKER, connection_section
+    from acb_playbook import load_all
+
+    on = next(t for t in load_all(connections=True) if t.slug == "studio-app")
+    off = load_topic("studio-app")
+    assert not _names_connections(off.body)
+    assert not any(_names_connections(t.body) for t in load_all())
+    assert on.body.count(_CONN_HEAD) == 1 and CONNECTION_MARKER not in on.body
+    assert on.body.replace(connection_section() + "\n\n", "") == off.body
+    assert on.version == off.version
+
+
+def test_the_kit_holds_the_connection_part_only_when_its_caller_says_so():
+    off, on = build_studio_files(code_first=True), build_studio_files(code_first=True, connections=True)
+    assert not any(_names_connections(b.decode("utf-8")) for b in off.values())
+    assert _CONN_HEAD in on["AGENTS.md"].decode("utf-8")
+    assert {p for p in on if on[p] != off.get(p)} == {"AGENTS.md", "SHA256SUMS"} and set(on) == set(off)
+
+
+@pytest.mark.parametrize("listed", [ORG, "*", _OTHER_ORG, ""])
+def test_read_playbook_serves_the_connection_part_to_a_listed_org_only(monkeypatch, listed):
+    """Mutation: ``playbook_gate.topics`` drops ``connections=``, or gives True. Red."""
+    from agent_edge import tools
+
+    monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", listed)
+    ctx = SimpleNamespace(caller=SimpleNamespace(lookup=SimpleNamespace(organization_id=ORG)))
+    body = asyncio.run(tools._read_playbook(ctx, {"topic": "studio-app"}))["topic"]["body"]
+    text = body["untrusted_text"] if isinstance(body, dict) else body
+    assert "Build outside Studio" in text
+    assert (_CONN_HEAD in text) is (listed in (ORG, "*"))
+    assert _names_connections(text) is (listed in (ORG, "*"))
+
+
+def test_a_flip_of_the_flag_reaches_the_edge():
+    """The edge reads only its own env file. ``flag_flip.py`` writes that file for each name of
+    ``EDGE_FLAGS``. Mutation: take the name out. Red."""
+    import importlib.util
+    import inspect
+    from pathlib import Path
+
+    from agent_edge import playbook_gate
+
+    assert "connection_reads_on(organization_id)" in inspect.getsource(playbook_gate.topics)
+    path = Path(__file__).resolve().parents[2] / "scripts" / "flag_flip.py"
+    spec = importlib.util.spec_from_file_location("flag_flip_conn1", path)
+    flip = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(flip)
+    assert "STUDIO_CONNECTION_READS_ORGS" in flip.EDGE_FLAGS
+
+
 # ── The route ─────────────────────────────────────────────────────────────
 
 
@@ -637,3 +704,18 @@ def test_the_route_stamps_the_map_facts_of_the_session_org(client, monkeypatch, 
         stamp = json.loads(zf.read(KIT_STAMP))
     assert (stamp["maps"], stamp["mapsRoute"], stamp["mapsPlace"]) == (maps, route, place)
     assert res.content == build_studio_kit_zip(code_first=True, maps=maps, maps_route=route, maps_place=place)
+
+
+@pytest.mark.parametrize("listed", [ORG, _OTHER_ORG, ""])
+def test_the_route_gives_the_connection_part_to_a_listed_org_only(client, monkeypatch, listed):
+    """CONN-1: ``connection_reads_on`` of the bound tenant (R5). Mutation: pass True. Red."""
+    c, _ = client
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_orgs", ORG)
+    monkeypatch.setattr(settings, "studio_code_first_orgs", ORG)
+    monkeypatch.setattr(settings, "studio_connection_reads_orgs", listed)
+    res = c.get("/agent-kit/studio/app.zip?connections=true")
+    with zipfile.ZipFile(BytesIO(res.content)) as zf:
+        agents = zf.read("AGENTS.md").decode("utf-8")
+    assert (_CONN_HEAD in agents) is (listed == ORG)
+    assert res.content == build_studio_kit_zip(code_first=True, connections=listed == ORG)

@@ -3,10 +3,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { COMMAND_FILE, INSTALL, appAgentsUrl, connectionInfo, hasRunner, savedOrganization } from '../connection.mjs';
-import { listJobs } from '../jobs.mjs';
+import { holdsSlot, listJobs } from '../jobs.mjs';
 import { fromInstaller } from '../setup.mjs';
 import { allowedFolders, bindings, commandFolders, homeDir, readJson, settings } from '../store.mjs';
 import { claudeAccount } from './account.mjs';
+import { jobRow } from './here.mjs';
 import { setupSteps } from './steps.mjs';
 import { plain, relTime } from './words.mjs';
 
@@ -33,14 +34,17 @@ function watcher() {
   };
 }
 
-/** @param {{account?:(base:any)=>Promise<any>}[]} [addons] */
-export async function screenState(addons = []) {
+/** The tray asks all day, also with no window. It takes an account that is up to 10 minutes old, so it starts few programs. */
+const QUIET_ACCOUNT_MS = 600000;
+
+/** @param {{account?:(base:any)=>Promise<any>}[]} [addons] @param {{quiet?:boolean}} [o] `quiet` is for the tray: no add-on call, and an older account. */
+export async function screenState(addons = [], { quiet = false } = {}) {
   const c = connectionInfo();
   const folders = allowedFolders();
   const cmd = commandFolders();
-  let account = claudeAccount();
+  let account = claudeAccount(quiet ? { maxAgeMs: QUIET_ACCOUNT_MS } : {});
   for (const a of addons) {
-    if (!a.account) continue;
+    if (quiet || !a.account) continue;
     try { const extra = await a.account({ ...account }); if (extra && typeof extra === 'object') account = { ...account, ...extra }; } catch { /* an add-on never breaks the page */ }
   }
   // No full address leaves this file: the page shows the first letter, "...", and the domain.
@@ -53,7 +57,9 @@ export async function screenState(addons = []) {
     account = { ...account, usage: { ...account.usage, ...usage } };
   }
   if (account.limit && account.limit.reached) account = { ...account, limit: { ...account.limit, sinceText: relTime(account.limit.since, now, { ago: true }) } };
-  const running = listJobs();
+  const all = listJobs({ all: true });
+  const running = all.filter((j) => holdsSlot(j.status));
+  const job = (j) => ({ id: j.id, agent: j.agent, name: j.name ? clean(j.name, 60) : null, task: j.task ?? null, status: j.status, folder: j.folder, startedAt: j.startedAt, startedText: relTime(j.startedAt, now, { ago: true }) });
   const runner = hasRunner();
   const org = savedOrganization();
   // The same rule as the installer: an older sign-in names no organization, and then each folder counts.
@@ -68,10 +74,11 @@ export async function screenState(addons = []) {
     setup: setupSteps({ claude: { found: account.found, signedIn: account.signedIn }, connected: Boolean(c), runner, folder: runner ? bound.length > 0 : folders.length > 0, on: w.on, watching: w.watching, refused: w.refused, agentsUrl: appAgentsUrl(), command: COMMAND, platform: process.platform }),
     program: { installed: fromInstaller(), since: relTime(PLACED, now, { ago: true }), update: process.platform === 'win32' ? INSTALL.win : INSTALL.posix, open: `${COMMAND} open`, remove: `${COMMAND} uninstall`, agentsUrl: appAgentsUrl() },
     folders: folders.map((f) => ({ folder: f, commands: cmd.includes(f), label: clean(bound.find((b) => b.folder === f)?.label, 80) || null })),
-    jobs: listJobs({ all: true }).slice(-20).reverse().map((j) => ({ id: j.id, agent: j.agent, name: j.name ? clean(j.name, 60) : null, task: j.task ?? null, status: j.status, folder: j.folder, startedAt: j.startedAt, startedText: relTime(j.startedAt, now, { ago: true }) })),
+    // The last 20, and each one that still runs: an agent can work longer than 20 others.
+    jobs: all.filter((j, i) => i >= all.length - 20 || running.includes(j)).reverse().map(job),
+    here: running.map((j) => jobRow(job(j))),
     maxRunning: settings().maxRunning,
     running: running.length,
-    noTask: running.filter((j) => !j.task).length,
     account,
     tabs: addons.filter(/** @param {any} a */ (a) => a.tab).map(/** @param {any} a */ (a) => ({ id: a.id, title: a.title, src: `/addon/${a.id}${a.tab}` })),
   });

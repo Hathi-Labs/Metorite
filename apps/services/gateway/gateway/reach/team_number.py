@@ -108,12 +108,16 @@ class Number:
         return f"Number(state={self.state}, team={self.team})"
 
 
-async def read(org: str) -> Number:
-    """The number of *org*. An org off the flag has none."""
+async def read(org: str, db: Any = None) -> Number:
+    """The number of *org*. An org off the flag has none. A caller that holds a
+    session of *org* gives it as *db*, because a second one beside it can use up
+    the pool."""
     if not team_number_allowed(org):
         return Number()
-    async with tenant_session(org) as db:
-        row = (await db.execute(text(_NUMBER_SQL), {"org": org})).mappings().first()
+    if db is None:
+        async with tenant_session(org) as own:
+            return await read(org, own)
+    row = (await db.execute(text(_NUMBER_SQL), {"org": org})).mappings().first()
     if row is None:
         return Number()
     return Number(row["device_jid"], str(row["state"]), row["team"] is True)

@@ -257,7 +257,9 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
     expect(body).toMatch(/setLeaving\(true\);\s*setCover\(\{ email: null, message: "Signing out…" \}\);/);
     expect(body).toMatch(/else if \(\(await signOutThis\(active\.email, others\[0\]\)\) === "all"\) onChanged\(\);/);
     expect(body).toMatch(/case "sign-out":[\s\S]*?onClick=\{\(\) => void signOut\(\)\}/);
-    expect(body).toMatch(/case "sign-out-all":[\s\S]*?onClick=\{\(\) => void signOutAll\(\)\}/);
+    // CRX 10g-2: `leaveAll` asks an unsaved form first, then it signs every account out.
+    expect(body).toMatch(/case "sign-out-all":[\s\S]*?onClick=\{leaveAll\}/);
+    expect(SWITCHER()).toMatch(/function leaveAll\(\): void \{\s*if \(mayLeaveAccount\(\)\) void signOutAll\(\);\s*\}/);
     expect(body).toMatch(/onClick=\{\(\) => void pick\(o\)\}/);
   });
 

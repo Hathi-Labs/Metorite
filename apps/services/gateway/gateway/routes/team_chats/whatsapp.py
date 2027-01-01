@@ -35,7 +35,11 @@ Rules that must stay true:
   refusal of the service becomes one fixed code (:func:`_control_refusal`).
 * **A hole names no group.** The status gives the times of each open hole,
   and no channel id or title.
-* The history stays after an unlink and after Disconnect.
+* The messages stay after an unlink and after Disconnect. Both delete the photos
+  and files that the number brought (§7.15.9), also for an org that left
+  ``TEAM_CHATS_FILES_ORGS``. ``live_files`` says how many before the act: on each
+  group of the list, and for the whole number in the status. With none, the key is
+  absent.
 
 Fence: ``tests/unit/test_wa_connect_routes_r8.py``.
 """
@@ -64,8 +68,12 @@ from gateway.routes.team_chats.core import (
 )
 from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_admin, files, store, wa_control, wa_link
-from gateway.team_channels.flags import team_chats_connect_allowed, team_number_allowed
+from gateway.team_channels import chat_admin, files, policy, store, wa_control, wa_link
+from gateway.team_channels.flags import (
+    team_chats_connect_allowed,
+    team_chats_files_allowed,
+    team_number_allowed,
+)
 from gateway.team_channels.store import TeamChannelError
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 
@@ -207,7 +215,11 @@ async def _status(user: UserContext) -> dict[str, Any]:
             await wa_link.end_pairing(db, stale_only=True,
                                       older_than_s=wa_link.PAIRING_GRACE_S)
         row = await wa_link.status(db, email)
-    state = _shown_state(service, row)
+        state = _shown_state(service, row)
+        # The two states with a Disconnect. The count holds each group, also one that the
+        # number left, and it needs no answer of the list of the groups.
+        live_files = (sum((await files.live_counts(db)).values())
+                      if state in ("connected", "disconnected") else 0)
     mine = state == "pairing" and row.mine
     name = str(live.get("name") or "") if state == "connected" else ""
     body: dict[str, Any] = {
@@ -217,6 +229,8 @@ async def _status(user: UserContext) -> dict[str, Any]:
         "pairing_by_other": state == "pairing" and not mine,
         "holes": _holes(row.open_gaps),
     }
+    if live_files:
+        body["live_files"] = live_files
     if team_number_allowed(user.organization_id):
         # The key is absent off the flag, so the page then shows no switch.
         body["team"] = (await team_number.read(str(user.organization_id))).team
@@ -308,33 +322,44 @@ def _title(raw: Any) -> str:
     return title[:MAX_TITLE]
 
 
-async def _groups() -> dict[str, Any]:
+async def _groups(user: UserContext) -> dict[str, Any]:
     answer = await wa_control.groups()
     if answer.status == 409:
         raise refuse(409, "not_connected", "Connect the WhatsApp number first.")
     async with tenant_session() as db:
         linked = await wa_link.linked_groups(db)
-        files = await chat_admin.file_groups(db)
+        from_file = await chat_admin.file_groups(db)
         kept = await wa_link.kept_groups(db)
+        # An unlink deletes these, also for an org that left the flag (§7.15.9).
+        live_files = await files.live_counts(db)
     out: list[dict[str, Any]] = []
     for group in answer.body.get("groups") or []:
         jid = str(group.get("id") or "")
         title = _title(group.get("title"))
         is_linked = jid in linked
+        count = live_files.get(linked[jid], 0) if is_linked else 0
         out.append({
             "id": jid, "title": title, "size": int(group.get("size") or 0),
             "linked": is_linked,
-            "file_channel_id": None if is_linked else files.get(chat_admin.title_key(title)),
+            "file_channel_id": None if is_linked else from_file.get(chat_admin.title_key(title)),
             # The channel of an earlier link. A link again uses it, with its readers.
             "kept_channel_id": None if is_linked else kept.get(jid),
+            **({"live_files": count} if count else {}),
         })
     out.sort(key=lambda g: (g["title"].casefold(), g["id"]))
-    return {"groups": out}
+    found: dict[str, Any] = {"groups": out}
+    # The chat tools read this list before a card, so it says too that Metorite keeps
+    # the photos and the files (§7.15.9). Off the flag, the key is absent.
+    if team_chats_files_allowed(user.organization_id):
+        found["files_on"] = True
+    return found
 
 
 @router.get("/groups", summary="The groups of the WhatsApp number")
-async def read_whatsapp_groups() -> dict[str, Any]:
-    return await _work(_groups())
+async def read_whatsapp_groups(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _work(_groups(user))
 
 
 # ── Link and unlink ─────────────────────────────────────────────────────────
@@ -405,7 +430,13 @@ async def _unlink(request: Request, user: UserContext) -> dict[str, Any]:
         raise refuse(422, "bad_request", "The request holds a value that is not good.") from None
     async with write_session(turn=False) as db:
         channel = await wa_link.linked_channel(db, store.group_jid(asked.group_id))
+        if channel:
+            await store.lock_channel(db, channel)
         ended = await wa_link.unlink_group(db, asked.group_id)
+        if ended and channel:
+            # FO-71b part 5: what Mira may share ends with the link, so a new
+            # link starts with nothing and no old policy locks its team.
+            await policy.delete_policy(db, channel)
     if not ended:
         raise refuse(404, "not_linked", "This group is not linked.")
     record_admin_change(user.email, "org.team_chat_unlinked",

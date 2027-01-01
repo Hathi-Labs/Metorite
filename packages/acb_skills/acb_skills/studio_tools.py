@@ -170,14 +170,18 @@ from acb_common.studio_sensitivity import (
     with_levels,
 )
 
-from acb_skills import studio_publish_card
+from acb_skills import studio_child, studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
 from acb_skills.memory_tools import run_member_address
 from acb_skills.studio_plan_card import plan_card_data, plan_json, since_card_lines
+from acb_skills.studio_record_actions import (
+    MAX_MANIFEST_CHARS,
+    _object_of,
+    _size,
+    complete_record_actions,
+    with_record_actions,
+)
 from acb_skills.tool_annotations import annotate
-
-#: The most characters of one serialized manifest in a tool call (G1 cap).
-MAX_MANIFEST_CHARS = 24_000
 
 #: The most action rows one ``studio_list_actions`` answer holds.
 MAX_ACTION_ROWS = 30
@@ -440,10 +444,6 @@ def _result(
     return out
 
 
-def _size(manifest: Any) -> int:
-    return len(json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), default=repr))
-
-
 def _too_big(manifest: Any) -> dict[str, Any] | None:
     """The refusal for a manifest over the cap, or None."""
     size = _size(manifest)
@@ -687,82 +687,8 @@ def _skeleton(brief: str, mid: str) -> dict[str, Any]:
 
 # ── The record actions of each object (STU-BETA-2) ──────────────────────────
 
-#: The rule (STU-BETA-2). A "plain" action has no ``set``: the web door skips
-#: each action with a ``set``. (a) Each object always gets a plain ``list`` and
-#: a plain ``get`` when it has none, because the page cannot open without them.
-#: (b) An object with no plain write action (``create``, ``update``, ``delete``)
-#: gets the three. An object with one or more keeps its writes as written, so a
-#: member keeps any one plain write action to opt out of the other two.
+#: The names that one line of the plan card gives.
 RECORD_ACTIONS_LINE_MAX = 6
-_OBJECT_USES = r"object:([a-z][a-z0-9_]{0,47})\.(list|get|create|update|delete)"
-
-
-def with_record_actions(manifest: Any) -> tuple[Any, list[dict[str, str]]]:
-    """*manifest* with the record actions that its objects lack, and the list
-    of the actions it added, each ``{id, uses}``.
-
-    Pure. It never raises and never changes its input. Each object gets a
-    plain ``list`` and a plain ``get`` when it has none, and the three writes
-    when it has no plain write action. A plain action has no ``set``. A web
-    page reads an object only through plain actions, so an app without them
-    opens to an empty screen. An action id is ``<object>_<verb>``, cut to
-    fit, and a number follows it when the id is taken."""
-    objects = manifest.get("objects") if isinstance(manifest, dict) else None
-    actions = manifest.get("actions", []) if isinstance(manifest, dict) else None
-    if not isinstance(objects, list) or not isinstance(actions, list):
-        return manifest, []
-    plain: dict[str, set[str]] = {}
-    taken: set[str] = set()
-    for a in actions:
-        if isinstance(a, dict):
-            taken.add(str(a.get("id")))
-            m = re.fullmatch(_OBJECT_USES, str(a.get("uses")))
-            if m and a.get("set") is None:
-                plain.setdefault(m.group(1), set()).add(m.group(2))
-    added: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for obj in objects:
-        name = obj.get("name") if isinstance(obj, dict) else None
-        if (not isinstance(name, str) or name in seen
-                or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", name)):
-            continue
-        seen.add(name)  # a second object of this name adds nothing twice
-        have = plain.get(name, set())
-        writes = not have & {"create", "update", "delete"}
-        # The record verbs only. An aggregate is a read that a package declares
-        # by itself (STU-D4b), so no object gets one by default.
-        for verb in RECORD_OPS:
-            if verb in have or (verb not in ("list", "get") and not writes):
-                continue
-            tail = f"_{verb}"
-            base = name[: 48 - len(tail)] + tail
-            ident, n = base, 1
-            while ident in taken:
-                n += 1
-                ident = base[: 48 - len(str(n))] + str(n)
-            taken.add(ident)
-            added.append({"id": ident, "uses": f"object:{name}.{verb}"})
-    if not added:
-        return manifest, []
-    return {**manifest, "actions": [*actions, *added]}, added
-
-
-def _object_of(action: dict[str, str]) -> str:
-    return action["uses"][len("object:"):].split(".")[0]
-
-
-def complete_record_actions(
-    manifest: Any,
-) -> tuple[Any, list[dict[str, str]], list[str]]:
-    """:func:`with_record_actions` with the size guard. Returns the manifest,
-    the added actions and the names of the objects that got none because the
-    result would pass the size limit. A manifest that passed before still
-    passes, so over the limit the check adds nothing and names the objects."""
-    done, added = with_record_actions(manifest)
-    if added and _too_big(done) is not None:
-        names = list(dict.fromkeys(_object_of(a) for a in added))
-        return manifest, [], names
-    return done, added, []
 
 
 def _added_diff(added: list[dict[str, str]]) -> list[str]:
@@ -1583,7 +1509,7 @@ async def studio_list_actions(
 
 
 #: The parts that :func:`studio_describe` serves, in the order it names them.
-DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces")
+DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces", "libraries")
 
 
 def _describe_fields() -> dict[str, Any]:
@@ -2021,9 +1947,23 @@ async def _describe_pieces(need: str) -> dict[str, Any]:
             "candidates": [r for _s, _i, r in rows[:MAX_PIECE_CANDIDATES]]}
 
 
+def _describe_libraries() -> dict[str, Any]:
+    """The libraries that a screen may import (STU-LIB-2, task 7367), from ``screen_imports.json`` of the
+    outside kit, which ``build-studio-kit.mjs`` makes from the compiler. Each row holds the import name and its
+    one line of use. An org off ``STUDIO_CODE_FIRST_ORGS`` gets none. The map imports are in the map rules."""
+    from acb_common.studio_flags import code_first_on
+
+    if not code_first_on(_run_org() or None):
+        return {"list": [], "note": "A screen of this organization imports only react and @cc/ui/blocks."}
+    from acb_playbook.kit_zip import screen_imports
+
+    return {"list": [{"import": v["spec"], "use": v.get("use", "")} for v in screen_imports()["vendors"]],
+            "note": "Import each one by its exact name. A subpath and a stylesheet are refused."}
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), or the ready-made pieces for one need (pieces, with need)."""
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), the libraries of a screen (libraries), or the ready-made pieces for one need (pieces, with need)."""
     body: dict[str, Any]
     if part == "pieces":
         if not isinstance(need, str) or not need.strip():
@@ -2039,6 +1979,8 @@ async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, A
         body = {"runtime": _describe_runtime()}
     elif part == "frame":
         body = {"frame": _describe_frame()}
+    elif part == "libraries":
+        body = {"libraries": _describe_libraries()}
     else:
         return _result(False, _sentence(
             "The part is not known. Use one of: " + ", ".join(DESCRIBE_PARTS) + "."), [])
@@ -5048,22 +4990,27 @@ def _encodes(text: str) -> bool:
     return True
 
 
-def _structure_problem(manifest: dict[str, Any],
-                       catalog: dict[str, str] | None = None, *,
-                       stored: Any = None,
-                       held: frozenset[tuple[str, str, str]] | None = None,
-                       ) -> dict[str, Any] | None:
+async def _structure_problem(manifest: dict[str, Any],
+                             catalog: dict[str, str] | None = None, *,
+                             stored: Any = None,
+                             held: frozenset[tuple[str, str, str]] | None = None,
+                             ) -> dict[str, Any] | None:
     """The 422 of an A5 route for the checks of A2, or None. The routes run
     ``validate_manifest`` with no catalog on a save, and with the catalog of
     ``catalog_rows`` on a publish. *stored* is a stored manifest: A2 takes
     each held target that it holds at the same field (REL-R4a). *held*, when
     given, is the held targets of the stored app already read
     (:func:`_package_held`), and *stored* is not read. The store stays the
-    gate."""
-    if held is None:
-        held = held_targets(stored)
-    errors = validate_manifest(manifest, catalog=catalog, held=held) if catalog is not None else (
-        validate_manifest(manifest, held=held))
+    gate.
+
+    STU-ISO-1: a stored manifest holds up to 1 MiB, and this process serves every
+    company. So the check runs off the event loop, and in a child for a large one
+    (``studio_child``). No session is open here."""
+    targets = held_targets(stored) if held is None else held
+    try:
+        errors = await studio_child.apart(studio_child.structure)(manifest, catalog, targets)
+    except studio_child.CheckStopped as exc:
+        return _refusal(str(exc), status=exc.status, code=exc.code)
     return _route_422(_errors(errors)) if errors else None
 
 
@@ -5335,7 +5282,7 @@ async def _held_create(doc: dict[str, Any]) -> dict[str, Any] | None:
     card shows for a create that the route refuses. A create makes a new
     package, which holds no field yet, so no held target applies (REL-R4a).
     The create route reads none either."""
-    problem = _structure_problem(doc)
+    problem = await _structure_problem(doc)
     if problem:
         return problem
     listed = await _pkg_get(PACKAGES_PATH)
@@ -5405,7 +5352,7 @@ async def _save_draft(pid: str, doc: dict[str, Any], based_on: str) -> dict[str,
         return _refusal(_PKG_STALE, package_id=pid)
     if await _must_ask():
         held = await _package_held(pid, _package_of(current), held_targets(doc))
-        problem = _structure_problem(doc, held=held)
+        problem = await _structure_problem(doc, held=held)
         if problem:
             return problem
         rows = _package_rows(doc, manifest_hash(doc), [("package", f"Package: {pid}")],
@@ -5766,7 +5713,7 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     if broken is not None:
         return broken
     classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
-    problem = _structure_problem(now.manifest, classes, stored=now.manifest)
+    problem = await _structure_problem(now.manifest, classes, stored=now.manifest)
     if problem:
         return problem
     live = await _live_app(pid, now.live) if now.live else None
@@ -5916,7 +5863,7 @@ async def _held_publish(
     if problem:
         return problem
     classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
-    problem = _structure_problem(stored, classes, stored=stored)
+    problem = await _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
     draft = await _read_draft(pid)
@@ -17015,6 +16962,12 @@ _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who ke
                     "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
 _PPL_LATER = "Later: A new share does not bring back an entry in the role list of your share."
+#: SHARE-3a-2e. A plain publish moves no install of a team or of the company. A publish that
+#: also moves the data moves each one, and so does a restore that makes an old version live
+#: (``packages._move_installs``). ``appPlaceModel.ts`` ``laterWords`` says the same.
+_PPL_DATA_MOVE = (" But a publish that also moves the data of the app gives the copy of a team or of the "
+                  "company the new version at once. A restore of a backup from an older version does this "
+                  "too.")
 #: It names the list, because the install of a team has a list of its own. It says no more
 #: about the role, because a team install in front can stop the role of the share.
 _PPL_NAMED_ROLE = "Your entry for this person in the role list of your share goes"
@@ -17166,10 +17119,13 @@ def _ppl_rights(p: dict[str, Any]) -> str:
     """What the roles of a person let them do with the records, after "and" or "but".
     ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
     record. A role that saves nothing says so of the app, because the role has a name
-    such as «editor». ``core`` says that no role changes a record of the app
-    (SHARE-3a-2b). An older gateway does not send it."""
+    such as «editor». ``core`` says that no role changes a record of the app for THIS
+    person (SHARE-3a-2b). It says nothing about the next person, so the words do not
+    either (SHARE-3a-2e, ``appShareModel.ts`` ``CORE_PERSON_LINE``). An older gateway
+    does not send it."""
     if p.get("core") is True:
-        return "but only you can change records in this app, because it reads CRM records, tasks or another app"
+        return (("but" if p["roles"] else "and") + " cannot add, edit or delete records in this app, "
+                "because it reads CRM records, tasks or the records of another app")
     if p["roles"] and not p["can_save"] and not p["can_delete"]:
         return "but this app lets them add, edit or delete no records"
     return "and " + {(False, False): "cannot add, edit or delete records",
@@ -17239,7 +17195,8 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 
     live, paused = data["version"], data["paused"]
     installed = data["installed_version"]
-    behind = any(p["gets"] and p["gets"]["through"] != "share" for p in data["people"])
+    ways = {p["gets"]["through"] for p in data["people"] if p["gets"]}
+    behind, moves = bool(ways - {"share"}), bool(ways & {"org", "group"})
     return [
         ("app", f"App: {_ppl_shown(data['app_name'])}"),
         ("version", f"Version: {installed}, the live version" if installed == live
@@ -17249,6 +17206,7 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
           for n, p in enumerate(data["people"], start=1)),
         ("later", "Later versions: They also get each later version that you publish."
          + (" A person with another copy in front stays on the version of that copy." if behind else "")
+         + (_PPL_DATA_MOVE if moves else "")
          # An app can get its first code later, so each card says it (``runnable_tool_files``).
          + " A later version with code must be approved first. Until then they may not be able to "
            "run it."),

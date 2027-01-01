@@ -15,9 +15,15 @@ dark. Routes 3 to 6 and migration 053 exist, and no page calls them yet.
 dark too. Routes 7 to 9 and the rescue act exist. A deactivation and a
 reactivation remove each passkey, also with the setting off. It needs no migration.
 
+`operator_identity_and_access.md` §6.1 holds the rule of the door (task 7109).
+
 **OPC-PK-2b-i: BUILT, 2026-12-29** (task 7081, branch `oppasskey`). It is dark.
 The sign-in pages call routes 1 to 6. The Account list and the reset are
 OPC-PK-2b-ii (§14).
+
+**OPC-PK-2b-ii: BUILT, 2026-12-30** (task 7081, branch `oppasskey5`). It is dark.
+Account lists, adds and removes the own passkeys. Team, Staff shows the count and
+Reset. The page has no Reactivate act yet, so line 113 comes with that act (task 6977).
 
 **Decided for both consoles (D278).** Ishaan decided it for Aroh on
 2026-12-28 (answer 5c963222). Vijay decided it for the Metorite console on
@@ -1424,7 +1430,7 @@ OPC-PK-4 is one. So the plan has 11 slices.
 | **OPC-PK-2a-i** | 7029 | The passkey: routes 3 to 6, the session columns, the refusal of a session of before the flip, the fresh session rule of routes 3 and 4, the limit of 5 passkeys | `CC/operator_passkey.py` (new), `CC/main.py`, `CC/store.py`, `CC/auth.py`, `CC/audit.py`, `apps/services/customer_console/pyproject.toml`, `uv.lock` | B (§6.2) | The same | PK, for routes 3 to 6 | HIGH (identity, a migration, a new package) | OPC-PK-1b |
 | **OPC-PK-2a-ii** | 7029 | Routes 7 to 9, the rescue act, and the passkeys and challenges in the PATCH statements that OPC-PK-1b built for a deactivation and a reactivation, "signed in" on the Staff list. A reactivation ends the sessions, the passkeys, the codes, the tickets and the challenges (§3.6). **It merges before any flip** | `CC/operator_passkey.py`, `CC/main.py`, `CC/store.py`, `CC/operator_roles.py`, `CC/operator_rescue.py` | None | The same | PK, for routes 7 to 9, and `tests/unit/test_operator_matrix_coverage.py` | HIGH (identity, a staff write) | OPC-PK-2a-i |
 | **OPC-PK-2b-i** | 7081 | The sign-in pages of §12, the app routes for routes 1 to 6 (§4.4), the cookies, the client address header, the Activity words, and the console on the local stack with a mail sink. The app never sends `X-Forwarded-For` to the Console: uvicorn trusts loopback, and would replace the peer with that value. The sign-in pages send a header that forbids each frame | `OC/app/login/`, `OC/app/api/operator/signin/` (new), `OC/lib/passkeySignin.ts` (new), `OC/lib/webauthn.ts` (new), `OC/lib/signinPost.ts` (new), `OC/proxy.ts` (new), `OC/lib/console.ts`, `OC/lib/activityWords.ts`, `scripts/dev_up.sh`, `scripts/dev_mail_sink.py` (new), `tests/unit/test_dev_operator_stack.py` (new) | None | The same | APP, E2E, the parity test, `npm run typecheck` | HIGH (identity, a new screen) | OPC-PK-2a-i |
-| **OPC-PK-2b-ii** | 7081 | The passkey list of Account, the count and Reset on Team, Staff, the dialog of a reactivation (line 113), and the app routes for routes 7 to 9 | `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/app/ui/Account.tsx`, `OC/lib/staffList.ts` | None | The same | APP, E2E | HIGH (identity, a staff write) | OPC-PK-2a-ii, OPC-PK-2b-i |
+| **OPC-PK-2b-ii** | 7081 | The passkey list of Account, the count and Reset on Team, Staff, and the app routes for routes 7 to 9. The dialog of a reactivation (line 113) comes with task 6977 | `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/app/ui/Account.tsx`, `OC/lib/staffList.ts` | None | The same | APP, E2E | HIGH (identity, a staff write) | OPC-PK-2a-ii, OPC-PK-2b-i |
 | **OPC-PK-2c** | 7029 | The names of §5 in the deploy config of both boxes, the 3 lock-out checks, the secret list | `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example` | None | The same. No config sets a value | `tests/unit/test_aroh_operator_signin_settings.py`, with new cases | HIGH (the deploy path) | OPC-PK-2a-ii |
 | **OPC-PK-2d** | 7042 | **Aroh half: BUILT, 2026-12-30. Metorite half: OPEN.** `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_aroh_operator_site.py` for Aroh, `tests/unit/test_caddy_auth_gate.py` for Metorite, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Metorite half: Vijay's `CADDY-AUTH-APPROVED` line. Aroh half: Vijay approved the merge (answer ee9dc7e3, 2026-12-30). The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
 | **OPC-PK-3a** | 7030 | Remove the direct Google token source of AROH-5: its button, the 2 routes, the module, the settings. The Supabase path stays | `OC/app/api/operator/google/`, `OC/lib/googleSignin.ts`, `OC/app/login/page.tsx`, `CC/operator_google.py`, `CC/operator_signin.py`, the 4 deploy files, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh` | None | None | PATHS, `tests/unit/test_operator_signin.py` | HIGH (identity, the deploy path) | The check of §13.4: Vijay confirms that the live token source of the Metorite console is not `google`. The flip on Aroh production, and Ishaan's yes |
@@ -1569,7 +1575,8 @@ More, from the second audit:
 
 **OPC-PK-2b-i and OPC-PK-2b-ii**
 
-Lines 44b, 51b and 113 are OPC-PK-2b-ii. Each other line is OPC-PK-2b-i.
+Lines 44b and 51b are OPC-PK-2b-ii. Line 113 comes with the Reactivate act (task 6977).
+Each other line is OPC-PK-2b-i.
 
 44a. A browser with a virtual authenticator starts an empty list with the bootstrap address, and adds a person. That person does §3.2, signs out, and does §3.3.
 44b. The same browser does §3.4: a reset by an admin, then §3.2 again.

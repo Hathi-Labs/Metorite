@@ -8,6 +8,9 @@
  * the task" moves the task to done. "Ask for a change" opens a box with the
  * cursor in it, and Send writes the reply that reopens the session. Earlier
  * sessions are one folded line.
+ *
+ * READY-4 (§21.12): with `change`, the host shows the Ask line under this card,
+ * and Send there starts a new session. This card then has no box of its own.
  */
 
 import { useState } from "react";
@@ -37,6 +40,8 @@ interface Props {
   /** `null` when no done status exists, or the task is done already. */
   onCloseTask: (() => void) | null;
   onSendChange: (text: string) => Promise<boolean>;
+  /** The Ask line of the host is the box (READY-4). Null: the box of this card. */
+  change?: { open: boolean; onToggle: (open: boolean) => void } | null;
   /** A failed session starts again from the Ask state. */
   onAskAgain: () => void;
   /** The Details fold, or null. */
@@ -56,6 +61,7 @@ export function AgentFinished({
   busy,
   onCloseTask,
   onSendChange,
+  change = null,
   onAskAgain,
   details,
   error,
@@ -79,7 +85,14 @@ export function AgentFinished({
       tone={failed ? "warn" : "ok"}
       label={BLOCK_COPY.askLabel}
       foot={
-        changing ? (
+        change?.open ? (
+          <Button variant="ghost" size="sm" data-agent-change-back="" onClick={() => {
+              setChanging(false);
+              change.onToggle(false);
+            }}>
+            {BLOCK_COPY.goBack}
+          </Button>
+        ) : changing && !change ? (
           <AgentReplyBox
             value={text}
             onChange={setText}
@@ -108,7 +121,11 @@ export function AgentFinished({
               icon="MessageSquarePlus"
               disabled={busy}
               data-agent-ask-change=""
-              onClick={() => setChanging(true)}
+              onClick={() => {
+                // The list can still load. When it says "as before", the box of this card opens.
+                setChanging(true);
+                change?.onToggle(true);
+              }}
             >
               {BLOCK_COPY.askChange}
             </Button>

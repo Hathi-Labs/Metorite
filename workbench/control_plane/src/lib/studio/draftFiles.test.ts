@@ -13,10 +13,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import {
-  FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, MODULE_READ_ONLY_LINE, addFile, moduleEntries, deleteFile, filesBranchShown, filesBytes, limitRefusal,
+  FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, MODULE_READ_ONLY_LINE, addFile, moduleEntries, deleteFile, filesBranchShown, limitRefusal,
   loadFiles, readOnlyLine, renameFile, safeSentence, saveFiles, sendScreenCheck, setText, sortedPaths, type LoadedFiles,
 } from "./draftFiles";
 import { MODULE_PATH_TEXT } from "./filePaths";
+import { filesBytes } from "./filesSize";
 
 const PKG = "11111111-2222-3333-4444-555555555555";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -54,11 +55,11 @@ describe("the map edits", () => {
     expect(setText({ "a.ts": "" }, "a.ts", "x")).toEqual({ ok: true, files: { "a.ts": "x" } });
     expect(setText({}, "a.ts", "x")).toEqual({ ok: false, message: FILE_MISSING });
   });
-  it("refuses the 101st file and a text over 262144 bytes, with the limit sentence", () => {
-    const hundred: Record<string, string> = {};
-    for (let i = 0; i < 100; i++) hundred[`f${i}.ts`] = "";
-    expect(addFile(hundred, "extra.ts")).toEqual({ ok: false, message: STUDIO_CODE_ERRORS.limit_exceeded });
-    expect(setText({ "a.ts": "" }, "a.ts", "x".repeat(262144))).toEqual({ ok: false, message: STUDIO_CODE_ERRORS.limit_exceeded });
+  it("refuses the 2,001st file and a text over 5 MiB, with the limit sentence", () => {
+    const most: Record<string, string> = {};
+    for (let i = 0; i < 2000; i++) most[`f${i}.ts`] = "";
+    expect(addFile(most, "extra.ts")).toEqual({ ok: false, message: STUDIO_CODE_ERRORS.limit_exceeded });
+    expect(setText({ "a.ts": "" }, "a.ts", "x".repeat(5242880))).toEqual({ ok: false, message: STUDIO_CODE_ERRORS.limit_exceeded });
     expect(limitRefusal({ "a.ts": "x".repeat(100) })).toBeNull();
   });
   it("counts the bytes as the server counts them", () => {

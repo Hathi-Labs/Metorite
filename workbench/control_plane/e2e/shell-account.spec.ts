@@ -341,7 +341,7 @@ test.describe("the foot's one menu", () => {
       "My access",
       "Your usage",
       "Appearance",
-      "Agents",
+      "Rules for AI agents",
       expect.stringMatching(/^(Light|Dark) mode$/),
       "Change my layout",
       expect.stringMatching(/^Contact us\s*vjvarada@hathilabs\.com$/),

@@ -178,6 +178,13 @@ gateway reads them.
   leaves out ``prices``. :func:`prices_allowed` is the one check. A name in the
   list spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_prices_r8.py``.
+* ``CRM_QUOTES_ORGS`` — the organization ids whose members make a quote on a deal
+  (CRX rung 10g-1, task 7089, ``crm_complete.md`` 10g). The grammar is the one of
+  ``CRM_ORGS``. It acts only where the prices and the products are on too, because a
+  line takes its price from there. An empty list allows no organization: each quote
+  path answers 404, and ``GET /crm/mode`` leaves out ``quotes``. The stored rows
+  stay. :func:`quotes_allowed` is the one check. Its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_quotes_r8.py``.
 * ``CRM_RECYCLE_BIN_ORGS`` — the organization ids with a Recycle bin of the CRM
   (CRX rung 6d, task 6114, ``crm_complete.md`` §12). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: a delete keeps nothing, each
@@ -1142,6 +1149,25 @@ def prices_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_quotes_orgs() -> frozenset[str]:
+    """The organization ids with quotes on a deal (CRX 10g-1). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_quotes_orgs or ""))
+
+
+def quotes_allowed(organization_id: str | None) -> bool:
+    """True when the members of this org make quotes on a deal (CRX 10g-1, task 7089).
+
+    It needs the prices and the products (:func:`prices_allowed` and
+    :func:`products_allowed`, so the CRM switch with the CRM list too) AND a place on
+    ``CRM_QUOTES_ORGS``, or ``*`` there. It reads the settings and nothing else, so a
+    SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not prices_allowed(organization_id) or not products_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_quotes_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_recycle_bin_orgs() -> frozenset[str]:
     """The organization ids with a Recycle bin (CRX 6d). Empty means none."""
     return _parse_orgs(str(get_settings().crm_recycle_bin_orgs or ""))
@@ -1956,6 +1982,16 @@ async def require_crm_prices(
     10f-1). It runs before FastAPI checks a query value or reads a body. It reads
     ``user.organization_id`` and nothing else from the request."""
     if not prices_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_quotes(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization makes quotes on a deal (CRX 10g-1). It runs
+    before the handler reads the body or a path id. It reads ``user.organization_id``
+    and nothing else from the request."""
+    if not quotes_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

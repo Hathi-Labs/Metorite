@@ -417,14 +417,17 @@ class TestClaimTaskAtTheEdge:
         assert result["isError"] is True, result
         assert edge.gateway.writes() == []
 
-    async def test_forge5_a_refused_order_gives_the_fixed_text_of_the_409(self, edge):
-        """FORGE-5. The gateway answers 409 ``start_order_refused``. The edge
+    @pytest.mark.parametrize("code", ["start_order_refused", "start_order_stopped"])
+    async def test_forge5_a_refused_order_gives_the_fixed_text_of_the_409(self, edge, code):
+        """FORGE-5. The gateway answers 409 with one of two codes. The edge
         gives its own text, never the gateway's. Mutation F2: the claim keeps
         ``coded_statuses=(422, 403)``, and the 409 reads as a bad request."""
         edge.gateway.answers[("POST", CLAIM_PATH)] = (
-            409, {"detail": {"error": "start_order_refused", "message": "SECRET"}})
+            409, {"detail": {"error": code, "message": "SECRET"}})
         result = await _tool("claim_task", {**_claim_args(), "start_order": str(uuid.uuid4())})
-        assert _text(result) == tools.CLAIM_TEXTS["start_order_refused"]
+        assert _text(result) == tools.CLAIM_TEXTS[code]
+        # Task 7348: an agent whose start a person ended must not claim again.
+        assert ("Claim again" in _text(result)) is (code == "start_order_refused")
         assert "SECRET" not in json.dumps(result)
 
 
