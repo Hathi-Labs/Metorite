@@ -17,7 +17,7 @@ import { fromNpm, installedBase, renameOver, settings, testOn, writeFileAtomic }
 import { UpdateRefused, checkFiles, checkUpdate, compareVersions, readKeys } from './check.mjs';
 import { UPDATE_KEYS } from './keys.mjs';
 import { lockUpdate } from './lock.mjs';
-import { GAP_MS, due, places, readState, saveState, waitMs } from './state.mjs';
+import { GAP_MS, due, places, readPress, readState, saveState, waitMs } from './state.mjs';
 
 /** @typedef {import('./check.mjs').Offer} Offer */
 /** @typedef {import('./state.mjs').State} State */
@@ -39,10 +39,10 @@ export function hintOf(latest, current = FOREMAN_VERSION) {
   try { return typeof latest === 'string' && compareVersions(latest, current) > 0 ? latest : null; } catch { return null; }
 }
 
-/** The pinned keys, or null with no good key or with `autoUpdate` off. @param {readonly string[]} [keys] */
-function keysOf(keys) {
-  try { const pinned = readKeys(testOn() && keys ? keys : UPDATE_KEYS); return pinned && settings().autoUpdate ? pinned : null; } catch { return null; }
-}
+/** The pinned keys, or null with no good key. Then nothing here updates itself, and no window speaks of it. @param {readonly string[]} [keys] */
+export function pinnedKeys(keys) { try { return readKeys(testOn() && keys ? keys : UPDATE_KEYS); } catch { return null; } }
+/** The same, and null with `autoUpdate` off. @param {readonly string[]} [keys] */
+const keysOf = (keys) => { try { return settings().autoUpdate ? pinnedKeys(keys) : null; } catch { return null; } };
 
 /**
  * The keys and the state, or null when updates are off (U13): no key, `autoUpdate` off, a state that does not read, or a
@@ -171,16 +171,17 @@ export async function getUpdate(o) {
   const at = places(base);
   const may = updatesOn(o);
   if (!may) return { result: 'off' };
-  if (!due(may.state, hint, now())) return { result: 'wait' };
+  const press = readPress(base);
+  if (!due(may.state, hint, now(), press)) return { result: 'wait' };
   const failures = may.state.failures + 1;
   /** The state as it is on disk now. A request takes minutes, so nobody may use an older copy after one. */
   const fresh = () => { const s = end?.aborted ? null : updatesOn(o)?.state; if (!s) throw STOPPED; return s; };
   const save = (/** @type {Partial<State>} */ change) => saveState(base, fresh(), change);
-  const nothing = (/** @type {string} */ why, /** @type {string} */ version = '') => { save({ failures: 0, nextTry: null }); return { result: /** @type {const} */ ('nothing'), why, ...(version ? { version } : {}) }; };
+  const nothing = (/** @type {string} */ why, /** @type {string} */ version = '') => { save({ failures: 0, nextTry: null, last: { why, version: version || null }, ...(why === 'ready' ? {} : { pressUsed: press }) }); return { result: /** @type {const} */ ('nothing'), why, ...(version ? { version } : {}) }; };
   /** @type {string|null} */ let dir = null;
   /** @type {(() => void)|null} */ let release = null;
   try {
-    save({ lastLook: now(), lastHint: hint ?? may.state.lastHint, failures, nextTry: now() + waitMs(failures) });
+    save({ lastLook: now(), lastHint: hint ?? may.state.lastHint, failures, nextTry: now() + waitMs(failures), pressed: press, last: null });
     const manifest = await readUpdate('updatefile', end);
     const signature = await readUpdate('updatesig', end);
     const check = (/** @type {State} */ s) => checkUpdate(manifest, signature, { keys: may.keys, current, floor: s.floor, refused: s.refused, platform, node });
@@ -206,11 +207,11 @@ export async function getUpdate(o) {
     writeFileAtomic(at.signature, signature);
     drop(at.next);
     renameOver(dir, at.next);
-    save({ phase: 'ready', failures: 0, nextTry: null, waits: fresh().waits ?? now() });
+    save({ phase: 'ready', failures: 0, nextTry: null, last: { why: 'ready', version: offer.version }, waits: fresh().waits ?? now() });
     return { result: 'ready', version: offer.version };
   } catch (e) {
     // The wait counts from the end of the look, and not from its start.
-    try { if (e === STOPPED) throw e; if (tooOld(e)) return nothing(/** @type {UpdateRefused} */ (e).reason); save({ nextTry: now() + waitMs(failures) }); } catch (x) { if (x === STOPPED) return { result: 'off' }; }
+    try { if (e === STOPPED) throw e; if (tooOld(e)) return nothing(/** @type {UpdateRefused} */ (e).reason); save({ nextTry: now() + waitMs(failures), last: { why: 'failed', version: null } }); } catch (x) { if (x === STOPPED) return { result: 'off' }; }
     const x = /** @type {any} */ (e);
     return { result: 'failed', why: String(x.reason ?? x.kind ?? x.code ?? 'local') };
   } finally { if (dir) drop(dir); release?.(); }
@@ -252,7 +253,7 @@ export function newLook({ base, say, service = isServiceWatcher, npm = fromNpm()
     if (end.signal.aborted) return;
     if (base === null) { if (keysOf(rest.keys)) tell(h, npm ? 'It came from npm, so run: foreman update --from <folder or .tgz>' : 'It runs from a checkout, so update that folder.'); return; }
     const may = updatesOn({ base, ...rest });
-    if (!may || !(due(may.state, h, (rest.now ?? Date.now)()) || (h !== null && h !== told))) return;
+    if (!may || !(due(may.state, h, (rest.now ?? Date.now)(), readPress(base)) || (h !== null && h !== told))) return;
     if (mono() >= askAt) {
       askAt = mono() + GAP_MS;
       ours = null; // an error is no answer, and no answer gives no advice

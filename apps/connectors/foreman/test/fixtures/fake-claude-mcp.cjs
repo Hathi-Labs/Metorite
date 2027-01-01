@@ -15,10 +15,12 @@ if (a[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true, email: 'secr
 const path = require('path');
 const bgHome = () => path.join(process.env.CLAUDE_CONFIG_DIR, 'jobs');
 const bgSet = () => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(process.env.FAKE_RECORD), 'bg.json'), 'utf8')); } catch { return {}; } };
+/** A file that changes shows its old or its new content to a reader, and never a half. */
+const whole = (f, o) => { fs.writeFileSync(`${f}.new`, JSON.stringify(o)); fs.renameSync(`${f}.new`, f); };
 if (a[0] === 'stop') {
   fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ stop: a[1] }) + '\n');
   if (bgSet().stopFails) process.exit(1);
-  try { const f = path.join(bgHome(), a[1], 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); } catch { /* no such session */ }
+  try { const f = path.join(bgHome(), a[1], 'state.json'); whole(f, { ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' }); } catch { /* no such session */ }
   process.exit(0);
 }
 function background(prompt) {
