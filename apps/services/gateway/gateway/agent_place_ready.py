@@ -97,6 +97,14 @@ def pick_agent(wanted: str | None, agents: Sequence[Mapping[str, Any]]) -> tuple
     return (None, SIGNED_OUT) if state == "no" else (wanted, "")
 
 
+def task_takers(agents: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
+    """The CLIs of a report that can take a task (condition 2). A report of an
+    older Foreman names none, so it gives each CLI, as before (§21.4)."""
+    if not any("takes_tasks" in row for row in agents):
+        return agents
+    return [row for row in agents if row.get("takes_tasks") is True]
+
+
 @dataclass(frozen=True)
 class Machine:
     """The facts of one connection of the member. *starts* is false for an

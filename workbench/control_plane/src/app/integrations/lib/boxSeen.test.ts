@@ -190,12 +190,24 @@ describe("a caller with its own sign (FORGE-8d-1)", () => {
     const got: unknown[] = [];
     const fetchRows = answers([], [row({ last_used_at: T0 })], []);
     const { states } = start(fetchRows, { isSeen, onRow: (r) => got.push(r && r.last_used_at) });
-    await tick(BOX_SEEN_EVERY_MS);
+    await tick(2 * BOX_SEEN_EVERY_MS);
     expect(states).toEqual([]);
     await tick(BOX_SEEN_EVERY_MS);
     expect(got).toEqual([T0, null]);
     expect(states).toEqual(["stopped"]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("one answer without the row ends nothing, and two that are not in a row end nothing (task 7041)", async () => {
+    // A damaged answer reads as an empty list. Mutation: never set `misses` back to 0.
+    const got: unknown[] = [];
+    const fetchRows = answers([row({ last_used_at: T0 })], [], [row({ last_used_at: T0 })], [], [row({ last_used_at: T1, place })]);
+    const { states } = start(fetchRows, { isSeen, onRow: (r) => got.push(r && r.last_used_at) });
+    await tick(3 * BOX_SEEN_EVERY_MS);
+    expect(states).toEqual([]);
+    await tick(BOX_SEEN_EVERY_MS);
+    expect(got).toEqual([T0, T0]);
+    expect(states).toEqual(["connected"]);
   });
 
   it("stop() ends it, and the ten minutes hold", async () => {

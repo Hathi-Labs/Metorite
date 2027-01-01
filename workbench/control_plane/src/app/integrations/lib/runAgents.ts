@@ -478,12 +478,23 @@ export const STEP_WORDS: Record<StepLeft, { step: string; after: string }> = {
   agent_missing: { step: "install Claude Code on it and sign in", after: "you install Claude Code on the machine and sign in" },
 };
 
+/** The row of the machine was there and is gone. Such a machine never connects (task 7041). */
+export const REVOKED_WORDS: typeof MACHINE_SEEN_WORDS = {
+  ...MACHINE_SEEN_WORDS,
+  stopped: "The access of this machine was revoked, so no agent can start on it. To use it, close this dialog and set it up again.",
+};
+
+/** The Foreman reads the sign-ins again after this time (`AGENTS_EVERY_MS` of `forge.mjs`). */
+export const SIGN_IN_READ_MINUTES = 5;
+
 /** The words while one step is left. The machine is there, so no text says that it did not connect. */
 export function leftWords(left: StepLeft): typeof MACHINE_SEEN_WORDS {
   const ended = `This dialog does not check any more. Agents can start after ${STEP_WORDS[left].after}.`;
   return {
     ...MACHINE_SEEN_WORDS,
-    waiting: `The machine is connected. One step is left: ${STEP_WORDS[left].step}.`,
+    waiting:
+      `The machine is connected. One step is left: ${STEP_WORDS[left].step}.` +
+      (left === "folder" ? "" : ` After that, it can take up to ${SIGN_IN_READ_MINUTES} minutes until this dialog shows it.`),
     timeout: ended,
     stopped: ended,
   };

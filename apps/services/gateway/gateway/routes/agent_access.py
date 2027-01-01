@@ -1160,7 +1160,8 @@ async def _places_of(
             uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
                 host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
                 newest=r.newest, live=r.live))
-    seats, checked = await _seats_of(rows, email, now) if forge else (None, True)
+    seats, checked = (await _seats_of(
+        rows, email, now, ready=ready is not None)) if forge else (None, True)
     places = agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats,
                                       ready=ready, checked=checked)
     for row in rows:
@@ -1172,12 +1173,13 @@ async def _places_of(
 
 
 async def _seats_of(
-    rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
+    rows: list[agent_tokens.ConnectionRow], email: str, now: datetime, *, ready: bool = False,
 ) -> tuple[dict[str, agent_places.SeatUse], bool]:
     """FORGE-8c (``metorite_forge.md`` §11.4). The machines of *rows* that
     reported a Foreman. *rows* are the live connections of the member of the
     session, and each read names the member again. A read that fails gives
-    less, so the list still answers. The second value is then false."""
+    less, so the list still answers. The second value is then false. *ready* is
+    of :func:`agent_run_starts.seat_uses`."""
     runners = [r.id for r in rows
                if r.credential == "box" and agent_oauth.BOX_RUNNER in r.scopes]
     if not runners:
@@ -1197,7 +1199,7 @@ async def _seats_of(
     except Exception as exc:
         _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
         checked = False
-    return agent_run_starts.seat_uses(seen, agents), checked
+    return agent_run_starts.seat_uses(seen, agents, ready=ready), checked
 
 
 async def _cloud_places_of(email: str) -> list[dict[str, Any]]:

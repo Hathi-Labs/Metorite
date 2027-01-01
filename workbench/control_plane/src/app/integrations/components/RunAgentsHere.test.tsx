@@ -208,14 +208,33 @@ describe("the steps (FORGE-8f-2)", () => {
       expect(ended).not.toMatch(/Still waiting|when it connects/);
     }
     const code = src("./RunAgentsHere.tsx");
-    expect(code).toContain("useCallback((row: AgentConnection | null) => setLeft(row ? stepLeft(row, projectId) : null), [projectId])");
-    expect(code).toContain("words={step ? leftWords(step) : MACHINE_SEEN_WORDS}");
+    expect(code).toContain("setLeft(row ? stepLeft(row, projectId) : null);");
+    expect(code).toContain("setRevoked(row === null);");
+    expect(code).toContain("words={revoked ? REVOKED_WORDS : step ? leftWords(step) : MACHINE_SEEN_WORDS}");
     // Mutation: draw the command as one text, so a narrow box breaks a line inside `--label`.
     expect(optionsOf(html)).toEqual(["--project", "--label"]);
     const shown = commandsOf(html.replace(/<\/?span[^>]*>/g, ""));
     expect(shown[1]).toBe(`foreman allow "<folder>" --project ${PROJECT} --label "<short name>"`);
     // The facts that the task card also gives.
     expect(html).toContain(rules.FOLDER_NOTE);
+  });
+
+  it("says that the access was revoked, and never that the machine will connect (task 7041)", () => {
+    const html = renderToStaticMarkup(createElement(BoxSeenStatus, { state: "stopped", words: rules.REVOKED_WORDS }));
+    expect(html).toContain("The access of this machine was revoked");
+    expect(html).toContain("set it up again");
+    expect(html).not.toMatch(/when it connects/);
+  });
+
+  it("says how long the machine needs to see a sign-in, and the time is that of the Foreman (task 7041)", () => {
+    // Mutation: change AGENTS_EVERY_MS, or drop the sentence.
+    const forge = src("../../../../../../apps/connectors/foreman/src/forge.mjs");
+    expect(forge).toContain(`AGENTS_EVERY_MS = ${rules.SIGN_IN_READ_MINUTES} * 60 * 1000;`);
+    for (const left of ["signed_out", "agent_missing"] as const) {
+      expect(rules.leftWords(left).waiting).toContain("it can take up to 5 minutes until this dialog shows it.");
+    }
+    // Each sync reads the folders, so that step has no wait.
+    expect(rules.leftWords("folder").waiting).not.toContain("minutes");
   });
 
   it("names the sign-in or the install when only that is left, with no folder command", () => {
