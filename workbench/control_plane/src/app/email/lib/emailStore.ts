@@ -926,18 +926,18 @@ function reopenDefaults(p: api.SendEmailParams) {
 /** Say what became of a message that did not go. Another send that works reads
  *  the list, and a read clears `error`, so the notice keeps the words until the
  *  member closes it. A notice that is still open keeps its words too: each
- *  message has its own sentence. */
+ *  message has its own sentence, also when two have the same words. */
 function keepNotice(text: string): void {
   useEmailStore.setState((s) => {
     const open = s.sentDraftNotice;
-    const all = open && open !== text ? `${open} ${text}` : text;
+    const all = open ? `${open} ${text}` : text;
     return { error: all, sentDraftNotice: all };
   });
 }
 
 /** Keep a message that did not go in Drafts, because the composer cannot take
- *  it. The draft takes no reply id: a send can carry the provider's id, and the
- *  draft wants ours. When Drafts refuses, the composer shows the message. */
+ *  it. The draft takes no reply id yet (task 7517). When Drafts refuses, the
+ *  composer shows the message. */
 async function keepInDrafts(p: api.SendEmailParams, reason?: string): Promise<void> {
   const why = reason ? `${reason}. ` : "";
   try {

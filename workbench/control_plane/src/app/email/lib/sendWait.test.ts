@@ -298,6 +298,17 @@ describe("a notice that is still open", () => {
     expect(drafted()).toEqual(["Subject A", "Subject B"]);
   });
 
+  it("has one sentence for each mail, also with the same reason", async () => {
+    await failA();
+    api.sendEmail.mockRejectedValueOnce(new Error("No for A"));
+    await store().sendEmail(mail("B"));
+    useEmailStore.setState({ composeOpen: true });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store().sentDraftNotice).toBe(
+      "No for A. The message is in Drafts. No for A. The message is in Drafts.");
+    expect(drafted()).toEqual(["Subject A", "Subject B"]);
+  });
+
   it("does not hide that Drafts refused the next mail", async () => {
     await failA();
     api.sendEmail.mockRejectedValueOnce(new Error("No for B"));
