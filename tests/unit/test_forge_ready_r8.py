@@ -69,6 +69,7 @@ from tests.unit.test_foreman_sync_r8 import (  # noqa: F401 (two are fixtures)
     _order,
     _sql,
     fw,
+    order,
     person,
     sync,
     world,
@@ -492,6 +493,81 @@ class TestTheScopeOfTheList:
         assert places[ready.c["seat_a"]]["left"] == {
             "code": "not_checked", "text": "Metorite cannot check vj-pc now.",
             "step": "Try again in a minute."}
+
+
+@_DB_GATE
+class TestALeaseThatEnded:
+    """Task 7346. Mutations: the take reads ``row.agent`` with no test of
+    ``agent_picked``. :data:`_TAKE_SQL` writes ``true`` or ``false`` always, or it
+    drops ``OR s.agent_picked``."""
+
+    @pytest.mark.parametrize("named", [None, "claude"])
+    async def test_only_a_cli_that_the_server_picked_is_picked_again(self, ready, named) -> None:
+        ws = ready
+        await sync(ws, **facts(ws, agents=[cli(), CODEX]))
+        made = await order(ws, agent=named)
+
+        async def take(agents: list[dict[str, Any]]) -> tuple[Any, ...]:
+            _sql(ws, "UPDATE pm_agent_run_starts SET lease_until = now() - interval '1 second'"
+                     " WHERE state = 'taken'")
+            out = await sync(ws, **facts(ws, agents=agents))
+            row = _order(ws, made["id"])
+            return [o["agent"] for o in out["start"]], row.state, row.agent, row.reason
+
+        full = [cli(blocked="account"), CODEX]
+        assert await take([cli(), CODEX]) == (["claude"], "taken", "claude", None)
+        if named:
+            assert await take(full) == ([], "waiting", "claude", "account")
+            assert await take([cli(), CODEX]) == (["claude"], "taken", "claude", None)
+            return
+        assert await take(full) == (["codex"], "taken", "codex", None)
+        # A second lease that ended: the mark stays.
+        assert await take([cli(), cli("codex", blocked="account")]) == (
+            ["claude"], "taken", "claude", None)
+
+    async def test_with_the_flag_off_the_order_waits_as_before(self, fw, monkeypatch) -> None:  # noqa: F811
+        """The take with the flag off marks the order, and does not read the mark."""
+        monkeypatch.setattr(get_settings(), "forge_ready_orgs", "")
+        await sync(fw, **facts(fw, agents=[cli(), CODEX]))
+        made = await order(fw)
+        await sync(fw, **facts(fw, agents=[cli(), CODEX]))
+        _sql(fw, "UPDATE pm_agent_run_starts SET lease_until = now() - interval '1 second'")
+        out = await sync(fw, **facts(fw, agents=[cli(signed_in="no"), CODEX]))
+        row = _order(fw, made["id"])
+        assert out["start"] == []
+        assert (row.agent, row.agent_picked, row.reason) == ("claude", True, "signed_out")
+
+
+@_DB_GATE
+class TestAnOrderThatGoesOn:
+    """Task 7487. Mutations: :func:`_hand_over` gives no *picked*, or always true.
+    The take asks for any CLI first when ``agent_picked`` is true."""
+
+    @pytest.mark.parametrize(("named", "full", "want"), [
+        (None, False, (["claude"], "taken", "claude", True, None)),
+        (None, True, (["codex"], "taken", "codex", True, None)),
+        ("claude", False, (["claude"], "taken", "claude", False, None)),
+        ("claude", True, ([], "waiting", "claude", False, "account")),
+    ])
+    async def test_a_restart_keeps_the_mark_and_the_cli_while_it_is_ready(
+            self, ready, named, full, want) -> None:
+        ws = ready
+        await sync(ws, **facts(ws))
+        made = await order(ws, agent=named)
+        await sync(ws, **facts(ws))
+        job = {"start_id": made["id"]}
+        await sync(ws, **facts(ws, jobs=[{**job, "state": "running"}]))
+        await sync(ws, **facts(ws, jobs=[{**job, "state": "ended", "result": "lost"}]))
+        got = await person(ws, "POST", f"/projects/agent-seats/{ws.c['seat_a']}/lost-jobs",
+                           {"run_ids": [made["run_id"]]})
+        assert got.status_code == 200, got.text
+        (new,) = got.json()["starts"]
+        # Codex stands first in the report. The order still keeps a CLI that is ready.
+        claude = cli(blocked="account") if full else cli()
+        out = await sync(ws, **facts(ws, agents=[CODEX, claude]))
+        row = _order(ws, new["id"])
+        assert ([o["agent"] for o in out["start"]], row.state, row.agent, row.agent_picked,
+                row.reason if row.state == "waiting" else None) == want
 
 
 @_DB_GATE
