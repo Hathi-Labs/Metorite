@@ -53,6 +53,23 @@ test('hidden characters go first, so they hide no secret', () => {
   assert.equal(maskSaid('a\u{200B}b'), 'ab');
 });
 
+test('a token of 43 characters with no prefix goes, also when a line break cuts it', () => {
+  // Here and not in the shared cases: `_broken` of the server does not look for this form.
+  const token = 'Zq7Xw9Kd2Lm4Pv8RJ6sF1gY0aEiO2' + 'uQ5tB5nC3hJ1mW';
+  assert.equal(token.length, 43);
+  assert.equal(maskSaid(`It is ${token} ok`), 'It is <secret removed> ok');
+  for (const gap of ['\n', '\r\n', '  \n\t  ']) for (const at of [1, 8, 21, 42]) {
+    const [a, b] = [token.slice(0, at), token.slice(at)];
+    for (const [pre, post, out] of [['It is ', ' ok', 'It is <secret removed> ok'], ['', '', '<secret removed>'], ['', '\nNext line', '<secret removed> Next line'], [`${'w '.repeat(60)}(`, ').', null]]) {
+      const got = maskSaid(pre + a + gap + b + post);
+      if (out) assert.equal(got, out, JSON.stringify([gap, at, post]));
+      assert.ok(!got?.includes(b.slice(0, 8)) || b.length < 8, String(got)); assert.ok(!got?.includes(a) || at < 8, String(got));
+    }
+  }
+  assert.equal(maskSaid(`${token.slice(0, 14)}\n${token.slice(14, 28)}\n${token.slice(28)}\nDone`), '<secret removed> Done');
+  for (const plain of ['I read the READMEfile1\nand ABCDE', `${token.slice(0, 20)}\n\n${token.slice(20)}`]) assert.equal(maskSaid(plain), plain.replace(/\n+/g, ' '), 'the control: no token, and an empty line ends a run');
+});
+
 test('the cut counts code points and splits no character, and a text over 64 KB gives nothing', () => {
   const out = maskSaid('\u{1F600}'.repeat(SAID_MAX + 100));
   assert.equal([...String(out)].length, SAID_MAX);

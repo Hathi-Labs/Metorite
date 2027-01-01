@@ -3173,6 +3173,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - **The real stream.** Claude Code 2.1.358 writes `parent_tool_use_id: null` in each `assistant` and `user` line of the main session. A line of a sub-agent holds the id of its tool call. Each other line has no such key. A cleaned recording is in `test/fixtures/claude-stream-p.jsonl`.
 - **`is_error`.** A good result of Write, Read or Agent has no `is_error`. So a step failed only when the key is `true`.
 - **Links first.** The mask removes links before step 3, as `scrub_text` does. Else the shared case of a link gives another result than the server.
+- **A bare token over a line break.** Foreman also takes a token of 43 characters that a line break cuts, with no secret name near it. `mask_secrets` of the server does not, so the sample is in `worklogmask.test.mjs` and not in the shared cases.
 - **The yes has a number.** `forge/worklog.json` holds the organization, a stamp of the runner token and the number of the yes. Each waiting batch names that number, and a batch of another yes is deleted.
 - **A new runner token ends the yes.** Foreman cannot see the organization of a runner token. So a running job sends no more lines after a new token.
 - **Off is at once.** `foreman config workLog off` deletes the saved yes. So a fast off and on lets no old text leave.

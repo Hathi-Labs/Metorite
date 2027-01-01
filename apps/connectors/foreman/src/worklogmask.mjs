@@ -191,7 +191,7 @@ function pairs(text, cut = 0) {
 /** @param {RegExp} rx @param {string} text @returns {Span[]} */
 const spansOf = (rx, text) => [...text.matchAll(rx)].map((m) => [m.index, m.index + m[0].length]);
 
-/** `_broken`: the secrets that a line break cuts. @param {string} text @returns {Span[]} */
+/** `_broken`, and the bare token too: the secrets that a line break cuts. @param {string} text @returns {Span[]} */
 function broken(text) {
   const lines = spansOf(/[^\s](?:[^\r\n]*[^\s])?/gu, text);
   const runs = lines.map(([a, b]) => { let e = a; while (e < b && !/\s/.test(text[e])) e += 1; return /** @type {Span} */ ([a, e]); });
@@ -208,6 +208,16 @@ function broken(text) {
       if (runs[j][1] !== lines[j][1]) break;
     }
     if (parts.length === 1) continue;
+    // ⚠️ Stricter than `_broken`, which does not look for BARE_TOKEN. Its length is fixed, so each number of glued runs is read:
+    // one run too many would hide it. 44 characters of the line hold each start that reaches over the break.
+    let joined = text.slice(Math.max(start, end - 44), end);
+    const head = joined.length;
+    for (const [begin, stop] of parts.slice(1)) {
+      const before = joined.length;
+      if (before > head + 43) break;
+      joined += text.slice(begin, stop);
+      for (const [a, b] of spansOf(BARE_TOKEN, joined)) if (a < head && b > before) found.push([end - head + a, begin + b - before]);
+    }
     const glued = parts.map(([a, b]) => text.slice(a, b)).join('');
     const cut = end - start;
     const spans = BREAK_HINT.test(glued) ? BREAK_SHAPES.flatMap((rx) => spansOf(rx, glued)) : [];
