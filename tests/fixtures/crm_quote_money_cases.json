@@ -1,0 +1,32 @@
+{
+ "_about": "The figures of an amount on the PDF of a quote and on the screen. Read by tests/unit/test_crm_quote_document.py and src/app/crm/lib/quoteMoney.test.ts.",
+ "currencies": [
+  "INR",
+  "USD",
+  "EUR",
+  "GBP",
+  "AED"
+ ],
+ "cases": [
+  [
+   "999.50",
+   "999.50"
+  ],
+  [
+   "100000.25",
+   "1,00,000.25"
+  ],
+  [
+   "1234567.89",
+   "12,34,567.89"
+  ],
+  [
+   "99999999999.90",
+   "99,99,99,99,999.90"
+  ],
+  [
+   "250000.00",
+   "2,50,000.00"
+  ]
+ ]
+}

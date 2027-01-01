@@ -77,7 +77,8 @@ def new_chat_items_allowed(organization_id: str | None) -> bool:
     """True when ``NEW_CHAT_ITEMS_ORGS`` holds the org, or holds ``*``. Default OFF.
 
     NDG-1 (``proactive_reach.md`` §19.2): the empty state of a new chat lists
-    the open items of the "Needs you" group of My Day.
+    the open items of the "Needs you" group of My Day. NDG-2: the ``chat``
+    source of My Day also gives a question that got too old to answer.
     """
     return _listed(organization_id, "new_chat_items_orgs")
 

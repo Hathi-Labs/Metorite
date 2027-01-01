@@ -6,7 +6,8 @@
  * Who does what: an admin reads the words of the risk, ticks "I read this",
  * and scans the QR code with the phone of the company. The dialog then shows
  * "Connected", the name of the number and its groups. The admin picks a group,
- * names who can read it, and confirms that the notice is in the group.
+ * names who can read it, and confirms that the notice is in the group. An Unlink
+ * that deletes photos and files asks first (task 7317).
  *
  * Every decision is in `lib/connect.ts`. The QR code is drawn on a canvas in
  * the browser, from the string of the server. It lives in memory only.
@@ -42,8 +43,10 @@ import {
   POLL_MS,
   RISK_WORDS,
   SCAN_STEPS,
+  UNLINK_LINE,
   allReaders,
-  disconnectWords,
+  askDisconnect,
+  countsAgain,
   groupSize,
   holeLines,
   lastMessageLine,
@@ -56,12 +59,48 @@ import {
   stateTitle,
   stateTone,
   stayingReaders,
-  unlinkWords,
+  unlinkLineShows,
+  unlinkQuestion,
   type Screen,
 } from "../lib/connect";
-import { keepDays, type Keep, type Person } from "../lib/words";
+import { errorWords, keepDays, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
+import { UnknownPeople } from "./GroupPeople";
 import PeoplePicker from "./PeoplePicker";
+
+type Act = "unlink" | "disconnect";
+
+/**
+ * One act at a time in the dialog (task 7317). From the press on Unlink or Disconnect
+ * to the end of its read, its question and its request, no other one starts. Else a
+ * second press could change the group of an open question.
+ */
+export interface OneAct {
+  /** An act runs, so the other buttons are off. */
+  held: boolean;
+  /** False when another act runs. The caller then does nothing. */
+  start: (who: Act) => boolean;
+  /** Ends the act of `who`, and never the one of the other. */
+  end: (who: Act) => void;
+}
+
+function useOneAct(): OneAct {
+  // The ref decides, because two presses can come before the next draw.
+  const running = useRef<Act | null>(null);
+  const [held, setHeld] = useState(false);
+  const start = useCallback((who: Act) => {
+    if (running.current) return false;
+    running.current = who;
+    setHeld(true);
+    return true;
+  }, []);
+  const end = useCallback((who: Act) => {
+    if (running.current !== who) return;
+    running.current = null;
+    setHeld(false);
+  }, []);
+  return { held, start, end };
+}
 
 export default function WhatsAppDialog({
   me,
@@ -90,7 +129,11 @@ export default function WhatsAppDialog({
   const [riskRead, setRiskRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState(false);
+  const one = useOneAct();
+  /** The Disconnect question, while it is open. A later answer does not change it. */
+  const [asking, setAsking] = useState<{ name: string; words: string } | null>(null);
+  const [counting, setCounting] = useState(false);
+  const pressed = useRef<HTMLButtonElement>(null);
   const [picked, setPicked] = useState<WaGroup | null>(null);
   const screen = screenOf(status, askedRisk);
 
@@ -149,6 +192,21 @@ export default function WhatsAppDialog({
       return next;
     });
 
+  async function pressDisconnect() {
+    if (!one.start("disconnect")) return;
+    setCounting(true);
+    const { words, next } = await askDisconnect(filesOn, status, readWhatsApp);
+    if (next) take(next);
+    setCounting(false);
+    if (words) setAsking({ name: (next ?? status)?.name ?? "", words });
+    else one.end("disconnect");
+  }
+
+  function endDisconnect() {
+    setAsking(null);
+    one.end("disconnect");
+  }
+
   // A close while my QR code shows ends my pairing. A paired phone stays.
   const close = () => {
     if (screen === "qr" || screen === "starting") void cancelWhatsApp().catch(() => undefined);
@@ -199,7 +257,10 @@ export default function WhatsAppDialog({
                 ) : null}
                 {screen === "banned" ? <RiskList /> : null}
                 {screen === "connected" ? (
-                  <Groups filesOn={filesOn} onPick={setPicked} />
+                  <>
+                    <Groups one={one} onPick={setPicked} />
+                    <UnknownPeople />
+                  </>
                 ) : null}
                 {error ? (
                   <p role="alert" className="text-xs text-destructive">
@@ -210,7 +271,18 @@ export default function WhatsAppDialog({
             </div>
             <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
               {screen === "connected" || screen === "lost" ? (
-                <Button type="button" variant="secondary" size="sm" className="mr-auto" onClick={() => setAsking(true)}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="mr-auto"
+                  loading={counting}
+                  disabled={one.held}
+                  onClick={(e) => {
+                    pressed.current = e.currentTarget;
+                    void pressDisconnect();
+                  }}
+                >
                   Disconnect
                 </Button>
               ) : null}
@@ -258,15 +330,16 @@ export default function WhatsAppDialog({
         <ConfirmDialog
           open
           title="Disconnect WhatsApp?"
-          subject={status?.name || null}
-          body={disconnectWords(filesOn)}
+          subject={asking.name || null}
+          body={asking.words}
           confirmLabel="Disconnect"
           defaultFocus="cancel"
           busy={busy}
+          finalFocus={pressed}
           onCancel={() => {
-            if (!busy) setAsking(false);
+            if (!busy) endDisconnect();
           }}
-          onConfirm={() => void act(() => disconnectWhatsApp()).then(() => setAsking(false))}
+          onConfirm={() => void act(() => disconnectWhatsApp()).then(endDisconnect)}
         />
       ) : null}
     </Modal>
@@ -370,16 +443,35 @@ export function StateBlock({ screen, status }: { screen: Screen; status: WaStatu
 }
 
 /** Step 3: the groups of the number, each with Pick or Unlink. */
-export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: WaGroup) => void }) {
+export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) => void }) {
   const [groups, setGroups] = useState<WaGroup[] | null>(null);
+  /** The flag of the files, from the newest list. The one of the page can be older. */
+  const [filesOn, setFilesOn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Why a press did nothing. */
+  const [note, setNote] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [unlinking, setUnlinking] = useState<string | null>(null);
+  /** The open question, as it was at its press. No later list changes it. Null count: a group that is gone. */
+  const [asking, setAsking] = useState<{ id: string; title: string; count: number | null } | null>(null);
+  const pressed = useRef<HTMLButtonElement>(null);
+  const life = useRef<AbortController | null>(null);
+  const { start, end } = one;
+  // A closed dialog, or a number that lost its line, ends a press that waits. It then unlinks nothing.
+  useEffect(() => {
+    const here = new AbortController();
+    life.current = here;
+    return () => {
+      here.abort();
+      end("unlink");
+    };
+  }, [end]);
   useEffect(() => {
     const stop = new AbortController();
     readWhatsAppGroups(stop.signal).then(
       (found) => {
-        setGroups(found);
+        setGroups(found.groups);
+        setFilesOn(found.filesOn);
         setError(null);
       },
       (err) => {
@@ -389,15 +481,61 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
     return () => stop.abort();
   }, [round]);
 
-  async function unlink(group: WaGroup) {
+  // A file can come in at any minute, and another admin can unlink. So the press reads the
+  // list again while the flag is on or files are here. Else the list is enough.
+  async function press(group: WaGroup) {
+    const here = life.current?.signal;
+    if (here === undefined || here.aborted || !start("unlink")) return;
+    let asks = false;
     setUnlinking(group.id);
+    setNote(null);
     try {
-      await unlinkWhatsAppGroup(group.id);
+      let count: number | null = 0;
+      if (countsAgain(filesOn, groups ?? [])) {
+        const found = await readWhatsAppGroups(here);
+        if (here.aborted) return;
+        setGroups(found.groups);
+        setFilesOn(found.filesOn);
+        setError(null);
+        const now = found.groups.find((g) => g.id === group.id);
+        if (now && !now.linked) {
+          setNote(errorWords("not_linked"));
+          return;
+        }
+        count = now ? (now.live_files ?? 0) : null;
+      }
+      if (count === 0) {
+        await unlinkWhatsAppGroup(group.id);
+        setRound((n) => n + 1);
+      } else {
+        // The question holds the act until its answer.
+        asks = true;
+        setAsking({ id: group.id, title: group.title, count });
+      }
+    } catch (err) {
+      if (!isAbort(err)) setError(asTeamChatError(err).message);
+    } finally {
+      setUnlinking(null);
+      if (!asks && !here.aborted) end("unlink");
+    }
+  }
+
+  function endQuestion() {
+    setAsking(null);
+    end("unlink");
+  }
+
+  async function confirm(id: string) {
+    const here = life.current?.signal;
+    setUnlinking(id);
+    try {
+      await unlinkWhatsAppGroup(id);
       setRound((n) => n + 1);
     } catch (err) {
       setError(asTeamChatError(err).message);
     } finally {
       setUnlinking(null);
+      if (!here?.aborted) endQuestion();
     }
   }
 
@@ -431,14 +569,30 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
                     variant="ghost"
                     size="sm"
                     loading={unlinking === g.id}
+                    disabled={one.held}
                     aria-label={`Unlink ${g.title}`}
-                    onClick={() => void unlink(g)}
+                    onClick={(e) => {
+                      pressed.current = e.currentTarget;
+                      void press(g);
+                    }}
                   >
                     Unlink
                   </Button>
                 </>
               ) : (
-                <Button type="button" variant="secondary" size="sm" aria-label={`Pick ${g.title}`} onClick={() => onPick(g)}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  aria-label={`Pick ${g.title}`}
+                  disabled={one.held}
+                  onClick={() => {
+                    // A press on Unlink or Disconnect in the same moment comes first.
+                    if (!start("unlink")) return;
+                    end("unlink");
+                    onPick(g);
+                  }}
+                >
                   Pick
                 </Button>
               )}
@@ -456,7 +610,28 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
           </Button>
         </div>
       ) : null}
-      <p className="text-xs text-muted-foreground">{unlinkWords(filesOn)}</p>
+      {note ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {note}
+        </p>
+      ) : null}
+      {unlinkLineShows(groups) ? <p className="text-xs text-muted-foreground">{UNLINK_LINE}</p> : null}
+      {asking ? (
+        <ConfirmDialog
+          open
+          title="Unlink this group?"
+          subject={asking.title || "A group with no name"}
+          body={unlinkQuestion(asking.count).body}
+          confirmLabel={unlinkQuestion(asking.count).button}
+          defaultFocus="cancel"
+          busy={unlinking === asking.id}
+          finalFocus={pressed}
+          onCancel={() => {
+            if (unlinking === null) endQuestion();
+          }}
+          onConfirm={() => void confirm(asking.id)}
+        />
+      ) : null}
     </section>
   );
 }

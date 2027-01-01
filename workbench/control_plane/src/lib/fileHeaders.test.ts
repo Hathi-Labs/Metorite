@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FILE_SANDBOX, fileHeaders, mayRun } from "@/lib/fileHeaders";
+import { FILE_SANDBOX, fileHeaders, mayRun, pickedFileUrl } from "@/lib/fileHeaders";
 
 vi.mock("@/lib/gateway", () => ({
   GATEWAY_URL: "http://gw.test",
@@ -20,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const RUNS = [
   "text/html", "TEXT/HTML; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "text/xml",
-  "application/xml", "application/atom+xml", "text/xsl", "multipart/x-mixed-replace; boundary=a",
+  "application/xml", "application/atom+xml", "text/xsl", "text/rdf", "multipart/x-mixed-replace; boundary=a",
   "image/png, text/html", "image/png;a=b, text/html", "", "nonsense", null, undefined,
 ];
 const RESTS = [
@@ -51,6 +51,48 @@ describe("the guard", () => {
   it("never gives the page our origin", () => {
     expect(FILE_SANDBOX).not.toContain("allow-same-origin");
   });
+});
+
+// A blob address has our origin and no policy, so a picked file that runs gets
+// none (task 7268). Mutation: drop `mayRun` from `pickedFileUrl`.
+describe("the address of a picked file", () => {
+  it.each(["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", ""])("%s has none", (type) => {
+    expect(pickedFileUrl(new File(["<script>1</script>"], "a.png", { type }))).toBeUndefined();
+  });
+  it.each(["image/png", "application/pdf", "text/plain"])("%s opens as before", (type) => {
+    const url = pickedFileUrl(new File(["x"], "a", { type }));
+    expect(url).toMatch(/^blob:/);
+    URL.revokeObjectURL(url as string);
+  });
+});
+
+/** Each file that names `createObjectURL`, how many times, and why no script runs on our origin. */
+const BLOB_ADDRESSES: Record<string, [number, string]> = {
+  "app/build/apps/lib/ccBridge.ts": [1, "a download, as octet-stream"],
+  "app/email/components/EmailDetail.tsx": [1, "a download, as message/rfc822"],
+  "app/people/components/AvatarPicker.tsx": [1, "JPEG, PNG or WebP only (`rejectReason`)"],
+  "app/team-chats/lib/files.ts": [1, "only a picture is held: PNG, JPEG, GIF or WebP (`PICTURES`)"],
+  "components/ArtifactViewerModal.tsx": [2, "`mayRun`, or a type that we write"],
+  "components/studio/StudioFileControl.tsx": [2, "PNG and JPEG only"],
+  "lib/archiveDownload.ts": [1, "a download"],
+  "lib/export.ts": [1, "a download"],
+  "lib/fileHeaders.ts": [2, "`mayRun`"],
+  "lib/logoCanvas.ts": [1, "an image in memory, dropped at once and never in the page"],
+  "lib/studio/ReplaceAppPart.tsx": [1, "a download, as application/zip"],
+  "lib/studio/fileThumb.ts": [2, "our own worker"],
+  "lib/studio/frameBuild.ts": [1, "our own worker, in the sandboxed frame"],
+  "lib/studio/kit/app.tsx": [2, "in the sandboxed frame"],
+};
+
+it("knows each place that makes a blob address", () => {
+  const made = (readdirSync(SRC, { recursive: true }) as string[])
+    .filter((f) => /\.(?:tsx?|m?js)$/.test(f) && !/\.test\.tsx?$/.test(f))
+    .map((f) => [f.replace(/\\/g, "/"), code(readFileSync(join(SRC, f), "utf8")).match(/\bcreateObjectURL\b/g)?.length ?? 0] as const)
+    .filter(([, count]) => count > 0);
+  // A new place: use `pickedFileUrl` for a file of a person. Else add it here with its reason.
+  expect(Object.fromEntries(made)).toEqual(Object.fromEntries(Object.entries(BLOB_ADDRESSES).map(([f, [count]]) => [f, count])));
+  expect(readFileSync(join(SRC, "components/studio/StudioFileControl.tsx"), "utf8"))
+    .toContain("/^image\\/(?:png|jpeg)$/.test(picture.type)");
 });
 
 // ── The routes that pass a file on ─────────────────────────────────────────

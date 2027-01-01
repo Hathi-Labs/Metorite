@@ -414,14 +414,28 @@ async def test_phone_push_leaves_the_list_where_web_push_is_off(db_ns, monkeypat
     assert "phone_push" not in got
 
 
+async def test_know_me_leaves_the_list_where_the_profile_is_off(db_ns, monkeypatch) -> None:
+    """Task 7399. A member who did the interview before does not see it either."""
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _w_know(db, org, email)
+    monkeypatch.setattr("acb_common.assistant_profile.enabled_for", lambda o: o != org)
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert "know_me" not in got
+
+
 @pytest.fixture(autouse=True)
 def _web_push_on(monkeypatch):
-    """Web push serves, so `phone_push` is in the list (task 7135)."""
+    """Web push serves and the assistant profile is on, so `phone_push` and
+    `know_me` are in the list (tasks 7135 and 7399)."""
     from gateway.push import flags
 
     monkeypatch.setattr(flags, "enabled", lambda: True)
     monkeypatch.setattr(flags, "public_key", lambda: "k")
     monkeypatch.setattr(flags, "subject", lambda: "mailto:a@ob1a.test")
+    monkeypatch.setattr("acb_common.assistant_profile.enabled_for", lambda org: True)
 
 
 @pytest.fixture

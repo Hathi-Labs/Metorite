@@ -1,0 +1,98 @@
+"""Fences of the Foreman app (metorite_forge.md §22.2 and §22.3, task 7337).
+
+An agent with the right to run commands can reach the page of the Foreman. So the page must reach nothing of the app.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+APP = ROOT / "apps" / "connectors" / "foreman_app"
+
+
+def _rust() -> str:
+    files = sorted((APP / "src").rglob("*.rs"))
+    assert len(files) >= 3, "the scan finds the files"
+    return "\n".join(f.read_text(encoding="utf-8") for f in files)
+
+
+def test_the_page_has_no_access_to_the_app() -> None:
+    conf = json.loads((APP / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert conf["app"]["withGlobalTauri"] is False
+    # An empty list and no `capabilities` folder: Tauri takes each file of that folder when the list is absent.
+    assert conf["app"]["security"]["capabilities"] == []
+    assert not (APP / "capabilities").exists()
+    assert not (APP / "permissions").exists()
+
+
+def test_the_app_registers_no_command() -> None:
+    code = _rust()
+    for word in ("tauri::command", "invoke_handler", "generate_handler", "add_capability", "initialization_script", ".eval("):
+        assert word not in code, word
+
+
+def test_the_app_starts_only_the_engine() -> None:
+    code = _rust()
+    assert len(re.findall(r"Command::new\(", code)) == 1
+    assert "Command::new(&place.node)" in code
+    assert "screen.json" not in code, "the app never reads the secret of the screen"
+    # After a dialog, the words are fixed. Only the folder of the system dialog and the plan of the engine are free.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    assert re.findall(r"&\[(\"[^\]]*)\]", asks) == [
+        '"allow", "--project", "saved", "--plan"',
+        '"allow", &format!("--project={id}"), &format!("--label={label}"), "--exact", right',
+        '"disallow", "--plan"',
+        '"disallow", "--exact"',
+        '"service", "install"',
+    ]
+    assert 'cmd.arg("--").arg(f)' in code
+    # B5: the window is in front at the press, and again after the wait, just before the dialog.
+    assert asks.index(".filter(in_front)") < asks.index("sleep(s.asks.wait())") < asks.index("if !in_front(&w)") < asks.index("let end = match what")
+    assert ".env" not in code, "the engine sees the environment of the app as it is"
+    # A release build takes the engine from `engine.json` only, never from a variable.
+    assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
+
+
+def test_the_first_button_of_each_question_changes_nothing() -> None:
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    # rfd makes the first button the default, so Enter presses it (B6).
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", asks) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(NO.into(), act.into())",
+        "MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into())",
+    ]
+    for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
+        assert word in asks, word
+
+
+def test_a_new_window_never_asks() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    body = main[main.index(".on_new_window(") : main.index("NewWindowResponse::Deny")]
+    assert "Go::Browser" in body
+    assert "ask" not in body.lower()
+
+
+def test_no_plugin_puts_its_own_confirm_into_the_page() -> None:
+    # The dialog plugin replaces `window.confirm` with a function that always reads as yes.
+    assert "tauri-plugin-dialog" not in (APP / "Cargo.toml").read_text(encoding="utf-8")
+
+
+def test_each_address_goes_through_the_gate() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert main.count("WebviewWindowBuilder::new(") == 1
+    assert ".on_navigation(move |to| match gate(&a, to)" in main
+    assert ".on_new_window(move |to, _|" in main
+    assert "NewWindowResponse::Allow" not in main
+    assert ".filter(is_engine)" in main
+
+
+def test_the_app_and_the_engine_know_the_same_tray_words() -> None:
+    tray = (ROOT / "apps/connectors/foreman/src/screen/tray.mjs").read_text(encoding="utf-8")
+    found = re.search(r"TRAYS = \[([^\]]+)\]", tray)
+    assert found
+    words = set(re.findall(r"'(\w+)'", found.group(1)))
+    assert words == {"ready", "ask", "problem", "paused"}
+    assert {f.stem.removeprefix("tray-") for f in (APP / "icons").glob("tray-*.png")} == words

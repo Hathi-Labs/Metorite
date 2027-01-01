@@ -37,6 +37,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import sys
 import time
@@ -60,6 +61,7 @@ FILES_S = 2 * DAY
 COMMITS_S = 3 * DAY
 #: Work older than this has no session that remembers it.
 OLD_S = 14 * DAY
+DISK_FULL = 80  # per cent
 MAX_ROWS = 15  # of one kind, in the comment
 MAX_BODY = 18000  # the server refuses a comment of more than 20,000 characters
 PR_LIMIT = 500
@@ -75,6 +77,7 @@ KINDS = {
     "files": "Uncommitted files older than 2 days",
     "commits": "Commits with no PR for 3 days",
     "job": "Maintenance jobs that did not run",
+    "disk": "A disk that is 80 % full",
     "not read": "Not read, so not known",
 }
 #: The kinds of row that are not complete when this source is not read.
@@ -86,6 +89,7 @@ HIDES = {
     "the commits of the worktrees": ("commits",),
     "the branches": ("commits",),
     "the local branches": ("commits",),
+    "the disk": ("disk",),
 }
 CONTINUE, MERGE, ASK = "continue", "merge", "ask the owner"
 
@@ -326,7 +330,7 @@ def run_rows(runs: list[dict] | None, agents: list[dict] | None, machine: str, n
 def job_rows(runs: list[list[str]], now: float, on: Callable[[str], bool]) -> list[Row]:
     """The jobs of ``maint.py`` that are late. The report itself is a row only after its runs failed."""
     out = []
-    for name, job in maint.JOBS.items():
+    for name, job in maint.jobs().items():
         if name == "stalled" and not any(r[2] == name and r[3] == "real" for r in runs):
             continue
         if not on(name):
@@ -341,6 +345,16 @@ def job_rows(runs: list[list[str]], now: float, on: Callable[[str], bool]) -> li
             why += f", the last result is {plain(real[-1][4])}"
         out.append(Row("job", name, why, CONTINUE))
     return out
+
+
+def disk_rows(path: Path) -> list[Row]:
+    """The disk of the repo. The per cent is what `df` shows, so space that only root can use is not free."""
+    try:
+        d = shutil.disk_usage(path)
+    except OSError:
+        return not_read("the disk", "its size cannot be read")
+    full = 100 * d.used / max(d.used + d.free, 1)
+    return [Row("disk", "the disk of the repo", f"{full:.0f} % full, {d.free / 1e9:.0f} GB free", ASK)] if full >= DISK_FULL else []
 
 
 # --- the comment -----------------------------------------------------------------
@@ -422,13 +436,15 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     now, machine = time.time(), os.environ.get("IDLE_WORK_MACHINE") or socket.gethostname()
     idle_work.STATUS_TIMEOUT_S = 600  # a cold worktree on the slow disk
-    f = idle_work.Finder(now=now, machine=machine, person=True, repo=maint.REPO)
+    f = idle_work.Finder(now=now, machine=machine, person=True, repo=maint.REPO,
+                         claude=shutil.which("claude") or "claude")  # on Windows it can be claude.cmd
     runs, rows, home = idle_work.metorite_open_runs(), [], machine == idle_work.BOX_HOST
     prs = sweep.load_prs(str(f.repo))
     for source in (  # the worktrees are slow, so they are last, and each source prints when it ends
         lambda: run_rows(runs, f.agents(), machine, now, home),
         lambda: pr_rows(f, home),
         lambda: job_rows(maint.runs(), now, maint.is_on),
+        lambda: disk_rows(f.repo),
         lambda: local_rows(f, prs),
         lambda: branch_rows(f),
         lambda: tree_rows(f, prs),

@@ -377,7 +377,6 @@ NOT_ON_AROH: dict[str, str] = {
     "AGENT_ACCESS_WRITES_ENABLED": (
         "agent access is reads only on Aroh (D270, task 7195). Writes wait for their own decision"
     ),
-    "WEB_PUSH_ENABLED": "Aroh has no VAPID keys yet",
     "CUSTOMER_CONSOLE_RESOLVE_ENABLED": "sign-in resolve through the Console: with sign-up, task 6336",
     "MEMBER_INVITE_EMAIL_ENABLED": "outbound mail to a real person, off as on staging",
     "WHATSAPP_SEMANTIC_SEARCH_ENABLED": "false on Metorite too",

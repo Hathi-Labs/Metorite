@@ -35,6 +35,9 @@ export interface TeamChat {
   live: boolean;
   keep_days?: number | null;
   readers?: ChatReader[];
+  /** If Mira answers in a linked group (FO-71b part 5). `waiting` is on, and
+   *  silent: she does not know everyone there. Only an admin gets it. */
+  answers?: "off" | "on" | "waiting" | "paused" | "away" | "capped";
 }
 
 /** The file of a message (FILES-2). Only a `stored` one has the last three. */
@@ -494,6 +497,8 @@ export interface WaStatus {
   last_message_at: string | null;
   pairing_by_other: boolean;
   holes: { count: number; oldest_from: string | null; shown: Hole[] };
+  /** How many photos and files the number brought to all groups. Absent with none. */
+  live_files?: number;
   qr?: string;
   qr_expires_at?: string | null;
 }
@@ -510,6 +515,8 @@ export interface WaGroup {
   linked: boolean;
   file_channel_id: string | null;
   kept_channel_id?: string | null;
+  /** How many photos and files an Unlink deletes. Absent with none. */
+  live_files?: number;
 }
 
 /** What the admin picked for one group. */
@@ -548,11 +555,12 @@ export async function cancelWhatsApp(): Promise<WaStatus> {
   )) as WaStatus;
 }
 
-export async function readWhatsAppGroups(signal?: AbortSignal): Promise<WaGroup[]> {
+/** The groups of the number, and `files_on`: the flag of the files, as the server says it now. */
+export async function readWhatsAppGroups(signal?: AbortSignal): Promise<{ groups: WaGroup[]; filesOn: boolean }> {
   const body = (await send(() =>
     fetch("/api/team-chats/whatsapp/groups", { cache: "no-store", signal }),
-  )) as { groups?: WaGroup[] };
-  return body.groups ?? [];
+  )) as { groups?: WaGroup[]; files_on?: boolean };
+  return { groups: body.groups ?? [], filesOn: body.files_on === true };
 }
 
 export async function linkWhatsAppGroup(link: WaLink): Promise<{ chat: TeamChat; joined: boolean }> {
@@ -582,4 +590,127 @@ export async function disconnectWhatsApp(): Promise<WaStatus> {
   return (await send(() =>
     fetch("/api/team-chats/whatsapp/disconnect", { method: "POST", headers: WA_JSON, body: "{}", cache: "no-store" }),
   )) as WaStatus;
+}
+
+// ── What Mira answers in a linked group, for an admin (FO-71b part 5) ─────────
+
+/** What Mira may use beside the words of the group. Empty is nothing more. */
+export interface AnswerShare {
+  projects: string[];
+  /** Each kind of record, with the details of it that she may say. */
+  records: Record<string, string[]>;
+}
+
+/** What one team can open, so an admin can share no more than that. */
+export interface AnswerChoices {
+  team: string | null;
+  projects: { id: string; name: string; parent: string | null }[];
+  records: boolean;
+}
+
+export interface AnswerSettings {
+  on: boolean;
+  /** The settings that this page saw. A save sends it back. */
+  seen: string | null;
+  team: string | null;
+  share: AnswerShare;
+  teams: { slug: string; name: string }[];
+  choices: AnswerChoices;
+  details: Record<string, { key: string; label: string }[]>;
+  paused: { group: boolean; company: boolean };
+  /** If a person may ask Mira for a task here. Null when the company has no cards. */
+  tasks: boolean | null;
+}
+
+export interface AnswerSave {
+  on: boolean;
+  team: string;
+  share: AnswerShare;
+  tasks: boolean | null;
+  seen: string | null;
+  notice_confirmed: boolean;
+}
+
+/** The settings of one group. `team` asks what another team can open. */
+export async function readAnswers(chatId: string, team?: string, signal?: AbortSignal): Promise<AnswerSettings> {
+  const params = new URLSearchParams(team ? { team } : {});
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers?${params}`, { cache: "no-store", signal }),
+  )) as AnswerSettings;
+}
+
+export async function saveAnswers(chatId: string, change: AnswerSave): Promise<AnswerSettings> {
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers`, {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify(change),
+      cache: "no-store",
+    }),
+  )) as AnswerSettings;
+}
+
+/** Pause the answers of this group, or of every group of the company. */
+export async function pauseAnswers(chatId: string, where: "group" | "company", paused: boolean): Promise<AnswerSettings> {
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers/pause`, {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify({ where, paused }),
+      cache: "no-store",
+    }),
+  )) as AnswerSettings;
+}
+
+/** One person of a linked group. The name is what the person gave in WhatsApp. */
+export interface GroupPerson {
+  id: string;
+  name: string | null;
+  phone: string | null;
+  /** The email of the member that this person is, or null. */
+  member: string | null;
+  member_name?: string | null;
+  how: "verified" | "matched" | null;
+  guest: boolean;
+}
+
+export interface PeopleOfGroup {
+  chat_id: string;
+  title: string;
+  /** False when WhatsApp did not say who is in the group. */
+  known: boolean;
+  asked_at: string | null;
+  unmatched: number;
+  people: GroupPerson[];
+}
+
+const groupsOf = (body: unknown) => (body as { groups?: PeopleOfGroup[] }).groups ?? [];
+
+export async function readGroupPeople(signal?: AbortSignal): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() => fetch("/api/team-chats/people", { cache: "no-store", signal })));
+}
+
+/** Ask WhatsApp again who is in the group. */
+export async function refreshGroupPeople(chatId: string): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/refresh", { method: "POST", headers: WA_JSON, body: JSON.stringify({ chat_id: chatId }), cache: "no-store" }),
+  ));
+}
+
+export async function matchPerson(personId: string, member: string): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/match", { method: "POST", headers: WA_JSON, body: JSON.stringify({ person_id: personId, member }), cache: "no-store" }),
+  ));
+}
+
+export async function unmatchPerson(personId: string): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/unmatch", { method: "POST", headers: WA_JSON, body: JSON.stringify({ person_id: personId }), cache: "no-store" }),
+  ));
+}
+
+export async function markGuest(personId: string, guest: boolean): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/guest", { method: "POST", headers: WA_JSON, body: JSON.stringify({ person_id: personId, guest }), cache: "no-store" }),
+  ));
 }

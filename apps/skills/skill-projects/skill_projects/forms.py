@@ -673,7 +673,7 @@ def _plan_rows(raw: Any, *, dropped: frozenset[str] = frozenset()) -> list[dict[
     cycle = _block_cycle(rows)
     if cycle:
         return (
-            "These tasks block each other in a circle, so none of them could start: "
+            "These tasks block each other, so none of them could start: "
             + ", ".join(data(k) for k in cycle)
             + ". Nothing was created."
         )

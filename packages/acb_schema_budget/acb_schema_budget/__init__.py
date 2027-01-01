@@ -79,9 +79,9 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, NamedTuple
 
 __all__ = [
     "CAP_BYTES",
@@ -105,10 +105,19 @@ CAP_BYTES = 1_000_000
 #: normal size, and the copy stays near 25 ms and a few MB.
 _REPLICA_SHARE = 4
 
+#: The most objects and lists in the expanded schemas of one request.
+_MOST_OBJECTS = 50_000
+
+#: The most entries of one ``anyOf``, ``oneOf``, ``allOf`` or list of types. No
+#: real schema is near it: a long choice of values is an ``enum``.
+_MOST_BRANCHES = 2_000
+
 #: The text of the refusal. OUR words, and no part of the request.
 RULE = (
     "the tool and response schemas are too large when each $ref is "
-    f"resolved: the limit is {CAP_BYTES:,} bytes of JSON for one request"
+    f"resolved: the limit is {CAP_BYTES:,} bytes of JSON and {_MOST_OBJECTS:,} "
+    "objects and lists for one request, and "
+    f"{_MOST_BRANCHES:,} entries for one list of choices"
 )
 
 _DEF_KEYS = ("$defs", "definitions")
@@ -161,23 +170,46 @@ def _frame_size(node: Mapping[Any, Any] | list[Any]) -> int:
     return size
 
 
+class _By(NamedTuple):
+    """What a count adds for an object or a list, and for any other value."""
+
+    frame: Callable[[Any], int]
+    scalar: Callable[[Any], int]
+
+
+def _objects_of(node: Any) -> int:
+    """How many objects one object or list becomes for a vendor.
+
+    litellm writes a list of types as one object for each type. A type that can also
+    be null stays one object here: that is the usual form of an optional field.
+    """
+    kinds = node.get("type") if isinstance(node, Mapping) else None
+    if not isinstance(kinds, (list, tuple)) or len(kinds) < 2:
+        return 1
+    return 1 if len(kinds) == 2 and "null" in kinds else 1 + len(kinds)
+
+
+_BYTES = _By(_frame_size, _scalar_size)
+_OBJECTS = _By(_objects_of, lambda _: 0)
+
+
 def _children(node: Any) -> Iterator[Any]:
     if isinstance(node, Mapping):
         return iter(node.values())
     return iter(node)
 
 
-def _json_size(node: Any, limit: int) -> int:
+def _json_size(node: Any, limit: int, by: _By = _BYTES) -> int:
     """``len(json.dumps(node))``, with no stack limit. Raises :class:`_Over`."""
     total = 0
     stack = [node]
     while stack:
         item = stack.pop()
         if isinstance(item, (Mapping, list, tuple)):
-            total += _frame_size(item if isinstance(item, Mapping) else list(item))
+            total += by.frame(item if isinstance(item, Mapping) else list(item))
             stack.extend(_children(item))
         else:
-            total += _scalar_size(item)
+            total += by.scalar(item)
         if total > limit:
             raise _Over
     return total
@@ -349,7 +381,8 @@ class _FastCount:
     proportion to the depth of the walk.
     """
 
-    def __init__(self, defs: Mapping[str, Any], limit: int) -> None:
+    def __init__(self, defs: Mapping[str, Any], limit: int, by: _By = _BYTES) -> None:
+        self.by = by
         self.defs = defs
         self.limit = limit
         #: Bytes counted so far. The walk credits each byte once, when it
@@ -372,7 +405,7 @@ class _FastCount:
         """The size of a node that litellm leaves as it is."""
         ident = id(node)
         if ident not in self.literal:
-            self.literal[ident] = _json_size(node, self.limit)
+            self.literal[ident] = _json_size(node, self.limit, self.by)
         return self.literal[ident]
 
     def _key(self, name: str) -> Any:
@@ -443,10 +476,10 @@ class _FastCount:
                     raise _Over
         if isinstance(node, (Mapping, list, tuple)):
             items = node if isinstance(node, Mapping) else list(node)
-            self._credit(_frame_size(items))
+            self._credit(self.by.frame(items))
             stack.append(("node", _children(items)))
             return
-        self._credit(_scalar_size(node))
+        self._credit(self.by.scalar(node))
 
 
 #: The end of a children iterator.
@@ -522,7 +555,7 @@ def _unpack_like_litellm(schema: dict[str, Any], defs: Any, budget: int) -> None
             queue.extend((item, node, i, active, chain) for i, item in enumerate(node))
 
 
-def _replica_size(schema: Mapping[str, Any], limit: int) -> int:
+def _replica_size(schema: Mapping[str, Any], limit: int, by: _By = _BYTES) -> int:
     """The size after :func:`_unpack_like_litellm`, on a copy.
 
     🔴 **It fails CLOSED.** litellm fails on some schemas in this view and not
@@ -533,12 +566,14 @@ def _replica_size(schema: Mapping[str, Any], limit: int) -> int:
     work = copy.deepcopy(dict(schema))
     try:
         defs = work.pop("$defs", {})
-        _unpack_like_litellm(work, defs, limit // _REPLICA_SHARE)
+        # The work is in bytes, also when the count is not.
+        _unpack_like_litellm(
+            work, defs, (limit if by is _BYTES else CAP_BYTES) // _REPLICA_SHARE)
     except _Over:
         raise
     except Exception:
         raise _Over from None
-    return _json_size(work, limit)
+    return _json_size(work, limit, by)
 
 
 def _gemini_view(schema: Mapping[str, Any]) -> Any:
@@ -583,15 +618,15 @@ def _schemas_only(table: Any) -> dict[str, Any]:
     return {k: v for k, v in table.items() if isinstance(v, (Mapping, bool))}
 
 
-def _view_size(view: Any, limit: int, rebuilt: bool = False) -> int:
+def _view_size(view: Any, limit: int, rebuilt: bool = False, by: _By = _BYTES) -> int:
     """The size of one view of a schema. Raises :class:`_Over`."""
     if not isinstance(view, Mapping):
-        return _json_size(view, limit)
+        return _json_size(view, limit, by)
     shape = _shape(view)
     if shape == _CYCLE:
         raise _Over
     if shape == _INNER_TABLE:
-        return _replica_size(view, limit)
+        return _replica_size(view, limit, by)
     defs = view.get("$defs") or {}
     live = view.get("definitions") or {}
     if rebuilt:
@@ -600,26 +635,26 @@ def _view_size(view: Any, limit: int, rebuilt: bool = False) -> int:
         # rebuild, so it must not hide the target there. The raw view keeps it,
         # because litellm leaves such a `$ref` literal (review of 406d719de1).
         defs, live = _schemas_only(defs), _schemas_only(live)
-    count = _FastCount({**defs, **live}, limit)
+    count = _FastCount({**defs, **live}, limit, by)
     # A root `definitions` table stays in the tree, and litellm writes into it
     # while it reads it. With no cycle in reach every $ref expands in full in
     # any order, so the fast count is exact. Else the replica runs.
     if any(name in count.cyclic for name in live):
-        return _replica_size(view, limit)
+        return _replica_size(view, limit, by)
     return count.size({k: v for k, v in view.items() if k != "$defs"})
 
 
-def _size(schema: Any, limit: int) -> int:
+def _size(schema: Any, limit: int, by: _By = _BYTES) -> int:
     if isinstance(schema, Mapping) and _shape(schema) == _CYCLE:
         raise _Over
-    sizes = [_view_size(schema, limit)]
+    sizes = [_view_size(schema, limit, by=by)]
     stripped = _gemini_view(schema) if isinstance(schema, Mapping) else None
     if stripped is not None:
-        sizes.append(_view_size(stripped, limit))
+        sizes.append(_view_size(stripped, limit, by=by))
     if isinstance(schema, Mapping) and _has_non_schema_entry(schema):
-        sizes.append(_view_size(schema, limit, rebuilt=True))
+        sizes.append(_view_size(schema, limit, rebuilt=True, by=by))
         if stripped is not None:
-            sizes.append(_view_size(stripped, limit, rebuilt=True))
+            sizes.append(_view_size(stripped, limit, rebuilt=True, by=by))
     return max(sizes)
 
 
@@ -683,9 +718,17 @@ def request_size(tools: Any, response_format: Any, limit: int = CAP_BYTES) -> in
     return total
 
 
-#: The most entries of one ``anyOf``, ``oneOf``, ``allOf`` or list of types. No
-#: real schema is near it: a long choice of values is an ``enum``.
-_MOST_BRANCHES = 2_000
+def _too_many_objects(tools: Any, response_format: Any) -> bool:
+    """True when the expanded schemas hold more than :data:`_MOST_OBJECTS` objects.
+
+    It runs after :func:`request_size`, which bounds the same walk."""
+    left = _MOST_OBJECTS
+    try:
+        for schema in _schemas(tools, response_format):
+            left -= _size(schema, left, _OBJECTS)
+    except _Over:
+        return True
+    return False
 
 
 def _objects(value: Any) -> Iterator[Mapping[str, Any]]:
@@ -714,10 +757,16 @@ def _too_many_branches(value: Any) -> bool:
 
 
 def budget_rule(tools: Any, response_format: Any) -> str | None:
-    """:data:`RULE` when the schemas of one request pass :data:`CAP_BYTES`, else None."""
+    """:data:`RULE` when the schemas of one request pass :data:`CAP_BYTES` or
+    :data:`_MOST_OBJECTS`, else None."""
     if _too_many_branches((tools, response_format)):
         return RULE
-    return RULE if request_size(tools, response_format) > CAP_BYTES else None
+    size = request_size(tools, response_format)
+    # Each object has 2 bytes at least, so a smaller request needs no second count.
+    if size > CAP_BYTES or (
+            size > 2 * _MOST_OBJECTS and _too_many_objects(tools, response_format)):
+        return RULE
+    return None
 
 
 # ── The hard bound of each litellm step ──────────────────────────────────────
@@ -768,10 +817,14 @@ def _measure(step: str, schema: Any) -> None:
     spent = sums.get(step, 0) if sums is not None else 0
     try:
         size = _json_size(schema, min(CAP_BYTES, _REQUEST_BYTES - spent))
+        # Twice as many as in :func:`budget_rule`, for the same reason as the bytes.
+        made = sums.get(f"{step} objects", 0) if sums is not None else 0
+        made += _json_size(schema, 2 * _MOST_OBJECTS - made, _OBJECTS)
     except _Over:
         raise SchemaTooLarge from None
     if sums is not None:
         sums[step] = spent + size
+        sums[f"{step} objects"] = made
 
 
 def _bounded_unpack_defs(
@@ -800,13 +853,40 @@ _TYPE_FIELDS = ("properties", "required", "additionalProperties", "items",
                 "minItems", "maxItems", "minProperties", "maxProperties")
 
 
-def _convert_work(schema: Any, limit: int) -> None:
-    """Raise :class:`_Over` when ``_convert_schema_types`` would copy past *limit*.
+def _objects_written(node: Mapping[str, Any], times: int, copied: int, listed: bool) -> int:
+    """The objects of *node* in the result, without the schemas that the walk visits.
+
+    *times* is the number of copies of the node, and *copied* that of its
+    :data:`_TYPE_FIELDS`. Each value counts one time, here or at its own visit, with
+    the weight of :func:`_objects_of`.
+    """
+    made = times * _objects_of(node)
+    for key, value in node.items():
+        if key == "type" or not isinstance(value, (dict, list)):
+            continue
+        if key == "items" and isinstance(value, dict):
+            continue
+        if key == "anyOf" and listed:
+            continue  # litellm writes the types in its place.
+        visited = isinstance(value, dict) if key == "properties" else (
+            key == "anyOf" and isinstance(value, list))
+        size = 1 if visited else _json_size(value, 2 * _MOST_OBJECTS, _OBJECTS)
+        made += (copied if key in _TYPE_FIELDS else times) * size
+    return made
+
+
+def _convert_work(schema: Any, limit: int, sums: dict[str, int] | None = None) -> None:
+    """Raise :class:`_Over` when ``_convert_schema_types`` would copy past *limit*,
+    or write more than twice :data:`_MOST_OBJECTS` objects.
 
     It follows litellm's walk and copies nothing. Each step costs at least one, so
-    the limit bounds the work here too. The result is measured later.
+    the limit bounds the work here too. The result is measured later. *sums* holds
+    what the other schemas of the request came to. Together they have twice the limit.
     """
-    spent = 0
+    sums = {} if sums is None else sums
+    spent, before = 0, sums.get("convert", 0)
+    limit = min(limit, 2 * limit - before)
+    made = sums.get("convert objects", 0)
     # Each entry: a node, and how many copies of it litellm holds at that point.
     stack: list[tuple[Any, int]] = [(schema, 1)]
     while stack:
@@ -830,7 +910,8 @@ def _convert_work(schema: Any, limit: int) -> None:
                     # One copy only replaces the field, as for ["object", "null"].
                     # It costs work and no size, so a correct schema still passes.
                     spent += times * size if times > 1 else size // 8
-        if spent > limit:
+        made += _objects_written(node, times // (copies or 1), times, listed)
+        if spent > limit or made > 2 * _MOST_OBJECTS:
             raise _Over
         properties, items = node.get("properties"), node.get("items")
         if isinstance(properties, dict):
@@ -838,6 +919,7 @@ def _convert_work(schema: Any, limit: int) -> None:
         stack.append((items, times))
         if not listed and isinstance(node.get("anyOf"), list):
             stack.extend((child, times) for child in node["anyOf"])
+    sums["convert"], sums["convert objects"] = before + spent, made
 
 
 def _bounded_convert_schema_types(schema: Any, depth: int = 0) -> None:
@@ -847,7 +929,7 @@ def _bounded_convert_schema_types(schema: Any, depth: int = 0) -> None:
     """
     if depth == 0:
         try:
-            _convert_work(schema, CAP_BYTES)
+            _convert_work(schema, CAP_BYTES, _request.get())
         except _Over:
             raise SchemaTooLarge from None
     _bounded_convert_schema_types.original(schema, depth)  # type: ignore[attr-defined]
@@ -927,10 +1009,29 @@ _MAPPED = ("tools", "functions", "response_format", "response_schema",
            "response_json_schema", "output_format", "output_config", "outputConfig", "format")
 
 
+#: The arguments of ``get_optional_params`` that hold a schema of the caller.
+_GIVEN = ("tools", "functions", "response_format")
+
+
+def _own_copy(value: Any) -> Any:
+    """A copy of *value*. A value that does not copy comes back as it is."""
+    if not isinstance(value, (dict, list)):
+        return value
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
 def _bounded_get_optional_params(*args: Any, **kwargs: Any) -> Any:
-    """litellm's ``get_optional_params``: the net for each vendor."""
-    if _too_many_branches([kwargs.get(k) for k in ("tools", "functions", "response_format")]):
+    """litellm's ``get_optional_params``: the net for each vendor.
+
+    litellm changes the schemas in place while it maps them. Each call works on its
+    own copy, so a second try starts from what the caller sent (task 7144).
+    """
+    if _too_many_branches([kwargs.get(k) for k in _GIVEN]):
         raise SchemaTooLarge
+    kwargs.update({k: _own_copy(kwargs[k]) for k in _GIVEN if k in kwargs})
     with _one_request():
         mapped = _bounded_get_optional_params.original(*args, **kwargs)  # type: ignore[attr-defined]
     if isinstance(mapped, dict):

@@ -13,14 +13,21 @@
  *   c. The answer names the chat in `hidden_chats`: the member's own snooze or
  *      dismiss still hides its card. A new question ends that.
  *
+ * The card of a question that got too old (`agent_ask_expired`, NDG-2) takes no
+ * row, by no reason. A row of that chat is a NEW question, so both can show
+ * until the next answer of the feed.
+ *
  * A card in Later takes no row. Later is folded and counts nothing, so the row
  * keeps the question in view and gives it its one count.
+ *
+ * WAIT-2: the same holds for a card that "See all" hides. The column gives such
+ * a card no place (`FeedCard.tsx`), so its row stays.
  *
  * Fence: `aiWaiting.test.ts` and `aiWaiting.live.test.tsx`.
  */
 import type { ActivityRow } from "@/lib/runActivity";
 
-import type { FeedAnswer, FeedGroupId } from "./feed";
+import { type FeedAnswer, type FeedGroupId, isAskExpiredCard } from "./feed";
 
 /** The feed's id of a chat's card (`feed.py`, `_chat`). */
 const cardOf = (row: Pick<ActivityRow, "threadId">): string => `chat:${row.threadId}`;
@@ -52,9 +59,11 @@ export interface Placed {
  */
 export function aiRowsBeside(rows: readonly ActivityRow[], feed: FeedBeside, placed?: Placed): ActivityRow[] {
   const groups = new Map((feed.answer?.cards ?? []).map((c) => [c.signal_id, c.group]));
+  const old = new Set((feed.answer?.cards ?? []).filter(isAskExpiredCard).map((c) => c.signal_id));
   const hiddenChats = new Set(feed.error ? [] : (feed.answer?.hidden_chats ?? []));
   return rows.filter((row) => {
     const id = cardOf(row);
+    if (old.has(id)) return true;
     if (feed.hidden.has(id) || hiddenChats.has(id)) return false;
     const group = groups.has(id) ? (placed ? placed.get(id)?.group : groups.get(id)) : undefined;
     return group === undefined || group === "later";

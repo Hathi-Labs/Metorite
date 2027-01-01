@@ -76,6 +76,7 @@ import {
   type FeedAnswer,
   type FeedCard as Card,
   isAgentQuestionsCard,
+  isAskAgainAct,
   isExpandAct,
   isOfferAct,
   isOfferCard,
@@ -125,10 +126,12 @@ import {
   runMenuAct,
   stateItem,
 } from "./feedState";
+import { runAskAgain } from "./feedAskAgain";
 import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
 
 import { aiRowsBeside } from "./aiWaiting";
+import { cardTitle } from "./chatAsk";
 import { AiWaitingGroup } from "./AiWaitingCard";
 import { CardError, HomeCard, rowMover } from "./HomeCard";
 import { emptyNeedsLine } from "./myDay";
@@ -337,8 +340,13 @@ export function useFeed(enabled: boolean): Feed {
   // PW-1: the tap of the offer "Draft follow-ups for me" is no needs act. It
   // runs the email app's own settings write, and it hides its card as a menu
   // act does (`feedOffer.ts`). Every other act runs as before.
+  // NDG-2: "Ask again" is no needs act either (`feedAskAgain.ts`).
   const actOrOffer = useCallback(
     (card: Card, a: FeedAct, from: HTMLElement | null) => {
+      if (isAskAgainAct(a)) {
+        void runAskAgain(card, a, { overlay: changeMenu, toast: (spec) => void toast.show(spec) });
+        return;
+      }
       if (!isOfferAct(a)) {
         act(card, a, from);
         return;
@@ -724,6 +732,12 @@ export function FeedColumn({
   const followUps = foldFollowUps<Card, RefreshGroup<Card>>(top.groups, followUpsOpen);
   const drawn = followUps.groups;
   const cutTop = top.hidden;
+  // WAIT-2: a card that the All list cuts ("See all", or "Show more" past
+  // FEED_SHOWN) takes no row, so the question of its chat stays in view. The
+  // tabs still count it once, as the card. A tab other than All cuts nothing.
+  const cut = new Set(filtered ? [] : fullGroups.flatMap((g) => g.cards.map((c) => c.signal_id)));
+  for (const g of top.groups) for (const c of g.cards) cut.delete(c.signal_id);
+  const aiShown = cut.size === 0 ? ai : aiRowsBeside(aiRuns, feed, { get: (id) => (cut.has(id) ? undefined : view.visit?.place.get(id)) });
   const tabBar =
     tabs.length > 0 ? (
       // One line on a phone (task 1898): the tabs scroll sideways inside the
@@ -780,7 +794,7 @@ export function FeedColumn({
   } else {
     body = (
       <div className="flex flex-col gap-5">
-        {ai.length > 0 && (active === ALL_TAB || active === AI_TAB) ? <AiWaitingGroup rows={ai} /> : null}
+        {aiShown.length > 0 && (active === ALL_TAB || active === AI_TAB) ? <AiWaitingGroup rows={aiShown} /> : null}
         {fresh > 0 ? (
           // §7 rule 4: a new card never moves the cards under the pointer.
           // It waits here, and enters on a click or on the next visit.
@@ -1202,6 +1216,8 @@ export function FeedCard({
   const expandHere = (a: FeedAct) => !!renderExpand && isExpandAct(card, a);
   const expandedId = `feed-expand-${safeId(card.signal_id)}`;
   const time = nowMs === null ? "" : cardTime(card, nowMs);
+  // WAIT-2: a waiting chat shows its question, in quotes (`chatAsk.ts`).
+  const title = cardTitle(card);
   const acts = drawnActs(card).filter((a) => !marked || !actSpent(a, marked));
   const mark = stateMark(card);
   const withMenu = !!onMenu && sendable(card);
@@ -1285,7 +1301,7 @@ export function FeedCard({
           variant="ghost"
           size="icon-xs"
           icon="MoreHorizontal"
-          aria-label={`More for ${card.title}`}
+          aria-label={`More for ${title}`}
           aria-haspopup="menu"
           aria-expanded={menuAt !== null}
           data-feed-menu=""
@@ -1305,7 +1321,8 @@ export function FeedCard({
     // An overdue row says its date in the why line, and its group is red.
     const showTime = time && card.kind !== "overdue";
     // ORG-USAGE-4c: a kind in FEED_KIND_ROWS can let the meta line wrap in full.
-    const whyAll = feedKindRow(card.kind).whyLines === "all";
+    // WAIT-2: so does a chat card, or a phone cuts the ask time after the name.
+    const whyAll = feedKindRow(card.kind).whyLines === "all" || !!card.chat;
     // A phone, below `sm` (owner, 2026-11-06, task 1898). The acts took the
     // row, and a title kept one to twelve letters. So the text takes the row
     // there: the title gets two lines, and the time joins the meta line. A
@@ -1315,6 +1332,10 @@ export function FeedCard({
     // before. Both forms are in the markup, and CSS picks one, so the server
     // and the client draw the same thing.
     const quick = acts[0]?.way === "tap" ? acts[0] : null;
+    // NDG-2: "Ask again" sends a message for the member, and its icon alone
+    // reads as "refresh". So a phone draws its words too, on a line of its own
+    // below the text. The title then keeps its width.
+    const named = !!quick && isAskAgainAct(quick);
     const phoneActs = quick ? acts.slice(1) : acts;
     const phoneMenu = phoneActs.length > 0 || withMenu;
     const openMenu = (e: React.MouseEvent<HTMLElement>, phone: boolean) => {
@@ -1345,10 +1366,10 @@ export function FeedCard({
               // letter of line 2 ("pricing" read "oricing"). So the radius
               // is 0 there.
               <Button href={card.href} variant="text" size="none" layout="block" className="min-w-0 text-left text-foreground underline-offset-2 hover:underline max-sm:line-clamp-2 max-sm:break-words max-sm:[--button-radius:0px] sm:truncate">
-                {card.title}
+                {title}
               </Button>
             ) : (
-              <span data-ux="member" className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{card.title}</span>
+              <span data-ux="member" className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{title}</span>
             )}
             {card.state === "new" ? (
               <span role="img" aria-label="New" data-feed-new="" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
@@ -1359,7 +1380,7 @@ export function FeedCard({
             data-feed-source=""
             data-feed-why-lines={whyAll ? "all" : "1"}
           >
-            {groupedState ? (FEED_APP_NAMES[card.app as FeedApp] ?? card.app) : sourceLine(card)}
+            {groupedState && !card.chat ? (FEED_APP_NAMES[card.app as FeedApp] ?? card.app) : sourceLine(card)}
             {mark ? (
               <>
                 {" · "}
@@ -1382,26 +1403,28 @@ export function FeedCard({
         {showTime ? <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground sm:inline">{time}</span> : null}
         {quick || phoneMenu ? (
           // The phone's controls (task 1898): the quick act and the "···".
-          <div className="flex shrink-0 items-center gap-1 sm:hidden" data-feed-phone-acts="">
+          <div className={`flex shrink-0 items-center gap-1 sm:hidden ${named ? "basis-full justify-between pl-11" : ""}`} data-feed-phone-acts="">
             {quick ? (
               <Button
                 variant="secondary"
-                size="icon-sm"
+                size={named ? "sm" : "icon-sm"}
                 icon={tapIcon(quick)}
-                title={quick.label}
+                title={named ? undefined : quick.label}
                 data-row-act=""
                 data-feed-quick-act=""
                 data-leaves-card={actLeavesCard(card, quick) ? "" : undefined}
-                aria-label={`${quick.label}: ${card.title}`}
+                aria-label={`${quick.label}: ${title}`}
                 onClick={(e) => { if (!isSecondPress(e)) onAct(quick, e.currentTarget); }}
-              />
+              >
+                {named ? quick.label : null}
+              </Button>
             ) : null}
             {phoneMenu ? (
               <Button
                 variant="ghost"
                 size="icon-sm"
                 icon="MoreHorizontal"
-                aria-label={`More for ${card.title}`}
+                aria-label={`More for ${title}`}
                 aria-haspopup="menu"
                 aria-expanded={menuAt !== null && menuPhone}
                 data-feed-phone-menu=""
@@ -1424,7 +1447,7 @@ export function FeedCard({
                   data-feed-act={i}
                   data-row-act=""
                   data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
-                  aria-label={`${a.label}: ${card.title}`}
+                  aria-label={`${a.label}: ${title}`}
                   onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
                 >
                   {a.label}
@@ -1439,7 +1462,7 @@ export function FeedCard({
                   data-feed-expand=""
                   aria-expanded={expanded}
                   aria-controls={expandedId}
-                  aria-label={`${a.label}: ${card.title}`}
+                  aria-label={`${a.label}: ${title}`}
                   onClick={(e) => {
                 toggle.current = e.currentTarget;
                 setExpanded((v) => !v);
@@ -1468,7 +1491,7 @@ export function FeedCard({
               variant="ghost"
               size="icon-xs"
               icon="MoreHorizontal"
-              aria-label={`More for ${card.title}`}
+              aria-label={`More for ${title}`}
               aria-haspopup="menu"
               aria-expanded={menuAt !== null && !menuPhone}
               data-feed-menu=""
@@ -1508,7 +1531,7 @@ export function FeedCard({
   }
   return (
     <HomeCard
-      title={card.title}
+      title={title}
       titleHref={card.href || undefined}
       eyebrow={eyebrow}
       testId={`feed-card-${safeId(card.signal_id)}`}
@@ -1538,7 +1561,7 @@ export function FeedCard({
                 data-feed-act={i}
                 data-row-act=""
                 data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
-                aria-label={`${a.label}: ${card.title}`}
+                aria-label={`${a.label}: ${title}`}
                 onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
               >
                 {a.label}
@@ -1553,7 +1576,7 @@ export function FeedCard({
                 data-feed-expand=""
                 aria-expanded={expanded}
                 aria-controls={expandedId}
-                aria-label={`${a.label}: ${card.title}`}
+                aria-label={`${a.label}: ${title}`}
                 onClick={(e) => {
                 toggle.current = e.currentTarget;
                 setExpanded((v) => !v);

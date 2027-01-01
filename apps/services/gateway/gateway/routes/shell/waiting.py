@@ -67,6 +67,7 @@ import unicodedata
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import product_name
 from acb_common.settings import get_settings
 from fastapi import Depends, HTTPException
 from gateway.routes.shell import state
@@ -230,7 +231,8 @@ async def _chat_asks(user: UserContext) -> Found:
         href = _chat_href(tid)
         out.append(_row(
             kind="chat_ask", ref=tid, title=CHAT_ASK_TITLE,
-            waiter=(row.get("newest_agent_name") or row.get("agent_name") or "An agent"),
+            # WAIT-2: one name for the assistant (D99), never an agent's slug.
+            waiter=product_name(),
             href=href, since=row.get("asked_at"),
             acts=[link("open-chat", "Open chat", href)]))
     return _found(out, capped=len(threads) > CHAT_THREADS)

@@ -162,21 +162,30 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "account is only a title in the list. It has no total in any period, also when its "
          "balance is 0. Say so, give no number for it, and offer the accounts below it."),
         (("bc_balance_at_date",),
-         "For an income, expense or equity account, two balances alone give no safe total when the "
-         "period holds the first or the last day of a financial year. For such an account, when you "
-         "do not know the first day of the financial year, say beside the total which day you took, and that the "
-         "total is wrong when the year starts on another day. When you do not know it and the period "
-         "is longer than three months, ask for it first, and give no total of an income or expense "
-         "account before the answer. When the balance of an income or "
-         "expense account goes much nearer to zero from the first date to the last, a new year can "
-         "have started between them: ask for the first day of the financial year."),
+         "A year account is an income, expense or equity account, a total that has one in it, or an "
+         "account whose name does not show its kind. A total of only equity accounts counts as an "
+         "equity account. For a year account, two balances alone give no safe total when the period "
+         "holds the first or the last day of a financial year: give none from them alone. Take these "
+         "days only from the member or from the admin's text about this system, and do not guess "
+         "them. A day with no year, such as 1 April, holds for each year until a change is given. "
+         "April to March means 1 April. FY2026 gives no day. A financial year can be short or long. "
+         "When the member and the admin's text do not agree, ask which day is right for this period, "
+         "and use the answer. When you do not know the day, go on only for an equity account or for "
+         "a period of three months or shorter. Else ask for it first, and give no total of a year "
+         "account before the answer. Beside each total of a year account, say which first day you "
+         "used and who gave it, or that you do not know it. Say also that the total is wrong when a "
+         "financial year starts or ends in the period on a day that you did not use. When the "
+         "balance of a year account, but not of an equity account, goes much nearer to zero from one "
+         "date to a later one, and you know no first or last day of a year in that time, ask if a "
+         "financial year started or ended there, and give no total before the answer. After a no, "
+         "give the total, and say that the member said so. After a yes, ask for the day if it is not "
+         "given, and use it."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "An income or expense account, such as sales, goes back to zero at the end of each "
          "financial year, and the result goes to an equity account, such as retained earnings. "
-         "For these accounts, and for a total that has one or more of them in it, a period that "
-         "holds the first or the last day of a financial year is a special case. Another account, such as a bank, a "
+         "For a year account, a period that holds the first or the last day of a financial year is "
+         "a special case. Another account, such as a bank, a "
          "customer, a vendor or a stock account, has no special case: use the two balances. "
-         "When you cannot tell which one an account is, take the special case. "
          "In the special case, first read account_type from bc_balance_at_date, also for a period "
          "of one day. When it is not Posting, or it is empty, say that you have no safe total for "
          "this account in this period, because only a Posting account has entries of its own. Then "
@@ -218,11 +227,42 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "(e) The entries on the other side are together less than half of the balance: keep "
          "them, and say that the total can include a closing entry. "
          "(f) Else say that you have no safe total. "
-         "When more is true for one day, say that you have no safe total."),
+         "When more is true for one day and you cannot read the rest of the rows, say that you "
+         "have no safe total."),
+        (("bc_totals", "bc_gl_entries", "bc_balance_at_date"),
+         "bc_totals with type gl adds up the entries of up to 20 Posting accounts in a range. Its "
+         "net is the debits minus the credits. For a year account, use it "
+         "only when you know that the range does not hold the last day of a financial year, such "
+         "as in step (2). It can count a closing entry, and it shows no texts. For that last day, "
+         "read all entries with bc_gl_entries, take the sum from bc_totals, and take off the "
+         "closing entries that you leave out."),
+        (("bc_totals",),
+         "When complete is not true in an answer of bc_totals, it gives no total. When it is not "
+         "true, or when the tool refuses a long range, use shorter ranges that share no day, and "
+         "add them up only when each one is complete. When the answer "
+         "has a note, read it. For an account that you know as Posting, zero entries is a true "
+         "zero. In each other case, tell the member what the note says."),
+        (("bc_totals", "bc_sales_documents", "bc_vendor_documents"),
+         "For how many documents there are, or for their amount, call bc_totals with the type of "
+         "the document. It counts drafts and canceled documents too: by_status splits them, so "
+         "say which ones your number holds. It does not subtract credit memos, which are a type "
+         "of their own: say so. To subtract them, leave out drafts on both sides, and keep canceled "
+         "documents on both sides. Say whether an amount is with or without tax. An order that is "
+         "fully invoiced is there as an invoice only, so a total of orders holds only the orders "
+         "that are still there: say so. Never add two currencies."),
+        (("bc_totals", "bc_gl_entries"),
+         "When next_after has a value, call the same tool again with the same inputs and with "
+         "next_after as after, until more is false. The list is then complete. When next_after "
+         "is null and more is true, use a shorter range."),
+        (("bc_document_lines", "bc_sales_documents", "bc_vendor_documents"),
+         "When you know the number of a document, give it as number, and no dates. "
+         "bc_document_lines gives the lines of that document."),
         (("bc_gl_entries", "bc_balance_at_date"),
-         "Use bc_gl_entries to see single entries. Never add them up when more is true."),
+         "Use bc_gl_entries to see single entries. Add them up only when you read "
+         "each range to its end, so that more is false in the last answer of each range."),
         (("bc_sales_documents", "bc_vendor_documents"),
-         "For one document, call bc_sales_documents or bc_vendor_documents with its type, a "
+         "For one document that you cannot read by its number, call bc_sales_documents or "
+         "bc_vendor_documents with its type, a "
          "date range of a few days and the party number. When more is true and the document "
          "is not in the rows, use a shorter range and read again."),
         (("bc_customers", "bc_vendors"),
