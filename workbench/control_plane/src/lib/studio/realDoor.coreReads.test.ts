@@ -60,7 +60,7 @@ describe("the core reads of the real door", () => {
   });
 
   it("sends nothing for any other action of the CRM, of Projects or of another source", async () => {
-    const others = ["crm.list_owners", "crm.update_deal", "projects.create_task", "knowledge.get_page", "crm.list_deals ", "integration:x.y", "mcp:a.b"];
+    const others = ["crm.list_owners", "crm.update_deal", "projects.create_task", "knowledge.get_page", "crm.list_deals ", "integration:x", "mcp:a.b"];
     const { door, calls } = doorOver(() => list([]), others.map((uses, i) => ({ id: `o${i}`, uses })));
     for (const action of others) {
       expect(isReadSource(action), action).toBe(false);

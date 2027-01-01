@@ -10,12 +10,18 @@ from acb_common.connector_list import connector
 
 #: The prefix of a provider that names an MCP server (``mcp:<server>``).
 MCP_PREFIX = "mcp:"
+#: The prefix of a provider that names an "Add API" connection (``api:<name>``).
+API_PREFIX = "api:"
 
 
 def provider_label(name: str) -> str:
     """The label of *name*: the MCP server name for ``mcp:<server>``, else the
-    label of the connector list row, else *name* itself. Pure."""
+    label of the connector list row, else *name* itself. Pure.
+
+    CONN-3: an "Add API" connection that the connector list does not hold shows
+    its checked id with no prefix. Its own label is text of the document of the
+    API, so no screen of an app shows it."""
     if name.startswith(MCP_PREFIX):
         return name[len(MCP_PREFIX):]
     row = connector(name)
-    return str(row["label"]) if row else name
+    return str(row["label"]) if row else name.removeprefix(API_PREFIX)

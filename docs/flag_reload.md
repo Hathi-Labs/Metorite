@@ -3050,6 +3050,14 @@ The MCP edge asks the same reader for the topic `studio-app`. The part on a
 connected server is absent for an org off the list. `scripts/flag_flip.py`
 writes the edge env too, and it restarts the edge.
 
+CONN-3 (task 7440): with `API_CONNECTIONS_ORGS` too, the same flag opens the
+reads of an "Add API" connection (`ai_studio_rows/CONN-3.md`). Its reader is
+`studio_flags.api_reads_on`. An API that the company added itself also needs
+`API_DISCOVERY_ORGS`. ⚠️ `API_CONNECTIONS_ORGS` holds `*` on production, so a
+flip of `STUDIO_CONNECTION_READS_ORGS` opens both kinds of read. The edge env
+file does not hold `API_CONNECTIONS_ORGS`. Until it does, the guide of the edge
+has no part on an API connection.
+
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
 `REL-R4c.md`). For each listed org, a get or a list answers the title of each

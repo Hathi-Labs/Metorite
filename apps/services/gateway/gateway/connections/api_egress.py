@@ -485,13 +485,23 @@ def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[Sour
     raise Refused(503, "sign_in_unsupported")
 
 
-async def ready(org: str, template: Template, row: store.Connection, op: Operation) -> Ready:
+#: CONN-3. The account of *row* is not the account of the pin of the caller.
+ACCOUNT_CHANGED = "account_changed"
+
+
+async def ready(org: str, template: Template, row: store.Connection, op: Operation,
+                pin: tuple[str, str] | None = None) -> Ready:
     """Steps 6 and 7: a fresh credential of the row, and the checked host.
 
     API-10c: an op whose scope the row's consent lacks answers 409
     ``needs_reconnect`` first, with no refresh and no request. The ops of the
     held scopes still run (``connect.scope_missing``). ``reason`` tells this
-    refusal from a dead sign-in (FLOW-5)."""
+    refusal from a dead sign-in (FLOW-5).
+
+    *pin* (WS-STU CONN-3) is the connection id and the consent id that an admin
+    approved for a Studio app. The row of the credential must be that account,
+    before the lock and under it. Else 409 :data:`ACCOUNT_CHANGED`, and no
+    request goes. With no pin, each step is that of before."""
     if connect.scope_missing(template, op, row.scopes):
         raise Refused(409, "needs_reconnect", reason=connect.REASON_MISSING_SCOPE)
     row_id = row.id
@@ -504,12 +514,17 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
             # API-8a: auth.needs_refresh is True for an empty token, so a
             # ``none`` row would ask for a refresh at each call.
             needs_refresh=_never_due if static else auth.needs_refresh,
-            now=auth.utcnow, accept=lambda found: found.id == row_id,
+            now=auth.utcnow,
+            accept=lambda found: found.id == row_id and (
+                pin is None or store.same_account(found, *pin)),
+            **({} if pin is None else {"accept_locked": True}),
         )
     except NeedsReconnect:
         raise Refused(409, "needs_reconnect") from None
     except SourceError:
         raise Refused(503, "refresh_failed") from None
+    if credential is None and pin is not None:
+        raise Refused(409, ACCOUNT_CHANGED)
     if credential is None:
         raise Refused(404, NOT_FOUND)
     forms = call.secret_forms(
@@ -766,6 +781,7 @@ test_read.__test__ = False  # type: ignore[attr-defined]
 
 
 __all__ = [
+    "ACCOUNT_CHANGED",
     "API_MEMBER_CALLS_PER_MINUTE",
     "API_NAMESPACE",
     "API_ORG_CALLS_PER_MINUTE",
