@@ -1411,6 +1411,21 @@ def test_the_plan_apply_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_plan_applies FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_project_change_log_is_tenant_scoped() -> None:
+    """LOG-3 (``project_management_app.md`` §3.8a.3). The log holds the text of
+    deleted projects of one organization. The table may not be exempt, and the
+    committed policy phase must carry it (R5). The second policy, which hides
+    private rows, is in the numbered file and ``test_pm_change_log_r8.py``."""
+    gen = _generator()
+    assert "pm_change_log" in gen.discover_tables()
+    assert "pm_change_log" not in gen.EXEMPT
+    assert "pm_change_log" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_change_log FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_epic_contract_table_is_tenant_scoped() -> None:
     """SP-8a (``project_management_app.md`` §13.3). The contract of an epic
     holds the outcome and the checks of one org's work. The table may not be
@@ -1439,6 +1454,34 @@ def test_the_box_health_table_is_tenant_scoped() -> None:
         encoding="utf-8",
     )
     assert "ALTER TABLE agent_box_health FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_machine_marks_table_is_tenant_scoped() -> None:
+    """MCAP-6a (``agent_coordination.md`` §3.12.19). A row names a member and
+    a machine of one org. The table may not be exempt, and the committed policy
+    phase must carry it (R5). Mutation: take it out of ``generated/04``."""
+    gen = _generator()
+    assert "agent_machine_marks" in gen.discover_tables()
+    assert "agent_machine_marks" not in gen.EXEMPT
+    assert "agent_machine_marks" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_machine_marks FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_machine_outages_table_is_tenant_scoped() -> None:
+    """MCAP-6c (``agent_coordination.md`` §3.12.19). A row names a member and
+    a machine of one org. The table may not be exempt, and the committed policy
+    phase must carry it (R5). Mutation: take it out of ``generated/04``."""
+    gen = _generator()
+    assert "agent_machine_outages" in gen.discover_tables()
+    assert "agent_machine_outages" not in gen.EXEMPT
+    assert "agent_machine_outages" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_machine_outages FORCE  ROW LEVEL SECURITY" in policies
 
 
 def test_the_cloud_places_table_is_tenant_scoped() -> None:

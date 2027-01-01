@@ -142,6 +142,15 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_MACHINE_STATE_ORGS` says which machine is down, resting or not in use
+(`agent_coordination.md` §3.12.19, MCAP-6a). For a listed org, the map read
+gets `machines` and `GET /agent-machines` gets `states`. A person there may set
+a machine to "Not in use". `*` lists every org, and the default is empty. Empty
+means that both reads are as before. The machines routes still need
+`AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
 (`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
 lead and an owner or admin may post a steer or a pause through
@@ -1346,6 +1355,7 @@ slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
 Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
 The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
 has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.
 
@@ -2980,6 +2990,23 @@ An `org` need fails in an org with no approved org install. It fails in a privat
 Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
+
+`STUDIO_CONNECTION_READS_ORGS` lets an installed Studio app read a class A MCP
+action live (`ai_studio_rows/CONN-1.md`, task 7421). The app must have an
+approved org install. The read uses the org account that an admin approved for
+that version. The credential stays in the gateway. `*` lists every org, and the
+default is empty. Empty means each MCP action of a published app stays
+`source_not_open`.
+
+Its one reader is `acb_common.studio_flags.connection_reads_on`, and each call
+asks it. The same flag opens the account part of `/studio/approvals` (CONN-2).
+With it on, a member who does not own the app saves nothing in an app that
+reads a connection. The door also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The MCP edge asks the same reader for the topic `studio-app`. The part on a
+connected server is absent for an org off the list. `scripts/flag_flip.py`
+writes the edge env too, and it restarts the edge.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,

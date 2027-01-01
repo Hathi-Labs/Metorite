@@ -207,12 +207,13 @@ def _parse_card(context: str) -> dict[str, Any]:
 # ── The shape of the three tools ─────────────────────────────────────────────
 
 
-def test_the_three_tools_join_the_pack_after_the_other_ten() -> None:
+def test_the_three_tools_join_the_pack_after_the_other_eleven() -> None:
     """Mutation: drop a tool from the pack, the family or the owner scope -> red."""
     names = tuple(fn.__name__ for fn in ar.AGENT_REGISTRY_TOOLS)
     # MCAP-4 (task 4491) adds the machine read before these three, and PAR-10b-2b
-    # (task 4835) adds the four queue writes after them.
-    assert names[10:13] == TOOLS
+    # (task 4835) adds the four queue writes after them. MCAP-6c (task 7143) adds the
+    # set aside of a machine before them.
+    assert names[11:14] == TOOLS
     assert tuple(sf.SKILL_FAMILIES["agent-registry"]["tools"]) == names
     config = (REPO / "apps/agents/agent-org-admin/config.json").read_text(encoding="utf-8")
     for name in TOOLS:
@@ -278,6 +279,7 @@ def test_the_three_rows_are_covered() -> None:
         assert cp.COVERED[row] == tool
         assert row not in cp.DEBT and row not in cp.EXEMPT
     # PAR-10b-2b (task 4835) and MCAP-4 (task 4491) took the ceiling on from 6 to 1.
+    # MCAP-6b (task 7142) added the "Not in use" write (1 to 2). Task 7143 paid it (2 to 1).
     assert cp.DEBT_CEILING["agents"] == 1
     assert 4834 in cp.WAVES["P-6"][2]
 

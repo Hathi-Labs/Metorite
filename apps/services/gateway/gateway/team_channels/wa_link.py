@@ -510,11 +510,11 @@ async def open_link(db: Any, jid: str, *, lock: bool = False) -> tuple[str, str]
     return (str(row[0]), str(row[1])) if row is not None else None
 
 
-async def linked_groups(db: Any) -> set[str]:
-    """The group JID of each open link of the bound org whose channel is
-    active, for the list of groups of the page (TC-WA-3)."""
-    sql = _LINKED_SQL.replace("SELECT l.channel_id::text", "SELECT l.group_jid", 1)
-    return {str(r[0]) for r in (await db.execute(text(sql))).all()}
+async def linked_groups(db: Any) -> dict[str, str]:
+    """The channel of each open link of the bound org whose channel is active, by
+    the JID of its group, for the list of groups of the page (TC-WA-3)."""
+    sql = _LINKED_SQL.replace("SELECT l.channel_id::text", "SELECT l.group_jid, l.channel_id::text", 1)
+    return {str(r[0]): str(r[1]) for r in (await db.execute(text(sql))).all()}
 
 
 async def kept_groups(db: Any) -> dict[str, str]:

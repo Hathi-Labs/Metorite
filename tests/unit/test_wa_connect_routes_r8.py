@@ -31,6 +31,11 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M11 | a failed start keeps the pairing of the row | ``test_a_start_that_the_service_refuses_holds_no_pairing`` |
 | M12 | ``_status`` ends a pairing only after ``PAIRING_STALE_S`` | ``test_a_pairing_past_the_grace_ends_when_the_service_holds_none`` |
 | M13 | the audit of a join holds the asked period | ``test_join_binds_the_group_from_a_file`` |
+| M15 | the count takes a file of an export, or a row with no bytes | ``test_the_counts_name_the_files_that_an_unlink_deletes`` |
+| M16 | the count needs the flag of the files | the same test |
+| M17 | the count of the number sums the listed groups only | the same test |
+| M19 | the count joins the messages | ``test_the_count_is_one_cheap_read`` |
+| M18 | the count reads each org | ``test_nobody_else_gets_the_counts`` |
 | M14 | a new start of the same admin keeps the old time | ``test_a_new_start_of_the_same_admin_gives_the_row_a_new_time`` |
 
 Run (real Postgres)::
@@ -526,6 +531,135 @@ async def test_a_link_needs_a_reader_and_the_notice(wa, monkeypatch) -> None:
     assert len(audit) == 1
     assert TITLE not in repr(audit[0]) and GROUP_A not in repr(audit[0])
     assert audit[0].payload["readers"] == 1 and audit[0].payload["keep_days"] == 90
+
+
+def seed_files(w: Any, org: str, chat: str, n: int, *, source: str = "trial",
+               state: str = "stored", messages: int = 0) -> None:
+    """*n* messages of *source* in the group, each with a file. *messages* more have none."""
+    _admin(w.p, org, """
+        WITH said AS (
+          INSERT INTO team_channel_messages
+                 (organization_id, channel_id, source, source_key, sent_at, kind, media_name)
+          SELECT CAST(:o AS uuid), CAST(:c AS uuid), CAST(:source AS text),
+                 CAST(:state AS text) || n, now() - n * interval '1 minute', 'media', 'x.pdf'
+            FROM generate_series(1, CAST(:n AS integer) + CAST(:more AS integer)) AS n
+          RETURNING id, source_key)
+        INSERT INTO team_channel_files
+               (organization_id, channel_id, message_id, state, kind, mime, size_bytes, sha256,
+                content)
+        SELECT CAST(:o AS uuid), CAST(:c AS uuid), id, CAST(:state AS text),
+               CASE WHEN kept THEN 'document' END, CASE WHEN kept THEN 'application/pdf' END,
+               CASE WHEN kept THEN 1 END, CASE WHEN kept THEN repeat('a', 64) END,
+               CASE WHEN kept THEN CAST('x' AS bytea) END
+          FROM said, LATERAL (SELECT CAST(:state AS text) = 'stored' AS kept) AS k
+         WHERE CAST(substr(source_key, length(CAST(:state AS text)) + 1) AS integer)
+               <= CAST(:n AS integer)
+    """, c=chat, source=source, state=state, n=n, more=messages)
+
+
+async def _linked(w: Any, who: str = "admin", group: str = GROUP_A, reader: str = "asha",
+                  title: str = TITLE) -> str:
+    r = await _post(w, who, "/link", _link_body(group, readers=(reader,), title=title))
+    assert r.status_code == 200, r.text
+    return str(r.json()["chat"]["id"])
+
+
+async def _counts(w: Any, who: str = "admin") -> tuple[dict[str, Any], Any]:
+    """``live_files`` of each group that has the key, and of the status."""
+    rows = (await _get(w, who, "/groups")).json()["groups"]
+    status = (await _get(w, who)).json()
+    return {g["id"]: g["live_files"] for g in rows if "live_files" in g}, status.get("live_files")
+
+
+@_DB_GATE
+async def test_the_counts_name_the_files_that_an_unlink_deletes(wa, monkeypatch) -> None:
+    """Task 7317. The org is off the flag of the files, and its files still go."""
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE), (GROUP_B, "Other"))
+    one = await _linked(wa)
+    two = await _linked(wa, group=GROUP_B, title="Other")
+    seed_files(wa, wa.a, one, 4, source="export")
+    seed_files(wa, wa.a, one, 5, state="too_large")
+    assert await _counts(wa) == ({}, None), "no file of the live number has bytes"
+    seed_files(wa, wa.a, one, 3)
+    seed_files(wa, wa.a, two, 2)
+    for orgs in ("", wa.a):
+        monkeypatch.setattr(get_settings(), "team_chats_files_orgs", orgs, raising=False)
+        assert await _counts(wa) == ({GROUP_A: 3, GROUP_B: 2}, 5), orgs
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", "", raising=False)
+    # The number left a group, or lost its line. A Disconnect still takes each file.
+    wa.svc.device(wa.a)["groups"] = [{"id": GROUP_A, "title": TITLE, "size": 3}]
+    assert await _counts(wa) == ({GROUP_A: 3}, 5)
+    wa.svc.device(wa.a)["state"] = "disconnected"
+    assert (await _get(wa, "admin")).json()["live_files"] == 5
+    wa.svc.device(wa.a)["state"] = "connected"
+    # The acts take what the counts said, and nothing else.
+    assert (await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})).status_code == 200
+    assert await _counts(wa) == ({}, 2)
+    assert _count(wa, "team_channel_files", where="state = 'stored'") == 4 + 2
+    assert (await _post(wa, "admin", "/disconnect")).status_code == 200
+    assert _count(wa, "team_channel_files") == 4
+
+
+@_DB_GATE
+async def test_nobody_else_gets_the_counts(wa) -> None:
+    for org, name in ((wa.a, "Shop A"), (wa.b, "Shop B")):
+        wa.svc.connect(org, name, (GROUP_A, TITLE))
+    chat = await _linked(wa)
+    await _linked(wa, "bea", reader="bea")
+    seed_files(wa, wa.a, chat, 3)
+    # Asha reads the group, and she is no admin.
+    for path in ("", "/groups"):
+        r = await _get(wa, "asha", path)
+        assert r.status_code == 403 and "live_files" not in r.text, path
+    listed = await _http(wa, "asha", "GET", "/team-chats")
+    assert listed.status_code == 200 and chat in listed.text and "live_files" not in listed.text
+    assert await _counts(wa, "bea") == ({}, None)
+    assert await _counts(wa) == ({GROUP_A: 3}, 3)
+    # RLS alone holds it too, as the role of the app and with no filter in the text.
+    from gateway.team_channels import files
+    from gateway.team_channels.store import _BOUND_ORG
+    from sqlalchemy import text
+
+    bare = files._LIVE_COUNTS_SQL.replace(f"f.organization_id = {_BOUND_ORG}", "true")
+    assert bare != files._LIVE_COUNTS_SQL
+    async with _as(wa, wa.b) as db:
+        assert await files.live_counts(db) == {}
+        assert (await db.execute(text(bare))).all() == []
+
+
+@_DB_GATE
+async def test_the_count_is_one_cheap_read(wa) -> None:
+    """60,000 messages and 2,000 files of the live number, beside another org of the same size.
+    An index gives the message of each file, also with the statistics of before the rows. So
+    the read grows with the files of the org, and never with the messages."""
+    from gateway.team_channels import files
+    from sqlalchemy import text
+
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    wa.svc.connect(wa.b, "Shop B", (GROUP_A, TITLE))
+    chat, other = await _linked(wa), await _linked(wa, "bea", reader="bea")
+    for org, cid in ((wa.a, chat), (wa.b, other)):
+        seed_files(wa, org, cid, 2000, messages=58_000)
+    for fresh in (False, True):
+        if fresh:
+            _admin(wa.p, wa.a, "ANALYZE team_channel_messages")
+            _admin(wa.p, wa.a, "ANALYZE team_channel_files")
+        async with _as(wa) as db:
+            assert await files.live_counts(db) == {chat: 2000}
+            plan = (await db.execute(text(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + files._LIVE_COUNTS_SQL))).scalar_one()
+        [top] = plan if isinstance(plan, list) else json.loads(plan)
+        nodes = list(_nodes(top["Plan"]))
+        [said] = [n for n in nodes if n.get("Relation Name") == "team_channel_messages"]
+        assert said["Node Type"] in ("Index Scan", "Index Only Scan"), said
+        # One lookup for each of the 2,000 files, and none for the 58,000 other messages.
+        assert (said["Actual Loops"], said["Actual Rows"]) == (2000, 1), said
+
+
+def _nodes(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield node
+    for child in node.get("Plans", ()):
+        yield from _nodes(child)
 
 
 @_DB_GATE

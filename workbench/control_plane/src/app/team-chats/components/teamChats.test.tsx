@@ -289,14 +289,12 @@ describe("Connect WhatsApp (team_chats.md §7.12.6)", () => {
 });
 
 describe("the words of the files (team_chats.md §7.15.9)", () => {
-  const line = (on: boolean) => renderToStaticMarkup(<Groups filesOn={on} onPick={() => {}} />);
+  const one = { held: false, start: () => true, end: () => {} };
 
-  it("the line of Unlink says what it deletes, on the flag only", () => {
+  it("the line of Unlink names no file, because the question does (task 7317)", () => {
     const today = "Unlink stops new messages. The messages that are here stay until you remove the group.";
-    expect(line(false)).toContain(`<p class="text-xs text-muted-foreground">${today}</p>`);
-    expect(line(true)).toContain(
-      `${today} The photos and files that the number brought to the group are deleted. The ones from an exported ` +
-        "file stay. Copies of files that a person saved stay with that person.</p>",
+    expect(renderToStaticMarkup(<Groups one={one} onPick={() => {}} />)).toContain(
+      `<p class="text-xs text-muted-foreground">${today}</p>`,
     );
   });
 
@@ -309,9 +307,8 @@ describe("the words of the files (team_chats.md §7.15.9)", () => {
     expect(read("FileDialog.tsx")).toContain("groupNotice(result.readers, me, filesOn)");
     const wa = read("WhatsAppDialog.tsx");
     expect(wa).toMatch(/<PickForm\b[^>]*?filesOn=\{filesOn\}/);
-    expect(wa).toContain("<Groups filesOn={filesOn}");
     expect(wa).toContain("pickNotice(allReaders(stay, people), me, filesOn)");
-    expect(wa).toMatch(/<ConfirmDialog[\s\S]*body=\{disconnectWords\(filesOn\)\}/);
+    expect(wa).toContain("askDisconnect(filesOn, status, readWhatsApp)");
   });
 });
 
