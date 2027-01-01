@@ -971,8 +971,9 @@ def test_r8_nothing_resets_the_share_of_an_app(world, monkeypatch) -> None:
         out["each"] = [await _door(w.a, who, spelled) for who, spelled in readers]
         # A new install of the same version.
         with w.p.admin_engine.begin() as c:
+            # The org install, and the private one of the owner.
             assert c.execute(text("DELETE FROM package_install WHERE app_id = CAST(:p AS uuid)"),
-                             {"p": pid}).rowcount == 1
+                             {"p": pid}).rowcount >= 1
         assert (await _install_org(w.a, pid))[0] == 201
         out["reinstall"] = await _door(w.a, ADA, pid)
         # A new version, approved and installed.
@@ -1035,16 +1036,16 @@ def test_r8_a_share_that_cannot_count_sends_nothing(world, monkeypatch) -> None:
     """Redis answers for each other counter, and not for the share of the app. The read fails
     closed with the answer of the other counters (``spend_day``)."""
     w = world
-    real = f.FakeRedis.incr
+    real = f._Pipe.incr
 
-    async def _broken(self: Any, key: str, amount: int = 1) -> int:
+    def _broken(self: Any, key: str, amount: int = 1) -> Any:
         if f":{api_egress.APP_BUDGET_NAMESPACE}:" in key:
             raise ConnectionError("redis is down")
-        return await real(self, key, amount)
+        return real(self, key, amount)
 
     async def go() -> dict[str, Any]:
         pid = await _ready(w)
-        monkeypatch.setattr(f.FakeRedis, "incr", _broken)
+        monkeypatch.setattr(f._Pipe, "incr", _broken)
         return {"down": await _door(w.a, ADA, pid), "chat": (await _chat(w.a, ADA))["status"]}
 
     got = _run(w, go)

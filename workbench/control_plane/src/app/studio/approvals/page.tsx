@@ -231,7 +231,6 @@ function Approvals() {
           title={copy.title}
           subject={row ? clip(row.name) : null}
           body={copy.body}
-          note={copy.note}
           confirmLabel={copy.confirmLabel}
           confirmVariant={asking === "reject" ? "destructive" : "primary"}
           icon={asking === "reject" ? "X" : "Check"}

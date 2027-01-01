@@ -30,7 +30,7 @@ Five repairs of CONN-3, from its security review.
 
 ## The warning
 
-A GET can change data at some services. We reviewed the operations of Zoho Books and Salesforce, and nobody of us reviewed those of an added API. So the dialog of the approve shows `ADDED_API_WARNING` for an added API only.
+A GET can change data at some services. We reviewed the operations of Zoho Books and Salesforce, and nobody of us reviewed those of an added API. So the dialog of the approve shows `addedApiWarning` for an added API only.
 
 The review screen of an added API is API-8a S5 (task 4740), and it is not built. S5 shows the same sentence.
 
@@ -47,7 +47,7 @@ The review screen of an added API is API-8a S5 (task 4740), and it is not built.
 - `apps/services/gateway/gateway/studio/account_queue.py`
 - `scripts/flag_flip.py`
 - `workbench/control_plane/src/lib/studio/realDoor.ts`, `approvalsModel.ts`
-- `workbench/control_plane/src/app/studio/approvals/ApprovalDetail.tsx`, `page.tsx`
+- `workbench/control_plane/src/app/studio/approvals/ApprovalDetail.tsx`
 
 ## VERIFY
 

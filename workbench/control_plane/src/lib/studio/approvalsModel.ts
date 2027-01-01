@@ -351,21 +351,18 @@ export function confirmCopy(
     const first = row.account_only ? "" : `${app}, version ${row.version}, can then install for the organization.\n\n`;
     return {
       title: row.account_only ? "Approve this account?" : "Approve this version and its account?",
-      body: `${first}${app} can then read with this account, for each member who may use the connection.\n\n${accounts}${stillClosed(row) ? `\n\n${STILL_CLOSED}` : ""}`,
-      note: addedApiWarning(row),
+      body: `${first}${app} can then read with this account, for each member who may use the connection.\n\n${accounts}${stillClosed(row) ? `\n\n${STILL_CLOSED}` : ""}${warningNote(row)}`,
       confirmLabel: row.account_only ? "Approve account" : "Approve",
     };
   }
   return move === "approve"
     ? {
         title: "Approve this version?",
-        note: null,
         body: `${app}, version ${row.version}, can then install for the organization.`,
         confirmLabel: "Approve",
       }
     : {
         title: "Reject this version?",
-        note: null,
         body: `${app}, version ${row.version}, will not install for the organization.`,
         confirmLabel: "Reject",
       };
@@ -617,12 +614,17 @@ export function kindWord(need: Pick<AccountNeed, "kind">): string | null {
  * Nobody reviewed its operations, and a GET can change data at some services.
  * The review screen of such an API (API-8a S5) shows this same sentence.
  */
-export const ADDED_API_WARNING =
-  "Your company added this API. At some services, reading data can also change it. Approve it only when you know that this API does not do that.";
+export function addedApiWarning(names: readonly string[]): string {
+  const one = names.length === 1;
+  const all = names.join(", ");
+  return `Your company added the ${one ? "API" : "APIs"} ${all}. At some services, reading data can also change it. `
+    + `Approve only when you know that ${one ? `${all} does` : "they do"} not do that.`;
+}
 
-/** {@link ADDED_API_WARNING} when this approve opens an API that the company added, else null. */
-export function addedApiWarning(row: Pick<PendingApproval, "accounts">): string | null {
-  return openNeeds(row).some((n) => n.added_api === true) ? ADDED_API_WARNING : null;
+/** {@link addedApiWarning} for the APIs that this approve opens, as the last paragraph of the dialog. */
+function warningNote(row: Pick<PendingApproval, "accounts">): string {
+  const names = openNeeds(row).filter((n) => n.added_api === true).map((n) => clip(n.label, 80));
+  return names.length > 0 ? `\n\n${addedApiWarning(names)}` : "";
 }
 
 /** The state of one need, as one sentence. */

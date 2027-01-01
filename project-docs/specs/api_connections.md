@@ -2098,7 +2098,7 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 5. A valid `openapi_url` goes back as `suggested_document_url`. The gateway never fetches it. The admin can send it as `document_url`.
 6. `guessed` is True. S5 tells the admin that each op is a guess of the model, and that the test read checks one op only.
 
-**The warning of S5.** S5 shows `ADDED_API_WARNING` of `approvalsModel.ts` before the admin approves an operation (`ai_studio_rows/CONN-3b.md`).
+**The warning of S5.** S5 shows `addedApiWarning` of `approvalsModel.ts` before the admin approves an operation (`ai_studio_rows/CONN-3b.md`).
 
 **The limits (S4a and S4b).** Each draft spends one call of `mcp_tools._spend` in the namespace `api-discover`. It also spends one call of `api_egress.spend_day` in that namespace, with the counter `org` and the cap `DISCOVER_DAILY_CAP` (30). Both run before the fetch or the model call. Over a limit, the route answers 429 with `Retry-After`. When the cache does not answer, the route answers 503, and nothing goes out.
 

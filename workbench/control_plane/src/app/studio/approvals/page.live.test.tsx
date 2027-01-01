@@ -6,7 +6,7 @@
  * 1. Call only the account route in `approveRow`. "approves the code first" turns red.
  * 2. Show the plain server sentence for a half-done approve. "says that the version is approved" turns red.
  * 3. Drop the reload after a failed account. "says that the version is approved" turns red.
- * 4. Drop `note` of the dialog (CONN-3b). "warns before the approve of an added API" turns red.
+ * 4. Drop `warningNote` of `confirmCopy` (CONN-3b). "warns before the approve of an added API" turns red.
  */
 import { miniDocument } from "@/lib/testing/miniDom";
 
@@ -23,8 +23,8 @@ vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { email: 
 vi.mock("@/components/AppTopBar", () => ({ AppTopBar: () => null }));
 // The dialog asks the DOM for more than the small one has. The words and the press stay.
 vi.mock("@/components/ui/ConfirmDialog", () => ({
-  default: (p: { title: string; body: string; note?: string | null; confirmLabel: string; onConfirm: () => void }) =>
-    createElement("div", { "data-dialog": "" }, p.title, p.body, p.note, createElement("button", { onClick: p.onConfirm }, `Yes: ${p.confirmLabel}`)),
+  default: (p: { title: string; body: string; confirmLabel: string; onConfirm: () => void }) =>
+    createElement("div", { "data-dialog": "" }, p.title, p.body, createElement("button", { onClick: p.onConfirm }, `Yes: ${p.confirmLabel}`)),
 }));
 
 import ApprovalsPage from "./page";
@@ -125,7 +125,7 @@ it("approves the code first, with the hash on screen, and then its account", asy
 });
 
 it("warns before the approve of an added API, and sends nothing until the second press (CONN-3b)", async () => {
-  const warning = "Your company added this API.";
+  const warning = "Your company added the API ERP.";
   expect(text()).not.toContain(warning);
   await press("Approve");
   expect(text()).toContain(warning);
