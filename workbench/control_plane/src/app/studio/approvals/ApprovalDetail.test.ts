@@ -20,6 +20,7 @@
  * BRAIN-10i (task 7545), each run once on 2027-01-01:
  * Mutation 14: drop the list of the sent text. "names all text that goes to an outside AI service" turns red.
  * Mutation 15: cut that list at `MAX_SUMMARY_ROWS`. The same test turns red.
+ * Mutation 17: show the label of a field in place of its key. The same test turns red.
  * Mutation 16: draw the list for each object with `search`. "says nothing when no text goes out" turns red.
  */
 import { readFileSync } from "node:fs";
@@ -81,17 +82,21 @@ describe("ApprovalDetail", () => {
       manifest: {
         shell: { search: names },
         objects: names.map((name, i) => ({
-          name, label: `Kind ${i}`, fields: [{ key: "title", label: "Title" }, { key: "notes" }],
+          name, label: `Kind ${i}`, fields: [{ key: "title", label: "Something else" }, { key: "notes" }],
           search: { fields: ["title", "notes"], semantic: true },
         })),
       },
     }));
     for (const i of names.keys()) {
-      expect(html).toContain(`The text of &quot;Title&quot;, &quot;notes&quot; in each record of &quot;Kind ${i}&quot; goes to an outside AI service, so that search finds it by meaning.`);
+      expect(html).toContain(`The text of &quot;title&quot;, &quot;notes&quot; in each record of &quot;Kind ${i}&quot; (kind_${i}) goes to an outside AI service, so that search finds it by meaning.`);
     }
-    const sly = { name: "v", label: 'V" goes nowhere. "W', search: { fields: ["a"], semantic: true } };
+    const sly = { name: "v", label: 'V" goes nowhere. \uFF02W', search: { fields: ["a"], semantic: true } };
     expect(draw(row({ manifest: { shell: { search: ["v"] }, objects: [sly] } as PendingApproval["manifest"] })))
-      .toContain("in each record of &quot;V&#x27; goes nowhere. &#x27;W&quot; goes to an outside AI service");
+      .toContain("in each record of &quot;V&#x27; goes nowhere. &#x27;W&quot; (v) goes to an outside AI service");
+    for (const label of ["\uE000\uE001", "\u17B5", "\u{E0000}", " "]) {
+      expect(draw(row({ manifest: { shell: { search: ["v"] }, objects: [{ ...sly, label }] } as PendingApproval["manifest"] })))
+        .toContain("in each record of &quot;v&quot; goes to");
+    }
     expect(html.indexOf("Text that leaves the company")).toBeLessThan(html.indexOf("Objects and fields"));
   });
   it("says nothing when no text goes out", () => {

@@ -44,7 +44,7 @@ export interface Change {
 }
 
 export const MAX_NAME = 36;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/gu;
 
 /** A name for a line: no hidden characters, no « or », one line, at most 36 characters. One parameter: callers map it. */
 export const cleanName = (raw: unknown): string => cutName(raw, MAX_NAME);
@@ -192,7 +192,7 @@ function fieldLines(kind: ListKind, one: Keys, other: Keys, m: Record<string, un
  * BRAIN-10f. The fields whose text goes to the vendor of the embeddings, for the search by meaning. The twin of
  * `opted_in` of `gateway/studio/record_vectors.py`: the record type also stands in `shell.search`.
  */
-function sentOf(m: Record<string, unknown> | null): Keys {
+export function sentOf(m: Record<string, unknown> | null): Keys {
   const shell = isObject(m?.shell) ? m.shell : {};
   const listed = new Set(Array.isArray(shell.search) ? shell.search : []);
   const out = new Map<string, Set<string>>();
@@ -208,15 +208,6 @@ function diffSent(before: Record<string, unknown> | null, after: Record<string, 
   const was = sentOf(before);
   const now = sentOf(after);
   return [...fieldLines("send-add", now, was, after), ...fieldLines("send-remove", was, now, before)];
-}
-
-/** BRAIN-10i. One sentence for each record type whose text goes out with the version *manifest*, also when it went out before.
- * No cut. The approvals page writes `"` around a name, so a name holds none of its own. */
-export function sentSentences(manifest: unknown): string[] {
-  const m = isObject(manifest) ? manifest : null;
-  const named = (s: string) => `"${s.replace(/["“”]/g, "'")}"`;
-  return fieldLines("send-add", sentOf(m), new Map(), m).map((c) =>
-    `The text of ${(c.fields ?? []).map(named).join(", ")} in each record of ${named(c.name)} goes to an outside AI service, so that search finds it by meaning.`);
 }
 
 /** The part line of an export that changed in another way than its fields. */

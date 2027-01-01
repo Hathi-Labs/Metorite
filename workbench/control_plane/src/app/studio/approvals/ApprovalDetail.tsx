@@ -54,6 +54,7 @@ import {
   packageLines,
   runLine,
   scopeWords,
+  sentSentences,
   standing,
   summarizeManifest,
   toolBlock,
@@ -67,7 +68,6 @@ import {
   type ToolLoad,
   type ToolReview,
 } from "@/lib/studio/approvalsModel";
-import { sentSentences } from "@/lib/studio/manifestDiff";
 
 /** BRAIN-10i. The heading over the text that goes to the vendor of the embeddings. */
 const SENT_TITLE = "Text that leaves the company";
