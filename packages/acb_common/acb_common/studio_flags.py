@@ -28,7 +28,9 @@ routes layer.
 ``STUDIO_CONNECTION_READS_ORGS`` (CONN-1, task 7421) lets an installed app read a
 class A ``mcp:`` action live, with the org account that an admin approved:
 :func:`connection_reads_on`. Default OFF, and off means that each ``mcp:``
-action of a published app stays ``source_not_open``.
+action of a published app stays ``source_not_open``. CONN-3 (task 7440): with
+``API_CONNECTIONS_ORGS`` too, the app also reads one operation of an "Add API"
+connection: :func:`api_reads_on`.
 
 ``STUDIO_LIVE_PREVIEW_ORGS`` (I11a) lets a preview of the action door read a
 class A ``mcp:`` action live: :func:`live_preview_on`. Default OFF, and off
@@ -151,6 +153,17 @@ def connection_reads_on(organization_id: str | None) -> bool:
     except Exception:  # no outside read after a fault
         return False
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def api_reads_on(organization_id: str | None) -> bool:
+    """True when a published app of the org may read from an "Add API" connection
+    (WS-STU CONN-3, task 7440). It needs :func:`connection_reads_on` AND
+    ``API_CONNECTIONS_ORGS``. The read seam of the API checks neither, so the
+    door asks this. An org template needs ``API_DISCOVERY_ORGS`` too, and its
+    loader checks that. The org comes from the session (R5). It fails closed."""
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    return connection_reads_on(organization_id) and api_connections_allowed(organization_id)
 
 
 def live_preview_on(organization_id: str | None) -> bool:

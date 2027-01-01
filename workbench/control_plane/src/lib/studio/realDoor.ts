@@ -47,6 +47,8 @@
  *    write. The answer names its server, and an answer of another server is a fault. Fence:
  *    `realDoor.connectionReads.test.ts`, and `test_studio_connection_reads_r8.py` for the gateway half. The door sends
  *    nothing while the package answer does not say that the org reads connections (`connectionReads`).
+ *    CONN-3 (task 7440): `isApiRead` names `integration:<name>.<op>`, a read of an "Add API" connection, and it takes the
+ *    same path with the same mark. The answer names `api:<name>`. Fence: `realDoor.apiReads.test.ts`.
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -84,7 +86,7 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { connectionServer, isConnectionRead, isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
+import { connectionServer, isApiRead, isCompanyRead, isConnectionRead, isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
 import { UNSURE_SENTENCE } from "./screenMemberWords";
 import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
@@ -171,7 +173,7 @@ export function refusalOf(message: string | null | undefined): "sign-in" | "forb
 /** Does `source` name a read? The only test the guard makes. */
 export function isReadSource(action: unknown): action is string {
   return typeof action === "string"
-    && (READ_SOURCE.test(action) || isCoreRead(action) || isExportRead(action) || isConnectionRead(action));
+    && (READ_SOURCE.test(action) || isCoreRead(action) || isExportRead(action) || isCompanyRead(action));
 }
 
 /** One action that the manifest of the package declares. */
@@ -565,7 +567,7 @@ export const CONNECTION_QUERY = "connection=1";
 export function connectionRefusal(status: number, body: unknown, retryAfter?: string | null): string {
   const d = detailOf(body);
   const own = d.code === "needs_connection" || d.code === "connection_not_open"
-    || (typeof d.code === "string" && d.code.startsWith("mcp_"));
+    || (typeof d.code === "string" && /^(?:mcp|api)_/.test(d.code));
   return (own ? text(d.message) : undefined) ?? mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
 }
 
@@ -583,7 +585,7 @@ export interface RealDoorOptions {
   codeFirst?: boolean;
   /**
    * CONN-1. True when the package answer says that the org reads connections (`PackageDetail.connectionReads`). Not
-   * true, the door sends nothing for an `mcp:` source, as before CONN-1. The gateway still decides each read.
+   * true, the door sends nothing for an `mcp:` source or for a read of an API (CONN-3), as before CONN-1. The gateway still decides each read.
    */
   connectionReads?: boolean;
 }
@@ -823,7 +825,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     }
     const from = isObject(out.body) && isObject(out.body.live_from) ? out.body.live_from.server : undefined;
     // The gateway resolves the live version. An answer of another server is not the answer of this source.
-    if (!isObject(out.body) || !isObject(out.body.result) || from !== connectionServer(action)) {
+    // CONN-3: the answer of an API is its JSON, so it can be a list.
+    const whole = isObject(out.body) && (isObject(out.body.result) || (isApiRead(action) && Array.isArray(out.body.result)));
+    if (!isObject(out.body) || !whole || from !== connectionServer(action)) {
       throw new DoorReadError(ACTION_FAILED, 502);
     }
     return [{ result: out.body.result, truncated: out.body.truncated === true }];
@@ -838,12 +842,12 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     async read(source: StudioSource): Promise<Row[]> {
       // THE READ GUARD. No other source reaches the network (see the file header).
       if (!isReadSource(source?.action)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
-      if (isConnectionRead(source.action) && opts.connectionReads !== true) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      if (isCompanyRead(source.action) && opts.connectionReads !== true) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
       const id = verbs[source.action];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       if (isCoreRead(source.action)) return coreRead(source.action, id, source.args);
       if (isExportRead(source.action)) return exportRead(source.action, id, source.args);
-      if (isConnectionRead(source.action)) return connectionRead(source.action, id, source.args);
+      if (isCompanyRead(source.action)) return connectionRead(source.action, id, source.args);
       // The marker is the second guard (see the file header). Only a get carries it.
       const isGet = source.action.endsWith(".get");
       const isAggregate = source.action.endsWith(".aggregate");

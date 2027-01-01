@@ -371,8 +371,10 @@ def _skill_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
     """The class of each action that a SKILL may hold: :func:`_app_classes` with no
     read of :func:`_app_only_read`. The skill route refuses these reads
     (``skills._catalog_ids``), so the chat refuses them before the card. A check of
-    an app calls :func:`_app_classes`, because an app may name them."""
-    return {k: v for k, v in _app_classes(rows).items() if not _app_only_read(k)}
+    an app calls :func:`_app_classes`, because an app may name them. CONN-3: a row of
+    the source ``api`` (a read of an "Add API" connection) is for an app only too."""
+    return {k: v for k, v in _app_classes([r for r in rows if r.get("source") != "api"]).items()
+            if not _app_only_read(k)}
 
 
 # ── The result shape ────────────────────────────────────────────────────────

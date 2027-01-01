@@ -97,7 +97,7 @@ import { resolveMe } from "@/lib/studio/meToken";
 import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
-import { isConnectionRead, isCoreRead, isCoreWrite, isExportRead } from "@/lib/studio/doorVet";
+import { isCompanyRead, isCoreRead, isCoreWrite, isExportRead } from "@/lib/studio/doorVet";
 import { coreListOf } from "@/lib/studio/coreColumns";
 import { countLabel, countSourceFor, pageObject, pageViewIds, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
@@ -151,11 +151,11 @@ const drawsOutside = (page: PageModel, views: PackageDetail["views"], actions: r
 
 /**
  * Does the app declare a read or a change of CRM or project data, a read of what another app exports (BRAIN-9b), or a
- * read of a connected server (CONN-1, only while the org reads connections)? A code screen of it works with no role of
+ * read of a connection of the company (CONN-1 and CONN-3, only while the org reads connections)? A code screen of it works with no role of
  * this app. The server asks the same of the reads (`studio_manifest.outside_reads`, `package_host/viewer.py`).
  */
 const usesOutside = (actions: readonly DeclaredAction[], connections: boolean | undefined): boolean =>
-  actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses) || (connections === true && isConnectionRead(a.uses)));
+  actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses) || (connections === true && isCompanyRead(a.uses)));
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
 function Rethrow({ error }: { error: unknown }): never {

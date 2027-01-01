@@ -23,9 +23,10 @@ header, a scope list and a blob never leave (``connections/store.py``
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from gateway.connections import api as api_templates
 from gateway.connections import store as connections_store
 from gateway.connections.labels import provider_label
 from gateway.package_host import resolve
@@ -82,6 +83,17 @@ def _state(name: str, scopes: tuple[str, ...] | None, met: resolve.Met,
     return CHANGED if name in pins else NEW
 
 
+def _sign_in(name: str, facts: tuple[connections_store.OrgAccountFacts, ...],
+             ) -> tuple[connections_store.OrgAccountFacts, ...]:
+    """*facts* with the sign-in of an "Add API" connection (CONN-3). The row of one
+    holds no mark of it, so the template says it: an API whose admin signs in on
+    the page of the provider, such as Zoho Books, reads as the account of a person."""
+    template = api_templates.TEMPLATES.get(name.removeprefix("api:"))
+    if not name.startswith("api:") or template is None or template.sign_in.kind != "oauth_code":
+        return facts
+    return tuple(replace(f, sign_in="account") for f in facts)
+
+
 async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
                    ) -> dict[tuple[str, int], list[AccountNeed]]:
     """The org account needs of each ``(app_id, version, manifest)`` of
@@ -96,7 +108,7 @@ async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
     facts = await connections_store.org_accounts(db, org, names & set(met.org))
     return {key: [AccountNeed(provider=name, label=provider_label(name),
                               state=_state(name, scopes, met, pins.get(key, {})),
-                              accounts=facts.get(name, ()))
+                              accounts=_sign_in(name, facts.get(name, ())))
                   for name, scopes in needs]
             for key, needs in wanted.items()}
 

@@ -68,7 +68,7 @@ describe("the reads of a connected server", () => {
     for (const action of ["mcp:erp.list_parts", "mcp:crm.list_molds", "mcp:erp.list_sets"]) {
       expect((await failOf(door.read({ action }))).message, action).toBe(NOT_DECLARED_SENTENCE);
     }
-    for (const action of ["read_molds", "mcp:erp", "mcp:ERP.list_molds", "mcp:erp.list molds", "mcp:erp.list_molds ", "integration:zoho.push"]) {
+    for (const action of ["read_molds", "mcp:erp", "mcp:ERP.list_molds", "mcp:erp.list molds", "mcp:erp.list_molds ", "integration:zoho"]) {
       expect((await failOf(door.read({ action }))).message, action).toBe(NOT_OPEN_SENTENCE);
     }
     expect(calls).toEqual([]);
