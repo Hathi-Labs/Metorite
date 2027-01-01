@@ -124,6 +124,20 @@ UPDATE whatsapp_member_links
 RETURNING id::text AS id
 """
 
+#: Every link and every open code of one member, in the bound org only (task 7415).
+#: One statement takes both states. So a code that links the phone at the same
+#: moment is revoked too: the UPDATE waits for that row and reads it again. It
+#: writes no stop, because the member said no to nothing. A revoked link gives no
+#: nudge, and a new link starts with no yes.
+_UNLINK_MEMBER_SQL = """
+UPDATE whatsapp_member_links
+   SET status = 'revoked', revoked_at = now(), is_current = false
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = lower(:email)
+   AND status IN ('pending', 'active')
+RETURNING id::text AS id
+"""
+
 _INSERT_PENDING_SQL = f"""
 INSERT INTO whatsapp_member_links
        (organization_id, member_email, status, code_hash, code_expires_at)
@@ -149,6 +163,17 @@ SELECT l.id::text              AS id,
         OR (l.status = 'pending' AND l.code_expires_at > now()))
  ORDER BY l.created_at DESC
 """
+
+
+async def unlink_member(db: Any, org_id: str, email: str) -> int:
+    """Unlink each phone of a member who leaves, in the caller's transaction.
+
+    The caller is ``members.unlink_whatsapp``, the one helper of each door that
+    removes a member. A link of the same phone in another org stays."""
+    addr = (email or "").strip().lower()
+    await db.execute(text(_LOCK_SQL), {"org": org_id, "email": addr})
+    gone = (await db.execute(text(_UNLINK_MEMBER_SQL), {"org": org_id, "email": addr})).all()
+    return len(gone)
 
 
 def new_code() -> str:

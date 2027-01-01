@@ -1622,7 +1622,8 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "grants": "each grant to an app, to an app tool and to a mailbox, and each private app "
               "install",
     "chats": "the private chats, the places in shared rooms, the read of each team chat, the "
-             "chat topics, the cards and the questions that wait",
+             "chat topics, the cards and the questions that wait, the phone that is linked to "
+             "WhatsApp, and the record of the WhatsApp messages and the notifications",
     "crm": "the private CRM rules, changes and views",
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
@@ -1667,6 +1668,8 @@ _ALREADY_REMOVED = "{email} is removed already. Nothing changed."
 #: ``remove_member_rows`` cancels each queued scheduled send of the member.
 _REMOVE_SENDS_WORDS = ("Queued sends: each mail send that waits in the member's name is "
                        "cancelled.")
+#: The same body unlinks the phone (``members.unlink_whatsapp``, task 7415).
+_REMOVE_PHONE_WORDS = "WhatsApp: a linked phone is unlinked. The member links it again after a return."
 _PURGE_UNTYPED = ("A purge deletes {email} for good, so the chat needs that exact address in "
                   "your own words of this message. Type the address, and ask again. If the "
                   "address holds an accent mark the chat cannot check, purge it on the Members "
@@ -1803,7 +1806,8 @@ async def remove_member(email: str) -> dict[str, Any]:
              ("roles", f"Roles now: {oa._roles_text(row.get('roles'))}. After: none."),
              ("tasks", f"Personal tasks: {n['tasks']} in {n['projects']} projects. "
                        f"{n['handed_over']} handed over, {n['sealed']} sealed, not deleted."),
-             ("sends", _REMOVE_SENDS_WORDS)])
+             ("sends", _REMOVE_SENDS_WORDS),
+             ("phone", _REMOVE_PHONE_WORDS)])
         if decision != "approved":
             return oa._not_done(decision)
         changed = await _member_still(target, row, decision)

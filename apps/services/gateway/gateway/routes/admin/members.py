@@ -131,6 +131,25 @@ async def forget_member_profile(db: Any, email: str) -> None:
     mark_changed(email)
 
 
+async def unlink_whatsapp(db: Any, org_id: str, email: str) -> None:
+    """Unlink the phone of a member who leaves, in this org (task 7415).
+
+    The owner's rule of 2027-01-01: a member who comes back links the phone
+    again, and says yes to the messages again. ONE helper for every door that
+    sets the status to ``removed``, and for each way back: the PATCH here and
+    ``_common.provision_member``. The way back covers a person whom an older
+    version removed. A suspension keeps the link.
+
+    It runs in the caller's transaction, AFTER the status write. Fence:
+    ``tests/unit/test_member_remove_whatsapp_r8.py``.
+    """
+    from gateway.routes.whatsapp_channel.link import unlink_member
+
+    count = await unlink_member(db, org_id, email)
+    if count:
+        _log.info("member_whatsapp_unlinked", organization_id=org_id, links=count)
+
+
 async def drop_team_chat_reads(db: Any, user_id: str) -> None:
     """Take the member off the reader list of each team chat (TC-2a, D271).
 
@@ -553,6 +572,9 @@ async def update_member(
             # naming for a team chat. An active member who stays active keeps it.
             if patch.status != "active" or member["status"] != "active":
                 await drop_team_chat_reads(db, member["id"])
+            # Task 7415: a removal and a way back from it unlink the phone.
+            if "removed" in (patch.status, member["status"]):
+                await unlink_whatsapp(db, org_id, member["email"])
             # SGN-7: a paused or a removed member waits for no seat.
             if patch.status in ("suspended", "removed"):
                 await drop_waiting(db, org_id=org_id, user_id=member["id"])
@@ -749,6 +771,8 @@ async def remove_member_rows(
     # D271: the member reads no team chat any more, and a new invitation gives
     # none back.
     await drop_team_chat_reads(db, member["id"])
+    # Task 7415: the phone of the member is linked no more, in this org only.
+    await unlink_whatsapp(db, org_id, member["email"])
     # SGN-7: a removed member waits for no seat.
     await drop_waiting(db, org_id=org_id, user_id=member["id"])
     # H-375: a send that they scheduled would go out in their name after they

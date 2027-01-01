@@ -492,8 +492,12 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   deletes each row of the member in that org from the three tables that hold the
   number: `whatsapp_member_links`, `whatsapp_bot_messages` and
   `whatsapp_pending_acts`. A link of the same phone in another org stays. Fence:
-  `tests/unit/test_member_purge_whatsapp_r8.py`. What a plain Remove does with the
-  link is an owner decision (task 7415).
+  `tests/unit/test_member_purge_whatsapp_r8.py`.
+- **A removal unlinks the phone** *(task 7415, owner decision, 2027-01-01)*. Each
+  link and each open code of the member in that org becomes `revoked`. A member who
+  comes back links the phone again, and says yes to the nudges again. No stop is
+  written, because the member said no to nothing. A suspension keeps the link.
+  Fence: `tests/unit/test_member_remove_whatsapp_r8.py`.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path
