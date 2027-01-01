@@ -1783,8 +1783,6 @@ async def purge_member_rows(
     # Task 7246: the links go in the deletes below. This ends what they outvote,
     # and it takes the lock of a code that a member asks for at the same moment.
     await unlink_whatsapp(db, org_id, addr)
-    # Task 7541: the deletes below take each spelling of the settings row.
-    await _lock_settings_rows(db, addr)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row
@@ -1814,6 +1812,10 @@ async def purge_member_rows(
         _log.warning("email.teardown.unplanned_mailbox",
                      planned=len(plans), deleted=deleted["email_accounts"])
 
+    # Task 7541: the deletes take each spelling of the settings row, and the rows
+    # of ``reach_outbox`` before it. A save of the member takes the settings first.
+    # The lock comes late, so a save waits only for the deletes.
+    await _lock_settings_rows(db, addr)
     for rows in _PURGE_DELETES:
         await db.execute(
             text(rows.delete_sql), _purge_params(rows, uid=uid, email=addr)

@@ -58,7 +58,8 @@ the spelling of the sign-in, and an agent reads with the lower case.
 Task 7541, the lock order of the spelling rows:
 
 * E7. No ordered lock in ``put_agent_access``, or in ``A/members.py``
-  ``forget_member_profile`` or ``purge_member_rows``. Each one turns its own case of
+  ``forget_member_profile`` or ``purge_member_rows``, or in the chat write of
+  ``apps`` of ``A/assistant_profile.py`` ``put_assistant_profile``. Each one turns its own case of
   ``test_a_save_of_two_spellings_waits_and_does_not_deadlock`` red.
 """
 from __future__ import annotations
@@ -398,7 +399,7 @@ class TestTheCaseOfTheAddress:
         _set(world, None, email=CAPS, keep_other_spellings=True)
         assert await _read(world, CHOOSER) is True
 
-    @pytest.mark.parametrize("writer", ["switch", "removal", "purge"])
+    @pytest.mark.parametrize("writer", ["switch", "removal", "purge", "voice"])
     async def test_a_save_of_two_spellings_waits_and_does_not_deadlock(
             self, live_app, monkeypatch, writer):
         """Task 7541. The table holds the rows against the lock order, so an UPDATE
@@ -423,6 +424,13 @@ class TestTheCaseOfTheAddress:
         async def other() -> None:
             if writer == "switch":
                 assert await _put_as(live_app, CAPS, False) == {"delete_enabled": False}
+                return
+            if writer == "voice":
+                r = await d._person(
+                    live_app, second, "PUT", "/auth/me/assistant-profile",
+                    {"key": "apps", "value": {"chat": {"voice_language": "hi-IN"}}},
+                    {"X-Profile-Via": "chat"})
+                assert r.status_code == 200, r.text
                 return
             async with tenant_session(live_app.org) as db:
                 if writer == "removal":
