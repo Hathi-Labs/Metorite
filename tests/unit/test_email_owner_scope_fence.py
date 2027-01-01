@@ -185,6 +185,10 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "member reads as not in Drafts. It writes nothing and calls no "
         "provider (R8: test_reply_card_left_drafts_r8.py)."
     ),
+    "draft_reply_smart": (
+        "_draft_reply_context calls _assert_account_owner at the send level "
+        "before it reads the mail (R8: test_email_draft_reply_no_session_r8.py)."
+    ),
     "compose_assist": (
         "A thin wrapper. _compose_assist_run calls _assert_account_owner "
         "before it reads the account."
