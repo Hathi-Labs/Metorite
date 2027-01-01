@@ -346,7 +346,7 @@ logo contains that logo and not the fallback caption.
 2. **Off is as before.** With the switch off, or with no picture on any line, the page has no such column. Each word then has the place that it had before. A line without a picture has an empty cell.
 3. **Whose pictures.** `quotes.py` reads the picture of each product of the quote in one statement, in the session of the organization that reads the quote. The renderer takes bytes only, and never a path or a link.
 4. **A failed read** is 503 `pictures_unread`, before the layout. Nothing is frozen and no file goes out. A page with no picture would say that the product has none.
-5. **The room.** A picture is at most 40 points on each side, and it keeps its shape. The name needs 100 points beside it. The column goes away when the name has less, or when it makes the text of the table more than one point smaller. The quote then prints without the pictures.
+5. **The room.** A picture is at most 40 points on each side, and it keeps its shape. The name needs 100 points beside it. The column goes away when the name has less in the smallest text of the table. The quote then prints without the pictures.
 6. **The size.** Ten lines of one product hold one image object. A PNG with clear parts becomes a JPEG on white, because MuPDF packs its pixels badly. 100 lines with 100 pictures of noise took less than 1 second and stayed under 5 MB in each layout (2027-01-01, `aroh-dev-1`). The limits are 13 seconds and 10 MB.
 7. **Limits.** An old quote shows the picture of today, and none after the delete of the product. No chat tool turns the column on, and the quote on the deal screen shows no picture.
 

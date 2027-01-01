@@ -1959,15 +1959,14 @@ class _QuoteCanvas(_RecordCanvas):
 def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str, tuple[float, float]]]:
     """The size of the text of the table, and the place and the width of each column. Each
     number gets the room of the longest one, so none wraps and none meets the next. The
-    pictures go when the names have too little room beside them, or when the text of the
-    table gets more than a point smaller for them."""
+    pictures go when the names have too little room beside them in each size."""
     keys = [k for k in q["heads"] if k != "picture"]
     size, places = _quote_places(cv, q, keys, _QUOTE_NAME_WIDTH)
     if places["name"][1] < _QUOTE_NAME_WIDTH / 2:
         raise PdfRenderError("The numbers of the quote are too wide for a page.")
     if "picture" in q["heads"]:
         small, beside = _quote_places(cv, q, list(q["heads"]), _QUOTE_NAME_BESIDE)
-        if beside["name"][1] >= _QUOTE_NAME_BESIDE and small >= size - 1:
+        if beside["name"][1] >= _QUOTE_NAME_BESIDE:
             return small, beside
     return size, places
 
@@ -2023,7 +2022,9 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         cv.skip(5)
 
     cv.skip(10)
-    cv.ensure(cv.room(70))
+    # A row with a picture needs the height of the picture under a head and a section.
+    picture = _QUOTE_PICTURE if "picture" in places else 0.0
+    cv.ensure(cv.room(70) + picture)
     head()
     cv.head = head
     name_x = places["name"][0]
@@ -2033,7 +2034,7 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
             # A section never ends a page: it keeps the room of its first line.
             t = cv.words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
             high = sum(h for h, _ in cv.pieces(t, 700, 700))
-            cv.ensure(high + cv.room(40))
+            cv.ensure(high + max(cv.room(40), picture + 4 + 5 * cv.look.gap))
             # Two sections in a row keep a white line between them.
             above = min(3.0, 5 * cv.look.gap - 1)
             cv.page.draw_rect(cv.m.Rect(cv.MARGIN, cv.y - above, cv.width - cv.MARGIN, cv.y + high + 3),

@@ -488,6 +488,19 @@ def test_a_section_never_stands_alone_in_a_layout(look: str) -> None:
 
 
 @pytest.mark.parametrize("look", LOOKS)
+def test_a_section_keeps_a_product_with_a_picture(look: str) -> None:
+    """The note moves the section down in small steps. Mutation: the room of a line of text."""
+    art = {"p": _art(64, 64)}
+    for before in range(24, 50):
+        for lines in range(1, 6):
+            doc = _pdf(_quote(*[_item() for _ in range(before)], _note("\n".join("x" * lines)),
+                              _note("Alone", "section"), _item("Shown", product_id="p")),
+                       _pictured(look), None, art)
+            page = next(p.get_text() for p in doc if "Alone" in p.get_text())
+            assert "Shown" in page, (before, lines)
+
+
+@pytest.mark.parametrize("look", LOOKS)
 def test_a_title_of_the_terms_never_ends_a_page(look: str) -> None:
     """Task 7537. The bank has four lines, and a page can end at each place of the foot.
     Mutation: room for the title and two lines only, and then a low text goes on alone."""

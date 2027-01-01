@@ -208,8 +208,8 @@ DETAILS_OFF_TEXT = ("Your organization does not have the company details yet, an
 NO_COMPANY_TEXT = ("The company details have no legal name, and a quote needs it. An admin adds "
                    "it in Settings, Organization, Company details.")
 DETAILS_UNREAD_TEXT = "We could not read your company details. Nothing was downloaded. Try again."
-#: The form opens, and an admin can repair it there.
 PICTURES_TEXT = "We could not read the pictures of your products. Nothing was downloaded. Try again."
+#: The form opens, and an admin can repair it there.
 SELLER_GONE_TEXT = ("The GSTIN that sells has no address in your company details. Nothing was "
                     "downloaded. An admin corrects it in Settings, Organization, Company details.")
 #: The form does not open for these, and a second try gives the same answer.
