@@ -19,6 +19,11 @@ describe("POST /api/agent-machines/in-use", () => {
     expect(res.status).toBe(200);
     expect(gatewayFetch).toHaveBeenCalledWith("http://gateway.internal:8000/agent-machines/in-use", expect.objectContaining({ method: "POST", body: '{"host":"home","in_use":false}' }));
   });
+  it("relays an answer with no body, and calls it no failure", async () => {
+    gatewayFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const res = await call();
+    expect(res.status).toBe(204);
+  });
   it("answers a fixed line when the gateway is away", async () => {
     gatewayFetch.mockRejectedValueOnce(new Error("ECONNREFUSED gateway.internal"));
     const res = await call();

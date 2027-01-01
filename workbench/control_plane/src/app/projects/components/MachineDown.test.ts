@@ -7,16 +7,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { layoutGraph } from "../lib/agentGraph";
-import { buildLensModel } from "../lib/agentLenses";
+import { buildLensModel, cardFact, countStates } from "../lib/agentLenses";
+import { isLive } from "../lib/agentProgram";
 import { parseAgentMachines } from "../lib/agentMachines";
 import { MACHINE_DOWN_H, parseAgentMap } from "../lib/agentMap";
 import { run, session } from "../lib/agentLensesFixtures";
-import { downMachines, downOf, downSessionIds } from "../lib/machineStates";
+import { downMachines, downOf, downSessionIds, markStopped } from "../lib/machineStates";
 import { NEW_VIEW } from "../lib/agentScale";
 import { OPEN_TREE } from "../lib/agentTree";
 import { AgentDetails, machineNodeSelection } from "./AgentDetails";
 import { AgentLenses, type AgentLensesProps } from "./AgentLenses";
-import { MachinesBody } from "./MachinesPanel";
+import { AgentsPhone } from "./AgentsPhone";
+import { MachinesBody, StateRow } from "./MachinesPanel";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const DOWN = { person: "ana@x.test", host: "home", host_kind: "server", state: "down", source: "report", down_since: "2026-11-26T11:30:00Z", silent_since: "2026-11-26T11:30:00Z", agents: 2, last_run_at: null, marked: false };
@@ -73,6 +75,56 @@ describe("the node on the map", () => {
   });
 });
 
+describe("an agent that stopped with its machine (MCAP-6d)", () => {
+  const rows = (out: string) => [...out.matchAll(/data-agent-outline-row="(?:orch|agent)".*?<\/li>/g)].map((m) => m[0]);
+  it.each([false, true])("says Stopped in the list, and the machine counts it (phone %s)", (phone) => {
+    const show = (machines?: unknown[]) => view(mapWith(machines), { phone, ...(phone ? {} : { initialLayout: "list" }) } as never);
+    const on = show([DOWN]);
+    if (phone) {
+      // Active on the phone: one count for the two, and none of them under Idle.
+      expect(on).toMatch(/>2 stopped</);
+      expect(on).not.toMatch(/>\d+ idle</);
+      expect(show()).toMatch(/>2 idle</);
+      return;
+    }
+    const stopped = rows(on).filter((r) => r.includes("Stopped"));
+    expect(stopped).toHaveLength(2);
+    stopped.forEach((r) => expect(r).not.toContain("Idle"));
+    expect(on).toContain("2 stopped");
+    expect(show()).not.toMatch(/stopped/i);
+  });
+  it("opens the list of the stopped agents on the phone", () => {
+    const map = mapWith([DOWN]);
+    const model = buildLensModel(map);
+    const marked = markStopped(model, downSessionIds(map.machines, model.sessions));
+    const at = (state: string) => renderToStaticMarkup(createElement(AgentsPhone, { model: marked, nowMs: NOW, nameOf: (e: string) => e, onOpenSession: () => {}, onOpenTask: () => {}, onOpenProject: () => {}, questionsOn: false, initialPath: [{ kind: "state", state }] } as never));
+    expect(at("stopped")).toContain("2 sessions");
+    expect(at("stopped").match(/data-agent-lens-state="stopped"/g)).toHaveLength(2);
+    expect(at("idle")).toContain("0 sessions");
+  });
+  it("counts once, also an agent that waited on CI, and keeps one object for each session", () => {
+    const model = buildLensModel(mapWith([DOWN], "waiting"));
+    const marked = markStopped(model, new Set(["a", "b"]));
+    expect(countStates(model.sessions)).toMatchObject({ waiting: 2 });
+    expect(countStates(marked.sessions)).toMatchObject({ waiting: 0, stopped: 2 });
+    expect(model.sessions.filter((s) => isLive(s, NOW) && s.host === "home")).toHaveLength(2);
+    expect(marked.sessions.filter((s) => isLive(s, NOW) && s.host === "home")).toHaveLength(0);
+    expect(marked.sessions.filter((s) => s.host === "home").map((s) => cardFact(s, NOW))).toEqual(["Stopped", "Stopped"]);
+    for (const g of marked.people.flatMap((p) => p.groups)) for (const s of g.sessions) expect(s).toBe(marked.byId.get(s.id));
+    expect(markStopped(model, new Set())).toBe(model);
+  });
+});
+
+describe("the count of the Machines button", () => {
+  const button = (states: unknown[]) =>
+    view(mapWith([DOWN]), { machinesRead: { kind: "ready", data: parseAgentMachines({ machines: [], states })! } }).match(/<button[^>]*data-agent-machines-button[^>]*>/)![0];
+  it("says how many machines have no work, as the strip leaves them out", () => {
+    expect(button([DOWN, REST, OLD])).toContain('title="Machines (2). 1 has no work."');
+    expect(button([DOWN, { ...REST, host: "pc2" }, REST])).toContain('title="Machines (3). 2 have no work."');
+    expect(button([DOWN])).toContain('title="Machines (1)"');
+  });
+});
+
 describe("a machine that nobody uses", () => {
   it("leaves the Active map, with no alarm and no live agent", () => {
     const out = view(mapWith([{ ...DOWN, state: "not_in_use", down_since: null, agents: 0 }], "working"), { initialLayout: "list" } as never);
@@ -92,7 +144,7 @@ describe("a machine that nobody uses, on the phone", () => {
 });
 
 describe("an agent that went quiet long before the outage", () => {
-  it("stays out of the Active list and of Move its work", () => {
+  it("stays out of the Active list and of the stopped agents", () => {
     const map = mapWith([DOWN]);
     map.sessions[1].last_at = "2026-11-20T11:00:00Z";
     const out = view(map, { initialLayout: "list" } as never);
@@ -110,6 +162,8 @@ describe("the card of the machine", () => {
   it("offers its two acts to its person", () => {
     const out = card();
     expect(out).toContain("data-machine-move");
+    expect(out).toContain(">Stopped agents<");
+    expect(out).not.toContain("Move its work");
     expect(out).toContain('data-machine-use="aside"');
   });
   it("offers no set aside to another member", () => {
@@ -124,9 +178,35 @@ describe("the panel", () => {
   it("shows down first, then the rest, and closes the group Not in use", () => {
     const out = body([OLD, REST, DOWN]);
     expect(out.indexOf('data-machine-state="down"')).toBeLessThan(out.indexOf('data-machine-state="resting"'));
-    expect(out).toContain("Offline since 30 minutes. No work.");
+    expect(out).toContain("Offline for 30 minutes. No work.");
     expect(out).toContain("Not in use");
     expect(out).not.toContain('data-machine-state="not_in_use"');
+  });
+});
+
+describe("the card of a machine whose agents waited on CI (MCAP-6d)", () => {
+  it("calls none of them live", () => {
+    const map = mapWith([DOWN], "waiting");
+    const plain = buildLensModel(map);
+    const model = markStopped(plain, downSessionIds(map.machines, plain.sessions));
+    const on = model.sessions.filter((s) => s.host === "home");
+    const out = renderToStaticMarkup(createElement(AgentDetails, { model, selection: machineNodeSelection("ana@x.test", on)!, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW, machines: map.machines, me: "ana@x.test" } as never));
+    expect(out).toContain("2 · 0 live");
+    expect(out.match(/aria-label="Stopped"/g)).toHaveLength(2);
+  });
+});
+
+describe("a row of the group Not in use", () => {
+  const row = (marked: boolean, mayChange: boolean, state = "not_in_use") =>
+    renderToStaticMarkup(createElement(StateRow, { state: { ...OLD, marked, state }, nowMs: NOW, ownerName: "Ana", mayChange, onChanged: () => {} } as never));
+  it("has a button, or says why it has none", () => {
+    expect(row(true, true)).toContain('data-machine-use="again"');
+    expect(row(true, true)).not.toContain("Comes back when it works again.");
+    for (const out of [row(false, true), row(true, false)]) {
+      expect(out).not.toContain("data-machine-use");
+      expect(out).toContain("Comes back when it works again.");
+    }
+    expect(row(false, false, "resting")).not.toContain("Comes back");
   });
 });
 

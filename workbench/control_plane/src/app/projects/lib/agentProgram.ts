@@ -115,7 +115,9 @@ export const LIVE_WITHIN_MS = 2 * 60 * 60 * 1000;
  * no time trusts its state. The lens state will not do: SW-109 maps a quiet
  * orchestrator with a live lane to Waiting.
  */
-export function isLive(s: Pick<LensSession, "ownState" | "lastAt">, nowMs: number): boolean {
+export function isLive(s: Pick<LensSession, "ownState" | "lastAt" | "stopped">, nowMs: number): boolean {
+  // MCAP-6d: its machine is down, so a declared wait is no sign of life.
+  if (s.stopped) return false;
   if (s.ownState === "waiting" || s.ownState === "waiting_on_person") return true;
   if (s.ownState !== "working") return false;
   const at = Date.parse(s.lastAt ?? "");

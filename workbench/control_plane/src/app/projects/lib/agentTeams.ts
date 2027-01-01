@@ -17,7 +17,7 @@
  * (fence: `agentTeams.test.ts`). `layoutGraph` places the frames.
  */
 import { type LineKind, type RunRole, type Topology } from "./agentMap";
-import { type LensSession, LENS_STATES, countStates, lensWord } from "./agentLenses";
+import { type LensSession, LENS_STATES, STOPPED_WORD, countStates, lensWord } from "./agentLenses";
 
 /** The fold id of a team on the whole map. The card ids stay `s:<id>`. */
 export const teamNodeId = (headId: string): string => `t:${headId}`;
@@ -309,7 +309,7 @@ export function teamRollupParts(
     topologyChip(t),
     counts.you > 0 ? `${counts.you} ${counts.you === 1 ? "needs" : "need"} you` : "",
     ...(spread ?? [plural(t.members.length, "agent", "agents")]),
-    urgent ? lensWord(urgent).toLowerCase() : "",
+    urgent ? lensWord(urgent).toLowerCase() : counts.stopped ? STOPPED_WORD.toLowerCase() : "",
   ].filter(Boolean);
 }
 
