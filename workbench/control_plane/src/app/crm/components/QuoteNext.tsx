@@ -142,7 +142,7 @@ function NextDialog({ next, state, quote }: { next: NextStore; state: NextState;
         <p role="status" className={busy === "look" ? "text-xs text-muted-foreground" : "sr-only"}>
           {busy === "look" ? "Comparing the prices with today…" : null}
         </p>
-        {draft ? <Compare draft={draft} copy={copy} /> : null}
+        {draft ? <Compare draft={draft} copy={copy} taxed={Boolean(quote.tax?.total)} /> : null}
         <div className="flex flex-wrap items-center gap-2">
           {draft ? <Answers next={next} state={state} draft={draft} copy={copy} /> : null}
           {again ? (
@@ -183,7 +183,8 @@ function Answers({ next, state, draft, copy }: { next: NextStore; state: NextSta
   );
 }
 
-function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
+/** *taxed*: the open quote has a GST sum. */
+function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxed: boolean }) {
   const rows = differences(draft);
   const items = draft.old.lines.filter((l) => l.kind === "item").length;
   const same = items - rows.length;
@@ -200,7 +201,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}{draft.new.tax?.total ? ` The total with tax is ${withTax(draft.new)}.` : ""}</p>
+        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}{draft.new.tax?.total ? ` The total with tax is ${withTax(draft.new)}.` : taxed ? " The new one has no GST sum today." : ""}</p>
       ) : (
         <>
           <p className="text-xs text-foreground">
@@ -217,7 +218,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
             old={sumText(draft.old.subtotal, draft.old.currency) || NO_PRICE}
             now={sumText(draft.new.subtotal, draft.new.currency) || "Waits for a price"}
           />
-          {draft.old.tax?.total || draft.new.tax?.total ? <Sides label="Total with tax" old={withTax(draft.old)} now={withTax(draft.new)} /> : null}
+          {draft.old.tax?.total || draft.new.tax?.total ? <Sides label="Total with the GST of today" old={withTax(draft.old)} now={withTax(draft.new)} /> : null}
           {rows.some((r) => r.changed.includes("price")) ? (
             <p className="text-[11px] text-muted-foreground">An old price stays marked as old in the new quote. The customer does not see the mark.</p>
           ) : null}

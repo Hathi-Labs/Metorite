@@ -13,15 +13,16 @@
  * Fence: `recordQuotes.live.test.tsx`.
  */
 
+import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 
-import { NO_PRICE, SAVE_FOR_SUMS, sumText, TAX_LINE, TAX_ON, TAX_ON_HELP, taxLabel, taxWhy, type Quote } from "../lib/quotes";
+import { NO_PRICE, SAVE_AGAIN, SAVE_FOR_SUMS, sumText, TAX_LINE, TAX_ON, TAX_ON_HELP, taxLabel, taxWhy, type Quote } from "../lib/quotes";
 
-/** *tick*: the choice of the member on a draft. Absent: the quote does not change. */
+/** *tick*: the choice of the member on a draft. Absent: the quote does not change. *again*: save with no change. */
 export default function QuoteTotals({ quote, dirty = false, tick }: {
   quote: Quote;
   dirty?: boolean;
-  tick?: { off: boolean; set: (off: boolean) => void };
+  tick?: { off: boolean; set: (off: boolean) => void; again: () => void; saving: boolean };
 }) {
   const { tax, currency, subtotal, state } = quote;
   const taxed = tax !== undefined && tax.total !== null;
@@ -53,7 +54,13 @@ export default function QuoteTotals({ quote, dirty = false, tick }: {
           {why}
         </p>
       ) : null}
-      {tax && tick ? (
+      {/* Save is off on a form with no change, and only a save reads the GST settings of now. */}
+      {why && tick && tax?.reason === "no_seller" ? (
+        <Button variant="secondary" size="sm" disabled={tick.saving} onClick={tick.again}>
+          {SAVE_AGAIN}
+        </Button>
+      ) : null}
+      {tax && tick && currency === "INR" ? (
         <div className="pt-1">
           <label className="flex min-h-6 items-center gap-2 text-xs text-foreground">
             <Checkbox checked={!tick.off} onChange={(e) => tick.set(!e.target.checked)} aria-describedby="quote-tax-help" />

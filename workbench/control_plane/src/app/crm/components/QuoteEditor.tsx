@@ -267,6 +267,11 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
   };
 
   const save = () => void action.run({ write: store.save });
+  const again = () => {
+    save();
+    // A button that turns off drops the focus to the page. The live region of the mark says the result.
+    moveFocus(mark());
+  };
   const stored = new Map(saved.lines.map((l) => [l.id, l]));
   const full = draft.lines.length >= MAX_LINES;
   /** The products of the last search, because a pick gives an id and a name only. */
@@ -410,7 +415,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             </div>
           </section>
 
-          <QuoteTotals quote={saved} dirty={dirty} tick={{ off: draft.tax_off, set: store.setTaxOff }} />
+          <QuoteTotals quote={saved} dirty={dirty} tick={{ off: draft.tax_off, set: store.setTaxOff, again, saving: state.saving }} />
 
           <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
           <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
@@ -471,11 +476,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
           <div data-quote-home="" className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <Button
               disabled={!dirty || state.saving || state.download.running}
-              onClick={() => {
-                save();
-                // A button that turns off drops the focus to the page. The live region of the mark says the result.
-                moveFocus(mark());
-              }}
+              onClick={again}
             >
               Save quote
             </Button>
@@ -493,7 +494,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             ) : null}
           </div>
         )}
-        {conflict ? null : <DownloadWords store={store} state={state} dirty={dirty} />}
+        {conflict ? null : <DownloadWords store={store} state={state} dirty={dirty} again={again} />}
       </div>
     </>
   );

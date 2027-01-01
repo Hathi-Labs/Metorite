@@ -317,12 +317,28 @@ it("saves the same quote again after a change of the GST settings", async () => 
   script.push({ status: 409, body: { detail: { code: "quote_tax_changed", message: "The GST settings changed.", field: null } } });
   await press("Download");
   expect(text()).toContain("The GST settings changed.");
-  script.push({ status: 200, body: quote({ tax: { ...NO_TAX, reason: "no_seller" }, updated_at: "T2" }) });
+  script.push({ status: 200, body: quote({ tax: { ...TAXED, total: "3883.10" }, updated_at: "T2" }) });
   await press(SAVE_AGAIN);
   expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
-  expect(text()).toContain("GST is off in the company details.");
+  expect(text()).toContain("3,883.10");
   expect(text()).not.toContain("The GST settings changed.");
   expect(button(SAVE_AGAIN)).toBeUndefined();
+});
+
+it("works the GST out with one press, after an admin turned it on", async () => {
+  await openQuote(quote({ tax: { ...NO_TAX, reason: "no_seller" } }));
+  expect(button("Save quote")!.disabled).toBe(true);
+  script.push({ status: 200, body: quote({ tax: TAXED, updated_at: "T2" }) });
+  await press(SAVE_AGAIN);
+  expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
+  expect(text()).toMatch(/Total.*4,094\.76/);
+  expect(button(SAVE_AGAIN)).toBeUndefined();
+});
+
+it("has no tick on a quote that is not in INR", async () => {
+  await openQuote(quote({ currency: "USD", tax: { ...NO_TAX, reason: "other_currency" } }));
+  expect(text()).toContain("The GST works for a quote in INR only.");
+  expect(text()).not.toContain(TAX_ON);
 });
 
 it("offers no second save for a downloaded quote, and no tick", async () => {

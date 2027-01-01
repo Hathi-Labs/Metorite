@@ -165,7 +165,7 @@ export const FIELDS: Record<Group, FieldText[]> = {
     {
       name: "mode",
       label: "GST on quotes",
-      help: "Each quote then prints the GSTIN that sells. It prints the place of supply when each product has an HSN code of goods and the addresses settle the place. A quote in INR works out the GST when it has all that the tax needs. Else it says \"Tax as applicable\". A new download of an old quote also follows this choice.",
+      help: "Each quote then prints the GSTIN that sells. It prints the place of supply when each product has an HSN code of goods and the addresses settle the place. A quote in INR works out the GST when it has all that the tax needs. Else it says \"Tax as applicable\". A quote that has a GST sum keeps it. After a change here, its next download asks for a save or for the next version.",
     },
     { name: "seller_gstin", label: "GSTIN that sells", help: "The address of this GSTIN prints at the top of a quote." },
   ],

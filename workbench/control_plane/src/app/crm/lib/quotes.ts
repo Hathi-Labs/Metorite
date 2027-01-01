@@ -298,7 +298,7 @@ type Words = { why: string; act: string };
 const REASON_WORDS: Record<Exclude<TaxReason, "no_place">, Words> = {
   off: { why: "The GST is turned off on this quote.", act: "" },
   other_currency: { why: "The GST works for a quote in INR only.", act: "" },
-  no_seller: { why: "GST is off in the company details.", act: "An admin turns it on there." },
+  no_seller: { why: "At the last save, the company details gave no GSTIN for the GST.", act: "An admin checks the GST there. Then save the quote again." },
   needs_price: { why: "A product has no price, so there is no GST yet.", act: "" },
   union_territory: { why: "This sale is inside one union territory. Its tax is not ready yet.", act: "" },
   no_rate: { why: "A product has no GST rate.", act: `Set it in Products. ${TAKE_TODAY}` },

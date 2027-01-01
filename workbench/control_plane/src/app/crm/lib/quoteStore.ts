@@ -462,6 +462,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     return `${line.key}.${part ?? "line"}`;
   };
 
+  /** A form that showed no tick holds no choice, so the stored one stays. Else a later save turns the GST on again. */
+  const taxOff = (now: QuoteDraft, quote: Quote) => (state.saved?.tax ? now.tax_off : draftOf(quote).tax_off);
+
   /**
    * The save of *sent* is in the gateway as *quote*. Words that came during the save stay. True:
    * a product line lost its stored price, because an Undo put it back after that save went out.
@@ -476,6 +479,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
         ? clean
         : {
             ...now,
+            tax_off: taxOff(now, quote),
             lines: now.lines.map((l) => {
               const is = stored.get(l.key);
               // The gateway refuses the id of a line that it dropped. Such a line goes in as a new one.
@@ -742,7 +746,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       const kept = new Map(conflict.current.lines.map((l) => [l.id, l]));
       // The gateway refuses the id of a line that they removed. It goes in as a new line.
       const lines = draft.lines.map((l) => (l.id !== null && !kept.has(l.id) ? { ...l, id: null, today: false } : l));
-      set({ saved: conflict.current, draft: { ...draft, lines }, conflict: null });
+      set({ saved: conflict.current, draft: { ...draft, tax_off: taxOff(draft, conflict.current), lines }, conflict: null });
       await save();
     },
     takeTheirs: () => {

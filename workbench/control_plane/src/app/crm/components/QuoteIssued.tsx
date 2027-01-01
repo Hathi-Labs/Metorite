@@ -59,7 +59,7 @@ export function DownloadButton({ store, state }: { store: QuoteStore; state: Quo
 }
 
 /** What a download does, or why there is no file. */
-export function DownloadWords({ store, state, dirty }: { store: QuoteStore; state: QuoteFormState; dirty: boolean }) {
+export function DownloadWords({ store, state, dirty, again }: { store: QuoteStore; state: QuoteFormState; dirty: boolean; again?: () => void }) {
   const { running, words, mend } = state.download;
   const why = words === SAVE_FIRST && !dirty ? "" : words;
   return (
@@ -84,8 +84,8 @@ export function DownloadWords({ store, state, dirty }: { store: QuoteStore; stat
         </Button>
       ) : null}
       {/* Save is off on a form with no change, so the mend has its own button. The mark beside Save says a failure. */}
-      {why && mend === "save" && !dirty ? (
-        <Button variant="secondary" size="sm" className="mt-1" disabled={state.saving} onClick={() => void store.save().catch(() => {})}>
+      {why && mend === "save" && !dirty && again ? (
+        <Button variant="secondary" size="sm" className="mt-1" disabled={state.saving} onClick={again}>
           {SAVE_AGAIN}
         </Button>
       ) : null}
