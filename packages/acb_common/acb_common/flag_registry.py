@@ -3807,6 +3807,8 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
     # the topic `studio-app`, from its own env file. A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    # CONN-3 (task 7440): with API_CONNECTIONS_ORGS too, it opens the reads of
+    # an "Add API" connection (`studio_flags.api_reads_on`).
     studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where

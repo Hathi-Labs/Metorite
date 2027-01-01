@@ -472,7 +472,16 @@ account, so another server with the same name gets no call. The member needs
 ``needs_connection``, and each other closed read is 403
 ``connection_not_open``. Each answer has one plain sentence of
 ``connection_read.py``, and none is an empty list. In such an org, with the query marker
-``connection=1`` the door runs an ``mcp:`` action and no other.
+``connection=1`` the door runs an ``mcp:`` action and no other, but for the next paragraph.
+
+**The read of an "Add API" connection (CONN-3, task 7440).** With
+``API_CONNECTIONS_ORGS`` too, the same path reads ``integration:<name>.<op>``
+of the connection ``api:<name>`` (:func:`_run_api_read`). The checks, the
+approval and the pin are those of CONN-1. ``api_connections.read_for`` is the
+one seam that calls the API. A viewer needs the grant of that seam, so today
+only a member with ``integrations:manage`` reads. A refusal shows a fixed
+sentence and never the words of the API. Each code of a failed read starts
+with ``api_``. An id that a tool of a workflow holds means that tool.
 
 **The write of a workflow node (B2c-2d).** :func:`run_workflow_write` is the
 one internal path, and the HTTP route does not reach it. A workflow node of
@@ -575,6 +584,7 @@ from acb_common.studio_fields import (
     title_key_of,
 )
 from acb_common.studio_flags import (
+    api_reads_on,
     app_roles_on,
     chat_render_on,
     connection_gate_on,
@@ -852,6 +862,8 @@ def _refusal_words(out: Any) -> str:
         found = parse_uses(str(out.uses or ""))
         if found is not None and found.source == "mcp":
             return connection_read.closed_text(out.live_note, found.server, found.tool)
+        if found is not None and found.connection is not None:
+            return connection_read.closed_text(out.live_note, found.connection, found.op)
     if out.refusal == SOURCE_NOT_OPEN and out.live_note == mcp_tools.LIVE_TOOL_CHANGED:
         ref = parse_uses(str(out.uses or ""))
         if ref is not None and ref.source == "mcp":
@@ -1343,7 +1355,8 @@ def _bad_set(ref: UsesRef, value: Any) -> bool:
     sets nothing, so it passes on each verb."""
     if value is None or value == {}:
         return False
-    return not isinstance(value, dict) or str(ref.op) not in SET_VERBS
+    # CONN-3: the operation of an API is a read, whatever its name says.
+    return not isinstance(value, dict) or str(ref.op) not in SET_VERBS or ref.api is not None
 
 
 def _merge_set(data: Any, values: dict[str, Any] | None) -> tuple[Any, list[str]]:
@@ -1434,6 +1447,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     CONN-1: with *connection*, the switch of ``STUDIO_CONNECTION_READS_ORGS``,
     a class A tool runs for a *direct* call that is no *preview*, for a viewer
     too. ``mcp_tools.call_read_tool`` takes the true class from a fresh list.
+    CONN-3: the same holds for a read of an "Add API" connection, and
+    ``api_connections.read_for`` takes its class from the template.
     A render of a record (D13c, ``object:<name>.render``) runs only with
     *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
     :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
@@ -1447,8 +1462,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
         return NOT_IN_CATALOG
     if cls == "X":
         return CLASS_X
-    if ref.source == "mcp":
-        if live and preview and cls == "A" and not viewer:
+    if ref.source == "mcp" or (connection and ref.connection is not None):
+        if live and preview and cls == "A" and not viewer and ref.source == "mcp":
             return None
         if connection and direct and cls == "A" and not preview:
             return None
@@ -5309,14 +5324,19 @@ async def _held_live_read(db: Any, member: str, package: _App, ref: UsesRef, out
     return True
 
 
+#: The providers of a connection of the company. No member holds an account.
+_COMPANY_ONLY = ("mcp:", "api:")
+
+
 def _no_mcp_member(met: Any) -> _resolve.Met:
     """*met* with no member row of an MCP server, because I9 opens no member
-    account for one. So an ``mcp:`` need with ``as: member`` is never met."""
+    account for one. So an ``mcp:`` need with ``as: member`` is never met.
+    CONN-3: an "Add API" connection (``api:``) has no member account either."""
     rows = met.member
     if isinstance(rows, Mapping):
-        rows = {k: v for k, v in rows.items() if not str(k).startswith("mcp:")}
+        rows = {k: v for k, v in rows.items() if not str(k).startswith(_COMPANY_ONLY)}
     else:
-        rows = frozenset(n for n in rows if not str(n).startswith("mcp:"))
+        rows = frozenset(n for n in rows if not str(n).startswith(_COMPANY_ONLY))
     return _resolve.Met(org=met.org, member=rows)
 
 
@@ -5462,6 +5482,66 @@ async def _run_live(request: Request, user: UserContext, pid: str, action: str,
     await _run_live_read(org, member, ref, raw, out, user.has_permission)
 
 
+def _api_open(ref: UsesRef, org: str | None) -> bool:
+    """CONN-3. True when *ref* reads an "Add API" connection for *org*: both
+    flags hold the org, and no tool of a workflow has the same id. The flags
+    come first, so a dark org reads no registry. A name that a tool holds means
+    the tool, so a clash closes the read of the API."""
+    return (ref.api is not None and api_reads_on(org)
+            and not actions.is_workflow_tool(f"integration:{ref.api}.{ref.op}"))
+
+
+async def _run_api_read(user: UserContext, ref: UsesRef, raw: bytes, out: _Outcome,
+                        pin: mcp_tools.ReadPin) -> None:
+    """The read of one operation of an "Add API" connection for a published app
+    (CONN-3). It is the sibling of :func:`_run_live_read`.
+
+    The caller holds no session. ``api_connections.read_for`` is the ONE seam:
+    it checks the grant, the class, the limits, the arguments, the *pin* and the
+    host, and it sends the request. This function copies no step of it. Each
+    refusal goes through the closed table of ``connection_read.api_refusal``,
+    because the detail of one can hold the words of the API."""
+    from gateway.routes import api_connections
+
+    args = _live_args(raw)
+    if args is None:
+        out.fail = _bad_read_args()
+        return
+    provider = str(ref.connection)
+    try:
+        read = await api_connections.read_for(
+            user, str(ref.api), api_connections.chat_body(ref.op, args, False), pin=pin)
+    except HTTPException as refused:
+        out.live_note = connection_read.api_note(refused.detail)
+        if out.live_note == connection_read.ACCOUNT_CHANGED:
+            # The approved account went away between the check and the request.
+            _account_unmet(out, provider, changed=True)
+            return
+        said = connection_read.api_refusal(
+            refused.detail, ref.api, ref.op, (refused.headers or {}).get("Retry-After"))
+        if said.code == connection_read.CONNECTION_NOT_OPEN:
+            out.refusal = said.code
+        elif said.code == connection_read.API_BAD_ARGS:
+            out.fail = _bad_read_args()
+        else:
+            out.fail = _Fail("refused" if said.status in (409, 429) else "failed", said.code,
+                             HTTPException(
+                status_code=said.status, detail={"code": said.code, "message": said.text},
+                headers=(None if said.retry_after is None
+                         else {"Retry-After": str(said.retry_after)})))
+        return
+    out.live_note, out.cls = "called", "A"
+    out.live_result = {
+        "result": read["data"], "truncated": False,
+        "live_from": {"server": provider, "fetched_at": datetime.now(UTC).isoformat()}}
+
+
+def _bad_read_args() -> _Fail:
+    """The 422 of arguments that the seam of an API refused (CONN-3)."""
+    return _Fail("refused", BAD_ARGS, HTTPException(status_code=422, detail={
+        "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": None}))
+
+
 def _account_unmet(out: _Outcome, provider: str, *, changed: bool) -> None:
     """CONN-1. The 409 of an org account that no admin approved for this
     version, or that is not the approved one now (*changed*)."""
@@ -5483,10 +5563,11 @@ async def _held_connection_read(db: Any, member: str, package: _App, ref: UsesRe
     the live version (:func:`_owner_install`). Each other need of the manifest
     must be met too. The pin goes to the read, which finds the server by name
     and compares the account."""
-    if ref.source != "mcp" or out.uses != uses or not connection_reads_on(org):
+    provider = ref.connection
+    if (provider is None or out.uses != uses or not connection_reads_on(org)
+            or (ref.source != "mcp" and not _api_open(ref, org))):
         out.refusal = SOURCE_NOT_OPEN
         return None
-    provider = f"mcp:{ref.server}"
     names = _resolve.connection_names(package.manifest)
     if not names or provider not in names:
         out.refusal = connection_read.CONNECTION_NOT_OPEN
@@ -5526,7 +5607,8 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
 
     The class is not taken from the catalog. The catalog keeps a list for days,
     so its class can be old, and the read refuses a tool that is not class A in
-    a fresh list. So the audit row of a refused read holds no class."""
+    a fresh list. So the audit row of a refused read holds no class. CONN-3: a
+    read of an "Add API" connection takes the same path to its own seam."""
     member, org = str(user.email), str(user.organization_id or "")
     first_uses = out.uses
     ref = parse_uses(str(out.uses or ""))
@@ -5552,8 +5634,12 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
             if out.refusal is not None or ref is None:
                 return
             pin = await _held_connection_read(db, member, package, ref, out, first_uses, org)
-    if pin is not None:
+    if pin is None:
+        return
+    if ref.source == "mcp":
         await _run_live_read(org, member, ref, raw, out, user.has_permission, pin)
+    else:
+        await _run_api_read(user, ref, raw, out, pin)
 
 
 async def _run_viewer_write(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
@@ -6977,7 +7063,7 @@ async def _connection_call(request: Request, user: UserContext, pid: str, action
                 and connection_read.asks_connection(request.query_params)):
             _account_unmet(out, unmet.provider, changed=False)
         return False
-    if ref.source != "mcp":
+    if ref.source != "mcp" and not _api_open(ref, user.organization_id):
         other = connection_read.asks_connection(request.query_params)
         if other:
             out.refusal = out.refusal or SOURCE_NOT_OPEN
