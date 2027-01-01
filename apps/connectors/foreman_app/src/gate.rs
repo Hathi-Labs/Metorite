@@ -8,8 +8,30 @@ pub enum Go {
     Here,
     /// A web page: the default browser opens it.
     Browser,
+    /// A button of the page asks for one act. The page decides nothing.
+    Ask(Ask),
     /// All else: nothing happens.
     No,
+}
+
+/// The closed list of the asks (metorite_forge.md §22.3). An ask holds no parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Folder,
+    FolderRemove,
+    Resume,
+    Service,
+}
+
+/// The whole address is compared, so no word of the page goes any further.
+fn ask(to: &Url) -> Option<Ask> {
+    match to.as_str() {
+        "foreman-ask:folder" => Some(Ask::Folder),
+        "foreman-ask:folder-remove" => Some(Ask::FolderRemove),
+        "foreman-ask:resume" => Some(Ask::Resume),
+        "foreman-ask:service" => Some(Ask::Service),
+        _ => None,
+    }
 }
 
 /// `home` is the address that the engine gave.
@@ -20,7 +42,7 @@ pub fn gate(home: &Url, to: &Url) -> Go {
     if to.scheme() == "https" && to.username().is_empty() && to.password().is_none() {
         return Go::Browser;
     }
-    Go::No
+    ask(to).map_or(Go::No, Go::Ask)
 }
 
 /// The engine is on this machine, always.
@@ -44,6 +66,20 @@ mod tests {
         for bad in [
             "http://127.0.0.1:47822/", "http://localhost:47821/", "http://example.com/", "https://a:b@example.com/", "file:///C:/x.html",
             "data:text/html,x", "javascript:1", "ms-settings:x", "tauri://localhost/", "http://tauri.localhost/", "about:blank",
+        ] {
+            assert_eq!(gate(&home, &u(bad)), Go::No, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_ask_is_one_whole_word_of_the_list() {
+        let home = u("http://127.0.0.1:47821/");
+        for (word, it) in [("folder", Ask::Folder), ("folder-remove", Ask::FolderRemove), ("resume", Ask::Resume), ("service", Ask::Service)] {
+            assert_eq!(gate(&home, &u(&format!("foreman-ask:{word}"))), Go::Ask(it));
+        }
+        for bad in [
+            "foreman-ask:", "foreman-ask:folders", "foreman-ask:Folder", "foreman-ask:folder?C:/x", "foreman-ask:folder#x", "foreman-ask:folder/", "foreman-ask://folder",
+            "foreman-ask:folder%20", "foreman-ask:connect", "foreman-asks:folder", "http://foreman-ask/folder",
         ] {
             assert_eq!(gate(&home, &u(bad)), Go::No, "{bad}");
         }

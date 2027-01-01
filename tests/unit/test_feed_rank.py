@@ -68,6 +68,9 @@ class TestTheTable:
             # CRM-FORMS S8: a form record, between `notification` and
             # `needs_reply` as in KIND_ORDER.
             "form_record": 49,
+            # WN-6: an invite to link WhatsApp, between `form_record` and
+            # `needs_reply` as in KIND_ORDER.
+            "whatsapp_invite": 48,
             "needs_reply": 47, "agent_asks": 43, "agent_ask_expired": 41, "decision": 43,
             "agent_questions": 43, "promise_due": 42,
             # IDLE-6d: the idle work of the machines, below `agent_questions`.

@@ -4,6 +4,7 @@
 //! command here and no capability, and each address goes through `gate`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod asks;
 mod engine;
 mod gate;
 
@@ -11,7 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use engine::{Engine, Said, Tray};
+use asks::{asked, Asks};
+use engine::{Engine, Place, Said, Tray};
 use gate::{gate, is_engine, Go};
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use tauri::image::Image;
@@ -27,6 +29,9 @@ const TRAY: &str = "tray";
 
 struct App {
     engine: Engine,
+    /// Where the engine is. None until the start found it.
+    place: Mutex<Option<Place>>,
+    asks: Asks,
     pause: MenuItem<Wry>,
     paused: AtomicBool,
     /// The person chose Quit, and the engine did not yet say that no new agent starts.
@@ -87,15 +92,20 @@ fn window(app: &AppHandle, address: &str) {
         let _ = w.navigate(home);
         return;
     }
-    let (a, b) = (home.clone(), home.clone());
+    let (a, b, me) = (home.clone(), home.clone(), app.clone());
     let mut w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(home))
         .title("Foreman")
         .inner_size(1080.0, 720.0)
         .min_inner_size(390.0, 480.0)
+        .user_agent("MetoriteForeman") // The page shows its buttons only here. This name gives no right.
         .on_navigation(move |to| match gate(&a, to) {
             Go::Here => true,
             Go::Browser => {
                 browser(to);
+                false
+            }
+            Go::Ask(what) => {
+                asked(&me, what);
                 false
             }
             Go::No => false,
@@ -221,7 +231,7 @@ fn show(app: &AppHandle, tray: Tray, line: &str) {
 }
 
 /// Keep one engine child. When it ends and nobody chose Quit, start it again, each time a little later.
-fn follow(app: AppHandle, place: engine::Place) {
+fn follow(app: AppHandle, place: Place) {
     let mut wait = 1;
     loop {
         let s = app.state::<App>();
@@ -251,6 +261,7 @@ fn follow(app: AppHandle, place: engine::Place) {
 fn main() {
     // A start at sign-in shows no window.
     let hidden = std::env::args().any(|a| a == "--tray");
+    let _ = std::env::set_current_dir(engine::outside());
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|a| a == "--tray") {
@@ -265,6 +276,8 @@ fn main() {
             let menu = Menu::with_items(app, &[&first, &pause, &PredefinedMenuItem::separator(app)?, &last])?;
             app.manage(App {
                 engine: Engine::default(),
+                place: Mutex::new(None),
+                asks: Asks::default(),
                 pause,
                 paused: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
@@ -301,6 +314,7 @@ fn main() {
             let handle = app.handle().clone();
             match engine::place(&dir, |k| std::env::var(k).ok()) {
                 Ok(p) => {
+                    *handle.state::<App>().place.lock().unwrap() = Some(p.clone());
                     std::thread::spawn(move || follow(handle, p));
                 }
                 Err(why) => {

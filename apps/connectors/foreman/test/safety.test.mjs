@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findUnsafeArg, scrubEnv, requireAllowed, requirePlainValue } from '../src/safety.mjs';
 import { ADAPTERS, sampleArgv, loadCustom, expand } from '../src/adapters.mjs';
-import { sandbox } from './helpers.mjs';
+import { ROUTES } from '../src/connection.mjs';
+import { filesBelow, sandbox } from './helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..');
@@ -160,12 +161,37 @@ test('rule 6: guard.mjs holds no network call, only the name of a header', () =>
 
 test('rule 6: the one call goes to a fixed address, with no redirect and with a time limit', () => {
   const text = fs.readFileSync(path.join(src, 'src', NETWORK_FILE), 'utf8');
-  // FORGE-W12 (named exception): the one read of the Machines view is a GET. The method is a fixed word of the route `map`, never from input.
-  assert.match(text, /fetch\(metoriteUrl\(route\), \{ method: route === 'map' \? 'GET' : 'POST', redirect: 'manual', .*signal: AbortSignal\.timeout\(TIMEOUT_MS\) \}\)/);
-  // The route is one of three fixed words (FORGE-7, FORGE-W12): never an address from input.
+  // Only the two calls of an agent are a POST. The map (FORGE-W12) and the files of an update (APP-4c) are a GET. The method comes from the route, never from input.
+  assert.match(text, /fetch\(metoriteUrl\(route\), \{ method: route === 'mcp' \|\| route === 'sync' \? 'POST' : 'GET', redirect: 'manual', headers, body, signal \}\)/);
+  assert.match(text, /async function send\(route, token, headers, body, signal = AbortSignal\.timeout\(TIMEOUT_MS\)\) \{/);
+  // §22.5 U14: a token goes only to a route that is no update, and the one reader of an update has none and its own limits.
+  assert.equal(text.match(/Authorization/g)?.length, 1);
+  assert.match(text, /if \(!Object\.hasOwn\(UPDATE_LIMITS, route\)\) headers = \{ \.\.\.headers, Authorization: `Bearer \$\{token\}` \};/);
+  assert.match(text, /export async function readUpdate\(route, end, most = Infinity\) \{\r?\n  const \{ ms, bytes \} = UPDATE_LIMITS\[route\];/);
+  assert.equal(text.match(/send\(route, null, \{\}, undefined, c\.signal\)/g)?.length, 1);
+  assert.match(text, /setTimeout\(stop, ms\)/);
+  // Each other route is one of three fixed words (FORGE-7, FORGE-W12): never an address from input.
   assert.deepEqual([...text.matchAll(/send\('([a-z]+)'/g)].map((m) => m[1]).sort(), ['map', 'mcp', 'sync']);
   const conn = fs.readFileSync(path.join(src, 'src', 'connection.mjs'), 'utf8');
-  assert.match(conn, /export const ROUTES = Object\.freeze\(\{ mcp: '\/mcp', sync: '\/foreman\/sync', map: '\/foreman\/map' \}\);/);
+  assert.match(conn, /export const ROUTES = Object\.freeze\(\{/);
+  assert.deepEqual({ ...ROUTES }, { mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map', updatefile: '/foreman/update', updatesig: '/foreman/update.sig', updateengine: '/foreman/update/engine', updateapp: '/foreman/update/app-win32-x64' });
+});
+
+test('rule 6: the keys of an update come only from keys.mjs, and one file alone starts a look', () => {
+  const all = filesBelow(path.join(src, 'src')).filter((f) => f.endsWith('.mjs')).map((f) => [f, fs.readFileSync(path.join(src, 'src', f), 'utf8')]);
+  const who = (/** @type {RegExp} */ re) => all.filter(([, t]) => re.test(t)).map(([f]) => f).sort();
+  assert.deepEqual(who(/UPDATE_KEYS\b/), ['selfupdate/get.mjs', 'selfupdate/keys.mjs']);
+  assert.deepEqual(who(/readUpdate\(/), ['metorite.mjs', 'selfupdate/get.mjs']);
+  assert.deepEqual(who(/getUpdate\(|newLook\(/), ['selfupdate/get.mjs']);
+  assert.deepEqual(who(/watchUpdate\(/), ['selfupdate/get.mjs', 'watch.mjs']);
+});
+
+test('Node 20.0: no read of a folder uses `recursive`, because that version ignores it', () => {
+  const deep = /(readdir|opendir)\w*\([^;]*?\brecursive\b/;
+  for (const t of ['fs.readdirSync(dir, { recursive: true })', "await readdir(d, {\n  withFileTypes: true, recursive: true })", 'fs.opendirSync(d, { recursive: true })']) assert.match(t, deep);
+  const all = ['foreman.mjs', ...filesBelow(path.join(src, 'src')).filter((f) => f.endsWith('.mjs')).map((f) => `src/${f}`)];
+  assert.ok(all.includes('src/selfupdate/get.mjs'));
+  for (const f of all) assert.doesNotMatch(fs.readFileSync(path.join(src, f), 'utf8'), deep, f);
 });
 
 test('rule 6: the sync loop and the process facts (FORGE-7) import no network module', () => {

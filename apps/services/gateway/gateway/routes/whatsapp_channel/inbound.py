@@ -81,6 +81,14 @@ REPLY_UNKNOWN = (
     branded("Hi, this is Metorite. To chat with your workspace, open My Profile in "
     "Metorite and select Chat on WhatsApp.")
 )
+NO_CURRENT = "no_current_link"
+#: The kinds that a phone gets once in :data:`UNREAD_QUIET_S`, also for an album.
+_ONE_NOTICE = ("unread", NO_CURRENT)
+#: It names no org, because the phone may belong to several.
+REPLY_NO_CURRENT = (
+    branded("Hi, this is Metorite. This phone has no active workspace now. To chat here, open "
+    "My Profile in Metorite and link this phone again.")
+)
 REPLY_FAILED = (
     branded("That link code did not work. Open My Profile in Metorite and get a new link.")
 )
@@ -610,7 +618,9 @@ async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> 
             raise failed
         reply = None if yes else Reply(wa_id, REPLY_STOP, "stop", wamid)
     else:
-        if current is None or not flags.org_allowed(str(current["organization_id"])):
+        if current is None:  # the answer of a STOP names START, so say what works
+            return Reply(wa_id, REPLY_NO_CURRENT, NO_CURRENT)
+        if not flags.org_allowed(str(current["organization_id"])):
             _log.info("whatsapp_channel.start_closed", phone_hint=wa_id[-4:])
             return None
         org, email = str(current["organization_id"]), str(current["member_email"])
@@ -689,6 +699,10 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     word = _consent_word(mtype, msg)
     if word is not None:
         return await _handle_consent(word, links, wa_id, msg)
+    if bot_run.current_link(links) is None:
+        # The member removed the current link, and a link of another org stays
+        # (WN-2). Silence would look like a fault, so the reply says what to do.
+        return Reply(wa_id, REPLY_NO_CURRENT, NO_CURRENT)
     # A linked phone (WAC-3). A text is recorded and runs after the 200, and
     # so is a tap on a button or a list row (WAC-10a), as its title. A photo or
     # a document is recorded too, in an org with files (FILES-5a). Each other
@@ -872,7 +886,7 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
                      error_class=type(exc).__name__)
         return
     for reply in replies:
-        if reply.kind == "unread" and not _unread_due(reply.to):
+        if reply.kind in _ONE_NOTICE and not _unread_due(reply.to):
             continue
         if reply.wamid and not _consent_due(reply.wamid):
             continue
@@ -881,7 +895,7 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
             _log.info("whatsapp_channel.bot.reply_sent", kind=reply.kind,
                       phone_hint=reply.to[-4:])
         except Exception as exc:
-            if reply.kind == "unread":
+            if reply.kind in _ONE_NOTICE:
                 _UNREAD_SENT.pop(reply.to, None)
             if reply.wamid:
                 _CONSENT_SENT.pop(reply.wamid, None)

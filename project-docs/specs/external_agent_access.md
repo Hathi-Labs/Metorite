@@ -2721,6 +2721,8 @@ Each run gets its own savepoint in every step, so one failure does not undo the 
 
 **The two actions.** Both are member writes on a run that the member can see, with the rule of Release. An agent caller gets 403. Neither changes the task.
 
+**READY-4 (task 7333).** While `FORGE_READY_ORGS` holds the organization, Resume starts a new agent on a ready machine, or it says why not. `metorite_forge.md` §21.12 owns that rule. The text below is the rule with the flag off.
+
 **Which one to press (supervisor's decision, fix round).** Resume asks the SAME agent client to continue, and the run keeps the task, because Resume renews the lease. Close the run frees the task for anyone. The tooltip of each button says this, and so does the line under the stalled heading.
 
 1. **Resume** (stalled rows): `POST /projects/agent-runs/{run_id}/resume`, with an `idempotency_key`. It writes ONE member `prompt` with a fixed server text, through `_write_activity`, the one write path of an activity. The run then reads `needs_agent` `answered`. So `list_agent_runs` with `needs_agent=true` lists it, and `my_work` offers it as `run_answered` to the connection that owns it. The prompt also renews the lease.

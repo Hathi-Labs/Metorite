@@ -40,6 +40,10 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``GET /foreman/map`` — the read of the Foreman screen (FORGE-W12a),
   :mod:`agent_edge.foreman_map_door`. A ``box:runner`` token is the bearer.
   It answers 404 while a flag of the map or of the machines is off.
+* ``GET /foreman/update``, ``/foreman/update.sig``, ``/foreman/update/engine``
+  and ``/foreman/update/app-win32-x64`` — the update files of the Foreman
+  (APP-4b), :mod:`agent_edge.foreman_update`. Public, GET only, and each
+  answers 404 while ``FOREMAN_UPDATE_ON`` is off.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -74,6 +78,7 @@ from agent_edge import (
     file_upload,
     foreman_door,
     foreman_map_door,
+    foreman_update,
     mcp,
     metadata,
     studio_app_download,
@@ -210,6 +215,12 @@ def create_app() -> FastAPI:
     # FORGE-W12a: the read of the Foreman screen, the map and the machines.
     # Fences: tests/unit/test_foreman_map_door.py and its R8 half.
     app.add_api_route(foreman_map_door.PATH, foreman_map_door.read, methods=["GET"])
+    # APP-4b: the update files of the Foreman. Public, GET only, four fixed
+    # files of one folder. Fence: tests/unit/test_foreman_update_door.py.
+    app.add_api_route(foreman_update.MANIFEST_PATH, foreman_update.manifest, methods=["GET"])
+    app.add_api_route(foreman_update.SIGNATURE_PATH, foreman_update.signature, methods=["GET"])
+    app.add_api_route(foreman_update.ENGINE_PATH, foreman_update.engine, methods=["GET"])
+    app.add_api_route(foreman_update.APP_WINDOWS_PATH, foreman_update.app_windows, methods=["GET"])
     return app
 
 

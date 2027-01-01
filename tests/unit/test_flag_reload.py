@@ -399,6 +399,8 @@ _READERS = {
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
     "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
+    "REACH_PAUSE_ORGS": ("gateway.reach.flags", "pause_allowed"),
+    "REACH_SETTINGS_ORGS": ("gateway.reach.flags", "settings_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),
@@ -466,6 +468,8 @@ _READERS = {
         "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
     "WHATSAPP_REAUTH_ORGS": ("gateway.routes.whatsapp.reauth", "reauth_enabled"),
+    "WHATSAPP_TEAM_INVITE_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "team_invite_on"),
     "WORKFLOW_HTTP_ALLOWLIST_ORGS": ("gateway.routes.workflows.core", "http_allowlist_on"),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),

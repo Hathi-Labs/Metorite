@@ -5,6 +5,10 @@ flag too. Each door of the edge that serves a topic reads through here: the
 resources, the tool ``read_playbook`` and the playbook prompts. To a refused
 organization a gated topic does not exist, and the index does not name it.
 
+CONN-1 (task 7421): one PART of the topic ``studio-app`` needs a flag too, the
+part "Read from a connected server". The topic stays, and the part is absent
+while ``connection_reads_on`` refuses the organization.
+
 The caller checks ``playbook_orgs`` for the door itself. The organization comes
 from the token row, never from request input.
 
@@ -17,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from acb_auth import agent_oauth
+from acb_common.studio_flags import connection_reads_on
 from acb_playbook import Topic, load_all
 from acb_playbook.kit_zip import STUDIO_APP_TOPIC, with_zip_push
 
@@ -40,7 +45,7 @@ def topics(organization_id: object) -> list[Topic]:
     """Every topic that the organization sees. The index loses the line of each
     topic that it does not see. STU-CAP-2 slice B1: the topic ``studio-app``
     names the zip push and the zip pull only for ``studio_large_push_allowed``."""
-    found = load_all()
+    found = load_all(connections=connection_reads_on(organization_id))
     hidden = {t.slug for t in found if not is_open(t.slug, organization_id)}
     marks = tuple(f"- `{slug}`" for slug in hidden)
     out = []

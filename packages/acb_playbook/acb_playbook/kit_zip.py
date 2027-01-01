@@ -91,9 +91,9 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
-def _body(path: Path) -> str:
+def _body(path: Path, *, connections: bool = False) -> str:
     """A topic file without its playbook header block."""
-    return parse_topic(_text(path)).body.rstrip() + "\n"
+    return parse_topic(_text(path), connections=connections).body.rstrip() + "\n"
 
 
 def kit_version() -> int:
@@ -544,10 +544,11 @@ def with_zip_push(body: str) -> str:
 
 
 def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False,
-                     large_push: bool = False) -> str:
+                     connections: bool = False, large_push: bool = False) -> str:
     """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker.
-    *large_push* is ``studio_large_push_allowed`` of the org (:func:`with_zip_push`)."""
-    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")
+    *connections* adds the part "Read from a connected server" (CONN-1). *large_push* is
+    ``studio_large_push_allowed`` of the org (:func:`with_zip_push`)."""
+    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md", connections=connections)
     if large_push:
         body = with_zip_push(body)
     if body.count(LIBRARIES_MARKER) != 1:
@@ -634,7 +635,7 @@ def studio_stamp(code_first: bool, *, maps: bool = False, maps_route: bool = Fal
 
 def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool = False,
                        maps_route: bool = False, maps_place: bool = False,
-                       large_push: bool = False) -> dict[str, bytes]:
+                       connections: bool = False, large_push: bool = False) -> dict[str, bytes]:
     """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
 
     *live* replaces the live manifest schema, for a test only. *code_first* is
@@ -646,13 +647,17 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
     ``package.json`` and the examples hold the map parts too. Off, those files name no map. *maps_place* is
     ``place_on`` of the org (MAPS-3b). It needs the maps and not the routes, and it adds the place rule.
     *large_push* puts the zip push in ``AGENTS.md`` (STU-CAP-2 slice B1).
+
+    *connections* is ``studio_flags.connection_reads_on`` of the same org (CONN-1). Off, no file of the kit
+    names the read of a connected server.
     """
     maps = bool(code_first and maps)
     maps_route = bool(maps and maps_route)
     maps_place = bool(maps and maps_place)
     imports = screen_imports()
     text: dict[str, str] = {
-        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place, large_push=large_push),
+        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place, connections=connections,
+                                      large_push=large_push),
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
@@ -675,7 +680,8 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 
 
 def build_studio_kit_zip(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                         maps_route: bool = False, maps_place: bool = False, large_push: bool = False) -> bytes:
+                         maps_route: bool = False, maps_place: bool = False,
+                         connections: bool = False, large_push: bool = False) -> bytes:
     """The zip of the Studio app kit, with the stamp of the facts of the org. Deterministic: fixed times, sorted entries."""
     return zip_files(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place,
-                                        large_push=large_push))
+                                        connections=connections, large_push=large_push))

@@ -267,6 +267,21 @@ def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
                        ttl=INTERRUPT_TTL_S, renotify=True)
 
 
+def build_batch(*, items: int, org_name: str, org_id: str | None) -> PushMessage:
+    """The one push after a pause (NDG-6, ``proactive_reach.md`` §19.4). It
+    holds a count and the org, so a hidden push is the same push. A tap opens My
+    Day of that org, and not a chat (D276)."""
+    org = (org_name or "").strip() or branded("Metorite")
+    url = f"{MY_DAY_URL}?org={quote(str(org_id), safe='')}" if org_id else MY_DAY_URL
+    if items <= 0:  # only a morning summary waited
+        title = "Your day is ready"
+    else:
+        title = "1 thing needs you" if items == 1 else f"{items:,} things need you"
+    return PushMessage(title=title, body=f"While you paused · {org}", url=url,
+                       tag=f"pause-batch-{org_id or ''}", urgency="normal",
+                       ttl=INTERRUPT_TTL_S, renotify=True)
+
+
 def _line(value: Any, fallback: str) -> str:
     text = " ".join(str(value or "").split()) or fallback
     return text if len(text) <= TITLE_CLIP else text[: TITLE_CLIP - 1].rstrip() + "…"

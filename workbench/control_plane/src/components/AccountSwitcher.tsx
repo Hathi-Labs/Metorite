@@ -75,6 +75,7 @@ import { GET_STARTED_ITEM, TAKE_TOUR_ITEM, accountMenu, type AccountLink, type A
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useMyUsageEnabled } from "@/lib/useMyUsage";
+import { useNotificationSettingsEnabled } from "@/lib/notificationSettings";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 
 /**
@@ -707,6 +708,8 @@ export function AccountFoot({
   const agents = useAgentGuidanceEnabled();
   // ORG-USAGE-3a: the "Your usage" row, only on a 200 of the own read.
   const usage = useMyUsageEnabled();
+  // WN-3: the "Notifications" row, only while REACH_SETTINGS_ORGS holds the org.
+  const notifications = useNotificationSettingsEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
   // HLP-1: "Get started" in Help, only while My Day draws the card.
@@ -782,6 +785,7 @@ export function AccountFoot({
       assistant={assistant}
       agents={agents}
       usage={usage}
+      notifications={notifications}
       tour={tour}
       getStarted={getStarted}
       go={router.push}
@@ -918,6 +922,7 @@ export function AccountFootMenu({
   assistant = false,
   agents = false,
   usage = false,
+  notifications = false,
   tour = false,
   getStarted = false,
   go,
@@ -937,6 +942,8 @@ export function AccountFootMenu({
   agents?: boolean;
   /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
   usage?: boolean;
+  /** True adds "Notifications" to Settings (WN-3). `AccountFoot` reads the own settings. */
+  notifications?: boolean;
   /** True adds "Take the tour" to Help, or to Settings with no Help group (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
   /** True adds "Get started" to Help (HLP-1). `AccountFoot` reads the card's flag. */
@@ -985,7 +992,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted, contact: supportMail() });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, notifications, tour, getStarted, contact: supportMail() });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {

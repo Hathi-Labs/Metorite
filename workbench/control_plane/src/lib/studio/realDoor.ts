@@ -41,6 +41,13 @@
  *    `EXPORT_LIST_KEYS`. The door sends nothing when the arguments hold any other key (`exportBody`). Fence:
  *    `realDoor.exportReads.test.ts`.
  *
+ * 8. The connection reads (CONN-1, task 7421): `isConnectionRead` of `doorVet.ts` names `mcp:<server>.<tool>`, and guard 1
+ *    lets it pass too. The arguments are free, because the tool names them, so their keys cannot be checked. The door
+ *    ALWAYS sends `?connection=1`, and with it the gateway runs an `mcp:` action and no other. So a re-pointed id cannot
+ *    write. The answer names its server, and an answer of another server is a fault. Fence:
+ *    `realDoor.connectionReads.test.ts`, and `test_studio_connection_reads_r8.py` for the gateway half. The door sends
+ *    nothing while the package answer does not say that the org reads connections (`connectionReads`).
+ *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
  *
@@ -77,7 +84,7 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
+import { connectionServer, isConnectionRead, isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
 import { UNSURE_SENTENCE } from "./screenMemberWords";
 import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
@@ -163,7 +170,8 @@ export function refusalOf(message: string | null | undefined): "sign-in" | "forb
 
 /** Does `source` name a read? The only test the guard makes. */
 export function isReadSource(action: unknown): action is string {
-  return typeof action === "string" && (READ_SOURCE.test(action) || isCoreRead(action) || isExportRead(action));
+  return typeof action === "string"
+    && (READ_SOURCE.test(action) || isCoreRead(action) || isExportRead(action) || isConnectionRead(action));
 }
 
 /** One action that the manifest of the package declares. */
@@ -193,7 +201,7 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
 
 /**
  * J2a. The actions that a viewer may use: the reads only. A core read is one (BRAIN-8b), and so is a read of an
- * export of another app (BRAIN-9b). A page
+ * export of another app (BRAIN-9b), and of a connected server (CONN-1). A page
  * builds the door of a viewer from them, so a write of a viewer never reaches the
  * network, and the blocks offer no edit.
  */
@@ -546,6 +554,21 @@ export function mapAnswer(status: number, body: unknown, retryAfter?: string | n
   return { ok: false, message: ACTION_FAILED };
 }
 
+/** CONN-1. The query of each connection read (guard 8 of the file header): `connection_read.MARKER` of the gateway. */
+export const CONNECTION_QUERY = "connection=1";
+
+/**
+ * CONN-1. The sentence of a connection read that gave no answer. The gateway writes one plain sentence for each cause
+ * (`routes/studio/connection_read.py`), and it names the connection and who can act. So these codes show it as it came.
+ * Each other code keeps the sentence of `mapAnswer`: `source_not_open` is the switch that is off.
+ */
+export function connectionRefusal(status: number, body: unknown, retryAfter?: string | null): string {
+  const d = detailOf(body);
+  const own = d.code === "needs_connection" || d.code === "connection_not_open"
+    || (typeof d.code === "string" && d.code.startsWith("mcp_"));
+  return (own ? text(d.message) : undefined) ?? mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
+}
+
 export interface RealDoorOptions {
   /** The package uuid. */
   packageId: string;
@@ -558,6 +581,11 @@ export interface RealDoorOptions {
    * shape of `writeBody` ({data}, {id, data} or {id}). Off, it sends the arguments as they came, as on main.
    */
   codeFirst?: boolean;
+  /**
+   * CONN-1. True when the package answer says that the org reads connections (`PackageDetail.connectionReads`). Not
+   * true, the door sends nothing for an `mcp:` source, as before CONN-1. The gateway still decides each read.
+   */
+  connectionReads?: boolean;
 }
 
 /** The URL of one declared action of a package, through the BFF. */
@@ -785,6 +813,22 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     return listRows(out.body);
   }
 
+  // CONN-1. One read of a connected server. It makes one call and never tries again. The answer is ONE row,
+  // `{result, truncated}`, the row of the live preview (STU-I11b). A refusal always throws, so a screen never shows
+  // "no rows" for a read that did not run.
+  async function connectionRead(action: string, id: string, args: Record<string, unknown> | undefined): Promise<Row[]> {
+    const out = await post(id, args ?? {}, undefined, CONNECTION_QUERY);
+    if (out.status < 200 || out.status >= 300) {
+      throw new DoorReadError(connectionRefusal(out.status, out.body, out.wait), out.status);
+    }
+    const from = isObject(out.body) && isObject(out.body.live_from) ? out.body.live_from.server : undefined;
+    // The gateway resolves the live version. An answer of another server is not the answer of this source.
+    if (!isObject(out.body) || !isObject(out.body.result) || from !== connectionServer(action)) {
+      throw new DoorReadError(ACTION_FAILED, 502);
+    }
+    return [{ result: out.body.result, truncated: out.body.truncated === true }];
+  }
+
   return {
     scope: `${opts.packageId}:live`,
 
@@ -794,10 +838,12 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     async read(source: StudioSource): Promise<Row[]> {
       // THE READ GUARD. No other source reaches the network (see the file header).
       if (!isReadSource(source?.action)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      if (isConnectionRead(source.action) && opts.connectionReads !== true) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
       const id = verbs[source.action];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       if (isCoreRead(source.action)) return coreRead(source.action, id, source.args);
       if (isExportRead(source.action)) return exportRead(source.action, id, source.args);
+      if (isConnectionRead(source.action)) return connectionRead(source.action, id, source.args);
       // The marker is the second guard (see the file header). Only a get carries it.
       const isGet = source.action.endsWith(".get");
       const isAggregate = source.action.endsWith(".aggregate");
@@ -975,12 +1021,6 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
   };
 }
 
-/**
- * STU-I11b. The one MCP read of a draft, as `_USES_RE` of `acb_common/studio_manifest.py` names it:
- * `mcp:<server>.<tool>`. The server is `MCP_SERVER_NAME`, and the tool is `MCP_TOOL_NAME`.
- */
-const MCP_READ = /^mcp:[a-z0-9][a-z0-9-]{0,48}[a-z0-9]\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
-
 export interface LivePreviewDoorOptions {
   /** The package uuid. */
   packageId: string;
@@ -1021,7 +1061,7 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
   for (const a of opts.actions ?? []) {
     if (!a || typeof a.id !== "string" || typeof a.uses !== "string") continue;
     if (a.set !== undefined && a.set !== null) continue;
-    if (!ACTION_ID.test(a.id) || !MCP_READ.test(a.uses)) continue;
+    if (!ACTION_ID.test(a.id) || !isConnectionRead(a.uses)) continue;
     if (!ids.has(a.uses)) ids.set(a.uses, a.id);
   }
   const open = PACKAGE_ID.test(opts.packageId);
@@ -1044,10 +1084,9 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;
-      const id = open && typeof action === "string" && MCP_READ.test(action) ? ids.get(action) : undefined;
+      const id = open && isConnectionRead(action) ? ids.get(action) : undefined;
       if (!id) return base.read(source);
-      // `MCP_READ` holds the shape, so the server is the part between `mcp:` and the first dot.
-      const server = (action as string).slice(4).split(".")[0];
+      const server = connectionServer(action);
       try {
         const rows = await liveRead(source, id);
         if (rows.length === 0) opts.onNotLive?.(server);
@@ -1083,7 +1122,7 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
       const from = isObject(body) && isObject(body.live_from) ? body.live_from.server : undefined;
       if (!isObject(body) || typeof from !== "string") return [];
       // The gateway resolves the stored draft. A server that is not the server of the source is no answer.
-      if (from !== (source.action as string).slice(4).split(".")[0]) return [];
+      if (from !== connectionServer(source.action)) return [];
       opts.onLive(from);
       return [{ result: body.result, truncated: body.truncated === true }];
     }
@@ -1096,17 +1135,17 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
  * Keep one door while the actions stay the same (STU-D2b fix round 1, P2-B). A page
  * reads the package again on focus, and the read gives a new object each time. A new
  * door would reset the edit store and the delete flow, so the door is keyed on the
- * package id and the text of the actions.
+ * package id and the text of the actions. CONN-1: *connectionReads* is that of the package answer.
  */
 export function createDoorKeeper(
   make: (opts: RealDoorOptions) => StudioDataDoor = createRealDoor,
-): (packageId: string, actions: readonly DeclaredAction[] | undefined, codeFirst?: boolean) => StudioDataDoor {
+): (packageId: string, actions: readonly DeclaredAction[] | undefined, codeFirst?: boolean, connectionReads?: boolean) => StudioDataDoor {
   let key = "";
   let door: StudioDataDoor | null = null;
-  return (packageId, actions, codeFirst = false) => {
-    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}\u0000${codeFirst ? 1 : 0}`;
+  return (packageId, actions, codeFirst = false, connectionReads = false) => {
+    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}\u0000${codeFirst ? 1 : 0}${connectionReads ? 1 : 0}`;
     if (door === null || next !== key) {
-      door = make({ packageId, actions, codeFirst });
+      door = make({ packageId, actions, codeFirst, connectionReads });
       key = next;
     }
     return door;
@@ -1190,6 +1229,8 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /** CONN-1. True when the gateway opens the reads of a connected server for the org. Absent for each other org. */
+  connectionReads?: boolean;
   /** STU-UX-1. The line that the manifest states for the app (`purpose`). Absent when it has none. */
   purpose?: string;
   /**
@@ -1351,7 +1392,9 @@ function packageDetail(id: string, body: unknown): PackageDetail {
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
   const can = access === "viewer" ? parseCan(pkg.can, pkg.core === true) : undefined;
-  const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}) };
+  const reads = isObject(body) && body.connection_reads === true;
+  const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}),
+    ...(reads ? { connectionReads: true } : {}) };
   // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
   if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {
     return { ...detail, live: true, liveVersion: pkg.version };

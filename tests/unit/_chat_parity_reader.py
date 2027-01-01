@@ -1452,6 +1452,14 @@ def registered_tools() -> set[str]:
     from acb_skills import home_tools
 
     names |= {fn.__name__ for fn in home_tools.HOME_TOOLS}
+    # NDG-6 (task 7008): the pause of the nudges, a core tool of the orchestrator.
+    from acb_skills import reach_tools
+
+    names |= {fn.__name__ for fn in (*reach_tools.REACH_TOOLS, *reach_tools.SETTINGS_TOOLS)}
+    # WN-6 (task 7157): the invite of the team, core tools of the orchestrator.
+    from acb_skills import whatsapp_team_tools
+
+    names |= {fn.__name__ for fn in whatsapp_team_tools.WHATSAPP_TEAM_TOOLS}
     return names
 
 
