@@ -44,6 +44,7 @@
  * Pure: the network is `DropIo`, so each rule is a node test.
  */
 
+import { CONNECTION_DROPPED, REQUEST_STOPPED, failureWords } from "@/lib/failureWords";
 import { type CascadeChange, revertCascade, revertSummary } from "@/lib/subtaskCascade";
 
 import { writeCompletion } from "./cascadeAsk";
@@ -128,7 +129,8 @@ export interface DropResult {
   undo: (() => Promise<UndoAnswer>) | null;
 }
 
-const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+/** The words of a failure. A lost connection reads as one, and not as "Failed to fetch". */
+const reason = (err: unknown): string => failureWords(err);
 
 /** One form for one value: two shapes of a date or of a list are equal. */
 function normal(value: unknown): string {
@@ -183,7 +185,7 @@ function noAnswer(err: unknown): boolean {
 function mendable(err: unknown): boolean {
   const status = (err as { status?: number } | null)?.status;
   return noAnswer(err) || status === 429
-    || (status === 409 && RACE_DETAILS.includes(reason(err)));
+    || (status === 409 && RACE_DETAILS.includes(err instanceof Error ? err.message : String(err)));
 }
 
 const LOST = "The answer did not arrive";
@@ -252,7 +254,7 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
         || (now.parent_task_id ?? null) !== (left.parent_task_id ?? null)
         || fields.some((key) => holds(now, key) !== holds(left, key))
       ) {
-        return refuse(`Somebody changed “${plan.task.title}” after the Undo`);
+        return refuse(`“${plan.task.title}” changed after the Undo`);
       }
       return dropIntoMilestone(plan, io);
     },
@@ -305,7 +307,12 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
       text = title ? `Took ${name} out of “${title}”.` : `Took ${name} out of its milestone.`;
     }
   } catch (err) {
-    return refusedDrop(err);
+    // A lost connection: the server can have the move. Each other failure has
+    // words of its own.
+    if (![CONNECTION_DROPPED, REQUEST_STOPPED].includes(reason(err))) return refusedDrop(err);
+    const title = `${LOST}, so ${name} can be ${to ? place : "out of its milestone"} already. `
+      + "Look at the board, and then try again.";
+    return { moved: false, message: { variant: "error", title }, undo: null };
   }
 
   // 2. The other field.
@@ -392,7 +399,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
     }
     const lane = plan.statusName(now.status_id);
     const stays = lane ? `, with status ${lane}` : "";
-    const changed = `Somebody changed ${name} after your move, so nothing was undone.`;
+    const changed = `${name} changed after your move, so nothing was undone.`;
     let note = "";
     const finished = () => {
       const said = back ? `${name} is ${back}.` : `The ${word} is back.`;
@@ -421,7 +428,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
       // of a cascade has its own check for each row (`revertCascade`).
       if ((!left || (left === changes && !unsure)) && !holdsValues(now, ours)) {
         const why = unsure
-          ? `Somebody changed ${name} after your move, so the Undo did not finish.`
+          ? `${name} changed after your move, so the Undo did not finish.`
           : changed;
         return refused(`${why} It stays ${place}${stays}.`);
       }
@@ -495,8 +502,8 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
         if (!left) unsure = true;
         const head = noAnswer(err)
           ? `${LOST}, so the ${word} can be back already. Try Undo again.`
-          : `Nothing was undone. ${name} stays ${place}${stays}.`;
-        throw new Error(`${head} ${reason(err)}`);
+          : `Nothing was undone. ${name} stays ${place}${stays}. ${reason(err)}`;
+        throw new Error(head);
       }
     }
     if (moved) {
@@ -514,7 +521,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           }
           throw new Error(
             `${first}The old milestone was not read, so ${name} stays ${place}. `
-            + `Try Undo again. ${reason(err)}`,
+            + "Try Undo again.",
           );
         }
         if (old.archived_at) return refused(`${first}${NO_UNDO} ${name} stays ${place}.`);
@@ -527,14 +534,14 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
         else io.noteRead(after);
       } catch (err) {
         if (isStale(err)) {
-          return refused(`${first}Somebody changed ${name} after your move, so it stays ${place}.`);
+          return refused(`${first}${name} changed after your move, so it stays ${place}.`);
         }
         if (!mendable(err)) return refused(`${first}${name} stays ${place}. ${reason(err)}`);
         unsure = true;
         const head = noAnswer(err)
           ? `${wrote ? first : ""}${LOST}, so ${name} can be back already. Try Undo again.`
-          : `${first}${name} stays ${place}.`;
-        throw new Error(`${head} ${reason(err)}`);
+          : `${first}${name} stays ${place}. ${reason(err)}`;
+        throw new Error(head);
       }
     }
     return finished();
