@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1, APP-4c-2 and APP-4d are built on 2026-12-31 with no key. APP-3b is built on 2027-01-01. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1, APP-4c-2 and APP-4d are built on 2026-12-31 with no key. APP-3b is built on 2027-01-01. APP-5a is built on 2027-01-01, and its workflow still needs a first green run on GitHub. APP-5b to APP-5d are not built. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -2994,6 +2994,84 @@ Three limits that we accept. In the first two, the person runs the install comma
 - The new version starts the guard file of the version before it, in a trial. So the five arguments of the guard keep their order and their meaning. The first three lines of `update/guard` stay the process id, the start time and the trial number.
 - The workflow starts the built program one time before it signs, on Windows and Linux. A program that does not start gets no signature.
 
+**APP-5, the release.** It has four slices: 5a, 5b, 5c and 5d. Each one merges dark, before a key exists. Each test uses a throwaway key that it makes at run time.
+
+**Who approves a release.** The owner approves each release (owner, 2027-01-01, in chat):
+
+```text
+"its fine, for now I will approve the releases"
+```
+
+- **An accepted limit.** The agents share the GitHub sign-in of the owner. So an agent could press that approval, and GitHub does not stop it.
+- **The rule.** No agent approves a deployment to `foreman-release`. No agent changes that environment, its reviewers or its secrets. This rule is advisory (R7): this text is its only fence.
+- Look at this limit again before customers use automatic updates.
+
+**The version rule.** With a pin, the install command gives the engine of the pinned release, byte for byte. With no pin, it gives the tree of the deploy.
+
+- **The reason.** A machine that reads `same` takes no signed file, so one version number must name one content. The tree changes with no new number, and a pinned release never changes.
+- **The means.** `engine.json` of a release has the form of the served `bundle.json`. So the build of the workbench bakes the pinned file in the place of its own bundle.
+- **Only a deploy of production reads the pin.** A build on a development PC and in CI gives the tree.
+- **The gap before the first pin.** The tree gives the new number from the merge of the version until the pin. So while no pin exists, each commit after the first change of the version leaves the shipped files of Foreman as they are. APP-5b builds the fence.
+- **The number 0.1.0 is never a release.** The installs of today have it, with more than one content.
+- **The pin only moves forward.** A machine refuses a lower version.
+- **The price.** A repair of Foreman reaches a new install only after a release.
+
+**APP-5a, the release tool and the build. It is done when:**
+
+- **U27, the tool.** `scripts/foreman_release.mjs` builds `update.json`, `engine.json` and `app-win32-x64.exe` from one commit and one built app. It reads the files from the commit, and never from the working tree. The date is the date of the commit.
+  - The same commit and the same app give the same bytes, on Windows and on Linux. A second build of the app can give other bytes, so the release keeps the app that it tested.
+  - Cargo builds `metorite-foreman.exe`. The tool serves it as `app-win32-x64.exe`, and the update file names it `foreman-app.exe`.
+  - The output passes `checkUpdate`, `offerFor`, `engineFiles` and `checkFiles`, and the real update door serves it.
+  - A changed byte, a wrong version or a missing file stops the tool. An app of a debug build stops it too, because that app takes its engine from a variable.
+- **U28, the signature.** The sign function takes a key object from its caller. The tool reads no key from a file, an argument or the environment. In APP-5a, only tests call this function.
+- **U29, the placer.** It checks the signature and each file first. Then it writes to a given folder in the order of U10a. An error leaves no temporary file, and the old update file stays. Nothing calls it but tests.
+- **U30, the workflow.** `.github/workflows/foreman-build.yml` has `contents: read`, no secret, no environment and no release. Each action has a full commit SHA.
+  - It starts on a pull request and on a push to `main` that change Foreman. It never uses `pull_request_target`, and it is no required check.
+  - The Windows job runs `cargo test --locked`, builds the app and starts it one time in the tray. The app must start its engine. The Linux job starts the engine.
+  - No app for Linux exists before APP-7: `rfd` has no Linux backend here, so Cargo stops there.
+  - A green run on GitHub closes this point.
+- **Non-goals:** a real key, a change of `keys.mjs`, a publish job, a change under `deploy/`, the installer and a flag.
+
+**APP-5b, the keys, the signature and the release. It is done when:**
+
+- **U31, the key script.** `scripts/foreman_keys.mjs setup` makes two key pairs. It gives the release key to `gh secret set` on its standard input, and the spare key to the clipboard. It prints only the two public keys.
+  - `check-backup` reads the spare key at a hidden prompt, and it prints the public key of it. No private key reaches an argument, a file, a log or the environment of a child.
+  - The script refuses a run in an agent session and a run with no terminal. Only the owner runs it with a real key.
+- **U32, the start.** Only a push to `main` that changes the version in `package.json` starts a release. No person and no input picks a ref. The environment `foreman-release` allows `main` only.
+  - A version that is not above each release of before stops it. So does 0.1.0.
+- **U33, the jobs.** The build jobs hold no secret. The sign job is the only one with the environment. It runs no cargo and no npm, and it installs nothing.
+  - It compares the sha256 of each file with the build jobs. It signs, and then it runs `checkUpdate` and `checkFiles` with the committed `UPDATE_KEYS`. An empty key list stops it.
+  - The publish job has `contents: write` and no key. It makes the release `foreman-<version>` with the four files, and it never replaces a file or a release.
+- **U34, the fences.** A test reads the workflow: the start, the rights of each job, the one job with the environment, and the full SHA of each action. Another test holds the gap before the first pin, from the version rule.
+- **Non-goals:** the environment and the secret themselves, a deploy and a flag. The owner makes both, and the owner approves each release.
+
+**APP-5c, the pin and the place on the server. It is done when:**
+
+- **U35, the pin.** `deploy/hostinger/foreman_dist.json` holds the version, the commit, and the size and sha256 of each of the four files. It ships `unpublished`. A test refuses a pin that goes back, and a second content for one version.
+- **U36, the placement.** The deploy takes the four files of the pin from the GitHub release. It checks each sha256, and the signature with `UPDATE_KEYS`. Then it uses the placer of U29.
+  - The folder is outside `/opt/acb/app` and outside the paths that `50-hardening.conf` blocks. The unit of the edge can read it.
+  - With `unpublished`, the step says so and the deploy goes on. Each other failure leaves the old files and stops the deploy before the services restart.
+- **U37, the install command.** With a pin, the served `bundle.json` is the placed `engine.json`, and the two installers hold its sha256. With a pin and no such file, the build of the workbench fails, and the running build stays. With no pin, nothing changes from today.
+- **Non-goals:** the flag, the GCP box and a limit of the proxy. The address of a Foreman is fixed, and the GCP box does not serve it.
+
+**APP-5d, the installer with the app. It is done when:**
+
+- **U38, the app at the install.** On Windows x64, the installer also takes the app of its own version. It checks the signature of the update file, and the size and the sha256 of the app.
+  - When the address answers 404, or the version is another one, the installer goes on with no app. It says so in one line. A wrong signature or a wrong hash also gives no app.
+  - A new install never deletes an app that is there and has the version of the engine.
+- **U39, a PC that wants the app.** `engine.json` says that this PC wants the app. So a PC that has only the engine takes the app with the next update (U16 changes in this slice). A server and a PC that never asked take the engine alone.
+- **U40, the sign-in.** With the app, the entry of the sign-in starts the app with `--tray`, and the Start menu opens the app. With no app, both stay as today.
+- **U41, the uninstall.** `foreman uninstall` ends a running app first, by its process id and start time. It stops the screen again after the last delete, so no old program starts it again.
+- **U42, the clean run.** A GitHub Windows runner runs the install command from a local server, with a throwaway key. The app runs in the tray, a second install keeps it, and the uninstall leaves no file and no process.
+- **Non-goals:** macOS, an app for Linux, and a certificate for Windows (APP-Q2).
+
+**The first test of the flip, in stages.** The update routes answer 404 until the flip, so no update can work on production before it. Three facts set the stages. The address in Foreman is fixed. A watcher with `FOREMAN_TEST=1` looks for no update. And each machine with a key takes a new version when the flag is on.
+
+1. **Before the flip, on a test PC.** An agent edge on 127.0.0.1 serves the real signed files, with the flag on for that process only. A test program calls the look and the swap with the keys of `keys.mjs` and a base folder of its own. This does not prove the watcher.
+2. **The flip with no new version.** The owner flips while the folder holds the version that the machines with a key already run. So no machine swaps. The agent compares the four answers with the pin.
+3. **The first real update.** Before the next release, an agent reads the version of each machine in Metorite. One test PC keeps `autoUpdate` on. A person turns it off on each other machine of HathiLabs. When another company has a machine with a key, the agent stops and asks the owner.
+4. **The end.** The test PC takes the update and proves it, and one return works too. Then a person turns `autoUpdate` on again on the other machines.
+
 ### 22.6 One repository
 
 **The Foreman stays in this repository.** An update needs a signed release, and not a repository.
@@ -3016,9 +3094,22 @@ Three limits that we accept. In the first two, the person runs the install comma
 | APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
 | APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
 | APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26). Built, and dark: no key, so no line and no button | HIGH | `foreman/test/selfupdate-window.test.mjs` (the line, the state of the page), `foreman/test/selfupdate-swap.test.mjs`, `foreman/test/screen-look.test.mjs` (the button, the hold), `tests/unit/test_foreman_app_fences.py`, `cargo test` (by hand until APP-5) |
-| APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
+| APP-5a | 7455 | The release tool and the build workflow, with no key (U27 to U30). Built, and the first run of the workflow is open | HIGH | `foreman/test/release.test.mjs`, `tests/unit/test_foreman_release.py`, `tests/unit/test_foreman_update_door.py`, a green run of `foreman-build` |
+| APP-5b | 7456 | The key script, and the jobs that sign and publish (U31 to U34) | HIGH | `tests/unit/test_foreman_release.py`, and `foreman/test/keys.test.mjs` (new) |
+| APP-5c | 7457 | The pin, the placement on the Hostinger box, and the version rule of the install command (U35 to U37) | HIGH | `tests/unit/test_foreman_dist.py` (new), `foremanInstallFiles.test.ts` |
+| APP-5d | 7458 | The installer that adds the app, the start at sign-in and the uninstall (U38 to U42) | HIGH | `foreman/test/setup.test.mjs`, `foreman/test/selfupdate-get.test.mjs`, a clean run on a GitHub Windows runner |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
 | APP-7 | 7343 | The app for macOS and Linux. On Linux, `rfd` can use `zenity`: a dialog that a person closes then gives the text of the SECOND button. So a closed Quit or ask would act, and APP-7 must repair that first | STANDARD | As APP-1. It needs a real Mac |
+
+**The gates and the order of APP-5.** Each slice is in rung 4 (§14.4), with the several machines. Demo of the rung: a PC of HathiLabs takes a signed update by itself, and its window says so.
+
+| Slice | Gate | Depends on | Done when |
+|---|---|---|---|
+| APP-5a | AGENT-SAFE | APP-4d | U27 to U30 hold |
+| APP-5b | AGENT-SAFE to build. OWNER-GATE: the environment, the two keys, the secret and each approval | APP-5a | U31 to U34 hold with throwaway keys |
+| APP-5c | AGENT-SAFE to build. OWNER-GATE: the first real pin goes to production only after an approved release | APP-5b | U35 to U37 hold with a throwaway release |
+| APP-5d | AGENT-SAFE | APP-5c | U38 to U42 hold |
+| The flip | OWNER-GATE (`work_plan.md` §6) | All four, and stage 1 | The four stages of §22.5 are complete |
 
 ### 22.8 Questions for the owner
 
@@ -3027,6 +3118,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 | APP-Q1 | Where is the private key of the update, and who signs? | **Decided by the owner on 2026-12-30.** The key is a secret of a GitHub environment, and the owner approves each release. A second key is in the password manager of the owner, and the program pins both public keys. No key is on the server of Metorite, so a break-in there cannot send a program to each machine | Nothing. The owner makes the keys in APP-5 |
 | APP-Q2 | Do we buy a code-signing certificate for Windows? | Yes, before customers install it. It is the same certificate as LNK-Q3. HathiLabs can start without it | The general release |
 | APP-Q3 | The approved page connects with Allow in the browser, and that needs a new sign-in flow on the server. May the first version use the copied setup code? | **Decided by the owner on 2026-12-30** (answer `d3432549-914c-4fbc-a8fa-ec0508507c1f`). Yes. The setup code exists today, and the browser way can follow | Nothing |
+| APP-Q4 | Who keeps an agent away from the approval of a release? | **Decided by the owner on 2027-01-01:** the owner approves each release, and the shared sign-in is an accepted limit (§22.5) | Ask again before customers use automatic updates |
 
 ---
 
@@ -3307,6 +3399,7 @@ Each slice is in rung 4 (§14.4).
 - 2027-01-01. The audit of SRV-5b (task 7394) cleared its text: the source, the test runners, the mask, the yes, the organization, the answers and the loop (§23.5). The row of §23.6 names each file.
 - 2027-01-01. SRV-1b (task 7392) is built and not merged. §23.2 holds what the build settled.
 - 2027-01-01. SRV-1b (task 7392): §23.2 holds texts 1 to 10 for a private repository, `allow` and `set`. §23.6 holds the done-when, the files and the verify command. A real update of SRV-1c also needs APP-5 and the flip.
+- 2027-01-01. APP-5 (task 7341) is four slices: 5a to 5d (tasks 7455 to 7458). §22.5 holds U27 to U42, the approval by the owner, the version rule and the stages of the first flip. APP-5a is built: the release tool, the placer and the workflow `foreman-build`, with no key.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
 - 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
