@@ -1891,7 +1891,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "to load when a turn asks about the agents of the organization. Each tool "
             "calls the routes as the member. The tools change the skills, the display "
             "name and the avatar of an agent, and register, pull or remove an agent, each "
-            "on one card. They reject, clear for a new try, delete or dismiss a row of "
+            "on one card. One tool sets a machine aside, on one card. They reject, clear for a new try, delete or dismiss a row of "
             "the self-mutation queue, each on one card. No tool approves a commit or reads "
             "a diff. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
@@ -1907,6 +1907,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",
+            "agent_registry_set_machine_in_use",
             "agent_registry_register",
             "agent_registry_pull",
             "agent_registry_remove",

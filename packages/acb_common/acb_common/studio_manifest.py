@@ -381,16 +381,20 @@ class OutsideReads:
     """What the actions of a manifest read outside their own app (BRAIN-8a, BRAIN-9a).
 
     ``core`` is true for a CRM record or a project task. ``exports`` holds the package id
-    and the object of each read of another Studio app."""
+    and the object of each read of another Studio app. ``connections`` is true for an
+    action of a connected server (CONN-1). ``package_host.viewer.reads_outside`` drops it
+    while the flag of the read leaves the org out."""
 
     core: bool = False
     exports: frozenset[tuple[str, str]] = frozenset()
+    connections: bool = False
 
     def __bool__(self) -> bool:
-        return self.core or bool(self.exports)
+        return self.core or bool(self.exports) or self.connections
 
     def __or__(self, other: OutsideReads) -> OutsideReads:
-        return OutsideReads(self.core or other.core, self.exports | other.exports)
+        return OutsideReads(self.core or other.core, self.exports | other.exports,
+                            self.connections or other.connections)
 
 
 def outside_reads(manifest: object) -> OutsideReads:
@@ -408,7 +412,8 @@ def outside_reads(manifest: object) -> OutsideReads:
             and (r := parse_uses(a.get("uses"))) is not None]
     return OutsideReads(
         core=any(r.source == "manifest" and studio_read_op(r.app, r.op) is not None for r in refs),
-        exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"))
+        exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"),
+        connections=any(r.source == "mcp" for r in refs))
 
 
 def ever_exported(exports: Sequence[object], object_name: str) -> frozenset[str]:

@@ -223,6 +223,20 @@ class FlagRegistry(BaseSettings):
     # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
+    # ── Agents: the state of a machine (WS-MCP MCAP-6a, task 7136,
+    #    agent_coordination.md §3.12.19) ────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the map read gets `machines` and `GET /agent-machines`
+    # gets `states`: which machine is down, resting or not in use. A person
+    # may then set a machine to "Not in use". Off, both answers are as before,
+    # and the write answers 404. The two machines routes still need
+    # AGENT_BOX_HEALTH_ORGS. The one reader is
+    # `acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads
+    # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_machine_state_r8.py.
+    agent_machine_state_orgs: str = ""
+
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3723,6 +3737,19 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
+
+    # STU-CONN-1 (task 7421): STUDIO_CONNECTION_READS_ORGS lists the org ids
+    # where an INSTALLED Studio app reads a class A `mcp:` action live. The
+    # read uses the org account that an admin approved for the version, and
+    # the credential never reaches the app. `*` opens every org. Empty opens
+    # none, and the door then answers `source_not_open` for each `mcp:` action
+    # of a published app, as before CONN-1. It is not STUDIO_LIVE_PREVIEW_ORGS,
+    # which opens the preview of a draft only. Reader:
+    # `acb_common.studio_flags.connection_reads_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
+    # the topic `studio-app`, from its own env file. A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
     # the Studio action door names a relation to a CRM record (`crm.lead`,
