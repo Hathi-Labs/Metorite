@@ -1453,6 +1453,36 @@ describe("the next version", () => {
     member.organization = { id: "o1" };
   });
 
+  /** Mutation: the card that went away counts as one that told the member. */
+  it("a slow copy and the Back button use one press, and the next card says so", async () => {
+    await openQuote();
+    const first = id;
+    const pick = async (reply: Reply) => {
+      await press("Copy to a deal");
+      script[0] = { status: 200, body: { rows: [{ id: "d77", name: "Harbour office" }], total: 1 } };
+      await type("The deal that gets the copy", "har");
+      await settle(60);
+      script.push(reply);
+      await act(async () => { miniDocument.querySelector('[role="option"]')!.dispatchEvent(new MiniEvent("mousedown")); });
+      await settle();
+      // The list reads again after a copy, so the press is not always the last request.
+      return sent.filter((one) => one.body?.idem_key).at(-1)!.body!.idem_key;
+    };
+    const key = await pick(looks(next({ version: 7 })));
+    let go = () => {};
+    held = new Promise((r) => (go = r));
+    script.push({ status: 201, body: quote({ id: "q9", version: 7, deal_id: "d77" }) });
+    await press("Use the new prices");
+    expect(sent.at(-1)!.body).toMatchObject({ deal_id: "d77", idem_key: key });
+    await act(async () => root!.render(<></>));
+    go();
+    held = null;
+    await settle();
+    await reopen(first);
+    expect(await pick(looks(null, quote({ id: "q9", version: 7, deal_id: "d77" })))).toBe(key);
+    expect(text()).toContain("Your earlier press made version 7 on Harbour office.");
+  });
+
   /** Mutation: the words of a new copy for a quote that an older press made. */
   it("a copy that an earlier press made says that later changes are not in it", async () => {
     await openQuote();
