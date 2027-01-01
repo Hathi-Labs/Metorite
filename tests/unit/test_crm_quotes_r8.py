@@ -145,6 +145,86 @@ def _save(quote: Mapping[str, Any], *lines: Any, **more: Any) -> dict[str, Any]:
             "ship_to": quote["ship_to"], "lines": list(lines) or kept, **more}
 
 
+async def test_r8_the_gst_fields_of_a_product_change_and_an_old_quote_keeps_its_own(
+        qs, app_engine) -> None:
+    """CRX 10f-3 (task 7511). Mutations: write the line too; skip the version check; write
+    the field that the body does not name."""
+    o = qs.org_a
+    member, deal = _member(o), _make(qs, o, "crm_deals")
+    product = await _product(qs, o)
+    path = f"/crm/products/{product}"
+    made = await _quote(qs, o, deal, _item(product))
+    page = await _ok(qs, member, "GET", "/crm/products?limit=100")
+    row = next(x for x in page["products"] if x["id"] == product)
+
+    async def patch(body: Any, seen: Any = None, user: Any = None) -> Any:
+        return await _call(qs, user or member, "PATCH", path, {
+            "updated_at": (seen or row)["updated_at"], **body})
+
+    # Each refusal leaves the product as it is.
+    for body, status, code in (
+            ({}, 422, "nothing_to_change"), ({"gst_rate": "19"}, 422, None),
+            ({"hsn_sac": "84"}, 422, "hsn_sac_invalid"), ({"hsn_sac": ""}, 422, "hsn_sac_invalid"),
+            ({"name": "X"}, 422, None), ({"gst_rate": 5}, 422, None)):
+        r = await patch(body)
+        assert r.status_code == status, r.text
+        assert code is None or r.json()["detail"]["code"] == code
+    # Another organization, and an id that is not there.
+    r = await patch({"gst_rate": "5"}, user=_member(qs.org_b))
+    assert (r.status_code, r.json()["detail"]["code"]) == (404, "product_not_found")
+    for bad in ("no-id", str(uuid.uuid4())):
+        await _no(qs, member, "PATCH", f"/crm/products/{bad}",
+                  {"updated_at": row["updated_at"], "gst_rate": "5"}, 404, "product_not_found")
+    same = await _ok(qs, member, "GET", "/crm/products?limit=100")
+    assert next(x for x in same["products"] if x["id"] == product) == row
+
+    # One field changes, and the other field stays.
+    r = await patch({"gst_rate": "5"})
+    assert r.status_code == 200, r.text
+    new = r.json()
+    assert {k: v for k, v in new.items() if k not in ("updated_at", "gst_rate")} == {
+        k: v for k, v in row.items() if k not in ("updated_at", "gst_rate")}
+    assert new["gst_rate"] == "5" and new["updated_at"] != row["updated_at"]
+    # The old version is refused, and nothing changes.
+    r = await patch({"hsn_sac": None})
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "product_changed")
+    assert r.json()["detail"]["product"] == new, "the values of now"
+    # The quote of before keeps its rate. A new quote, and today's price, take the new one.
+    old = await _ok(qs, member, "GET", f"/crm/quotes/{made['id']}")
+    assert old["lines"][0]["gst_bp"] == 1800 and old["updated_at"] == made["updated_at"]
+    assert (await _quote(qs, o, deal, _item(product)))["lines"][0]["gst_bp"] == 500
+    line = {k: old["lines"][0][k] for k in ("id", "kind", "qty", "discount_bp")}
+    kept = await _ok(qs, member, "PUT", f"/crm/quotes/{old['id']}", _save(old, line))
+    assert kept["lines"][0]["gst_bp"] == 1800
+    took = await _ok(qs, member, "PUT", f"/crm/quotes/{old['id']}",
+                     _save(kept, {**line, "use_today_price": True}))
+    assert took["lines"][0]["gst_bp"] == 500
+    # A null clears a field. No rate is not the rate 0.
+    r = await patch({"gst_rate": None, "hsn_sac": None}, new)
+    assert r.status_code == 200 and (r.json()["gst_rate"], r.json()["hsn_sac"]) == (None, None)
+    r = await patch({"gst_rate": "0", "hsn_sac": "998713"}, r.json())
+    assert (r.json()["gst_rate"], r.json()["hsn_sac"], r.json()["sku"]) == ("0", "998713", row["sku"])
+
+
+async def test_r8_the_gst_fields_need_the_quotes_flag_and_a_native_org(
+        qs, app_engine, monkeypatch) -> None:
+    o = qs.org_a
+    product = await _product(qs, o)
+    member, path = _member(o), f"/crm/products/{product}"
+    page = await _ok(qs, member, "GET", "/crm/products?limit=100")
+    row = next(x for x in page["products"] if x["id"] == product)
+    with monkeypatch.context() as off:
+        off.setattr(get_settings(), "crm_quotes_orgs", qs.org_b, raising=False)
+        for body in ({"updated_at": row["updated_at"], "gst_rate": "5"}, {"bad": 1}, None):
+            assert (await _call(qs, member, "PATCH", path, body)).status_code == 404
+    _run(qs, "UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)", o=o)
+    await _no(qs, member, "PATCH", path, {"updated_at": row["updated_at"], "gst_rate": "5"},
+              409, "mirror_mode_create")
+    _run(qs, "UPDATE crm_settings SET mode = 'native' WHERE organization_id = CAST(:o AS uuid)", o=o)
+    again = await _ok(qs, member, "GET", "/crm/products?limit=100")
+    assert next(x for x in again["products"] if x["id"] == product) == row
+
+
 def _stored(p: Any, org: str) -> list[Any]:
     """Each row of both tables of *org*, as text, as the superuser."""
     return [r[0] for t in ("crm_quotes", "crm_quote_lines") for r in _run(

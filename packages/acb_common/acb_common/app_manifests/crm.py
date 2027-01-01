@@ -178,6 +178,12 @@ _PACKAGE_FIELDS = (
     "tool with the record sheet, and moves this row."
 )
 
+#: CRX 10f-3 (task 7511): the tax fields of a product, dark behind CRM_QUOTES_ORGS.
+_PRODUCT_TAX = (
+    "CRX 10f-3: the GST rate and the HSN or SAC code of a product, dark behind "
+    "CRM_QUOTES_ORGS. The Products tab is its screen. Task 7511 names the chat tool as "
+    "a later slice, and the tool moves this row."
+)
 #: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
     "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
@@ -497,6 +503,7 @@ CRM = App(
         # CRX 10f-1: the Products tab reads the list, so crm_list_products reaches it.
         Route("GET", "/crm/products", "crm_list_products", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        Route("PATCH", "/crm/products/{product_id}", "", "X", reason=_PRODUCT_TAX),
         # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
         Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),

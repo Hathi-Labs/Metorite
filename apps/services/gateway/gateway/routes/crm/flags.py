@@ -183,7 +183,7 @@ gateway reads them.
   ``CRM_ORGS``. It acts only where the prices and the products are on too, because a
   line takes its price from there. An empty list allows no organization: each quote
   path answers 404, and ``GET /crm/mode`` leaves out ``quotes``. The stored rows
-  stay. :func:`quotes_allowed` is the one check. Its flip is gate
+  stay. It also opens the GST rate and the HSN code of a product (10f-3, task 7511). :func:`quotes_allowed` is the one check. Its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_quotes_r8.py``.
 * ``CRM_RECYCLE_BIN_ORGS`` — the organization ids with a Recycle bin of the CRM
   (CRX rung 6d, task 6114, ``crm_complete.md`` §12). The grammar is the one of

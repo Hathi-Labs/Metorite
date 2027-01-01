@@ -8,7 +8,7 @@
  * (`CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
  */
 
-import { call } from "./api";
+import { call, CrmError } from "./api";
 
 /** One catalog product, as `GET /crm/products` gives it. */
 export type CatalogProduct = {
@@ -18,6 +18,7 @@ export type CatalogProduct = {
   hsn_sac: string | null;
   gst_rate: string | null;
   unit: string | null;
+  updated_at: string;
 };
 
 /** One price, as `/crm/prices` gives it. `amount` is a decimal text, as `1250.50`. */
@@ -125,6 +126,61 @@ export function importPrices(file: File): Promise<{ added: number; rows: number 
     body: file,
     headers: { "Content-Type": "application/octet-stream" },
   });
+}
+
+/** The GST rates that the gateway takes (`GST_RATES` of `crm_objects.py`), in percent. */
+export const GST_RATES = ["0", "0.1", "0.25", "1.5", "3", "5", "12", "18", "28", "40"] as const;
+/** The GST Council removed most uses of these in September 2025. Some goods still have them. */
+const OLD_RATES: readonly string[] = ["12", "28"];
+/** The options of the rate. An empty value is no rate, which is not the rate 0%. */
+export const GST_OPTIONS = [
+  { value: "", label: "No rate" },
+  ...GST_RATES.map((r) => ({ value: r, label: OLD_RATES.includes(r) ? `${r}% (old rate)` : `${r}%` })),
+];
+
+/** The tax fields of a product in the form. `base` is the product as the form opened. */
+export type TaxDraft = { hsn_sac: string; gst_rate: string; base: CatalogProduct };
+
+export function taxDraft(product: CatalogProduct): TaxDraft {
+  return { hsn_sac: product.hsn_sac ?? "", gst_rate: product.gst_rate ?? "", base: product };
+}
+
+/** True for no code, or for a code of 4, 6 or 8 digits, as the gateway takes it. */
+export function hsnOk(text: string): boolean {
+  return /^(|[0-9]{4}|[0-9]{6}|[0-9]{8})$/.test(text.trim());
+}
+
+/** What the member changed in the form. So a save never writes back an old value of the other field. */
+export function taxChanges(draft: TaxDraft): { hsn_sac?: string | null; gst_rate?: string | null } {
+  const code = draft.hsn_sac.trim();
+  return {
+    ...(code !== (draft.base.hsn_sac ?? "") ? { hsn_sac: code || null } : {}),
+    ...(draft.gst_rate !== (draft.base.gst_rate ?? "") ? { gst_rate: draft.gst_rate || null } : {}),
+  };
+}
+
+export function changeTax(draft: TaxDraft): Promise<CatalogProduct> {
+  return call<CatalogProduct>(`/products/${encodeURIComponent(draft.base.id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ updated_at: draft.base.updated_at, ...taxChanges(draft) }),
+  });
+}
+
+/** The product of now in a 409 `product_changed`, or null for each other refusal. */
+export function productOfNow(exc: unknown): CatalogProduct | null {
+  const now = exc instanceof CrmError && exc.code === "product_changed" ? exc.detail?.product : null;
+  return typeof now === "object" && now !== null ? (now as CatalogProduct) : null;
+}
+
+/** The form after a change of somebody else: what the member typed stays, and each other field takes the value of now. */
+export function rebaseTax(draft: TaxDraft, now: CatalogProduct): TaxDraft {
+  const typed = taxChanges(draft);
+  const fresh = taxDraft(now);
+  return {
+    hsn_sac: "hsn_sac" in typed ? draft.hsn_sac : fresh.hsn_sac,
+    gst_rate: "gst_rate" in typed ? draft.gst_rate : fresh.gst_rate,
+    base: now,
+  };
 }
 
 /** The problems of a refused price list, from the `detail` of the refusal. */

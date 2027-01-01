@@ -1191,6 +1191,14 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
   - **The flag and the room.** Only the prices routes ask for the object `price` (`packages_store.SYSTEM_WAIT_FOR_ROOM`). So no org off `CRM_PRICES_ORGS` gets it. A price takes 3 hot fields of the 96 of an org. An org with no room for them keeps each product and module route, and each price route answers 409 `catalog_no_room`.
   - **The Products tab.** It reads 50 products a page, by SKU, and says "1–50 of M". A search keeps the SKUs that hold its text. With the flag off, `?tab=products` goes to the default tab.
   - **Fences:** `test_crm_product_owner.py` (section 8), `test_crm_price_tools.py` and `test_crm_prices_r8.py`.
+- **10f-3 (built 2027-01-01, task 7511, branch `product-gst-15dbf77e`, dark, no migration).** A member sets the GST rate and the HSN or SAC code of a product on the Products tab.
+  - **The route.** `PATCH /crm/products/{id}` takes `updated_at` with `gst_rate`, `hsn_sac` or both. A null clears a field, and no rate is not the rate 0. A change of somebody else in between is 409 `product_changed`, with the product of now. The form then shows those values, and it keeps only what the member typed. Another id, and an id of another organization, is 404.
+  - **Who.** Each member who can add a price can do it. A Mirror org gets 409, because Zoho owns its products.
+  - **The flag.** The card and the route are dark behind `CRM_QUOTES_ORGS`, because only a quote reads the two fields on a screen. The tab itself is live.
+  - **A quote that exists keeps its own rate and code.** A new quote takes the new ones, and so does "Use today's price".
+  - **Old rates.** The list still has 12% and 28%, with the words "old rate", because some goods have them.
+  - **Limits.** The chat has no tool for it yet. It shows no history of the changes. A member cannot add a product on the screen.
+  - **Fences:** `test_crm_quotes_r8.py` (`test_r8_the_gst_fields_…`) and `productTax.live.test.tsx`.
 - **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
 - **The quote store of 10g needs only 10f-1.** A quote takes the price, and not the cost. The PDF of 10g-3 also needs OI-6a.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.
@@ -1358,7 +1366,7 @@ Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
 - **The chat.** The rate is in the hash `seen` of a draft. So a rate that changes while the card waits makes nothing. The chat then says that a detail of a product changed. The card shows no rate yet.
 - **No backfill.** A customer can hold a page of an old quote, so an old line keeps no rate.
 - **The deploy.** An old gateway that saves a draft in that window removes its rates. "Use today's price" gives a line the rate and the price of today, when the product has a price today. A browser tab from before the deploy shows a changed rate with no label, until a reload.
-- **⚠️ Limits.** No screen sets the rate of a product yet. Task 7511 adds that, before the flip of the tax sums. The PDF and the words of the chat have no rate.
+- **⚠️ Limits.** The Products tab sets the rate of a product (10f-3). The PDF and the words of the chat have no rate.
 - **Acceptance, with its fence:**
   1. A new line has the rate of its product, in two organizations, and a save keeps it (`test_r8_a_line_keeps_the_gst_rate_of_its_day`).
   2. No rate is null, and a rate of 0 stays 0 (the same test).
