@@ -838,8 +838,10 @@ async def provision_member(
         # Task 7415: a person who comes back links the phone again. A person with
         # no row can be one whom an older version purged.
         from gateway.routes.admin.members import unlink_whatsapp
+        from gateway.routes.whatsapp_channel.link import has_link
 
-        await unlink_whatsapp(db, org_id, email)
+        if await has_link(db, org_id, email):
+            await unlink_whatsapp(db, org_id, email)
 
     # A SAVEPOINT holds the upsert, so a refusal rolls back only this
     # statement and the caller's transaction stays usable.

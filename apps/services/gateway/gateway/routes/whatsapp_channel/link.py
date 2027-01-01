@@ -146,6 +146,14 @@ SELECT id FROM whatsapp_member_links
    FOR UPDATE
 """
 
+_HAS_LINK_SQL = """
+SELECT 1 FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = lower(:email)
+   AND status IN ('pending', 'active')
+ LIMIT 1
+"""
+
 #: It writes no stop, because the member said no to nothing. A revoked link gives
 #: no nudge, and a new link starts with no yes.
 _UNLINK_MEMBER_SQL = """
@@ -182,6 +190,13 @@ SELECT l.id::text              AS id,
         OR (l.status = 'pending' AND l.code_expires_at > now()))
  ORDER BY l.created_at DESC
 """
+
+
+async def has_link(db: Any, org_id: str, email: str) -> bool:
+    """True when the address holds a link or an open code in this org. An invite
+    asks this first. So an invite of a new person takes no lock."""
+    return (await db.execute(text(_HAS_LINK_SQL), {
+        "org": org_id, "email": (email or "").strip().lower()})).first() is not None
 
 
 async def unlink_member(db: Any, org_id: str, email: str) -> int:

@@ -218,6 +218,7 @@ SELECT DISTINCT m.lid
          WHERE s.organization_id = l.organization_id
            AND s.address_kind = 'wa_id'
            AND s.address = l.wa_id
+           AND s.left_at IS NULL
            AND s.wa_lid = m.lid)))
  ORDER BY m.lid
 """
@@ -322,9 +323,9 @@ async def before_unlink(db: Any, email: str) -> None:
     The caller writes no ``app_user`` row of the member before this call, because
     a match takes the turn first and the row of the member after it."""
     await before_remove(db)
-    lids = (await db.execute(text(_OUTVOTED_SQL), {
-        "email": (email or "").strip().lower()})).scalars().all()
-    for lid in lids:
+    rows = (await db.execute(text(_OUTVOTED_SQL), {
+        "email": (email or "").strip().lower()})).all()
+    for lid in [str(row[0]) for row in rows]:
         channels = await store.lock_channels_of(db, lid)
         await db.execute(text(_UNMATCH_SQL), {"lid": lid})
         await store.bump_channels(db, channels)

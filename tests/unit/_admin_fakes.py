@@ -1024,6 +1024,7 @@ class _FakeDB:
         if ("pg_advisory_xact_lock(hashtextextended('wac_link_code:'" in s
                 or "pg_advisory_xact_lock(hashtextextended('fo77:'" in s
                 or s.startswith("SELECT id FROM whatsapp_member_links")
+                or s.startswith("SELECT 1 FROM whatsapp_member_links")
                 or s.startswith("SELECT DISTINCT m.lid FROM team_chat_member_matches")
                 or s.startswith("UPDATE team_channel_participants g SET guest_at = NULL")):
             return _Rows([])

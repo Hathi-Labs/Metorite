@@ -120,3 +120,21 @@ async def test_an_old_guest_mark_never_comes_back(
     async with _gone(grp, door, monkeypatch) as db:
         aud = await channel_audience(db, cid)
         assert (aud.reason, aud.members, aud.guests) == ("outsider", (), ())
+
+
+async def test_the_match_of_the_earlier_owner_of_a_number_stays(
+    grp: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Ben gets the number of a person who left that group. His link proves nothing
+    of them. Mutation: drop ``s.left_at IS NULL`` from ``_OUTVOTED_SQL`` -> red."""
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, {"phone": CARL, "lid": CARL_LID})
+    cid = await _link(grp)
+    pid = next(p["id"] for p in (await _seen(grp, cid))["people"] if p["phone"] == BINA)
+    assert (await _post(grp, "match", person_id=pid,
+                        member=_email("owner"))).status_code == 200
+    _in_group(grp, {"phone": CARL, "lid": CARL_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    _verify(grp, "ben", BINA)
+    async with _gone(grp, "remove", monkeypatch) as db:
+        left = (await db.execute(text("SELECT lid FROM team_chat_member_matches"))).scalars().all()
+        assert left == [BINA_LID]
