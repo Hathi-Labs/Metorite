@@ -311,9 +311,6 @@ export const STOPPED_WORD = "Stopped";
 /** The word of one session: its state, or "Stopped" with a machine that is down. */
 export const sessionWord = (s: Pick<LensSession, "state" | "stopped">): string => (s.stopped ? STOPPED_WORD : lensWord(s.state));
 
-/** The state whose icon and colour a session takes. One that stopped with its machine looks idle: the alarm is on the machine. */
-export const lookState = (s: Pick<LensSession, "state" | "stopped">): LensState => (s.stopped ? "idle" : s.state);
-
 /** True when *s* counts under *state*. One that stopped with its machine counts as stopped, and under no state. */
 export const inState = (s: Pick<LensSession, "state" | "stopped">, state: LensState): boolean => !s.stopped && s.state === state;
 

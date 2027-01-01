@@ -48,7 +48,6 @@ import {
   lensEdge,
   lensIcon,
   lensWord,
-  lookState,
   machineWord,
   mapEdge,
   sessionLine,
@@ -453,7 +452,7 @@ export function SessionCard({
   // AMR-22: with a wait pill, or with failures beside jobs, the count takes its narrow form.
   const shortCount = onMap && narrowCount(session, cardFact(session, nowMs, inScope));
   // AMR-5c: on the map no edge travels. The phone keeps the edge of the board card.
-  const look = onMap ? mapEdge(lookState(session)) : { edge: lensEdge(lookState(session)), border: "" };
+  const look = onMap ? mapEdge(session.state) : { edge: lensEdge(session.state), border: "" };
   return (
     <div
       data-agent-edge={look.edge ?? undefined}
@@ -479,7 +478,7 @@ export function SessionCard({
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
               </span>
             ) : (
-              <Icon name={lensIcon(lookState(session))} size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+              <Icon name={lensIcon(session.state)} size={18} className="shrink-0 text-muted-foreground" aria-hidden />
             )}
             <span className="min-w-0 truncate text-xl font-semibold">{session.name}</span>
           </span>
@@ -491,7 +490,7 @@ export function SessionCard({
               {loud ? (
                 <StatePill state={session.state} stopped={session.stopped} />
               ) : (
-                <Icon name={lensIcon(lookState(session))} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+                <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
               )}
               <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
               {session.pausedLimit || session.steerNotRead || age ? (
@@ -576,7 +575,7 @@ export function CardFact({
   return fact ? (
     // AMR-22: the wait fact keeps its whole width. It cuts only when it is wider than the room by itself.
     <span className="flex h-5 min-w-0 max-w-full shrink-0 items-center">
-      <span data-agent-lens-state={session.state} title={fact} className={`${PILL_SHAPE} min-w-0 ${lensChip(lookState(session))}`}>
+      <span data-agent-lens-state={session.state} title={fact} className={`${PILL_SHAPE} min-w-0 ${lensChip(session.state)}`}>
         <span className="truncate">{fact}</span>
       </span>
     </span>
@@ -610,9 +609,9 @@ function MapBody({
   return (
     <>
       <span className="flex min-w-0 items-center gap-1.5">
-        <Icon name={lensIcon(lookState(session))} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+        <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
-        <HeadAge state={lookState(session)} age={age} />
+        <HeadAge state={session.state} age={age} />
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
         <span className={WORK_LINE_CLASS}>{workLine(session, nowMs)}</span>

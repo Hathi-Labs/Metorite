@@ -13,7 +13,6 @@ import {
   type SubCounts,
   lensMark,
   lensWord,
-  lookState,
   sessionLine,
   sessionWord,
   stoppedCount,
@@ -105,7 +104,7 @@ export function Squares({
               }
             : {})}
         >
-          <Square state={lookState(s)} />
+          <Square state={s.state} />
         </span>
       ))}
       {more && rest > 0 ? (

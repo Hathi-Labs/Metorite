@@ -52,7 +52,7 @@ import { Input } from "@/components/ui/Input";
 import { Switch } from "@/components/ui/Switch";
 
 import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
-import { type LensSession, lensWord, lookState, sessionWord } from "../lib/agentLenses";
+import { type LensSession, lensWord, sessionWord } from "../lib/agentLenses";
 import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
 import {
@@ -276,7 +276,7 @@ function RowBody({ row, nameOf, held = 0, down = null, nowMs = 0 }: { row: Outli
     return (
       <>
         <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
-        <Square state={lookState(s)} />
+        <Square state={s.state} />
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
         <StateCell session={s} folded={row.folded} lead={lead}>
@@ -289,7 +289,7 @@ function RowBody({ row, nameOf, held = 0, down = null, nowMs = 0 }: { row: Outli
     const s = row.session;
     return (
       <>
-        <Square state={lookState(s)} />
+        <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
         {row.of ? (
           // AMR-20d: a lane under another machine than its orchestrator says whose it is.

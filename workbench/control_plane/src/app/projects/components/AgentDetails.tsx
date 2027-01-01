@@ -56,7 +56,6 @@ import {
   lensIcon,
   lensRun,
   lensWord,
-  lookState,
   personSessions,
   sessionLine,
   subRows,
@@ -306,7 +305,7 @@ function SessionList({
               className="flex h-full min-w-0 cursor-pointer items-center gap-2 px-2.5 hover:bg-secondary"
             >
               <Icon
-                name={lensIcon(lookState(s))}
+                name={lensIcon(s.state)}
                 size={14}
                 className={`shrink-0 ${s.state === "you" ? "text-warning" : "text-muted-foreground"}`}
                 aria-label={sessionWord(s)}
@@ -645,7 +644,7 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
   // AMR-20c: one name is one machine. A known kind and "checked" win.
   const place = machinePlace(sessions);
   const aside = stateOf(props.machines, sessions[0].person, sessions[0].host)?.state === "not_in_use";
-  const live = aside ? [] : sessions.filter((s) => isActive(s) && !s.stopped).sort(compareSessions);
+  const live = aside ? [] : sessions.filter(isActive).sort(compareSessions);
   const down = downOf(props.machines, sessions[0].person, sessions[0].host);
   const stopped = down ? sessions.filter((s) => stoppedWith(down, s)).sort(compareSessions) : [];
   return (

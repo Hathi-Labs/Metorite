@@ -100,10 +100,15 @@ export function withoutSessions(model: LensModel, ids: ReadonlySet<string>): Len
   return { ...model, people, sessions, byId: new Map(sessions.map((s) => [s.id, s])) };
 }
 
-/** The same map, with the agents of *ids* marked as stopped. Each list keeps the one object of a session. */
+/**
+ * The same map, with the agents of *ids* marked as stopped. Each list keeps the
+ * one object of a session. A stopped agent takes the quiet state, because its
+ * last state (Working, or a wait on CI) ended with the machine. So no card, no
+ * filter and no count of the map calls it live, and `stopped` gives its word.
+ */
 export function markStopped(model: LensModel, ids: ReadonlySet<string>): LensModel {
   if (ids.size === 0) return model;
-  const byId = new Map(model.sessions.map((s) => [s.id, ids.has(s.id) ? { ...s, stopped: true as const } : s]));
+  const byId = new Map(model.sessions.map((s) => [s.id, ids.has(s.id) ? { ...s, state: "idle" as const, ownState: "quiet" as const, wait: null, stopped: true as const } : s]));
   const marked = (s: LensSession): LensSession => byId.get(s.id) ?? s;
   return {
     ...model,

@@ -17,7 +17,7 @@
  * (fence: `agentTeams.test.ts`). `layoutGraph` places the frames.
  */
 import { type LineKind, type RunRole, type Topology } from "./agentMap";
-import { type LensSession, LENS_STATES, STOPPED_WORD, countStates, lensWord } from "./agentLenses";
+import { type LensSession, DEFAULT_STATES, LENS_STATES, STOPPED_WORD, countStates, lensWord } from "./agentLenses";
 
 /** The fold id of a team on the whole map. The card ids stay `s:<id>`. */
 export const teamNodeId = (headId: string): string => `t:${headId}`;
@@ -304,12 +304,15 @@ export function teamRollupParts(
   spread?: readonly string[],
 ): string[] {
   const counts = countStates(t.members);
-  const urgent = LENS_STATES.find((s) => s !== "you" && counts[s] > 0);
+  const live = DEFAULT_STATES.find((s) => s !== "you" && counts[s] > 0);
+  const quiet = LENS_STATES.find((s) => counts[s] > 0);
+  // MCAP-6d: "stopped" comes after the live states and before Idle and Done.
+  const last = live ? lensWord(live) : counts.stopped ? STOPPED_WORD : quiet && quiet !== "you" ? lensWord(quiet) : "";
   return [
     topologyChip(t),
     counts.you > 0 ? `${counts.you} ${counts.you === 1 ? "needs" : "need"} you` : "",
     ...(spread ?? [plural(t.members.length, "agent", "agents")]),
-    urgent ? lensWord(urgent).toLowerCase() : counts.stopped ? STOPPED_WORD.toLowerCase() : "",
+    last.toLowerCase(),
   ].filter(Boolean);
 }
 
