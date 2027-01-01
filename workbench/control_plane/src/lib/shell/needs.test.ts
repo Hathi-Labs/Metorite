@@ -463,6 +463,26 @@ describe("the carrier's limit (MD-2b)", () => {
     expect(calls).toEqual([]);
   });
 
+  it("keeps the other carrier when one of two leaves, in each order (NDG-4)", async () => {
+    const { calls } = stub({ count: 0, items: [], sources: {} });
+    const day = readFeed({ count: 1, items: [item({})], sources: {} });
+    const chat = readFeed({ count: 2, items: [item({})], sources: {} });
+    for (const first of [day, chat]) {
+      const second = first === day ? chat : day;
+      const leaveFirst = carryNeeds(async () => first);
+      const leaveSecond = carryNeeds(async () => second);
+      leaveSecond();
+      await expect(fetchNeeds()).resolves.toBe(first);
+      const again = carryNeeds(async () => second);
+      leaveFirst();
+      await expect(fetchNeeds()).resolves.toBe(second);
+      again();
+    }
+    expect(calls).toEqual([]);
+    await fetchNeeds();
+    expect(calls).toHaveLength(1);
+  });
+
   it("reads the needs route at once when the carrier throws", async () => {
     const { calls } = stub({ count: 0, items: [], sources: {} });
     const release = carryNeeds(() => {

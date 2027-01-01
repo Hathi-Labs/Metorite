@@ -120,6 +120,22 @@ def test_a_sandbox_capability_is_scrubbed() -> None:
         assert rx.sub("#", text) == text
 
 
+@pytest.mark.parametrize("head", ["gl" + "pat-", "np" + "m_", "h" + "f_", "whs" + "ec_",
+                                  "sb" + "p_", "GOC" + "SPX-", "ya" + "29."])
+def test_a_form_of_the_scrub_view_only(head: str) -> None:
+    """Task 7391. Each form goes from a scrubbed text. No view that refuses a
+    save, a clone or a run holds it, so those callers do not change."""
+    key = head + "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
+    out = f"x {key} y"
+    for rx in REDACTION_SHAPES:
+        out = rx.sub("#", out)
+    assert out == "x # y"
+    assert not looks_like_secret(key) and not holds_code_key_shape(key)
+    assert not any(rx.search(key) for rx in KEY_SHAPES)
+    plain = "npm_config_cache, hf_hub_download, whsec_ and sbp_ stay"
+    assert not any(rx.search(plain) for rx in REDACTION_SHAPES)
+
+
 def test_cc_live_and_aiza_are_in_the_key_view() -> None:
     assert any(rx.search("cc_live_abcdef_secret") for rx in KEY_SHAPES)
     assert any(rx.search("AIza" + "q" * 35) for rx in KEY_SHAPES)
@@ -487,6 +503,10 @@ def test_the_new_rows_are_linear() -> None:
         lambda n: ("password=<secret>" + "x" * 600 + " ") * (n // 620),
         lambda n: ("password=(secret)" + "!" * 600 + " ") * (n // 620),
         lambda n: "token=<redacted>" * (n // 16),
+        lambda n: "ya29." + "a." * (n // 2),
+        lambda n: "ya29.a" * (n // 6),
+        lambda n: "glpat-" + "a" * 10 + ".a" * (n // 2),
+        lambda n: "sbp_a_" * (n // 6),
     ]
     every = (REDACTION_BEARER, *REDACTION_SHAPES, *(rx for _, rx in SECRET_SHAPES))
 
