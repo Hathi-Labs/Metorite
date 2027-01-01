@@ -25,6 +25,10 @@ points "Report on this", "1:1 prep" and "My day"). **The UX pass BUILT
 the rail and Delete in edit mode). R5c is blocked. R4, R4b, R6 to R9 and
 Phases 2 and 3 are not built.
 
+**EM-13a BUILT 2026-12-31, and on for each company with the release that carries it** (task 7352, §6.9: the `milestones`
+section, the answer sentence, and T5 with the plan). The flag is
+`PROJECTS_PLAN_VIEW_ORGS`. EM-13b to EM-13e are not built.
+
 **R5f BUILT 2026-09-30** (one Reports app: the Analytics app joins Reports,
 and Overview is the landing screen, §9 Q14). **R5f repair round 1 BUILT
 2026-09-30** (the pass-through fields and the builder redesign of §6.6).
@@ -323,7 +327,7 @@ a ◐ template as "coming soon".
 | T2 | `my_day` | **My day** | What do I work on today, and what waits on me? | person (the reader) | today | `pulse` (its waiting items show on the reader's own row, Q6) | ✅ (since R5b) |
 | T3 | `what_changed` | **What changed** | What happened since I last read this? | any | since the last run | `changes` | ◐ |
 | T4 | `weekly_delivery` | **Weekly delivery** | What did we finish last week, and how fast? | project · org | last week | `finished`, `throughput`, `load`, `stuck` | ✅ (the default today) |
-| T5 | `project_status` | **Project status** | Will this project finish on time, and what blocks it? | project | this week | `finished`, `outlook`, `stuck`, `conflicts` | ✅ (since R3a) |
+| T5 | `project_status` | **Project status** | Will this project finish on time, and what blocks it? | project | this week | `finished`, `outlook`, `stuck`, `conflicts`. With `PROJECTS_PLAN_VIEW_ORGS` on: `milestones` (§6.9) | ✅ (since R3a) |
 | T6 | `one_on_one` | **1:1 prep** | How is this person doing over a month? | person | last 4 weeks | `finished`, `throughput`, `pulse` (its waiting items show on the reader's own row, Q6) | ✅ (since R5b, §7.1 limits who may open it) |
 | T7 | `exceptions` | **Exceptions** | What is wrong right now, and nothing else? | any | today | `stuck`, `conflicts`, `hygiene` (only the high rows) | ◐ |
 | T8 | `capacity_outlook` | **Capacity outlook** | Do we have the people for the next weeks? | team · org | next 2 to 6 weeks | `capacity` (it carries absences), `outlook` | ◐ |
@@ -342,6 +346,12 @@ conflict, and not only `parallel_person`.
 The builder, the chat and the email read the one map, and the client holds no
 copy. `test_projects_report_sections_lockstep.py` holds seven lists of
 section names together (§8 R3), and it holds the template map too.
+
+**T5 has two forms** (EM-13a). With `PROJECTS_PLAN_VIEW_ORGS` on, the route
+serves T5 with the one section `milestones`. The static map keeps the four
+sections. The render puts those four in place of `milestones` in two cases:
+the project has no milestone, or the flag is off. A report that a
+member saved before EM-13a keeps the sections that it holds.
 
 **The keys are append-only.** A saved report keeps its key in
 `config.template`, and the server checks each config again when it reads a
@@ -365,6 +375,9 @@ next to each status, as `classify` already does.
 | **Needs help** | NEW. A person with one or more of: a blocked task, a stale task in progress, a waiting item past its date, or the `behind` pill two runs in a row | The `pulse` section (R3) |
 | **Has room** | The `idle` pill, or spare hours above a threshold in the window, and not on leave | `capacity` — exists |
 | **Today's focus** | Tasks in progress, plus tasks due today or tomorrow, plus tasks that the person scheduled today (`scheduled_start`) | The `pulse` section (R3) |
+| **Late**, **At risk**, **Ready to check**, **On track**, **Met**, **No tasks yet** (of a milestone) | The state of a milestone. It counts the hidden tasks too | `rollup.py` `milestone_states` (`project_management_app.md` §13.10.8). The report reads it and never computes it |
+| **Holds it up** | Each open task with no subtask of a late milestone, and each open task after the date of one at risk. That one can have subtasks (task 7426). They are the tasks that the state counts | `rollup.py` `open_behind` (EM-13a) |
+| **Moved** (of a milestone) | The due date changed from one day to another day, in the zone of the project. A first date and a new time on the same day are not moves | `analytics_milestones.py` `moves_of`, from the `due_at` changes in `pm_activities` (EM-13a) |
 | **Agent-finished** | A done task whose finish came from an agent: the activity carries `meta.via` = `mcp:…`, or the actor is `agent:<name>`. `system:workflow:<id>` is not an agent. The finish is the finish the window counts. | `analytics.py` `classify_finish` and `finish_label_sql` (RA-1) |
 | **Agent-assisted** | A done task that an agent worked before its finish, and that a person, a workflow or GitHub finished. "Worked" is the rule of `agent_worked.AGENT_WORKED_SQL`: a run of any status, a queued run too, or an act through MCP, made before the finish. The finish is the finish the window counts. | `analytics.py` `classify_finish` and `finish_label_sql` (RA-1) |
 | **Waiting on a person** | One of three things on an open task. A run in `awaiting` with an open question, which is an elicitation that no prompt answers. Agent work that waits for a review. A handoff blocker. | `analytics_waiting.py` `waiting_body` (RA-3) |
@@ -799,6 +812,104 @@ A figure with no known usage shows "unknown", never $0. The panel shows the shar
 **H. Slices.** RA-1 to RA-8 in §8, after R-final. Order: RA-1, then RA-3 (coordination), then RA-2, RA-4, RA-6, RA-5, then RA-7 when SW-20 captures usage, and RA-8 last.
 
 *Verified against code: 2026-10-25, at `origin/main`. `pm_task_refs.state` is `open`, `draft`, `merged` or `closed` (migration 255). The run statuses and elicitations are in migrations 267 and 289. `meta.via` comes from `record_activity`.*
+
+### 6.9 The project status report with milestones (EM-13a, owner, 2026-12-30)
+
+**The read, in one line.** A lead opens Project status, reads the answer in one
+sentence, and opens the task that holds up the plan.
+
+The mock is `ux-shots/milestones-report/index.html`, picture 2. The owner
+approved it on 2026-12-30. The section key is `milestones`. It is behind
+`PROJECTS_PLAN_VIEW_ORGS`, it is opt-in, and it is for one project only.
+
+**The order.**
+
+1. **The answer**, and one line under it.
+2. **The plan.** One lane for each milestone, on one date axis. A line marks
+   today. A faint mark shows the first date of a milestone that moved.
+3. **What holds it up.**
+4. **What changed** in the period of the report: each milestone that was met,
+   then each one that moved.
+5. **Where the effort went.** The finished tasks of the period, by milestone.
+   "No milestone" is gray.
+
+**The rules of the answer.** `analytics_milestones.answer_of` writes it. No
+model writes it. The first rule that fits gives the words:
+
+| # | When | The words |
+|---|---|---|
+| 1 | One or more are late | "“Design” is 12 days late, and 2 more milestones are late." The most days late has the name |
+| 2 | One or more are at risk | "“Fit out” is at risk." It follows rule 1. The next date has the name |
+| 3 | Neither | "“Survey” is ready to check." Then "The next milestone, “Opening”, is on track for 5 Feb." |
+| 4 | None is open | "All 6 milestones are met." |
+| 5 | The open ones have no date or no task | "No open milestone has a date yet.", "No open milestone has a task yet." or "Each open milestone needs a date or a task." |
+
+The line under it gives the count that is met. It also says when the last
+milestone moved in the period, and how many milestones the reader cannot see.
+A cancelled milestone is not in the plan and not in a count.
+
+**The reader decides.** A milestone or a task that the reader cannot see moves
+a count and a state. It gives no name, no date and no id, in no part. The
+answer then says "A milestone that you cannot see is late."
+
+**One set of words.** The server makes each string. The app, the email, the
+download and the chat print it. An email has no colour and no chart, so it
+says the state as a word. The chat fences the answer, because it holds titles.
+
+**What holds it up** shows 20 tasks at most. Each late or at-risk milestone
+keeps at least one row. One at risk keeps the task that its state line names.
+The other rows fill the list in its order. With more than 20 such milestones,
+the first ones of the plan get the rows, and the line "And 5 tasks more." counts
+the rest. The email prints each of these rows. Its cap of 10 binds each other
+part.
+
+**Met has one meaning.** It is the state Met of
+`project_management_app.md` §13.10.8, in the answer and in "What changed". A
+milestone that a person closed was met on that day. A milestone that no person
+closed was met on the day that its last task with no subtask closed. The day
+decides if the milestone is in the period. When the reader cannot see that last
+task, the row says "was met" and gives no date (§13.10.8 rule 5).
+
+A check has no date of its own here. So a milestone whose last check closes long
+after its last task still takes the day of that task. If that day is before the
+period, the answer counts the milestone as met and "What changed" does not show
+it. A person who closes the milestone gives it a day of its own.
+
+**The effort count.** It is the set of `finished`, less each milestone and each
+Goal that closed. So it can be smaller than the total of `finished`. A task
+under a cancelled milestone counts in "No milestone", because the plan holds no
+cancelled milestone.
+
+**The limits.** The report sorts 5,000 finished tasks at most. With more, the
+part gives the total and no row, and it asks for a shorter period. It reads 100
+changes of the date of one milestone at most. With more, it shows no first date
+and no move for that milestone, and a line says so. So a limit never gives a
+wrong number.
+
+**With the flag off**, a saved report that holds the section still opens, saves
+and previews its edit. The builder sends `report_id` with the preview of an
+edit. The report then draws the classic parts, also when the section stands
+alone in it. A new report with the section gets 422.
+
+**A report that keeps the section** and has no plan prints the answer of the
+server. The app, the email, the download and the chat say the same words. A
+report with this section alone shows them in the empty state, and never under
+"All clear".
+
+**A project with no milestone** draws the four classic panels, and the builder
+ticks only the tile "Milestones". Decision, 2027-01-01: the tick stays, and one
+quiet line stands above the panels, in the builder and in the report on screen.
+"This project has no milestone yet, so the report shows the classic parts." The
+report does not save the classic parts. So a saved report shows the plan when
+the project gets its first milestone. The line carries no action. The email, the
+download and the chat do not print the line. Fence: `milestoneReport.test.ts`.
+This line is for the project status report only.
+
+**Fences.** `test_projects_report_milestones.py` (each rule of the answer, the
+flag, the chat), `test_projects_report_milestones_r8.py` (two readers, two
+organizations, the flag off), `reportEmailMilestones.test.ts` (the email and
+the download say the answer of the chat, from one fixture) and
+`milestoneLanes.test.ts` (the axis).
 
 ## 7. Data and privacy rules
 

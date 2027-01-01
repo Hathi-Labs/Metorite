@@ -188,6 +188,9 @@ class Gateway:
             return {"patterns": [{"id": "p1", "rule_name": "Bank",
                                   "pattern_type": "from",
                                   "value": "bank.test", "exclude": False}]}
+        if path == f"/email/accounts/{BOX}/hard-resync":
+            return {"allowed": True, "reason": None,
+                    "lines": ["This deletes the stored mail of this mailbox."]}
         if path == "/email/assistant/settings":
             return dict(self.settings)
         if path == "/email/assistant/always-copy":  # §21.16, H-411
@@ -292,6 +295,12 @@ def _recording_request(g: Gateway) -> Any:
     return fake_request
 
 
+async def _not_held() -> bool:
+    """The Hard resync acts only in the main chat, before it reads any email.
+    ``test_email_p2b_writes.py`` holds that rule. This file tests its card."""
+    return False
+
+
 @pytest.fixture()
 def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     g = Gateway()
@@ -309,6 +318,7 @@ def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", card)
     monkeypatch.setattr("acb_skills.ask_tools.confirmation_channel_open",
                         lambda: g.channel)
+    monkeypatch.setattr(agents, "_older_mail_held", _not_held)
     return g
 
 
@@ -320,7 +330,7 @@ WRITE_CASES: dict[str, dict[str, Any]] = {
     "send_draft": {"account_id": BOX, "draft_id": "d1"},
     "unsubscribe_sender": {"account_id": BOX, "email": "news@list.test"},
     "digest": {"account_id": BOX, "send": True},
-    "sync_account": {"account_id": BOX},
+    "sync_account": {"account_id": BOX, "purge": True},
     "install_default_rules": {"account_id": BOX},
     "create_rule": {"account_id": BOX, "name": "News", "action_type": "ARCHIVE"},
     "update_rule": {"account_id": BOX, "rule_id": "r1", "instructions": "bank mail"},
@@ -358,12 +368,6 @@ WRITE_CASES: dict[str, dict[str, Any]] = {
     "apply_settings_to_mailboxes": {"account_ids": [BOX], "auto_run": True},
 }
 REGISTRY = sorted(agents.MAILBOX_WRITE_TOOLS)
-#: The one carded write of ``sync_account`` is ``load_older``. It needs a pack
-#: call of the main chat, so ``test_email_p2b_writes.py`` holds its card, its
-#: refused card and its run with no card channel. Hard resync, the second one,
-#: is off (task 6919). EM-T6h brings its card and its case back here.
-CARDED_ELSEWHERE = frozenset({"sync_account"})
-CARDED = [t for t in REGISTRY if t not in CARDED_ELSEWHERE]
 
 
 def test_each_registry_tool_has_a_write_case() -> None:
@@ -379,7 +383,7 @@ def test_each_registry_tool_is_a_registered_tool() -> None:
 
 # ── A card before each write ─────────────────────────────────────────────────
 
-@pytest.mark.parametrize("tool", CARDED)
+@pytest.mark.parametrize("tool", REGISTRY)
 async def test_each_registry_tool_asks_a_card_before_it_writes(
     gw: Gateway, tool: str,
 ) -> None:
@@ -391,7 +395,7 @@ async def test_each_registry_tool_asks_a_card_before_it_writes(
     assert out.startswith("Declined:"), (tool, out)
 
 
-@pytest.mark.parametrize("tool", CARDED)
+@pytest.mark.parametrize("tool", REGISTRY)
 async def test_a_yes_lets_each_registry_tool_write(gw: Gateway, tool: str) -> None:
     """The write cases reach a write: so the refusal test above is not empty."""
     gw.answer = True
@@ -431,7 +435,7 @@ async def test_the_no_card_text_names_no_chat(
 
 
 @pytest.mark.parametrize("refused", [True, False], ids=["no-channel", "scheduled"])
-@pytest.mark.parametrize("tool", CARDED)
+@pytest.mark.parametrize("tool", REGISTRY)
 async def test_a_headless_caller_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, gw: Gateway, tool: str, refused: bool,
 ) -> None:
@@ -442,6 +446,7 @@ async def test_a_headless_caller_writes_nothing(
 
     monkeypatch.undo()
     monkeypatch.setattr(agents, "_request", _recording_request(gw))
+    monkeypatch.setattr(agents, "_older_mail_held", _not_held)
     if refused:
         with ask_tools.refuse_cards():
             out = await getattr(agents, tool)(**WRITE_CASES[tool])
@@ -536,11 +541,9 @@ async def test_a_dry_run_of_the_rules_writes_nothing(gw: Gateway) -> None:
 #: A branch of a registry tool that writes with no card, and the reason.
 #: Each other call of a registry tool must ask a card before its first write.
 NO_CARD_BRANCHES: dict[tuple[str, str, Any], str] = {
-    **{("sync_account", name, value): (
+    ("sync_account", "purge", False): (
         "it pulls a copy from the provider, deletes nothing first, and changes "
-        "no rule or setting")
-       for name, value in (("purge", False), ("full", True), ("full", False),
-                           ("load_older", False))},
+        "no rule or setting"),
     ("update_rule", "enabled", False): (
         "a pause of a rule turns a write off"),
 }

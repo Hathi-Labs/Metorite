@@ -53,7 +53,7 @@ _NO_CACHE = {"Cache-Control": "no-cache"}
 _INSTALLER_HEADERS = {"Cache-Control": "public, max-age=300"}
 
 
-def _not_found() -> JSONResponse:
+def not_found() -> JSONResponse:
     return JSONResponse({"detail": "Not Found"}, status_code=404)
 
 
@@ -64,7 +64,13 @@ def _file(name: str, limit: int, *, macos: bool = False) -> Path | None:
     """
     if not (settings.download_macos_on() if macos else settings.download_on()):
         return None
-    folder = settings.dist_dir()
+    return fixed_file(settings.dist_dir(), name, limit)
+
+
+def fixed_file(folder: str, name: str, limit: int) -> Path | None:
+    """The file *name* of *folder*, or None. The ONE file reader of the public
+    download doors, also of :mod:`agent_edge.foreman_update`. *name* is a
+    constant of the caller, and never a value of a request."""
     if not folder:
         return None
     path = Path(folder) / name
@@ -77,17 +83,21 @@ def _file(name: str, limit: int, *, macos: bool = False) -> Path | None:
     return path
 
 
-def _small(name: str, media_type: str) -> Response:
-    path = _file(name, MAX_SMALL_BYTES)
+def small(path: Path | None, limit: int, media_type: str) -> Response:
+    """The bytes of a small file, never from a cache. 404 for no file."""
     if path is None:
-        return _not_found()
+        return not_found()
     try:
         body = path.read_bytes()
     except OSError:
-        return _not_found()
-    if len(body) > MAX_SMALL_BYTES:
-        return _not_found()
+        return not_found()
+    if len(body) > limit:
+        return not_found()
     return Response(body, media_type=media_type, headers=_NO_CACHE)
+
+
+def _small(name: str, media_type: str) -> Response:
+    return small(_file(name, MAX_SMALL_BYTES), MAX_SMALL_BYTES, media_type)
 
 
 async def manifest() -> Response:
@@ -101,7 +111,7 @@ async def signature() -> Response:
 async def installer() -> Response:
     path = _file(INSTALLER_FILE, MAX_INSTALLER_BYTES)
     if path is None:
-        return _not_found()
+        return not_found()
     return FileResponse(
         path, media_type="application/octet-stream",
         filename=INSTALLER_FILE, headers=_INSTALLER_HEADERS)
@@ -110,7 +120,7 @@ async def installer() -> Response:
 async def installer_macos() -> Response:
     path = _file(INSTALLER_MACOS_FILE, MAX_INSTALLER_BYTES, macos=True)
     if path is None:
-        return _not_found()
+        return not_found()
     return FileResponse(
         path, media_type="application/octet-stream",
         filename=INSTALLER_MACOS_FILE, headers=_INSTALLER_HEADERS)

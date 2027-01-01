@@ -372,11 +372,27 @@ test.describe("a long run that waits on an approval card (task 6032)", () => {
     await second.context().close();
   });
 
+  // Task 7386: the page that sent the message reads the live stream of the same run.
+  test("the open page does not draw a long live reply for each event", async ({ page }) => {
+    await install(page, { steps: LONG_STEPS }, { build: false });
+    await countRedraws(page);
+    await startTurn(page);
+    await expect(approvals(page)).toHaveCount(1, { timeout: 90_000 });
+    await expect(page.getByText(`piece${LONG_PIECES - 1}`)).toBeVisible();
+    expect(await redraws(page)).toBeLessThan(LONG_PIECES / 5);
+    await approvals(page).getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(page.getByRole("paragraph").filter({ hasText: "The run went on." })).toBeVisible({ timeout: 20_000 });
+  });
+
   test("Reject works on the card in a new browser", async ({ page, browser }) => {
     const second = await openInNewBrowser(browser, await closeWhileItWaits(page));
     await approvals(second).getByRole("button", { name: "Reject", exact: true }).click();
     await expect(approvals(second)).toHaveCount(0);
-    await expect.poll(async () => (await responds(second)).map((r) => r.request_id)).toEqual([PLAN]);
+    // The chat holds a Reject for 5 s, so that Undo works (`REJECT_HOLD_MS`).
+    // The default wait of a poll is also 5 s, so this one waits longer.
+    await expect
+      .poll(async () => (await responds(second)).map((r) => r.request_id), { timeout: 20_000 })
+      .toEqual([PLAN]);
     expect(JSON.stringify((await responds(second))[0])).toContain("REJECT");
     await second.context().close();
   });

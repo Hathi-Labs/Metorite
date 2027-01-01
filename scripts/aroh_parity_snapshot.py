@@ -90,8 +90,9 @@ EXCLUDED: dict[str, str] = {
         "off needs a named approver (task 6305)"
     ),
     "MAPS_ROUTE_ORGS": (
-        "it sends map points to a hosted router, and Aroh has no MAPS_ORS_API_KEY: "
-        "it goes on when the key is on the box (task 7196)"
+        "app.env.template holds it, tied to the key: the render writes `*` only when "
+        "the secret maps-ors-api-key is good, and an overlay line would turn it on "
+        "with no key (task 7196)"
     ),
 }
 

@@ -6,6 +6,7 @@
 
 import {
   formatDay,
+  formatWhen,
   lifecycleActions,
   statusHelp,
   subscriptionWords,
@@ -134,6 +135,11 @@ export function needs(org: OrgRow, now: Date, use: OrgUsageRow | null = null): N
     out.push({ tone: "danger", text: "Payment failed" });
   }
   for (const f of attentionFlags(org, now)) {
+    if (f.kind === "request" && org.credit_request) {
+      const { credits, by, at } = org.credit_request;
+      out.push({ tone: f.tone, text: `Asked for ${credits.toLocaleString("en-IN")} credits: ${by}, ${formatWhen(at, now)}` });
+      continue;
+    }
     // The use of the customer says it with one more fact, below.
     if (f.kind === "owing" && use && isOwing(use)) continue;
     if (f.kind === "credits" && use && isWalled(use) && Number(use.balance) <= 0) continue;

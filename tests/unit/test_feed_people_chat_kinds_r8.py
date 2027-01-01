@@ -279,7 +279,10 @@ class TestTheKindsOnARealDatabase:
         assert a["facts"]["request_ids"] == [seeded["r_mine"]]
         assert a["href"] == f"/chat?do=open-chat&fill.session={seeded['t_mine']}"
         # Done-when 11: no question text, anywhere.
-        assert "zebra" not in json.dumps(answer, default=str)
+        # WAIT-2: the question is a fact of its card, and no other word holds it.
+        assert a["facts"]["ask"] == QUESTION
+        words = [{k: v for k, v in c.items() if k != "facts"} for c in answer["cards"]]
+        assert "zebra" not in json.dumps(words, default=str)
 
     async def test_a_member_without_the_hr_grant_gets_people_absent(
         self, as_app, seeded, monkeypatch,
@@ -318,6 +321,9 @@ class TestTheParkedCard:
         mine = await _feed(as_app, monkeypatch, _user(ME, as_app.org_b), listed="chat")
         assert set(_by_kind(mine, "agent_asks")) == {parked}
         assert _by_kind(mine, "agent_asks")[parked]["title"] == "Metorite asked you a question"
+        # WAIT-2: the question and the name of the chat, read from the rows.
+        facts = _by_kind(mine, "agent_asks")[parked]["facts"]
+        assert (facts["ask"], facts["chat"]) == (QUESTION, "a chat")
         # OTHER owns a chat with a question for ME, and is asked in a chat of
         # ME. TWIN is asked nowhere.
         for email in (OTHER, TWIN):
@@ -336,6 +342,19 @@ class TestTheParkedCard:
         ids = [s.signal_id for s in found.signals()]
         assert parked not in ids
         assert ids == [f"chat:{seeded['t_a']}"]
+
+    async def test_the_names_are_of_the_chats_that_the_member_may_see(self, as_app, seeded):
+        """WAIT-2: the read asks the rule of the chat list and the tenant. A chat
+        of a colleague, a chat of another org and an unknown id give no name."""
+        from gateway.routes.chat import _my_chat_titles
+
+        every = [seeded[k] for k in ("t_mine", "t_viewer", "t_theirs", "t_a")] + ["pc-none"]
+        async with _as_member(as_app, as_app.org_b):
+            mine = await _my_chat_titles(as_app.org_b, ME, every)
+            theirs = await _my_chat_titles(as_app.org_b, OTHER, every)
+            assert await _my_chat_titles(as_app.org_b, ME, []) == {}
+        assert mine == {seeded["t_mine"]: "a chat", seeded["t_theirs"]: "a chat"}
+        assert theirs == {seeded["t_viewer"]: "a chat"}
 
     async def test_a_dismiss_hides_the_chat_for_that_member_only(
         self, as_app, seeded, parked, monkeypatch,
@@ -531,8 +550,9 @@ class TestTheSessions:
         monkeypatch.setattr(acb_graph, "tenant_session", _graph)
         async with _as_member(as_app, as_app.org_b):
             found = await feed._chat(_user(ME, as_app.org_b))
-        # The list, then the room of each of my two threads with a question.
-        assert len(opened) == 3
+        # The list, the room of each of my two threads with a question, and one
+        # read of the names of the chats that give a card (WAIT-2).
+        assert len(opened) == 4
         assert [s.signal_id for s in found.signals()] == [f"chat:{seeded['t_mine']}"]
 
     async def test_with_durable_asks_off_chat_reads_nothing(self, as_app, seeded, monkeypatch):

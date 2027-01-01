@@ -230,7 +230,7 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
   it("draws its rows from accountMenu alone", () => {
     const foot = footSource();
     // ORG-USAGE-3a: `usage` adds "Your usage" to You, from the same list.
-    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, usage, tour, getStarted, contact: supportMail\(\) \}\)/);
+    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, usage, notifications, tour, getStarted, contact: supportMail\(\) \}\)/);
     // GD-5a: "Take the tour" is a row of the list (`TAKE_TOUR_ITEM`), never one drawn here.
     expect(foot).not.toMatch(/accountLinks|MY_ACCESS|"\/people\/me"|"\/settings\/appearance"|Change my layout|Take the tour|Get started/);
   });
@@ -257,7 +257,9 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
     expect(body).toMatch(/setLeaving\(true\);\s*setCover\(\{ email: null, message: "Signing out…" \}\);/);
     expect(body).toMatch(/else if \(\(await signOutThis\(active\.email, others\[0\]\)\) === "all"\) onChanged\(\);/);
     expect(body).toMatch(/case "sign-out":[\s\S]*?onClick=\{\(\) => void signOut\(\)\}/);
-    expect(body).toMatch(/case "sign-out-all":[\s\S]*?onClick=\{\(\) => void signOutAll\(\)\}/);
+    // CRX 10g-2: `leaveAll` asks an unsaved form first, then it signs every account out.
+    expect(body).toMatch(/case "sign-out-all":[\s\S]*?onClick=\{leaveAll\}/);
+    expect(SWITCHER()).toMatch(/function leaveAll\(\): void \{\s*void leaveFirst\(\(\) => signOutAll\(\)\);\s*\}/);
     expect(body).toMatch(/onClick=\{\(\) => void pick\(o\)\}/);
   });
 

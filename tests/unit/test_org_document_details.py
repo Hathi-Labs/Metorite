@@ -366,8 +366,16 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Any:
     return box
 
 
-def _put(api: Any, doc: Any, token: str | None = None) -> Any:
+_OF_THE_SESSION = object()
+
+
+def _put(api: Any, doc: Any, token: str | None = None, form: Any = _OF_THE_SESSION) -> Any:
+    """*form* is the organization that the page read. None sends no header."""
     headers = {"content-type": "application/json"}
+    if form is _OF_THE_SESSION:
+        form = api.org or ""
+    if form is not None:
+        headers[routes.EXPECTED_ORG] = form
     if token is not None:
         headers["If-Match"] = token
     content = doc if isinstance(doc, bytes) else json.dumps(doc)
@@ -418,6 +426,39 @@ def test_the_flag_lists_organizations(monkeypatch: pytest.MonkeyPatch, value: st
     monkeypatch.setattr(get_settings(), "org_document_details_orgs", value, raising=False)
     assert store.details_allowed(ORG) is on
     assert store.details_allowed(None) is False and store.details_allowed("") is False
+
+
+def test_get_names_the_org_of_the_session(api: Any) -> None:
+    assert api.client.get(PATH).json()["organization_id"] == ORG
+
+
+@pytest.mark.parametrize("form", [None, "", "  ", "x", OTHER_ORG, f"{ORG},{OTHER_ORG}"])
+def test_a_form_of_another_org_is_409_and_writes_nothing(api: Any, form: str | None) -> None:
+    """The organization gate of a save (task 7249). Mutations: drop the gate, or
+    accept a missing header -> red."""
+    api.db = FakeDB(_doc())
+    token = api.client.get(PATH).json()["updated_at"]
+    api.sessions = 0
+    # A body that is not JSON gets 409 too, so no body is read.
+    for body in (_doc(payment={"bank_name": "New"}), b"{"):
+        answer = _put(api, body, token, form=form)
+        assert answer.status_code == 409, answer.text
+        assert answer.json() == {"detail": {
+            "code": "other_organization", "message": routes.OTHER_ORG_TEXT}}
+    assert api.sessions == 0 and api.db.writes == 0 and api.audits == []
+
+
+def test_the_form_header_never_chooses_the_org(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R5: the flag, the right and the audit line all read the session. A header that
+    names an org with the flag on opens nothing for a session of another org."""
+    api.org = OTHER_ORG
+    assert _put(api, _doc(), form=ORG).status_code == 404
+    monkeypatch.setattr(get_settings(), "org_document_details_orgs", "*", raising=False)
+    assert _put(api, _doc(), form=ORG).status_code == 409
+    assert _put(api, _doc(), form=f" {OTHER_ORG.upper()} ").status_code == 200
+    assert [e.organization_id for e in api.audits] == [OTHER_ORG]
+    api.grants = []
+    assert _put(api, _doc(), form=ORG).status_code == 403
 
 
 def test_a_bad_field_is_422_with_its_path_and_its_row(api: Any) -> None:
@@ -599,3 +640,33 @@ def test_each_statement_names_the_bound_org() -> None:
         want = f"VALUES ({store._BOUND_ORG}, :key" if name == "_INSERT_SQL" else \
             f"WHERE organization_id = {store._BOUND_ORG} AND key = :key"
         assert want in sql, name
+
+
+# ── The usual validity, for a new quote (CRX 10g-2) ─────────────────────────
+
+
+class SavepointDB(FakeDB):
+    """:class:`FakeDB` with the savepoint that the read opens."""
+
+    def begin_nested(self) -> Any:
+        return contextlib.nullcontext()
+
+
+@pytest.mark.parametrize("stored,expected", [
+    ({"defaults": {"validity_days": 30}}, 30), ({"defaults": {"validity_days": 1}}, 1),
+    ({"defaults": {"validity_days": store.MAX_VALIDITY_DAYS + 1}}, None),
+    ({"defaults": {"validity_days": 0}}, None), ({"defaults": {"validity_days": None}}, None), (None, None),
+])
+async def test_the_usual_validity_is_one_number(stored: Any, expected: int | None) -> None:
+    doc = None if stored is None else _doc(**stored)
+    assert await store.usual_validity_days(SavepointDB(doc)) == expected
+
+
+@pytest.mark.parametrize("db", [
+    SavepointDB(_doc(), fail="SELECT"), SavepointDB({"company": SECRET}), SavepointDB(SECRET),
+])
+async def test_a_fault_of_the_details_gives_no_validity_and_leaks_nothing(
+        db: Any, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> None:
+    assert await store.usual_validity_days(db) is None
+    out = capsys.readouterr()
+    assert SECRET not in out.out + out.err + caplog.text

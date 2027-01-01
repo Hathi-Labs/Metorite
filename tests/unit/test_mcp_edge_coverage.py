@@ -130,6 +130,13 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "FORGE-4a. The Foreman of a machine reports and takes its start orders."
         " Only a box token with box:runner reaches it. It is not a Projects route."
     ),
+    # SRV-5a (metorite_forge.md §23.5): the work log of a machine. It has no MCP
+    # tool, and the edge door `foreman_log_door` sends it.
+    ("POST", "/foreman/log"): (
+        "SRV-5a. The Foreman of a machine sends what its agents said and their"
+        " steps. Only a box token with box:runner reaches it. It gives no log"
+        " back, and it is not a Projects route."
+    ),
     # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen. It
     # has no MCP tool, and the edge door `foreman_map_door` sends it.
     ("GET", "/foreman/map"): (
@@ -436,6 +443,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/agent-box-health"),
         # FORGE-4a: the call of the Foreman, for the same token. No tool.
         ("POST", "/foreman/sync"),
+        # SRV-5a: the work log of a machine, for the same token. No tool.
+        ("POST", "/foreman/log"),
         # STU-ONE-5: `studio_push` and `studio_check` (ai_studio.md §6.5).
         ("PUT", "/studio/packages/{package_id}/tree"),
         ("POST", "/studio/packages/tree"),
@@ -517,6 +526,8 @@ NEVER_ON_THE_EDGE = (
     ("GET", "/studio/packages/{package_id}/audience"),
     # SHARE-3a-3a: the check finds people by name, and it goes before a share.
     ("POST", "/studio/packages/{package_id}/share/check"),
+    # SHARE-1c-3a: the same for a change of the roles.
+    ("POST", "/studio/packages/{package_id}/install/roles/check"),
 )
 
 
@@ -1426,3 +1437,20 @@ def test_mark_number_maps_a_403_by_its_detail(monkeypatch, detail, expected):
         assert str(exc.value) == edge_tools.TEXT_MARK_NOT_YOURS
     else:
         assert str(exc.value) != edge_tools.TEXT_MARK_NOT_YOURS
+
+
+def test_each_tool_that_names_an_epic_says_that_a_member_reads_milestone() -> None:
+    """WS-39 EM-5. The names of the wire stay. Mutation: drop
+    ``EPIC_IS_MILESTONE`` from one description, and that tool is named here."""
+    import json
+    import re
+
+    from agent_edge import tools as edge_tools
+
+    named = {
+        t.name: t.description for t in edge_tools.TOOLS.values()
+        if re.search(r"\bepics?\b", t.description + json.dumps(t.input_schema, default=str), re.I)
+    }
+    assert {"get_task", "get_plan", "create_task", "update_task"} <= set(named)
+    missing = sorted(n for n, text in named.items() if edge_tools.EPIC_IS_MILESTONE not in text)
+    assert not missing, f"these tools name an epic and not the word of the member: {missing}"

@@ -20,8 +20,10 @@ from datetime import date, timedelta
 from typing import Any
 
 from acb_common.paging import bounds, page_line
+from acb_common.plan_view_flag import plan_view_on
 
 from skill_projects.client import GatewayRefusal, data, get, patch, post, uuid_of
+from skill_projects.milestone_word import milestone_words
 from skill_projects.priority import (
     Removed,
     level_note,
@@ -65,7 +67,8 @@ VIEW_TYPES = ("list", "board")
 #: gateway code, so ``tests/unit/test_projects_project_fields.py`` holds these
 #: copies equal to the route's (WS-46 P7).
 # WS-55 EA-13e: `agent` groups by the agent state of a row (EA3-43), as the board does.
-GROUP_BY = ("status", "category", "assignee", "project", "importance", "tag", "agent", "none")
+GROUP_BY = ("status", "category", "assignee", "project", "importance", "tag", "agent",
+            "milestone", "none")
 SUBTASK_MODES = ("nested", "separate", "hidden")
 #: The status categories a view may filter on: the route's
 #: ``filters.STATUS_CATEGORIES``, held equal by the same test.
@@ -621,6 +624,18 @@ async def _filter_value(key: str, text: str) -> str:
     return text
 
 
+def axis_refusal(name: str, axis: str) -> str | None:
+    """Why a view cannot take *axis*, or None. With the plan view off, the page
+    draws no milestone groups, so the chat must not say that it did (EM-7)."""
+    offered = GROUP_BY
+    if not plan_view_on():
+        if axis == "milestone":
+            return ("Grouping by milestone is not on for this organization. "
+                    f"Use another {name}.")
+        offered = tuple(a for a in GROUP_BY if a != "milestone")
+    return None if axis in offered else f"{name} is one of {', '.join(offered)}."
+
+
 def _view_config(
     filters: dict[str, Any] | None, group_by: str, subtasks: str, current: dict[str, Any]
 ) -> dict[str, Any] | str:
@@ -634,8 +649,9 @@ def _view_config(
         config["filters"] = filters
     axis = str(group_by or "").strip().lower()
     if axis:
-        if axis not in GROUP_BY:
-            return f"group_by is one of {', '.join(GROUP_BY)}."
+        refused = axis_refusal("group_by", axis)
+        if refused:
+            return refused
         config["group_by"] = axis
         if config.get("sub_group_by") == axis:
             config.pop("sub_group_by")
@@ -715,7 +731,7 @@ async def save_view(
     (one person), unassigned, overdue, watching, archived (true or false) and
     tags (comma-separated), for example {"overdue": true, "assignee": "Priya"}.
     A changed view takes the new filters as a whole. group_by is status,
-    category, assignee, project, importance, tag or none. subtasks is
+    category, assignee, project, importance, tag, milestone or none. subtasks is
     nested, separate or hidden. The app opens the view with the same filters.
     The card names the project. delete_view is the guarded undo."""
     pid, node = await _node(project_id)
@@ -958,7 +974,7 @@ def _verdict_line(row: dict[str, Any]) -> str:
     if suggested.get("project_id"):
         parts.append(f"suggested project {suggested.get('project_id')}")
     if suggested.get("epic_id"):
-        parts.append(f"suggested epic {suggested.get('epic_id')}")
+        parts.append(milestone_words("suggested epic ") + str(suggested.get('epic_id')))
     if suggested.get("rung") is not None:
         parts.append(f"suggested rung {suggested.get('rung')}")
     return "- " + " · ".join(parts)
@@ -1335,6 +1351,101 @@ async def project_history(project_id: str, limit: int = HISTORY_PAGE, before: st
     return "\n".join(out)
 
 
+# ── WS-39 LOG-6: deleted work ────────────────────────────────────────────────
+
+#: What the member reads while PROJECTS_DELETED_LOOKUP_ORGS is off.
+DELETED_OFF = "The lookup of deleted work is not on for this organization yet."
+#: The answer for an id with no row. A 403 has the words of the route, never ours.
+DELETED_NOT_FOUND = (
+    "No deleted project or task with this id. A private one is never shown here.")
+#: The first words of the route's 404 while the flag is off.
+_DELETED_OFF_DETAIL = "The lookup of deleted work is off"
+
+
+def _through(row: dict[str, Any]) -> str:
+    """For whom an agent acted, and the channel when it is not the app."""
+    told = f" for {_who(row['on_behalf_of'])}" if row.get("on_behalf_of") else ""
+    via = {**HISTORY_VIA, "direct": "directly in the database"}.get(str(row.get("channel")))
+    return told + (f" · {via}" if via else "")
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def find_deleted_work(
+    query: str = "", kind: str = "", by: str = "", since: str = "", until: str = "",
+    item_id: str = "", limit: int = HISTORY_PAGE, before: str = "",
+) -> str:
+    """Find a deleted project or task: who deleted it, when, and how it was.
+    The server decides who may read it. query is a part of the name or a number such as
+    #12. kind is project or task. by is the email address of the person who
+    deleted. since and until are dates in UTC (YYYY-MM-DD), and until is not
+    in the range. To read one item with its changes, pass its kind and its item_id. To
+    read older rows, pass the before value of the last line. Entries stay for
+    one year. Private work is never in it. It restores nothing."""
+    wanted = str(kind or "").strip().lower()
+    if wanted not in ("", "project", "task"):
+        return "kind must be project or task."
+    one = str(item_id or "").strip()
+    if one and not wanted:
+        return "Pass kind (project or task) together with item_id."
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or HISTORY_PAGE), HISTORY_PAGE_MAX))}
+    if str(before or "").strip():
+        params["before"] = str(before).strip()
+    if one:
+        iid = uuid_of(one)
+        path = (f"/projects/deleted/task/{iid}" if wanted == "task"
+                else f"/projects/deleted/project/{iid}")
+    else:
+        path = "/projects/deleted"
+        for key, value in (("kind", wanted), ("q", query), ("by", by),
+                           ("since", since), ("until", until)):
+            if str(value or "").strip():
+                params[key] = str(value).strip()
+    try:
+        got = (await get(path, params)) or {}
+    except GatewayRefusal as exc:
+        status = getattr(exc, "status", None)
+        if status == 403:
+            return exc.detail or "The server refused this lookup."
+        if status == 404:
+            return DELETED_OFF if _DELETED_OFF_DETAIL in str(exc) else DELETED_NOT_FOUND
+        raise
+    out = [legend()]
+    if one:
+        out += _deleted_item(got)
+    else:
+        rows = got.get("rows") or []
+        out.append(f"Deleted projects and tasks, newest first ({len(rows)} shown):")
+        out += [_deleted_line(row) for row in rows] or ["(nothing found)"]
+    if got.get("next"):
+        out.append(f"(older rows exist. Pass before={got['next']} to read them)")
+    return "\n".join(out)
+
+
+def _deleted_line(row: dict[str, Any]) -> str:
+    """One row of the list. Its id opens it."""
+    ref = f"{row['ref']} " if row.get("ref") else ""
+    where = f" in {data(row['project_name'])}" if row.get("project_name") else ""
+    extra = (f" · with {row.get('tasks') or 0} tasks of its own" if row.get("kind") == "project"
+             else " · it went with its project" if row.get("deleted_with") else "")
+    return (f"- {row.get('kind')} {ref}{data(row.get('name') or '')}{where} · deleted"
+            f" {row.get('deleted_at')} by {_who(row.get('deleted_by'))}{_through(row)}{extra}"
+            f" · item_id={row.get('id')}")
+
+
+def _deleted_item(got: dict[str, Any]) -> list[str]:
+    out = [_deleted_line(got), "As it was at the delete:"]
+    out += [f"  {f.get('label')}: {data(f.get('value') or '')}" for f in got.get("fields") or []]
+    out.append("Its changes, newest first:")
+    for row in got.get("changes") or []:
+        out.append(f"- {row.get('at')} · {_who(row.get('by'))} · {data(row.get('text') or '')}"
+                   + _through(row))
+        for change in row.get("changes") or []:
+            old, new = change.get("old"), change.get("new")
+            out.append(f"  {change.get('label')}: {data(old) if old else 'empty'}"
+                       f" → {data(new) if new else 'empty'}")
+    return out
+
+
 __all__ = [  # noqa: RUF022 — reads first, then the writes
     "calendar",
     "intake_queue",
@@ -1348,6 +1459,7 @@ __all__ = [  # noqa: RUF022 — reads first, then the writes
     "my_decisions",
     "list_project_updates",
     "project_history",
+    "find_deleted_work",
     "capture_intake",
     "mark_notifications_read",
     "save_view",

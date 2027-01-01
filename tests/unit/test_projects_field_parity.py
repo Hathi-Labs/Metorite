@@ -43,6 +43,7 @@ from skill_projects import manifest as m
 from tests.unit import test_projects_agent_writes as tw
 from tests.unit._projects_agent_fakes import (
     REPO_ROOT,
+    FakeResponse,
     approve,
     fake_gateway,
     form_stub,
@@ -218,6 +219,21 @@ def _witnesses() -> list[tuple[Route, str, str, str]]:
     return out
 
 
+#: WS-39 EM-5: the routes that only the WIDE tool reaches. An org on
+#: ``PROJECTS_PLAN_VIEW_ORGS`` holds that tool under the same name
+#: (``milestones.for_this_org``). The exported tool is the one of before.
+WIDE_TOOL_ROUTES: frozenset[Route] = frozenset({("POST", "/projects/plan/apply")})
+
+
+def _tool(key: Route, name: str) -> Any:
+    """The tool *name* as the chat holds it when it reaches the route *key*."""
+    if key in WIDE_TOOL_ROUTES:
+        from skill_projects import milestones
+
+        return getattr(milestones, name)
+    return getattr(skill_projects, name)
+
+
 def _row_arguments() -> dict[tuple[str, str], tuple[str, ...]]:
     """The tools that take rows, each with its row argument and its row keys.
 
@@ -262,7 +278,7 @@ def test_every_witness_is_an_argument_of_a_tool_that_reaches_the_route() -> None
         assert tool in skill_projects.__all__, f"{key} · {name}: {tool} is not an exported tool"
         if arg:
             param, _, row_key = arg.partition(".")
-            params = inspect.signature(getattr(skill_projects, tool)).parameters
+            params = inspect.signature(_tool(key, tool)).parameters
             assert param in params, f"{key} · {name}: {tool} has no argument {param!r}"
             if row_key:
                 # Only the tools of the row exception take rows.
@@ -306,6 +322,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "list_project_updates": {"project_id": UUID},
     # WS-39 LOG-1: the page and the cursor are the witnesses of the read.
     "project_history": {"project_id": UUID},
+    # WS-39 LOG-6: each filter is a witness of the read.
+    "find_deleted_work": {},
     "post_project_update": {"project_id": UUID, "health": "at_risk",
                             "body": "The vendor slipped a week."},
     # WS-39 SP-5a: the cycles. The date, the name and the goal are the witnesses of a plan.
@@ -522,7 +540,7 @@ _SAMPLE: dict[str, Any] = {
     "type": "bug",
     "unassigned": True,
     "unread_only": False,
-    "until": "2026-12-31",
+    "until": "2099-12-31",
     "view_type": "board",
     "watching": True,
     "weekdays": "1,3",
@@ -566,6 +584,15 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
+    # WS-39 LOG-6: the filters of the list, then the page of one item.
+    ("GET", "/projects/deleted", "kind"): {"kind": "task"},
+    ("GET", "/projects/deleted", "by"): {"by": "priya@x.io"},
+    ("GET", "/projects/deleted", "since"): {"since": "2026-12-01"},
+    ("GET", "/projects/deleted", "until"): {"until": "2027-01-01"},
+    ("GET", "/projects/deleted/{kind}/{item_id}", "limit"): {
+        "kind": "task", "item_id": UUID, "limit": 5},
+    ("GET", "/projects/deleted/{kind}/{item_id}", "before"): {
+        "kind": "task", "item_id": UUID, "before": "WyJ4IiwgMV0"},
     # WS-AP AP-9d: the words of a reply to a person ask go as the reason.
     ("POST", "/projects/decisions/{decision_id}/answer", "reason"): {
         "decision_id": tw.REPLY_ASK_ID, "answer_key": "reply",
@@ -769,6 +796,12 @@ def _call_for(key: Route, name: str, tool: str, arg: str) -> dict[str, Any]:
         first = {"title": "Call the vendor"} if tool == "create_tasks" else {"name": "Chore"}
         row = {**first, row_key: _ROW_SAMPLE.get(row_key, _SAMPLE.get(row_key))}
         return {**_BASE.get(tool, {}), param: json.dumps([row])}
+    if key in WIDE_TOOL_ROUTES:
+        return {
+            "into_project_id": UUID,
+            "milestones": json.dumps([{"name": "Booking works", "tasks": [{"title": "Build it"}]}]),
+            "tasks": json.dumps([{"title": "Call the vendor", "owner": "priya@x.io"}]),
+        }
     full = _CALL.get((key[0], key[1], name))
     if full is not None and tool != "create_tasks":
         return full
@@ -780,6 +813,18 @@ def _call_for(key: Route, name: str, tool: str, arg: str) -> dict[str, Any]:
 
 def _responder(call: dict) -> Any:
     """The write fence's gateway, with the report catalogue it lacks."""
+    if call["path"] == "/projects/plan/apply":
+        # The door names one person who cannot open the project, so the tool
+        # shows its second card and sends ``confirm_access`` (EM-5 rule 5).
+        if "confirm_access" not in call["json"]:
+            return FakeResponse({"detail": {
+                "error": "needs_access",
+                "detail": "These people get access to the project. Confirm them first.",
+                "people": [{"email": "priya@x.io", "name": "Priya"}],
+            }}, 409)
+        return {"plan_id": OTHER, "milestones": [], "tasks": []}
+    if call["path"].endswith("/plan") and call["path"].startswith("/projects/nodes/"):
+        return {"milestones": [], "tasks": []}
     if call["path"] == "/projects/reports/templates":
         return {
             "templates": [
@@ -850,7 +895,7 @@ async def test_every_sends_claim_is_true_on_the_wire(
         monkeypatch, _wide_responder if name == "delete_all_subtasks" else _responder
     )
     kwargs = _call_for(key, name, tool, arg)
-    out = await getattr(skill_projects, tool)(**kwargs)
+    out = await _tool(key, tool)(**kwargs)
     where = route_fields()[key][name]
     sent = [
         c for c in calls if (r := m.route_for(c["method"], c["path"])) and (r.method, r.path) == key

@@ -36,7 +36,7 @@ vi.mock("@/lib/dataCache", async (importActual) => {
 import { leaveAccount } from "@/lib/accountLeave";
 import { bindIdentity, clearAll, invalidate } from "@/lib/dataCache";
 
-import { reloadForAnnounce, resetLeaving, signOutThis, switchTo } from "./accountSwitch";
+import { reloadForAnnounce, resetLeaving, signOutAll, signOutThis, switchTo } from "./accountSwitch";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -100,6 +100,36 @@ describe("each way a page leaves its account", () => {
   it("a refused switch does not leave", async () => {
     server(new Response("{}", { status: 409 }));
     expect(await switchTo(1, vi.fn())).toBe(false);
+    expect(leaveAccount).not.toHaveBeenCalled();
+  });
+
+  // Task 7249. Mutation: give the signal after the remove -> red.
+  it("signOutThis leaves as soon as the cookie names the next account, before the remove", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      order.push(url.split("/").pop()!);
+      return Response.json({ ok: true, email: "b@two.test" });
+    }));
+    await signOutThis("a@one.test", { slot: 2 }, vi.fn(() => order.push("go")), vi.fn(async () => {}));
+    expect(order.filter((o) => o !== "bindIdentity")).toEqual(["switch", "leave", "remove", "go"]);
+  });
+
+  it("a refused switch of signOutThis, and signOutAll, give no signal: the cookie names the same account", async () => {
+    server(new Response("{}", { status: 409 }));
+    await signOutThis("a@one.test", { slot: 2 }, vi.fn(), vi.fn(async () => {}));
+    server();
+    await signOutAll();
+    expect(leaveAccount).not.toHaveBeenCalled();
+  });
+
+  // With no network, `signOut` can wait for ever. The page is still in its own account
+  // then, so its form must still save.
+  it("a signOut that never answers gives no signal", async () => {
+    const { signOut } = await import("next-auth/react");
+    vi.mocked(signOut).mockClear();
+    vi.mocked(signOut).mockImplementationOnce(() => new Promise<never>(() => {}));
+    server();
+    void signOutAll();
+    await vi.waitFor(() => expect(signOut).toHaveBeenCalledTimes(1));
     expect(leaveAccount).not.toHaveBeenCalled();
   });
 

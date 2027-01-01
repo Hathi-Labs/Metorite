@@ -1,9 +1,8 @@
 # Organization Identity — the customer's own mark inside the product
 
-**Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is built on
-branch `company-details-f23541b3`. It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`,
-and it is not merged. OI-6b is not built. The table of §1 holds the state of each
-other item. The logo parts were last checked against the code on 2026-08-14.**
+**Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is merged
+(PR 5401, `655e992724`). It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`.
+OI-6b is not built. The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
 
 > **This spec was written AFTER OI-1 was built, which is backwards and is
 > recorded as such.** The owner asked for the logo upload mid-session; it was
@@ -33,7 +32,7 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-3b** | **True SSR branding.** The server-rendered HTML itself carries the mark. | 🟢 AGENT-SAFE | 🔴 |
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
-| **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ built 2026-12-29 on a branch, dark, not merged |
+| **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ merged 2026-12-29 (PR 5401, `655e992724`), dark |
 | **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
 
 ### Non-goals
@@ -223,7 +222,7 @@ logo contains that logo and not the fallback caption.
 
 **Objective.** One form in Settings, Organization holds each detail that a quote or a proposal prints. The store is `org_settings`, under the key `document_details`. There is no new table.
 
-### OI-6a: the form (built, dark, not merged)
+### OI-6a: the form (merged, dark)
 
 | Group | Fields |
 |---|---|
@@ -239,14 +238,18 @@ logo contains that logo and not the fallback caption.
 4. A wrong GSTIN, PAN or IFSC gives a message beside its field, and nothing saves.
 5. A save over the newer save of another admin is refused. The first admin then picks which version stays. The own save of the page, after a lost answer, is not refused.
 6. A read fault never draws an empty form.
-7. A reload, a close of the page or a click on a link asks before typed text goes away. Remove, "Discard changes" and "Use their version" each offer Undo. Limit: the Back button of the browser does not ask, because the shared `useLeaveGuard` does not guard it.
-8. A save with no clear answer says that it may have landed. "Discard changes" then reads the details again, and it never shows an old value as saved.
+7. A reload, a close of the page or a click on a link asks before typed text goes away. Remove, "Discard changes" and "Use their version" each offer Undo, on this tab only. Limit: the Back button of the browser does not ask, because the shared `useLeaveGuard` does not guard it.
+8. A save with no clear answer says that it may have landed. "Discard changes" then reads the details again, and it shows what that read gives. Limit: a save that is still on its way can land after that read.
 9. No log line and no audit line holds a value.
 10. The reduced copy of production holds no company details (`infra/staging/minimise.sql`).
+11. A switch of the account and a sign-out ask first when a form that uses `useLeaveGuard` holds unsaved text (`lib/accountQuestion.ts`). "Stay" sends nothing. The forms that use the guard have only this one way. The quote form of a deal is one of them (`crm_complete.md`, "The way out"). A form that does not use `useLeaveGuard` is not part of this criterion.
+12. The first read fills the form only with the details of the organization that the page shows. When the page shows another one later, the form keeps its own organization, and its save is refused. A save names the organization that the form was read from. The gateway answers 409 when the session is in another one, or when the save names none. The typed text stays on the page. Limit: a page that hears a change of the account in another tab saves again only after a reload.
 
 **Flag:** `ORG_DOCUMENT_DETAILS_ORGS`, default empty. The owner preview gates the flip.
 
-**Fences:** `test_org_document_details.py`, `test_org_document_details_r8.py`, `test_staging_minimise_r8.py` and `documentDetails.test.ts`.
+**Fences:** `test_org_document_details.py`, `test_org_document_details_r8.py`, `test_staging_minimise_r8.py`, `documentDetails.test.ts` and `accountQuestion.test.ts`.
+
+**For a new quote (CRX 10g-2).** `usual_validity_days` gives the number of days alone, so the server can fill the day that a quote ends. It never raises.
 
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 

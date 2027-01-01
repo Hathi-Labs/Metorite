@@ -23,7 +23,8 @@ lock and an ``If-Match`` time.
    the default on a fault, and an empty form that is saved wipes the details.
 3. No HTTP route gives the details to a member who is not an admin. The one
    route file is ``routes/document_details.py``. The PDF route of a quote calls
-   :func:`printable_details` in this process.
+   :func:`printable_details` in this process. One number leaves the module:
+   :func:`usual_validity_days` gives the day that a new quote ends, and nothing else.
 
 **The write.** :func:`save_details` takes the whole document. ``if_match`` is the
 ``updated_at`` of the read that the admin edits, and None means "the read found
@@ -42,10 +43,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from acb_common import get_logger
 from acb_common.app_manifests.crm_objects import PRICE_CURRENCIES
 from sqlalchemy import text
 
 from gateway.places_data import GSTIN_STATES, STATE_NAME
+
+_log = get_logger("gateway.document_details")
 
 #: The key in ``org_settings``. ⚠️ The ONE place that names it.
 SETTING_KEY = "document_details"
@@ -279,6 +283,17 @@ def _code_problem(spec: FieldSpec, value: str) -> str | None:
     return None
 
 
+def clean_field(spec: FieldSpec, raw: str) -> tuple[str, str | None]:
+    """The text as a store keeps it, and the words for a person when it is not
+    valid, or None. The addresses of a quote use it too (``routes/crm/quotes.py``),
+    so the product has one GSTIN rule and one text rule."""
+    value = _clean(spec, raw)
+    words = _code_problem(spec, value) if value else None
+    if words is None and len(value) > spec.max_chars:
+        words = f"This is too long. Use at most {spec.max_chars} characters."
+    return value, words
+
+
 def _group(raw: Any, specs: tuple[FieldSpec, ...], path: str, problems: list[FieldProblem],
            *, row: int | None = None, extra: frozenset[str] = frozenset()) -> dict[str, Any]:
     """One group, cleaned. Each bad field adds to *problems*. A key that is
@@ -290,10 +305,7 @@ def _group(raw: Any, specs: tuple[FieldSpec, ...], path: str, problems: list[Fie
     for spec in specs:
         if not isinstance(raw[spec.name], str):
             raise DetailsShape(f"{path}.{spec.name} is not text")
-        value = _clean(spec, raw[spec.name])
-        words = _code_problem(spec, value) if value else None
-        if words is None and len(value) > spec.max_chars:
-            words = f"This is too long. Use at most {spec.max_chars} characters."
+        value, words = clean_field(spec, raw[spec.name])
         if words is not None:
             problems.append(FieldProblem(f"{path}.{spec.name}", spec.label, words, row))
         out[spec.name] = value
@@ -475,6 +487,23 @@ async def printable_details(db: Any) -> dict[str, Any]:
     premises = [{**one, "state_name": STATE_NAME.get(one["state"], "")}
                 for one in doc["premises"]]
     return {**doc, "premises": premises}
+
+
+async def usual_validity_days(db: Any) -> int | None:
+    """How many days a quote of the bound org stays valid, for the first
+    ``valid_until`` of a new quote (CRX 10g-2). None when the admin set none.
+
+    It gives the number alone, so a member who makes a quote learns no other
+    detail. It never raises: a fault of the read or of the stored value gives None,
+    and the savepoint keeps the transaction of the quote usable. The log names the
+    class of the fault only."""
+    try:
+        async with db.begin_nested():
+            days = (await read_details(db)).doc["defaults"][VALIDITY.name]
+    except Exception as exc:
+        _log.warning("document_details.validity_unread", error=type(exc).__name__)
+        return None
+    return days if days is not None and 1 <= days <= MAX_VALIDITY_DAYS else None
 
 
 # ── The flag, and the choices of the form ───────────────────────────────────

@@ -92,6 +92,16 @@ const ERRORS: Readonly<Record<string, string>> = {
   linked_elsewhere: "Another group here gets these messages already.",
   bad_group: "That is not a WhatsApp group. Choose a group from the list.",
   not_linked: "This group is not linked.",
+  // What Mira answers in a group (FO-71b part 5).
+  changed: "Another admin changed this a moment ago. This is what is saved now, so look at it again.",
+  no_team: "Choose a team of your company.",
+  team_cannot_open: "This team cannot open all that you chose. Look at the list again.",
+  no_id: "WhatsApp does not show who this person is, so you cannot match them. Approve them as a guest, or ask them to link their own WhatsApp first.",
+  no_person: "This person is not in the group now. Check again who is in it.",
+  verified: "Someone in your company proved that this phone is theirs, so you cannot match it to another person.",
+  is_member: "This person is in your company, so they are not a guest.",
+  not_active: "Choose a person with an active account.",
+  not_member: "Only an active person of your company can do this.",
   no_channel: "That group from a file is not here any more. Close this, and try again.",
 };
 
@@ -258,16 +268,20 @@ export function isShorter(next: Keep, now: Keep): boolean {
  */
 export const COPIES_STAY = "Copies of files that a person saved stay with that person.";
 
-/** What a Disconnect does to the files of each group (§7.15.4, D275 point 2). */
-export const FILES_GO =
-  "The photos and files that the number brought in are deleted. The ones from an exported file stay.";
+/** A link again brings the new messages only. The card of `unlink_whatsapp_group` holds a copy. */
+export const FILES_NOT_BACK = "A new link does not bring back a deleted file.";
 
 /**
- * What an unlink does to the files. It names the group, because the files of the
- * other groups stay. The card of `unlink_whatsapp_group` holds a copy of it.
+ * What a Disconnect ("in") and an unlink ("to the group") do to the files (§7.15.4,
+ * D275 point 2). A count of 0 gives no number: the page does not know it, or a file
+ * can still come in. The card of `unlink_whatsapp_group` holds a copy, and a test
+ * keeps the two equal.
  */
-export const GROUP_FILES_GO =
-  "The photos and files that the number brought to the group are deleted. The ones from an exported file stay.";
+export function filesGo(count: number, where: "in" | "to the group"): string {
+  const what =
+    count === 1 ? "photo or file" : count > 1 ? `${count.toLocaleString("en-US")} photos and files` : "photos and files";
+  return `The ${what} that the number brought ${where} ${count === 1 ? "is" : "are"} deleted. The ones from an exported file stay.`;
+}
 
 /**
  * What a new time erases: "This erases the messages before 11 Nov. It cannot

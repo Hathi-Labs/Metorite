@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
+import { HIDDEN, isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
 import { readHolder } from './tree.mjs';
 
 /** A number that a test sets to shorten a wait. Only with FOREMAN_TEST=1. @param {string} name */
@@ -29,19 +29,29 @@ export function homeDir() {
   return dir;
 }
 
+/** Ask one thing of another Foreman home. It makes no folder. @template T @param {string} dir @param {() => T} fn @param {T} none */
+export function inHome(dir, fn, none) {
+  if (!fs.existsSync(dir)) return none;
+  const was = process.env.FOREMAN_HOME;
+  process.env.FOREMAN_HOME = dir;
+  try { return fn(); } finally { if (was === undefined) delete process.env.FOREMAN_HOME; else process.env.FOREMAN_HOME = was; }
+}
+
 /** Write a file with mode 0600, by temp file and rename. */
 export function writeFileAtomic(file, text) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, { mode: 0o600 });
+  try { renameOver(tmp, file); } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/** A rename. Windows can hold a new file or folder for a moment, so it tries again for half a second. @param {string} from @param {string} to */
+export function renameOver(from, to) {
   for (let i = 0; ; i++) {
-    try {
-      fs.renameSync(tmp, file);
-      return;
-    } catch (e) {
-      if (i >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
-        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-        throw e;
-      }
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (i >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(/** @type {any} */ (e).code)) throw e;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
@@ -58,6 +68,14 @@ export function readJson(file, fallback = null) {
 
 export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(value, null, 2) + '\n');
 
+const settingsFile = () => path.join(homeDir(), 'settings.json');
+/** The saved settings. A file that is there and does not read turns the updates of Foreman off, and the next save keeps that. @returns {any} */
+function savedSettings() {
+  const s = readJson(settingsFile(), null);
+  if (s && typeof s === 'object' && !Array.isArray(s)) return s;
+  return fs.lstatSync(settingsFile(), { throwIfNoEntry: false }) ? { autoUpdate: false } : {};
+}
+
 /**
  * `agentsFolder` is where the copies of a project go, or null: beside the project.
  * `remoteControl` (FORGE-STEER) is off unless a person turns it on: a job of the watcher then
@@ -65,11 +83,12 @@ export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(v
  * `dailyCliUpdate` (CLI-2b) is off unless a person turns it on: `foreman watch` then updates
  * Claude Code one time in 24 hours. It is not the consent for an update that Metorite asks for.
  * `cliUpdates` (CLI-3c) is that consent, and it is off unless a person turns it on.
- * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean,cliUpdates:boolean}}
+ * `autoUpdate` (APP-4c, §22.5 U13) is on unless somebody turns it off. Each other value than true reads as off.
+ * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean,cliUpdates:boolean,autoUpdate:boolean}}
  */
 export function settings() {
-  const saved = readJson(path.join(homeDir(), 'settings.json'), {}) || {};
-  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true, cliUpdates: saved.cliUpdates === true };
+  const saved = savedSettings();
+  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true, cliUpdates: saved.cliUpdates === true, autoUpdate: saved.autoUpdate === undefined || saved.autoUpdate === true };
   for (const k of Object.keys(DEFAULTS)) {
     if (Number.isInteger(saved[k]) && saved[k] > 0) out[k] = saved[k];
   }
@@ -79,21 +98,18 @@ export function settings() {
 /** @param {string} key @param {string} value */
 export function setSetting(key, value) {
   if (key === 'agentsFolder') {
-    const at = path.join(homeDir(), 'settings.json');
-    writeJson(at, { ...(readJson(at, {}) || {}), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
+    writeJson(settingsFile(), { ...savedSettings(), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
     return;
   }
-  if (key === 'remoteControl' || key === 'dailyCliUpdate' || key === 'cliUpdates') {
+  if (key === 'remoteControl' || key === 'dailyCliUpdate' || key === 'cliUpdates' || key === 'autoUpdate') {
     if (value !== 'on' && value !== 'off') throw new Error(`The value for ${key} must be on or off.`);
-    const at = path.join(homeDir(), 'settings.json');
-    writeJson(at, { ...(readJson(at, {}) || {}), [key]: value === 'on' });
+    writeJson(settingsFile(), { ...savedSettings(), [key]: value === 'on' });
     return;
   }
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates'].join(', ')}.`);
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates', 'autoUpdate'].join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
-  const file = path.join(homeDir(), 'settings.json');
-  writeJson(file, { ...(readJson(file, {}) || {}), [key]: n });
+  writeJson(settingsFile(), { ...savedSettings(), [key]: n });
 }
 
 /** What `foreman service install` keeps: `screen`, the answer of hasScreen() in the terminal of the person. CLD-2 reads it, because a service has no terminal to ask. */
@@ -116,19 +132,36 @@ const realHome = () => fs.realpathSync.native(homeDir());
 /** The folder of this program. */
 const PROGRAM = fs.realpathSync.native(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
 
+/** The folder of a Foreman that the install command made. It holds `app`, and the parts of an update beside it. @param {{platform?:string,env?:NodeJS.ProcessEnv,home?:string}} [o] */
+export const installBase = ({ platform = process.platform, env = process.env, home = os.homedir() } = {}) => (platform === 'win32'
+  ? path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'MetoriteForeman') : path.join(home, '.local', 'share', 'metorite-foreman'));
+const realOrNull = (/** @type {string} */ p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+/** The base folder when this program is the installed one, and null for a checkout or an npm install. The base may be behind a link. An `app` that is a link itself leads to a checkout. */
+export function installedBase() {
+  try { const base = realOrNull(installBase()); return base !== null && path.join(base, 'app') === PROGRAM ? base : null; } catch { return null; }
+}
+/** True for a program that npm put in its place. */
+export const fromNpm = () => path.basename(path.dirname(PROGRAM)) === 'node_modules';
+/** The base folder of the program itself, whatever the environment of this command says. */
+const OWN_BASE = path.basename(PROGRAM) === 'app' && /^(metorite-foreman|MetoriteForeman)$/.test(path.basename(path.dirname(PROGRAM))) ? path.dirname(PROGRAM) : null;
+/** The base folder of an installed Foreman that this folder meets, or null. @param {string} real */
+const baseNear = (real) => [OWN_BASE, realOrNull(installBase())].find((b) => b !== null && overlaps(real, b)) ?? null;
+
 /**
  * An agent may not work in a folder that holds the files of Foreman, or that lies
  * inside them. They are the list of allowed folders, the jobs, the sign-in, and
- * the program itself, which an agent could change.
+ * the program itself, which an agent could change. A new program waits beside it (§22.5 U17).
  * @param {string} real a real path @returns {string}
  */
 export function clearOfForeman(real) {
   const home = realHome();
   if (overlaps(real, home)) throw new Error(`Choose a project folder that does not hold "${home}" and is not inside it, because Foreman keeps its private files there.`);
   if (overlaps(real, PROGRAM)) throw new Error(`Choose a project folder that does not hold "${PROGRAM}" and is not inside it, because the program of Foreman runs from there. Its README says how to install it in its own place.`);
+  const base = baseNear(real);
+  if (base) throw new Error(`Choose a project folder that does not hold "${base}" and is not inside it, because Foreman and its updates live there.`);
   return real;
 }
-const ofForeman = (folder) => overlaps(folder, realHome()) || overlaps(folder, PROGRAM);
+const ofForeman = (folder) => overlaps(folder, realHome()) || overlaps(folder, PROGRAM) || baseNear(folder) !== null;
 
 /**
  * The copies of a project that Foreman made, by path. Only Foreman writes this file.
@@ -227,10 +260,29 @@ export function allowFolder(folder, { commands = false } = {}) {
   return real;
 }
 
-/** @param {string} folder */
-export function disallowFolder(folder) {
+/**
+ * What stays open around a folder when it is not in the list. `above` is the nearest allowed folder that holds it, or the
+ * project of a copy that Foreman made. `inside` is each allowed folder in it.
+ * @param {string} real
+ */
+export function allowedAround(real) {
+  const list = allowedFolders(); const may = commandFolders();
+  const say = (/** @type {string} */ f) => ({ folder: f.replace(HIDDEN, '?'), commands: may.includes(f) }); // a person reads it
+  const at = copyAt(real)?.repo ?? real;
+  const up = list.filter((a) => a !== real && isInside(a, at)).sort((a, b) => b.length - a.length)[0];
+  return { above: up === undefined ? null : say(up), inside: list.filter((a) => a !== real && isInside(real, a)).map(say) };
+}
+
+/** A question named this exact folder. A link that came in its place since then is another folder. @param {string} asked @param {string} real */
+export function sameFolder(asked, real) {
+  if (asked !== real) throw new Error('That folder is another one now, so Foreman changed nothing. Choose the folder again.');
+}
+
+/** @param {string} folder @param {{exact?:boolean}} [o] */
+export function disallowFolder(folder, { exact = false } = {}) {
   let real;
   try { real = realFolder(folder); } catch { real = path.resolve(folder); }
+  if (exact) sameFolder(folder, real);
   withLock(() => {
     const all = bindings();
     const keep = all.filter((b) => b.folder !== real && b.folder !== path.resolve(folder));
@@ -240,7 +292,7 @@ export function disallowFolder(folder) {
   const next = list.filter((x) => x !== real && x !== path.resolve(folder));
   writeJson(path.join(homeDir(), 'allowed.json'), next);
   writeJson(path.join(homeDir(), 'commands.json'), commandFolders().filter((x) => x !== real && x !== path.resolve(folder)));
-  return { removed: next.length !== list.length, folder: real };
+  return { removed: next.length !== list.length, folder: real, ...allowedAround(real) };
 }
 
 export const jobsDir = () => {

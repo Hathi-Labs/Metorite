@@ -14,10 +14,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+
 import { describe, expect, it } from "vitest";
 import { unfenced } from "@/lib/fencedText";
 
-import {
+import ProjectToolCards, {
   listLabel,
   VIEW_TOOLS,
   LEGACY_CANCELLED,
@@ -77,6 +81,43 @@ describe("parseTaskRows", () => {
 });
 
 describe("classifyActionResult", () => {
+  // WS-39 EM-5. The two texts are those of `milestones.py`, and the test reads the file for them.
+  // Mutation: end the refusal with a line `milestone_id: <uuid>` → "done", a green "Plan created" → red.
+  it("reads the refusals of the plan tool as refusals, and a lost connection as partial", () => {
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const py = fs.readFileSync(path.resolve(process.cwd(), "../../apps/skills/skill-projects/skill_projects/milestones.py"), "utf8");
+    for (const part of ["send milestone_id {mid} with the tasks", "unknown: row 1 the plan for", "stopped: Metorite did not confirm the save.", "  link: {_plan_link(pid)}", "Call get_plan with project_id {pid} before"]) {
+      expect(py).toContain(part);
+    }
+    const named = `An open milestone here has the name «Launch». To add to it, send milestone_id ${id} with the tasks. Nothing was saved.`;
+    expect(classifyActionResult(named, "done", "propose_plan")).toBe("refused");
+    const lost = `unknown: row 1 the plan for «Website» may or may not be saved.\nstopped: Metorite did not confirm the save.\n  link: /projects?project=${id}&view=plan\nCall get_plan with project_id ${id} before you try again.`;
+    expect(classifyActionResult(lost, "done", "propose_plan")).toBe("partial");
+  });
+
+  // The member reads this card. Mutation: drop `MAYBE_WRITES` → "Plan created — stopped part way" → red.
+  it("says that a plan may have been created, and keeps the line for the model off the card", () => {
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const draw = (result: string) =>
+      renderToStaticMarkup(createElement(
+        AppRouterContext.Provider, { value: {} as never },
+        createElement(ProjectToolCards, {
+          toolEvents: [{ id: "t-1", name: "propose_plan", status: "done", result } as never],
+        }),
+      ));
+    const lost = draw(`unknown: row 1 the plan for «Website» may or may not be saved.\nstopped: Metorite did not confirm the save.\n  link: /projects?project=${id}&view=plan\nCall get_plan with project_id ${id} before you try again.`);
+    expect(lost).toContain("The plan may have been created");
+    expect(lost).toContain("Open the plan to check before you try again.");
+    for (const word of ["Plan created", "stopped", "get_plan", "project_id", "unknown:", "link:"]) expect(lost).not.toContain(word);
+    // Mutation: drop `planLinkOf` → no link → red.
+    expect(lost).toMatch(new RegExp(`<a [^>]*href="/projects\\?project=${id}&amp;view=plan"[^>]*>.*?Open the plan</a>`));
+    // A link to any other place draws nothing.
+    expect(draw("unknown: row 1 x\nstopped: y\n  link: https://evil.test/projects")).not.toContain("<a ");
+    // A plan that stopped with work made keeps its own heading.
+    const part = draw(`Created project «Steps».\n  project_id: ${id}\nstopped: task 5 of 7 was refused.`);
+    expect(part).toContain("Plan created — stopped part way");
+  });
+
   it("keeps a server refusal muted when the stream marks it failed", () => {
     // Review of #1126: "Refused: ..." now arrives with `success: false`, so
     // its status is "error". It stays the muted "Not done" receipt.

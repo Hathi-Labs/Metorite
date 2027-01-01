@@ -62,6 +62,9 @@ export function exportQuery(request: ExportRequest): Record<string, string> {
     shown_fields: request.shownFields.join(","),
     // A query string holds text, so the flag is the word "true".
     ...(subtaskReadParams(request.subtasks).top_level ? { top_level: "true" } : {}),
+    ...(subtaskReadParams(request.subtasks).milestone_children
+      ? { milestone_children: "true" }
+      : {}),
   };
   const agent = agentReadParams(
     request.waitingOnMe ?? false, request.agentFocus ?? null, request.agentWork ?? false,

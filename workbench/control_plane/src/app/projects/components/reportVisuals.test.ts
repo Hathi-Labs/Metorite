@@ -24,7 +24,7 @@
  * look at 390 px and in light mode is the visual review's job.
  */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -515,7 +515,23 @@ const QUALITY: NonNullable<Sections["quality"]> = {
  * Every section, in the shape `render_body` sends since R3a. Each carries one
  * SENTINEL figure (71xx to 77xx) that nothing else in the body repeats.
  */
-const SECTIONS: Required<Sections> = {
+// EM-13a: `milestones` is a reply of the render route. Its parts have their own
+// headings, and `milestoneReport.test.ts` reads each part.
+type Visual = Sections;
+const PLAN = (
+  JSON.parse(
+    readFileSync(resolve(process.cwd(), "../../tests/fixtures/report_milestones.json"), "utf-8"),
+  ) as RenderedReportBody
+).sections.milestones!;
+const SECTIONS: Required<Visual> = {
+  milestones: {
+    ...PLAN,
+    milestones: PLAN.milestones.map((m, i) =>
+      i === 0
+        ? { ...m, done: 7001, tasks: 9001, progress: "7001 of 9001 tasks done", facts: "4 Dec. 7001 of 9001 tasks done." }
+        : m,
+    ),
+  },
   finished: {
     projects: [
       {
@@ -599,7 +615,8 @@ const SECTIONS: Required<Sections> = {
   quality: QUALITY,
 };
 
-const SENTINEL: Record<keyof Sections, string> = {
+const SENTINEL: Record<keyof Visual, string> = {
+  milestones: "7001",
   finished: "7101",
   throughput: "7201",
   outlook: "7701",
@@ -652,7 +669,8 @@ function panelAndTable(markup: string): { panel: string; table: string } {
   return { panel: markup.slice(0, at), table: markup.slice(at) };
 }
 
-const PANEL_TITLE: Record<keyof Sections, string> = {
+const PANEL_TITLE: Record<keyof Visual, string> = {
+  milestones: "The plan",
   finished: "What we finished",
   throughput: "How long it took",
   outlook: "Forecast",
@@ -671,16 +689,17 @@ const PANEL_TITLE: Record<keyof Sections, string> = {
 // ── (a) The render ───────────────────────────────────────────────────────────
 
 describe("RenderedBody draws each section as its panel, then its table", () => {
-  it("draws all thirteen panels and thirteen tables in one report", () => {
+  it("draws all fourteen panels and fourteen tables in one report", () => {
     const html = draw(SECTIONS);
     for (const title of Object.values(PANEL_TITLE)) {
       expect(html, title).toContain(title);
     }
-    expect(html.split(', as a table').length).toBe(14);
+    expect(html.split(', as a table').length).toBe(15);
     // §6.6 D item 5. Each card has one table button in its header.
-    expect(html.match(/aria-label="Show as a table"/g)?.length).toBe(13);
+    expect(html.match(/aria-label="Show as a table"/g)?.length).toBe(14);
     // The panel names its region, so a screen reader announces the title.
-    expect(html.match(/<section[^>]*aria-labelledby=/g)?.length).toBe(13);
+    // `milestones` has four named parts, and each other section is one region.
+    expect(html.match(/<section[^>]*aria-labelledby=/g)?.length).toBe(17);
   });
 
   it("pulse draws one card a person: the load bar, the status and three focus tasks", () => {
@@ -836,7 +855,7 @@ describe("RenderedBody draws each section as its panel, then its table", () => {
     expect(html).toContain("23 days late");
   });
 
-  for (const name of Object.keys(SENTINEL) as (keyof Sections)[]) {
+  for (const name of Object.keys(SENTINEL) as (keyof Visual)[]) {
     it(`agree: ${name}'s sentinel is in the panel AND in the table`, () => {
       const { panel, table } = panelAndTable(
         draw({ [name]: SECTIONS[name] } as Sections)
@@ -862,8 +881,8 @@ describe("RenderedBody draws each section as its panel, then its table", () => {
   });
 
   it("drops the report's own section heading where a panel draws", () => {
-    const html = draw(SECTIONS);
-    expect(html).not.toMatch(/<h4/);
+    const { milestones: _m, ...rest } = SECTIONS;
+    expect(draw(rest)).not.toMatch(/<h4/);
   });
 
   it("draws the committed-hours bar with both figures in text", () => {

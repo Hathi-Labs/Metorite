@@ -102,14 +102,17 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: CRM-M10-UX-7b (task 5017) raised it by one, for the delete of one
 #: submission, planned for the chat tools of S10 (owner answer D5) (9 to 10).
 #: The "UX-7 build notes" record why.
+#: CRX 10g-2 (task 7295) raised it by two, for the list and the create of the
+#: quotes of a deal (10 to 12). CRX 10g-4 (task 7297) paid both (12 to 10).
 PLANNED_CEILING = 10
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
 
 #: A planned slice is a row of the slice table of the spec: a CRM-M2 slice,
-#: or a slice of the CRM-M10 ladder (CRM-FORMS S2, task 4936: ``CRM-M10 S10``).
-PLANNED_ID = re.compile(r"CRM-M2[c-l]|CRM-M10 S(?:[1-9]|1[0-9])")
+#: a slice of the CRM-M10 ladder (CRM-FORMS S2, task 4936: ``CRM-M10 S10``), or a
+#: slice of the quotes (CRX 10g-2, task 7295: ``CRX 10g-4``).
+PLANNED_ID = re.compile(r"CRM-M2[c-l]|CRM-M10 S(?:[1-9]|1[0-9])|CRX 10g-[1-9]")
 
 
 # ── The readers ─────────────────────────────────────────────────────────────
@@ -153,6 +156,9 @@ def _slices() -> set[str]:
     found = set(re.findall(r"^\| (CRM-M2[a-z]) \|", text, flags=re.MULTILINE))
     m10 = text.split("### CRM-M10.", 1)[1].split("\n### ", 1)[0]
     found |= {f"CRM-M10 {n}" for n in re.findall(r"^\| (S[0-9]+)\. ", m10, flags=re.MULTILINE)}
+    # The quotes have their own table, in the plan of the complete CRM.
+    crx = (SPEC.parent / "crm_complete.md").read_text(encoding="utf-8")
+    found |= {f"CRX {n}" for n in re.findall(r"^\| (10g-[0-9]) \|", crx, flags=re.MULTILINE)}
     return found
 
 
@@ -417,6 +423,11 @@ def test_a_planned_slice_must_exist() -> None:
     row = Route("GET", "/crm/owners", "", "A", planned="CRM-M10 S10", off_door="x")
     assert bad_planned((row,), _slices()) == []
     row = Route("GET", "/crm/owners", "", "A", planned="CRM-M10 S19", off_door="x")
+    assert len(bad_planned((row,), _slices())) == 1
+    # CRX 10g-2: a slice of the quotes that the table holds, and one that it does not hold.
+    row = Route("GET", "/crm/owners", "", "A", planned="CRX 10g-4", off_door="x")
+    assert bad_planned((row,), _slices()) == []
+    row = Route("GET", "/crm/owners", "", "A", planned="CRX 10g-9", off_door="x")
     assert len(bad_planned((row,), _slices())) == 1
 
 

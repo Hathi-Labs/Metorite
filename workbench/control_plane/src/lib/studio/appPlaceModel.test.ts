@@ -4,6 +4,7 @@
  * Mutation 1: drop the sentence of the roles that stop. "before Everyone" turns red.
  * Mutation 2: name the teams that show again with no role. "before the removal of Everyone" turns red.
  * Mutation 3: offer Update for a team that is gone. "the list" turns red.
+ * Mutation 4: drop the publish that moves the data from `laterWords`. "a publish that moves the data" turns red.
  */
 import { describe, expect, it } from "vitest";
 
@@ -63,8 +64,15 @@ describe("an add", () => {
   it("it names the other app that the records come from, and that a version stays", () => {
     const notes = placeNotes("add", TEAM, answer({ consent: { app_reads: [{ app: "another app" }] } }));
     expect(notes).toContain(READS_APPS_LINE);
-    expect(notes[0]).toBe("When you publish a new version, the team Operations stays on version 2 until you press Update here.");
+    expect(notes[0]).toContain("When you publish a new version, the team Operations stays on version 2 until you press Update here.");
     expect(placeNotes("add", TEAM, answer())).not.toContain(READS_APPS_LINE);
+  });
+  it("a publish that moves the data gives the place the new version at once, and so does a restore (SHARE-3a-2e)", () => {
+    for (const [place, who] of [[TEAM, "the team Operations"], [ALL, "everyone in the company"]] as const) {
+      const said = placeNotes("add", place, answer()).find((n) => n.includes("until you press Update"))!;
+      expect(said).toContain(`But a publish that also moves the data of the app gives ${who} the new version at once.`);
+      expect(said).toContain("A restore of a backup from an older version does this too.");
+    }
   });
 });
 

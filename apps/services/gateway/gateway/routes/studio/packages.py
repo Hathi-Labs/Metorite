@@ -45,6 +45,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}/install/roles``     the roles of one install, what each role
                                          opens and who gets it (SHARE-1g-1)
 ``PUT /packages/{id}/install/roles``     set the role map of one install
+``POST .../install/roles/check``         what one change of the roles does, before
+                                         it happens (WS-STU SHARE-1c-3a)
 ``GET /packages/{id}/audience``          who can use the app, for its owner only
                                          (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/share/check``      what a share or an unshare does, before
@@ -505,12 +507,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import re
 import time
 import uuid
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -524,37 +535,30 @@ from acb_common.db import BackgroundSlotTimeout, mark_background, release_backgr
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_fields import NORMAL
-from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
+from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on, connection_reads_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
     folder_path,
-    is_manifest_file,
-    join_folder,
     other_paths,
     place_errors,
     tree_sha,
     unbound_views,
 )
-from acb_common.studio_limits import (
-    ERROR_CODES,
-    LIMIT_CODE,
-    LIMIT_EXCEEDED,
-    LIMIT_MANIFEST,
-    LIMITS,
-    source_limit_text,
-)
-from acb_common.studio_manifest import held_targets, manifest_hash
+from acb_common.studio_limits import ERROR_CODES, LIMIT_EXCEEDED
+from acb_common.studio_manifest import manifest_hash
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
-from acb_skills.hidden_text import first_hidden
-from acb_skills.studio_tools import complete_record_actions
+from acb_skills import studio_child
+from acb_skills.studio_checks import MAX_FOLDER_FILES
+from acb_skills.studio_record_actions import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import (
     audience,
     promotion,
+    role_check,
     role_facts,
     share_check,
     studio_app,
@@ -571,6 +575,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
     account_approvals,
+    account_queue,
     app_exports,
     app_index,
     data_backups,
@@ -872,6 +877,52 @@ def _store_errors() -> Iterator[None]:
         raise _unprocessable(TOO_DEEP) from None
 
 
+def _check_stopped(exc: studio_child.CheckStopped) -> HTTPException:
+    """STU-ISO-1. The answer when a large check gave no verdict. Nothing was saved."""
+    return HTTPException(
+        status_code=exc.status, detail={"code": exc.code, "message": str(exc)},
+        headers=None if exc.retry_after is None else {"Retry-After": exc.retry_after})
+
+
+def checks_apart[**P, T](fn: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
+    """STU-ISO-1. *fn* owns a whole session, and a check of the store in it can be large.
+    Such a check leaves the session, runs in a child, and then *fn* runs again from its
+    start (``studio_child.replay``). So *fn* writes nothing outside its session before
+    its last check. A check with no verdict is an HTTP refusal, and nothing is saved.
+    Fence: ``test_studio_checks_off_the_loop.py``."""
+    run = studio_child.apart(fn)
+
+    @functools.wraps(fn)
+    async def answered(*args: P.args, **kwargs: P.kwargs) -> T:
+        try:
+            return await run(*args, **kwargs)
+        except studio_child.CheckStopped as exc:
+            raise _check_stopped(exc) from None
+
+    return answered
+
+
+@contextlib.asynccontextmanager
+async def write_session() -> AsyncIterator[Any]:
+    """STU-ISO-1. The tenant session of a write of a draft or a version, with the bounds
+    of ``store.bound_writes``. Past a bound the answer is 503 ``store_busy``."""
+    try:
+        async with _tenant_session() as db:
+            await store.bound_writes(db)
+            yield db
+    except Exception as exc:
+        if not store.past_bound(exc):
+            raise
+        raise HTTPException(
+            status_code=503, detail={"code": STORE_BUSY, "message": WRITE_BUSY},
+            headers={"Retry-After": RETRY_AFTER}) from None
+
+
+#: STU-ISO-1. The words of a write that waited too long.
+WRITE_BUSY = ("Another change of this app runs now, or the save took too long, so nothing was saved. "
+              "Try again in a minute. If it stops again, tell the support team.")
+
+
 async def _read_body(request: Request, cap: int = MAX_BODY_BYTES) -> bytes | None:
     """The bytes of the body, or None past *cap*. The read stops at the
     first chunk past the cap."""
@@ -1168,13 +1219,14 @@ async def _audit_create(user: UserContext, package: store.Package, encoded: str)
                 "bytes": len(encoded.encode("utf-8")), **({"via": via} if via else {})})
 
 
+@checks_apart
 async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
                         resume: bool = False) -> dict[str, Any]:
     """The create of the create route and the template route: the checks of
     the manifest, :func:`_create_checked` in one session, and the audit row."""
     with _store_errors():
-        encoded = await asyncio.to_thread(store.check_manifest, manifest)
-    async with _tenant_session() as db:
+        encoded = await studio_child.manifest(manifest)
+    async with write_session() as db:
         with _store_errors():
             package, created = await _create_checked(db, user, manifest, resume=resume)
     if created:
@@ -1237,6 +1289,7 @@ def _template_listed(template_id: object, organization_id: str | None) -> bool:
                 and code_first_on(organization_id))
 
 
+@checks_apart
 async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
                                  files: dict[str, str]) -> tuple[dict[str, Any], str | None]:
     """The create of a reference app (task 5554): the draft package and its
@@ -1250,9 +1303,9 @@ async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
     that failed) must hold exactly the files of the template, or the answer is
     409 ``package_exists`` and nothing is written, as for a changed manifest."""
     with _store_errors():
-        encoded = await asyncio.to_thread(store.check_manifest, manifest)
+        encoded = await studio_child.manifest(manifest)
     held = await _studio_held(user)
-    async with _tenant_session() as db:
+    async with write_session() as db:
         with _store_errors():
             package, created = await _create_checked(db, user, manifest, resume=True)
             if created:
@@ -1464,10 +1517,15 @@ async def get_package(
     that the member sees (``package_host/viewer.py``), while
     ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
     ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
-    member may do on each object."""
+    member may do on each object.
+
+    CONN-1: ``connection_reads`` is True while ``STUDIO_CONNECTION_READS_ORGS``
+    holds the org, and the key is absent for each other org. The page sends the
+    read of a connection only with it, so with the flag off it sends nothing."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
+    opens = {"connection_reads": True} if connection_reads_on(user.organization_id) else {}
     async with _tenant_session() as db:
         package = await store.get_package(db, user.email, pid)
         if package is None:
@@ -1482,16 +1540,32 @@ async def get_package(
             shown = [app.project(o) for o in rows if o.name in names]
             # With the roles flag off, ``can`` is None. The pack of the chat asks the same function.
             can, core = await viewer.rights_of(db, app, user.email, user.organization_id, rows)
-            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
+            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown],
+                    **opens}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
-                return found
+                return {**found, **opens}
         objects = await objects_store.list_objects(db, pid)
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects],
             # STU-MCP S3h: the words of the page for a live field.
             **({"can_edit_live_fields": True}
-               if flags.data_migrate_allowed(user.organization_id) else {})}
+               if flags.data_migrate_allowed(user.organization_id) else {}), **opens}
+
+
+@checks_apart
+async def _put_draft(user: UserContext, pid: str, manifest: dict[str, Any],
+                     expected: str | None) -> store.Package:
+    """The session of :func:`save_draft`."""
+    async with write_session() as db:
+        with _store_errors():
+            # The author comes from the session and the bound stamp (G17, R5).
+            package = await store.update_manifest(db, user.email, pid, manifest,
+                                                  author=_draft_author(user),
+                                                  expected_hash=expected, **_dark_keys_open(user))
+        if package is None:
+            raise _not_found()
+    return package
 
 
 @router.put("/packages/{package_id}/draft", dependencies=[Depends(capture_actor_via)])
@@ -1514,15 +1588,8 @@ async def save_draft(
     # The record actions of each object (STU-BETA-2), by the one rule of ``studio_save``. A member
     # who adds an object in the IDE gets the same five actions as Mira's save gives, so the page
     # opens. The hash check reads the STORED draft, so this change never moves it.
-    manifest, added, skipped = complete_record_actions(manifest)
-    async with _tenant_session() as db:
-        with _store_errors():
-            # The author comes from the session and the bound stamp (G17, R5).
-            package = await store.update_manifest(db, user.email, pid, manifest,
-                                                  author=_draft_author(user),
-                                                  expected_hash=expected, **_dark_keys_open(user))
-        if package is None:
-            raise _not_found()
+    manifest, added, skipped = await asyncio.to_thread(complete_record_actions, manifest)
+    package = await _put_draft(user, pid, manifest, expected)
     return {"package": _package_out(package),
             "record_actions": {"added": [a["id"] for a in added], "skipped": skipped}}
 
@@ -1649,6 +1716,20 @@ async def get_screen_files(
 MAX_FILES_BODY_BYTES = 2 * store.MAX_FILES_BYTES
 
 
+@checks_apart
+async def _put_files(user: UserContext, pid: str, files: dict[str, Any], expected: str | None,
+                     held: bool | None) -> store.DraftFiles:
+    """The session of :func:`save_draft_files`."""
+    async with write_session() as db:
+        with _store_errors():
+            found = await store.save_draft_files(db, user.email, pid, files,
+                                                 author=_draft_author(user),
+                                                 expected_hash=expected, studio_held=held)
+        if found is None:
+            raise _not_found()
+    return found
+
+
 @router.put("/packages/{package_id}/files")
 async def save_draft_files(
     package_id: str,
@@ -1674,14 +1755,7 @@ async def save_draft_files(
     expected = _based_on(based_on, "?based_on")
     files = _parse_json(await _raw_body(request, MAX_FILES_BODY_BYTES, FILES_BODY_OVER_CAP))
     held = await _studio_held(user)
-    async with _tenant_session() as db:
-        with _store_errors():
-            found = await store.save_draft_files(db, user.email, pid, files,
-                                                 author=_draft_author(user),
-                                                 expected_hash=expected, studio_held=held)
-        if found is None:
-            raise _not_found()
-    return _draft_files_out(found)
+    return _draft_files_out(await _put_files(user, pid, files, expected, held))
 
 
 # --- ONE-3, the draft as a folder (ai_studio.md §6.5) --------------------------
@@ -1735,7 +1809,7 @@ def _tree_body(payload: dict[str, Any]) -> tuple[str, dict[str, str | None]]:
             or not all(isinstance(k, str) and (v is None or isinstance(v, str))
                        for k, v in files.items())):
         raise _unprocessable(BAD_TREE_BODY, [{"path": "$.files", "message": BAD_TREE_BODY}])
-    if not all(_is_utf8(k) and (v is None or _is_utf8(v)) for k, v in files.items()):
+    if not _all_utf8(files):
         # A lone surrogate. The answer names no path and no text, so it never echoes one.
         raise _folder_refused([{"file": None, "line": None, "path": "$.files",
                                 "message": NOT_UTF8}])
@@ -1748,6 +1822,27 @@ def _is_utf8(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def _all_utf8(files: Mapping[str, str | None]) -> bool:
+    """True when UTF-8 holds each path and each text of *files*. One encode for all of
+    them, because a call for each file is slow for many small files (STU-ISO-1)."""
+    return _is_utf8("".join(files)) and _is_utf8("".join(v for v in files.values() if v))
+
+
+@checks_apart
+async def _in_thread[T](work: Callable[[], T]) -> T:
+    """*work* in a thread of the small checks of the company (STU-ISO-1)."""
+    return await studio_child.small(work)
+
+
+async def _per_file[T](files: object, work: Callable[[], T]) -> T:
+    """The answer of *work*, which visits each file of *files* and is no check. Up to
+    ``MAX_FOLDER_FILES`` it runs here. Over that, the folder is refused later, and the
+    visit alone would hold the event loop, so it takes a thread (STU-ISO-1)."""
+    if not isinstance(files, dict) or len(files) <= MAX_FOLDER_FILES:
+        return work()
+    return await _in_thread(work)
 
 
 def _encodable(value: Any) -> Any:
@@ -1765,55 +1860,25 @@ def _encodable(value: Any) -> Any:
     return value
 
 
+def _shown(problems: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The first problems of a folder, and one more line when the list goes on. The join
+    places a bounded number of them (``studio_folder.MAX_PLACED``), so the count is a
+    least number."""
+    more = len(problems) - MAX_PROBLEMS
+    if more <= 0:
+        return problems
+    return [*problems[:MAX_PROBLEMS], {
+        "file": None, "line": None, "path": "$", "message":
+        f"At least {more} more problems are not in this list. Repair these first, then check again."}]
+
+
 def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
     """The 422 of a folder save. STU-CAP-4: over a size limit, the detail also
     holds ``code`` and the numbers of the first problem in ``limit``."""
     over = next((p for p in problems if p.get("code") == LIMIT_EXCEEDED), None)
     return HTTPException(status_code=422, detail=_encodable({
-        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS],
+        "message": FOLDER_NOT_VALID, "errors": _shown(problems),
         **({"code": LIMIT_EXCEEDED, "limit": over["limit"]} if over else {})}))
-
-
-#: STU-CAP-4. How many of the largest files a refusal over a limit names.
-LARGEST_NAMED = 3
-
-
-def _limit_problem(folder: Mapping[str, str], part: str, size: int, max_bytes: int
-                   ) -> dict[str, Any]:
-    """The problem of a folder over a size limit (STU-CAP-4, task 7368): the code,
-    the counted size, the limit, which files count, and the largest of them."""
-    manifest = part == LIMIT_MANIFEST
-    sizes = {p: len(t.encode("utf-8")) for p, t in folder.items()
-             if is_manifest_file(p) == manifest}
-    largest = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))[:LARGEST_NAMED]
-    max_files = LIMITS[store.FILES_LIMIT_KIND]["source_files"]
-    return {"file": None, "line": None, "path": "$", "code": LIMIT_EXCEEDED,
-            "message": source_limit_text(part, size, max_bytes, len(sizes), max_files, largest),
-            "limit": {"part": part, "bytes": size, "max_bytes": max_bytes,
-                      "files": len(sizes), "max_files": max_files,
-                      "largest": [{"file": p, "bytes": n} for p, n in largest]}}
-
-
-#: STU-CAP-4. The code of a problem for a character that no person sees.
-HIDDEN_CHARACTER = "hidden_character"
-
-
-def _hidden_problems(folder: Mapping[str, str]) -> list[dict[str, Any]]:
-    """Each code file of *folder* that ``check_draft_files`` refuses for a hidden
-    character, with its file and the line of the first one (STU-CAP-4). It
-    reads the ONE rule, ``acb_skills.hidden_text``, and it echoes no text."""
-    out = []
-    for path in sorted(p for p in folder if not is_manifest_file(p)):
-        hit = first_hidden(folder[path], strict=True)
-        if hit is None:
-            continue
-        at, char = hit
-        before = folder[path][:at - 1]
-        out.append({"file": path, "line": before.count("\n") + 1, "path": "$",
-                    "code": HIDDEN_CHARACTER,
-                    "message": f"Column {at - 1 - before.rfind(chr(10))} of this line holds a "
-                    f"character that no person sees (U+{ord(char):04X}). Remove it."})
-    return out
 
 
 @router.get("/packages/{package_id}/tree")
@@ -1848,80 +1913,32 @@ BAD_FOLDER_NAME = "name is the name of the new app: 1 to 120 characters of text.
 MAX_FOLDER_NAME_CHARS = 120
 
 
-def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
-                  name: str | None = None, stored: Mapping[str, str] | None = None,
-                  keep_id: str | None = None
-                  ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]]]:
-    """The ONE join and the checks of the four folder routes (ONE-3, STU-ONE-5,
-    ``ai_studio.md`` §6.5 rule 1). ``PUT /tree``, ``POST /tree/check``,
-    ``POST /studio/folder/check`` and ``POST /studio/packages/tree`` call it.
+class _Unplaced(Exception):
+    """The refusals of the store in a folder save, with no place in the folder yet. The
+    place needs a second read of the folder, so it waits until the session is closed."""
 
-    It joins *folder* with ``studio_folder.join_folder``, runs the record
-    actions of ``PUT /draft`` (STU-BETA-2) into *record*, and then the
-    checks of the store that need no database: ``check_manifest`` with the
-    held targets of the manifest, and ``check_draft_files`` for a file map
-    that is not empty. *stored* is the stored file map of a draft: when the
-    folder leaves it as it is, ``check_draft_files`` does not run, as in
-    ``store.save_draft_tree``. So a stored file that a newer rule refuses
-    does not block a save of the manifest. *name* (the create from a
-    folder) replaces the name of ``app.json`` before the validator. *keep_id*
-    (an overwrite, STU-MCP S2) replaces its id, and drops its ``logo`` and its
-    ``assets``, so the store keeps the stored ones.
+    def __init__(self, folder: Mapping[str, str], manifest: Mapping[str, Any],
+                 errors: Sequence[Any]) -> None:
+        super().__init__("the store refused a folder save")
+        self.args_of_place = (folder, errors, manifest)
 
-    Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
-    path, message}``, and the manifest is None when a problem exists. A folder
-    over a size limit gives the problem of :func:`_limit_problem`, and a hidden
-    character the problems of :func:`_hidden_problems` (STU-CAP-4). A path
-    that no round trip keeps raises ``FolderRefused``. The checks of the
-    store that read the database run in the save, under its row lock, and
-    :func:`_placed_save` places their refusals the same way."""
-
-    def complete(manifest: dict[str, Any]) -> dict[str, Any]:
-        if name is not None:
-            manifest = {**manifest, "name": name}
-        if keep_id is not None:
-            manifest = {k: v for k, v in manifest.items()
-                        if k not in ("logo", "assets")} | {"id": keep_id}
-        # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
-        done, added, skipped = complete_record_actions(manifest)
-        record.update(added=[a["id"] for a in added], skipped=skipped)
-        return done
-
-    manifest, files, problems = join_folder(folder, finish=complete)
-    if problems or manifest is None:
-        size = 0 if manifest is None else store.manifest_size(manifest)
-        if size > store.MAX_MANIFEST_BYTES:
-            problems = [_limit_problem(folder, LIMIT_MANIFEST, size, store.MAX_MANIFEST_BYTES),
-                        *problems]
-        return None, files, problems
-    try:
-        store.check_manifest(manifest, held=held_targets(manifest))
-        if files and (stored is None or dict(files) != dict(stored)):
-            store.check_draft_files(files)
-    except store.FilesLimitExceeded as exc:
-        return None, files, [_limit_problem(folder, LIMIT_CODE, exc.size, store.MAX_FILES_BYTES)]
-    except store.PackageStoreError as exc:
-        if any(e.message == store.FILE_HIDDEN_TEXT for e in exc.errors):
-            return None, files, _hidden_problems(folder)
-        size = store.manifest_size(manifest)
-        over = [] if size <= store.MAX_MANIFEST_BYTES else [
-            _limit_problem(folder, LIMIT_MANIFEST, size, store.MAX_MANIFEST_BYTES)]
-        return None, files, [*over, *place_errors(folder, exc.errors, manifest)]
-    return manifest, files, []
+    async def placed(self) -> HTTPException:
+        """The 422 of :func:`_folder_refused`."""
+        try:
+            problems = await studio_child.apart(studio_child.small)(
+                lambda: place_errors(*self.args_of_place))
+        except studio_child.CheckStopped as exc:
+            return _check_stopped(exc)
+        return _folder_refused(problems)
 
 
 @contextlib.contextmanager
 def _placed_save(folder: Mapping[str, str], manifest: Mapping[str, Any]) -> Iterator[None]:
-    """A refusal of the store in a folder save, placed in the folder as the
-    422 of :func:`_folder_refused`."""
+    """A refusal of the store in a folder save, as :class:`_Unplaced`."""
     try:
         yield
     except store.PackageStoreError as exc:
-        raise _folder_refused(place_errors(folder, exc.errors, manifest)) from None
-
-
-def _record() -> dict[str, Any]:
-    return {"added": [], "skipped": []}
+        raise _Unplaced(folder, manifest, exc.errors) from None
 
 
 def _folder_gate(user: UserContext) -> None:
@@ -1957,7 +1974,7 @@ def _replaced_folder(current: store.DraftTree, files: Mapping[str, str | None]
 def _saved_folder(current: store.DraftTree, changes: Mapping[str, str | None], replace: bool
                   ) -> tuple[dict[str, str], list[str], str | None]:
     """The folder that a save or a check of the draft joins, the files that an
-    overwrite kept, and the id that the join puts in (:func:`_join_checked`)."""
+    overwrite kept, and the id that the join puts in (``studio_child.join``)."""
     if not replace:
         return _changed_folder(current, changes), [], None
     folder, kept = _replaced_folder(current, changes)
@@ -1995,7 +2012,7 @@ def _whole_folder(payload: dict[str, Any], *, named: bool) -> tuple[str | None, 
     if (set(payload) - allowed or not isinstance(files, dict)
             or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items())):
         raise _unprocessable(BAD_FOLDER_BODY, [{"path": "$.files", "message": BAD_FOLDER_BODY}])
-    if not all(_is_utf8(k) and _is_utf8(v) for k, v in files.items()):
+    if not _all_utf8(files):
         raise _folder_refused([{"file": None, "line": None, "path": "$.files",
                                 "message": NOT_UTF8}])
     if not named:
@@ -2038,11 +2055,22 @@ def _module_problems(files: Mapping[str, str], stored: Mapping[str, str]) -> lis
             for p in sorted({*now, *was}) if now.get(p) != was.get(p)]
 
 
-#: PR 4172 re-review (advisory): at most two import checks of a worker run at
-#: once. Each one holds a thread of the shared default executor, so a flood of
-#: checks waits here and leaves the other threads to the other routes.
-#: ``test_studio_screen_imports.py`` holds the check inside it.
-IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
+@checks_apart
+async def _import_problems(files: Mapping[str, str], *, code_first: bool,
+                           maps: bool) -> list[dict[str, Any]]:
+    """The import check of the screens. A large app runs in a child (STU-ISO-1). A small
+    one takes a thread of ``studio_child``, so a flood of checks leaves the threads of the
+    other routes alone (PR 4172 re-review)."""
+    return await studio_child.imports(files, screen_import_check.screen_import_problems,
+                                      code_first=code_first, maps=maps)
+
+
+@checks_apart
+async def _view_problems(folder: Mapping[str, str],
+                         manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The record views that name no object, each with its place (STU-MCP S3e)."""
+    bare = (await studio_child.small(lambda: unbound_views(manifest)))[:MAX_PROBLEMS]
+    return await studio_child.small(lambda: place_errors(folder, bare, manifest)) if bare else []
 
 
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
@@ -2058,8 +2086,8 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
 
     PR 4172 review P1-1: the check runs only when the join took the folder
     (*manifest* is not None), so the store held the files to their cap first. It reads text
-    of the member, so it runs in a thread, and the loop serves the other
-    requests meanwhile. The caller calls it after its session closes.
+    of the member, so it runs off the loop (:func:`_import_problems`), and the loop
+    serves the other requests meanwhile. The caller calls it after its session closes.
 
     P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
     Off, a curated library is refused, as the compile of the browser refuses it.
@@ -2067,15 +2095,13 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     import is refused.
     STU-MCP S3e: a record view that names no object is a problem here, and a save takes it."""
     if manifest is not None:
-        bare = unbound_views(manifest)[:MAX_PROBLEMS]
-        if bare:
-            problems = [*problems, *place_errors(folder, bare, manifest)]
-        async with IMPORT_CHECK_SLOTS:
-            found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
-                                            code_first=code_first, maps=maps)
-        problems = [*problems, *found]
-    return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
-                       "other_paths": other_paths(folder), "record_actions": dict(record)})
+        problems = [*problems, *await _view_problems(folder, manifest),
+                    *await _import_problems(files, code_first=code_first, maps=maps)]
+    # STU-ISO-1: a folder over the count is refused, so no walk names its other paths. Each
+    # folder under it gets its whole list.
+    others = other_paths(folder) if len(folder) <= MAX_FOLDER_FILES else []
+    return _encodable({"ok": not problems, "problems": _shown(problems),
+                       "other_paths": others, "record_actions": dict(record)})
 
 
 @router.put("/packages/{package_id}/tree", dependencies=[Depends(capture_actor_via)])
@@ -2087,7 +2113,7 @@ async def save_draft_tree(
     """Save the changed files of the folder of a draft of the caller (ONE-3,
     §6.5). The body is ``{"base": tree_sha, "files": {path: text or null}}``,
     and null deletes a file. The server joins the folder with
-    :func:`_join_checked`, the one join of the four folder routes, and runs
+    ``studio_child.join``, the one join of the four folder routes, and runs
     the record actions of ``PUT /draft``. The store saves the manifest and
     the files under one row lock, with one revision (``store.save_draft_tree``).
 
@@ -2109,21 +2135,32 @@ async def save_draft_tree(
     _folder_gate(user)
     pid = _package_id(package_id)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    record = _record()
     held = await _studio_held(user)
-    async with _tenant_session() as db:
+    try:
+        saved, record, kept, replace = await _put_tree(user, pid, raw, held)
+    except _Unplaced as exc:
+        raise await exc.placed() from None
+    return {"tree_sha": saved.tree_sha, "record_actions": record,
+            **({"kept": kept} if replace else {})}
+
+
+@checks_apart
+async def _put_tree(user: UserContext, pid: str, raw: bytes, held: bool | None,
+                    ) -> tuple[store.DraftTree, dict[str, Any], list[str], bool]:
+    """The session of :func:`save_draft_tree`."""
+    async with write_session() as db:
         with _store_errors():
             current = await store.get_draft_tree(db, user.email, pid)
             if current is None:
                 raise await _no_draft(db, user, pid)
             body, replace = _take_replace(user, _parse_json(raw))
-            base, changes = _tree_body(body)
+            base, changes = await _per_file(body.get("files"), lambda: _tree_body(body))
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder, kept, keep_id = _saved_folder(current, changes, replace)
-            manifest, files, problems = await asyncio.to_thread(
-                _join_checked, folder, record, stored=current.files,
-                keep_id=keep_id)
+            folder, kept, keep_id = await _per_file(
+                changes, lambda: _saved_folder(current, changes, replace))
+            manifest, files, problems, record = await studio_child.join(
+                folder, stored=current.files, keep_id=keep_id)
             if problems or manifest is None:
                 raise _folder_refused(problems)
             with _placed_save(folder, manifest):
@@ -2132,8 +2169,7 @@ async def save_draft_tree(
                     author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
         if saved is None:
             raise _not_found()
-    return {"tree_sha": saved.tree_sha, "record_actions": record,
-            **({"kept": kept} if replace else {})}
+    return saved, record, kept, replace
 
 
 def _check_body(payload: dict[str, Any]) -> tuple[str | None, dict[str, str | None]]:
@@ -2156,7 +2192,7 @@ async def check_draft_tree(
     write nothing (STU-ONE-5, ``ai_studio.md`` §6.5 rule 1). The body is the
     body of ``PUT /tree``, and ``base`` may be left out. A base that is not
     the stored ``tree_sha`` is 409 ``draft_changed``. The join and the checks
-    are those of ``PUT /tree`` (:func:`_join_checked`). Answers ``ok``,
+    are those of ``PUT /tree`` (``studio_child.join``). Answers ``ok``,
     ``problems`` (each ``{file, line, path, message}``), ``other_paths`` and
     ``record_actions``. ``replace`` is the key of ``PUT /tree`` (STU-MCP S2). With it, a person
     also gets ``base`` and ``changes`` (S2b, :func:`_replace_changes`). Only the owner checks, and each other caller gets the
@@ -2166,21 +2202,27 @@ async def check_draft_tree(
     _folder_gate(user)
     pid = _package_id(package_id)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    record = _record()
     held = await _studio_held(user)
+    return await _checked_tree(user, pid, raw, held)
+
+
+@checks_apart
+async def _checked_tree(user: UserContext, pid: str, raw: bytes,
+                        held: bool | None) -> dict[str, Any]:
+    """The session and the answer of :func:`check_draft_tree`."""
     async with _tenant_session() as db:
         with _store_errors():
             current = await store.get_draft_tree(db, user.email, pid)
             if current is None:
                 raise await _no_draft(db, user, pid)
             body, replace = _take_replace(user, _parse_json(raw))
-            base, changes = _check_body(body)
+            base, changes = await _per_file(body.get("files"), lambda: _check_body(body))
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder, kept, keep_id = _saved_folder(current, changes, replace)
-            _manifest, files, problems = await asyncio.to_thread(
-                _join_checked, folder, record, stored=current.files,
-                keep_id=keep_id)
+            folder, kept, keep_id = await _per_file(
+                changes, lambda: _saved_folder(current, changes, replace))
+            _manifest, files, problems, record = await studio_child.join(
+                folder, stored=current.files, keep_id=keep_id)
             problems = problems or _module_problems(files, current.files)
             if not problems:
                 refused = await store.tree_code_refusal(
@@ -2230,17 +2272,23 @@ async def check_folder(
     """Check a whole folder that is no draft yet, and write nothing
     (STU-ONE-5, §6.5 rule 1). The body is ``{"files": {path: text}}``, with
     ``app.json``. The join and the checks are those of ``PUT /tree``
-    (:func:`_join_checked`), and the code-right gate of the create runs as a
+    (``studio_child.join``), and the code-right gate of the create runs as a
     problem (:func:`_code_problems`). Answers as ``POST /tree/check``. It
     opens a session only for a folder with files."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    record = _record()
-    _, folder = _whole_folder(_parse_json(raw), named=False)
+    body = _parse_json(raw)
+    _, folder = await _per_file(body.get("files"), lambda: _whole_folder(body, named=False))
+    return await _checked_folder(user, folder)
+
+
+@checks_apart
+async def _checked_folder(user: UserContext, folder: dict[str, str]) -> dict[str, Any]:
+    """The answer of :func:`check_folder`."""
     with _store_errors():
-        _manifest, files, problems = await asyncio.to_thread(_join_checked, folder, record)
+        _manifest, files, problems, record = await studio_child.join(folder)
     if not problems and files:
         # The code-right gate of the create from a folder. It opens a session
         # only for a folder with files.
@@ -2261,7 +2309,7 @@ async def create_package_from_folder(
 ) -> dict[str, Any]:
     """A new private draft of the caller from a whole folder (STU-ONE-5,
     ``ai_studio.md`` §6.5 rule 3). The body is ``{"name": text, "files":
-    {path: text}}``. The server joins the folder with :func:`_join_checked`
+    {path: text}}``. The server joins the folder with ``studio_child.join``
     and sets the name of ``app.json`` to ``name``. Then, in ONE session,
     :func:`_create_checked` (a repeat manifest id is 409 ``package_exists``
     with the id of the draft that holds it, and the member limit) and
@@ -2274,16 +2322,29 @@ async def create_package_from_folder(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    record = _record()
-    name, folder = _whole_folder(_parse_json(raw), named=True)
+    body = _parse_json(raw)
+    name, folder = await _per_file(body.get("files"), lambda: _whole_folder(body, named=True))
+    held = await _studio_held(user)
+    try:
+        package, encoded, saved, record = await _made_tree(user, name, folder, held)
+    except _Unplaced as exc:
+        raise await exc.placed() from None
+    await _audit_create(user, package, encoded)
+    return {"package_id": package.id, "tree_sha": saved.tree_sha, "record_actions": record}
+
+
+@checks_apart
+async def _made_tree(user: UserContext, name: str | None, folder: dict[str, str],
+                     held: bool | None,
+                     ) -> tuple[store.Package, str, store.DraftTree, dict[str, Any]]:
+    """The join and the session of :func:`create_package_from_folder`."""
     with _store_errors():
-        manifest, files, problems = await asyncio.to_thread(_join_checked, folder, record, name=name)
+        manifest, files, problems, record = await studio_child.join(folder, name=name)
     if problems or manifest is None:
         raise _folder_refused(problems)
     with _store_errors():
-        encoded = await asyncio.to_thread(store.check_manifest, manifest)
-    held = await _studio_held(user)
-    async with _tenant_session() as db:
+        encoded = await studio_child.manifest(manifest)
+    async with write_session() as db:
         with _store_errors():
             package, _made = await _create_checked(db, user, manifest)
             base = tree_sha(manifest_hash(package.manifest), None)
@@ -2293,8 +2354,7 @@ async def create_package_from_folder(
                     author=_draft_author(user), studio_held=held)
         if saved is None:
             raise _not_found()
-    await _audit_create(user, package, encoded)
-    return {"package_id": package.id, "tree_sha": saved.tree_sha, "record_actions": record}
+    return package, encoded, saved, record
 
 
 async def _checked_draft(user: UserContext, pid: str) -> store.DraftFiles:
@@ -2483,6 +2543,7 @@ async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
     return await asyncio.to_thread(app_exports.newly_open, was, await _manifests_of(db, user, pid, moved), manifest, history, levels)
 
 
+@checks_apart
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
                          origin: str, *, known: Mapping[str, str] | None = None,
                          first_of: str | None = None,
@@ -2525,7 +2586,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     if known is None:
         known = await _catalog(user)
     held = await _studio_held(user)
-    async with _tenant_session() as db:
+    # A migration sets the longer limits of its job (``data_publish.limit_time``).
+    async with (write_session() if migration is None else _tenant_session()) as db:
         with _store_errors():
             if first_of is not None:
                 await store.lock_create(db, user.email, first_of)
@@ -2618,7 +2680,9 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
     await _keep_install(db, user, pid, version, origin)
     await _move_installs(db, user, pid, version, moves)
     rows = await objects_store.list_objects(db, pid)
-    answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
+    # 3,000 fields take 0.1 s, so a thread writes them (STU-ISO-1).
+    listed = await asyncio.to_thread(lambda: [_object_out(o) for o in rows])
+    answer = {"version": _version_out(version), "objects": listed,
               "sync": {**_sync_out(result), **await _newly_given(
                   db, user, pid, live_version, version, behind, levels)},
               **({"created": True, **await _reach_out(db, user, pid, version.version)}
@@ -2814,10 +2878,7 @@ async def _tree_checks(user: UserContext, pid: str, tree: str) -> list[str]:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             named = await store.name_draft_tree(db, user.email, pid, tree)
     org = user.organization_id
-    async with IMPORT_CHECK_SLOTS:
-        problems = await asyncio.to_thread(
-            screen_import_check.screen_import_problems, draft.files,
-            code_first=code_first_on(org), maps=maps_on(org))
+    problems = await _import_problems(draft.files, code_first=code_first_on(org), maps=maps_on(org))
     folder = code_first_on(org)
     screens = screen_checks.screen_paths(draft.files, folder=folder)
     results: dict[str, dict[str, Any]] = {}
@@ -3035,6 +3096,7 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
             "status": failed.status_code, "detail": jsonable_encoder(failed.detail)})
 
 
+@checks_apart
 async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
                           migration: Migration, dry: _Prepared) -> None:
     """Write the version that waits for a person (S3d). It is not live, and no table
@@ -3042,7 +3104,7 @@ async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
     run."""
     known = await _catalog(user)
     held = await _studio_held(user)
-    async with _tenant_session() as db:
+    async with write_session() as db:
         with _store_errors():
             named = await store.name_draft_tree(db, user.email, pid, tree)
             if named is None:
@@ -3063,6 +3125,7 @@ async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
                 **{k: answer[k] for k in ("migrated", "stale_views", "stale_workflows")}}, answer)
 
 
+@checks_apart
 async def _publish_prepared(user: UserContext, pid: str, migration: Migration,
                             press: Press) -> None:
     """The press of the owner on a prepared version (S3d): the version, the records
@@ -3344,6 +3407,23 @@ async def get_draft_revision(
                          "diff": found.diff, "files": found.files}}
 
 
+@checks_apart
+async def _reverted(user: UserContext, pid: str, number: int, expected: str | None,
+                    files_expected: str | None, held: bool | None,
+                    ) -> tuple[store.Package, store.DraftRevision]:
+    """The session of :func:`revert_draft_revision`."""
+    async with write_session() as db:
+        with _store_errors():
+            # The author comes from the session and the bound stamp (G17, R5).
+            done = await store.revert_to_revision(db, user.email, pid, number,
+                                                  author=_draft_author(user),
+                                                  files_expected_hash=files_expected,
+                                                  expected_hash=expected, studio_held=held)
+        if done is None:
+            raise _not_found()
+    return done
+
+
 @router.post("/packages/{package_id}/revisions/{seq}/revert",
              dependencies=[Depends(capture_actor_via)])
 async def revert_draft_revision(
@@ -3378,16 +3458,8 @@ async def revert_draft_revision(
     expected = _based_on(based_on, "?based_on")
     files_expected = _based_on(files_based_on, "?files_based_on")
     held = await _studio_held(user)
-    async with _tenant_session() as db:
-        with _store_errors():
-            # The author comes from the session and the bound stamp (G17, R5).
-            done = await store.revert_to_revision(db, user.email, pid, number,
-                                                  author=_draft_author(user),
-                                                  files_expected_hash=files_expected,
-                                                  expected_hash=expected, studio_held=held)
-        if done is None:
-            raise _not_found()
-    package, revision = done
+    package, revision = await _reverted(user, pid, number, expected, files_expected,
+                                        held)
     await record_app_audit_bound(
         app_id=pid, user_email=user.email, kind="action",
         detail={"op": "package.revert", "restores": number, "revision": revision.seq,
@@ -4529,15 +4601,17 @@ MAX_ROLES_BODY_BYTES = 96 * 1024
 NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
                   "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
+BAD_ROLE_ACT = "act is give or take. Send one of the two."
+NO_ROLE_KEY = "role is the name of one role of the app, so send a text."
 NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
 BAD_MAP_HASH = ("based_on is the map_hash of the roles that you read: 64 hexadecimal digits. "
                 "Send it, or leave it out.")
 
 
 async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
-                         lock: bool = True) -> tuple[host_store.Install, str, str]:
+                         lock: bool = True) -> tuple[host_store.Install, str, str, store.InstallTarget]:
     """The install at *scope* of the package *pid* that the session member owns,
-    with its scope kind and the scope as the wire names it.
+    with its scope kind, the scope as the wire names it, and the row of the package.
 
     The apps row ``FOR KEY SHARE`` first, then the org lock of
     ``install_at_scope``: the lock order of a publish (``package_host.md``
@@ -4556,7 +4630,7 @@ async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
             raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
-    return found, kind, "private" if kind == "private" else subject
+    return found, kind, "private" if kind == "private" else subject, target
 
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
@@ -4614,7 +4688,7 @@ async def read_install_roles(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
-        install, _kind, name = await _roles_install(db, user, pid, scope, lock=False)
+        install, _kind, name, _target = await _roles_install(db, user, pid, scope, lock=False)
         found = await host_store.read_role_map(db, install_id=install.id)
         if found is None:
             raise _not_found()
@@ -4652,7 +4726,7 @@ async def set_install_roles(
     based_on = (_based_on(body["based_on"] or "", message=BAD_MAP_HASH)
                 if "based_on" in body else None)
     async with _tenant_session() as db:
-        install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
+        install, kind, name, _target = await _roles_install(db, user, pid, body.get("scope"))
         try:
             found, was = await host_store.set_role_map(
                 db, install_id=install.id, role_map=body["role_map"], based_on=based_on)
@@ -4675,6 +4749,46 @@ async def set_install_roles(
         _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
         facts = dict.fromkeys(role_facts.KEYS)
     return _roles_out(found, name, facts)
+
+
+@router.post("/packages/{package_id}/install/roles/check")
+async def check_install_roles(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """What one change of the roles of an install does, before it happens
+    (``ai_studio_rows/SHARE-1c-3a.md``, SHARE-1c-3a).
+
+    The body is ``{"scope": "org", "group:<slug>" or "private", "act": "give" or
+    "take", "role": "<role>", "people": [name, address, team or everyone, ...]}``, at
+    most 10 entries. ``package_host/role_check.py`` holds the answer and its rules.
+    ``role_map`` is the whole map after the act. The caller sends it with
+    ``PUT .../install/roles``, and ``map_hash`` as ``based_on``. ``roles_hash`` is a text
+    only when each entry names one subject.
+
+    The gates and the refusals are those of the PUT. A read: no lock, no write, no
+    audit row, no message and no log line about a person. The answer never repeats an
+    entry. ⚠️ A name is text of another person. A dispatched run gets 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _roles_gate(user, package_id)
+    body = _parse_json(await _raw_body(request, MAX_SHARE_BODY_BYTES))
+    act, role = body.get("act"), body.get("role")
+    if act not in role_check.ACTS:
+        raise _unprocessable(BAD_ROLE_ACT, [{"path": "$.act", "message": BAD_ROLE_ACT}])
+    if not isinstance(role, str) or not role:
+        raise _unprocessable(NO_ROLE_KEY, [{"path": "$.role", "message": NO_ROLE_KEY}])
+    async with _tenant_session() as db:
+        install, _kind, name, target = await _roles_install(
+            db, user, pid, body.get("scope"), lock=False)
+        try:
+            return await role_check.card(
+                db, act=act, role=role, people=body.get("people"), app_id=pid,
+                install=install, scope=name, paused=target.paused,
+                owner=user.email or "", org=user.organization_id)
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────
@@ -4980,6 +5094,22 @@ def _pending_out(found: store.PendingVersion) -> dict[str, Any]:
             "manifest": found.manifest, "manifest_hash": manifest_hash(found.manifest)}
 
 
+async def _with_accounts(db: Any, org: str, rows: list[store.PendingVersion],
+                         can: bool) -> dict[str, Any]:
+    """CONN-2. The rows of the list with the org accounts of each version, and
+    the approved versions whose account waits. Only an org on
+    ``STUDIO_CONNECTION_READS_ORGS`` gets these keys."""
+    needs = await account_queue.needs_of(
+        db, org, [(r.package_id, r.version, r.manifest) for r in rows])
+    waiting, more = await account_queue.waiting(db, org, can_publish=can)
+    return {
+        "approvals": [{**_pending_out(r), "accounts": [
+            n.out() for n in needs.get((r.package_id, r.version), [])]} for r in rows],
+        "account_approvals": [{**_pending_out(r), "accounts": [n.out() for n in found]}
+                              for r, found in waiting],
+        "accounts_truncated": more}
+
+
 @router.post("/packages/{package_id}/versions/{version}/approval", status_code=202)
 async def request_approval(
     package_id: str,
@@ -5022,7 +5152,12 @@ async def list_approvals(
     """The versions of the bound org that wait for the approval for the org
     (J2b-1), oldest first, each with its full manifest. Only a holder of
     ``studio:publish`` reads it, and each other caller gets 403. ``truncated``
-    is True when more rows wait past the page. A read: no audit row."""
+    is True when more rows wait past the page. A read: no audit row.
+
+    CONN-2 (task 7421): while ``STUDIO_CONNECTION_READS_ORGS`` holds the org,
+    each row has ``accounts``: the org connections that the version names, and
+    whose account each one is. ``account_approvals`` holds the approved
+    versions whose account waits (:func:`_with_accounts`)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -5036,7 +5171,10 @@ async def list_approvals(
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
             rows, more = await store.list_pending_versions(db, can_publish=can)
-    return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more}
+            named = (await _with_accounts(db, str(user.organization_id), rows, can)
+                     if connection_reads_on(user.organization_id) else {})
+    return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more,
+            **named}
 
 
 def _review_read_out(found: store.VersionForReview) -> dict[str, Any]:

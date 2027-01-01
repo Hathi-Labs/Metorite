@@ -188,6 +188,8 @@ EXPECTED_OPEN_WORLD = frozenset({
     "crm_publish_form_changes", "crm_restore_form",
     # crm-assistant, CRX 10f-1 (task 6199): so do the two writes of a price.
     "crm_add_price", "crm_change_price",
+    # crm-assistant, CRX 10g-4 (task 7297): so does the make of a draft quote.
+    "crm_make_quote",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
     # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of
@@ -964,6 +966,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "grant_access", "revoke_access", "pin_authority", "unpin_authority", "project_authorities",
     "list_project_updates", "post_project_update", "delete_project_update",
     "project_history",  # WS-39 LOG-1: a read of the gateway only
+    "find_deleted_work",  # WS-39 LOG-6: a read of the gateway only
     "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
     "set_epic_contract",
     "answer_decision", "my_decisions",

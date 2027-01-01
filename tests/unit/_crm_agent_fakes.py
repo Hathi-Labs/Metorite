@@ -25,6 +25,7 @@ collected, and a skip raised at import time takes the importing file with it.
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -120,14 +121,21 @@ def fake_gateway(
 #: the route applies. Only this exact path with ``dry_run`` ``True`` reads.
 DRY_RUN_PATH = "/crm/questions/accept-best"
 
+#: CRX 10g-4 (task 7297): and the look at a draft quote, the same way. The create of a
+#: quote with ``dry_run`` true writes no quote (``test_crm_quote_tools.py``, R8).
+QUOTE_LOOK_PATH = re.compile(r"/crm/deals/[0-9a-f-]{36}/quotes")
+
 
 def is_read(call: dict) -> bool:
-    """True for a GET, and for the one dry run of :data:`DRY_RUN_PATH`."""
+    """True for a GET, and for a dry run of :data:`DRY_RUN_PATH` or
+    :data:`QUOTE_LOOK_PATH`."""
     method = str(call.get("method", "")).upper()
     if method == "GET":
         return True
     body = call.get("json")
-    return (method == "POST" and call.get("path") == DRY_RUN_PATH
+    path = str(call.get("path") or "")
+    return (method == "POST"
+            and (path == DRY_RUN_PATH or QUOTE_LOOK_PATH.fullmatch(path) is not None)
             and isinstance(body, dict) and body.get("dry_run") is True)
 
 
@@ -154,6 +162,9 @@ def _set_confirmation(monkeypatch: Any, answer: bool) -> list[dict]:
     async def _stub(**kwargs: Any) -> bool:
         # Every card a test draws is checked for the member's words.
         assert_card_words(kwargs)
+        # Task 7408: the client hides the « » marks of a card only when told.
+        text = "".join(str(kwargs.get(k) or "") for k in ("title", "detail", "context"))
+        assert "«" not in text or kwargs.get("fenced") is True, text
         asked.append(dict(kwargs))
         return answer
 

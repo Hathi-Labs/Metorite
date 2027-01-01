@@ -14,7 +14,7 @@
  * Mutations, each one red here: take the note out of `pickItem`, or take
  * `isSecondPress` out of one button of
  * `FeedCard`, `NeedsYouCard`, `ReminderActs`, `NextActionsCard` or
- * `TeamChatsCard` ("Not needed", task 6908).
+ * `TeamChatsCard` ("Not needed", task 6908), or `NewChatItemsList` ("Ask again").
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,12 +44,17 @@ vi.mock("./reminderActions", async (orig) => ({
   useReminderActions: () => ({ pending: new Set(), done, snooze: () => {} }),
 }));
 
+vi.mock("./chatFlag", () => ({ shellChatOn: () => true, chatFirstOn: () => false }));
+vi.mock("./feedAskAgain", () => ({ runAskAgain: done }));
+
 import { pickItem } from "@/components/ContextMenu";
 import NextActionsCard from "@/app/tasks/components/NextActionsCard";
 
 import { readFeedAnswer } from "./feed";
 import { FeedCard } from "./FeedCard";
 import type { NeedsItem } from "./needs";
+import { newChatItems } from "./newChatItems";
+import NewChatItemsList from "./NewChatItemsList";
 import { NeedsList, type NeedsYou } from "./NeedsYouCard";
 import type { ActRow } from "./reminderActions";
 import ReminderActs from "./ReminderActs";
@@ -142,6 +147,17 @@ const teamChats = () =>
     onNotNeeded: done,
   });
 
+const oldQuestions = () =>
+  createElement(NewChatItemsList, {
+    items: newChatItems(readFeedAnswer({
+      cards: ["a", "b"].map((id) => ({
+        signal_id: `chat:${id}`, app: "chat", kind: "agent_ask_expired", folded: [], group: "needs_you",
+        title: id, why: null, at: null, href: `/chat?do=open-chat&fill.session=${id}`,
+        acts: [{ id: "ask-again", label: "Ask again", way: "tap", act: "ask_again", act_ref: id }],
+      })),
+    })),
+  });
+
 /** One drawn form of a row's Done: how many the row draws, and which one. */
 const surfaces: [string, () => Click[]][] = [
   ["My tasks", () => buttons(createElement(NextActionsCard, { enabled: true, needs: [], needsSettled: true }), /^Complete /)],
@@ -163,6 +179,7 @@ const surfaces: [string, () => Click[]][] = [
   ["a feed row on a phone", () => buttons(feedRows("row"), /^Done: /).filter((_, i) => i % 2 === 0)],
   ["a feed row on a wide page", () => buttons(feedRows("row"), /^Done: /).filter((_, i) => i % 2 === 1)],
   ["a feed card", () => buttons(feedRows(undefined), /^Done: /)],
+  ["an old question in a new chat, Ask again", () => buttons(oldQuestions(), /^Ask again: /)],
   ["a team chat item, Not needed", () => buttons(teamChats(), /^Not needed: /)],
 ];
 

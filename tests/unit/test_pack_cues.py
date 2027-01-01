@@ -59,7 +59,7 @@ WHEN = {
     # SF-2: a known bug. AGA-11: the agents at work and their runs.
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
-    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, or for the history of a project and who changed it.",
+    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, for the history of a project, or for deleted work.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
     "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
     # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
@@ -162,6 +162,8 @@ WHEN = {
         "Load to publish the changes of a live web form, or to go back to an old version of one."),
     # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
     "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
+    # CRX 10g-4 (task 7297): dark, off CRM_QUOTES_ORGS.
+    "crm-quotes": "Load to see if a deal has a quote, or to make a draft quote for one.",
     # RSA-2a (task 4564): dark, off SPECIALISTS_RETIRED_ORGS.
     "crm-setup": (
         "Load to set up the CRM: stages, lost reasons, the fields of its forms, business "

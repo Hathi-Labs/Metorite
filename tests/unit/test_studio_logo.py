@@ -32,6 +32,7 @@ from acb_common import get_settings
 from acb_common.studio_manifest import manifest_hash, validate_manifest
 from fastapi import HTTPException
 from gateway.routes.studio import logo as route
+from gateway.routes.studio import packages
 from gateway.studio import logo as pictures
 from gateway.studio import logo_store
 from PIL import Image
@@ -269,7 +270,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     from acb_llm import routed
 
+    async def _no_bounds(_db: Any) -> None:
+        """STU-ISO-1. The fake session takes no statement."""
+
     monkeypatch.setattr(route, "_tenant_session", _session)
+    monkeypatch.setattr(packages, "_tenant_session", _session)
+    monkeypatch.setattr(route.store, "bound_writes", _no_bounds)
     monkeypatch.setattr(route.logo_store, "lock_generates", _lock)
     monkeypatch.setattr(route.logo_store, "generates_today", _count)
     monkeypatch.setattr(route, "record_app_audit_in", _audit)

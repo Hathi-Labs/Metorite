@@ -2459,7 +2459,7 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
-    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+    return await _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
 
 
 async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
@@ -2473,16 +2473,23 @@ async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, li
     if not rows:
         return {}
     out: dict[str, list[StudioObject]] = {}
-    for obj in _with_fields(
+    for obj in await _with_fields(
             rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
         out.setdefault(obj.package_id, []).append(obj)
     return out
 
 
-def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+#: STU-ISO-1. The fields that the store reads before it gives the event loop to the other
+#: requests. An app holds up to 3,000 fields, and one field takes about 0.08 ms.
+_FIELDS_A_TURN = 100
+
+
+async def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
     """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    for oid, key, kind, spec, hot in found:
+    for n, (oid, key, kind, spec, hot) in enumerate(found, 1):
+        if n % _FIELDS_A_TURN == 0:
+            await asyncio.sleep(0)
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
     return [_object(r, by_object.get(str(r[0]), [])) for r in rows]
@@ -2926,6 +2933,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
     for entry in objects:
+        await asyncio.sleep(0)  # an app holds 50 objects, and one takes 5 ms (STU-ISO-1)
         name = entry.get("name") if isinstance(entry, Mapping) else None
         stored = by_name.get(name) if isinstance(name, str) else None
         item = _read_entry(entry, problems, _held_of(stored))
@@ -4491,8 +4499,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 # --- the links of a CRM merge (BRAIN-12a) ----------------------------------------
 #
 # A merge of two CRM records moves each relation value that names the record that
-# goes. ``routes/crm/merge.py`` is the one caller, in the transaction of the merge. The
-# spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
+# goes. The callers are ``routes/crm/merge.py``, in the transaction of the merge, and
+# ``routes/crm/merge_links_repair.py``, the owner's repair of older merges (12c). The spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
 # access rule runs, and no event starts, as for each other row that a merge moves.
 
 #: The time of the count, and of the move, over all apps of the org. The Undo has twice
@@ -6569,6 +6577,17 @@ def set_core_follow(follow: CoreFollow | None) -> None:
     """Register the read of the CRM. ``routes/crm/merge.py`` is the one caller."""
     global _CORE_FOLLOW
     _CORE_FOLLOW = follow
+
+
+async def kept_core_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                            ) -> dict[tuple[str, str], str]:
+    """BRAIN-12b. The live CRM record that stayed, for each ``(target, id)`` of *asked* that a
+    merge took away. For the names of the action door, which holds no lock of the store."""
+    follow = _CORE_FOLLOW
+    if follow is None:
+        return {}
+    pairs = sorted({(t, i) for t, i in asked if t in follow.targets and _plain_id(i)})
+    return dict(await follow.read(db, org, pairs)) if pairs else {}
 
 
 def _core_fields(held: _Held, targets: Collection[str]) -> list[tuple[FieldSpec, str]]:

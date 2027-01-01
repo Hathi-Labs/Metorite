@@ -113,6 +113,8 @@ describe("the pill: state → text, by the table in §12.1", () => {
     expect(agentPillText("answered", facts).text).toBe("Answered · agent picks up next");
     expect(agentPillText("working", facts).text).toBe("Claude Code working");
     expect(agentPillText("queued", facts).text).toBe("Queued for Claude Code");
+    // Task 7417: an agent took the start, so nothing waits in a queue.
+    expect(agentPillText("queued", { ...facts, taken: true }).text).toBe("Claude Code has it");
     expect(agentPillText("stale", facts).text).toBe("Claude Code idle");
     expect(agentPillText("stopping", facts).text).toBe("Stopping");
     expect(agentPillText("failed", facts).text).toBe("Agent failed");

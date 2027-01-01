@@ -7,9 +7,17 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { leaveAccount, onAccountLeave } from "./accountLeave";
+import { accountHasLeft, leaveAccount, onAccountLeave, resetAccountLeft } from "./accountLeave";
 
 describe("leaveAccount", () => {
+  it("stays true for a form that asks later", () => {
+    resetAccountLeft();
+    expect(accountHasLeft()).toBe(false);
+    leaveAccount();
+    expect(accountHasLeft()).toBe(true);
+    resetAccountLeft();
+  });
+
   it("calls each listener once, and an unsubscribed one not at all", () => {
     const heard: string[] = [];
     const offA = onAccountLeave(() => heard.push("a"));

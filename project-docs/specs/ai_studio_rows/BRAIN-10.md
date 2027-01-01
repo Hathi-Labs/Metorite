@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
 Task: 6543
 
-Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 885. Audited at `22ad3fb656`. The flip waits for SHARE-2c-2c.
+Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 885. Audited at `22ad3fb656`. SHARE-2c-2c is merged, so the flip waits for the owner (task 7449).
 
 ## What
 
@@ -115,7 +115,7 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 - The bits are an approximation. In a mailbox of 57,366 vectors, the 80 nearest by the bits held 119 of the 120 exact hits (`find_engine.md` §3.2).
 - The bits rank before the md5 test. So after a bulk edit, 100 stale rows that are nearer can hide the good ones until the sweep runs.
 - With the flag on, each company search starts the one embed of the turn, also for a member with no vector in Studio. It costs one small call. Email and Knowledge share it.
-- A late read of Studio shows in the log only. The answer of company search still says that the search by meaning ran.
+- A late read of one Studio object shows in the log only when another object answered. Company search then says that the search by meaning ran (BRAIN-10e).
 - The first edit after a quiet time is found by meaning after the next tick. The next edits wait for about 12 minutes at most.
 - An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. The objects of one owner share one small request and take turns.
 - So with one busy object of three pages, an edit can wait for about 36 minutes. With two busy objects of one owner, a test measured 58 minutes. More objects or late scans make it longer.
@@ -153,10 +153,11 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 ## Before the flip (owner)
 
 - The owner decides if an install must ask again when a version adds `search`, because the text goes to a vendor. The consent names no `search` now (`studio_consent.NO_REACH`).
-- The publish dialog says when a version starts to send text to a vendor. `manifestDiff.ts` does not compare `search`. When only `search` changes, it adds the general line "changes other parts of the app". When another line exists, it adds nothing. No line names the vendor.
+- **The publish dialog names it (BRAIN-10f, task 7451, 2027-01-01).** `diffSent` of `manifestDiff.ts` gives one line for each record type, with each field whose text starts or stops to go to an outside AI service. No cut of the list in the dialog hides a start. The change bar of the IDE shows the same line, but it shows three lines first and the rest behind "Show all". ⚠️ A publish from the chat, from an agent or of a prepared version takes its list from the server, and that list does not name it yet (BRAIN-10g, task 7452).
 - The owner accepts a known limit. A publish drops a formula, and its target keeps the copied values at the level `normal`. A later raise of the source does not reach that target (SHARE-2a). With `search` on that target, the values also go to the vendor.
 
-- **Repair the word `timed_out`.** A member can hold Studio apps with no vector. When Email and Knowledge ask no meaning, no source then waits for the embed. Company search still answers `meaning: timed_out`, and Mira says that the search was late. It was not. The embed stops, so the next equal search pays for it again. Email with no vector had this fault before BRAIN-10c (`retrieval/company.py`, `turn_vector.outcome`).
+- **The word `timed_out` is repaired (BRAIN-10d, task 7288, 2026-12-30).** A slow embed that no source asked for gives `meaning: ran`, and an embed that failed still gives `failed`. The embed still stops with the answer, so the next equal search pays for it again.
+- **A silent fault is repaired (BRAIN-10e, task 7381, 2026-12-31).** When a fault or the clock stops each read of Studio, company search answers `failed` or `timed_out`, unless another source answered. When one object answered, a fault of another object shows in the log only.
 - **Measure the distance limit.** On the first organization, run about 20 known questions and 20 questions with no relation. Then set `MAX_DISTANCE`.
 
 SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vendor cost, the storage and the text that leaves the box, for one named organization first.

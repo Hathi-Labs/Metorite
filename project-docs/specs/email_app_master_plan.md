@@ -14,7 +14,9 @@
 
 > **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
 
-> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** MERGED (#5253). The follow-up of task 7197 is BUILT, NOT MERGED, on branch `miq-7197-settings-order`. No flag and no migration. Each save names the settings that it changes.
+> **Dated 2026-12-27, a Hard resync loses no mail (EM-T6h, task 6919).** BUILT, NOT MERGED, on branch `miq-6919-hard-resync`. No flag and no migration. It deletes only after the provider gave its first mail, and the read goes on after a fault (§10.4.7, D-EM-84). The menu row and the chat card are back.
+>
+> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** MERGED (#5253). The follow-up of task 7197 is MERGED (#5427). No flag and no migration. Each save names the settings that it changes.
 
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
@@ -2613,7 +2615,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). 🔨 EM-T4a-4 slice 4a BUILT (task 599, 2026-12-26). Its other slices are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ EM-T4a-4 slices 4a and 4b MERGED (#5177, #5428). ✅ EM-T4a-4 slice 4c-1 MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ EM-T4a-4 slice 4c-2 MERGED (#5560, `158d798da8`, 2027-01-01). 🔨 EM-T4a-4 slice 4c-3 BUILT (task 599, 2027-01-01). Slices 4d, 4e and 5 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -3699,7 +3701,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). 🔨 Slice 4b (a draft save) is BUILT on branch `em-t4a4-4b` (task 599, 2026-12-29). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). 🔨 Slice 4e (an unsubscribe and the filters of a sender) is BUILT on branch `em-t4a4-4e` (task 599, 2027-01-01). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
@@ -3707,9 +3709,12 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 2 | The folder list, the folder create, the label list, the label colour and the label restore | ✅ Merged |
 | 3 | `POST /email/send`, `POST /email/forward` and the pasted files of a draft save | ✅ Merged |
 | 4a | `send_plain_as_owner`, the one send of the thank-you job, and the limit of the token store of `core.signed_in_provider` | ✅ Merged |
-| 4b | `upsert_draft`: the provider draft calls of a draft save | 🔨 Built |
-| 4c | The reply drafts and the card reads: `draft_reply_smart`, `reply_card._read_reply_to`, `reply_card_discard` and `held_card.seal_of` | Not built |
+| 4b | `upsert_draft`: the provider draft calls of a draft save | ✅ Merged |
+| 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | ✅ Merged |
+| 4c-2 | The reply draft of the chat: `_upsert_reply_draft`, and the SAVE step of its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft` | ✅ Merged |
+| 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | ✅ Merged |
 | 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | 🔨 Built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -3779,7 +3784,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - A new block stores the row. It runs right after the provider answered and before the token store, because the token store can wait 35 seconds.
 - `_save_turn` puts two saves of one draft in turn, in the process. The gateway runs one process. The turn covers the read, the provider call and the store, and it holds no session.
 - A save waits 10 seconds at most for its turn. Then it goes on with no turn, as each save did before. No save gets a new error.
-- `_update_provider_draft` and `_html_to_keep` keep their form with `db` for slices 4c and 5. Each one calls the part with no `db` that the save uses.
+- `_html_to_keep` keeps its form with `db` for slice 5. It calls the part with no `db` that the save uses. Slice 4c-2 removed `_update_provider_draft`, which had the same form.
 
 **The crash rule of slice 4b.** The provider write comes first, and the row follows in one new block.
 
@@ -3815,6 +3820,206 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 **A known limit of 15.** The store of a rotated token comes after the 100 seconds, and it can wait 35 seconds when the pool is full. The Next proxy then gives up first, so the member does not read the words of the 504. No mail goes out.
 
 **Slice 4b does not do this.** Two first saves can still make two drafts, because no id links them. A save can still bring back a draft that a discard or a send removed during it. The IMAP `create_draft` answers one constant id for each folder, and this slice does not change that.
+
+**Slice 4c-1, as built (2026-12-31).** A chat card holds no session while a mail provider answers. It has no migration and no flag.
+
+- **The Reply-To of a reply card.** `_load_mail` reads the mail, the member, the signature and the mailbox in one block. The block closes before the sign-in. A fault still names no Reply-To.
+- **The seal of a draft.** `draft_seal` and `held_card.seal_of` read the row, the signature forms and the mailbox in one block. The sign-in and the read of the text come after it. The seal itself does not change.
+- **The Discard of a reply card.** `trash_chat_draft` opens its own sessions. One block reads the draft, the forms and the record of the chat. With no session open, it reads the live text and trashes the draft. A new block then deletes the row.
+- The Discard takes the turn of the draft (`_save_turn`). A `PUT /email/drafts` of that draft waits for it, for 10 seconds at most. After that time the save goes on with no turn, as before. The chat writers and the send take no turn.
+- The Discard reads the row of the mail only, and not its Reply-To. So a Discard with nothing to trash calls no provider. Before, it signed in two times.
+
+**The crash rule of the Discard.** The trash at the provider comes first, and the row goes after it.
+
+- The delete names the row id and the provider id that the trash took. A row that names another draft stays.
+- When the delete loses the database, it runs one more time in a new session.
+- When it fails again, the answer still says that the draft went, because it did. The log names the class only.
+- On Gmail, the next sync then removes the row. On Outlook, a row with no Message-ID stays until the member deletes it.
+- A delete that fails for another reason than an outage goes up as an error. The trash is not undone.
+- No code calls the trash a second time.
+
+**Slice 4c-1 accepts when.** The tests are in `tests/unit/test_email_card_no_session_r8.py`.
+
+1. R8: the sign-in, the Reply-To read, the read of the text and the trash each see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good call and after a failed one. The row of a Discard is gone when the token store starts. A token store that fails or hangs changes no answer.
+3. A refused sign-in, a failed read or a mailbox that does not load names no Reply-To, and the card still shows. For a seal, a refused sign-in is 401 and a failed read is 502.
+4. R8: a Discard deletes the row only while the stored text and the live text are the text of the chat. A draft that the member edited stays, at the provider too. A trash that raises keeps the row.
+5. R8: the first delete loses the database. The row is gone, with one trash. When both deletes lose it, the answer says that the draft went, and there is one trash. A delete that fails for another reason goes up, with one trash.
+6. R8: a save of the same draft waits for the Discard, 10 seconds at most, and it then gets 404. A row that took another provider id during the trash stays.
+7. R8: a mail or a mailbox of another member or of another organization gives 404, with no sign-in. A Discard of the member's own mail with a foreign draft answers `trashed: false`, with no sign-in, and that draft stays.
+
+**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. The fetch of the mail body in `draft_reply_smart` can store a rotated token in that open session. The token store of `_load_mail` then waits for that row, for 35 seconds at most (`TOKEN_STORE_LIMIT_S`). One request makes three such reads at most. Before, that wait had no limit. Slice 4c-2 ends it: both routes close their session before these reads.
+
+**Verify with** (slice 4c-1, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_card_no_session_r8.py \
+  tests/unit/test_email_draft_save_no_session_r8.py \
+  tests/unit/test_email_attachment_no_session_r8.py \
+  tests/unit/test_email_reply_draft_upsert.py tests/unit/test_email_reply_draft_upsert_r8.py \
+  tests/unit/test_email_chat_reply.py tests/unit/test_email_draft_kind_r8.py \
+  tests/unit/test_email_draft_stale_body.py tests/unit/test_email_imap_folder_ids.py \
+  tests/unit/test_email_signature_resolver.py tests/unit/test_held_text_seal.py \
+  tests/unit/test_held_send_card_record.py tests/unit/test_held_send_classes.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+```
+
+**Slice 4c-2, as built (2026-12-31).** The SAVE of a reply draft of the chat holds no session while a mail provider answers. `draft_reply_smart` still held one across its body fetch and its model call, and slice 4c-3 ended that. It has no migration and no flag.
+
+- **One writer.** `_upsert_reply_draft` opens its own sessions, so no caller calls it inside one. Block 1 reads the mailbox, the drafts of the thread, the signature forms and the record of the chat. The sign-in, the live read and the draft write then run with no session. Block 2 stores.
+- **`draft_reply_smart`.** Its session closes after the model call, before the Reply-To reads and the save. A mail body fetch that rotated a token has then committed it. Slice 4c-3 split the part before it.
+- **`save_draft`.** Block 1 reads the mail, the signature and the address of the mailbox. The Reply-To read and the save come after it.
+- **`reply_card._write_draft`.** The card gives the text that Metorite wrote as `record`, and block 2 stores it in the same transaction as the row. `draft_reply_smart` gives its `record` too, unless it is a follow-up. `save_draft` and the Save of a card give none.
+- **The turn of a conversation.** Two chat writes of one conversation of one mailbox go one after the other, so they leave one draft. A write with no thread takes no turn.
+- **The turn of the draft.** A chat write that updates a draft also takes `_save_turn` of that draft. A `PUT /email/drafts` or a Discard of it waits, and the chat write waits for them. The order is the conversation first and the draft second. A save and a Discard take the second turn only, so no two writers wait for each other.
+- After the wait for the draft, the chat write reads the rows and the mailbox again, so it signs in with the token that the writer before it stored. A draft that the member changed in that time counts as the draft of the member, and the chat makes a new one beside it.
+- The text of Metorite is the `prior` that a card read, and also the record that is stored now. So a second card that waited for the first one updates its draft, and it makes no second one.
+- Each turn waits 10 seconds at most. With no turn of the conversation, the write goes on, as before. With no turn of the draft, a save or a Discard of it still runs. Then the chat write does not touch that draft, and it makes a new one beside it.
+- The chat write updates only the draft whose turn it holds. When the second read names another draft, it makes a new one.
+
+**The crash rule of the reply draft.** The provider write comes first, and the row goes after it.
+
+- Block 2 is one transaction: it moves the row to a new provider id, writes the row, and stores the record. Each write has a key, so a second run changes nothing.
+- When block 2 loses the database, or meets the copy of the sync, it runs one more time in a new session.
+- When it fails again, or fails for another reason, no error goes up, because the provider holds the draft. The answer holds no local id, and the log names the class only. A reply card then reads `unknown`, and it does not send. A Save of a card answers `ok` with an empty `draft_id`. When only the row is refused, the record is still stored.
+- A fault of block 2 never calls the provider again. Before, a failed row move made a second draft there. An update that the provider refuses, or does not answer, still makes a fresh draft, as before. When that update did land, two drafts stay.
+- The process can stop between the provider write and block 2. On Gmail and Outlook, the next sync brings the draft in, with no record of its text. An IMAP draft stays on the mail server only, because the IMAP sync reads INBOX only. The next chat write then counts it as the draft of the member, and makes one beside it. No text is lost. This is the same as before.
+
+**A Discard keeps a newer text.** A save can stop waiting for a slow Discard after 10 seconds, and then store its text. `_drop_chat_draft` now names the text that the Discard read, so a row with another text stays. This matters on Outlook, where a save keeps the provider id. The answer still says that the draft went, because the trash took it. The text of the member stays in the row, and the draft itself is in Deleted Items. On Gmail a save gives a new id, so the provider id already keeps that row.
+
+**Slice 4c-2 accepts when.** The tests are in `tests/unit/test_email_reply_draft_no_session_r8.py`.
+
+1. R8: in each of the three callers, after the context step of `draft_reply_smart`, the sign-in, the Reply-To read, the live read, the update and the create see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good write and after a failed one. The row is stored when the token store starts. A token store that fails or hangs changes no answer.
+3. A refused sign-in gives the answers of before: `created: false` from `draft_reply_smart`, `created: false` with a reason from `save_draft`, and `failed` for a card. The draft text of `draft_reply_smart` still goes back, and its record is stored. A sign-in check that gets no answer (`ProviderSignInUnchecked`) gives the same answers as a refused one. A provider that does not answer the draft write (`ProviderDidNotAnswer`) still goes up from `draft_reply_smart`, and no record is stored. A Gmail refusal of a create in `save_draft` keeps its words (task 4965).
+4. R8: block 2 loses the database one time. There is one provider write, one row and one record. When it loses it two times, there is one provider write, no error and no local id. The database is lost at the row write, at the record write and at the commit. A row that is refused for another reason gives no error, no local id and a stored record.
+5. R8: two chat writes of one conversation at one time leave one draft. The cases are two calls of `draft_reply_smart`, and two reply cards that both read `prior` before the first write. `save_draft` and the Save of a card store no record, so a later chat write makes a draft beside theirs, as before. A chat write waits for a save of the same draft. A text that the member saved in that time stays, and the chat makes a draft beside it. A chat write that waits past 10 seconds for a save also makes a draft beside it, and the text of the member stays.
+6. R8: a row that got another text during the trash of a Discard stays.
+7. R8: a mail or a mailbox of another member or of another organization gives 404, with no sign-in.
+8. An AST fence: no code of the email routes calls `_upsert_reply_draft`, or a function that calls it, inside a `_tenant_session` block.
+
+**Slice 4c-2 does not do this.** A save of the member that waits past 10 seconds for a slow chat write goes on with no turn, as before. The chat write can then replace that text at the provider and in the row. Before, the save did not wait at all. A chat write can wait 20 seconds for its two turns, and the chat tool stops at 60 seconds. The draft can then land after the tool said that it failed. The IMAP `create_draft` answers one constant id for each folder, so two IMAP drafts still share one row.
+
+**Verify with** (slice 4c-2, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_reply_draft_no_session_r8.py \
+  tests/unit/test_email_card_no_session_r8.py \
+  tests/unit/test_email_draft_save_no_session_r8.py \
+  tests/unit/test_email_reply_draft_upsert.py tests/unit/test_email_reply_draft_upsert_r8.py \
+  tests/unit/test_email_draft_reply_created.py tests/unit/test_email_draft_kind_r8.py \
+  tests/unit/test_email_chat_reply.py tests/unit/test_email_markdown_mail.py \
+  tests/unit/test_reply_card_left_drafts.py tests/unit/test_reply_card_left_drafts_r8.py \
+  tests/unit/test_held_card_shows_less.py tests/unit/test_outlook_draft_cc.py \
+  tests/unit/test_email_ai_context.py tests/unit/test_email_drafts_keep_html.py \
+  tests/unit/test_imap_threading.py tests/unit/test_email_llm_cap.py \
+  tests/unit/test_email_no_tier_choice.py tests/unit/test_email_signature_resolver.py \
+  tests/unit/test_team_chats_reply_memory.py tests/unit/test_email_compose_latency.py \
+  tests/unit/test_email_draft_files.py tests/unit/test_email_reply_draft_save.py \
+  tests/unit/test_email_draft_gmail_refusals.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+```
+
+**Slice 4c-3, as built (2027-01-01).** The context and model step of `draft_reply_smart` (`POST /email/draft-reply`) holds no session while the mailbox gives the mail, and none while the model writes. It has no migration and no flag. The split is the one of `_compose_assist_run` (§17.3.7), and it adds no second builder.
+
+- **`_draft_reply_context`.** Block 1 proves the `send` level, and it reads the mail, the thread and the provider through `_build_reply_context(..., phased=)`. The body fetch and the embed then run with no session. A short block stores the body and a rotated token. Block 2 reads what needs the whole body: the memories, the sent examples, the calendar, and the voice with its knowledge.
+- **The files.** `load_draft_files(None, ...)` lists them in a short session of its own, and each read already closed its session before the provider call (slice 1).
+- **The model.** `_agent_draft_reply` runs with no session of its caller.
+- **The token.** Before, a failed model made the route commit by hand, or the rotated token went away with the rollback (task 3541). Now the token is stored before the model starts. A refused mail (task 6066) and a failed read of the voice also keep it. Before, these two lost it, and so did a body read that raised and a model error that was not an `HTTPException`.
+- **The limits.** `BODY_FETCH_TIMEOUT_S` (8 seconds) now covers the sign-in and the body read together. Before, it covered the read only, so a slow sign-in can now give the preview. A limit that ends a token refresh in flight can lose the new token. The embed now ends at `SIDE_STEP_BOUND_S` (5 seconds), as in the composer. Past it, the draft goes on with no sent examples.
+
+**Between the blocks.** The `send` level is proved once, in block 1, as before. A right that goes away later stops the next file read and the save, and the text still goes back. A mail that is deleted after block 1 still gives a text. A lost database or a full pool in block 1 or block 2 fails the request, and a token that was stored stays. Each block can wait 10 seconds for a connection, and the chat tool stops at 60 seconds.
+
+**Slice 4c-3 accepts when.** The tests are in `tests/unit/test_email_draft_reply_no_session_r8.py`.
+
+1. R8: the sign-in, the body read, the embed, the file read, the model and the save see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: the fetched body reaches the model and the row, and the next draft fetches nothing.
+3. R8: a rotated token is stored when the model fails, when the body read fails or is too slow, when the read of the voice fails, and when the mail is refused. A failed model keeps its status and its words.
+4. R8: a store that fails does not stop the draft, and the model still gets the fetched body. A token that rotated in that fetch is then lost, and the log names the class only.
+5. R8: a refused mail gives its status and its words, and the model does not run. A sign-in that is too slow gives the draft of the preview, with no error.
+6. R8: the embed, the memories and the knowledge of the member are read with the fetched body, and not with the preview.
+7. R8: a mail of another member or of another organization gives 404 with no sign-in. A reader of a shared mailbox gets 404 too, and the `send` level gets the text of a draft, when the text of the mail is stored.
+8. A declined draft names its files and saves nothing.
+
+**Slice 4c-3 does not do this.** The loader of a missing body asks for the `manage` level of a shared mailbox. So a member with the `send` level gets 404 for a mail whose text is not stored yet, as before. The composer does the same. With the `send` level, a save also answers `created: false`, and a file that is not in the cache is not read. Shared mailboxes are off (`EMAIL_SHARED_MAILBOX`).
+
+The store of the token is a new session, with one try, as in each other slice. With a full pool or a lost database it fails, and the rotated token is lost. The files and the save then sign in with the old token, so a file can read as not read, and `created` can be false. The composer and the rules job do the same. A process that stops, or a request that is cancelled, between the sign-in and the store loses a rotated token too. The embed runs inside that gap, for 5 seconds at most.
+
+When the list of files gets no connection, the draft goes on with no files, and no notice says so. The composer does the same.
+
+**Verify with** (slice 4c-3, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_reply_draft_no_session_r8.py \
+  tests/unit/test_email_draft_reply_created.py tests/unit/test_email_draft_no_stall.py \
+  tests/unit/test_email_ai_context.py tests/unit/test_email_draft_files.py \
+  tests/unit/test_email_llm_cap.py tests/unit/test_email_no_tier_choice.py \
+  tests/unit/test_team_chats_reply_memory.py tests/unit/test_email_compose_latency.py \
+  tests/unit/test_email_imap_checked_read.py tests/unit/test_email_owner_scope_fence.py \
+  tests/unit/test_email_draft_context.py tests/unit/test_email_reply_draft_upsert.py \
+  tests/unit/test_email_reply_draft_upsert_r8.py tests/unit/test_email_drafts_keep_html.py \
+  tests/unit/test_email_draft_kind_r8.py tests/unit/test_email_chat_reply.py \
+  tests/unit/test_email_card_no_session_r8.py tests/unit/test_email_rulepath_draft_parity.py \
+  tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_draft_reply_created.py
+```
+
+**Slice 4e, as built (2027-01-01).** An unsubscribe, the filters of a sender and the Rules screen hold no session at the mail provider or at the site of the sender. It has no migration and no flag.
+
+- **`unsubscribe_sender`.** The first block checks the member, reads the link and loads the mailbox for a `mailto:` link. Then it closes. The mail or the web request goes with no session open. A last block writes the status and archives the mail of the sender.
+- The web request of a one-click link held the session too. The plan did not name it. It goes to a site that the sender chose, so a slow site kept one connection of the pool.
+- **`_create_block_filter` and `_remove_block_filter`.** One block loads the mailbox. The sign-in and the filter call come after it. A last block writes the filter id, or clears it.
+- **`rule_policies`.** One block reads the settings and the senders of Metorite. A second block loads the mailbox. The list of the provider comes with no session open.
+- A rotated token is stored in each case, also after a failed call. Before, a failed filter call or a failed list lost it. An unsubscribe lost it only when its record failed.
+
+**The crash rule of an unsubscribe and of a filter.** The act comes first and its record after it. A record that gets no connection runs once more (`label_settle.once_more`), and the act does not.
+
+- **An unsubscribe.** When the record fails again, the answer is an error, as before. The sender still has the request. On the web page, a second click sends it again, and that does no harm. In a held chat the member needs a new card.
+- **A new filter.** A filter that no row names hides the mail of the sender for ever, because no code can find it to remove it. So the filter goes again when its id finds no place. The delete is one try, and the log names the filter id when it fails. An id finds no place when the write failed, when the row is gone, or when the member approved the sender during the call.
+- **A removed filter.** The clear names the id that went. A newer filter of the same sender keeps its id. Before, the clear removed it.
+
+**Slice 4e accepts when.** The tests are in `tests/unit/test_email_sender_filter_no_session_r8.py`.
+
+1. R8: the sign-in, the send, the web request and each filter call see zero open sessions. The pool has zero connections out. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good call, after a failed one and after a refused sign-in.
+3. The answers of `POST /email/unsubscribe` and `GET /email/rules/policies` keep each key and value. The address, the subject and the body of the unsubscribe mail do not change.
+4. R8: a refused sign-in makes the unsubscribe a block with the detail `auth-failed`. A sign-in with no answer does the same. The clear of a filter still runs. The Rules screen shows the part of Metorite, with `provider_rules_supported` false.
+5. R8: a filter with no place is deleted at the provider. The cases are an approved sender, a row that is gone, two tries with no connection, and another fault.
+6. R8: one busy moment after the act loses no record, and the act runs once. The background jobs of the unsubscribe are queued once.
+7. R8: a mailbox of another member or of another organization gives 404, with no sign-in and no web request.
+
+**Slice 4e does not do this.** Each point is as before the slice.
+
+- A process that stops between an act and its record loses the record. A new filter then stays with no id.
+- Two clicks at one time send two unsubscribe mails.
+- A removal with no sign-in clears the id, and the filter stays at the provider. Task 7467 owns this.
+- On Outlook, a second block of one sender makes a second filter. The new id replaces the old one, and the old filter stays. Task 7467 owns this too.
+- Both routes ask for the level `send`, and the mailbox of a provider call asks for `manage`. So a member with `send` on a shared mailbox gets 404 for a `mailto:` link. On the Rules screen that member sees no rule of the provider. Shared mailboxes are off.
+
+One case is new and rare. The record of a new filter lands, and the connection drops before the answer. The filter then goes, and the row still names it. So the screen counts one filter too many until the member approves the sender. No mail is lost, because the sync archives the mail of a blocked sender.
+
+The slice also adds three tests to slice 4c-3: what the member asks of the drafter, who gets the draft, and the log of a failed store.
+
+**Verify with** (slice 4e, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_unsubscribe.py tests/unit/test_email_request_jobs_tenancy.py \
+  tests/unit/test_held_unsubscribe.py tests/unit/test_held_card_writes.py \
+  tests/unit/test_email_agent_write_cards.py tests/unit/test_email_send_cards.py \
+  tests/unit/test_email_disconnect_order.py tests/unit/test_gmail_move_and_filters.py \
+  tests/unit/test_email_chat_parity.py tests/unit/test_email_notify_flag_r8.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py
+```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
@@ -4882,7 +5087,7 @@ The R8 tests must show PASSED, not SKIPPED.
 - Before merge, the orchestrator reads the meter of each production mailbox (R-8). The read is the SELECT form only.
 - EM-T6e draws the notice and the dialog.
 - **(Review round 1, item 3) Nothing closes the gap of a `limit` phase.** A loop cycle runs no import, because `initial_sync_done` is true. A Resync (`deep=True`) imports from now down to `import_since`, so it can fill the gap up to the limit. It writes no progress column, so the phase stays `limit` and `import_reached_at` does not move. Only a removal with `before` at or after `import_reached_at` ends the phase. EM-T6e must decide a resume path, for example a deep import that ends the phase when it reaches the floor under the limit. **Closed for EM-T6e (2026-10-04):** EM-T6e draws the gap as one line with no action (D2). EM-T6f owns the resume path (Order, item 7). **EM-T6f (2026-11-04):** a loop cycle now resumes the import under the limit, from `import_reached_at`.
-- **Hard resync is OFF until its repair (owner, 2026-12-27, task 6919).** It deletes the stored mail and the drafts before the sign-in at the provider, and its read keeps no resume point. So a lost sign-in leaves an empty mailbox. The menu row is gone, `POST /email/accounts/{id}/resync?purge=true` answers 409 before the sync cycle (`HARD_RESYNC_READY`), and `sync_account(purge=true)` shows no card and sends nothing. The plain Resync did not change. Slice EM-T6h repairs it and brings the row back. Fences: `test_a_hard_resync_is_refused_before_the_cycle` and `test_a_hard_resync_is_off_with_no_card`.
+- **Hard resync was OFF from PR 5218 until EM-T6h (owner, 2026-12-27, task 6919).** It deleted the stored mail and the drafts before the sign-in at the provider, and its read kept no resume point. So a lost sign-in left an empty mailbox. EM-T6h repairs it (below).
 - **(Review round 1, item 6) A draft in a non-English Outlook mailbox is not kept.** `email_messages` has no draft flag, and the Outlook provider does not read `isDraft`. `providers/outlook.py:419-422` does not request `wellKnownName`, because a consumer account answers 400 to it. So a Drafts folder with a local name (`Entwürfe`, `Brouillons`) is a user folder, and its rows get `folder = 'entwürfe'`. G1 does not keep them, and `body_backfill.py:120` has the same rule.
 - **(Item 6, the provider follow-up)** Classify the Drafts folder by the alias `/me/mailFolders/drafts`, or store `isDraft` for each message. Then `KEPT_FOLDERS_SQL` reads it. The branch `email-delta-shadow` changes `outlook.py` now, so this round did not.
 - **(Review round 1, item 9) A large removal can take longer than 30 seconds.** The chunk loop runs inside the request, and the Control Plane proxy gives a POST 30 seconds. EM-T6e must plan for a long removal. For example, the dialog reads the meter again after a timeout of the proxy. **Closed by EM-T6e (2026-10-04):** the BFF gives the removal 120 seconds, and the dialog follows a removal that outlives the proxy through the preview (D1).
@@ -5313,7 +5518,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - **A long pause before the first batch.** The import then reads each mail from now down to the chosen start. That is more than the chosen months, because the mail of the pause is new. The storage limit still stops it. The first share of an Outlook import has no cap, so that share holds the mailbox lock for the whole time.
     - **A pause of more than 180 days (task 6937).** The import reads down from the point that it reached, so it never reads the mail of the pause. The recurring sweep reads it (EM-T6i, below).
     - **An old `created_at` with no choice.** A first import never ended and has no `import_since`. A removal then writes a start of more than 180 days ago. The next import reads down to that start, and the member chose no such window. The bound still holds, so it never reads before 181 days before `created_at`. The storage limit stops it.
-    - ⚠️ **A plain Resync or a Hard resync reads 180 days back only, or the chosen window.** A Hard resync deletes the older mail first and does not bring it back (task 6919).
+    - ⚠️ **A plain Resync reads 180 days back only, or the chosen window.** A Hard resync reads down to the chosen start (EM-T6h, below).
   - **Non-goals.** No repair of a mailbox that ended with a wrong start before this change. No change to the page limits of a provider, to the gap at the new end, or to a Hard resync (task 6919).
   - **Acceptance of part A.** Each one is R8.
     1. A 6-month import stops at 90 days and goes on 60 days later. The mail of the first month is stored, for Gmail, Outlook and IMAP.
@@ -5376,6 +5581,66 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     13. An INBOX that does not open keeps the last good sync and the cursor, and the next cycle reads the pause.
   - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_history_extend.py tests/unit/test_email_imap_import.py tests/unit/test_gmail_history_cursor.py`.
 
+- **EM-T6h, a Hard resync that loses no mail (backend, chat and UI, task 6919).** HIGH, R8, no flag, no migration, AGENT-SAFE. Rung 0. After EM-T6i. OWNER-GATE: a Hard resync of a live mailbox.
+  - **Status.** BUILT, NOT MERGED (2026-12-27, branch `miq-6919-hard-resync`).
+  - **The fault, before this slice.** The delete ran before the sign-in, drafts went too, and the read kept no resume point. A lost sign-in left an empty mailbox, and a restart left a part of it.
+  - **A. The refusals.** `hard_resync.refusal` is the one owner. The route asks it, and the act asks it again under the lock of the mailbox and of the row. Each one answers 409 with a reason in words, and deletes nothing.
+    1. A member with no `manage` level gets a 404. This check stays first.
+    2. Sync is off. Nothing goes on with the read then.
+    3. An import is not ended: a first import, an extend, or a stop at the storage limit. A second click falls under this rule.
+    4. The mailbox is at the storage limit.
+    5. A long pause that the read cannot reach. See C.
+    6. Another sync holds the mailbox.
+    7. The sign-in fails, or the provider gives no mail in the window.
+  - **B. The order.** `hard_resync.run` holds the lock through `hold_mailbox`.
+    1. Sign in. Keep a new token.
+    2. Take the first batch of the real import (`import_batches`). So the act proves that the import can read, before it deletes. A fault here deletes nothing.
+    3. Ask for the cursor of Gmail (`seed_cursor`), so a change during the read is not lost.
+    4. In ONE transaction: lock the row, ask the refusals again, close the rule runs that wait, delete, write the state of a first import, and measure the storage.
+    5. End. The route starts the loop of the mailbox again, and the loop reads the mail in shares, newest first. The answer says "Started". No request waits for the read.
+  - **C. The start.** It is the start of a first import: `sync_floor` with the day of the choice. A mailbox with no start gets "now less 180 days" as its start, and its guided setup closes. When its last good sync is older than that, the start is the last good sync, 730 days at most (D-EM-86). When a chosen window cannot reach the last good sync, the act refuses. A normal sync brings that mail in first.
+  - **D. What goes.** A mail goes only when each line is true. Each other mail stays.
+    - Its date is after the start and one day of margin, and before the point of E.
+    - Its folder held mail in the first read of the provider. `import_folders` of the provider names them. For Outlook, a folder that does not open, that is empty, or whose name two folders share stays out. IMAP reads the Inbox and Sent only. There, the id of the mail must also name the mailbox that is read now (`import_mailboxes`), because a server can have had another Sent folder before. Gmail reads all mail in one list.
+    - It is no draft. So a scheduled mail still goes out.
+    - It is no discarded draft of Metorite: a row in the trash with a `draft_kind`. The provider cannot give that value back. Without it, the row reads as a trashed mail. The Reply Zero backfill then turns a thread that needs a reply into FYI (task 7164). The next read updates the row by its provider id, so no second row comes. A draft that the provider no longer has stays in the trash of Metorite.
+    - It has a date.
+  - **E. The marks.** `history_before` takes the later of its value, the last good sync, and "now less `max_days`". Each deleted mail is older than that point, so it comes back as history (D-EM-74). It starts no rule, webhook, notice or auto-lead. A mail of the last hour stays in place, with its marks. New mail of a pause still runs the rules, and mail older than the window does not (D-EM-86).
+  - **F. What a member loses.** Snoozes, labels that only Metorite holds, and a mail that is no longer at the provider. A mail comes back with a new row id, so a link from a task or a chat to it no longer opens. Insights reads the mail again with AI credits, below half of the daily calls. The confirm and the chat card name all of them. Both take their words from `hard_resync.confirm_lines`. The first line names the mailbox. For IMAP, the confirm also names a mail that the member moved out of the Inbox or Sent in another mail app. Its row says Inbox, so it goes. The read sees the Inbox and Sent only, so it does not come back.
+  - **F2. The chat.** The card and each answer name the mailbox. The chat obeys the stricter rule of its two siblings, the removal and the load of older mail (decision of the coordinator, 2026-12-28). It acts only in the main chat, before that chat reads any email. It refuses a shared mailbox. Each refusal points to the mailbox menu of the Email app.
+  - **F3. A slow act.** The proxy and the chat wait 120 s. After a 5xx or a lost answer, the act can still run. So both say "It can still run. Look at the mailbox before you try again.", and the page reads the accounts and the list again. A refusal says "This request deleted nothing.", because an earlier act can have deleted.
+  - **G. The import does not end with a folder missing.** A failed folder list of Outlook now fails the import, and the next cycle goes on. Before, the import read the system folders only and wrote `done`. A Sent folder of IMAP that answers `[UNAVAILABLE]` or `[INUSE]` fails it too.
+    - The give-up of EM-T6j does not hold here. After 6 short cycles, another import goes on without the missing folders. The import after a Hard resync waits for the full list (`scheduler._waits_for_folders`), because its mail is deleted. New mail still comes in. The row tells it: the first import is open and `history_before` is set. A restart keeps that.
+    - The same rule holds for IMAP and Gmail (`import_waits_for_all`). Another import of IMAP skips a Sent folder that refuses with a lasting code, or with no code. The import after a Hard resync fails on each refusal of a listed folder. It fails before its first mail, so the next cycle goes on from the same point, and it reads the Sent mail above that point. The first batch of the act follows the rule too, so the act refuses and deletes nothing. For Gmail, each failed read of a mail fails that import, except a 404. A sign-in that ends part way through a page then loses no mail.
+  - **A crash.** Before the commit, nothing changed. After it, the row says `initial_sync_done = false`, and the loop goes on from the point that it reached, also after a restart or a long lost sign-in.
+  - **Named limits.**
+    - An old thread gets no follow-up reminder (HIST-2c). A mail that waited for a rule becomes history, and no rule runs on it.
+    - A folder that refuses with 403 or 404 after the delete stays out of the read. Its mail is at the provider only.
+    - The first share of a read has no cap for Outlook, so new mail waits for it. IMAP reads 500 mails in a share, and Gmail 400 (`IMPORT_CYCLE_MAILS`).
+    - A mailbox whose IMAP server never opens its Sent folder cannot have a Hard resync. The act refuses.
+    - A mail that Gmail gives and that the parser cannot read stays out.
+    - An Outlook folder list, or an IMAP Sent folder, that never answers again holds the read back for good. The import shows its error, and it goes on when the server answers. The same holds for two other imports on a row with `history_before`: one that the storage limit stopped, and one with a new range.
+    - The storage limit can stop the read. The phase `limit` says so, and the read goes on when room comes back.
+    - The new cursor of Gmail starts at the act. It does not replay the changes since the last sync to mail that stays. So a draft that a member deleted in Gmail in that time can stay.
+    - A removal of older mail after a Hard resync can stop the fill of older file texts (`history_cut_sql`).
+    - An IMAP server can build a folder again, with new UIDs. Before the act, only the mail that stays can get a second row. Between two shares, the mail since the last good sync can come in twice (task 6952). No mail is lost.
+  - **Non-goals.** No change to the plain Resync. No repair of a mailbox that an old Hard resync emptied.
+  - **Acceptance.** Each one is R8, in `tests/unit/test_email_hard_resync_r8.py`, for each provider where the provider matters.
+    1. A lost sign-in, a fault of the first read and an empty answer delete nothing.
+    2. A fault of the state write keeps the mail.
+    3. A fault after the first batch, a restart, and a lost sign-in of 60 days: all mail comes back.
+    4. After a pause of 40 and of 240 days, all mail of the pause comes in.
+    5. Mail before the start stays, with a chosen start and with no start.
+    6. Drafts, a scheduled mail, undated mail, and the mail of a folder that is not read again stay.
+    7. Each refusal of A deletes nothing. A Sent folder of IMAP that does not open, whatever its answer, deletes nothing.
+    8. A mail that comes back runs no rule and no auto-lead. A new mail of the pause runs the rules.
+    9. A rule run that waits closes as `SKIPPED` when its mail goes.
+    10. The meter falls in the same transaction.
+    11. New mail lands between two shares. A second organization keeps its rows.
+    12. The confirm and the chat card name the date, the drafts and the credits. A declined card sends nothing.
+    13. After the delete, Sent of IMAP answers `[SERVERBUG]`, `[LIMIT]` or a plain `NO` for a share, or Gmail answers a 401 for a mail. All mail comes back.
+  - **Verify with:** `uv run pytest tests/unit/test_email_hard_resync_r8.py tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py -v -rs`, and `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email`.
+
 - **EM-T6j, a Resync that does not end loses no mail (backend, task 6952).** STANDARD, R8, no flag, no migration, AGENT-SAFE. After EM-T6i.
   - **Status.** BUILT, NOT MERGED (2026-12-28, branch `resync-6952`).
   - **The fault, before this slice.** A Resync cleared the cursor first, and then its import failed. Example: a Gmail mailbox did not sync for 40 days. The mailbox then counted as synced, and the mail of the 40 days never came in. The storage limit and the page cap of Gmail did the same.
@@ -5389,7 +5654,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - The give-up counts for the whole mailbox (EM-T6b). While it holds, a short fault of another folder does not keep the last good sync.
     - The sweep of IMAP reads INBOX only. So after a cut Resync, the sent mail of the pause waits for a Resync that ends well.
     - A first sweep of Gmail that ends after a pause moves the last good sync before the history read of its seed. When Gmail then no longer knows that seed, the mail past the newest page of each label can stay out. It is older than this slice.
-    - EM-T6h must clear the cursor when it purges. With the old cursor, a Hard resync whose import fails leaves the mailbox empty.
+    - A Hard resync (EM-T6h) does not use this rule. It writes the new cursor in the transaction of its delete, and its import goes on until it ends.
     - A mailbox that lost mail before this slice gets no repair. A Resync that ends well brings the mail back.
   - **Fences.** `test_email_long_pause_r8.py` part 6 (R8), `test_gmail_history_cursor.py` and `test_outlook_delta_shadow.py`.
   - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_gmail_history_cursor.py tests/unit/test_outlook_delta_shadow.py -v -rs`.
@@ -6079,6 +6344,13 @@ is the true size.
     error in `errors_out`. Before the fix, the rule made a draft with no file.
 12. **A file of 0 bytes (N7).** It goes in one POST, and a refusal raises with its name. A file with
     `content=None` raises, in place of the `or b""` at `outlook.py:953`.
+
+**A repeated save (task 7315 point 1, built 2026-12-31).** `update_draft` reads the files of
+the draft first. It adds only a file that no listed file matches by name and bytes, one for one.
+It deletes nothing. A refused read ends the save. In `upsert_draft`, a second save WITH files of
+one draft waits for the first, and answers 504 when the first still runs. Known limits: a file
+that Graph takes after the read goes up twice, and one more equal file added later is skipped.
+Fences: `test_outlook_draft_files_once.py` and the file-turn cases of `test_outlook_attachments.py`.
 
 **Non-goals.** No change to Gmail or IMAP. No change to the composer or to `drafts/send`. No change
 to the cut of 10 MiB in the Next proxy, which EM-G3c owns (§12.3.12 item 3). No change to
@@ -19142,6 +19414,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-82** | **The answer of a period names the start of the imported mail** (task 6572, MIQ-9s). The start is the point down to which the import read with no gap. While an import is not finished, that is the point it reached and never the date that was asked for. A day that the import holds in part counts as not held. The words say "can be missing", because Metorite does not know if older mail exists. A question with no dates gets no such line. `mail_intelligence.md` §6.2 holds the states, the acceptance and the limits. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 | **D-EM-83** | **An import that ends above its start moves the start** (task 6929, EM-T6g part B). `done` means "read with no gap down to `import_since`". The end of a first import or an extend writes the floor that it really read to, when that floor is later than `import_since`. So the member sees the true start, and can ask for the older mail again. `window_chosen_at` moves by the same time, so the window keeps its length. A NULL start stays NULL. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* **Extended by the owner (2026-12-27, answer `61e5f429` on task 6929, part A):** the months count from the day of the choice, and not from today. An import that is not finished reads down to the chosen start, whatever time it stood still. It amends D-EM-10. |
 | **D-EM-85** | **A removal of older mail keeps an extend open while a gap is left** (task 6928, HIST-4). The extend ends as `done` only when the date of the removal is after the point that the extend reached. Else it goes on down to that date. The member removed the mail before the date, and did not cancel the mail after it. It amends end 4 of the history run in §14.4.5b. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-84** | **A Hard resync is a new first import, down to the same start** (task 6919, EM-T6h). It deletes mail only after the provider gave its first mail, in one transaction with the state of the import. Mail that comes back is history, so it starts no automatic rule. When Metorite is not sure that a mail comes back, that mail stays. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 | **D-EM-86** | **New mail counts from the last good sync, 730 days at most** (task 6937, EM-T6i). A pause of more than 180 days loses no new mail. The mail that is older than the window of the mailbox starts no automatic rule. It applies D-EM-13, and it amends D-EM-10 for the catch-up. 730 days is the longest window (D-EM-56). *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 
 ### 13.3 The fact table
@@ -21961,8 +22234,9 @@ is false (`scheduler.py:1467`). So a Resync shows nothing.
    `import_phase = 'resyncing'`, `import_count = 0` and `import_estimate = NULL`. It writes the
    estimate, and `import_count` after each batch.
 3. At the end it writes `import_phase = 'done'`, or `'limit'` when the storage limit stopped it.
-   It never writes `initial_sync_done` or `import_reached_at`. A Resync starts from now, so it
-   needs no resume point.
+   It never writes `initial_sync_done` or `import_reached_at`. A plain Resync starts from now, so it
+   needs no resume point. A Hard resync (EM-T6h) is a first import. It writes the progress of a
+   first import, and it never uses the phase `resyncing`.
 4. A mailbox in `awaiting_range`, or with `initial_sync_done` false, gets no Resync progress. The
    first import owns those columns then.
 5. The poll of the page widens to "a row shows" (§14.4.6).
@@ -25147,7 +25421,7 @@ second mechanism. The check of the Message-ID covers each case without it.
 | `actions._apply_rule_actions`, TRASH | The stored value of the row, from `core._trash_message_id` |
 | `drafting._cleanup_thread_drafts`, `_resolve_existing_thread_draft`, `trash_chat_draft` | The `thread_id` that selected the row |
 | `drafting.send_draft_endpoint`, the fallback send | `drow.thread_id` |
-| `drafting._update_provider_draft`, the fallback | Nothing, so an IMAP trash fails closed and the old draft stays |
+| `drafting._write_provider_draft`, the fallback | Nothing, so an IMAP trash fails closed and the old draft stays |
 
 **Known limits of task 4095.** These are not fixed here.
 
@@ -28138,7 +28412,7 @@ A skip in the R8 file is a fail.
 - A client that sends a broken `References` header (an id of another conversation) joins the two threads. Union-find cannot undo it.
 - A mail with no Message-ID and no reference keeps a thread of its own.
 - **`thread_refs` is not in the storage meter.** It is in `storage.MESSAGE_DERIVED_COLUMNS`, as `fts` is, because the job fills it with no choice by the member.
-- **A new IMAP reply draft before its next sync.** The app stores a local draft with no `thread_refs` (`_upsert_local_draft`). Until the sync reads the draft back, an edit-and-save or a send of it names the thread key, by the rule of task 4965. The first draft that the app makes names the parent by UID, so only that short window is open. Follow-up, with the savepoint around the read in `_update_provider_draft` (review P3).
+- **A new IMAP reply draft before its next sync.** The app stores a local draft with no `thread_refs` (`_upsert_local_draft`). Until the sync reads the draft back, an edit-and-save or a send of it names the thread key, by the rule of task 4965. The first draft that the app makes names the parent by UID, so only that short window is open. Follow-up, with the savepoint around the read in `_draft_parent` (review P3).
 - **The flag is one-way after `--apply`.** With the flag empty again, a re-sync writes the id of before back into a stored row (a full re-sync after a new UIDVALIDITY), and the threads split again.
 - A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
 - Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.

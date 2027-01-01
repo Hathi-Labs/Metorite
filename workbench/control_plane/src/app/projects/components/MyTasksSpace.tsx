@@ -47,7 +47,7 @@ import {
 } from "../lib/api";
 import { type AttentionPage, LENS_LABEL } from "../lib/needsAttention";
 import { MyTasksAdd } from "./MyTasksAdd";
-import { EMPTY_FILTERS, type Filters, type GroupBy, NO_LANES, type BoardLanes, type SubtaskMode, groupTasks, isFiltered, toQuery } from "../lib/grouping";
+import { EMPTY_FILTERS, type Filters, type GroupBy, NO_LANES, type BoardLanes, type SubtaskMode, drawnAxis, groupTasks, isFiltered, toQuery } from "../lib/grouping";
 import { DEFAULT_SHOWN } from "../lib/shownFields";
 import { appendTasks, nextTaskPage } from "../lib/paging";
 import { chromeKind, loadedOfTotal } from "../lib/compactChrome";
@@ -521,8 +521,13 @@ export default function MyTasksSpace({
   // A status is a lane of ONE project, so the roll-up groups by stage instead.
   // The same holds for the lanes: a status lane would name one project's
   // status for cards of every project.
-  const axis: GroupBy = groupBy === "status" ? "category" : groupBy;
-  const shownLanes: BoardLanes = lanes.subGroupBy === "status" ? { ...lanes, subGroupBy: "none" } : lanes;
+  // WS-39 EM-7: My tasks spans many projects and reads no plan, so it offers no
+  // milestone axis, and a stored one draws as the default.
+  const axis: GroupBy = groupBy === "status" ? "category" : drawnAxis(groupBy, false, "category");
+  const shownLanes: BoardLanes =
+    lanes.subGroupBy === "status" || lanes.subGroupBy === "milestone"
+      ? { ...lanes, subGroupBy: "none" }
+      : lanes;
   const groups = useMemo(
     () => (axis === "category" ? stageGroups(shown, knownById) : groupTasks(shown, axis, { statuses })),
     [axis, shown, knownById, statuses],

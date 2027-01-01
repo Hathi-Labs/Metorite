@@ -50,6 +50,7 @@ import {
 } from "@/lib/taskCard";
 import { useMemo, useRef, useState } from "react";
 
+import { typeWord } from "../lib/taskEpic";
 import { accentForStatus } from "../lib/accent";
 import type { FieldRow, StatusRow, TaskRow, TaskTypeRow } from "../lib/api";
 import { projectsApi } from "../lib/api";
@@ -68,6 +69,7 @@ import {
   labelWith,
   toQuery,
 } from "../lib/grouping";
+import { HIDDEN_MILESTONE, crumbRepeatsHeader } from "../lib/milestoneGroups";
 import { dueDayOf, dueInstantForDay, quickAddPrefill } from "../lib/quickAdd";
 import {
   MATRIX_FLAG_OPTIONS,
@@ -86,6 +88,8 @@ import {
 import { type Fold, collapsedNow, subtaskSections, toggleFold } from "../lib/subtaskView";
 import { NO_CELL, clampCell, stepCell } from "../lib/tableCursor";
 import { ProjectPathChip } from "./ProjectPathChip";
+import { MilestoneGroupTitle } from "./MilestoneHeading";
+import { useMilestoneView } from "./milestoneView";
 import { QuickAdd } from "./QuickAdd";
 import { useFlash } from "./useFlash";
 import { useTaskUndo } from "./useTaskUndo";
@@ -255,6 +259,11 @@ export function TableView({
   const at = clampCell(flatRows.length, colCount, cell);
 
   const total = sections.reduce((sum, section) => sum + section.count, 0);
+  // WS-39 EM-7: the headers of the milestone groups, and the way to open one.
+  const milestoneView = useMilestoneView();
+  const headOf = (key: string) =>
+    groupBy === "milestone" ? milestoneView.heads.find((h) => h.id === key) : undefined;
+  const headed = sections.some((section) => headOf(section.key));
 
   function toggleCollapse(taskId: string) {
     setFold((current) => toggleFold(current, filterKey, filtered, taskId));
@@ -339,7 +348,7 @@ export function TableView({
   }
 
   async function quickAdd(title: string, groupKey: string) {
-    const plan = quickAddPrefill(groupBy, groupKey);
+    const plan = quickAddPrefill(groupBy, groupKey, headOf(groupKey)?.project_id);
     const created = await projectsApi.createTask({
       project_id: projectId,
       title,
@@ -431,7 +440,7 @@ export function TableView({
         // deleted after the task was written. `taskFacts` takes the same
         // decision for the card chip; both refuse to render an id.
         const type = task.type_id ? typeById.get(task.type_id) : undefined;
-        return type ? type.name : "—";
+        return type ? typeWord(type) : "—";
       }
       case "source":
         // ⚠️ `source` joined FIELD_KEYS, so the Fields menu offers a Source
@@ -640,7 +649,7 @@ export function TableView({
     );
   }
 
-  if (total === 0) {
+  if (total === 0 && !headed) {
     return (
       <div className="p-6">
         <p className="mb-2 text-sm text-muted-foreground">No tasks here yet.</p>
@@ -696,18 +705,31 @@ export function TableView({
                     colSpan={colCount}
                     className="px-3 py-1.5 text-left text-xs font-medium text-foreground"
                   >
+                    {headOf(section.key) ? (
+                      <MilestoneGroupTitle
+                        head={headOf(section.key)!}
+                        count={section.count}
+                        onOpen={milestoneView.open}
+                      />
+                    ) : (
+                    <>
                     {section.label}
                     {/* B7 — every task in the group, whatever is collapsed.
                         It used to be the rows drawn, so closing a parent
                         made the group look smaller than it is. */}
                     <span
                       className="ml-2 font-normal text-muted-foreground"
-                      title={`${section.count} task${
-                        section.count === 1 ? "" : "s"
-                      } in ${section.label}`}
+                      title={
+                        groupBy === "milestone" && milestoneView.more && section.count > 0
+                          ? `${section.count} loaded, more tasks can load`
+                          : `${section.count} task${section.count === 1 ? "" : "s"} in ${section.label}`
+                      }
                     >
                       {section.count}
+                      {groupBy === "milestone" && milestoneView.more && section.count > 0 ? "+" : ""}
                     </span>
+                    </>
+                    )}
                   </th>
                 </tr>
               )}
@@ -787,7 +809,7 @@ export function TableView({
                       {/* D-PM-38 — an orphan, or a Separate subtask, names
                           its parent. A nested row does not: the indent and
                           the mark above already say where it sits. */}
-                      {row.crumb ? <ParentCrumb parent={task.parent} /> : null}
+                      {row.crumb && !crumbRepeatsHeader(groupBy, task) ? <ParentCrumb parent={task.parent} /> : null}
                       {/* WS-64 OP-11 — My tasks names the project of each row. */}
                       {projectPath ? <ProjectPathChip path={projectPath(task)} isPrivate={projectPrivate?.(task) ?? false} /> : null}
                       </span>
@@ -820,7 +842,7 @@ export function TableView({
               })}
               {/* WS-27y machinery, per the ticket: a task added here lands in
                   THIS group, pre-filled by `quickAddPrefill`. */}
-              {canQuickAdd ? (
+              {canQuickAdd && section.key !== HIDDEN_MILESTONE ? (
                 <tr>
                   <td colSpan={colCount} className="px-3 py-1">
                     <QuickAdd

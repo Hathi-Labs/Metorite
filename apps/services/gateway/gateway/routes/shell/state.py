@@ -647,7 +647,7 @@ def next_row(old: dict[str, Any] | None, item: StateItem, now: datetime,
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 _READ_SQL = (
-    f"SELECT signal_id, {', '.join(COLUMNS)} FROM my_day_card_state "
+    f"SELECT signal_id, {', '.join(COLUMNS)}, updated_at FROM my_day_card_state "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :member "
     "AND signal_id IN :ids"
 )
@@ -1204,8 +1204,38 @@ async def apply_state(user: UserContext, cards: list[dict[str, Any]],
                    held=hides)
 
 
-async def write_state(user: UserContext, items: list[StateItem], now: datetime) -> int:
-    """Write each item for the session's member, in one transaction."""
+async def snooze_day(user: UserContext) -> Day:
+    """The member's day with the working days, as a snooze of :func:`write_state`
+    reads it. ``reach/replies.py`` names the time of a LATER with it."""
+    day = await _hours(user, None) if user.has_permission("feature:tasks") else None
+    async with _tenant_session() as db:
+        if day is None:
+            day = await _hours(user, db)
+        return Day(day.tz, day.start_hour, day.end_hour, await _working_days(db, user))
+
+
+def _closed_past(old: dict[str, Any] | None, new: dict[str, Any], now: datetime,
+                 since: datetime) -> bool:
+    """True when the member already closed this card for longer than *new* does.
+
+    A dismiss, or a snooze until a change, closes the card that the message shows.
+    The card can change after the message, and the member then closes the newer one.
+    So a row of after *since* counts with each fingerprint. A row of before counts
+    with its own fingerprint only, because a changed card opened again."""
+    if old is None or old.get("state") not in ("dismissed", "snoozed"):
+        return False
+    if old["state"] == "dismissed" or old.get("snooze_on_change"):
+        at = _instant(old.get("updated_at"))
+        return held(old, str(new["fingerprint"]), now) or (at is not None and at >= since)
+    until, wanted = _instant(old.get("snoozed_until")), _instant(new["snoozed_until"])
+    return until is not None and wanted is not None and until > wanted
+
+
+async def write_state(user: UserContext, items: list[StateItem], now: datetime, *,
+                      shown_at: datetime | None = None) -> int:
+    """Write each item for the session's member, in one transaction. *shown_at* is
+    when a WhatsApp message showed the cards. It leaves each card that the member
+    closed (:func:`_closed_past`), because the message still shows it (WN-4 part B)."""
     from sqlalchemy import text
 
     member = user.email or ""
@@ -1227,7 +1257,8 @@ async def write_state(user: UserContext, items: list[StateItem], now: datetime) 
         final: dict[str, dict[str, Any]] = {}
         for item in items:
             new = next_row(rows.get(item.signal_id), item, now, day)
-            if new is None:
+            if new is None or (shown_at is not None and _closed_past(
+                    rows.get(item.signal_id), new, now, shown_at)):
                 continue
             rows[item.signal_id] = final[item.signal_id] = new
             written += 1

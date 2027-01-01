@@ -118,6 +118,7 @@ export default async function CustomerPage({
           plans={plans}
           plansError={plansError}
           price={usage.value?.price ?? null}
+          asked={org.credit_request?.credits ?? null}
         />
       </PageHead>
 

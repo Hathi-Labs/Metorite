@@ -253,12 +253,19 @@ def test_the_viewer_module_holds_no_sql() -> None:
 
 def test_each_caller_reads_the_owner_first() -> None:
     """The owner path does not change: each caller asks the package store for
-    the owner before the viewer read, and the door holds one call of each."""
+    the owner before the viewer read. The check holds one call of each, and the
+    door holds one more, for the owner of an app that reads a connection."""
     check = inspect.getsource(invoke._check)
     assert check.index("packages_store.get_package(") < check.index(
         "package_host_allowed(org)") < check.index("_viewer.installed_app(")
     whole = Path(invoke.__file__).read_text(encoding="utf-8")
-    assert whole.count("_viewer.installed_app(") == 1
+    # CONN-1 (task 7421): `_owner_install` reads the org install for the OWNER.
+    # Its caller holds the owned package already, so it opens no app to a viewer.
+    owner = inspect.getsource(invoke._owner_install)
+    assert check.count("_viewer.installed_app(") == 1
+    assert owner.count("_viewer.installed_app(") == 1
+    assert owner.index("package_host_allowed(org)") < owner.index("_viewer.installed_app(")
+    assert whole.count("_viewer.installed_app(") == 2
     route = inspect.getsource(packages.get_package)
     assert route.index("store.get_package(") < route.index(
         "package_host_allowed(user.organization_id)") < route.index("viewer.installed_app(")

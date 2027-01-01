@@ -157,6 +157,7 @@ def _message(table: str, column: str, parent: str) -> str:
 _P, _S, _T, _T2 = "{P}", "{S}", "{T}", "{T2}"
 _TY, _RC, _A, _CONN, _RUN, _RA = "{TY}", "{RC}", "{A}", "{CONN}", "{RUN}", "{RA}"
 _RUN2 = "{RUN2}"
+_ORDER = "{ORDER}"
 
 
 def _task(number: int, **extra: Any) -> dict[str, Any]:
@@ -232,6 +233,9 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     # FORGE-3 (686, task 5956): a start order, its run and its task.
     ("pm_agent_run_starts", "run_id"): ("pm_agent_runs", _start_order()),
     ("pm_agent_run_starts", "task_id"): ("pm_tasks", _start_order()),
+    # SRV-5a (922, task 7391): one batch of the work log of a start order.
+    ("pm_agent_run_log", "start_id"): ("pm_agent_run_starts", {
+        "start_id": _ORDER, "seq": 1, "lines": "[]"}),
     # FORGE-W8 (763, task 6065): the mark of a member who saw a run.
     ("pm_agent_run_seen", "run_id"): ("pm_agent_runs", {"run_id": _RUN, "member_email": _ME}),
     ("pm_agent_run_strands", "run_id"): ("pm_agent_runs", {
@@ -287,6 +291,8 @@ LATER_ATTACHMENTS = frozenset({
     # FORGE-W8 (763, task 6065): the file that adds the table attaches its
     # one key.
     ("pm_agent_run_seen", "run_id"),
+    # SRV-5a (922, task 7391): the file that adds the table attaches its key.
+    ("pm_agent_run_log", "start_id"),
     # EM-2 (899, task 7174): the file that adds the table attaches its one key.
     ("pm_plan_applies", "project_id"),
 })
@@ -388,6 +394,11 @@ def _seed_org(conn, org: str) -> dict[str, uuid.UUID]:
         "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via, "
         "status, started_by) VALUES (CAST(:org AS uuid), :t, :me, 'mcp:probe', "
         "'completed', :me) RETURNING id", t=r[_T2])
+    # SRV-5a: one start order, for the probe of `pm_agent_run_log.start_id`.
+    r[_ORDER] = one(
+        "INSERT INTO pm_agent_run_starts (organization_id, run_id, task_id, member_email, "
+        "ordered_by, state) VALUES (CAST(:org AS uuid), :run, :t, :me, 'member', 'ended') "
+        "RETURNING id", run=r[_RUN], t=r[_T])
     r[_RA] = one(
         "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type, "
         "actor) VALUES (CAST(:org AS uuid), :run, :t, 'thought', :me) RETURNING id",

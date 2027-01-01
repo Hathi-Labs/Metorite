@@ -900,6 +900,7 @@ opens a window, does the work, and the window closes.
 | Window | `OPERATOR_ELEVATION_TTL_MINUTES`, default **30** |
 | Scope | The elevation covers the whole elevated set in §5. It is not per-action |
 | Record | The Console writes one `control_audit` row when the window opens, and one for each action inside it |
+| Session | The call needs a live session at its write too, by `main._live_caller` (task 7244). Fences: `test_operator_key_session_source.py` and `test_operator_session_admit_r8.py` (R8) |
 
 **What elevation is not.** It is not a way to become an admin. It time-boxes a
 role the person already holds. A `viewer` who asks to elevate is refused **403**,

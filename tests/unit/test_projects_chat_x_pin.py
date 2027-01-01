@@ -48,6 +48,7 @@ GROUPS = frozenset({
     "card-answer",    # the answer to an agent request, given on the task card only
     "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
     "map-read",       # a read of figures that only the Agents map draws
+    "card-log",       # the work log of an agent session: display data, and never a tool
     "card-mark",      # a member marks an agent run seen, from the board card only
 })
 
@@ -137,6 +138,9 @@ STAYS_X: dict[str, str] = {
     "POST /projects/agent-runs/{run_id}/notices": "map-dock",
     # EOS-3 (task 5463): the same message to each run of a target.
     "POST /projects/agent-notices": "map-dock",
+    # WS-39 EM-5 (task 7177): Undo on the receipt of the plan card. The member
+    # presses it, and the browser calls the route under the member's session.
+    "POST /projects/plan/undo": "card-answer",
     # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
     # figures of the Agents map read them (AMR-14).
     "GET /projects/analytics/stage-times": "map-read",
@@ -144,6 +148,10 @@ STAYS_X: dict[str, str] = {
     # the board card stops saying Ready. The route refuses an agent caller,
     # and the chat has no card to mark. Dark behind AGENT_READY_ORGS.
     "POST /projects/agent-runs/{run_id}/seen": "card-mark",
+    # SRV-5a (task 7391): the work log of an agent session. An agent wrote the
+    # text, so it is display data for the card, and no tool may ever read it
+    # (metorite_forge.md §23.5 E). Dark behind FORGE_LOG_ORGS.
+    "GET /projects/agent-runs/{run_id}/log": "card-log",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -169,11 +177,6 @@ PENDING_TOOL: dict[str, str] = {
     # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
     "POST /projects/tasks/{task_id}/starts": "FORGE-9",
     "GET /projects/tasks/{task_id}/starts": "FORGE-9",
-    # WS-39 EM-2 (task 7174) ships the plan door dark, and EM-5 (task 7177)
-    # gives it to the plan card of propose_plan. EM-5 deletes these lines.
-    "POST /projects/plan/apply": "EM-5",
-    "POST /projects/plan/undo": "EM-5",
-    "GET /projects/nodes/{project_id}/plan": "EM-5",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -184,7 +187,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9", "EM-5"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
 
 
 def _class_x() -> dict[str, str]:
@@ -264,11 +267,15 @@ def test_the_counts_the_spec_states() -> None:
     FORGE-4c-2: 46 stay, and 55 in all. FORGE-4c-2 (task 6139) built that tool,
     restart_silent_agent, and both routes left class X: 46 stay, and 53 in all.
     WS-39 EM-2 (task 7174) added the plan door, its undo and its read, which
-    wait for the plan card of EM-5: 46 stay, and 56 in all."""
-    assert len(STAYS_X) == 46
+    waited for the plan card of EM-5: 46 stay, and 56 in all. EM-5 (task 7177)
+    built propose_plan and get_plan over the door and the read, and both left
+    class X. The undo stays, because the member presses it on the receipt:
+    47 stay, and 54 in all. SRV-5a (task 7391) added the work log of an agent
+    session, which only the card may read: 48 stay, and 55 in all."""
+    assert len(STAYS_X) == 48
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 10
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 56
+    assert len(PENDING_TOOL) == 7
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 55
 
 
 def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:
