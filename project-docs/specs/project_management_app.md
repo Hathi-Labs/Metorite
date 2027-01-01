@@ -624,7 +624,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 ### 3.8a The change log: who changed a project or a task, kept for one year (LOG, task 7162, 2026-12-29)
 
-**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-1 (dark) and LOG-2 are built (2026-12-30), and LOG-3, LOG-4 and LOG-8 are built (2026-12-31). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
+**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-1 to LOG-8 are built (2026-12-30 to 2027-01-01). The status lines at the top of this file say what is on main. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
 
 **Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
 
@@ -767,7 +767,15 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 
 **`GET /projects/deleted/{kind}/{id}?before=&limit=`** (LOG-6) gives the item as it was at its delete, and its shared changes, newest first.
 
-All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).
+- The answer holds the keys of a list row, then `fields` (`label`, `value`), `changes` and `next`. A change holds `at`, `by`, `on_behalf_of`, `channel`, `text` and `changes` (`label`, `old`, `new`).
+- An id goes out as the name that it had. If the log holds no name for it, the value reads "not known".
+- `q` is a part of the name, or the human id with or without its `#`. `until` is not in the range. A time with no zone is UTC.
+- `tasks` counts the tasks of the project itself. A subproject that went with it has its own row, with its own count.
+- A policy or a rule for agents gets a new row at each save, so the words say "saved" or "retired", and never "added".
+- ⚠️ Turn the flag on only after LOG-5 is live. Its index serves the link half of the story of a task. Without it, each open of a task can read the whole log of the organization.
+- The cursor holds a time and a count, and never `seq`, because `seq` counts the private rows too.
+
+All three are reads, so no write contract exists. A dispatched run gets 404 on the two lookup routes. An outside agent gets the 401 of each route that is not on its list. The one reader of the table is `routes/projects/change_log.py` (new).
 
 **The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Neither is open at the MCP door (`off_door`), because nobody asked for them there. Names and text go to the model as `untrusted_text`.
 
@@ -786,6 +794,8 @@ All three are reads, so no write contract exists. A call of an outside agent or 
 - A member who is not an admin sees the section and reads "Only an admin can look up deleted work."
 - The page says "Entries stay for one year. Private work is never shown here." It has no Restore button.
 - On a phone, both screens are full-width lists, and the filters open in a sheet.
+- The tree answer has the key `deleted_lookup: true` only where the flag is on. Without the key, the section does not draw.
+- The days of the range are days of the reader, and the last day is in the range.
 
 Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `SearchPicker`, `ShowMore`, `Badge` and `Skeleton`. `crm/components/ChangeHistory.tsx` is the model for a row.
 

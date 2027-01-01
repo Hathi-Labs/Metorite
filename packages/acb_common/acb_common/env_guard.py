@@ -629,6 +629,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # org. A tenant must not open it for another org, so only the operator
     # writes it.
     "PROJECTS_HISTORY_ORGS",
+    # WS-39 LOG-6: PROJECTS_DELETED_LOOKUP_ORGS opens the lookup of deleted work
+    # for the admins of an org. Only the operator writes it.
+    "PROJECTS_DELETED_LOOKUP_ORGS",
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",

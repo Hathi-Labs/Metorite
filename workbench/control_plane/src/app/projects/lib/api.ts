@@ -7,6 +7,7 @@ import {
   parseStopped,
 } from "./stoppedAgents";
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { DeletedItem, DeletedKind, DeletedPage } from "./deletedWork";
 import type { ProjectHistory } from "./projectHistory";
 import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
@@ -2723,12 +2724,23 @@ export const projectsApi = {
       scope?: "mine" | "all";
       /** LOG-1 — the history of a project is on here (`PROJECTS_HISTORY_ORGS`). */
       history?: boolean;
+      /** LOG-7 — the lookup of deleted work is on here (`PROJECTS_DELETED_LOOKUP_ORGS`). */
+      deleted_lookup?: boolean;
     }>("tree"),
 
   /** LOG-1 — who made a project, who leads it, and its changes, newest first. */
   history: (projectId: string, before?: string) =>
     call<ProjectHistory>(
       `nodes/${projectId}/history${before ? `?before=${encodeURIComponent(before)}` : ""}`,
+    ),
+
+  /** LOG-7 — the deleted projects and tasks, newest first. `query` is of `deletedQuery`. */
+  deleted: (query: string) => call<DeletedPage>(`deleted${query}`),
+
+  /** LOG-7 — one deleted item as it was, and a page of its changes. */
+  deletedItem: (kind: DeletedKind, id: string, before?: string) =>
+    call<DeletedItem>(
+      `deleted/${kind}/${encodeURIComponent(id)}${before ? `?before=${encodeURIComponent(before)}` : ""}`,
     ),
 
   /** WS-64 PJM-3 — keep "My projects" or "All projects" for me, on each device. */

@@ -1351,6 +1351,102 @@ async def project_history(project_id: str, limit: int = HISTORY_PAGE, before: st
     return "\n".join(out)
 
 
+# ── WS-39 LOG-6: deleted work ────────────────────────────────────────────────
+
+#: What the member reads while PROJECTS_DELETED_LOOKUP_ORGS is off.
+DELETED_OFF = "The lookup of deleted work is not on for this organization yet."
+#: What a member who is no admin reads, and the answer for an id with no row.
+DELETED_ADMIN_ONLY = "Only an admin can look up deleted work."
+DELETED_NOT_FOUND = (
+    "No deleted project or task with this id. A private one is never shown here.")
+#: The first words of the route's 404 while the flag is off.
+_DELETED_OFF_DETAIL = "The lookup of deleted work is off"
+
+
+def _through(row: dict[str, Any]) -> str:
+    """For whom an agent acted, and the channel when it is not the app."""
+    told = f" for {_who(row['on_behalf_of'])}" if row.get("on_behalf_of") else ""
+    via = {**HISTORY_VIA, "direct": "directly in the database"}.get(str(row.get("channel")))
+    return told + (f" · {via}" if via else "")
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def find_deleted_work(
+    query: str = "", kind: str = "", by: str = "", since: str = "", until: str = "",
+    item_id: str = "", limit: int = HISTORY_PAGE, before: str = "",
+) -> str:
+    """Find a deleted project or task: who deleted it, when, and how it was.
+    Only an admin can read it. query is a part of the name or a number such as
+    #12. kind is project or task. by is the email address of the person who
+    deleted. since and until are dates in UTC (YYYY-MM-DD), and until is not
+    in the range. To read one item with its changes, pass its kind and its item_id. To
+    read older rows, pass the before value of the last line. Entries stay for
+    one year. Private work is never in it. It restores nothing."""
+    wanted = str(kind or "").strip().lower()
+    if wanted not in ("", "project", "task"):
+        return "kind must be project or task."
+    one = str(item_id or "").strip()
+    if one and not wanted:
+        return "Pass kind (project or task) together with item_id."
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or HISTORY_PAGE), HISTORY_PAGE_MAX))}
+    if str(before or "").strip():
+        params["before"] = str(before).strip()
+    if one:
+        iid = uuid_of(one)
+        path = (f"/projects/deleted/task/{iid}" if wanted == "task"
+                else f"/projects/deleted/project/{iid}")
+    else:
+        path = "/projects/deleted"
+        for key, value in (("kind", wanted), ("q", query), ("by", by),
+                           ("since", since), ("until", until)):
+            if str(value or "").strip():
+                params[key] = str(value).strip()
+    try:
+        got = (await get(path, params)) or {}
+    except GatewayRefusal as exc:
+        status = getattr(exc, "status", None)
+        if status == 403:
+            return DELETED_ADMIN_ONLY
+        if status == 404:
+            return DELETED_OFF if _DELETED_OFF_DETAIL in str(exc) else DELETED_NOT_FOUND
+        raise
+    out = [legend()]
+    if one:
+        out += _deleted_item(got)
+    else:
+        rows = got.get("rows") or []
+        out.append(f"Deleted projects and tasks, newest first ({len(rows)} shown):")
+        out += [_deleted_line(row) for row in rows] or ["(nothing found)"]
+    if got.get("next"):
+        out.append(f"(older rows exist. Pass before={got['next']} to read them)")
+    return "\n".join(out)
+
+
+def _deleted_line(row: dict[str, Any]) -> str:
+    """One row of the list. Its id opens it."""
+    ref = f"{row['ref']} " if row.get("ref") else ""
+    where = f" in {data(row['project_name'])}" if row.get("project_name") else ""
+    extra = (f" · with {row.get('tasks') or 0} tasks of its own" if row.get("kind") == "project"
+             else " · it went with its project" if row.get("deleted_with") else "")
+    return (f"- {row.get('kind')} {ref}{data(row.get('name') or '')}{where} · deleted"
+            f" {row.get('deleted_at')} by {_who(row.get('deleted_by'))}{_through(row)}{extra}"
+            f" · item_id={row.get('id')}")
+
+
+def _deleted_item(got: dict[str, Any]) -> list[str]:
+    out = [_deleted_line(got), "As it was at the delete:"]
+    out += [f"  {f.get('label')}: {data(f.get('value') or '')}" for f in got.get("fields") or []]
+    out.append("Its changes, newest first:")
+    for row in got.get("changes") or []:
+        out.append(f"- {row.get('at')} · {_who(row.get('by'))} · {data(row.get('text') or '')}"
+                   + _through(row))
+        for change in row.get("changes") or []:
+            old, new = change.get("old"), change.get("new")
+            out.append(f"  {change.get('label')}: {data(old) if old else 'empty'}"
+                       f" → {data(new) if new else 'empty'}")
+    return out
+
+
 __all__ = [  # noqa: RUF022 — reads first, then the writes
     "calendar",
     "intake_queue",
@@ -1364,6 +1460,7 @@ __all__ = [  # noqa: RUF022 — reads first, then the writes
     "my_decisions",
     "list_project_updates",
     "project_history",
+    "find_deleted_work",
     "capture_intake",
     "mark_notifications_read",
     "save_view",

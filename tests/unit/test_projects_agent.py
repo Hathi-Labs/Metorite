@@ -209,6 +209,12 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-39 LOG-1 — the history of a project, and an older page of it
     "project_history": [{"project_id": UUID},
                         {"project_id": UUID, "limit": 2, "before": "WyJ4IiwgMV0"}],
+    # WS-39 LOG-6 — deleted work, with each filter, and one item of it
+    "find_deleted_work": [{"query": "steel"},
+                          {"query": "#12", "kind": "task", "by": "a@x.test",
+                           "since": "2026-12-01", "until": "2027-01-01", "limit": 2,
+                           "before": "WyJ4IiwgMV0"},
+                          {"kind": "task", "item_id": UUID}],
     # WS-39 SP-5a — the cycles of a node, and one cycle with a page of its tasks
     "list_cycles": [{"project_id": UUID}, {"project_id": UUID, "limit": 1, "offset": 1}],
     "cycle_detail": [{"cycle_id": UUID}, {"cycle_id": UUID, "limit": 1}],

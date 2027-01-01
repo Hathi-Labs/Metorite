@@ -520,6 +520,11 @@ PROJECTS_DOOR = App(
         # neither MCP_ROUTES nor RUN_ALLOWED_ROUTES.
         Route("GET", "/projects/nodes/{project_id}/history", "project_history", "A",
               off_door=LATER),
+        # WS-39 LOG-6 (§3.8a.9): an admin looks up deleted work. As above, no
+        # outside agent and no dispatched run reaches it.
+        Route("GET", "/projects/deleted", "find_deleted_work", "A", off_door=LATER),
+        Route("GET", "/projects/deleted/{kind}/{item_id}", "find_deleted_work", "A",
+              off_door=LATER),
         # WS-ALN ALN-2a (D-OP-9): one person decides. The reader is the decider
         # only, and the route is dark behind DECISIONS_ORGS. The answer is the
         # person's word: the tool refuses a run with no person present, then raises
