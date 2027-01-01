@@ -411,3 +411,21 @@ test("a DEPENDENCY drag DOES scroll vertically, to reach a task below the fold",
 
   expect(after, "the arrow can reach a row below the fold").toBeGreaterThan(50);
 });
+
+test("a narrow timeline gives most of its room to the chart (task 7427)", async ({ page }) => {
+  // Mutation: return LEFT_COL from `leftColFor` at each width, and this is red.
+  test.setTimeout(120_000);
+  await openTimeline(page);
+  const names = page.locator("[data-timeline-names]");
+  expect((await names.boundingBox())!.width).toBe(340);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(async () => {
+    const box = (await names.boundingBox())!;
+    expect(box.width).toBeLessThan(160);
+    expect(390 - (box.x + box.width), "room for the chart").toBeGreaterThan(200);
+  }).toPass({ timeout: 10_000 });
+  // The name of a task still opens it from the narrow column.
+  await names.getByRole("button", { name: "Bootloader spike" }).click();
+  await expect(page.getByText("Bootloader spike").last()).toBeVisible();
+});

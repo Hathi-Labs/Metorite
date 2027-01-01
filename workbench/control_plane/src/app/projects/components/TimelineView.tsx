@@ -55,10 +55,10 @@ import { NestedRowMark, ParentCrumb, TaskMeta } from "@/components/TaskMeta";
 import { MilestoneGroupTitle } from "./MilestoneHeading";
 import { MilestoneRules, MilestoneStrip, useMilestoneLines } from "./MilestoneLines";
 import { useMilestoneView } from "./milestoneView";
-import { type MilestoneHead, crumbRepeatsHeader } from "../lib/milestoneGroups";
+import { NO_MILESTONE_LABEL, type MilestoneHead, crumbRepeatsHeader } from "../lib/milestoneGroups";
 import Button from "@/components/ui/Button";
 import { TimelineColumns, TimelineHeader } from "@/components/timeline/TimelineChrome";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { StatusRow, TagRow,
   TaskTypeRow, TaskRow } from "../lib/api";
@@ -119,6 +119,19 @@ import {
 } from "@/components/timeline/edgeScroll";
 
 const LEFT_COL = 340;
+/** Under this width of the whole timeline, the task column shrinks (7427). */
+const NARROW_BOX = 640;
+
+/**
+ * The width of the task column for a timeline that is *boxPx* wide. At 390 px
+ * the full column left about 25 px of the chart. A narrow one takes a good
+ * third, and it drops its meta chips (`TaskMeta`) so the names stay readable.
+ * 0 means not measured yet.
+ */
+export function leftColFor(boxPx: number): number {
+  if (boxPx <= 0 || boxPx >= NARROW_BOX) return LEFT_COL;
+  return Math.max(112, Math.round(boxPx * 0.36));
+}
 
 /**
  * ── The meta column (WS-27t S4) ───────────────────────────────────────────
@@ -544,14 +557,14 @@ export function TimelineView({
     const box = boxRef.current;
     const el = scrollRef.current;
     if (!box || !el) return 0;
-    return clientX - box.left - LEFT_COL + el.scrollLeft;
+    return clientX - box.left - leftColFor(el.clientWidth) + el.scrollLeft;
   }, []);
 
   /** Centre the chart on a day. The only imperative scroll in here. */
   const scrollToDay = useCallback((day: string, smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
-    const target = dayPx(day, range) - (el.clientWidth - LEFT_COL) / 2;
+    const target = dayPx(day, range) - (el.clientWidth - leftColFor(el.clientWidth)) / 2;
     el.scrollTo({
       left: Math.max(0, target),
       behavior: smooth ? "smooth" : "auto",
@@ -567,6 +580,7 @@ export function TimelineView({
    * re-renders the markers and not the chart's geometry.
    */
   const [viewport, setViewport] = useState({ left: 0, width: 0 });
+  const [leftCol, setLeftCol] = useState(LEFT_COL);
   const frameRef = useRef(0);
   /** The day in the middle of the viewport — a REF, so scrolling is free. */
   const centredRef = useRef<string | null>(null);
@@ -574,7 +588,7 @@ export function TimelineView({
   const readViewport = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const width = el.clientWidth - LEFT_COL;
+    const width = el.clientWidth - leftColFor(el.clientWidth);
     centredRef.current = dayAtPx(el.scrollLeft + width / 2, range);
     setViewport((current) =>
       current.left === el.scrollLeft && current.width === width
@@ -582,6 +596,22 @@ export function TimelineView({
         : { left: el.scrollLeft, width }
     );
   }, [range]);
+
+  // The column follows the width of the timeline, so a rotated phone and a
+  // split window read right too. Before the first paint, so nothing jumps.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const fit = () => {
+      setLeftCol(leftColFor(el.clientWidth));
+      readViewport();
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(fit);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [readViewport]);
 
   function onScroll() {
     if (frameRef.current) return;
@@ -625,18 +655,18 @@ export function TimelineView({
   /**
    * The LIVE chart area, which is not the container's box.
    *
-   * ⚠️ Both insets are load-bearing. The task column is 340px of sticky
+   * ⚠️ Both insets are load-bearing. The task column is sticky
    * chrome painted OVER the chart, and the header another 52px — so a bar
    * dragged under either one is hidden, and that is exactly the moment the
    * chart should be moving. Measuring from the container's own edges would
-   * put the trigger 340px too far left: you would have to drag a bar
+   * put the trigger a whole column too far left: you would have to drag a bar
    * completely out of sight before anything happened.
    */
   const chartBox = useCallback((): ScrollBox | null => {
     const box = boxRef.current;
     if (!box) return null;
     return {
-      left: box.left + LEFT_COL,
+      left: box.left + leftColFor(scrollRef.current?.clientWidth ?? 0),
       right: box.right,
       top: box.top + HEAD_H + stripRef.current,
       bottom: box.bottom,
@@ -1077,12 +1107,13 @@ export function TimelineView({
             left the rest of the card blank. */}
         <div
           className="flex w-full"
-          style={{ minWidth: LEFT_COL + range.widthPx }}
+          style={{ minWidth: leftCol + range.widthPx }}
         >
           {/* Task column — sticky, so the names stay while the chart scrolls. */}
           <div
             className="sticky left-0 z-30 shrink-0 border-r border-border bg-card"
-            style={{ width: LEFT_COL }}
+            data-timeline-names=""
+            style={{ width: leftCol }}
           >
             <div
               className="sticky top-0 z-10 flex items-end border-b border-border bg-muted px-3 pb-1.5 text-xs font-medium text-muted-foreground"
@@ -1186,6 +1217,7 @@ export function TimelineView({
                 {/* The meta column. `shrink-0` against the title's `flex-1`,
                     so the NAME gives way first — a truncated title is still
                     recognisable, a truncated date is a lie. */}
+                {leftCol < LEFT_COL ? null : (
                 <div className="shrink-0">
                   <TaskMeta
                     chips={visibleChips(
@@ -1197,6 +1229,7 @@ export function TimelineView({
           ).filter((chip) => RAIL_CHIPS.includes(chip.key))}
                   />
                 </div>
+                )}
               </div>
               )
             )}
@@ -1211,7 +1244,7 @@ export function TimelineView({
               days={days}
               weeks={weeks}
               heightPx={HEAD_H}
-              labelInsetPx={LEFT_COL + 8}
+              labelInsetPx={leftCol + 8}
             />
             <MilestoneStrip lines={milestoneLines} heightPx={stripPx} topPx={HEAD_H} />
 
@@ -1592,6 +1625,12 @@ function previewBar(
  * list and a grouped timeline are two drawings of one grouping and must not
  * disagree about what colour "Done" is.
  */
+/** "3 tasks in Design". "No milestone" is not a place, so it reads otherwise. */
+export function bandCountTitle(band: Pick<TimelineBand, "count" | "label">): string {
+  const tasks = `${band.count} task${band.count === 1 ? "" : "s"}`;
+  return band.label === NO_MILESTONE_LABEL ? `${tasks} with no milestone` : `${tasks} in ${band.label}`;
+}
+
 function BandHeading({
   band,
   collapsed,
@@ -1644,9 +1683,7 @@ function BandHeading({
         <span className="truncate">{band.label}</span>
         <span
           className="shrink-0 rounded-full bg-background/60 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-          title={`${band.count} task${band.count === 1 ? "" : "s"} in ${
-            band.label
-          }`}
+          title={bandCountTitle(band)}
         >
           {band.count}
           {partial && band.count > 0 ? "+" : ""}
