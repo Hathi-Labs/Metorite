@@ -62,6 +62,8 @@ const DOC: DetailsDoc = {
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
+  format: { hsn_sac: "show", unit: "show", discount: "show" },
+  tax: { mode: "none", seller_gstin: "" },
 };
 const T1 = "2026-12-01T10:00:00+00:00";
 const T2 = "2026-12-02T10:00:00+00:00";
@@ -172,6 +174,48 @@ it("draws the form, both premises and no Invite button", async () => {
   expect(text()).toContain("Premises 2");
   expect(text()).toContain("Last saved by asha@example.com");
   expect(button("Invite")).toBeUndefined();
+  expect(button("Save details")!.disabled).toBe(true);
+});
+
+it("turns GST on, picks who sells, and shows a refusal beside the pick", async () => {
+  const gone = { detail: { code: "bad_fields", errors: [{ field: "tax.seller_gstin", message: "Choose another one." }] } };
+  await open({ status: 200, body: reply(DOC) }, { status: 422, body: gone });
+  expect(miniDocument.getElementById("details-tax-seller_gstin")).toBeNull();
+  await act(async () => named("GST on quotes").press());
+  expect(named("GST on quotes").getAttribute("aria-checked")).toBe("true");
+  // Two GSTINs, so the admin picks.
+  expect(text()).toContain("Choose a GSTIN");
+  await submit();
+  expect(sent.at(-1)!.body.tax).toEqual({ mode: "gst", seller_gstin: "" });
+  expect(text()).toContain("Choose another one.");
+  expect(field("details-tax-seller_gstin").getAttribute("aria-invalid")).toBe("true");
+});
+
+it("shows a pick that is not in the form any more", async () => {
+  const on = { ...DOC, tax: { mode: "gst", seller_gstin: "29AAPFU0939F1ZR" } };
+  await open({ status: 200, body: reply(on) });
+  expect(text()).toContain("29AAPFU0939F1ZR - Bengaluru office");
+  await press("Remove Premises 2");
+  expect(text()).toContain("29AAPFU0939F1ZR - not in this form now");
+});
+
+it("one GSTIN needs no pick", async () => {
+  await open({ status: 200, body: reply({ ...DOC, premises: [DOC.premises[1]] }) }, { status: 503, body: {} });
+  await act(async () => named("GST on quotes").press());
+  await submit();
+  expect(sent.at(-1)!.body.tax).toEqual({ mode: "gst", seller_gstin: "29AAPFU0939F1ZR" });
+});
+
+it("turns a column of a quote off and saves it", async () => {
+  const off = { ...DOC, format: { ...DOC.format, hsn_sac: "hide" } };
+  await open({ status: 200, body: reply(DOC) }, { status: 200, body: reply(off, T2) });
+  const control = () => named("HSN/SAC column");
+  expect(control().getAttribute("aria-checked")).toBe("true");
+  await act(async () => control().press());
+  expect(control().getAttribute("aria-checked")).toBe("false");
+  await submit();
+  expect(sent.at(-1)!.body.format).toEqual(off.format);
+  expect(control().getAttribute("aria-checked")).toBe("false");
   expect(button("Save details")!.disabled).toBe(true);
 });
 

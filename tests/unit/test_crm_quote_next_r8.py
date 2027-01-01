@@ -373,6 +373,25 @@ async def test_r8_each_change_of_the_gst_rate_asks(
     assert kept["lines"][0]["gst_bp"] == parts[was], "the old quote stays as it was"
 
 
+@pytest.mark.parametrize("side", ["old", "new"])
+async def test_r8_a_price_a_rate_and_a_code_that_change_together_stay_together(
+        nx, app_engine, monkeypatch, side) -> None:
+    """Mutation: the old side takes the rate or the code of the new one."""
+    member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
+    product = await _was(nx, monkeypatch, "20.00")
+    _rate(nx, product, None)
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    await _price(nx, nx.org_a, product, "25.00")
+    _rate(nx, product, "18")
+    _change(nx, product, hsn_sac={"system": "HSN_SAC", "code": "8443"})
+    path = f"/crm/quotes/{first['id']}/next"
+    assert (await _look(nx, member, path))["notes"] == [
+        {"changed": ["hsn_sac", "gst_bp", "price"], "gone": False}]
+    line = (await _make_it(nx, member, path, side))["lines"][0]
+    assert (line["price"], line["hsn_sac"], line["gst_bp"]) == (
+        ("20.00", "8485", None) if side == "old" else ("25.00", "8443", 1800))
+
+
 async def test_r8_a_rate_that_changes_before_the_yes_saves_nothing(nx, app_engine) -> None:
     """Mutation: a hash ``seen`` with no rate in it."""
     member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")

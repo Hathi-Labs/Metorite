@@ -1206,7 +1206,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
 - **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The quote opens on the deal screen, and it does not wait for the document editor (D280). The PDF comes from the one seam `gateway/pdf_render.py`. Its base is the record layout (`ai_studio_rows/D13a.md`), which holds a logo and a table of lines today.
 - **Added on 2026-12-29 (D287).** Sections and notes between the lines. An invoice address and a delivery address. An expiry date, from the validity days of OI-6. The unit of each product.
-- **The format.** The company details of OI-6a (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank and the terms. The number series, the three fixed layouts and the pick of the columns come from OI-6b, which is not built. There is no template designer.
+- **The format.** The company details of OI-6a (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank and the terms. An admin turns the columns HSN, unit and discount off (OI-6b-1, `organization_identity.md` §4a). An admin also turns GST on and picks the GSTIN that sells (OI-6b-4). The page then names that address and the place of supply. The number series and the three fixed layouts come from OI-6b too, and they are not built. There is no template designer.
 - **One quote.** `crm_quotes` is the only quote of the product. The Studio template `quote_builder` stays a sample app. A mirrored Zoho quote stays read-only.
 - **Acceptance (R8):** a hand count of 20 quotes equals the code, to the paisa. A quote of one customer never reads a file of another. A changed price asks before the next version.
 - **Files:** `routes/crm/quotes.py`, `routes/crm/quote_money.py`, `RecordSheet.tsx`. **Fences:** `test_crm_quotes_r8.py`, `test_crm_quote_money.py`.
@@ -1357,7 +1357,7 @@ Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
 - **The copy of the data.** `quote_lines.csv` has the column `gst_bp`, at the end.
 - **The chat.** The rate is in the hash `seen` of a draft. So a rate that changes while the card waits makes nothing. The chat then says that a detail of a product changed. The card shows no rate yet.
 - **No backfill.** A customer can hold a page of an old quote, so an old line keeps no rate.
-- **The deploy.** An old gateway that saves a draft in that window removes its rates. "Use today's price" brings each one back. A browser tab from before the deploy shows a changed rate with no label, until a reload.
+- **The deploy.** An old gateway that saves a draft in that window removes its rates. "Use today's price" gives a line the rate and the price of today, when the product has a price today. A browser tab from before the deploy shows a changed rate with no label, until a reload.
 - **⚠️ Limits.** No screen sets the rate of a product yet. Task 7511 adds that, before the flip of the tax sums. The PDF and the words of the chat have no rate.
 - **Acceptance, with its fence:**
   1. A new line has the rate of its product, in two organizations, and a save keeps it (`test_r8_a_line_keeps_the_gst_rate_of_its_day`).

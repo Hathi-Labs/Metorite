@@ -220,7 +220,8 @@ class LineIn(BaseModel):
 
     ``id`` names a line that the quote has: it keeps its product and its price.
     With no ``id`` the line is new, and an item gets the price of today.
-    ``use_today_price`` also takes the name, the SKU, the HSN code and the unit of today."""
+    ``use_today_price`` also takes the name, the SKU, the HSN code, the GST rate and the
+    unit of today."""
 
     model_config = ConfigDict(extra="forbid")
 

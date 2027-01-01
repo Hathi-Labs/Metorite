@@ -11,6 +11,7 @@ join, no markup of a member works, and the format ``record`` draws as before.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import time
 from collections import Counter
@@ -20,8 +21,9 @@ from typing import Any
 import pymupdf
 import pytest
 from gateway import pdf_render
-from gateway.document_details import empty_doc
+from gateway.document_details import HIDE, empty_doc
 from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
+from gateway.places_data import STATE_NAME
 from gateway.routes.crm import quote_document
 
 HINDI = "क्षत्रिय प्रिंटर की स्थापना"
@@ -157,6 +159,128 @@ def test_each_page_has_the_mark_the_head_and_its_number() -> None:
     _is_clean(doc)
 
 
+#: The head and a value of each column that an admin can turn off.
+_COLUMNS = {"hsn_sac": ("HSN/SAC", "8485"), "unit": ("Unit", "NOS"), "discount": ("Discount", "-")}
+
+
+@pytest.mark.parametrize("off", [
+    set(c) for n in range(4) for c in itertools.combinations(_COLUMNS, n)],
+    ids=lambda c: "+".join(sorted(c)) or "none")
+def test_a_column_that_is_off_is_not_in_the_file(off: set[str]) -> None:
+    """Mutations: the head only; the value only; the room of the column stays."""
+    details = _details()
+    details["format"].update(dict.fromkeys(off, HIDE))
+    lines = [_item(f"Part {n}", discount_bp=0) for n in range(60)]
+    source = quote_source(quote_document.quote_layout(_quote(*lines), details, None))
+    doc = pymupdf.open("pdf", document_to_pdf(source))
+    assert doc.page_count >= 2
+    for page in doc:
+        words = [w for _, w in _words(page)]
+        if "Part" not in words:
+            continue
+        for key, pair in _COLUMNS.items():
+            for word in pair:
+                assert (word in words) == (key not in off), (key, word)
+    for key in off:
+        assert f'"{key}"' not in source
+    _is_clean(doc)
+    boxes = {w: box for box, w in _words(doc[0])}
+    assert round(boxes["3,470.14"].x1) == 553, "the amount stays at the margin"
+
+
+def _with_gst(gstin: str) -> dict[str, Any]:
+    """Three places: the company and a shop in Maharashtra, and a works in Karnataka."""
+    details = _details()
+    details["premises"] = [
+        {"name": "Shop", "address": "5 Shop Road", "state": "MH", "gstin": "27AAPFU0939F1ZV"},
+        {"name": "Works", "address": "9 Works Road", "state": "KA", "gstin": "29AAPFU0939F1ZR"}]
+    details["tax"].update(mode="gst", seller_gstin=gstin)
+    return details
+
+
+def _said(quote: Any, details: Any) -> str:
+    return _pdf(quote, details)[0].get_text()
+
+
+@pytest.mark.parametrize(("gstin", "address"), [
+    ("27AAPFU0939F1ZV", "1 Mill Road"), ("29AAPFU0939F1ZR", "9 Works Road")])
+def test_the_page_names_the_place_that_sells(gstin: str, address: str) -> None:
+    """Mutations: always the company; the address of one place with the GSTIN of another."""
+    text = _said(_quote(), _with_gst(gstin))
+    assert f"GSTIN {gstin}" in text and address in text
+    others = {"1 Mill Road", "5 Shop Road", "9 Works Road"} - {address}
+    assert [x for x in others if x in text] == [] and text.count("GSTIN ") == 1
+    assert "Kite Private Limited" in text and "Tax as applicable" in text
+
+
+def test_a_shared_gstin_prints_the_first_place_with_an_address() -> None:
+    details = _with_gst("27AAPFU0939F1ZV")
+    details["company"]["registered_address"] = ""
+    assert "5 Shop Road" in _said(_quote(), details)
+
+
+def test_with_gst_off_the_page_is_as_before() -> None:
+    buyer = {**BLANK, "name": "Asha", "state_code": "KA"}
+    off = _with_gst("29AAPFU0939F1ZR")
+    off["tax"]["mode"] = "none"
+    assert _said(_quote(bill_to=buyer), off) == _said(_quote(bill_to=buyer), _details())
+
+
+_MH, _KA = "27AAPFU0939F1ZV", "29AAGCB7383J1Z4"
+
+
+@pytest.mark.parametrize(("bill", "ship", "said"), [
+    # One address, or two in one state.
+    ({"state_code": "MH"}, {}, "Maharashtra"),
+    ({}, {"state_code": "KA"}, "Karnataka"),
+    ({}, {"state_code": "KA", "gstin": _KA}, "Karnataka"),
+    ({"name": "Asha", "state_code": "KA"}, {"name": "Meena", "state_code": "KA"}, "Karnataka"),
+    # The goods go to the buyer in another state.
+    ({"state_code": "MH"}, {"state_code": "KA"}, "Karnataka"),
+    ({"name": "Asha  Traders", "state_code": "MH", "gstin": _MH},
+     {"name": "asha traders", "state_code": "KA"}, "Karnataka"),
+    # They go to another person for the buyer: two GSTINs.
+    ({"name": "Asha", "state_code": "MH", "gstin": _MH},
+     {"name": "Meena", "state_code": "KA", "gstin": _KA}, "Maharashtra"),
+    # No guess: two names and no two GSTINs, a GSTIN on one side, or no state.
+    ({"name": "Asha", "state_code": "MH", "gstin": _MH}, {"name": "Meena", "state_code": "KA"}, None),
+    ({"name": "Asha", "state_code": "MH"}, {"state_code": "KA", "gstin": _KA}, None),
+    ({"state_code": "MH"}, {"address": "1 Dock Road, Dubai"}, None),
+    ({"name": "Asha"}, {}, None),
+    ({"gstin": _MH}, {"state_code": "KA", "gstin": _KA}, None),
+    ({}, {}, None),
+])
+def test_the_place_of_supply_is_never_a_guess(bill: Any, ship: Any, said: str | None) -> None:
+    quote = _quote(bill_to={**BLANK, **bill}, ship_to={**BLANK, **ship})
+    facts = quote_document.quote_layout(quote, _with_gst("27AAPFU0939F1ZV"), None)["facts"]
+    assert {f["label"]: f["value"] for f in facts}.get("Place of supply") == said
+
+
+def test_the_state_of_the_premises_prints_once() -> None:
+    details = _with_gst("29AAPFU0939F1ZR")
+    assert "9 Works Road\nKarnataka\nGSTIN" in _said(_quote(), details)
+    details["premises"][1]["address"] = "9 Works Road\nBengaluru, karnataka 560001"
+    assert _said(_quote(), details).casefold().count("karnataka") == 1
+
+
+def test_the_longest_state_fits_beside_the_dates() -> None:
+    longest = max(STATE_NAME, key=lambda c: len(STATE_NAME[c]))
+    doc = _pdf(_quote(ship_to={**BLANK, "state_code": longest}), _with_gst("29AAPFU0939F1ZR"))
+    text = " ".join(doc[0].get_text().split())
+    assert "Place of supply" in text
+    _is_clean(doc)
+
+
+def test_a_discount_prints_while_one_line_has_it() -> None:
+    """Without it, the quantity times the price is not the amount."""
+    details = _details()
+    details["format"].update(discount=HIDE)
+    text = _pdf(_quote(_item(discount_bp=0), _item(), _note("x")), details)[0].get_text()
+    assert "Discount" in text and "7.5%" in text
+    text = _pdf(_quote(_item(discount_bp=0), _note("x")), details)[0].get_text()
+    assert "Discount" not in text
+
+
 def test_each_number_ends_at_the_right_of_its_column() -> None:
     lines = [_item(qty="1", price="5.00", discount_bp=0, amount="5.00"),
              _item(qty="999999999.999", price="100.00", amount="99999999999.90"),
@@ -274,6 +398,16 @@ def test_the_layout_takes_its_own_shape_only() -> None:
     assert refused(seller={"name": "x", "text": "y", "logo": "z"}) == 422
     assert refused(logo="not base64") == 422
     assert refused(totals=None) == 422
+    # A line and the head have the same columns, and the other five always print.
+    assert refused(heads={k: v for k, v in good["heads"].items() if k != "unit"}) == 422
+    assert refused(heads={k: v for k, v in good["heads"].items() if k != "price"}) == 422
+    # Also when the head and each line agree: only HSN, unit and discount can go.
+    for fixed in ("name", "qty", "price", "amount"):
+        assert refused(
+            heads={k: v for k, v in good["heads"].items() if k != fixed},
+            lines=[{k: v for k, v in x.items() if k != fixed} for x in good["lines"]],
+        ) == 422, fixed
+    assert refused(heads={**good["heads"], "picture": "x"}) == 422
 
 
 # ── The record, and the name of the file ────────────────────────────────────
@@ -293,6 +427,20 @@ def test_the_format_record_draws_as_before() -> None:
     assert hashlib.sha256(json.dumps(words).encode()).hexdigest() == RECORD_WORDS
 
 
+def test_a_quote_with_each_column_draws_as_before() -> None:
+    """The words of a quote of three pages, and the place of each. Taken from the code
+    before OI-6b-1."""
+    buyer = {"name": "Asha Traders", "address": "12 Mill Road\nCamp", "state_code": "MH",
+             "pin": "411001", "gstin": "29AAGCB7383J1Z4"}
+    doc = _pdf(_quote(_note("Machines", "section"), *[_item(f"Part {n}") for n in range(60)],
+                      _note("Ships in two boxes."), bill_to=buyer))
+    words = [[(round(v, 1) if isinstance(v, float) else v) for v in w[:5]]
+             for page in doc for w in page.get_text("words")]
+    assert doc.page_count == 3
+    assert hashlib.sha256(json.dumps(words).encode()).hexdigest() == QUOTE_WORDS
+
+
+QUOTE_WORDS = "9ee509922a00568a9805b2ede9bb94e7d3887f64227661822681146c96bae9e3"
 RECORD_PAGES = 4
 RECORD_WORDS = "c32556913ee92bf2e902936dc1e8aa4d36cff67c656774e95734ffbf659addc2"
 
