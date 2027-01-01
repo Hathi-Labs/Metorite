@@ -2622,7 +2622,8 @@ default is empty. Its one reader is `gateway.reach.flags.card_push_allowed`. The
 loop of `reach/card_push.py` asks it on each tick, and the send asks it again. So
 a reload applies at once, and a row that waits after a flip back sends nothing.
 The first pass of a member after the flip sends nothing, and so does the first
-pass after two days with no pass. The flip stays
+pass after two days with no pass. The flag also opens the offer "Keep WhatsApp for
+urgent items only" in Settings, Notifications (§20.10). The flip stays
 OWNER-GATE (`enforcement-flip`), for each org.
 
 `REACH_LINK_ORGS` puts the link of each item in a Reach message, and a last line

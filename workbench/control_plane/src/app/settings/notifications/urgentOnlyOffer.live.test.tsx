@@ -74,16 +74,21 @@ async function open(works = true) {
       },
     }));
   await act(async () => draw(settings()));
-  return { box, sent };
+  return { box, sent, again: (now: NotificationSettings) => act(async () => draw(now)) };
 }
 
 it("saves the channels on a yes, and says what changed", async () => {
-  const { box, sent } = await open();
+  const { box, sent, again } = await open();
   expect(box.textContent).toContain(TITLE);
   await act(async () => buttons.get("Yes, urgent only")!());
-  expect(sent).toEqual([urgentOnlyPatch()]);
+  expect(sent).toEqual([urgentOnlyPatch(settings())]);
   expect(box.textContent).not.toContain(TITLE);
-  expect(box.textContent).toContain("WhatsApp now brings only urgent items");
+  expect(box.textContent).toContain("WhatsApp now interrupts you only for urgent items");
+  // One switch back does not bring the offer again, here or on the next visit.
+  await again(settings({ ...sent[0].channels, calendar: "both" }));
+  expect(box.textContent).not.toContain(TITLE);
+  await act(async () => root.unmount());
+  expect((await open()).box.textContent).toBe("");
 });
 
 it("keeps the offer when the save failed", async () => {

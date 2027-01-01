@@ -1757,16 +1757,25 @@ pop-up, and it has no flag of its own.
 - The member said yes to WhatsApp messages, and Reach sends them to this member.
 - `REACH_CARD_PUSH_ORGS` holds the org, so each of those cards has a web push. The
   server answers both facts as `app_ready` in `GET /reach/settings`.
-- This browser is a phone, it allows notifications, and the newest push to it went
-  through (`reached` in `POST /push/subscriptions/status`). This means that the push
-  service took the push. The phone sends no receipt.
+- This browser is a phone, it allows notifications, and a push to it went through with
+  no failure after it (`reached` in `POST /push/subscriptions/status`). This means that
+  the push service took the push. The phone sends no receipt.
 - A group that is not urgent still goes to WhatsApp.
 
-**Yes** saves `channels` and no other key: `both` for approvals and assistants, and
-`app` for each other group. So a group that was off on both sides comes on in the app.
-The switches below the card undo it, and so does `reach_set_preferences`.
-**No** rests for 30 days on this phone, for this account.
+**Yes** saves `channels` and no other key. It moves only a group that goes to WhatsApp
+now: to `both` for approvals and assistants, and to `app` for each other group. A group
+that the member took off WhatsApp stays as it is. The switches below the card undo it,
+and so does `reach_set_preferences`. Each answer rests for 30 days on this phone, for
+this account.
 
 **The morning brief does not change.** Before this slice, a group with no WhatsApp left
 the WhatsApp brief too. Now the brief leaves out only a group that is `none`. The brief
-has its own switch (§20.4).
+has its own switch (§20.4). ⚠️ This rule has no flag. A member who chose `app` for a
+group before this slice sees that group in the brief again.
+
+**Known limits.** My Day always holds the item.
+
+- After a yes, one channel is left for a moved group. An item past the daily limit of the
+  app, or in quiet hours, sends no other message.
+- An item that WhatsApp held for a closed window sends no push later.
+- A LATER that waits for a moved group ends.

@@ -55,7 +55,8 @@ _OLDEST_SQL = (
     "ORDER BY coalesce(last_success_at, created_at), id LIMIT :n)"
 )
 
-# ``reached``: the newest send to this device went through (WN-11).
+# ``reached``: a send to this device went through, and none failed since then or
+# since the browser saved the device again (WN-11).
 _STATUS_SQL = (
     "SELECT last_success_at IS NOT NULL AND failure_count = 0 AS reached "
     "FROM push_subscriptions "

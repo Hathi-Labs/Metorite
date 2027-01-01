@@ -161,6 +161,8 @@ CHANNELS: dict[str, str] = {
     "whatsapp": "WhatsApp only", "app": "the app only", "both": "WhatsApp and the app",
     "none": "nowhere",
 }
+#: An app-only group stays in the brief (WN-11), so the card says it.
+BRIEF_KEEPS = "The morning brief still names a group that comes in the app only."
 MAX_LIMIT = 6
 #: The names that ``use_default`` takes, and the key of the route for each.
 DEFAULTS: dict[str, str] = {
@@ -293,6 +295,8 @@ def _card_rows(body: Mapping[str, Any], act: str | None,
         if key == "channels" and isinstance(value, dict):
             rows += [(f"to_{g}", f"{GROUPS[g]}: "
                       + (CHANNELS[c] if c else "the default")) for g, c in value.items()]
+            if "app" in value.values():
+                rows.append(("brief_keeps", BRIEF_KEEPS))
         elif value is None:
             name = next(n for n, k in DEFAULTS.items() if k == key)
             rows.append((key, f"{name.replace('_', ' ').capitalize()}: the default"))
@@ -478,7 +482,8 @@ async def reach_set_preferences(
     profile. only_on_whatsapp: the groups that keep WhatsApp, and each other group
     loses it, such as "email,approvals". The groups are email, tasks, calendar,
     approvals, agents, crm, knowledge and connections. channels_json: one channel for
-    each named group, such as {"crm": "none"}, with whatsapp, app, both or none.
+    each named group, such as {"crm": "none"}, with whatsapp, app, both or none. The morning brief on
+    WhatsApp still names a group on app. Only none, or brief off, keeps it out.
     daily_limit: 0 to 6 interruptions a day. quiet_from and quiet_to: such as 21:00
     and 08:00. brief: on or off. brief_at: the time of the morning brief, such as
     08:00. hide_details: on or off, for the text on WhatsApp. use_default: settings to

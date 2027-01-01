@@ -90,15 +90,19 @@ describe("the offer to keep WhatsApp for urgent items only (WN-11)", () => {
     whatsapp: { linked: true, nudges },
     effective: { ...BODY.effective, channels: { ...BODY.effective.channels, ...picked } },
   }) as unknown as NotificationSettings;
-  const moved = urgentOnlyPatch().channels!;
+  const moved = urgentOnlyPatch(state(true, true, {})).channels!;
 
   it("saves the channel of each group, and no other key", () => {
-    expect(urgentOnlyPatch()).toEqual({
+    expect(urgentOnlyPatch(state(true, true, { approvals: "whatsapp", email: "whatsapp" }))).toEqual({
       channels: {
-        email: "app", tasks: "app", calendar: "app", approvals: "both", agents: "both", crm: "app",
-        knowledge: "app", connections: "app",
+        email: "app", tasks: "app", calendar: "app", approvals: "both", crm: "app", knowledge: "app", connections: "app",
       },
     });
+  });
+
+  it("keeps each group that the member took off WhatsApp", () => {
+    const own = state(true, true, { crm: "none", calendar: "app", approvals: "app", agents: "none" });
+    expect(Object.keys(urgentOnlyPatch(own).channels!)).toEqual(["email", "tasks", "knowledge", "connections"]);
   });
 
   it("is due only with a yes, a ready app and a group that is not urgent on WhatsApp", () => {

@@ -243,7 +243,8 @@ class TestThePass:
 
     async def test_urgent_items_only_leaves_the_brief_as_it_was(self, world):  # noqa: F811
         """A yes to the offer of WN-11 changes no word of the brief, and no
-        interrupt of the other groups goes on WhatsApp."""
+        interrupt of the other groups goes on WhatsApp. The yes leaves a group that
+        is off as it is (``notificationSettings.test.ts``)."""
         await self._base(world)
         urgent = dict.fromkeys(settings.GROUPS, "app") | {"approvals": "both", "agents": "both"}
         bodies = []

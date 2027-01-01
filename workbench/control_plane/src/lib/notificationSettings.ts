@@ -93,11 +93,19 @@ export function withSwitch(now: Channel, side: "whatsapp" | "app", on: boolean):
 /** The groups that stay on WhatsApp after a yes to the offer of WN-11 (owner, 2026-12-31). */
 const URGENT: readonly GroupId[] = ["approvals", "agents"];
 
-/** What a yes to "urgent items only" saves: the channel of each group, and no other key. */
-export function urgentOnlyPatch(): SettingsPatch {
-  return {
-    channels: Object.fromEntries(GROUPS.map((g) => [g.id, URGENT.includes(g.id) ? "both" : "app"])),
-  };
+/**
+ * What a yes to "urgent items only" saves: `channels`, and no other key. It moves
+ * only a group that goes to WhatsApp now. A group that the member took off
+ * WhatsApp stays as it is, or the yes would bring its items into the brief.
+ */
+export function urgentOnlyPatch(s: NotificationSettings): SettingsPatch {
+  const channels: Partial<Record<GroupId, Channel>> = {};
+  for (const { id } of GROUPS) {
+    const now = s.effective.channels[id];
+    const next = URGENT.includes(id) ? "both" : "app";
+    if ((now === "whatsapp" || now === "both") && now !== next) channels[id] = next;
+  }
+  return { channels };
 }
 
 /**

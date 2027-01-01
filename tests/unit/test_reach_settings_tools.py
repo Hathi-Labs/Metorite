@@ -137,6 +137,13 @@ async def test_only_customer_emails_and_approvals_on_whatsapp(gw) -> None:
     assert gw.yes is False and reach_tools.NUDGES_OFF in out["message"]
 
 
+def test_the_card_says_that_the_brief_keeps_an_app_group() -> None:
+    """WN-11: a group on app stays in the WhatsApp brief, and only none leaves it."""
+    rows = dict(reach_tools._card_rows({"channels": {"email": "app", "crm": "none"}}, None))
+    assert rows["brief_keeps"] == reach_tools.BRIEF_KEEPS
+    assert "brief_keeps" not in dict(reach_tools._card_rows({"channels": {"crm": "none"}}, None))
+
+
 async def test_the_brief_at_8_and_hidden_details(gw) -> None:
     assert (await reach_set_preferences(brief_at="08:00"))["settings"]["brief_at"] == "08:00"
     out = await reach_set_preferences(hide_details="on", daily_limit=0, quiet_from="21:00",

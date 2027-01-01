@@ -7,8 +7,8 @@ Spec: ``project-docs/specs/calendar_events_reminders.md`` §10.2 item 3.
 * ``POST /push/subscriptions`` — save this device for the signed-in member,
   or refresh its keys. At the cap the store evicts first (``store.save``).
 * ``POST /push/subscriptions/status`` — ``{registered, reached}``: does the
-  signed-in member hold a row of this endpoint, and did the newest push to it
-  go through (WN-11). One browser holds one
+  signed-in member hold a row of this endpoint, and did a push to it go
+  through with no failure after it (WN-11). One browser holds one
   subscription for every account of the switcher, so the browser alone
   cannot say whether THIS member gets the pushes. A POST, so the endpoint
   stays in the body and out of every URL and access log.
@@ -172,7 +172,7 @@ async def push_subscribe(body: SubscriptionBody,
 async def push_status(body: EndpointBody,
                       user: UserContext = Depends(get_current_user)) -> dict[str, bool]:
     """``{registered, reached}``: does the signed-in member hold a row of this
-    endpoint, and did the newest push to it go through (WN-11). Reads only."""
+    endpoint, and did a push to it go through with no failure after it (WN-11). Reads only."""
     org, email = _scope(user)
     registered, reached = await store.status(org, email, body.endpoint)
     return {"registered": registered, "reached": reached}
