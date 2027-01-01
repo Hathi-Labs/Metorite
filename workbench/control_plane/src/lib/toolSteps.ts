@@ -368,6 +368,18 @@ function fromVerbFirstName(bare: string): { kind: StepKind; verb: Verb; object: 
   return { ...known, object };
 }
 
+/**
+ * Is this a read that Metorite knows by its name? A tool that the table does not hold, and that does
+ * not start with a read verb, is not: `sqlite_write_query` only reads like a search. A name with "and"
+ * or "or" can also write (`find_and_replace`).
+ */
+export function isKnownRead(bare: string): boolean {
+  if (/_(and|or)_/.test(bare)) return false;
+  if (/^(read_file|view_file|get_file|open_file|list_dir|list_directory|list_files|fetch_page|fetch_url|web_fetch)$/.test(bare)) return true;
+  const kind = (NAMED[bare] ?? fromVerbFirstName(bare))?.kind;
+  return kind === "read" || kind === "search";
+}
+
 /** The header of a group in which every step is a profile write (WS-63 PZ-11). */
 export const PROFILE_GROUP_LABEL = "Updated your profile";
 

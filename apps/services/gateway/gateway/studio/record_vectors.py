@@ -78,13 +78,13 @@ from typing import Any
 from acb_common import get_logger, tenant_redis
 from acb_common.db import mark_background
 from acb_common.studio_flags import search_meaning_on
+from acb_common.studio_search_text import newly_sent, opted_in
 from acb_common.tenant_redis import key, organization_scope
 
 from gateway.db import tenant_session
 from gateway.kb_index import embed as embed_door
 from gateway.studio import objects_store, packages_store
 from gateway.studio.objects_store import VectorText
-from gateway.studio.search import search_objects
 
 _log = get_logger("gateway.studio.record_vectors")
 
@@ -225,33 +225,6 @@ def _today() -> str:
 
 
 # --- the apps, and the erase -------------------------------------------------
-
-
-def opted_in(manifest: Any) -> dict[str, tuple[str, ...]]:
-    """The keys of ``search.fields`` of each object that opts in and that ``shell.search`` names
-    (C5a, ``search.search_objects``). It fails closed."""
-    listed = set(search_objects(manifest))
-    out: dict[str, tuple[str, ...]] = {}
-    objects = manifest.get("objects") if isinstance(manifest, dict) else None
-    for entry in objects if isinstance(objects, list) else []:
-        name, search = (entry.get("name"), entry.get("search")) if isinstance(entry, dict) else (None, None)
-        if name not in listed or not isinstance(search, dict) or search.get("semantic") is not True:
-            continue
-        keys = search.get("fields")
-        out[name] = tuple(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else ()
-    return out
-
-
-def newly_sent(live: Any, after: Any) -> dict[str, list[list[str]]]:
-    """BRAIN-10g. ``sent``: each object and field whose text goes to the vendor with the manifest
-    *after*, and did not with *live*, the live version (None is "no version"). A publish, a prepared
-    version and a restore answer it, and with no row the key is absent. The versions of the installs do
-    not count, because only the live version decides what the sweep sends. Pure. The twin for the
-    publish dialog is ``diffSent`` of ``manifestDiff.ts``."""
-    held = opted_in(live)
-    rows = sorted({(name, k) for name, keys in opted_in(after).items()
-                   for k in keys if k not in held.get(name, ())})
-    return {"sent": [list(row) for row in rows]} if rows else {}
 
 
 async def _units(db: Any) -> tuple[list[Unit], list[tuple[str, str]]]:
@@ -674,5 +647,5 @@ async def stop_record_vectors() -> None:
             await still
 
 
-__all__ = ["TICK_SECONDS", "TickResult", "Unit", "opted_in", "run_tick", "start_record_vectors",
-           "stop_record_vectors"]
+__all__ = ["TICK_SECONDS", "TickResult", "Unit", "newly_sent", "opted_in", "run_tick",
+           "start_record_vectors", "stop_record_vectors"]

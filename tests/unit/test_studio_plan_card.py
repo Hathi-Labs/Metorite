@@ -10,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from acb_common.studio_manifest import validate_manifest
 from acb_skills import studio_tools as st
 from acb_skills.studio_plan_card import MAX_GAP_CHARS, plan_card_data, readable
 
@@ -214,3 +215,73 @@ def test_first_mode_payload_uses_plain_words() -> None:
     old = plan_card_data(manifest, parts=3, tables="Fields: 12.", first=False)
     assert old["first"] is False and old["data"][0]["fields"] == ["Meal (choice)", "How to feed (long text)"]
     assert old["parts"] == 3 and old["cost"] == "Build cost: not priced yet."
+
+
+def _sending(objects: int) -> dict[str, Any]:
+    """An app whose *objects* objects each send the text of 4 fields. Each name is as long as the rules allow."""
+    keys = [f"{letter * 47}{letter}" for letter in "abcd"]
+    names = [f"t{n:02}_{'x' * 44}" for n in range(objects)]
+    return {"studio": 1, "id": "claims", "name": "Claims", "purpose": "Track claims.", "shell": {"search": names},
+            "objects": [{"name": n, "fields": [{"key": k, "type": "text"} for k in keys],
+                         "search": {"fields": keys, "semantic": True}} for n in names]}
+
+
+def test_each_card_that_a_member_approves_names_all_text_that_goes_out() -> None:
+    """BRAIN-10h. Off ``STUDIO_CODE_FIRST_ORGS`` the plan card is the approval of the publish. Mutations, each red:
+    drop ``sent_lines`` of ``plan_card_text`` or of ``_package_rows``, or count the names with ``_line``."""
+    doc = _sending(6)
+    assert validate_manifest(doc) == []
+    rows = "\n".join(text for _key, text in st._package_rows(doc, "a" * 64))
+    for text in (st.plan_card_text(doc)[: st.CARD_CLIP], rows):
+        for obj in doc["objects"]:
+            names = ", ".join(f"«{k}»" for k in obj["search"]["fields"])
+            assert (f"The text of {names} in each record of «{obj['name']}» goes to an outside AI service, "
+                    "so that search finds it by meaning.") in text, obj["name"]
+    assert "outside AI service" not in st.plan_card_text({**doc, "shell": {}})
+
+
+async def test_a_plan_whose_text_that_goes_out_does_not_fit_shows_no_card(monkeypatch) -> None:
+    """Mutation: drop the refusal in ``studio_plan`` -> red (a cut card shows, and a yes approves what it hides)."""
+    from acb_skills import ask_tools
+
+    async def checked(doc: Any, _diff: Any) -> dict[str, Any]:
+        return {"ok": True, "manifest": doc}
+
+    async def nothing(*_a: Any) -> Any:
+        return {}, []
+
+    async def no_files(*_a: Any) -> Any:
+        return [], None
+
+    async def no_hold() -> bool:
+        return False
+
+    async def shown(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("a card shows")
+
+    for name, new in (("_checked", checked), ("_plan_app", nothing), ("_plan_files", no_files), ("_chat_must_ask", no_hold)):
+        monkeypatch.setattr(st, name, new)
+    monkeypatch.setattr(st, "_code_first", lambda: False)
+    monkeypatch.setattr(ask_tools, "request_confirmation", shown)
+    out = await st.studio_plan(_sending(20))
+    assert out["ok"] is False and out["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT, out
+
+
+def test_the_refusal_of_a_plan_card_names_its_cause() -> None:
+    """A plan with code files. Mutations, each red: answer the words of the files when only the text that goes
+    out is too long, or show these lines on the code-first flag, where the publish card names the text."""
+    doc, files = _sending(9), ["Files: 1", "- «screens/a/index.tsx»"]
+    text = st.plan_card_text(doc, files=files)
+    assert len(text) > st.CARD_CLIP
+    assert st._plan_unfit(doc, text, files, None, False)["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT
+    # No file, and the lines of the sent text are whole: the cut would hide the consent lines after them.
+    text = st.plan_card_text(doc, closes=["claim"])
+    assert "\n".join(st.sent_lines(doc)) in text[: st.CARD_CLIP] and len(text) > st.CARD_CLIP
+    assert st._plan_unfit(doc, text, [], None, False)["errors"][0]["message"] == st._PLAN_SENT_WONT_FIT
+    on = st.plan_card_text(doc, files=files, first=True)
+    assert "outside AI service" not in on and st._plan_unfit(doc, on, files, None, True) is None
+    quiet, long = {**doc, "shell": {}}, [f"- «screens/{'x' * 60}/{n}.tsx»" for n in range(60)]
+    for app in (quiet, _sending(1)):
+        text = st.plan_card_text(app, files=long)
+        assert st._plan_unfit(app, text, long, None, False)["errors"][0]["message"] == st._PLAN_FILES_WONT_FIT
+    assert st._plan_unfit(quiet, st.plan_card_text(quiet), [], None, False) is None

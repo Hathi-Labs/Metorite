@@ -240,7 +240,7 @@ import re
 import time
 import unicodedata
 import warnings
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
@@ -804,8 +804,61 @@ async def _close_one(tool: Any, client: Any, *, client_first: bool = False) -> N
     await _aclose_client(client)
 
 
+#: The name on a tool that holds its calls that run now (task 7411): the task of
+#: each call, and its ``rec``.
+_OPEN_CALLS_KEY = "_t7411_open_calls"
+
+
+@contextlib.contextmanager
+def _open_call(owner: Any, rec: dict[str, Any]) -> Iterator[None]:
+    """Keep the task of this remote call on *owner* while the call runs, so
+    :func:`_stop_open_calls` finds it. An owner with no ``__dict__``, such as
+    the None of an API connection, keeps nothing."""
+    task = asyncio.current_task()
+    facts = getattr(owner, "__dict__", None)
+    if task is None or facts is None:
+        yield
+        return
+    calls: dict[asyncio.Task[Any], dict[str, Any]] = facts.setdefault(_OPEN_CALLS_KEY, {})
+    calls[task] = rec
+    try:
+        yield
+    finally:
+        calls.pop(task, None)
+
+
+async def _stop_open_calls(tools: Iterable[Any]) -> None:
+    """Cancel each call of *tools* that still runs (task 7411).
+
+    A Stop of a streamed chat cancels the task of the run. That task waits with
+    ``asyncio.wait``, which does not cancel the pull of the agent, so a call in
+    flight stayed open. Its session then closed under it, and the call waited
+    for its 30 s limit and logged ``error``. The session closes now, so no
+    answer can come. The cancel gives the line ``stopped`` at once.
+
+    ``rec["closed"]`` tells the gate that this cancel is ours. The gate then
+    answers with :data:`STOPPED_TEXT` and does not raise, because MAF cancels
+    every other tool of the same step when one call raises. A write of another
+    tool could then stop half-way.
+
+    The task that closes the tools is never cancelled. The wait is short: a call
+    that does not end in :data:`STOP_WAIT_S` is left alone."""
+    current = asyncio.current_task()
+    calls = {task: rec for tool in tools
+             for task, rec in (getattr(tool, "__dict__", None) or {}).get(
+                 _OPEN_CALLS_KEY, {}).items()
+             if task is not current and not task.done()}
+    if not calls:
+        return
+    for task, rec in calls.items():
+        rec["closed"] = True
+        task.cancel()
+    await asyncio.wait(calls, timeout=STOP_WAIT_S)
+
+
 async def close_mcp_tools(opened: Opened) -> None:
-    """Close each tool and client of *opened*, and empty it.
+    """Close each tool and client of *opened*, and empty it. A call that still
+    runs on one of them is cancelled first (:func:`_stop_open_calls`).
 
     The servers close at the same time, under one cap of
     :data:`CLOSE_TOTAL_S`. A slow session DELETE cannot hold the end of the
@@ -817,10 +870,13 @@ async def close_mcp_tools(opened: Opened) -> None:
         return
     try:
         async with asyncio.timeout(CLOSE_TOTAL_S):
-            await asyncio.gather(
-                *(_close_one(tool, client) for tool, client in pairs),
-                return_exceptions=True,
-            )
+            try:
+                await _stop_open_calls(tool for tool, _client in pairs)
+            finally:  # a second cancel in that wait still closes each session
+                await asyncio.gather(
+                    *(_close_one(tool, client) for tool, client in pairs),
+                    return_exceptions=True,
+                )
     except TimeoutError:
         _log.warning("mcp.close_timeout", servers=len(pairs))
     finally:
@@ -3438,7 +3494,7 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
                           what: str, label: str, tool: str, link: bool = False) -> None:
     """Run *call_next*, then frame ``context.result`` when the server answered.
 
-    An inner step that answers for the tool (a held chat, the turn budget)
+    An inner step that answers for the tool (a held chat, the limit of one answer)
     writes Metorite's text and calls no server, so its text stays outside
     the frame. The spill runs inside the gate. ``recording_spill`` keeps
     the ref that it wrote in THIS call, and its hint line, so only that
@@ -3908,9 +3964,10 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     faults_seen = len(faults)
     pace = _pace_of(owner)
     try:
-        async with pace.slot() if pace is not None else contextlib.nullcontext():
-            await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
-                                  tool=shown, link=link)
+        with _open_call(owner, rec):
+            async with pace.slot() if pace is not None else contextlib.nullcontext():
+                await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
+                                      tool=shown, link=link)
     except Exception as exc:
         try:
             if not _answer_busy(context, exc, server=server, remote=remote, pace=pace,
@@ -4495,8 +4552,10 @@ def install_api_gate(agent: Any, api_tools: Iterable[ApiTool], *, member_present
 # CSY-2 (task 3401, spec chat_connected_systems.md §3.3): one ``mcp.call`` line for
 # each call of an MCP function, on every path of the gate. The outcome comes from a
 # closed list. The line never holds an argument, a result, a header or a URL path.
+# Task 7411: ``stopped`` is a call that the end of the run cut off: a Stop, or a fault
+# of a sibling call. The server can have done the work, and nobody saw the answer.
 MCP_CALL_OUTCOMES = ("ok", "error", "timeout", "refused",
-                     "card_approved", "card_denied", "card_refused")
+                     "card_approved", "card_denied", "card_refused", "stopped")
 # Surfaces that count as the chat. Any other run (a poll, a job) logs source=job,
 # so a background poll never adds to the chat-use count. The value comes from the
 # run's own log context, never from request input. Unknown fails to "job".
@@ -4548,7 +4607,7 @@ async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
             return
         outcome = str(rec.get("outcome") or "")
         failure = str(rec.get("failure") or rec.get("health") or "")
-        # A held chat, a spent budget and a stopped run call no server.
+        # A held chat and the limit of one answer call no server.
         if outcome in ("ok", "card_approved") and not failure and not rec.get("answered"):
             return
         parts = result if isinstance(result, list) else [result]
@@ -4562,6 +4621,12 @@ async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
     except Exception as exc:  # the class only
         _log.warning("connector_health.fault", op="count_connector_call",
                      error=type(exc).__name__)
+
+
+#: Task 7411: the answer of a call that the end of the run cut off. The run is
+#: over, so normally no model reads it.
+STOPPED_TEXT = ("The run ended before this call answered. The system can have done the work. "
+                "Read its current state before you call the tool again.")
 
 
 #: API-4: the kinds of a call that the gate logs. ``api`` is a call of an API
@@ -4651,13 +4716,29 @@ def _make_gate_class() -> type:
             return next((a for a in self.api_tools if a.function is function), None)
 
         async def process(self, context: Any, call_next: Callable[[], Any]) -> None:
-            """Gate one call, and log ONE ``mcp.call`` line for it (CSY-2, task 3401)."""
+            """Gate one call, and log ONE ``mcp.call`` line for it (CSY-2, task 3401).
+
+            Task 7411: :meth:`_gate` sets ``ok`` or ``card_approved`` BEFORE the
+            remote call. So a cancel replaces that word: ``stopped`` for a Stop
+            of the run, and ``error`` for a cancel from inside the server
+            (:func:`_is_stop`). Any other outcome stays. A cancel that came ONLY
+            from the close of the tools answers with text and does not go up
+            (:func:`_stop_open_calls`). Every other cancel goes up."""
             rec: dict[str, Any] = {}
             started = time.monotonic()
+            before = _cancel_count()
             try:
                 await self._gate(context, call_next, rec)
-            except asyncio.CancelledError:
-                raise
+            except asyncio.CancelledError as exc:
+                if rec.get("outcome") in ("ok", "card_approved"):
+                    if _is_stop(exc, before):
+                        rec["outcome"] = "stopped"
+                    else:
+                        rec["outcome"] = "error"
+                current = asyncio.current_task()
+                if not rec.get("closed") or current is None or current.uncancel() > before:
+                    raise
+                context.result = STOPPED_TEXT
             except TimeoutError:
                 rec["outcome"] = "timeout"
                 raise

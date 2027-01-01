@@ -152,6 +152,7 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
+from acb_common.studio_search_text import opted_in
 from acb_common.studio_sensitive_rules import SENSITIVE_EXAMPLE, SENSITIVE_RULES
 from acb_common.studio_sensitivity import (
     EVERY,
@@ -608,6 +609,14 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
         skill_line,
         _line("Connections", conn_names),
     ])
+
+
+def sent_lines(manifest: Any) -> list[str]:
+    """BRAIN-10h. One line for each object whose text goes to the vendor of the embeddings with *manifest*, for
+    each card that a member approves. It names EVERY field and never counts one, because this text leaves the
+    company. Each name is inside « »."""
+    return [_sent_line(", ".join(_name(k, True) for k in keys), _name(obj, True))
+            for obj, keys in opted_in(manifest).items() if keys]
 
 
 # ── The draft (pure) ────────────────────────────────────────────────────────
@@ -1234,6 +1243,8 @@ def plan_card_text(manifest: Any, held: bool = False,
     note = added_actions_line(added or [], skipped)
     changed = [f"- «{line}»" for line in since]
     return "\n".join([
+        # BRAIN-10h: first, so the clip never reaches them. With *first* the publish card names this text.
+        *([] if first else sent_lines(manifest)),
         outline_text(manifest, fence=True, levels=levels),
         *(f"{_name(name, True)}: {NO_ROLE_LOSES}." for name in closes),
         f"Parts: {parts_count(manifest)}",
@@ -1249,6 +1260,18 @@ def plan_card_text(manifest: Any, held: bool = False,
         else _in_words(PLAN_APPROVE_HELD) if held
         else PLAN_APPROVE_SHARED if shared else PLAN_APPROVE_CLEAR,
     ])
+
+
+def _plan_unfit(doc: Any, context: str, files: list[str], pid: str | None, first: bool) -> dict[str, Any] | None:
+    """The refusal of a plan card that the channel cuts, or None. A cut could hide a code file (G16b decision B).
+    With lines of text that leaves the company (BRAIN-10h), it could hide them, or the consent lines after them.
+    The files are the cause when the card is too long without those lines too."""
+    if len(context) <= CARD_CLIP:
+        return None
+    sent = "" if first else "\n".join(sent_lines(doc))
+    if files and (not sent or len(context) - len(sent) - 1 > CARD_CLIP):
+        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
+    return _refusal(_PLAN_SENT_WONT_FIT, package_id=pid) if sent else None
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
@@ -1320,9 +1343,9 @@ async def studio_plan(manifest: dict[str, Any],
     context = plan_card_text(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                              audience=audience, files=lines, first=first, since=card.since,
                              levels=levels, closes=closes, shared=shared)
-    if lines and len(context) > CARD_CLIP:
-        # G16b decision B: a card that the channel cuts could hide a file.
-        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
+    unfit = _plan_unfit(doc, context, lines, pid, first)
+    if unfit is not None:
+        return unfit
     from acb_skills import ask_tools, stored_call, whatsapp_acts
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -2137,17 +2160,20 @@ class _Reply:
 
 
 async def _send(method: str, path: str, body: Any, act: str = "", miss: str = "",
-                timeout: float = 15.0, *, via: str = "") -> _Reply:
+                timeout: float = 15.0, *, via: str = "", if_match: str = "") -> _Reply:
     """One request as the member. *act* names a write (save, publish, resume
     or pause), and a read gives none. Raise :class:`_Refused` with a sentence
     when the member is missing or the network fails. *miss* is that sentence
     for a package route (STU-G1c), and a skill route gives none. *timeout* is the
     client limit in seconds. *via* is the ``X-Actor-Via`` stamp, or "" for no
     header. A write of a draft sends :data:`ACTOR_VIA`, so the save history
-    names Mira as the author (G17)."""
+    names Mira as the author (G17). *if_match* is the time of the read that a write
+    edits (J7-CHAT), or "" for no header."""
     headers = _headers()
     if via:
         headers["X-Actor-Via"] = via
+    if if_match:
+        headers["If-Match"] = if_match
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
@@ -4057,6 +4083,8 @@ _PLAN_OTHER_APP = ("The package_id names a package with another manifest id. No 
 _PLAN_FILES_WONT_FIT = (f"The code files of this draft do not fit on one plan card (at most "
                         f"{MAX_PLAN_FILE_ROWS} files), so no card was shown and nothing was "
                         "approved. Remove files or shorten their paths, then plan again.")
+_PLAN_SENT_WONT_FIT = ("The fields whose text goes to an outside AI service do not fit on one plan card, so no "
+                       "card was shown. Remove `search` from some objects, or publish in the Studio editor.")
 _PLAN_NOT_WITHDRAWN = ("An earlier approval of this app could not be withdrawn, and it can last "
                        "2 hours. Do not publish this app until the member approves a new plan "
                        "card.")
@@ -5239,11 +5267,12 @@ def _hash_line(digest: str) -> str:
 def _package_rows(manifest: dict[str, Any], digest: str,
                   head: list[tuple[str, str]] | None = None,
                   levels: Levels | None = None) -> list[tuple[str, str]]:
-    """The rows of a package card: *head*, the outline (each name inside « »),
+    """The rows of a package card: *head*, the text that leaves the company (:func:`sent_lines`), the outline (each name inside « »),
     the count of parts, the size and the hash. Each row is short, so nothing
     cuts it. The hash binds the summary to the exact manifest."""
     return [
         *(head or []),
+        *(("sent", _visible(line)) for line in sent_lines(manifest)),
         *(("outline", line) for line in _outline_of(manifest, levels).splitlines()),
         ("parts", f"Parts: {parts_count(manifest)}"),
         ("structure", structure_line(manifest)),
@@ -9356,6 +9385,8 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
         detail = f"Version {version}. The organization cannot install it, and it stays rejected."
         # Each row is short and capped, so the card fits for any manifest (about
         # 3,100 of 4,000 characters at the caps). A reject is never refused for room.
+        # It sends no text out, so it has no BRAIN-10h lines: their number has no cap.
+        card = [row for row in card if row[0] != "sent"]
         context = await _card(note, card, _APV_WONT_FIT.format(act=act))
     decision = await _decide(title, detail, context)
     if decision != "approved":

@@ -214,6 +214,11 @@ def test_every_status_write_of_removed_forgets_the_profile() -> None:
 
     src = Path(members.__file__).read_text(encoding="utf-8-sig")
     assert src.count("await forget_member_profile(db,") == 2
+    # Task 7415: the same doors unlink the phone of the member.
+    tree = ast.parse(src)
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef) and _calls(fn, "forget_member_profile"):
+            assert _calls(fn, "unlink_whatsapp"), f"{fn.name} keeps the phone linked"
 
 
 #: The one reader of the whole settings row. Its model is the filter, and

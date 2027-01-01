@@ -1018,6 +1018,19 @@ class _FakeDB:
             self.importer_clears.append((s, str(p.get("email") or "")))
             return _Rows([], rowcount=0)
 
+        # Task 7415: a removal unlinks the phone of the member. What the
+        # statement does to real rows is proven on a real Postgres in
+        # `test_member_remove_whatsapp_r8.py` (R8).
+        if ("pg_advisory_xact_lock(hashtextextended('wac_link_code:'" in s
+                or "pg_advisory_xact_lock(hashtextextended('fo77:'" in s
+                or s.startswith("SELECT id FROM whatsapp_member_links")
+                or s.startswith("SELECT 1 FROM whatsapp_member_links")
+                or s.startswith("SELECT DISTINCT m.lid FROM team_chat_member_matches")
+                or s.startswith("UPDATE team_channel_participants g SET guest_at = NULL")):
+            return _Rows([])
+        if s.startswith("UPDATE whatsapp_member_links SET status = 'revoked'"):
+            return _Rows([], rowcount=0)
+
         # H-375: a removal cancels the member's queued sends, and a purge
         # deletes them. What the statements do to real rows is proven on a
         # real Postgres in `test_email_send_later.py` (R8).
