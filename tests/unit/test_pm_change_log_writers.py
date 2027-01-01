@@ -143,6 +143,7 @@ KNOWN: dict[str, set[str]] = {
     "scripts/aroh/sql_test.sh": {"session_replication_role"},
     "apps/services/gateway/gateway/routes/admin/members.py": {"pm_change_log"},
     "scripts/pm_change_log.py": {"pm_change_log", "app.change_log_all"},
+    "apps/services/gateway/gateway/change_log_prune.py": {"pm_change_log", "app.change_log_all"},
 }
 _WORDS: dict[str, re.Pattern[str]] = {
     "DISABLE TRIGGER": re.compile(r"\bDISABLE\s+TRIGGER\b", re.I),
