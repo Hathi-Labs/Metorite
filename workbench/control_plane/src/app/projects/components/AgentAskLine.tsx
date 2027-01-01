@@ -21,7 +21,7 @@
  */
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -71,6 +71,8 @@ interface Props {
   initialText?: string;
   /** Open the box at once, for "Ask for a change" and "Try again". */
   startOpen?: boolean;
+  /** READY-4: the line is the box of "Ask for a change". It needs words, and the host closes it. */
+  change?: { onText: (text: string) => void; onClose: () => void } | null;
   /** Open the list of machines at once, for "Change". */
   startPicking?: boolean;
   /** FORGE-READY: the computers of the ready mode. Null or absent: the mode is off. */
@@ -109,6 +111,7 @@ export function AgentAskLine({
   onHandoff,
   initialText = "",
   startOpen = false,
+  change = null,
   startPicking = false,
   ready = null,
   onRefused,
@@ -126,6 +129,17 @@ export function AgentAskLine({
   const line = useRef<HTMLDivElement | null>(null);
   /** The key of the last start that did not finish, for a retry of the same words. */
   const attempt = useRef<{ sig: string; key: string } | null>(refused?.attempt ?? null);
+
+  // The button of the finished card is gone now, so the cursor goes to the box.
+  const forChange = change !== null;
+  useEffect(() => {
+    if (forChange) box.current?.focus();
+  }, [forChange]);
+
+  function write(words: string) {
+    setText(words);
+    change?.onText(words);
+  }
 
   const notReady = ready?.notReady ?? [];
   /** FORGE-READY: no place takes a start now, and the block says why. */
@@ -150,7 +164,7 @@ export function AgentAskLine({
   const waits = waitsForMember(place);
 
   async function start(place: PickPlace) {
-    if (busy) return;
+    if (busy || (change && !text.trim())) return;
     setBusy(true);
     setError(null);
     if (isCloudPlace(place)) {
@@ -167,7 +181,7 @@ export function AgentAskLine({
       const result = await agentRunsApi.start(taskId, askLineBody(place.id, body, attempt.current.key));
       attempt.current = null;
       writeLastPlace(email, projectId, place.id);
-      setText("");
+      write("");
       onStarted(result);
     } catch (err) {
       setError(startFailure(...failureOf(err)));
@@ -219,9 +233,16 @@ export function AgentAskLine({
           <Textarea
             ref={box}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => write(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || !place) return;
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape" && change) {
+                e.preventDefault();
+                e.stopPropagation();
+                change.onClose();
+                return;
+              }
+              if (!place) return;
               // Enter starts the agent, Shift+Enter makes a new line.
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -235,17 +256,17 @@ export function AgentAskLine({
                 requestAnimationFrame(() => line.current?.querySelector("button")?.focus());
               }
             }}
-            aria-label={BLOCK_COPY.boxLabel}
+            aria-label={change ? BLOCK_COPY.changeBoxLabel : BLOCK_COPY.boxLabel}
             aria-keyshortcuts="Enter Escape"
-            placeholder={BLOCK_COPY.boxPlaceholder}
+            placeholder={change ? BLOCK_COPY.changePlaceholder : BLOCK_COPY.boxPlaceholder}
             rows={3}
             inputSize="sm"
             maxLength={MAX_INSTRUCTION}
             disabled={busy}
           />
           {place ? (
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Starters">
-              {STARTERS.map((chip) => (
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={change ? "Start" : "Starters"}>
+              {(change ? [] : STARTERS).map((chip) => (
                 <Button
                   key={chip.id}
                   variant="secondary"
@@ -266,6 +287,7 @@ export function AgentAskLine({
                 icon={waits ? "Send" : "Play"}
                 data-agent-start=""
                 loading={busy}
+                disabled={change !== null && !text.trim()}
                 onClick={() => void start(place)}
               >
                 {waits ? BLOCK_COPY.sendRequest : BLOCK_COPY.startOn(place.name)}
