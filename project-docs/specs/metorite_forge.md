@@ -3185,10 +3185,10 @@ A session of another CLI has no link today. Its results still come to the card, 
 - **A line over 256 KB is cut before it is read.** So its text does not show, and its step does not count.
 
 **H. The transcript of `claude --bg` (SRV-5c).**
-- **The file.** Foreman takes `linkScanPath` of the state file. Its real path must be a regular file inside the real `projects` folder of Claude Code. Its name must be `<sessionId>.jsonl`. The first good path counts. When the path or the session changes later, the log ends.
-- **The lines.** A line counts only with `type` `assistant` or `user`, `isSidechain` false, the same `sessionId`, and no `isMeta` or `isApiErrorMessage`. Its `timestamp` is not before the start of the turn. From there, the rules of A and B hold. `-p` and `--bg` share one function for the content blocks.
-- **The end.** The cut is the time of the state file at the first look that says `done`, `failed` or `stopped`, plus 1 second. No line after the cut counts. When the state goes back to `working`, the cut goes away. When Foreman ends a turn itself, the cut is that moment. After the end, Foreman reads the file one last time and then never again.
-- **Reading.** Foreman reads only new bytes, 1 MB at most in each look, and 8 MB at the end. It keeps an unfinished last line for the next look. It drops a line over 256 KB. A file that gets shorter ends the log.
+- **The file.** Foreman takes `linkScanPath` of the state file. Its real path must be a regular file inside the real `projects` folder of Claude Code. Its name must be `<sessionId>.jsonl`. The first session id counts, also before there is a good path. Then the first good path counts. When the session or that path changes later, the log ends.
+- **The lines.** A line counts only with `type` `assistant` or `user`, `isSidechain` false, the same `sessionId`, and no `isMeta`, `isApiErrorMessage` or `agentId`. Its `timestamp` is not before the start of the turn. From there, the rules of A and B hold. `-p` and `--bg` share one function for the content blocks.
+- **The end.** The cut is the time of the state file at the first look that says `done`, `failed` or `stopped`, plus 1 second. No line after the cut counts. When the state goes back to `working`, the cut goes away. It also goes away when the agent wrote no line and no answer before it, because a session that only starts can say `done`. When Foreman ends a turn itself, the cut is that moment. After the end, Foreman reads the file one last time and then never again.
+- **Reading.** Foreman reads only new bytes, 1 MB at most in each look, and the newest 8 MB at the end. It keeps an unfinished last line for the next look. It drops a line over 256 KB. A file that gets shorter ends the log.
 - **The yes.** Foreman moves its place also while the log is off. So a later yes never sends older lines.
 - **No steps.** When no `said` line came from a transcript, the log holds the final answer as one line. Foreman masks the WHOLE answer first, and never its last 4,000 characters. An answer over 64 KB is dropped.
 - **No harm.** An error here never changes the state, the end or the time of a job.
@@ -3210,9 +3210,10 @@ A session of another CLI has no link today. Its results still come to the card, 
 
 **What the build of SRV-5c settled.**
 - **The measured transcript.** In one real transcript of `--bg`, no line has `parent_tool_use_id`. Each `assistant` and `user` line has `isSidechain: false`, a `timestamp` and the `sessionId`. When the key is there and holds an id, the line goes away too.
-- **The yes, exactly.** A look can read a line that is older than the yes. So Foreman drops each line, and the final answer, from before the moment when it saw the new yes.
-- **The final answer.** It goes only when the turn ended well. The state file can also hold an error of the API as its answer. So no answer goes after such an error in the transcript, or when the answer starts with "API Error:". With no transcript, Foreman can know an error only by that start.
-- **The last read.** It comes after the job has its end, so it cannot move that end.
+- **The yes, exactly.** A look can read a line that is older than the yes. So Foreman drops each line, and the final answer, from before the moment when it saw the new yes. While it sees no yes, it gives the collector nothing.
+- **The final answer.** It goes only when the turn ended well. The state file can also hold an error of the API as its answer. So no answer goes after such an error in the transcript, also when that line comes after the cut, or when the answer starts with "API Error:". With no transcript, Foreman can know an error only by that start.
+- **The last read.** It comes after the job has its end, so it cannot move that end. When more than 8 MB waits then, the log loses the older part, and the card shows no mark for it.
+- **A short `done` at the start.** Foreman sees that in the transcript. With no good path, or with an answer in the state file, the first `done` stays the end.
 - **Not proven: the order at the end.** On 2027-01-01 no finished session with a transcript was on the PC. One waiting session had its last answer 0.1 seconds before the time in its state file. If a last answer comes later than the cut, the log does not hold it.
 - **The fixture** is built by hand, from the keys and the order of that transcript. It holds no text of a session.
 
@@ -3268,6 +3269,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. A review of SRV-5c changed five rules of §23.5 H: the yes, the first session, the error after the cut, the last 8 MB and a short `done` at the start.
 - 2027-01-01. SRV-5c is built (task 7395): the transcript of `claude --bg`, in the new part H of §23.5. The fixture is built by hand, and the order of the last answer and the cut is not proven on a finished session.
 - 2027-01-01. A review of SRV-5b changed the mask of a path, the error of the API and the yes after a disconnect (§23.5 G).
 - 2027-01-01. SRV-5b is built (task 7394). §23.5 holds what the build settled.

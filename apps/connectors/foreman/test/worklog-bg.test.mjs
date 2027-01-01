@@ -101,7 +101,7 @@ unit('an old line, a sub-agent line, another session and a line with no good mar
   const t = START + 1000;
   const bad = [
     says('LEAK', START - 1), says('LEAK', t, { isSidechain: true }), says('LEAK', t, { isSidechain: undefined }), says('LEAK', t, { isSidechain: 'false' }),
-    says('LEAK', t, { sessionId: 'other' }), says('LEAK', t, { sessionId: undefined }), says('LEAK', t, { isMeta: true }), says('LEAK', t, { timestamp: undefined }),
+    says('LEAK', t, { sessionId: 'other' }), says('LEAK', t, { sessionId: undefined }), says('LEAK', t, { isMeta: true }), says('LEAK', t, { agentId: 'agent_01' }), says('LEAK', t, { timestamp: undefined }),
     says('LEAK', t, { timestamp: t }), says('LEAK', t, { timestamp: 'soon' }), says('LEAK', t, { parent_tool_use_id: 'tool_01' }), says('LEAK', t, { type: 'api-request-blob' }),
     says('LEAK', t, { type: 'user' }), says('LEAK', t, { isApiErrorMessage: true }), says('LEAK', t, { error: 'x' }), says('LEAK', t, { message: { model: '<synthetic>', content: [{ type: 'text', text: 'LEAK' }] } }),
     says('LEAK', t, { message: { content: 'LEAK' } }), 'LEAK no JSON', '"LEAK"', 'null', '[]', '',
@@ -207,7 +207,20 @@ unit('a look reads 1 MB at most, and the last read 8 MB at most', (b) => {
   b.add(...Array.from({ length: 60 }, () => says('n', START + 1000, pad)));
   b.look(); assert.equal(b.raw.length, Math.floor(READ.LOOK / size));
   b.look(); assert.equal(b.raw.length, Math.floor((2 * READ.LOOK) / size));
-  b.done(); assert.equal(b.raw.length, Math.floor((2 * READ.LOOK + READ.END) / size));
+  // The last read takes the end of the file, so the last words are there. What is between is lost.
+  b.add(says('The last words.', START + 4000)); b.done();
+  assert.equal(b.raw.length, Math.floor((2 * READ.LOOK) / size) + Math.floor(READ.END / size) + 1);
+  assert.equal(b.raw.at(-1).said[0], 'The last words.');
+});
+
+unit('the last read starts in a line: the rest of that line is no line', (b) => {
+  b.yes(); b.open(); b.clock = START + 5000;
+  const fake = says('LEAK', START + 1000); const end = `${says('The last words.', START + 4000)}\n`;
+  const fill = `${'x'.repeat(200 * 1024)}\n`.repeat(50);
+  const rest = `${fake}\n${fill.slice(0, READ.END - fake.length - 1 - end.length - 1)}\n${end}`;
+  assert.equal(rest.length, READ.END);
+  fs.writeFileSync(b.file, `${'y'.repeat(1000)}${rest}`);
+  b.done(); assert.deepEqual(b.said(), ['The last words.']);
 });
 
 unit('another path or another session later ends the log', async (b) => {
@@ -218,6 +231,36 @@ unit('another path or another session later ends the log', async (b) => {
     fs.writeFileSync(other, `${says('LEAK', START + 1500)}\n`.repeat(9)); change(); b.add(says('LEAK', START + 2000)); b.look();
     Object.assign(b, { given: b.file, session: SESSION, answer: 'LEAK-answer' }); b.add(says('LEAK', START + 2000)); b.look(); b.done();
     assert.equal(b.raw.length, 1);
+  }
+});
+
+unit('another session ends the log also before the first good path', (b) => {
+  const B = '00000000-0000-4000-8000-0000000000bb'; const other = path.join(path.dirname(b.file), `${B}.jsonl`);
+  for (const [first, second] of [[null, other], [null, null], [other, other]]) {
+    Object.assign(b, { given: first, session: SESSION, raw: [], answer: '', clock: START + 1000 }); b.yes(); b.open(); b.look();
+    fs.writeFileSync(other, `${says('LEAK', START + 1500, { sessionId: B })}\n`);
+    Object.assign(b, { given: second, session: B, answer: 'LEAK-answer' }); b.clock = START + 2000; b.look(); b.done();
+    assert.deepEqual(b.raw, [], `${first} ${second}`);
+  }
+  // The control: a session with no id yet gets its first one.
+  Object.assign(b, { given: null, session: null, raw: [], answer: '', clock: START + 1000 }); b.open(); b.look();
+  b.add(says('One.', START + 1500)); Object.assign(b, { given: b.file, session: SESSION }); b.clock = START + 2000; b.done();
+  assert.deepEqual(b.raw.flatMap((e) => e.said), ['One.']);
+});
+
+unit('a short done at the start does not end the log, and a real one stays the end', (b) => {
+  const early = (/** @type {string} */ next) => {
+    Object.assign(b, { raw: [], answer: '', clock: START + 1000 }); fs.rmSync(b.file, { force: true }); b.yes(); b.open();
+    b.add(says('the prompt', START + 100, { type: 'user' })); b.look('done');
+    b.add(says('The work.', START + 5000)); b.answer = 'The work.'; b.clock = START + 6000; b.look(next); b.clock += 1000; b.t.end(true);
+    return b.raw.flatMap((e) => e.said ?? []);
+  };
+  assert.deepEqual(early('done'), ['The work.']); assert.deepEqual(early('blocked'), ['The work.']);
+  // All lines came before the first look, so no read saw them yet. A person then writes.
+  for (const next of ['done', 'blocked']) {
+    Object.assign(b, { raw: [], answer: '', clock: START + 1000 }); fs.rmSync(b.file); b.yes(); b.open();
+    b.add(says('The work.', START + 900)); b.look('done'); b.add(says('LEAK-person', START + 5000)); b.clock = START + 6000; b.look(next); b.t.end(true);
+    assert.deepEqual(b.raw.flatMap((e) => e.said ?? []), ['The work.'], next);
   }
 });
 
@@ -247,6 +290,17 @@ unit('a yes after the last words sends nothing, also not the final answer', (b) 
   assert.deepEqual(b.lines(), []);
 });
 
+unit('a yes that comes between the two reads of one line lets no older line out', (b) => {
+  const c = newCollector({ dir: jobDir('0a1b2c3d'), log: { start: crypto.randomUUID(), org: A, seat: 'seat' }, env: {}, folder: b.root, now: () => b.clock, mono: () => b.clock, stamp: () => 'seat' });
+  const run = (/** @type {string|null} */ given) => {
+    const t = newTranscript({ since: START, take: (ev) => { b.yes(); c.take(ev.said, ev.steps); }, now: () => b.clock, yes: () => null });
+    const st = { state: 'working', changedAt: START + 2000, sessionId: SESSION, transcript: given, answer: 'LEAK-answer', result: '', link: null };
+    b.clock = START + 2000; t.look(st); t.look({ ...st, state: 'done' }); t.end(true); c.end();
+  };
+  b.add(says('LEAK-line', START + 1000)); run(b.file); run(null);
+  assert.deepEqual(b.lines(), []);
+});
+
 unit('the same with no transcript: an answer from before the yes stays here', (b) => {
   b.given = null; b.open(); b.answer = 'LEAK-answer'; b.clock = START + 3000; b.look('done'); b.clock += 1000; b.yes(); b.look('done', START + 3000); b.t.end(true);
   assert.deepEqual(b.lines(), []);
@@ -267,6 +321,7 @@ unit('the final answer goes only when the turn ended well and the transcript hel
   assert.deepEqual(run({ lines: [says('LEAK-old', START - 1), says('LEAK', START + 2000, { type: 'system', error: 'x' })] }), ['The answer.']);
   // The state file also holds the error of the API as the answer. It can name an organization.
   assert.deepEqual(run({ lines: [says('API Error: LEAK', START + 2000, { isApiErrorMessage: true })], answer: 'LEAK' }), []);
+  assert.deepEqual(run({ lines: [says('API Error: LEAK', START + 20000, { isApiErrorMessage: true })], answer: 'LEAK' }), [], 'also when its line comes after the cut');
   assert.deepEqual(run({ lines: ['{}'], answer: 'API Error: 403 LEAK' }), []);
   assert.deepEqual(run({ lines: [says('A text.', START + 2000)], answer: 'LEAK' }), ['A text.']);
 });
@@ -340,7 +395,8 @@ const real = (name, body) => test(name, { timeout: 120000 }, () => bench(async (
   try { await body(r); } finally { if (child && child.exitCode === null) { child.kill(); await r.ended; } }
 }));
 
-real('a job of the background start sends its lines, and a line of a person after the turn stays here', async (r) => {
+real('a job of the background start sends its lines, and a line of a person before or after the turn stays here', async (r) => {
+  r.add(says('LEAK-old', Date.now() - 1));
   await r.begin(); await until(() => r.job().bgId);
   r.add(says('The first words.', Date.now())); await until(() => r.said().includes('The first words.'));
   r.add(says(`The last words, with correct-horse-battery in ${path.join(r.root, 'work', 'a.ts')} here.`, Date.now()));
@@ -381,8 +437,8 @@ real('a log that cannot be written or read changes nothing of the job', async (r
   assert.deepEqual([r.job().status, r.result().text, r.said()], ['done', 'The result.', []]);
 });
 
-real('a job with no order, and a later turn, have no log', async (r) => {
-  await r.begin({ log: undefined }); await until(() => r.job().bgId); r.add(says('LEAK', Date.now())); await sleep(500); r.sess({ state: 'done', output: { result: 'LEAK' } }); await r.ended;
+for (const [what, more] of /** @type {[string,any][]} */ ([['a job with no order', { log: undefined }], ['a later turn of an order job', { turn: 2 }]])) real(`${what} has no log`, async (r) => {
+  await r.begin(more); await until(() => r.job().bgId); r.add(says('LEAK', Date.now())); await sleep(500); r.sess({ state: 'done', output: { result: 'LEAK' } }); await r.ended;
   assert.equal(r.job().status, 'done'); assert.equal(fs.existsSync(path.join(r.dir, 'worklog')), false);
 });
 

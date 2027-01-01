@@ -64,6 +64,10 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
   /** True after something that this file cannot follow. Nothing more leaves then. */
   let lost = false;
   let over = false;
+  /** True when the agent wrote a line of this turn. */
+  let spoke = false;
+  /** True while `early` only looks. */
+  let peeking = false;
   let at = 0;
   /** An unfinished last line. */
   let part = NONE;
@@ -81,18 +85,21 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
   let answer = '';
   let answerAt = 0;
 
-  /** The moment of the yes that holds now, or the start of the turn. */
-  const allowed = () => { const y = yes(); if (y !== saved) { saved = y; from = now(); } return from; };
+  /** The moment of the yes that holds now, or the start of the turn. With no yes, nothing may leave: the collector reads the yes again, and it can find a new one. */
+  const allowed = () => { const y = yes(); if (y !== saved) { saved = y; from = now(); } return saved === null ? Infinity : from; };
 
   /** @param {Buffer} raw */
   function onLine(raw) {
     let o;
     try { o = JSON.parse(raw.toString('utf8')); } catch { return; }
-    if (!o || (o.type !== 'assistant' && o.type !== 'user') || o.isSidechain !== false || o.sessionId !== file?.session || o.isMeta) return;
+    if (!o || (o.type !== 'assistant' && o.type !== 'user') || o.isSidechain !== false || o.sessionId !== file?.session || o.isMeta || o.agentId !== undefined) return;
     if (o.parent_tool_use_id !== undefined && o.parent_tool_use_id !== null) return; // the mark of a sub-agent in the stream of `-p`
     const t = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN;
-    if (!(t >= since && t <= cut)) return;
-    if (isApiError(o)) { failed = true; return; }
+    if (!(t >= since)) return;
+    if (t <= cut && o.type === 'assistant') spoke = true;
+    if (peeking) return;
+    if (isApiError(o)) { failed = true; return; } // also after the cut: the state file can have that error already
+    if (t > cut) return;
     const ev = contentOf(o);
     if (ev.said?.some((s) => s.trim())) told = true;
     if (t >= allowed() && (ev.said || ev.steps)) take(ev);
@@ -114,8 +121,8 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
     const real = file || !seen ? null : transcriptPath(seen.transcript, seen.sessionId);
     if (real && seen) file = { given: seen.transcript, session: seen.sessionId, real, ino: null };
   }
-  /** Read what is new, `max` bytes at most. @param {number} max */
-  function read(max) {
+  /** Read what is new, `max` bytes at most. The last read takes the newest ones. @param {number} max @param {boolean} [last] */
+  function read(max, last = false) {
     if (!file) return;
     const real = transcriptPath(file.given, file.session);
     if (!real) return; // the next look tries again
@@ -125,12 +132,21 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
       const s = fs.fstatSync(fd);
       if (!s.isFile() || s.size < at || (file.ino !== null && s.ino !== file.ino)) { lost = true; return; } // shorter, or another file
       file.ino = s.ino;
+      if (last && s.size - at > max) { at = s.size - max; part = NONE; dropping = true; } // the last words count more
       const buf = Buffer.alloc(Math.min(max, s.size - at));
       let n = 0;
       for (let got; n < buf.length && (got = fs.readSync(fd, buf, n, buf.length - n, at + n)) > 0;) n += got;
       at += n;
       onBytes(buf.subarray(0, n));
+      return at === s.size && !part.length && !dropping;
     } finally { fs.closeSync(fd); }
+  }
+  /** True when the state said "over" before the agent did anything: a session that only starts can do that for a moment. In doubt it is false, and the cut stays. */
+  function early() {
+    if (spoke || answer || !file) return false;
+    const kept = { at, part, dropping };
+    peeking = true;
+    try { return read(READ.LOOK) === true && !spoke; } catch { return false; } finally { peeking = false; ({ at, part, dropping } = kept); }
   }
 
   return {
@@ -138,11 +154,12 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
     look(st) {
       if (over || lost) return;
       if (file && (st.transcript !== file.given || st.sessionId !== file.session)) { lost = true; return; }
+      if (seen?.sessionId && st.sessionId !== seen.sessionId) { lost = true; return; } // the first session is the one of the job
       seen = { transcript: st.transcript, sessionId: st.sessionId };
       find();
       const changed = st.changedAt ?? now();
-      if (st.state === 'working') cut = Infinity;
-      else if (OVER.has(st.state)) cut = Math.min(cut, changed + AFTER_MS);
+      if (st.state === 'working' || (cut !== Infinity && early())) cut = Infinity;
+      if (OVER.has(st.state)) cut = Math.min(cut, changed + AFTER_MS);
       allowed();
       if (st.answer !== answer && changed <= cut) { answer = st.answer; answerAt = changed; }
       if (cut === Infinity) read(READ.LOOK); // with a cut, the lines wait: the session can go back to work
@@ -155,7 +172,7 @@ export function newTranscript({ since, take, now = Date.now, yes = yesText }) {
       over = true;
       cut = Math.min(cut, now());
       if (!lost) {
-        try { find(); read(READ.END); } catch { /* the answer can still go */ }
+        try { find(); read(READ.END, true); } catch { /* the answer can still go */ }
         if (part.length && !lost) { try { onLine(part); } catch { /* an unfinished line */ } }
       }
       if (answered && !lost && !told && !failed && answer.trim() && !/^\s*API Error:/.test(answer) && answerAt >= allowed()) take({ said: [answer] });
