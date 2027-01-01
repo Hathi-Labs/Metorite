@@ -493,7 +493,7 @@ async def test_the_groups_need_a_connected_number(wa) -> None:
 
 
 @_DB_GATE
-async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
+async def test_a_link_needs_a_reader_and_the_notice(wa, monkeypatch) -> None:
     wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
     cases = {
         "no_readers": _link_body(readers=()),
@@ -510,9 +510,16 @@ async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
     assert r.status_code == 200, r.text
     assert r.json()["chat"]["title"] == TITLE and r.json()["joined"] is False
     assert _count(wa, "team_chat_wa_links") == 1
-    groups = (await _get(wa, "admin", "/groups")).json()["groups"]
-    assert groups == [{"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
-                       "file_channel_id": None, "kept_channel_id": None}]
+    row = {"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
+           "file_channel_id": None, "kept_channel_id": None}
+    # Off TEAM_CHATS_FILES_ORGS, the answer is the one of before FILES-6b.
+    assert (await _get(wa, "admin", "/groups")).json() == {"groups": [row]}
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", wa.a, raising=False)
+    assert (await _get(wa, "admin", "/groups")).json() == {"groups": [row], "files_on": True}
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", wa.b, raising=False)
+    assert (await _get(wa, "admin", "/groups")).json() == {"groups": [row]}
     again = await _post(wa, "admin", "/link", _link_body())
     assert (again.status_code, _code(again)) == (409, "linked")
     audit = [e for e in wa.audit if e.action == "org.team_chat_linked"]

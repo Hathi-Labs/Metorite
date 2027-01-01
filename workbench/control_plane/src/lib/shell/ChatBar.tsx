@@ -491,7 +491,7 @@ export function AskField({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 fieldRef.current?.blur();
-                toChat(() => openAssistant({ text: s }));
+                toChat(() => openAssistant({ text: s, example: true }));
               }}
               className="cc-link rounded-full border border-border bg-card px-3 py-1 text-xs text-foreground hover:bg-secondary glass:border-transparent glass:glass-chrome glass:text-footnote"
             >

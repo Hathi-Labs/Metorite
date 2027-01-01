@@ -959,7 +959,9 @@ def test_agent_flags_prints_names_and_states_only(agent) -> None:
         "AROH-FLAGS-SUMMARY flags=7 on=5 rc=0",
         "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED off",
         "CUSTOMER_CONSOLE_PROMPT_CACHE on",
+        "CUSTOMER_CONSOLE_BILL_CUT_ANSWERS off",
         "CUSTOMER_CONSOLE_SPEND_GATE off",
+        "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT off",
         "OPERATOR_CLEAN_START on",
         "OPERATOR_CUSTOMER_SCOPE report",
         "OPERATOR_SUPER_ADMIN off",
@@ -967,7 +969,7 @@ def test_agent_flags_prints_names_and_states_only(agent) -> None:
         "OPERATOR_IDENTITY_ENABLED on",
         "OPERATOR_PASSPHRASE_FALLBACK off",
         "OPERATOR_PROVISION_BOTH_PLANES off",
-        "AROH-CONSOLE-FLAGS-SUMMARY settings=10 on=4 rc=0",
+        "AROH-CONSOLE-FLAGS-SUMMARY settings=12 on=4 rc=0",
         "AROH-OPS-END rc=0",
     ]
     out = "\n".join((tmp / f).read_text(encoding="utf-8") for f in ("serial.log", "serial2.log")) + "\n".join(md.puts)

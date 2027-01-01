@@ -74,6 +74,7 @@ from gateway.routes.email.automation import drafting
 from sqlalchemy import text
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._attachment_provider import put_saver
 from tests.unit._draft_send_lock import draft_lock_answer
 
 # ``gmail``, ``outlook``, ``promoted``, ``app_engine`` and ``fake`` are
@@ -463,6 +464,7 @@ def held(monkeypatch):
     monkeypatch.setattr(drafting, "_assert_account_owner", owner)
     monkeypatch.setattr(hc, "_tenant_session", tenant)
     monkeypatch.setattr(core, "provider_session", provider_session)
+    put_saver(monkeypatch)
     monkeypatch.setattr(send_later, "schedule_draft", schedule)
     return world
 

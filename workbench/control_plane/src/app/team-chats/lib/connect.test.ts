@@ -24,6 +24,7 @@ import {
   NO_READER_LINE,
   POLL_MS,
   RISK_WORDS,
+  disconnectWords,
   TEAM_WORDS,
   entryLabel,
   entryShows,
@@ -43,9 +44,10 @@ import {
   stateTone,
   allReaders,
   stayingReaders,
+  unlinkWords,
   teamLine,
 } from "./connect";
-import { ERROR_CODES, errorWords } from "./words";
+import { COPIES_STAY, ERROR_CODES, errorWords, groupNotice } from "./words";
 
 const QR = "2@FAKE-NOT-A-REAL-CODE";
 const status = (over: Partial<WaStatus> = {}): WaStatus => ({
@@ -252,23 +254,54 @@ describe("the QR code stays in memory", () => {
   });
 });
 
+describe("what a Disconnect and an Unlink do to the files (team_chats.md §7.15.9)", () => {
+  it("off the flag, the words are the ones of before", () => {
+    expect(disconnectWords(false)).toBe(
+      "The number stops bringing in new messages. The messages that are here stay. You can connect again later.",
+    );
+    expect(unlinkWords(false)).toBe(
+      "Unlink stops new messages. The messages that are here stay until you remove the group.",
+    );
+  });
+
+  it("on the flag, they say what stays and what goes", () => {
+    expect(disconnectWords(true)).toBe(
+      "The number stops bringing in new messages. The messages that are here stay. " +
+        "The photos and files that the number brought in are deleted. The ones from an exported file stay. " +
+        "Copies of files that a person saved stay with that person. You can connect again later.",
+    );
+    expect(unlinkWords(true)).toBe(
+      "Unlink stops new messages. The messages that are here stay until you remove the group. " +
+        "The photos and files that the number brought to the group are deleted. The ones from an exported file stay. " +
+        "Copies of files that a person saved stay with that person.",
+    );
+    for (const words of [disconnectWords(true), unlinkWords(true)]) expect(words).toContain(COPIES_STAY);
+  });
+});
+
 describe("the pick form", () => {
   const admin = { email: "asha@x.test", name: "Asha Rao" };
   const rohan = { email: "rohan@x.test", name: "Rohan Mehta" };
   const neha = { email: "neha@x.test", name: "Neha Iyer" };
 
   it("shows no notice, and a short line, while no reader is picked", () => {
-    expect(pickNotice([], admin)).toBeNull();
+    expect(pickNotice([], admin, false)).toBeNull();
     expect(NO_READER_LINE).toMatch(/^Pick at least one reader first/);
   });
 
   it("fills the notice from the picked readers as they change", () => {
-    expect(pickNotice([rohan], admin)).toContain("These people can look it up: Rohan Mehta.");
-    const two = pickNotice([rohan, neha], admin) ?? "";
+    expect(pickNotice([rohan], admin, false)).toContain("These people can look it up: Rohan Mehta.");
+    const two = pickNotice([rohan, neha], admin, false) ?? "";
     expect(two).toContain("Rohan Mehta");
     expect(two).toContain("Neha Iyer");
     expect(two).toContain("Ask Asha Rao");
     expect(two).not.toMatch(/: \./);
+  });
+
+  it("is the notice of Add a group, on the flag of the files and off it", () => {
+    for (const on of [false, true]) expect(pickNotice([rohan, neha], admin, on)).toBe(groupNotice([rohan, neha], admin, on));
+    expect(pickNotice([rohan], admin, true)).toContain("We keep the messages, the photos and the files.");
+    expect(pickNotice([rohan], admin, false)).not.toContain("photos");
   });
 
   it("names the readers who stay, each person once", () => {
@@ -276,7 +309,7 @@ describe("the pick form", () => {
     const group = { id: "g", title: "t", size: 2, linked: false, file_channel_id: null, kept_channel_id: "c1" };
     const stay = stayingReaders(group, false, chats) ?? [];
     const all = allReaders(stay, [{ ...rohan }, { email: "neha@x.test", name: "Neha Iyer" }]);
-    expect(pickNotice(all, admin)).toContain("These people can look it up: Neha Iyer and Rohan Mehta.");
+    expect(pickNotice(all, admin, false)).toContain("These people can look it up: Neha Iyer and Rohan Mehta.");
     // A group from a file adds its readers only while the join is on.
     const file = { ...group, kept_channel_id: null, file_channel_id: "c1" };
     expect(stayingReaders(file, true, chats)).toHaveLength(1);

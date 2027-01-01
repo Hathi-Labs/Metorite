@@ -16,7 +16,7 @@
  * dark, so a member on a box with the switch off never sees it.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
@@ -24,36 +24,37 @@ import Button from "@/components/ui/Button";
 
 import {
   type IssuedCode,
-  type SectionView,
+  type LinkRow,
   clockTime,
-  fetchLinkState,
+  readLinkState,
   issueCode,
   qrDataUrl,
   sectionView,
 } from "../lib/whatsappLink";
 import { productName } from "@/lib/brand";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { LINK_PATH, linkChanged, removeLink } from "@/lib/notificationSettings";
+import { useCachedResource } from "@/lib/useCachedResource";
 
-export function WhatsAppLinkSection() {
-  const [view, setView] = useState<SectionView>({ kind: "hidden" });
+/** The links of the member, as the section draws them. `view` is null until the first
+ *  answer, and `refresh` tries again. One read for each user of it. */
+export function useWhatsAppLinks() {
+  const { data, error, refresh } = useCachedResource(LINK_PATH, readLinkState);
+  return { view: data ? sectionView(data) : null, error, refresh };
+}
+
+/** `manage` adds Remove to each linked phone (Settings → Notifications, WN-3). */
+export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {}) {
+  const view = useWhatsAppLinks().view ?? sectionView(null);
+  const [leaving, setLeaving] = useState<LinkRow | null>(null);
   const [issued, setIssued] = useState<IssuedCode | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
-    setView(sectionView(await fetchLinkState()));
-  }, []);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
   useEffect(() => {
     let live = true;
-    if (!issued) {
-      setQr(null);
-      return;
-    }
+    if (!issued) return;
     qrDataUrl(issued.link)
       .then((url) => {
         if (live) setQr(url);
@@ -73,7 +74,7 @@ export function WhatsAppLinkSection() {
     setError(null);
     try {
       setIssued(await issueCode());
-      await reload();
+      linkChanged();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -81,8 +82,15 @@ export function WhatsAppLinkSection() {
     }
   }
 
+  async function onRemove(row: LinkRow) {
+    setBusy(true);
+    setError(await removeLink(row.key));
+    setLeaving(null);
+    setBusy(false);
+  }
+
   return (
-    <section className="rounded-xl border border-border p-3">
+    <section className={`border border-border p-3 ${manage ? "rounded-lg bg-card" : "rounded-xl"}`}>
       <div className="flex items-center gap-2 text-xs font-medium text-foreground">
         <Icon name="MessageCircle" className="h-4 w-4" />
         Chat on WhatsApp
@@ -101,6 +109,11 @@ export function WhatsAppLinkSection() {
                 {row.label}
               </Badge>
               <span className="text-muted-foreground">{row.detail}</span>
+              {manage && row.tone === "success" ? (
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setLeaving(row)}>
+                  Remove
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -159,7 +172,7 @@ export function WhatsAppLinkSection() {
           loading={busy}
           onClick={() => void onGetLink()}
         >
-          {issued ? "Get a new link" : "Get my link"}
+          {issued ? "Get a new link" : manage && view.links.some((l) => l.tone === "success") ? "Link another phone" : "Get my link"}
         </Button>
         {error && (
           <span className="text-[11px] text-destructive" role="alert">
@@ -167,6 +180,18 @@ export function WhatsAppLinkSection() {
           </span>
         )}
       </div>
+      <ConfirmDialog
+        open={leaving !== null}
+        title="Remove this phone?"
+        subject={leaving?.detail}
+        body={`This phone gets no more messages from this company, and it can no longer ask ${productName()} about your work here. You can link it again.`}
+        confirmLabel="Remove"
+        busy={busy}
+        onConfirm={() => {
+          if (leaving) void onRemove(leaving);
+        }}
+        onCancel={() => setLeaving(null)}
+      />
     </section>
   );
 }

@@ -441,7 +441,8 @@ async def test_item7_the_two_writes_stay_held_with_the_flag_on(
 
 
 async def test_item7_a_clear_chat_runs_the_writes_as_before(monkeypatch, email_agent) -> None:
-    """The line holds only the two writes. A clear chat with the flag on
+    """The line holds only the two writes, and the Hard resync since EM-T6h
+    (task 6919). A clear chat with the flag on
     passes it, as it did with the flag off: the flag opens no write."""
     async def _clear(*_a: Any, **_k: Any) -> str:
         return egress.MARK_CLEAR
@@ -454,7 +455,51 @@ async def test_item7_a_clear_chat_runs_the_writes_as_before(monkeypatch, email_a
     src = _AGENT.read_text(encoding="utf-8")
     callers = re.findall(r"async def (\w+)\([^)]*\)[^:]*:(?:(?!\nasync def |\ndef ).)*?"
                          r"await _older_mail_held\(\)", src, re.S)
-    assert sorted(callers) == ["_load_older_mail", "_remove_older_mail"], callers
+    assert sorted(callers) == [
+        "_hard_resync", "_load_older_mail", "_remove_older_mail"], callers
+
+
+@pytest.mark.parametrize("flag", [ORG, ""])
+@pytest.mark.parametrize("read_mail", [False, True])
+async def test_item7_the_hard_resync_runs_in_a_clear_chat_only(
+        monkeypatch, email_agent, flag, read_mail) -> None:
+    """WS-17 EM-T6h (task 6919). A clear chat shows the card and sends the act
+    once. A chat that read mail reads nothing, shows no card and sends nothing.
+    The flag that opens reads opens no Hard resync."""
+    calls: list[str] = []
+    cards: list[str] = []
+
+    async def _state(*_a: Any, **_k: Any) -> str:
+        return egress.MARK_MARKED if read_mail else egress.MARK_CLEAR
+
+    async def _request(method: str, path: str, **_k: Any) -> Any:
+        calls.append(f"{method} {path}")
+        data: Any = {"allowed": True, "lines": ["Mailbox: jane@acme.test"]}
+        if path == "/email/accounts":
+            data = [{"id": "box-1", "email_address": "jane@acme.test"}]
+        return SimpleNamespace(json=lambda: data, content=b"{}", status_code=200)
+
+    async def _card(**kw: Any) -> bool:
+        cards.append(kw["title"])
+        return True
+
+    monkeypatch.setattr(egress, "session_mark_state", _state)
+    monkeypatch.setattr(email_agent, "_request", _request)
+    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", _card)
+    monkeypatch.setattr("acb_skills.ask_tools.confirmation_channel_open", lambda: True)
+    _flag(monkeypatch, flag)
+    with _bound(_pack_ctx()):
+        out = await email_agent.sync_account("box-1", purge=True)
+    sent = [c for c in calls if c.startswith("POST")]
+    if read_mail:
+        assert calls == [] and cards == [], (calls, cards)
+        assert out.startswith("Nothing changed."), out
+        assert "cannot run a Hard resync" in out
+        assert 'Use "Hard resync" in the mailbox menu of the Email app.' in out
+    else:
+        assert cards == ["Hard resync jane@acme.test?"]
+        assert sent == ["POST /email/accounts/box-1/resync?purge=true"]
+        assert out.startswith("Hard resync of jane@acme.test started."), out
 
 
 async def test_item7_with_the_flag_off_the_writes_stay_held(

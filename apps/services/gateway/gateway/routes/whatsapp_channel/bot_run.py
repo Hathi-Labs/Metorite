@@ -144,7 +144,7 @@ from acb_common import get_logger
 from acb_common.brand import branded
 from acb_llm.routed import OUT_OF_CREDITS
 from gateway import chat_deleted
-from gateway.db import bind_tenant, release_tenant, tenant_session
+from gateway.db import acting_as, bind_tenant, release_tenant, tenant_session
 from gateway.routes.whatsapp_channel import files, flags, voice
 from sqlalchemy import text
 
@@ -2731,8 +2731,10 @@ async def _quick_view(req: RunRequest, name: str) -> Any:
         # The resolve sits inside the bound, and the view sits inside a run
         # context that carries the link's org, so each link button names it.
         ctx = await views.member_context(req.member_email, req.organization_id)
-        with whatsapp_run(AGENT, org=req.organization_id):
-            return await views.run(name, ctx)
+        # LOG-2: no request binds the actor here. The member acts in the chat.
+        async with acting_as(req.member_email, channel="chat"):
+            with whatsapp_run(AGENT, org=req.organization_id):
+                return await views.run(name, ctx)
 
     try:
         view = await asyncio.wait_for(_build(), timeout=QUICK_TIMEOUT_S)

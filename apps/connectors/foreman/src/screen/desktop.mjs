@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
 import { ICON } from './icon.mjs';
 import { lastingNode } from '../service.mjs';
-import { launchCode, ownScreen, savedScreen, screenAnswers, startScreen } from './server.mjs';
+import { launchCode, ownScreen, restScreen, savedScreen, screenAnswers, startScreen } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
 
@@ -253,13 +253,14 @@ export const staysText = (command = 'foreman') => `The Foreman screen gives no a
 export async function stopScreen(ms = BUSY_MS) {
   // screen.json can stay after a crash, and then its pid can be another program. Only our own screen knows the secret.
   const f = savedScreen();
-  if (!f) return false;
+  if (!f) { restScreen(); return false; }
   const until = performance.now() + ms; // one limit for all the steps
   const left = () => Math.max(500, until - performance.now());
   const answers = await screenAnswers(f.port, left());
   const code = answers && await launchCode(f, left());
   if (answers === null || code === undefined) return null;
   if (!code) return false;
+  restScreen();
   try { process.kill(f.pid, 'SIGTERM'); } catch (e) { return /** @type {any} */ (e)?.code === 'ESRCH' ? false : null; }
   // The port must be free before a new screen starts. A busy screen reads the signal after its call.
   do {

@@ -1,0 +1,7 @@
+/* STU-LIB-2 (task 7367). The accent of the date picker is the accent of the member. */
+.rdp-root {
+  --rdp-accent-color: var(--primary);
+  --rdp-accent-background-color: color-mix(in srgb, var(--primary) 12%, transparent);
+  --rdp-today-color: var(--primary);
+  color: var(--foreground);
+}

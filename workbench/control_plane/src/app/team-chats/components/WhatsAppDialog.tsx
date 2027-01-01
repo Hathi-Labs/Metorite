@@ -39,12 +39,12 @@ import {
   type WaStatus,
 } from "../lib/api";
 import {
-  DISCONNECT_WORDS,
   NO_READER_LINE,
   POLL_MS,
   SCAN_STEPS,
   TEAM_WORDS,
   allReaders,
+  disconnectWords,
   groupSize,
   holeLines,
   lastMessageLine,
@@ -58,15 +58,18 @@ import {
   stateTitle,
   stateTone,
   stayingReaders,
+  unlinkWords,
   teamLine,
   type Screen,
 } from "../lib/connect";
 import { keepDays, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
+import { UnknownPeople } from "./GroupPeople";
 import PeoplePicker from "./PeoplePicker";
 
 export default function WhatsAppDialog({
   me,
+  filesOn,
   chats,
   first,
   onClose,
@@ -74,6 +77,8 @@ export default function WhatsAppDialog({
   onLinked,
 }: {
   me: Person;
+  /** Metorite keeps the photos and the files too, so the words name them. */
+  filesOn: boolean;
   /** The groups of the page. A link again keeps the readers of its group. */
   chats: readonly TeamChat[];
   /** The answer that showed the entry, so the dialog opens with no wait. */
@@ -167,6 +172,7 @@ export default function WhatsAppDialog({
           <PickForm
             group={picked}
             me={me}
+            filesOn={filesOn}
             chats={chats}
             onBack={() => setPicked(null)}
             onLinked={(chat) => {
@@ -203,7 +209,10 @@ export default function WhatsAppDialog({
                   />
                 ) : null}
                 {screen === "connected" ? (
-                  <Groups onPick={setPicked} />
+                  <>
+                    <Groups filesOn={filesOn} onPick={setPicked} />
+                    <UnknownPeople />
+                  </>
                 ) : null}
                 {error ? (
                   <p role="alert" className="text-xs text-destructive">
@@ -263,7 +272,7 @@ export default function WhatsAppDialog({
           open
           title="Disconnect WhatsApp?"
           subject={status?.name || null}
-          body={DISCONNECT_WORDS}
+          body={disconnectWords(filesOn)}
           confirmLabel="Disconnect"
           defaultFocus="cancel"
           busy={busy}
@@ -429,7 +438,7 @@ export function TeamMessages({ on, busy, onSet }: { on: boolean; busy: boolean; 
 }
 
 /** Step 3: the groups of the number, each with Pick or Unlink. */
-function Groups({ onPick }: { onPick: (group: WaGroup) => void }) {
+export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: WaGroup) => void }) {
   const [groups, setGroups] = useState<WaGroup[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
@@ -515,9 +524,7 @@ function Groups({ onPick }: { onPick: (group: WaGroup) => void }) {
           </Button>
         </div>
       ) : null}
-      <p className="text-xs text-muted-foreground">
-        Unlink stops new messages. The messages that are here stay until you remove the group.
-      </p>
+      <p className="text-xs text-muted-foreground">{unlinkWords(filesOn)}</p>
     </section>
   );
 }
@@ -526,12 +533,14 @@ function Groups({ onPick }: { onPick: (group: WaGroup) => void }) {
 export function PickForm({
   group,
   me,
+  filesOn,
   chats,
   onBack,
   onLinked,
 }: {
   group: WaGroup;
   me: Person;
+  filesOn: boolean;
   chats: readonly TeamChat[];
   onBack: () => void;
   onLinked: (chat: TeamChat) => void;
@@ -547,7 +556,7 @@ export function PickForm({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const stay = stayingReaders(group, join, chats);
-  const notice = people.length > 0 && stay !== null ? pickNotice(allReaders(stay, people), me) : null;
+  const notice = people.length > 0 && stay !== null ? pickNotice(allReaders(stay, people), me, filesOn) : null;
   const posted = notice !== null && postedWords === notice;
   const goesOn = Boolean(group.kept_channel_id) || (join && group.file_channel_id !== null);
 

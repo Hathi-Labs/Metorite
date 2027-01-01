@@ -42,6 +42,14 @@ were left out. A record of more than :data:`MAX_RECORD` is deleted as it is toda
 **The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
 The delete for good and the daily clean-up remove them.
 
+**The quotes** of a deal (CRX 10g-1) do the same. No route shows one while its deal is
+in the bin.
+
+**The old merges** (BRAIN-12b). When a merge leaves the bin by age, :func:`clean_up` keeps
+the id that went and the id that stayed in ``crm_merged_ids``, and nothing else. A record of
+an app that can never change then still finds the name (:func:`kept_records`). A pair goes
+with the first clean-up after its kept record is gone for good.
+
 **Not kept.** The links that a job writes again (:data:`REBUILT_LINKS`). The labels and
 the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
@@ -289,25 +297,70 @@ async def forget_touches(db: Any, lead_id: str) -> None:
         f"WHERE {_TOUCHED}"), {"org": _org(), "record": str(lead_id)})
 
 
+def _kept_id(row: str) -> str:
+    """The id of the record that stayed, from ``merged`` of a bin row, or NULL when it is
+    no UUID. The CASE runs its test before the cast."""
+    return (f"CASE WHEN {row}.merged ->> 'kept' ~* '^[0-9a-f]{{8}}(-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}$' "
+            f"THEN CAST({row}.merged ->> 'kept' AS uuid) END")
+
+
+def _live_sql(entity: str, record: str) -> str:
+    return f"CASE {entity} " + " ".join(
+        f"WHEN '{slug}' THEN EXISTS (SELECT 1 FROM {ENTITIES[slug].table} x WHERE "
+        f"x.organization_id = CAST(:org AS uuid) AND x.id = {record})"
+        for slug in _MERGE_SLUGS) + " ELSE true END"
+
+
+#: The kinds that a merge takes. A deal never merges.
+_MERGE_SLUGS = ("leads", "contacts", "organizations")
+#: The delete of the old rows, and the pairs of the merges among them, in one statement.
+_CLEAN_SQL = (
+    "WITH gone AS (DELETE FROM crm_deleted_records WHERE organization_id = CAST(:org AS uuid) "
+    f"AND NOT ({_FRESH}) RETURNING entity, record_id, merged, deleted_at), "
+    f"pair AS (SELECT g.entity, g.record_id, {_kept_id('g')} AS kept, g.deleted_at FROM gone g "
+    f"WHERE g.merged IS NOT NULL AND g.entity IN ({', '.join(repr(s) for s in _MERGE_SLUGS)})), "
+    "told AS (INSERT INTO crm_merged_ids AS m (organization_id, entity, gone_id, kept_id, "
+    "merged_at) SELECT DISTINCT ON (p.entity, p.record_id) CAST(:org AS uuid), p.entity, "
+    "p.record_id, p.kept, p.deleted_at FROM pair p WHERE p.kept <> p.record_id "
+    "ORDER BY p.entity, p.record_id, p.deleted_at DESC NULLS LAST "
+    "ON CONFLICT (organization_id, entity, gone_id) DO UPDATE SET kept_id = EXCLUDED.kept_id, "
+    "merged_at = EXCLUDED.merged_at WHERE m.merged_at <= EXCLUDED.merged_at RETURNING 1) "
+    "SELECT entity, record_id FROM gone"
+)
+#: The pairs whose kept record is gone for good: not live, not in the bin, and not merged on.
+_SWEEP_SQL = (
+    "DELETE FROM crm_merged_ids m WHERE m.organization_id = CAST(:org AS uuid) "
+    f"AND NOT {_live_sql('m.entity', 'm.kept_id')} "
+    "AND NOT EXISTS (SELECT 1 FROM crm_deleted_records b WHERE b.organization_id = "
+    "CAST(:org AS uuid) AND b.entity = m.entity AND b.record_id = m.kept_id) "
+    "AND NOT EXISTS (SELECT 1 FROM crm_merged_ids n WHERE n.organization_id = "
+    "CAST(:org AS uuid) AND n.entity = m.entity AND n.gone_id = m.kept_id)"
+)
+
+
 async def clean_up(org: str) -> None:
     """Remove each row that is too old. ``import_job.py`` calls it each day for each
-    company, dark ones too, because the rows are personal data."""
+    company, dark ones too, because the rows are personal data. A merge leaves the two ids
+    in ``crm_merged_ids`` (BRAIN-12b). ⚠️ A pair must never stop the delete, so a row with
+    an odd ``kept`` gives none."""
     async with _tenant_session(org) as db:
-        gone = (await db.execute(text(
-            "DELETE FROM crm_deleted_records WHERE organization_id = CAST(:org AS uuid) "
-            f"AND NOT ({_FRESH}) RETURNING entity, record_id"), {"org": org})).fetchall()
+        gone = (await db.execute(text(_CLEAN_SQL), {"org": org})).fetchall()
         ids: dict[str, list[str]] = defaultdict(list)
         for row in gone:
             ids[row.entity].append(str(row.record_id))
         for slug, some in ids.items():
-            await _forget_tags(db, org, slug, some)
+            await _forget_rest(db, org, slug, some)
+    # Its own transaction, so a fault here never brings a row of the bin back.
+    async with _tenant_session(org) as db:
+        await db.execute(text(_SWEEP_SQL), {"org": org})
 
 
-async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
-    """Remove the tags (CRX 6e) of records that left the bin for good. A record that is
-    there again, or that has another row in the bin, keeps them."""
-    # ``tags`` imports ``records``, and that imports this module.
-    from gateway.routes.crm import tags
+async def _forget_rest(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
+    """Remove the tags (CRX 6e) and the quotes (CRX 10g-1) of records that left the bin
+    for good. A record that is there again, or that has another row in the bin, keeps
+    them."""
+    # ``tags`` and ``quotes`` import ``records``, and that imports this module.
+    from gateway.routes.crm import quotes, tags
 
     dead = (await db.execute(text(
         "SELECT x.id FROM unnest(CAST(:ids AS uuid[])) AS x(id) WHERE NOT EXISTS "
@@ -316,6 +369,7 @@ async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str
         "AND d.entity = :entity AND d.record_id = x.id)"),
         {"ids": record_ids, "org": org, "entity": slug})).fetchall()
     await tags.forget(db, slug, [str(r.id) for r in dead], org=org)
+    await quotes.forget(db, slug, [str(r.id) for r in dead], org=org)
 
 
 # ── The restore ─────────────────────────────────────────────────────────────
@@ -396,24 +450,21 @@ async def _merged_into(db: Any, slug: str, record_id: str, table: str, column: s
     return None
 
 
-def _live_sql(entity: str, record: str) -> str:
-    return f"CASE {entity} " + " ".join(
-        f"WHEN '{slug}' THEN EXISTS (SELECT 1 FROM {ENTITIES[slug].table} x WHERE "
-        f"x.organization_id = CAST(:org AS uuid) AND x.id = {record})"
-        for slug in ("leads", "contacts", "organizations")) + " ELSE true END"
-
-
 _KEPT_SQL = (
     "WITH RECURSIVE hop AS (SELECT a.entity, a.id AS sent, a.id AS now, 0 AS n, "
     f"{_live_sql('a.entity', 'a.id')} AS live "
     "FROM jsonb_to_recordset(CAST(:ask AS jsonb)) AS a(entity text, id uuid) "
     f"UNION ALL SELECT h.entity, h.sent, d.kept, h.n + 1, {_live_sql('h.entity', 'd.kept')} "
-    "FROM hop h CROSS JOIN LATERAL (SELECT CAST(b.merged ->> 'kept' AS uuid) AS kept "
+    f"FROM hop h CROSS JOIN LATERAL (SELECT u.kept FROM (SELECT {_kept_id('b')} AS kept, 0 AS src, "
+    # ⚠️ The order stays outside the union. An order in here on `deleted_at` lets Postgres
+    # walk the index of the newest rows, so each id that is not there reads the whole bin.
+    "b.deleted_at AS at "
     "FROM crm_deleted_records b WHERE b.organization_id = CAST(:org AS uuid) "
-    f"AND b.entity = h.entity AND b.record_id = h.now AND b.{_FRESH} AND b.merged IS NOT NULL "
-    # The sum keeps Postgres off the index of the newest rows. With it, each id that is not
-    # there could walk the whole bin of the org.
-    f"ORDER BY b.deleted_at + interval '0' DESC NULLS LAST LIMIT 1) d WHERE NOT h.live AND h.n < {_MAX_HOPS}) "
+    "AND b.entity = h.entity AND b.record_id = h.now AND b.merged IS NOT NULL "
+    "UNION ALL SELECT m.kept_id, 1, m.merged_at FROM crm_merged_ids m "
+    "WHERE m.organization_id = CAST(:org AS uuid) AND m.entity = h.entity AND m.gone_id = h.now) u "
+    f"WHERE u.kept IS NOT NULL ORDER BY u.src, u.at DESC NULLS LAST LIMIT 1) d "
+    f"WHERE NOT h.live AND h.n < {_MAX_HOPS}) "
     "SELECT entity, sent::text, now::text FROM hop WHERE live AND n > 0"
 )
 
@@ -423,7 +474,10 @@ async def kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
     """BRAIN-12d. The live record that stayed, for each ``(slug, id)`` of *asked* that a merge
     took away. A record that is live, or that no merge took, is not in the answer.
 
-    One statement, so it sees one state of the bin. ⚠️ It takes no lock and writes nothing, as
+    It reads the bin, and then the pairs of the merges that the bin forgot (BRAIN-12b). A row
+    of the bin counts at any age, because a day can pass between day 30 and the cleanup.
+
+    One statement, so it sees one state of the two. ⚠️ It takes no lock and writes nothing, as
     :func:`_merged_into` does: the caller holds the org lock of the Studio store, and an Undo
     holds the bin row while it waits for that lock."""
     ask = [{"entity": slug, "id": ident} for slug, ident in asked]
@@ -995,7 +1049,7 @@ async def erase_record(
         await _forget_merges(db, str(entry.record_id))
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
                          {"org": _org(), "id": entry_id})
-        await _forget_tags(db, _org(), entry.entity, [str(entry.record_id)])
+        await _forget_rest(db, _org(), entry.entity, [str(entry.record_id)])
     _log.info("crm.recycle.erased", entry_id=entry_id)
     return Response(status_code=204)
 

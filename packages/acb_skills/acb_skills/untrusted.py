@@ -468,6 +468,7 @@ FRAME_LABELS: frozenset[str] = frozenset({
     "CONNECTION USERS", "STUDIO WORKFLOW", "STUDIO WORKFLOW CARD", "STUDIO WORKFLOWS",
     "SUB AGENT ITEMS", "TEAM CHAT", "THREAD", "TOOL DATA", "TOOL RESULT", "WAITING", "WEB PAGE",
     "WHATSAPP GROUPS",
+    "WHATSAPP TEAM",
     "WORK SCHEDULE", "WORKFLOW CARD", "WORKFLOW HELPER", "WORKFLOW MODULE",
     "WORKFLOW PARTS", "WORKFLOW PROBLEMS", "WORKFLOW RUN", "WORKFLOW RUNS",
     "WORKFLOW STEPS",
@@ -486,6 +487,15 @@ _SPLIT_TOKEN_RE = re.compile(r"[0-9a-f]{0,16}>{0,2}")
 #: name in a sentence. :data:`FRAME_LABELS` never holds it, so a block of it
 #: takes :data:`GENERIC_LABEL` and :func:`open_blocks` skips it.
 _NOTE_LABEL = "NAME"
+
+
+def block_patterns(label: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """``(open line, whole block)`` patterns of a block of *label*, each with a real token.
+    The END line of the whole block repeats the token of its open line."""
+    token = f"[0-9a-f]{{{2 * TOKEN_BYTES}}}"
+    name = re.escape(label)
+    return (re.compile(f"<<<{name} {token}>>>"),
+            re.compile(f"<<<{name} ({token})>>>.*?<<<END {name} \\1>>>", re.DOTALL))
 
 
 def open_blocks(text: str) -> list[tuple[str, str]]:

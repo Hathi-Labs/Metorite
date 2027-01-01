@@ -52,6 +52,10 @@ export const VIEW_MODES = [
   // DEFAULT canvas stays board/list — Overview is a place you go, not
   // where work lands.
   { id: "overview", icon: "LayoutDashboard", key: "o" },
+  // WS-39 EM-4: the Plan tab, the milestones of the project, beside Overview.
+  // Only where `PROJECTS_PLAN_VIEW_ORGS` holds the org
+  // (`lib/viewTabs.ts::canvasesFor`).
+  { id: "plan", icon: "Diamond", key: "p" },
   { id: "board", icon: "Kanban", key: "b" },
   { id: "list", icon: "List", key: "l" },
   { id: "table", icon: "Table", key: "t" },
@@ -129,6 +133,7 @@ export function resolveMode(
  * | calendar | —                                | —                |
  * | agents   | — (a map, not a task canvas)     | —                |
  * | overview | — (a roll-up, not a task canvas) | —                |
+ * | plan     | — (milestones, in date order)    | —                |
  * | backlog  | — (cycles over a priority list)  | —                |
  *
  * ⚠️ These HIDE a control, they do not clear the value. Switching to
@@ -562,7 +567,7 @@ export function stepSequence(
  * "which elements count as typing" cannot be one answer here and another in the
  * undo provider. Callers here are unchanged.
  */
-export { isTypingTarget } from "@/lib/keyboard";
+export { isInPopup, isTypingTarget } from "@/lib/keyboard";
 
 /** How long a half-typed prefix survives before it is forgotten. */
 export const SEQUENCE_TIMEOUT_MS = 1500;

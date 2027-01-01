@@ -306,6 +306,11 @@ class _Provider:
 
 @pytest.fixture()
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    # Task 7318: a bot run imports the CRM package late. That takes 8 seconds or
+    # more in a process that has not loaded it, and the first timed test paid it.
+    # The gateway loads it at its start (`gateway.main`), so load it here.
+    import gateway.routes.crm.text_asks  # noqa: F401
+
     s = get_settings()
     for name, value in (
         ("whatsapp_assistant_enabled", True),
@@ -540,7 +545,15 @@ async def test_a_phone_with_no_current_link_records_nothing(world: _World) -> No
                     "is_current": False}]
     res = await _post_and_run(_message())
     assert res.status_code == 200
-    assert world.store.rows == {} and world.agent.calls == [] and world.sent == []
+    assert world.store.rows == {} and world.agent.calls == []
+    # WN-2: the phone hears how to come back, and the reply names no org.
+    [(_, said)] = [s[:2] for s in world.sent]
+    assert "link this phone again" in said and ORG_A not in said
+    # START gets the same words, and one phone gets them once in a while.
+    inbound._UNREAD_SENT.clear()
+    await _post_and_run(_message("START"))
+    await _post_and_run(_message("Are you there?"))
+    assert [s[1] for s in world.sent] == [said, said]
 
 
 async def test_a_second_message_sees_the_first_turns_of_the_thread(

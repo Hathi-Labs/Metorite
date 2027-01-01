@@ -36,7 +36,8 @@ export interface StageHeader {
   /** The lane name. Always text, so the colour is never the only signal. */
   title: string;
   /** The cards in the lane. Omit it to draw no count. */
-  count?: number | null;
+  /** A string says that the number is short, as "80+". */
+  count?: number | string | null;
   /** A Lucide name, drawn in the place of the dot. */
   icon?: string | null;
   /** A tooltip for the count, for example how many cards are subtasks. */

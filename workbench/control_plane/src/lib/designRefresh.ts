@@ -19,6 +19,17 @@ import { arohLook } from "@/lib/brand";
 export const DESIGN_REFRESH = process.env.NEXT_PUBLIC_DESIGN_REFRESH === "1";
 
 /**
+ * True when My Day draws the refreshed layout: the head band, the tiles, the
+ * Overdue group and the calm empty states (task 7137). The Aroh flag turns it
+ * on. `NEXT_PUBLIC_MY_DAY_REFRESH=1` turns on only this layout, so Metorite
+ * gets it and keeps its own shell, colours and theme default.
+ *
+ * ⚠️ Only My Day reads it (`designRefresh.test.ts`). The literal read is the
+ * one form that Next inlines.
+ */
+export const MY_DAY_REFRESH = DESIGN_REFRESH || process.env.NEXT_PUBLIC_MY_DAY_REFRESH === "1";
+
+/**
  * True when onboarding draws in `OnboardingFrame`, and not in the classic
  * card. The refresh flag alone decides it, for both brands (AROH-11d, task
  * 6222): an Aroh build runs the Metorite flow, and the brand changes only the

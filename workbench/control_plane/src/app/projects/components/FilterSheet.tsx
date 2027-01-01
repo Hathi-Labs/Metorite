@@ -18,6 +18,8 @@
 import Button from "@/components/ui/Button";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 
+import { milestoneWord } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { TagRow } from "../lib/api";
 import { filtersButtonLabel } from "../lib/compactChrome";
@@ -85,6 +87,7 @@ export function FilterSheetBody({
   onClearAll,
   onDone,
 }: FilterSheetProps & { onDone: () => void }) {
+  const word = milestoneWord(useMilestoneFlag());
   const set = (patch: Partial<Filters>) => onFilters({ ...filters, ...patch });
 
   // A saved view can name somebody who holds nothing now. Without an option the
@@ -131,12 +134,12 @@ export function FilterSheetBody({
       />
       {onEpic && epics.length ? (
         <SelectButton
-          label="Epic"
+          label={word.Noun}
           widthClass="w-full"
           className={epic ? OFF_DEFAULT : AT_DEFAULT}
           value={epic}
           onChange={onEpic}
-          options={[{ value: "", label: "Any epic" }, ...epics]}
+          options={[{ value: "", label: `Any ${word.noun}` }, ...epics]}
         />
       ) : null}
 

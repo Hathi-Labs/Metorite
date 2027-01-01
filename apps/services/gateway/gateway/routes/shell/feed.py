@@ -83,8 +83,12 @@ This file holds the why templates of all eleven MD-3 kinds. Fence:
 
 **People and chat** (MD-3f, §5.9 item 14) come from two gated sources, each
 its own app. ``people`` gives ``colleague_out`` and needs the HR grant.
-``chat`` gives ``agent_asks``, with no question text. Fence:
-``tests/unit/test_feed_people_chat_kinds.py`` and its ``_r8`` twin.
+``chat`` gives ``agent_asks``, with no question text. ``MY_DAY_CHAT_ORGS``
+gates it for each organization (WAIT-1a). Fence:
+``tests/unit/test_feed_people_chat_kinds.py`` and its ``_r8`` twin. With
+``NEW_CHAT_ITEMS_ORGS`` it gives ``agent_ask_expired`` too: a question that got
+too old, with the act "Ask again" (NDG-2, ``proactive_reach.md`` §19.2). Fence:
+``tests/unit/test_feed_ask_again.py`` and its ``_r8`` twin.
 """
 
 from __future__ import annotations
@@ -107,6 +111,8 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import product_name
+from acb_common.chat_continue_flag import my_day_chat_allowed, new_chat_items_allowed
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException, Request, Response
 from gateway.routes.shell import cache, feed_rank, feed_why, handled, needs, state
@@ -120,6 +126,7 @@ from gateway.routes.shell.needs import (
     link,
     per_app,
     register,
+    tap,
     task_entity,
     task_href,
 )
@@ -1089,7 +1096,13 @@ register(Provider("crm", ("crm",), _crm, CRM_KINDS, needs=False, gated=True))
 
 #: The kinds of the two sources (§5.9 item 14).
 PEOPLE_KINDS = frozenset({"colleague_out"})
-CHAT_KINDS = frozenset({"agent_asks"})
+CHAT_KINDS = frozenset({"agent_asks", "agent_ask_expired"})
+#: The act of ``agent_ask_expired`` (NDG-2). The client opens the chat and sends
+#: ONE fixed message (``feedAskAgain.ts``). ⚠️ No route takes this act, so it
+#: can never run the stored call of the old card.
+ASK_AGAIN_ACT = "ask_again"
+#: The words of the expired item. Fixed: no text of a model.
+ASK_EXPIRED_TITLE = "This question is too old to answer"
 #: The threads whose room the chat provider checks, at most (§5.9 item 7).
 CHAT_THREADS = 15
 #: The prefix of an agent assignee (``projects/agent_dispatch.AGENT_PREFIX``).
@@ -1163,6 +1176,10 @@ async def _chat(user: UserContext) -> Found:
         # source holds nothing to say. A refusal, not a failure.
         raise needs.SourceAbsent("CHAT_DURABLE_ASKS is off")
     org = str(getattr(user, "organization_id", None) or "").strip()
+    if not my_day_chat_allowed(org):
+        # WAIT-1a: MY_DAY_PROVIDERS opens the source for the process, and this
+        # list opens it for one organization. The org is the session's own.
+        raise needs.SourceAbsent("MY_DAY_CHAT_ORGS does not hold the org")
     email = str(user.email or "").strip()
     if not org or not email:
         raise needs.SourceAbsent("no tenant or no member")
@@ -1176,16 +1193,39 @@ async def _chat(user: UserContext) -> Found:
                if re.fullmatch(state.SIGNAL_ID_PATTERN, f"chat:{tid}")
                and str(row.get("actor_email") or "").strip().lower() == me]
     signals: list[Signal] = []
+    # WAIT-1a: the assistant's own name (D99, D-PZ-8). The row holds the slug
+    # of the agent that ran, such as `orchestrator`. No card shows a slug, and
+    # a list of the known slugs would miss a retired or a new one.
+    asker = product_name()
+    # NDG-2: the questions that got too old, only for an org of the new-chat
+    # list. A thread with a live question shows that one: one chat, one card.
+    expired: dict[str, dict[str, Any]] | None = {}
+    if new_chat_items_allowed(org):
+        from gateway.routes.chat import _my_expired_asks
+
+        expired = await _my_expired_asks(org, me)
+    old = [(tid, row) for tid, row in (expired or {}).items()
+           if tid not in asks and re.fullmatch(state.SIGNAL_ID_PATTERN, f"chat:{tid}")
+           and str(row.get("actor_email") or "").strip().lower() == me]
     # The room check costs one session for each thread, so the provider
     # checks CHAT_THREADS threads at most (§5.9 item 7). `capped` then says
     # that some threads were not checked, so they may hold more cards.
-    for tid, row in threads[:CHAT_THREADS]:
+    # The live questions take the room first.
+    checked = [*threads, *old][:CHAT_THREADS]
+    failed = 0
+    for tid, row in checked:
         # The rule of `list_pending_asks`: only while the member may send.
         room = await asyncio.to_thread(_resolve_room, tid, email, org)
-        if room is None or not getattr(room, "can_send", False):
+        if room is None or getattr(room, "resolve_failed", False):
+            # The lookup failed. That is not "this member may not send".
+            failed += 1
             continue
-        agent = (str(row.get("newest_agent_name") or row.get("agent_name") or "").strip()
-                 or "An agent")
+        if not getattr(room, "can_send", False):
+            continue
+        if tid not in asks:
+            mine = getattr(room, "role", None) == "owner" and not getattr(room, "is_shared", True)
+            signals.append(_expired_signal(tid, row, asker, mine=mine))
+            continue
         # The NEWEST question of the thread (§5.9 item 4). So a new question
         # changes the state fingerprint, and a dismissed card comes back.
         asked = _iso(row.get("newest_asked_at") or row.get("asked_at"))
@@ -1193,22 +1233,53 @@ async def _chat(user: UserContext) -> Found:
         href = _chat_href(tid)
         signals.append(Signal(
             signal_id=f"chat:{tid}", app="chat", kind="agent_asks",
-            entity={"type": "chat", "id": tid, "label": agent},
+            entity={"type": "chat", "id": tid, "label": asker},
             # ⚠️ No question text: a model wrote it (§4.1, §5.9 item 14).
-            title=f"{agent} asked you a question",
+            title=f"{asker} asked you a question",
             facts={"waiting_since": asked, "request_ids": sorted(str(i) for i in ids)},
             href=href, acts=(link("open-chat", "Open chat", href),),
             at=asked,
             expires_at=_iso(row.get("latest_expires_at") or row.get("expires_at")),
         ))
-    return Found([], 0, capped=len(threads) > CHAT_THREADS,
-                 signals=lambda: signals[:per_app()])
+    if checked and failed == len(checked):
+        # No room could be read: the source failed, never an empty `ok`.
+        raise RuntimeError("every chat room lookup failed")
+    # Some lookups failed: the other cards show, and `partial` keeps the
+    # answer out of the read cache, so the next poll looks again. A failed read
+    # of the old questions does the same, and never hides a live one (NDG-2).
+    partial = failed > 0 or expired is None
+    return Found([], 0, capped=partial or len(threads) + len(old) > CHAT_THREADS,
+                 signals=lambda: signals[:per_app()], partial=partial)
+
+
+def _expired_signal(tid: str, row: dict[str, Any], asker: str, *, mine: bool) -> Signal:
+    """``agent_ask_expired`` (NDG-2): a question that got too old to answer.
+
+    ``waiting_since`` is the ask time, as on the live card, so the state
+    fingerprint does not move at the expiry. A question that the member
+    dismissed stays away, and a new question comes back.
+
+    "Ask again" sends a message, so it shows only where the shell may send for
+    the member: a chat of their own that is not archived. In another chat the
+    member writes, so the act there is "Open chat"."""
+    asked = _iso(row.get("asked_at"))
+    href = _chat_href(tid)
+    act = (tap("ask-again", "Ask again", ASK_AGAIN_ACT, tid)
+           if mine and not row.get("archived") else link("open-chat", "Open chat", href))
+    return Signal(
+        signal_id=f"chat:{tid}", app="chat", kind="agent_ask_expired",
+        entity={"type": "chat", "id": tid, "label": asker},
+        title=ASK_EXPIRED_TITLE,
+        facts={"waiting_since": asked, "request_ids": list(row.get("request_ids") or [])},
+        href=href, acts=(act,), at=asked, expires_at=_iso(row.get("latest_gone_at")),
+    )
 
 
 # The gates (§5.9 item 14). Each is gated, so it runs only while
 # MY_DAY_PROVIDERS lists it (§5.8 item 1). Each source id is its app id, so
 # the carry needs no `source` field. `people` needs the HR grant: a member
-# without it gets the source `absent`, and the provider never runs.
+# without it gets the source `absent`, and the provider never runs. `chat` also
+# needs the org in MY_DAY_CHAT_ORGS (WAIT-1a), and it reads `absent` without it.
 register(Provider("people", ("people", "tasks", "projects"), _people, PEOPLE_KINDS,
                   needs=False, gated=True, permission="admin:members:read"))
 register(Provider("chat", ("chat",), _chat, CHAT_KINDS, needs=False, gated=True))
@@ -1900,6 +1971,12 @@ def _provider_line(_facts: dict[str, Any]) -> str:
     return "An AI vendor account needs a look. Open the provider page."
 
 
+def _whatsapp_invite_line(_facts: dict[str, Any]) -> str:
+    """The why line of the ``whatsapp_invite`` card (WN-6). A fixed sentence: it
+    names no admin and no number."""
+    return needs.WHATSAPP_INVITE_WHY
+
+
 def _ask_line(_facts: dict[str, Any]) -> str:
     """The why line of ``connection_ask`` (WS-STU I8b-1b). The source gives no
     feed signal today, so no card uses it. A fixed sentence: it names no
@@ -2027,6 +2104,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
                              lambda f, _tz, _today: _attention_line(f)),
     # CSY-12: an MCP server that stopped answering the chat.
     "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
+    # WN-6: an admin invites the member to link WhatsApp.
+    "whatsapp_invite": ("whatsapp_invite", lambda f, _tz, _today: _whatsapp_invite_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
     # BRAIN-11: a late Studio record that waits on the member. Its key counts
@@ -2086,10 +2165,11 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
         # word of a model.
         template, line = _ORG_CARD_LINES[kind]
         return template, line(facts, tz, today)
-    if kind == "agent_asks":
+    if kind in ("agent_asks", "agent_ask_expired"):
         at = facts.get("waiting_since")
-        return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
-                        "The run waits for your answer.")
+        # The row's own label says "Waiting for your answer", so this line does not.
+        # NDG-2: the title of an old question says that it is too old.
+        return "asks" if kind == "agent_asks" else "ask_expired", f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
     raise KeyError(kind)
 
 
@@ -2417,6 +2497,11 @@ class FeedRun:
     #: False when the band read failed, so the answer is served and not stored.
     band_ok: bool = True
 
+    @property
+    def partial(self) -> bool:
+        """True when a source read a part of its rows only (``Found.partial``)."""
+        return any(f.partial for f in self.found.values())
+
 
 async def _reminder_band(user: UserContext, signals: list[Signal],
                          sources: dict[str, str], now: datetime) -> tuple[dict[str, Any], bool]:
@@ -2626,6 +2711,14 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
         body["reminders_ahead"] = fr.band["rows"]
     if (fr.band or {}).get("subjects"):
         body["reminder_subjects"] = fr.band["subjects"]
+    # WAIT-1a: the chats that still wait, and whose card the member's own
+    # snooze or dismiss hides. "AI waiting on you" then hides its row too.
+    # Sent only when there are some, so an answer with none keeps its bytes.
+    # NDG-2: a question that got too old waits on nobody, so it is not named.
+    old = {c.signal_id for c in fr.signals if c.kind == "agent_ask_expired"}
+    chats = sorted(sid for sid in joined.held if sid.startswith("chat:") and sid not in old)
+    if chats:
+        body["hidden_chats"] = chats
     # The next time edge (§8.4 item 2): what the clock changes, and when.
     edges = [*cache.signal_edges(fr.signals), *cache.day_edges(joined.day, tz, now)]
     edges += [e for e in (needs._instant(a.next_edge) for a in fr.found.values())
@@ -2635,5 +2728,7 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     # LOOP-4a: a fault of the learned path sets `cacheable` False and leaves
     # `ok` True, so the answer is served and not stored.
     # PZ-57 review P2: a failed concern read is served, never stored.
-    kept = joined.ok and joined.cacheable and fr.band_ok and concern_ok
+    # WAIT-1a: a source that read a part of its rows is served, never stored.
+    kept = (joined.ok and joined.cacheable and fr.band_ok and concern_ok
+            and not fr.partial)
     return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=kept))

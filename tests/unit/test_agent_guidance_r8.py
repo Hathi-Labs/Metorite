@@ -20,6 +20,7 @@ fake agrees with any SQL it gets, so these run here:
 Mutations (R7), each turns the named test red. ``G`` is
 ``apps/services/gateway/gateway/routes/agent_guidance.py``.
 
+* G13. ``G`` ``read_place_guidance``: see ``test_the_screen_read_of_a_project_equals_the_task_read``.
 * G1. ``G`` ``blocks_for_project``: reverse the blocks. ``test_order_is_nearest_first``.
 * G2. ``G`` ``cut_to_answer``: pop the first block. ``test_the_cap_drops_the_farthest`` and ``test_a_long_answer_drops_the_farthest_block``.
 * G3. ``G`` ``save_guidance``: skip ``assert_may_write_guidance``. ``test_write_authority``.
@@ -453,6 +454,60 @@ async def test_an_archived_project_still_gives_guidance_and_takes_no_write(world
         refused = await _save(call, w.lead_s_u, w.archived, "NEW")
     assert [b["body"] for b in got["blocks"]] == ["SPACE RULE"]
     assert refused.status_code == 409
+
+
+@_DB_GATE
+async def test_the_screen_read_of_a_project_equals_the_task_read(
+        world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 7329. ``GET /agent-guidance/effective`` gives the blocks of the ONE
+    reader: the same blocks, in the same order, as a task in that project, for
+    a member who sees all and for one who cannot see the parents.
+
+    Mutation (R7): ``read_place_guidance`` reverses the blocks, or leaves out
+    the default block."""
+    w = world
+    _reset(w)
+    monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+    async with _session(w.p) as call:
+        await _save(call, w.admin_u, None, "ORG RULE")
+        await _save(call, w.lead_s_u, w.space, "SPACE RULE")
+        await _save(call, w.lead_s_u, w.p1, "P1 RULE")
+        for member in (w.member_u, w.hidden_u):
+            task = (await call(member, "GET", f"/agent-guidance/tasks/{w.task_p2}")).json()
+            place = (await call(
+                member, "GET", f"/agent-guidance/effective?project_id={w.p2}")).json()
+            assert place["blocks"] == task["blocks"] and place["dropped"] == task["dropped"]
+        assert [b["level"] for b in place["blocks"]] == ["project", "space", "company", "default"]
+        # The hidden member gets no name of a project above the grant.
+        assert "SECRET SPACE NAME" not in json.dumps(place)
+        org = (await call(w.member_u, "GET", "/agent-guidance/effective")).json()
+    assert [b["level"] for b in org["blocks"]] == ["company", "default"]
+
+
+@_DB_GATE
+async def test_the_screen_read_of_a_hidden_or_foreign_project_is_404(world) -> None:
+    w = world
+    _reset(w)
+    async with _session(w.p) as call:
+        for user, project in ((w.hidden_u, w.other), (w.b_admin_u, w.p1),
+                              (w.member_u, str(uuid.uuid4()))):
+            got = await call(user, "GET", f"/agent-guidance/effective?project_id={project}")
+            assert got.status_code == 404, got.text
+
+
+@_DB_GATE
+async def test_the_screen_read_says_if_the_chat_reads_the_rules(
+        world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The screen says that the assistant reads the rules only when all three
+    switches name the org. Mutation: drop one switch in ``chat_reads_rules``."""
+    w = world
+    _reset(w)
+    async with _session(w.p) as call:
+        for focus, chat, expected in (("*", "*", True), ("", "*", False), ("*", "", False)):
+            monkeypatch.setattr(get_settings(), "chat_focus_orgs", focus)
+            monkeypatch.setattr(get_settings(), "chat_guidance_orgs", chat)
+            got = (await call(w.member_u, "GET", "/agent-guidance/effective")).json()
+            assert got["mira"] is expected, (focus, chat)
 
 
 @_DB_GATE

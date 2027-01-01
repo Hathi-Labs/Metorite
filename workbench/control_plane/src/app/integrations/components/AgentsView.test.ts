@@ -311,7 +311,7 @@ describe("the sources", () => {
 
   it("shows Change access only when the list says the flag is on", () => {
     const view = read("./AgentsView.tsx");
-    expect(view).toContain("onChanged={changeAccess ? changed : undefined}");
+    expect(view).toContain("onChanged: changeAccess ? changed : undefined,");
     expect(view).toContain("mine.data?.changeAccess === true");
   });
 

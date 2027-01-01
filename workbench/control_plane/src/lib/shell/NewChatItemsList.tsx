@@ -12,10 +12,13 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { PillNavigateContext } from "@/components/ui/EntityPill";
 import { useOverflowTip } from "@/components/ui/OverflowTip";
+import { useToast } from "@/components/ui/Toast";
+import { isSecondPress } from "@/lib/repeatPress";
 
 import { openAssistant } from "./assistant";
 import { shellChatOn } from "./chatFlag";
-import { feedAppIcon, GROUP_LABELS } from "./feed";
+import { feedAppIcon, GROUP_LABELS, tapIcon } from "./feed";
+import { runAskAgain } from "./feedAskAgain";
 import { newChatRowAct, type NewChatItem, type NewChatItems } from "./newChatItems";
 
 // A finger gets a 44 px row with its reason. From `sm`, one line: the list
@@ -24,16 +27,18 @@ const ROW = "min-h-11 w-full min-w-0 rounded-lg px-2 py-1.5 text-left no-underli
 const ROW_LAYOUT = "flex items-center gap-2.5";
 
 /**
- * Read the feed again each time the dock comes back on the screen. The dock
- * stays mounted while it is closed, so with no read here the list shows items
- * that the member closed hours ago in another place.
+ * Read the feed again each time the list comes back on the screen, and each
+ * time the page beside it changes. `over` is the page that the chat stands
+ * over, or null while nobody can see the chat: the dock is closed, or only the
+ * phone strip shows. The dock stays mounted in both, so with no read here the
+ * list shows items that the member closed in another place.
  */
-export function useReadOnShow(visible: boolean, wanted: boolean, refresh: () => void): void {
-  const was = useRef(visible);
+export function useReadOnShow(over: string | null, wanted: boolean, refresh: () => void): void {
+  const was = useRef(over);
   useEffect(() => {
-    if (visible && !was.current && wanted) refresh();
-    was.current = visible;
-  }, [visible, wanted, refresh]);
+    if (over !== null && over !== was.current && wanted) refresh();
+    was.current = over;
+  }, [over, wanted, refresh]);
 }
 
 function RowBody({ item }: { item: NewChatItem }) {
@@ -86,6 +91,28 @@ function Row({ item, oneAssistant }: { item: NewChatItem; oneAssistant: boolean 
   );
 }
 
+/** NDG-2: "Ask again" beside the row of a question that got too old. The row itself only opens the chat. */
+function AskAgain({ of: { card, act } }: { of: NonNullable<NewChatItem["askAgain"]> }) {
+  const toast = useToast();
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      icon={tapIcon(act)}
+      className="mr-1 shrink-0"
+      data-new-chat-ask-again=""
+      aria-label={`${act.label}: ${card.title}`}
+      onClick={(e) => {
+        if (isSecondPress(e)) return;
+        // The chat of the question takes the place of this empty chat, so the list hides nothing itself.
+        void runAskAgain(card, act, { overlay: () => {}, toast: (spec) => void toast.show(spec) });
+      }}
+    >
+      {act.label}
+    </Button>
+  );
+}
+
 export default function NewChatItemsList({ items }: { items: NewChatItems | null }) {
   const [oneAssistant] = useState(() => shellChatOn());
   if (!items) return null;
@@ -101,8 +128,9 @@ export default function NewChatItemsList({ items }: { items: NewChatItems | null
       </h3>
       <ul className="space-y-0.5">
         {items.rows.map((item) => (
-          <li key={item.signalId}>
+          <li key={item.signalId} className={item.askAgain ? "flex items-center" : undefined}>
             <Row item={item} oneAssistant={oneAssistant} />
+            {item.askAgain ? <AskAgain of={item.askAgain} /> : null}
           </li>
         ))}
       </ul>

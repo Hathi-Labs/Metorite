@@ -15,7 +15,7 @@
  */
 
 import type { Hole, TeamChat, WaGroup, WaState, WaStatus } from "./api";
-import { groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
+import { COPIES_STAY, FILES_GO, GROUP_FILES_GO, groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
 export const POLL_MS = 2_000;
@@ -209,9 +209,17 @@ export function stateLine(screen: Screen): string | null {
   }
 }
 
-/** The words of the confirm of Disconnect. */
-export const DISCONNECT_WORDS =
-  "The number stops bringing in new messages. The messages that are here stay. You can connect again later.";
+/** The words of the confirm of Disconnect. It deletes files only where Metorite keeps them. */
+export function disconnectWords(filesOn: boolean): string {
+  const files = filesOn ? `${FILES_GO} ${COPIES_STAY} ` : "";
+  return `The number stops bringing in new messages. The messages that are here stay. ${files}You can connect again later.`;
+}
+
+/** The line under the groups of the number: what Unlink does. */
+export function unlinkWords(filesOn: boolean): string {
+  const files = filesOn ? ` ${GROUP_FILES_GO} ${COPIES_STAY}` : "";
+  return `Unlink stops new messages. The messages that are here stay until you remove the group.${files}`;
+}
 
 /** The people of a group, for the toast after a link. */
 export function linkedLine(title: string, names: readonly string[]): string {
@@ -224,8 +232,8 @@ export function linkedLine(title: string, names: readonly string[]): string {
 export const NO_READER_LINE = "Pick at least one reader first. The notice then names them.";
 
 /** The notice for the picked readers, or null while there is none. */
-export function pickNotice(readers: readonly Person[], admin: Person): string | null {
-  return readers.length === 0 ? null : groupNotice(readers, admin);
+export function pickNotice(readers: readonly Person[], admin: Person, filesOn: boolean): string | null {
+  return readers.length === 0 ? null : groupNotice(readers, admin, filesOn);
 }
 
 /**

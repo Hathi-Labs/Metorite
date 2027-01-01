@@ -9,6 +9,7 @@ actual_start
 addr_changed_at
 agent_review_requested_at
 answered_at
+answers_on_at
 answers_paused_at
 approved_at
 archived_at
@@ -220,6 +221,7 @@ v_ts
 waba_verified_at
 waiting_until
 webhook_expires_at
+whatsapp_invited_at
 window_chosen_at
 zoho_next_attempt_at
 zoho_synced_at

@@ -16,6 +16,8 @@ import {
   canSaveFolder,
   checkView,
   MAX_UPLOAD_ENTRIES,
+  MAX_UPLOAD_TOTAL_BYTES,
+  MAX_UPLOAD_ZIP_BYTES,
   UPLOAD_WORDS,
   checkFolder,
   createFromFolder,
@@ -85,23 +87,24 @@ describe("readAppFolder: the refusals of the browser (point 3)", () => {
     expect(await refusal(readAppFolder(await zipOf(files)))).toBe(UPLOAD_WORDS.tooMany);
   });
 
-  it("takes exactly 200 entries", async () => {
+  it("takes exactly the most entries", async () => {
     const files: Record<string, string> = { "app.json": APP };
     for (let i = 0; i < MAX_UPLOAD_ENTRIES - 1; i++) files[`data/t${i}.json`] = "{}";
     const out = await readAppFolder(await zipOf(files));
     expect(Object.keys(out.files)).toHaveLength(MAX_UPLOAD_ENTRIES);
   });
 
-  it("refuses a zip over 1 MiB compressed, before it reads an entry", async () => {
-    const noise = new Uint8Array(1024 * 1024 + 10);
+  it("refuses a zip over 7 MiB compressed, before it reads an entry", async () => {
+    const noise = new Uint8Array(MAX_UPLOAD_ZIP_BYTES + 10);
     for (let i = 0; i < noise.length; i++) noise[i] = (i * 2654435761) >>> 24;
     const zip = await zipOf({ "app.json": APP, "blob.txt": noise }, 0);
-    expect(zip.length).toBeGreaterThan(1024 * 1024);
+    expect(zip.length).toBeGreaterThan(MAX_UPLOAD_ZIP_BYTES);
     expect(await refusal(readAppFolder(zip))).toBe(UPLOAD_WORDS.tooBig);
   });
 
-  it("refuses files over 1 MiB in total once read, from a small zip", async () => {
-    const zip = await zipOf({ "app.json": APP, "a.md": "a".repeat(600 * 1024), "b.md": "b".repeat(600 * 1024) });
+  it("refuses files over 7 MiB in total once read, from a small zip", async () => {
+    const half = MAX_UPLOAD_TOTAL_BYTES / 2;
+    const zip = await zipOf({ "app.json": APP, "a.md": "a".repeat(half), "b.md": "b".repeat(half) });
     expect(zip.length).toBeLessThan(1024 * 1024);
     expect(await refusal(readAppFolder(zip))).toBe(UPLOAD_WORDS.totalOver);
   });

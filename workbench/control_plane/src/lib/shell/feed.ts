@@ -57,6 +57,7 @@ import {
   needsKey,
   readFeed,
 } from "./needs";
+import { shellChatOn } from "./chatFlag";
 import { ACT_HOLD_MS } from "./needsActs";
 import { productName } from "@/lib/brand";
 
@@ -179,6 +180,22 @@ export const isOfferAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boole
   act.way === "tap" && act.act === FOLLOW_UP_OFFER_ACT && !!act.act_ref;
 
 /**
+ * NDG-2 (`proactive_reach.md` §19.2, Metorite task 7004). The kind of a chat
+ * question that got too old to answer, and the act of its tap. The tap opens
+ * the chat and sends one fixed message (`feedAskAgain.ts`). It is no needs act,
+ * and no route runs it. The gateway sends the same two names (`feed.py`).
+ */
+export const ASK_EXPIRED_KIND = "agent_ask_expired";
+export const ASK_AGAIN_ACT = "ask_again";
+
+/** True for the card of a question that got too old. No run waits on it. */
+export const isAskExpiredCard = (card: Pick<FeedCard, "kind">): boolean => card.kind === ASK_EXPIRED_KIND;
+
+/** True for the tap "Ask again": it names its chat in `act_ref`. */
+export const isAskAgainAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boolean =>
+  act.way === "tap" && act.act === ASK_AGAIN_ACT && !!act.act_ref;
+
+/**
  * The card of the agent questions that wait on the member (WS-55 EA-18c,
  * `external_agent_access.md` §12.8). ONE card, keyed `questions:mine`. The
  * gateway writes its why line (project path, the oldest question, its options,
@@ -265,6 +282,13 @@ export interface FeedAnswer {
   reminders_ahead: AheadReminder[];
   /** The linked object of each reminder on the band, by reminder id (RX-3). */
   reminder_subjects: Record<string, ReminderSubject>;
+  /**
+   * The chats whose question still waits, and whose card the member's own
+   * snooze or dismiss hides now (WAIT-1a), as `chat:<thread>` ids. Its one
+   * reader is `aiRowsBeside`. An older gateway sends none, and it reads as
+   * empty, so no row hides.
+   */
+  hidden_chats?: readonly string[];
   /** The needs view of the same run, or null from a gateway that sent none. */
   needs: NeedsFeed | null;
   /** Keyed by SOURCE id, as the server sends it: `reminders` is a source, not an app. */
@@ -460,6 +484,12 @@ function readSubjects(raw: unknown): Record<string, ReminderSubject> {
   return out;
 }
 
+/** The `hidden_chats` ids, with each entry that names no chat dropped. */
+function readHiddenChats(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((id): id is string => typeof id === "string" && id.startsWith("chat:") && id.length > "chat:".length);
+}
+
 /** The `source_apps` map, with each entry that is not text dropped. */
 function readSourceApps(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -502,6 +532,7 @@ export function readFeedAnswer(raw: unknown): FeedAnswer {
     handled_ok: Array.isArray(body.handled) && body.handled_ok === true,
     reminders_ahead: readAhead(body.reminders_ahead),
     reminder_subjects: readSubjects(body.reminder_subjects),
+    hidden_chats: readHiddenChats(body.hidden_chats),
     needs: body.needs && typeof body.needs === "object" ? readFeed(body.needs) : null,
     sources: body.sources && typeof body.sources === "object" ? (body.sources as FeedAnswer["sources"]) : {},
     source_apps: readSourceApps(body.source_apps),
@@ -909,12 +940,13 @@ const TAP_ACTS = new Set(["done", "read"]);
 /**
  * The acts a card draws, in the server's order. A `tap` act needs its needs
  * act and its ref, and an `open` act needs its link. An `expand` act waits
- * for MD-8, and an act this client does not know draws nothing.
+ * for MD-8, and an act this client does not know draws nothing. "Ask again"
+ * needs the one assistant, because the shell's chat sends its message.
  */
 export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
   return card.acts.filter((a) =>
     a.way === "tap"
-      ? isOfferAct(a) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
+      ? isOfferAct(a) || (isAskAgainAct(a) && shellChatOn()) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
       : a.way === "open"
         ? !!a.href
         : false,
@@ -925,6 +957,7 @@ export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
 export function tapIcon(act: Pick<FeedAct, "act">): string {
   if (act.act === "done") return "Check";
   if (act.act === FOLLOW_UP_OFFER_ACT) return "Sparkles";
+  if (act.act === ASK_AGAIN_ACT) return "RefreshCw";
   return "CheckCheck";
 }
 
@@ -1245,6 +1278,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   deal_close_passed: "Close date passed",
   colleague_out: "Colleague away",
   agent_asks: "Waiting for your answer",
+  // NDG-2: a chat question that got no answer in time. Its title says the rest.
+  agent_ask_expired: "No answer in time",
   // WS-ALN ALN-2b: a question that waits on me by name.
   decision: "Waiting for your decision",
   // WS-55 EA-18c: the agent questions that wait on me (the "For me" list).
@@ -1274,6 +1309,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
+  // WN-6: an admin invited me to link WhatsApp.
+  whatsapp_invite: "Invited to WhatsApp",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
   // BRAIN-11: a Studio record that is past its due time and waits on me.

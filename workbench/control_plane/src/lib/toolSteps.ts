@@ -22,8 +22,10 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
-import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
+import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, rulesFirst, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
 /** What a step does. Drives the icon on the trail's axis. */
 export type StepKind = "read" | "edit" | "search" | "run" | "delegate" | "think" | "other";
@@ -183,6 +185,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   project_access: { kind: "read", verb: V.read, object: "who may see a project" },
   project_authorities: { kind: "read", verb: V.read, object: "the authority pages of a project" },
   list_project_updates: { kind: "read", verb: V.read, object: "the updates of a project" },
+  project_history: { kind: "read", verb: V.read, object: "the history of a project" },
   list_cycles: { kind: "read", verb: V.read, object: "the cycles of a project" },
   cycle_detail: { kind: "read", verb: V.read, object: "a cycle" },
   // WS-39 TPL-1a: the templates of the organization.
@@ -257,6 +260,11 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   home_prefs: { kind: "edit", verb: V.save, object: "a Home setting" },
   home_layout: { kind: "edit", verb: V.set, object: "the default sidebar" },
   home_test_push: { kind: "run", verb: V.check, object: "your notifications" },
+  reach_get_preferences: { kind: "read", verb: V.read, object: "your notification settings" },
+  whatsapp_team: { kind: "read", verb: V.read, object: "who linked WhatsApp" },
+  invite_to_whatsapp: { kind: "edit", verb: V.save, object: "the WhatsApp invites" },
+  reach_set_preferences: { kind: "edit", verb: V.save, object: "your notification settings" },
+  pause_nudges: { kind: "edit", verb: V.set, object: "the pause of your nudges" },
   // ── AI Studio (the `studio` pack) ─────────────────────────────────────────
   // STB-6a and STU-E4b: a noun-first name. The derived words would read "Used studio workflow read".
   studio_workflow_read: { kind: "read", verb: V.read, object: "a workflow" },
@@ -786,6 +794,11 @@ export function describeToolStep(
       // BRAIN-F1: a 202 opened a card, so the write asked and did not fail.
       const asked = status === "done" ? askedResult(event.result) : null;
       if (asked) return { kind: "other", status: "done", label: askedLabel(doneLabel, bare, asked.state) };
+      // Task 6984: the first read of an object that the skill leaves out gives the rules of
+      // the app and no record. The chat then asks again, so nothing failed.
+      if (status === "done" && rulesFirst(event.result)) {
+        return { kind: "read", status: "done", label: phrase(V.read, "done", "the rules of the app") };
+      }
       if (callFailed(event.result, status)) {
         return { kind: named.kind === "read" ? "read" : "other", status: "failed", label: couldNotLabel(doneLabel, bare) };
       }
@@ -793,7 +806,7 @@ export function describeToolStep(
     return {
       kind: named.kind,
       status,
-      label: phrase(named.verb, status, named.object),
+      label: phrase(named.verb, status, memberText(named.object, milestoneFlagOn())),
       ...(q ? { target: oneLine(q) } : {}),
       ...(terminal ? { terminal } : {}),
     };

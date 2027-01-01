@@ -1260,15 +1260,16 @@ def test_the_day_of_the_choice() -> None:
         anchor=anchor(import_since=start, created_at=old)) == start
 
 
-def test_only_the_scheduler_gives_the_day_of_the_choice() -> None:
+def test_only_an_import_gives_the_day_of_the_choice() -> None:
     callers = {path.name for path in _email_sources()
                if list(_calls(path, "choice_anchor"))}
-    assert callers == {"scheduler.py"}
+    # A Hard resync is a new first import, down to the same start (EM-T6h).
+    assert callers == {"scheduler.py", "hard_resync.py"}
     # A caller that passes ``anchor`` opens its floor.
     passers = {path.name for path in _email_sources()
                for call in _calls(path, "sync_floor")
                if any(kw.arg == "anchor" for kw in call.keywords)}
-    assert passers == {"scheduler.py", "imap.py"}
+    assert passers == {"scheduler.py", "hard_resync.py", "imap.py"}
 
 
 def test_window_max_days_is_the_ceiling_while_hot_only_is_false(monkeypatch) -> None:
@@ -1415,6 +1416,8 @@ def test_only_the_scheduler_and_the_estimate_ask_window_policy() -> None:
         if path.name != "window_policy.py"
         and list(_calls(path, "window_max_days"))})
     assert callers == [
+        # WS-17 EM-T6h: the start of a Hard resync is the one of a first import.
+        "apps/services/email_ingestion/email_ingestion/hard_resync.py",
         "apps/services/email_ingestion/email_ingestion/scheduler.py",
         "apps/services/gateway/gateway/routes/email/transport/import_estimate.py",
         # WS-17 HIST-2: the bound of an extend (§14.4.5b).

@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import {
   AGENTS_LINK,
+  NOTIFICATIONS_LINK,
   ASSISTANT_LINK,
   CHANGE_LAYOUT_ITEM,
   MY_ACCESS,
@@ -186,7 +187,7 @@ describe("the Agents row of the account menu (SW-31b)", () => {
       "/settings/assistant",
       "/settings/agents",
     ]);
-    expect(AGENTS_LINK).toEqual({ href: "/settings/agents", label: "Agents", icon: "Bot" });
+    expect(AGENTS_LINK).toEqual({ href: "/settings/agents", label: "Rules for AI agents", icon: "Bot" });
   });
 
   it("sits in Settings, not in You", () => {
@@ -512,4 +513,16 @@ describe("the star model: each category lists only its starred apps (owner, 2026
   });
 });
 
+// WS-59 WN-3. Mutation: show the row with `notifications` off, or put it in You.
+describe("the Notifications row of the account menu (WN-3)", () => {
+  const member = visibleSections(ALL, false);
 
+  it("is absent by default, and sits in Settings when the org has it", () => {
+    expect(accountLinks(member).map((l) => l.href)).not.toContain(NOTIFICATIONS_LINK.href);
+    const groups = accountMenu(member, { layout: true, switcher: false, others: 0, notifications: true });
+    const hrefs = (id: string) =>
+      (groups.find((g) => g.id === id)?.items ?? []).flatMap((i) => (i.kind === "link" ? [i.href] : []));
+    expect(hrefs("you")).not.toContain(NOTIFICATIONS_LINK.href);
+    expect(hrefs("settings")).toEqual(["/settings/appearance", "/settings/notifications"]);
+  });
+});

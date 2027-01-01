@@ -34,23 +34,52 @@ export const BLOCK_COPY = {
   stopCloudNote: "Archive it on claude.ai too. A stop here does not close the session there.",
 
   startOn: (name: string) => `Start on ${name}`,
+  // Task 7309: a press on such a place starts nothing, so the button does not say Start.
+  sendRequest: "Send request",
+  whenOpenNote: (name: string) =>
+    `Nothing starts by itself here. Your request waits until you open ${name} on your computer.`,
+  offlineNote: (name: string) => `${name} is off now. The agent starts when it comes back.`,
+  connectSoon: "Connect a computer, so agents start by themselves",
   failed: "The agent could not start. Try again.",
   listFailed: "Could not load your machines. Try again.",
+
+  // Task 7330. The reason and the next step of each computer are the server's words.
+  notReady: (n: number) => (n === 1 ? "1 computer is not ready" : `${n} computers are not ready`),
+  noneReady: "No computer can take this now",
+  // The 24 hours are the limit of the server, from the request (`OFFLINE_LIMIT_MS`).
+  startsIfReady: "The agent can still start there, if the computer is ready within 24 hours of your request.",
+  // The card can be closed before the second machine answers.
+  // An agent can hold the task already, or the answer can be lost. So the title says neither.
+  lookAt: (title: string) => `Look at the agent on "${title}"`,
 
   // Starting
   startingOn: (name: string) => `Starting on ${name}`,
   cancel: "Cancel",
+  /** Task 7383: the same first words as the server's refusal of Cancel. */
+  taken: "An agent has this task. Its first message is not here yet.",
+  /** Only for a person who has Release. */
+  endTaken: "To end it, open Details and press Release.",
   didNotStart: (name: string) => `${name} did not start it`,
   tryAgain: "Try again",
-  waitsForOpen: (name: string) => `Waits until you open ${name}`,
+  waitsForOpen: (name: string) => `Not started yet. Open ${name} to start it.`,
+  // A waiting request can go to the picked sign-in only (`_gate_task`).
+  waitsHow: (name: string) =>
+    `Open ${name} on the computer where you signed it in, and paste this prompt there. Another sign-in cannot take this request.`,
+  copyPrompt: "Copy the prompt",
   // The 24 hours are the limit of the server (`OFFLINE_LIMIT_MS`).
   waitsForMachine: (name: string) =>
     `The agent starts when ${name} comes back. If that takes more than 24 hours, the agent does not start.`,
+  stepLeft: (name: string, step: string) => `${name} is not ready. One step is left: ${step}.`,
+  afterStep: "The agent starts after that step. If that takes more than 24 hours, it does not start.",
+  /** The start is not known to wait still, so this promises less than `afterStep`. */
+  canStartAfter: "The agent can start after that step, for 24 hours at most.",
   wordsFailed: "Could not read your saved answer, so nothing changed. Try again.",
 
   // Works
   works: (who: string) => `${who} works on it`,
   onMachine: (name: string) => `On ${name}`,
+  noMachine: "The session did not name its computer",
+  seeIt: (client: string, machine: string) => `To see it live, open ${client} on ${machine}.`,
   stop: "Stop",
   tell: "Tell the agent something…",
   send: "Send",

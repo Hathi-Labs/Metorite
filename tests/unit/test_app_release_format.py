@@ -300,11 +300,12 @@ def test_support_is_printable_ascii_after_the_scheme(support: str) -> None:
 
 
 def test_the_depth_scan_is_linear_on_a_string_with_no_end() -> None:
-    """P1-2: a string that never ends, at the cap of the unpacked bytes.
-    The old scan took about an hour on this text."""
+    """P1-2: a string of 1 MiB that never ends. The old scan took about an
+    hour on this text. The size is fixed and does not follow the cap, because
+    the limit of 5 s is fixed too. A linear scan takes 0.2 s for each MiB."""
     import time
 
-    text = b'"' + b'\\"' * (ar.MAX_UNPACKED_BYTES // 2 - 1)
+    text = b'"' + b'\\"' * (512 * 1024 - 1)
     assert len(text) < ar.MAX_UNPACKED_BYTES
     started = time.perf_counter()
     _refused("json_syntax", ar.loads_strict, text)

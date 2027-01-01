@@ -2317,7 +2317,7 @@ constructed without one **refuses to run** rather than defaulting.
 > | 2b-1 | 4922 | HIGH, tenancy | 0, the inner checks | The no-org guard, the org of each local task, the holder refresh, the org keyword. No key moves. |
 > | 2b-2a | 5003 | HIGH, tenancy | 0, before the cutover | The org keyword on each run-key function, the holder read fails closed, the holder decides first, the unchecked default of `cancel_run` goes. No key moves. |
 > | 2b-2b | 4923 | HIGH, tenancy | 0, the cutover | Every class `a` key of the two modules moves under `cc:<org>:` in one release. The verdicts read the new keys. |
-> | 2b-3 | 4924 | STANDARD | cleanup | Delete the org mark of the stream (`mark_stream_org`, `_StreamOrgMark`, `stream_marked_by`) when the stream key carries the org. |
+> | 2b-3 | 4924 | STANDARD | cleanup, BUILT 2026-12-30 | Delete the org mark of the stream (`mark_stream_org`, `_StreamOrgMark`, `stream_marked_by`) when the stream key carries the org. |
 >
 > **Slice 2b-1 (task 4922, MERGED 8571304d9d, PR 3497).** Scope:
 >
@@ -2656,8 +2656,9 @@ constructed without one **refuses to run** rather than defaulting.
 >   `_refuse_start_over_another_org` drops the same fallback: a holder of another process
 >   with no record org refuses every org.
 > - `stream_read_check` answers per the rows of the audit §5b. It reads no mark, and it runs
->   no second verdict. `stream_marked_by` has no production caller now. The mark writes stay
->   for slice 2b-3.
+>   no second verdict. Slice 2b-3 (task 4924, 2026-12-30) deleted the mark, its writes and
+>   `stream_marked_by`. The marks that are left in Redis end by themselves, at most 24 hours
+>   and one minute after the release.
 > - The rule C6 is in `run_liveness._dead_run_snapshot`, with `live_too` only. A holder of
 >   another process that has no heartbeat key and no record reads as no holder.
 > - The control channel is `cc:<org>:control:<thread>` of the run's org. The listener applies

@@ -243,7 +243,7 @@ as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
 # ── 5b. The deployment key of the Console (task 5999) ───────────────────────
 # Only with the metadata key aroh-cc-deployment-key=on. cc_key.sh mints the
 # key when the box has no live one, mirrors the members of Dewin and Kaveri,
-# and writes /run/aroh/cc-ai-arm only when each one resolves. Then the env
+# and writes /run/aroh/cc-ai-arm only when that proof passes. Then the env
 # files are rendered again, so step 7 starts the gateway on the arm that was
 # proven in THIS run. A failure keeps the org key and never stops the deploy.
 say "5b. The deployment key of the Console"

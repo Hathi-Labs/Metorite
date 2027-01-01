@@ -38,6 +38,7 @@ import {
   MACHINE_SEEN_WORDS,
   OPEN_COMMAND,
   REMOVE_COMMAND,
+  FOLDER_NOTE,
   SETUP_SYSTEMS,
   STATUS_COMMAND,
   allowCommand,
@@ -71,7 +72,8 @@ const NO_ROOTS: readonly ProjectNode[] = [];
 
 // ── The steps ──────────────────────────────────────────────────────────────
 
-export function Command({ text, label }: { text: string; label: string }) {
+/** With `options`, a line breaks before an option such as `--label`, and never inside it. */
+export function Command({ text, label, options = false }: { text: string; label: string; options?: boolean }) {
   const copy = useCopy();
   return (
     <div className="flex items-center gap-2">
@@ -79,7 +81,11 @@ export function Command({ text, label }: { text: string; label: string }) {
         data-testid="run-agents-command"
         className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
       >
-        {text}
+        {options
+          ? text.split(/(?<=\s)(--[\w-]+)/).map((part, i) =>
+              i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part,
+            )
+          : text}
       </code>
       <Button variant="ghost" size="icon-sm" icon="Copy" onClick={() => copy(text, "Command")} aria-label={label} />
     </div>
@@ -205,8 +211,8 @@ export function RunAgentsSteps({
       <BoxSeenStatus state={seen} words={step ? leftWords(step) : MACHINE_SEEN_WORDS} />
       {step === "folder" ? (
         <div data-testid="run-agents-folder-left" className="flex flex-col gap-1.5">
-          <Command text={allowCommand(projectId)} label="Copy the folder command" />
-          <Note>Put your folder and a short name in place of the examples. If the machine does not know foreman, use the full command that the installer printed. Add --commands at the end if agents may run commands there, such as tests.</Note>
+          <Command options text={allowCommand(projectId)} label="Copy the folder command" />
+          <Note>{FOLDER_NOTE}</Note>
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
@@ -509,7 +515,7 @@ export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-foreground">Remove it</span>
         <Command text={REMOVE_COMMAND} label="Copy the remove command" />
-        <Note>Then revoke the machine on this page, under My connected agents. Your projects on the machine stay.</Note>
+        <Note>Then disconnect the machine on this page, under Connected computers. Your projects on the machine stay.</Note>
       </div>
       <Note>If the terminal does not find foreman, use its full path. The last lines of the installer show it.</Note>
     </div>

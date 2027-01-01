@@ -227,7 +227,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
 }
 
 test('the package: it holds the screen and no add-on, no login file, no switch', { timeout: 120000 }, () => {
-  const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const bin = path.dirname(process.execPath);
   const npm = [path.join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'), '/usr/share/nodejs/npm/bin/npm-cli.js'].find((p) => fs.existsSync(p));
   if (!npm) return;
@@ -254,7 +254,8 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
     assert.equal(a.code, 0, a.out + a.err);
     const pid = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8')).pid;
     assert.equal(sb.run(['open', '--json']).json.pid, pid, 'the second open uses the same screen');
-    assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
+    // Windows has no such mode. There the home folder of the person keeps others out.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
     assert.match(sb.run(['screen', '--stop']).out, /stopped/);
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
     assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
@@ -288,7 +289,8 @@ test('foreman screen --stop waits for a screen that is busy with a slow Claude C
     assert.equal(read, false, 'the read of the page still waits for Claude Code');
     const r = sb.run(['screen', '--stop']);
     assert.match(r.out, /The screen is stopped/, r.out + r.err);
-    assert.throws(() => process.kill(f.pid, 0), 'the old screen is gone');
+    // `--stop` waits until the port is free, so a new screen can start. The process ends a moment later.
+    await until(() => { try { process.kill(f.pid, 0); return false; } catch { return true; } }, 5000);
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
 });
 

@@ -63,7 +63,7 @@ no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
   gets a `<table>_definer_read` policy, and a row in
   `tests/unit/_definer_lookups.py`.
 - **After a restore with `--no-owner --no-acl`,** apply 550 again by hand, and then
-  `904_whatsapp_company_number_links.sql`. Both are idempotent. 550 alone puts back
+  `925_whatsapp_company_number_links.sql`. Both are idempotent. 550 alone puts back
   the two WhatsApp lookups of before, and the bot then sees the links of a company number.
 - **`MIGRATION_REPLAY_ALL=1` with an owner that is not a superuser** stops at
   222 ("must be owner"), because the owner does not inherit `acb_definer`.

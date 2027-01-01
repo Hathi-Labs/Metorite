@@ -76,7 +76,10 @@ describe("a box row", () => {
   });
 
   it("has no Change access button (spec question 2)", () => {
-    expect(row(agent())).not.toContain("Change access");
+    // Mutation: draw the button for each row that gets `onChanged`. The gateway answers 404 for a box.
+    const draw = (r: AgentConnection) => renderToStaticMarkup(createElement(AgentRow, { row: r, showMember: false, onRevoke: noop, onRotate: noop, onChanged: noop }));
+    expect(draw(agent())).not.toContain("Change access");
+    expect(draw(agent({ credential: "oauth" }))).toContain("Change access");
   });
 
   it("colours the expiry by the shared vocabulary", () => {
@@ -111,7 +114,8 @@ describe("an OAuth row", () => {
     expect(html).not.toContain("box-badge");
     expect(html).not.toContain("Rotate");
     expect(html).not.toContain("box-new-address");
-    expect(html).toContain("Last token refresh");
+    expect(html).toContain("Last used");
+    expect(html).not.toContain("token refresh");
   });
 });
 

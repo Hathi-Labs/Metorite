@@ -829,10 +829,13 @@ async def delete_record(
         )
         if recycle_id is None:
             # CRX 6e: the bin holds no copy, so no restore needs the tags. `tags`
-            # imports this module, so the import is here.
-            from gateway.routes.crm import tags
+            # imports this module, so the import is here. CRX 10g-1: the same for
+            # the quotes of a deal. It is after the delete, so a new quote that held
+            # the deal is there to remove.
+            from gateway.routes.crm import quotes, tags
 
             await tags.forget(db, entity.slug, [record_id])
+            await quotes.forget(db, entity.slug, [record_id])
         return DeleteResponse(
             deleted=record_id, entity=entity.slug, cascaded=cascaded,
             zoho_delete_queued=queued, recycle_id=recycle_id,

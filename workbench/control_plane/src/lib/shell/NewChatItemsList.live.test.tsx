@@ -11,8 +11,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ openAssistant: vi.fn(), one: true }));
+const h = vi.hoisted(() => ({ openAssistant: vi.fn(), runAskAgain: vi.fn(), one: true }));
 vi.mock("./assistant", () => ({ openAssistant: h.openAssistant }));
+vi.mock("./feedAskAgain", () => ({ runAskAgain: h.runAskAgain }));
 vi.mock("./chatFlag", () => ({ shellChatOn: () => h.one }));
 vi.mock("next/link", async () => {
   const { createElement: el } = await import("react");
@@ -27,7 +28,8 @@ import { PillNavigateContext } from "@/components/ui/EntityPill";
 import { PROFILE_URL } from "@/lib/useAssistantProfileEnabled";
 
 import NewChatItemsList, { useReadOnShow } from "./NewChatItemsList";
-import type { NewChatItems } from "./newChatItems";
+import { readFeedAnswer } from "./feed";
+import { newChatItems, type NewChatItems } from "./newChatItems";
 import { EMPTY_SHELL } from "./presets";
 import { readShellPrefs, useNewChatItemsOn } from "./shellPrefs";
 
@@ -40,6 +42,7 @@ let root: Root;
 let box: MiniElement;
 beforeEach(() => {
   h.openAssistant.mockClear();
+  h.runAskAgain.mockClear();
   box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
@@ -56,6 +59,28 @@ it("a tap on a chat question opens the chat of that row", () => {
   expect(buttons).toHaveLength(2);
   act(() => buttons[1].press());
   expect(h.openAssistant.mock.calls).toEqual([[{ sessionId: "t-4" }]]);
+});
+
+it("NDG-2: an old question has its own button beside the row, and only a press runs it", () => {
+  const old = {
+    signal_id: "chat:t-old", app: "chat", kind: "agent_ask_expired", folded: [], group: "needs_you",
+    title: "This question is too old to answer", why: "Asked on 21 Dec at 10:30.", at: null,
+    href: "/chat?do=open-chat&fill.session=t-old",
+    acts: [{ id: "ask-again", label: "Ask again", way: "tap", act: "ask_again", act_ref: "t-old" }],
+  };
+  const live = { ...old, signal_id: "chat:t-live", kind: "agent_asks", acts: [], href: "/chat?do=open-chat&fill.session=t-live" };
+  const list = newChatItems(readFeedAnswer({ cards: [old, live] }));
+  // No run waits on the old one, so the live question is first.
+  expect(list?.rows.map((r) => [r.sessionId, !!r.askAgain])).toEqual([["t-live", false], ["t-old", true]]);
+  act(() => root.render(createElement(NewChatItemsList, { items: list })));
+  const buttons = miniDocument.querySelectorAll("button");
+  expect(buttons).toHaveLength(3);
+  expect(h.runAskAgain).not.toHaveBeenCalled();
+  act(() => buttons[1].press());
+  expect([h.openAssistant.mock.calls, h.runAskAgain.mock.calls.length]).toEqual([[[{ sessionId: "t-old" }]], 0]);
+  act(() => buttons[2].press());
+  expect(h.runAskAgain.mock.calls.map(([c, a]) => [c.signal_id, a.act])).toEqual([["chat:t-old", "ask_again"]]);
+  expect(h.openAssistant).toHaveBeenCalledTimes(1);
 });
 
 it("the switch of the server reaches a chat that is on the screen, and a new member turns it off", async () => {
@@ -94,19 +119,42 @@ it("only an empty chat of the one assistant asks the profile", async () => {
   expect(asked.mock.calls.map((c) => c[0])).toEqual([PROFILE_URL]);
 });
 
-it("the dock reads the feed again each time it comes back, and not on the first draw", () => {
+/** `useReadOnShow` alone, with a spy as the feed read. */
+function readProbe() {
   const refresh = vi.fn();
-  const Probe = (p: { visible: boolean; wanted: boolean }) => (useReadOnShow(p.visible, p.wanted, refresh), null);
-  const show = (visible: boolean, wanted = true) => act(() => root.render(createElement(Probe, { visible, wanted })));
-  show(true);
-  show(false);
+  const Probe = (p: { over: string | null; wanted: boolean }) => (useReadOnShow(p.over, p.wanted, refresh), null);
+  const show = (over: string | null, wanted = true) => act(() => root.render(createElement(Probe, { over, wanted })));
+  return { refresh, show };
+}
+
+it("the dock reads the feed again each time it comes back, and not on the first draw", () => {
+  const { refresh, show } = readProbe();
+  show("/");
+  show(null);
   expect(refresh).not.toHaveBeenCalled();
-  show(true);
+  show("/");
   expect(refresh).toHaveBeenCalledTimes(1);
-  show(false, false);
-  show(true, false);
+  show(null, false);
+  show("/", false);
   expect(refresh).toHaveBeenCalledTimes(1);
-  show(false);
-  show(true);
+  show(null);
+  show("/");
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it("a new page under an open dock reads the feed again, once for each page", () => {
+  const { refresh, show } = readProbe();
+  show("/");
+  show("/projects");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  // Another draw on the same page asks nothing.
+  show("/projects");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  // A page that changed under the strip costs one read, when the strip opens.
+  show(null);
+  show("/crm");
+  expect(refresh).toHaveBeenCalledTimes(2);
+  // A chat that is not empty asks nothing.
+  show("/email", false);
   expect(refresh).toHaveBeenCalledTimes(2);
 });

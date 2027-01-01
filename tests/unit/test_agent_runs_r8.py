@@ -68,6 +68,7 @@ VIA = "mcp:claude.ai:claude-code"
 #: The table of §12.1 with EA12-5, written out once more BY HAND. A change to
 #: ``agent_runs._MOVES`` that this table does not make fails here.
 EXPECTED: dict[str, dict[str, str]] = {
+    "job_ended": {"stopping": "stopped"},
     "agent_activity": {
         "created": "in_progress", "in_progress": "in_progress", "stale": "in_progress",
         "awaiting": "awaiting", "stopping": "stopped",
@@ -1704,6 +1705,25 @@ class TestTheAppLeadEndsARun:
                 rid = (await _start(w, call))["id"]
                 refused = await call(lead, "POST", f"/projects/agent-runs/{rid}/release", {})
                 assert refused.status_code == 403, refused.text
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_read_of_a_start_says_if_the_lead_may_end_it(self, w, monkeypatch, on):
+        """FORGE-4c-3. The card draws Cancel from ``may_end``, the answer of the
+        release route. A run that an agent works on has no such key."""
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "app_lead_runs_orgs", w.p.org_a if on else "")
+        with _led_by(w, w.task_a, LEAD) as lead:
+            async with _session(w.p) as call:
+                rid = (await _start(w, call))["id"]
+                path = f"/projects/agent-runs/{rid}"
+                assert "may_end" not in (await call(lead, "GET", path)).json()["run"]
+                with w.p.admin_engine.begin() as c:
+                    c.execute(text("UPDATE pm_agent_runs SET status = 'created'"
+                                   " WHERE id = CAST(:r AS uuid)"), {"r": rid})
+                assert (await call(lead, "GET", path)).json()["run"]["may_end"] is on
+                ended = await call(lead, "POST", f"{path}/release", {})
+                assert ended.status_code == (200 if on else 403), ended.text
 
 
 # ── Task 1045a: the `waiting` state (spec agent_coordination.md §3.2) ───────

@@ -14,7 +14,7 @@
  *     POST   /api/agent-access/cloud-places           → gateway POST   /agent-access/cloud-places
  *     DELETE /api/agent-access/cloud-places/<id>      → gateway DELETE /agent-access/cloud-places/<id>
  *
- * Four rules, each with a test in `relay.test.ts` or in
+ * Five rules, each with a test in `relay.test.ts` or in
  * `../cloud-places/relay.test.ts`:
  *
  * 1. ⚠️ **A DELETE, a PATCH and a POST are same origin only.** A write whose
@@ -37,6 +37,11 @@
  * 4. **Never a 3xx, and never cached.** The relay does not follow a gateway
  *    redirect, and turns one into a 502. Each answer carries
  *    `Cache-Control: no-store`.
+ * 5. **The list of the member passes two query keys on, and no other one**
+ *    (FORGE-READY, `metorite_forge.md` §21.6): `task_id`, at most
+ *    `MAX_TASK_IDS` times, or one `project_id`. Each value is a UUID. Else the
+ *    answer is 400, and the gateway is never called. The gateway decides if
+ *    the member can see the task.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { refuseBadSegment } from "@/app/api/integrations/safeSegment";
@@ -104,9 +109,32 @@ async function relay(path: string, method: "GET" | "POST" | "DELETE" | "PATCH", 
   });
 }
 
-/** GET one of the two lists. A GET changes nothing, so it needs no origin check. */
-export async function relayList(list: AgentList): Promise<NextResponse> {
-  return relay(list, "GET");
+/** The most `task_id` of one read: the cap of the gateway (rule 5). */
+export const MAX_TASK_IDS = 20;
+
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/** The query of rule 5, or `null` for a bad one. A key that is not in the rule stays here. */
+function scopeOf(given: URLSearchParams): string | null {
+  const tasks = given.getAll("task_id");
+  const projects = given.getAll("project_id");
+  if (tasks.length > MAX_TASK_IDS || projects.length > 1 || (tasks.length > 0 && projects.length > 0)) return null;
+  if (![...tasks, ...projects].every((id) => UUID.test(id))) return null;
+  const query = new URLSearchParams([
+    ...tasks.map((id) => ["task_id", id]),
+    ...projects.map((id) => ["project_id", id]),
+  ]).toString();
+  return query ? `?${query}` : "";
+}
+
+/**
+ * GET one of the two lists. A GET changes nothing, so it needs no origin check.
+ * `asked` is the query of the browser. Only the list of the member passes one.
+ */
+export async function relayList(list: AgentList, asked?: URLSearchParams): Promise<NextResponse> {
+  const query = asked ? scopeOf(asked) : "";
+  if (query === null) return refuse("bad_scope", 400);
+  return relay(`${list}${query}`, "GET");
 }
 
 /** DELETE one connection of a list, or one cloud place. Same origin only (rule 1). */

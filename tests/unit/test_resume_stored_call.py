@@ -696,12 +696,15 @@ def test_the_columns_of_a_browser_read_leave_the_stored_call_out():
     # stored call either. Mutation: add ``stored_call`` to it -> red.
     answered = [c.strip() for c in pending_ask._ANSWERED_COLUMNS.split(",")]
     assert "stored_call" not in answered and "payload" not in answered
+    # NDG-2: the read of an expired question holds neither, and no question text.
+    assert not any(w in pending_ask._EXPIRED_SQL for w in ("stored_call", "payload", "question"))
     src = inspect.getsource(pending_ask)
     reads = [line for line in src.splitlines() if "SELECT" in line and "chat_pending_ask" in line]
     # ``SELECT 1`` (HRD-22b ``_TWIN_APPROVED_SQL``) reads no column at all.
     # ``SELECT request_id`` (ASK-1b ``settled_asks``) reads the id alone.
     allowed = ("{_COLUMNS}", "{_ANSWERED_COLUMNS}", "stored_call", '"SELECT 1 ',
-               '"SELECT request_id FROM ')
+               '"SELECT request_id FROM ',
+               "NOT EXISTS (SELECT 1 FROM ")
     assert reads and all(any(a in line for a in allowed) for line in reads), reads
     one = inspect.getsource(pending_ask.read_stored_call)
     assert "SELECT stored_call FROM chat_pending_ask" in one
@@ -744,6 +747,7 @@ def test_the_four_browser_reads_and_the_card_hold_no_stored_call(
     ``_COLUMNS`` only, so none holds ``stored_call`` or an argument."""
     import acb_graph
     from acb_auth import UserContext, UserRole, get_current_user
+    from acb_common import get_settings
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from gateway.routes import agent as agent_routes
@@ -776,6 +780,8 @@ def test_the_four_browser_reads_and_the_card_hold_no_stored_call(
 
     active = asyncio.run(chat_routes.list_active_sessions(user=user))
     assert tid in [a["threadId"] for a in active]
+    # WAIT-1a: the chat source of My Day opens for a listed org only.
+    monkeypatch.setattr(get_settings(), "my_day_chat_orgs", _ORG_A)
     found_feed = asyncio.run(feed._chat(user))
     signals = list(found_feed.signals())
     assert len(signals) == 1

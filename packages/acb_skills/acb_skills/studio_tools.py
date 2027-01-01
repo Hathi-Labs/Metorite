@@ -170,14 +170,18 @@ from acb_common.studio_sensitivity import (
     with_levels,
 )
 
-from acb_skills import studio_publish_card
+from acb_skills import studio_child, studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
 from acb_skills.memory_tools import run_member_address
 from acb_skills.studio_plan_card import plan_card_data, plan_json, since_card_lines
+from acb_skills.studio_record_actions import (
+    MAX_MANIFEST_CHARS,
+    _object_of,
+    _size,
+    complete_record_actions,
+    with_record_actions,
+)
 from acb_skills.tool_annotations import annotate
-
-#: The most characters of one serialized manifest in a tool call (G1 cap).
-MAX_MANIFEST_CHARS = 24_000
 
 #: The most action rows one ``studio_list_actions`` answer holds.
 MAX_ACTION_ROWS = 30
@@ -440,10 +444,6 @@ def _result(
     return out
 
 
-def _size(manifest: Any) -> int:
-    return len(json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), default=repr))
-
-
 def _too_big(manifest: Any) -> dict[str, Any] | None:
     """The refusal for a manifest over the cap, or None."""
     size = _size(manifest)
@@ -687,82 +687,8 @@ def _skeleton(brief: str, mid: str) -> dict[str, Any]:
 
 # ── The record actions of each object (STU-BETA-2) ──────────────────────────
 
-#: The rule (STU-BETA-2). A "plain" action has no ``set``: the web door skips
-#: each action with a ``set``. (a) Each object always gets a plain ``list`` and
-#: a plain ``get`` when it has none, because the page cannot open without them.
-#: (b) An object with no plain write action (``create``, ``update``, ``delete``)
-#: gets the three. An object with one or more keeps its writes as written, so a
-#: member keeps any one plain write action to opt out of the other two.
+#: The names that one line of the plan card gives.
 RECORD_ACTIONS_LINE_MAX = 6
-_OBJECT_USES = r"object:([a-z][a-z0-9_]{0,47})\.(list|get|create|update|delete)"
-
-
-def with_record_actions(manifest: Any) -> tuple[Any, list[dict[str, str]]]:
-    """*manifest* with the record actions that its objects lack, and the list
-    of the actions it added, each ``{id, uses}``.
-
-    Pure. It never raises and never changes its input. Each object gets a
-    plain ``list`` and a plain ``get`` when it has none, and the three writes
-    when it has no plain write action. A plain action has no ``set``. A web
-    page reads an object only through plain actions, so an app without them
-    opens to an empty screen. An action id is ``<object>_<verb>``, cut to
-    fit, and a number follows it when the id is taken."""
-    objects = manifest.get("objects") if isinstance(manifest, dict) else None
-    actions = manifest.get("actions", []) if isinstance(manifest, dict) else None
-    if not isinstance(objects, list) or not isinstance(actions, list):
-        return manifest, []
-    plain: dict[str, set[str]] = {}
-    taken: set[str] = set()
-    for a in actions:
-        if isinstance(a, dict):
-            taken.add(str(a.get("id")))
-            m = re.fullmatch(_OBJECT_USES, str(a.get("uses")))
-            if m and a.get("set") is None:
-                plain.setdefault(m.group(1), set()).add(m.group(2))
-    added: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for obj in objects:
-        name = obj.get("name") if isinstance(obj, dict) else None
-        if (not isinstance(name, str) or name in seen
-                or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", name)):
-            continue
-        seen.add(name)  # a second object of this name adds nothing twice
-        have = plain.get(name, set())
-        writes = not have & {"create", "update", "delete"}
-        # The record verbs only. An aggregate is a read that a package declares
-        # by itself (STU-D4b), so no object gets one by default.
-        for verb in RECORD_OPS:
-            if verb in have or (verb not in ("list", "get") and not writes):
-                continue
-            tail = f"_{verb}"
-            base = name[: 48 - len(tail)] + tail
-            ident, n = base, 1
-            while ident in taken:
-                n += 1
-                ident = base[: 48 - len(str(n))] + str(n)
-            taken.add(ident)
-            added.append({"id": ident, "uses": f"object:{name}.{verb}"})
-    if not added:
-        return manifest, []
-    return {**manifest, "actions": [*actions, *added]}, added
-
-
-def _object_of(action: dict[str, str]) -> str:
-    return action["uses"][len("object:"):].split(".")[0]
-
-
-def complete_record_actions(
-    manifest: Any,
-) -> tuple[Any, list[dict[str, str]], list[str]]:
-    """:func:`with_record_actions` with the size guard. Returns the manifest,
-    the added actions and the names of the objects that got none because the
-    result would pass the size limit. A manifest that passed before still
-    passes, so over the limit the check adds nothing and names the objects."""
-    done, added = with_record_actions(manifest)
-    if added and _too_big(done) is not None:
-        names = list(dict.fromkeys(_object_of(a) for a in added))
-        return manifest, [], names
-    return done, added, []
 
 
 def _added_diff(added: list[dict[str, str]]) -> list[str]:
@@ -1583,7 +1509,7 @@ async def studio_list_actions(
 
 
 #: The parts that :func:`studio_describe` serves, in the order it names them.
-DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces")
+DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces", "libraries")
 
 
 def _describe_fields() -> dict[str, Any]:
@@ -2021,9 +1947,23 @@ async def _describe_pieces(need: str) -> dict[str, Any]:
             "candidates": [r for _s, _i, r in rows[:MAX_PIECE_CANDIDATES]]}
 
 
+def _describe_libraries() -> dict[str, Any]:
+    """The libraries that a screen may import (STU-LIB-2, task 7367), from ``screen_imports.json`` of the
+    outside kit, which ``build-studio-kit.mjs`` makes from the compiler. Each row holds the import name and its
+    one line of use. An org off ``STUDIO_CODE_FIRST_ORGS`` gets none. The map imports are in the map rules."""
+    from acb_common.studio_flags import code_first_on
+
+    if not code_first_on(_run_org() or None):
+        return {"list": [], "note": "A screen of this organization imports only react and @cc/ui/blocks."}
+    from acb_playbook.kit_zip import screen_imports
+
+    return {"list": [{"import": v["spec"], "use": v.get("use", "")} for v in screen_imports()["vendors"]],
+            "note": "Import each one by its exact name. A subpath and a stylesheet are refused."}
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), or the ready-made pieces for one need (pieces, with need)."""
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), the libraries of a screen (libraries), or the ready-made pieces for one need (pieces, with need)."""
     body: dict[str, Any]
     if part == "pieces":
         if not isinstance(need, str) or not need.strip():
@@ -2039,6 +1979,8 @@ async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, A
         body = {"runtime": _describe_runtime()}
     elif part == "frame":
         body = {"frame": _describe_frame()}
+    elif part == "libraries":
+        body = {"libraries": _describe_libraries()}
     else:
         return _result(False, _sentence(
             "The part is not known. Use one of: " + ", ".join(DESCRIBE_PARTS) + "."), [])
@@ -5048,22 +4990,27 @@ def _encodes(text: str) -> bool:
     return True
 
 
-def _structure_problem(manifest: dict[str, Any],
-                       catalog: dict[str, str] | None = None, *,
-                       stored: Any = None,
-                       held: frozenset[tuple[str, str, str]] | None = None,
-                       ) -> dict[str, Any] | None:
+async def _structure_problem(manifest: dict[str, Any],
+                             catalog: dict[str, str] | None = None, *,
+                             stored: Any = None,
+                             held: frozenset[tuple[str, str, str]] | None = None,
+                             ) -> dict[str, Any] | None:
     """The 422 of an A5 route for the checks of A2, or None. The routes run
     ``validate_manifest`` with no catalog on a save, and with the catalog of
     ``catalog_rows`` on a publish. *stored* is a stored manifest: A2 takes
     each held target that it holds at the same field (REL-R4a). *held*, when
     given, is the held targets of the stored app already read
     (:func:`_package_held`), and *stored* is not read. The store stays the
-    gate."""
-    if held is None:
-        held = held_targets(stored)
-    errors = validate_manifest(manifest, catalog=catalog, held=held) if catalog is not None else (
-        validate_manifest(manifest, held=held))
+    gate.
+
+    STU-ISO-1: a stored manifest holds up to 1 MiB, and this process serves every
+    company. So the check runs off the event loop, and in a child for a large one
+    (``studio_child``). No session is open here."""
+    targets = held_targets(stored) if held is None else held
+    try:
+        errors = await studio_child.apart(studio_child.structure)(manifest, catalog, targets)
+    except studio_child.CheckStopped as exc:
+        return _refusal(str(exc), status=exc.status, code=exc.code)
     return _route_422(_errors(errors)) if errors else None
 
 
@@ -5335,7 +5282,7 @@ async def _held_create(doc: dict[str, Any]) -> dict[str, Any] | None:
     card shows for a create that the route refuses. A create makes a new
     package, which holds no field yet, so no held target applies (REL-R4a).
     The create route reads none either."""
-    problem = _structure_problem(doc)
+    problem = await _structure_problem(doc)
     if problem:
         return problem
     listed = await _pkg_get(PACKAGES_PATH)
@@ -5405,7 +5352,7 @@ async def _save_draft(pid: str, doc: dict[str, Any], based_on: str) -> dict[str,
         return _refusal(_PKG_STALE, package_id=pid)
     if await _must_ask():
         held = await _package_held(pid, _package_of(current), held_targets(doc))
-        problem = _structure_problem(doc, held=held)
+        problem = await _structure_problem(doc, held=held)
         if problem:
             return problem
         rows = _package_rows(doc, manifest_hash(doc), [("package", f"Package: {pid}")],
@@ -5766,7 +5713,7 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     if broken is not None:
         return broken
     classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
-    problem = _structure_problem(now.manifest, classes, stored=now.manifest)
+    problem = await _structure_problem(now.manifest, classes, stored=now.manifest)
     if problem:
         return problem
     live = await _live_app(pid, now.live) if now.live else None
@@ -5916,7 +5863,7 @@ async def _held_publish(
     if problem:
         return problem
     classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
-    problem = _structure_problem(stored, classes, stored=stored)
+    problem = await _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
     draft = await _read_draft(pid)
@@ -6605,7 +6552,11 @@ def _declared_actions(reply: _Reply) -> list[dict[str, str]]:
     action with a ``set`` leaves out, because it writes values of its own."""
     package = reply.data.get("package") if isinstance(reply.data, dict) else None
     manifest = package.get("manifest") if isinstance(package, dict) else None
-    found = manifest.get("actions") if isinstance(manifest, dict) else None
+    return _plain_actions(manifest.get("actions") if isinstance(manifest, dict) else None)
+
+
+def _plain_actions(found: Any) -> list[dict[str, str]]:
+    """The rows of :func:`_declared_actions` from *found*, the ``actions`` of a manifest."""
     out: list[dict[str, str]] = []
     for a in found if isinstance(found, list) else []:
         if len(out) >= MAX_PACKAGE_ACTIONS:
@@ -6926,13 +6877,11 @@ def _viewer_rights(package: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     return out
 
 
-def _named_writes(package: _Reply, uses: str, closed: list[str]) -> str:
-    """SHARE-1c-2a. The ids of the declared actions of *uses* that a write tool runs only by name:
-    an action with a ``set``, or one after the cut of :func:`_declared_actions`. The door runs a
+def _named_writes(found: Any, uses: str, closed: Iterable[str]) -> str:
+    """SHARE-1c-2a. The ids of the actions of *uses* in *found*, the ``actions`` of a manifest,
+    that a write tool runs only by name: an action with a ``set``, or one after the cut of :func:`_declared_actions`. The door runs a
     named action of a member with the role as it runs a plain one (``invoke._check``). An action
     whose ``set`` holds a key of *closed* stays out, because the app refuses each run of it."""
-    manifest = _package_of(package).get("manifest")
-    found = manifest.get("actions") if isinstance(manifest, dict) else None
     ids: list[str] = []
     for a in found if isinstance(found, list) else []:
         if isinstance(a, dict) and a.get("uses") == uses and _ident(a.get("id")):
@@ -6943,17 +6892,31 @@ def _named_writes(package: _Reply, uses: str, closed: list[str]) -> str:
     return " or ".join(shown) + (f" or {more} more" if more else "")
 
 
-def _writes_said(package: _Reply, rights: dict[str, dict[str, Any]], plain: set[str]) -> str:
-    """SHARE-1c-2a. What the note says of the writes in *rights*. *plain* holds the ``uses`` that a
-    write tool finds with no action id. Each other verb of ``can`` needs its named action."""
+def write_ways(found: Any, name: str, verbs: Iterable[str],
+               closed: Iterable[str]) -> tuple[list[str], dict[str, str]]:
+    """How a write tool runs each write verb of *verbs* on the object *name*, from *found*, the
+    ``actions`` of a manifest. The verbs with a plain action, which need no action id. Then the ids
+    (:func:`_named_writes`) of each verb that runs by name only. A verb in neither has no way.
+
+    The ONE rule for the note of the package read and for the pack of a shared app
+    (``skill_packs.viewer_writes``, SHARE-1c-2b)."""
+    plain = {a["uses"] for a in _plain_actions(found)}
+    writes = [v for v in verbs if v in WRITE_VERBS]
+    direct = [v for v in writes if f"object:{name}.{v}" in plain]
+    ids = {v: _named_writes(found, f"object:{name}.{v}", closed)
+           for v in writes if v not in direct}
+    return direct, {v: said for v, said in ids.items() if said}
+
+
+def _writes_said(package: _Reply, rights: dict[str, dict[str, Any]]) -> str:
+    """SHARE-1c-2a. What the note says of the writes in *rights*, by :func:`write_ways`."""
+    manifest = _package_of(package).get("manifest")
+    found = manifest.get("actions") if isinstance(manifest, dict) else None
     direct: list[str] = []
     named: list[str] = []
     for name, one in rights.items():
-        verbs = [v for v in one["verbs"] if v in WRITE_VERBS]
-        open_verbs = [v for v in verbs if f"object:{name}.{v}" in plain]
-        ids = {v: _named_writes(package, f"object:{name}.{v}", one["closed"])
-               for v in verbs if v not in open_verbs}
-        by_name = [f"{v}: {found}" for v, found in ids.items() if found]
+        open_verbs, ids = write_ways(found, name, one["verbs"], one["closed"])
+        by_name = [f"{v}: {said}" for v, said in ids.items()]
         if open_verbs:
             direct.append(f"{name} ({', '.join(open_verbs)})")
         if by_name:
@@ -6984,7 +6947,7 @@ def _add_rights(out: dict[str, Any], every: dict[str, dict[str, Any]], package: 
                                  for v in one["verbs"] if v in WRITE_VERBS}
     out["actions"] = [a for a in declared if re.match(_READ_USES, a["uses"]) or a["uses"] in opened]
     note = _RIGHTS_START + _RIGHTS_VERBS + (
-        _RIGHTS_CORE if core else _writes_said(package, rights, {a["uses"] for a in declared}))
+        _RIGHTS_CORE if core else _writes_said(package, rights))
     for kind, text in _RIGHTS_CHANGED.items():
         names = ", ".join(name for name, one in rights.items() if one["changed"] == kind)
         note += text.format(names=names) if names else ""
@@ -6997,9 +6960,10 @@ def _add_rights(out: dict[str, Any], every: dict[str, dict[str, Any]], package: 
 _VIEWER_NO_ACTION = ("This app has no plain action for {uses}, so nothing was read or changed. Only "
                      "the owner of the app can add one. Tell the member to ask the owner.")
 #: The twin for a write: an action with a ``set`` runs by its id only (:func:`_named_writes`).
-_VIEWER_NO_WRITE = ("This app has no plain action for {uses}, so nothing was read or changed. Read the "
-                    "package. When its note names an action for this change, call again with that id as "
-                    "action. Else only the owner of the app can add one.")
+_VIEWER_NO_WRITE = ("This app has no plain action for {uses}, so nothing was read or changed. When "
+                    "the rules of the skill of this app, or the note of a read of the package, name an "
+                    "action for this change, call again with that id as action. Else only the owner of "
+                    "the app can add one.")
 _VIEWER_NO_NAMED = ("This app has no action with the id {action}, so nothing was read or changed. "
                     "Read the package for its actions. Only the owner of the app can add one.")
 #: The same for each code of the door that has such a twin.
@@ -7117,7 +7081,7 @@ async def studio_record_list(
         pid, name, filter=filter, sort=sort, offset=offset, limit=limit, history_of=history_of,
         next=next, runs_of=runs_of, after_run=after_run, measures=measures, group_by=group_by,
         open_record=open_record)
-    return {**out, **ruled} if out.get("ok") else out
+    return _with_rules(out, ruled) if out.get("ok") else out
 
 
 #: Task 6645. The most characters of the rules of an app: the cap of a skill in a chat
@@ -7147,7 +7111,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
 
     ⚠️ The model says *rules_read*, so this is no access rule. The member can open each of these
     records. A value that must reach no model takes a ``sensitivity`` (SHARE-2)."""
-    from acb_common.studio_manifest import skill_reads
+    from acb_common.studio_manifest import skill_reads, skill_rules
 
     from acb_skills.hidden_text import strip_hidden
     from acb_skills.untrusted import UntrustedFrame
@@ -7159,9 +7123,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     if not package.ok:
         return _record_read_fail(package), {}
     manifest = _package_of(package).get("manifest")
-    skill = manifest.get("skill") if isinstance(manifest, dict) else None
-    raw = skill.get("instructions") if isinstance(skill, dict) else None
-    text = strip_hidden(raw).strip() if isinstance(raw, str) else ""
+    text = strip_hidden(skill_rules(manifest)).strip()
     if not text:
         return None, {}
     keys = {"app_rules": UntrustedFrame.new().wrap(
@@ -7170,7 +7132,41 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     used = skill_reads(manifest)
     if used is None or name in used or rules_read:
         return None, keys
-    return _refusal(_RULES_FIRST, **keys), {}
+    return _refusal(_RULES_FIRST, rules_first=True, **keys), {}
+
+
+#: Task 6984. The keys of an answer that hold no value of a record. They come before the
+#: rules, and each other key comes after them. ``ruled_steps.step_text`` ends the details of
+#: the step after the rules, so a key that is not here never shows there.
+_NO_VALUE_KEYS = ("ok", "errors", "diff", "saved", "status", "request_id", "package_id",
+                  "object", "record_id", "file_id", "size_bytes")
+_RULES_UNREAD_NOTE = (
+    "The approved change is saved. The rules of this app could not be read, so this answer leaves "
+    "the record out. Say that it is saved, and that the member can read it in the app.")
+
+
+def _with_rules(out: dict[str, Any], ruled: dict[str, Any]) -> dict[str, Any]:
+    """The good answer *out* with the keys *ruled* of :func:`_app_rules`, before each value."""
+    if not ruled:
+        return out
+    first = {k: out[k] for k in _NO_VALUE_KEYS if k in out}
+    return {**first, **ruled, **{k: v for k, v in out.items() if k not in first}}
+
+
+async def _saved_with_rules(out: dict[str, Any], pid: str, name: str) -> dict[str, Any]:
+    """Task 6984. *out*, the answer of a write, with the rules of the app ``pid``, as a read
+    gives them. A delete, a refusal and an org off ``STUDIO_APP_INDEX_ORGS`` stay as they are.
+
+    The write is saved already, so rules that cannot be read never turn it into a failure.
+    The answer then leaves the values out."""
+    values = [k for k in ("record", "file_name") if k in out]
+    if not values or out.get("saved") is not True or not _app_index():
+        return out
+    stop, ruled = await _app_rules(pid, name, True)
+    if stop is None:
+        return _with_rules(out, ruled)
+    kept = {k: v for k, v in out.items() if k not in values and k != "note"}
+    return {**kept, "note": _RULES_UNREAD_NOTE}
 
 
 async def _read_records(pid: str, name: str, *, filter: Any, sort: Any, offset: int, limit: int,
@@ -7722,6 +7718,10 @@ _ASKED_NOTE = (
     f"In a channel with no card, the member answers in {APPROVE_WHERE}. When the member "
     "says that they answered, call the same tool again with only the request_id. Until a "
     "call says saved, never say that the change is saved.")
+#: SHARE-1c-2b. A turn with a scope leaves no pack behind (F10b-3), and the message of the
+#: card names no app. So the next turn can lack the tool of the resend.
+_ASKED_LOAD = (" When you do not hold that tool in the next turn, load the pack studio-more with "
+               "load_skill_tools first.")
 _ASKED_APPROVED_NOTE = (
     "The member approved this change, and it is not saved yet. Call the same tool again with "
     "only the request_id to save it. Until a call says saved, never say that the change is "
@@ -7942,7 +7942,17 @@ def _asked(reply: _Reply) -> dict[str, Any]:
         return _not_saved(_WRITE_SHAPE, reply)
     return _result(False, [], [], saved=False, status=202, state=state, request_id=rid,
                    expires_at=_tag(data.get("expires_at"), 40),
-                   note=_ASKED_APPROVED_NOTE if state == "approved" else _ASKED_NOTE)
+                   note=_ASKED_APPROVED_NOTE if state == "approved"
+                   else _ASKED_NOTE + (_ASKED_LOAD if _scoped_turn() else ""))
+
+
+def _scoped_turn() -> bool:
+    """SHARE-1c-2b. True when the run binding holds the scope of a turn that names an app of
+    another member (``skill_packs.APP_SCOPE_KEY``)."""
+    from acb_skills.skill_packs import APP_SCOPE_KEY
+    from acb_skills.write_artifact import artifact_context
+
+    return (artifact_context() or {}).get(APP_SCOPE_KEY) is not None
 
 
 def _resent(reply: _Reply, verb: str, rid: str) -> dict[str, Any]:
@@ -8208,7 +8218,8 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
             return _not_saved(said, sent, _detail_code(sent)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
+    out = _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
+    return await _saved_with_rules(out, subject, name or "")
 
 
 def _named_problem(named: dict[str, Any] | None, action: str, verb: str,
@@ -8330,7 +8341,8 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
             return _not_saved(said, reply, _detail_code(reply)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _asked(reply) if rid is None else _resent(reply, verb, rid)
+    out = _asked(reply) if rid is None else _resent(reply, verb, rid)
+    return await _saved_with_rules(out, pid, name)
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)
@@ -16306,6 +16318,9 @@ async def studio_revisions(
 # The routes stay behind ``STUDIO_DATA_HANDOVER_ORGS``, and the restore and the read of a
 # prepared version behind ``STUDIO_DATA_MIGRATE_ORGS`` too.
 #
+# * ``make`` (S5b) starts at once in a clear chat, because it changes no app and no record. An app
+#   keeps few unused backups. The list route says which ones a new backup ends (``ends_next``), and
+#   then a card names them first. After the yes, the tool reads them again: other ones start nothing.
 # * ``restore`` and ``delete`` ALWAYS show ONE card (:func:`_decide`), in a clear chat too.
 #   Each value on it is of the read of this call, never text of the model.
 # * The restore card names each role that reads a sensitive field again, each lower level and
@@ -16320,14 +16335,14 @@ async def studio_revisions(
 #
 # Fences: ``tests/unit/test_studio_backup_tool.py`` and its R8 twin.
 
-BACKUP_ACTS = ("list", "restore", "delete", "prepared")
+BACKUP_ACTS = ("list", "make", "restore", "delete", "prepared")
 #: The most characters of the framed text of one answer.
 MAX_BACKUP_CHARS = 10_000
-#: How long one call reads a restore that still runs, and the wait between two reads.
+#: How long one call reads a restore or a copy that still runs, and the wait between two reads.
 RESTORE_READ_SECONDS = 90.0
 RESTORE_POLL_SECONDS = 2.0
 
-_BKP_BAD_ACT = "act is list, restore, delete or prepared. Nothing changed."
+_BKP_BAD_ACT = "act is list, make, restore, delete or prepared. Nothing changed."
 _BKP_NO_ID = "Send backup_id, the id of the backup. List the backups for the id. Nothing changed."
 #: The one answer of each 404: no such app or backup, an app of another member, a closed switch.
 _BKP_NOT_FOUND = ("Not found. You have no app and backup with these ids, or the data backups are "
@@ -16336,24 +16351,41 @@ _BKP_NOT_PREPARED = ("Not found. No version of this backup waits for you, or thi
                      "this organization. Nothing changed.")
 _BKP_UNREAD = "The backups could not be read. Nothing changed. Try again."
 _BKP_SHAPE = "The backups answered in a shape that this tool cannot read. Nothing changed."
-_BKP_EMPTY = "The app has no backup. An agent makes one before it changes the data of the app."
+_BKP_EMPTY = "The app has no backup. The act make makes one."
 _BKP_NOT_READY = {"running": "The copy of this backup still runs. Try again in a moment.",
                   "failed": "The copy of this backup did not finish, so it holds nothing."}
 _BKP_NO_RESTORE = ("This backup cannot be restored here. It has no published version of the app, "
                    "or the restore is not open for this organization. Nothing changed.")
 _BKP_MAYBE = {"restore": "The restore may have worked. List the backups before you try again.",
-              "delete": "The delete may have worked. List the backups before you try again."}
+              "delete": "The delete may have worked. List the backups before you try again.",
+              "make": "The backup may have started, and it can replace an older one. List the backups before you try again."}
+_BKP_COPIES = ("The copy still runs. List the backups in a minute. The backup is good only when its state "
+               "is ready. It can still replace an older backup. Do not start another one.")
+_BKP_JOINED = ("A copy of this app ran already, so this is that backup. A change made after it started may "
+               "not be in it.")
+_BKP_MADE = "The backup is ready. The app and its data did not change."
+_BKP_UNPUBLISHED = "The app has no published version yet, so this backup cannot be restored here."
+_BKP_TOO_LARGE = ("There is no room for this backup, so none was made. The member can delete an old backup "
+                  "of one of the apps of the organization, and then try again.")
+_BKP_FAILED = "The copy did not finish, so there is no new backup. The app and its data did not change. Try again."
+_BKP_ENDS_OLD = "This ends the backup made {when} for good. It holds {holds}."
+_BKP_WHY_OLD = "An app keeps only a few unused backups, so a new one replaces the oldest."
+_BKP_ENDS_MOVED = ("The backups of the app changed while the card was open, so another backup would go. No backup "
+                   "was made. Call again for a new card.")
+_BKP_UNSURE_OLD = "A new backup can replace an older one. List the backups to see which ones are left."
 _BKP_RUNS = ("The restore still runs. List the backups in a minute. When the newest one, made "
              "before a restore, is ready, the restore is done. Do not start it again.")
 _BKP_KEPT = {"restore": "Nothing was restored. The app is as it was.",
-             "delete": "Nothing was deleted. The backup is still there."}
+             "delete": "Nothing was deleted. The backup is still there.",
+             "make": "No backup was made, and no older backup went."}
 _BKP_WONT_FIT = ("This backup does not fit on one card, so nothing changed. The member can use "
                  "Backups in the menu of Studio.")
 _BKP_NO_CARD = (" The chat shows no card, so nothing can change here. The member can use Backups in "
                 "the menu of Studio.")
 _BKP_CARD_NOTE = {
     "restore": "Approve to put the app back to this backup. Reject to change nothing.",
-    "delete": "Approve to delete this backup for good. Reject to change nothing."}
+    "delete": "Approve to delete this backup for good. Reject to change nothing.",
+    "make": "Approve to make the backup. Reject to change nothing."}
 _BKP_CARD_DATA = "The block holds the card. People wrote the names in it."
 _BKP_DATA = "The block holds the backups of the app. People wrote the names in it."
 _BKP_GOES_BACK = ("For everyone who uses it, the version, the records and the files go back. Records "
@@ -16587,6 +16619,138 @@ async def _bkp_card(act: str, pid: str, bid: str) -> tuple[str, dict[str, Any], 
         note=frame.note(_BKP_CARD_DATA) + (_BKP_NO_CARD if decision == "no_card" else ""))
 
 
+async def _bkp_rows(pid: str) -> list[dict[str, Any]] | dict[str, Any]:
+    """The rows of the list route, or the refusal that ends the call."""
+    reply = await _send("GET", f"/studio/packages/{pid}/backups", None, miss=_BKP_UNREAD)
+    if not reply.ok:
+        return _bkp_fail(reply, "make")
+    found = reply.data.get("backups") if isinstance(reply.data, dict) else None
+    if not isinstance(found, list) or not all(
+            isinstance(r, dict) and _skill_path(r.get("backup_id")) for r in found):
+        return _refusal(_BKP_SHAPE)
+    return found
+
+
+def _bkp_ends(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The backups that a new one ends, as the server says it (``ends_next``). A copy that runs
+    already is the answer of a start, so then nothing ends."""
+    if any(r.get("state") == "running" for r in rows):
+        return []
+    return [r for r in rows if r.get("ends_next") is True]
+
+
+def _bkp_expired(row: dict[str, Any]) -> bool:
+    """True when the backup reached its own end, so no new backup replaced it."""
+    from datetime import UTC, datetime
+
+    end = _at(row.get("expires_at"))
+    return end is not None and end.tzinfo is not None and end <= datetime.now(UTC)
+
+
+async def _bkp_make_card(pid: str, ends: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    """The ONE card of a make: the app and each older backup that goes. The answer is the decision, and
+    the refusal that ends the call, or None after an approval."""
+    from acb_skills.untrusted import UntrustedFrame
+
+    app = await _send("GET", f"/studio/packages/{pid}", None, miss=_BKP_UNREAD)
+    if not app.ok:
+        return "", _bkp_fail(app, "make")
+    package = _package_of(app)
+    if not isinstance(package, dict):
+        return "", _refusal(_BKP_SHAPE)
+    lines = [_BKP_ENDS_OLD.format(when=_rev_when(r.get("created_at")), holds=_bkp_counts(r)) for r in ends]
+    rows = [("app", _app_line(pid, package)), *_rev_capped("ends", lines, "backup", always=len(lines)),
+            *([("why", _BKP_WHY_OLD)] if ends else [])]
+    context = await _card(_BKP_CARD_NOTE["make"], rows, _BKP_WONT_FIT)
+    decision = await _decide(f"Make a backup of the app {_title_name(package.get('name') or '?')}?",
+                             "It copies the records and the files. The app and its data stay as they are.",
+                             context)
+    if decision == "approved":
+        return decision, None
+    frame = UntrustedFrame.new()
+    return decision, _refusal(
+        f"{_BKP_KEPT['make']} The decision was {decision}.", decision=decision,
+        card=frame.wrap("STUDIO BACKUP CARD", str(context)),
+        note=frame.note(_BKP_CARD_DATA) + (_BKP_NO_CARD if decision == "no_card" else ""))
+
+
+async def _bkp_make(pid: str) -> dict[str, Any]:
+    """Start ONE copy, then read it until it is ready or failed (S5b). A read never starts another."""
+    before = await _bkp_rows(pid)
+    if isinstance(before, dict):
+        return before
+    said: dict[str, Any] = {}
+    ends = _bkp_ends(before)
+    if ends or await _must_ask():
+        said["decision"], ended = await _bkp_make_card(pid, ends)
+        if ended is not None:
+            return ended
+        # The card can stay open for an hour. The yes is for the backups that it named, and no other.
+        named, before = {r["backup_id"] for r in ends}, await _bkp_rows(pid)
+        if isinstance(before, dict):
+            return {**before, **said}
+        if not {r["backup_id"] for r in _bkp_ends(before)} <= named:
+            return _refusal(_BKP_ENDS_MOVED, **said)
+    try:
+        reply = await _send("POST", f"/studio/packages/{pid}/backups", None, "backup", _BKP_MAYBE["make"],
+                            timeout=60.0, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc), **said)
+    if reply.status >= 500:
+        return _refusal(_BKP_MAYBE["make"], status=reply.status, **said)
+    if not reply.ok:
+        return _bkp_fail(reply, "make", **said)
+    row = reply.data if isinstance(reply.data, dict) else {}
+    joined, bid = row.get("created") is False, _skill_path(row.get("backup_id"))
+    if bid is None:
+        return _refusal(_BKP_MAYBE["make"], **said)
+    row, ended = await _bkp_follow(pid, bid, row, [_BKP_JOINED] if joined else [], said)
+    if ended is not None:
+        return ended
+    # The storage limit of the organization can end an older backup too, and no card can know that
+    # before the copy. So a ready answer says what went. An answer that does not know says that one can go.
+    try:
+        after = await _bkp_rows(pid)
+    except _Refused:
+        after = {}
+    left = {r["backup_id"] for r in after} if isinstance(after, list) else None
+    went = [] if left is None else [
+        {"made_at": _rev_when(r.get("created_at")), "holds": _bkp_counts(r)}
+        for r in before if r.get("state") == "ready" and r.get("reason") == "export"
+        and r["backup_id"] not in left and not _bkp_expired(r)]
+    notes = [_BKP_MADE, *([_BKP_JOINED] if joined else []),
+             *([_BKP_UNPUBLISHED] if _version_no(row.get("app_version")) is None else []),
+             *([_BKP_UNSURE_OLD] if left is None else [])]
+    return _result(True, [], [], package_id=pid, **{**_bkp_row(row), "backup_id": bid},
+                   **({"replaced": went} if went else {}), note=" ".join(notes), **said)
+
+
+async def _bkp_follow(pid: str, bid: str, row: dict[str, Any], joined: list[str],
+                      said: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Read the copy *bid* until it ends. The answer is its last row, and the result that ends the call,
+    or None when the backup is ready. *joined* is the note of a copy that ran before this call."""
+    end = time.monotonic() + RESTORE_READ_SECONDS
+    while row.get("state") == "running":
+        if time.monotonic() >= end:
+            return row, _result(True, [], [], package_id=pid, backup_id=bid, state="running",
+                                note=" ".join([_BKP_COPIES, *joined]), **said)
+        await asyncio.sleep(RESTORE_POLL_SECONDS)
+        # The copy runs on the server. So a read that fails never says that nothing was made.
+        try:
+            read = await _send("GET", f"/studio/packages/{pid}/backups/{bid}", None, miss=_BKP_MAYBE["make"])
+        except _Refused as exc:
+            return row, _refusal(str(exc), backup_id=bid, **said)
+        if not read.ok or not isinstance(read.data, dict):
+            return row, _refusal(_BKP_MAYBE["make"], status=read.status, backup_id=bid, **said)
+        row = read.data
+    if row.get("state") == "ready":
+        return row, None
+    failed = row.get("state") == "failed"
+    words = (_BKP_MAYBE["make"] if not failed else
+             _BKP_TOO_LARGE if row.get("failure") == "too_large" else _BKP_FAILED)
+    return row, _refusal(words, backup_id=bid, state="failed" if failed else "unknown", **said)
+
+
 async def _bkp_restore(pid: str, bid: str) -> dict[str, Any]:
     """ONE card, then ONE restore. A repeat of the key reads the job, and starts nothing."""
     from acb_skills.untrusted import UntrustedFrame
@@ -16695,10 +16859,12 @@ async def _bkp_prepared(pid: str, bid: str) -> dict[str, Any]:
 
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def studio_backups(package_id: str, act: str = "list", backup_id: str = "") -> dict[str, Any]:
-    """List, restore or delete the data backups of a Studio app of the member.
+    """List, make, restore or delete the data backups of a Studio app of the member.
 
     A backup holds the records and the files of the app. act list gives each
-    one, newest first: the id, the time, the counts and the expiry. act
+    one, newest first: the id, the time, the counts and the expiry. act make
+    copies the data of now and needs no backup_id. It shows a card when it
+    would end an older backup. act
     restore puts the LIVE app back to backup_id, for everyone who uses it. act
     delete ends one backup. Both always show ONE card and wait. The decision is
     approved, revised, stopped or no_card, and only approved changes
@@ -16713,9 +16879,11 @@ async def studio_backups(package_id: str, act: str = "list", backup_id: str = ""
     if pid is None:
         return _refusal(_NO_PACKAGE_ID)
     bid = _skill_path(backup_id) if backup_id else None
-    if what != "list" and bid is None:
+    if what not in ("list", "make") and bid is None:
         return _refusal(_BKP_NO_ID)
     try:
+        if what == "make":
+            return await _bkp_make(pid)
         if bid is None or what == "list":
             return await _bkp_list(pid)
         run = {"restore": _bkp_restore, "delete": _bkp_delete, "prepared": _bkp_prepared}[what]
@@ -16794,6 +16962,12 @@ _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who ke
                     "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
 _PPL_LATER = "Later: A new share does not bring back an entry in the role list of your share."
+#: SHARE-3a-2e. A plain publish moves no install of a team or of the company. A publish that
+#: also moves the data moves each one, and so does a restore that makes an old version live
+#: (``packages._move_installs``). ``appPlaceModel.ts`` ``laterWords`` says the same.
+_PPL_DATA_MOVE = (" But a publish that also moves the data of the app gives the copy of a team or of the "
+                  "company the new version at once. A restore of a backup from an older version does this "
+                  "too.")
 #: It names the list, because the install of a team has a list of its own. It says no more
 #: about the role, because a team install in front can stop the role of the share.
 _PPL_NAMED_ROLE = "Your entry for this person in the role list of your share goes"
@@ -16945,10 +17119,13 @@ def _ppl_rights(p: dict[str, Any]) -> str:
     """What the roles of a person let them do with the records, after "and" or "but".
     ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
     record. A role that saves nothing says so of the app, because the role has a name
-    such as «editor». ``core`` says that no role changes a record of the app
-    (SHARE-3a-2b). An older gateway does not send it."""
+    such as «editor». ``core`` says that no role changes a record of the app for THIS
+    person (SHARE-3a-2b). It says nothing about the next person, so the words do not
+    either (SHARE-3a-2e, ``appShareModel.ts`` ``CORE_PERSON_LINE``). An older gateway
+    does not send it."""
     if p.get("core") is True:
-        return "but only you can change records in this app, because it reads CRM records, tasks or another app"
+        return (("but" if p["roles"] else "and") + " cannot add, edit or delete records in this app, "
+                "because it reads CRM records, tasks or the records of another app")
     if p["roles"] and not p["can_save"] and not p["can_delete"]:
         return "but this app lets them add, edit or delete no records"
     return "and " + {(False, False): "cannot add, edit or delete records",
@@ -17018,7 +17195,8 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 
     live, paused = data["version"], data["paused"]
     installed = data["installed_version"]
-    behind = any(p["gets"] and p["gets"]["through"] != "share" for p in data["people"])
+    ways = {p["gets"]["through"] for p in data["people"] if p["gets"]}
+    behind, moves = bool(ways - {"share"}), bool(ways & {"org", "group"})
     return [
         ("app", f"App: {_ppl_shown(data['app_name'])}"),
         ("version", f"Version: {installed}, the live version" if installed == live
@@ -17028,6 +17206,7 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
           for n, p in enumerate(data["people"], start=1)),
         ("later", "Later versions: They also get each later version that you publish."
          + (" A person with another copy in front stays on the version of that copy." if behind else "")
+         + (_PPL_DATA_MOVE if moves else "")
          # An app can get its first code later, so each card says it (``runnable_tool_files``).
          + " A later version with code must be approved first. Until then they may not be able to "
            "run it."),
