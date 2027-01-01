@@ -1623,7 +1623,8 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
               "install",
     "chats": "the private chats, the places in shared rooms, the read of each team chat, the "
              "chat topics, the cards and the questions that wait, the phone that is linked to "
-             "WhatsApp, and the record of the WhatsApp messages and the notifications",
+             "WhatsApp, the WhatsApp messages with the assistant, and the WhatsApp and push "
+             "alerts that it sent",
     "crm": "the private CRM rules, changes and views",
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",

@@ -75,9 +75,9 @@ const PURGE_LABELS: Record<string, string> = {
   whatsapp_cards: "WhatsApp approval card",
   whatsapp_messages: "WhatsApp message record",
   whatsapp_links: "WhatsApp phone link",
-  nudges: "notification",
-  nudge_signals: "notification check",
-  nudge_requests: "notification request",
+  nudges: "assistant alert",
+  nudge_signals: "assistant alert check",
+  nudge_requests: "assistant alert request",
   private_chat_sessions: "private chat session",
   sign_in_requests: "sign-in request",
   // WS-53 CRM-Q33: the member's own business rules of the CRM.
@@ -410,7 +410,7 @@ function RemoveDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl">
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Icon name="UserMinus" size={15} className="text-destructive" />
           {copy.title}
@@ -506,7 +506,7 @@ function PurgeDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Icon name="Trash2" size={15} className="text-destructive" />
           Delete {member.display_name || member.email} permanently?
@@ -529,8 +529,8 @@ function PurgeDialog({
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
           <li>
-            The phone that they linked to WhatsApp, and the record of their
-            messages and notifications
+            The phone that they linked to WhatsApp, their WhatsApp messages with
+            the assistant, and the alerts that it sent them
           </li>
           <li>
             Their personal settings, their record of module use, and what the
