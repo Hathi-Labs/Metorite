@@ -2,7 +2,7 @@
 
 **Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is merged
 (PR 5401, `655e992724`). It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`.
-Of OI-6b, two slices are built, dark (§4a). The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
+Of OI-6b, each slice but the picture column of a quote is built, dark (§4a). The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
 
 > **This spec was written AFTER OI-1 was built, which is backwards and is
 > recorded as such.** The owner asked for the logo upload mid-session; it was
@@ -33,7 +33,7 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
 | **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ merged 2026-12-29 (PR 5401, `655e992724`), dark |
-| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
+| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ built but for OI-6b-5b, dark |
 
 ### Non-goals
 
@@ -269,7 +269,8 @@ logo contains that logo and not the fallback caption.
 | OI-6b-2 | 7494 | One of three fixed layouts | ◐ built 2027-01-01 on branch `quote-layouts-b2af370c`, dark |
 | OI-6b-3 | 7495 | The number series (migration 936) | ◐ built 2027-01-01 on branch `quote-number-e7d667a7`, dark |
 | OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6b | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
-| OI-6b-5 | 7496 | The picture column. A product holds no picture today | 🔴 |
+| OI-6b-5a | 7496 | A product has one picture: add, replace and remove | ◐ built 2027-01-01 on branch `quote-picture-87503887`, dark |
+| OI-6b-5b | 7544 | The picture column of a quote. It needs OI-6b-5a | 🔴 |
 
 **OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Look of a quote" has one switch for each.
 1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
@@ -295,6 +296,28 @@ logo contains that logo and not the fallback caption.
 5. The row holds `layout` only when it is not `standard`. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `layout` is 422.
 6. Limit: a second download of an old quote has the layout of today. Its lines, sums and number do not change.
 7. A title of the terms or of the bank stays on the page of its text (task 7537). A text of more than half a page still breaks.
+
+**OI-6b-5a, as built.** The Products tab has the card "Picture of …" while `CRM_QUOTES_ORGS` is on. The routes are `PUT`, `GET` and `DELETE /crm/products/{id}/picture`.
+1. The body, the turns and the confined child are those of the pictures of a landing page (`form_pictures.py`). The upload is a PNG or a JPEG of at most 5 MB. What the child writes is at most 256 pixels long and 32 KiB, with no EXIF and no GPS. The upload itself is never stored.
+2. A product has one picture. The last write wins, and the old file goes in the same transaction.
+3. The row is in `studio_record_files`, with the field key `picture`. It is no field of the object `product`, so no form and no record write reaches it. The delete of the product takes it.
+4. The bytes count against the 5 GB of the organization. An organization at that limit gets 429 `storage_quota_exhausted`.
+5. D108 sends files to object storage. A small picture that our own child wrote may stay in Postgres, as the pictures of a form do (migration 702).
+6. Each member who can set the GST rate can set the picture. A Mirror organization gets 409, because Zoho owns its products.
+7. `GET /crm/products` names the picture of each row and gives no bytes. With the flag off, the answer is as before.
+8. Limits: no chat tool, no history of the changes, and no picture in the ZIP of all records.
+
+**Fences of OI-6b-5a:** `test_crm_product_pictures.py`, `test_crm_product_r8.py` and `productPicture.live.test.tsx`.
+
+**OI-6b-5b, done when:**
+1. The column is off by default, and the page is then as before, to the point. A save with no `picture` key is 422.
+2. The page holds only the pictures of products of the same organization, and the logo.
+3. With no picture on any line there is no column. A line without one has an empty cell.
+4. A quote still prints when the product name has too little room. The column then goes away.
+5. 100 lines with 100 pictures stay under 10 MB and 13 seconds in each layout. Ten lines of one product hold one image object.
+6. A failed read is a clear 503, and it freezes nothing.
+
+Its defaults: a picture is at most 40 points on the page, and an old quote shows the picture of today.
 
 **Default that the owner can change.** The names and the sizes of the three layouts. The owner sees captures of all three before the flip.
 

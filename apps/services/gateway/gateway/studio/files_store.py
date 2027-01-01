@@ -47,7 +47,9 @@ Fence: ``test_no_statement_updates_the_name_type_or_size``.
 runs no row rule. The route runs the door order first, and calls
 :func:`read_file` last, with the ids that the visible record named.
 
-:func:`put_file` has one caller: the render of D13c (``object:<name>.render``,
+:func:`put_file` has two callers. One is the picture of a catalog product
+(OI-6b-5a, ``routes/crm/product_pictures.py``). It holds the record lock, and it
+puts no value in the record. The other is the render of D13c (``object:<name>.render``,
 ``routes/studio/invoke.py::_render_store``). It puts the file and sets the
 ``file`` field of the record in ONE SAVEPOINT, so a refused write leaves no
 file row. It writes ``source = 'render'``.
@@ -59,8 +61,8 @@ NULL means that no version is known, and the route closes such a render row
 to each viewer. An upload writes NULL, and the serve route compares no
 version for it (STU-FILE Q4): an upload holds no value of the record.
 
-**The sweep of a render (D13c-3).** :func:`drop_replaced` has one caller, the
-same ``_render_store``. In the same SAVEPOINT, after the write of the field,
+**The sweep of a render (D13c-3).** :func:`drop_replaced` has two callers, the
+picture of a product and the same ``_render_store``. In the same SAVEPOINT, after the write of the field,
 it deletes each other row of the same record and field. So a field of a
 render holds one file row, and a refused render keeps the old row. A row of
 another field of the record stays. The record delete still removes each row
@@ -88,7 +90,7 @@ from sqlalchemy import text
 __all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "MAX_KEYS_PER_READ", "SOURCE_RENDER",
            "SOURCE_UPLOAD", "STAGED_HOURS", "SWEEP_LIMIT", "UPLOAD_RATE_SQL", "UPLOAD_SLUG",
            "FileInfo", "FileStoreError", "RecordFile", "claim_staged", "describe",
-           "drop_released", "drop_replaced", "drop_stale_staged", "held_files", "held_keys",
+           "drop_field_files", "drop_released", "drop_replaced", "drop_stale_staged", "field_files", "held_files", "held_keys",
            "put_file", "read_file", "release_files", "stage_file",
            "staged_count", "upload_rate", "used_bytes"]
 
@@ -295,6 +297,26 @@ _DROP_SQL = (
     "AND field_key = :key AND id <> CAST(:keep AS uuid)"
 )
 
+#: OI-6b-5a. The file of one field of each record of a list: metadata only. The
+#: newest row of a record wins, so a reader never sees two.
+_FIELD_FILES_SQL = (
+    "SELECT DISTINCT ON (record_id) record_id::text, field_key, id::text, name, mime, source "
+    "FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:rids AS uuid[])) "
+    "AND field_key = :key AND released_at IS NULL "
+    "ORDER BY record_id, created_at DESC, id"
+)
+
+#: OI-6b-5a. Each render row of one field of one record. An upload row has its
+#: bytes in the object store, so :func:`release_files` owns it.
+_DROP_FIELD_SQL = (
+    "DELETE FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
+    "AND field_key = :key AND source = 'render'"
+)
+
 #: STU-FILE Q5. The upload rows of one member in one package in the last day
 #: and in the last minute, from ``app_audit`` (slice 2 writes them), in ONE
 #: statement. The partial index ``studio_upload_rate_idx`` of 674 serves it.
@@ -489,8 +511,8 @@ async def shown_files(db: Any, *, package_id: str, object_id: str,
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,
                    record_id: str, field_key: str, name: str, mime: str,
                    content: bytes, app_version: int | None) -> str:
-    """Write one render file and answer its id. D13c is the one caller. The
-    row holds ``source = 'render'`` (STU-FILE slice 1).
+    """Write one file that this server made, and answer its id. The render of D13c and
+    the picture of a product (OI-6b-5a) call it. The row holds ``source = 'render'`` (STU-FILE slice 1).
 
     *app_version* is the live app version that the caller read, or None. A
     viewer reads the file only at that version, and never when it is None
@@ -672,6 +694,32 @@ async def drop_replaced(db: Any, *, package_id: str, object_id: str, record_id: 
     res = await db.execute(text(_DROP_SQL), {
         **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
         "key": _key(field_key), "keep": _id(keep_id, "file_id")})
+    return int(res.rowcount or 0)
+
+
+async def field_files(db: Any, *, package_id: str, object_id: str, field_key: str,
+                      record_ids: Sequence[str]) -> dict[str, ShownFile]:
+    """OI-6b-5a. The file of the field *field_key* of each record of *record_ids*, by
+    record id, in the bound org. Metadata only, in one statement. A record with no
+    file is not in the answer. No record runs no statement."""
+    if not record_ids:
+        return {}
+    if len(record_ids) > MAX_KEYS_PER_READ:
+        raise FileStoreError(f"One read takes at most {MAX_KEYS_PER_READ} records.")
+    binds = {**_place(package_id, object_id), "key": _key(field_key),
+             "rids": [_id(r, "record_id") for r in record_ids]}
+    rows = (await db.execute(text(_FIELD_FILES_SQL), binds)).all()
+    return {str(r[0]): ShownFile(id=str(r[2]), name=str(r[3]), mime=str(r[4]),
+                                 upload=r[5] == SOURCE_UPLOAD) for r in rows}
+
+
+async def drop_field_files(db: Any, *, package_id: str, object_id: str, record_id: str,
+                           field_key: str) -> int:
+    """OI-6b-5a. Delete each file that this server made for the field *field_key* of the
+    record *record_id*, and answer the count. The caller holds the record lock."""
+    res = await db.execute(text(_DROP_FIELD_SQL), {
+        **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
+        "key": _key(field_key)})
     return int(res.rowcount or 0)
 
 

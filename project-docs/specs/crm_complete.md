@@ -1202,6 +1202,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
   - **Old rates.** The list still has 12% and 28%, with the words "old rate", because some goods have them.
   - **Limits.** The chat has no tool for it yet. It shows no history of the changes. A member cannot add a product on the screen.
   - **Fences:** `test_crm_quotes_r8.py` (`test_r8_the_gst_fields_…`) and `productTax.live.test.tsx`.
+  - **The picture (task 7496).** The same tab and the same flag give a product one small picture. `organization_identity.md` §4a, OI-6b-5a, owns it.
 - **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
 - **The quote store of 10g needs only 10f-1.** A quote takes the price, and not the cost. The PDF of 10g-3 also needs OI-6a.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.

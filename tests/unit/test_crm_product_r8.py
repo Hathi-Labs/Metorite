@@ -422,3 +422,145 @@ async def test_r8_a_full_hot_budget_is_409_with_the_cap_and_no_row(
     assert body["code"] == "catalog_no_room"
     assert "at most 0 hot fields" in body["message"]
     assert _anchor_rows(ns, ns.org_b) == 0, "the refused sync rolls the anchor row back"
+
+
+# ── 9. The picture of a product (OI-6b-5a, task 7496) ───────────────────────
+
+
+@pytest.fixture
+def pictured(ns, monkeypatch):
+    """The quotes on for both orgs, and the two members."""
+    for name in ("crm_prices_orgs", "crm_quotes_orgs"):
+        monkeypatch.setattr(get_settings(), name, "*", raising=False)
+    return ns
+
+
+def _photo(width: int = 600, height: int = 300, shade: int = 90) -> dict[str, str]:
+    import base64
+
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height), False)
+    pix.clear_with(shade)
+    return {"data": base64.b64encode(pix.tobytes("png")).decode(), "name": "kite.png"}
+
+
+def _picture_rows(p: Any, org: str) -> list[tuple[str, int]]:
+    with p.admin_engine.connect() as c:
+        return [(str(r[0]), int(r[1])) for r in c.execute(text(
+            "SELECT id, size_bytes FROM studio_record_files WHERE organization_id = "
+            "CAST(:o AS uuid) AND field_key = 'picture'"), {"o": org})]
+
+
+async def _a_product(p: Any, org: str) -> str:
+    made = await _call(p, _admin(org), "POST", "/crm/products", PRINTER)
+    assert made.status_code == 201, made.text
+    return f"/crm/products/{made.json()['id']}"
+
+
+async def _listed(p: Any, org: str) -> dict[str, Any]:
+    got = await _call(p, _member(org), "GET", "/crm/products")
+    assert got.status_code == 200, got.text
+    return got.json()["products"][0]
+
+
+async def test_r8_a_member_adds_replaces_and_removes_the_one_picture(pictured, app_engine) -> None:  # noqa: F811
+    """Mutation: leave out ``drop_replaced`` -> two rows."""
+    import pymupdf
+
+    member = _member(pictured.org_a)
+    path = await _a_product(pictured, pictured.org_a)
+    assert (await _listed(pictured, pictured.org_a))["picture"] is None
+    none = await _call(pictured, member, "GET", f"{path}/picture")
+    assert (none.status_code, none.json()["detail"]["code"]) == (404, "picture_not_found")
+    first = await _call(pictured, member, "PUT", f"{path}/picture", _photo())
+    assert first.status_code == 200, first.text
+    second = await _call(pictured, member, "PUT", f"{path}/picture", _photo(300, 600, 10))
+    now = second.json()["picture"]
+    assert now["id"] != first.json()["picture"]["id"] and now["name"] == "kite.png"
+    rows = _picture_rows(pictured, pictured.org_a)
+    assert [r[0] for r in rows] == [now["id"]]
+    assert (await _listed(pictured, pictured.org_a))["picture"] == now
+    shown = await _call(pictured, member, "GET", f"{path}/picture")
+    assert shown.status_code == 200 and shown.headers["content-type"] == "image/jpeg"
+    assert shown.headers["x-content-type-options"] == "nosniff"
+    assert shown.headers["cache-control"] == "private, no-store"
+    drawn = pymupdf.Pixmap(shown.content)
+    assert (drawn.width, drawn.height) == (128, 256) and len(shown.content) == rows[0][1]
+    for _ in range(2):  # the second one finds nothing, and it is no fault
+        gone = await _call(pictured, member, "DELETE", f"{path}/picture")
+        assert (gone.status_code, gone.json()) == (200, {"picture": None})
+    assert _picture_rows(pictured, pictured.org_a) == []
+
+
+async def test_r8_two_uploads_at_once_leave_one_picture(pictured, app_engine) -> None:  # noqa: F811
+    """Mutation: put the row with no lock of the record -> two rows, in some runs."""
+    member = _member(pictured.org_a)
+    path = await _a_product(pictured, pictured.org_a)
+    got = [await c for c in asyncio.as_completed([
+        _call(pictured, member, "PUT", f"{path}/picture", _photo(shade=s)) for s in (10, 200)])]
+    assert [r.status_code for r in got] == [200, 200], [r.text for r in got]
+    assert len(_picture_rows(pictured, pictured.org_a)) == 1
+
+
+async def test_r8_company_b_reaches_no_picture_of_company_a(pictured, app_engine) -> None:  # noqa: F811
+    path = await _a_product(pictured, pictured.org_a)
+    assert (await _call(pictured, _member(pictured.org_a), "PUT", f"{path}/picture",
+                        _photo())).status_code == 200
+    held = _picture_rows(pictured, pictured.org_a)
+    for method, body in (("GET", None), ("PUT", _photo()), ("DELETE", None)):
+        got = await _call(pictured, _member(pictured.org_b), method, f"{path}/picture", body)
+        assert (got.status_code, got.json()["detail"]["code"]) == (404, "product_not_found"), method
+    assert _picture_rows(pictured, pictured.org_a) == held
+    assert _picture_rows(pictured, pictured.org_b) == []
+
+
+async def test_r8_a_refused_picture_keeps_the_old_one(pictured, app_engine, monkeypatch) -> None:  # noqa: F811
+    """A bad file, a full organization and Mirror mode write no row. Mutation: check the
+    storage after the commit -> red."""
+    from gateway.routes.studio import files
+
+    member = _member(pictured.org_a)
+    path = await _a_product(pictured, pictured.org_a)
+    assert (await _call(pictured, member, "PUT", f"{path}/picture", _photo())).status_code == 200
+    held = _picture_rows(pictured, pictured.org_a)
+    bad = await _call(pictured, member, "PUT", f"{path}/picture", {"data": "PHN2Zy8+", "name": "a.svg"})
+    assert (bad.status_code, bad.json()["detail"]["code"]) == (422, "picture_invalid")
+    with monkeypatch.context() as m:
+        m.setattr(files, "ORG_FILE_BYTES", 10)
+        full = await _call(pictured, member, "PUT", f"{path}/picture", _photo())
+    assert (full.status_code, full.json()["detail"]["code"]) == (429, "storage_quota_exhausted")
+    _set_mode(pictured, pictured.org_a, "mirror")
+    for method, body in (("PUT", _photo()), ("DELETE", None)):
+        mirror = await _call(pictured, member, method, f"{path}/picture", body)
+        assert (mirror.status_code, mirror.json()["detail"]["code"]) == (409, "mirror_mode_create")
+    assert _picture_rows(pictured, pictured.org_a) == held
+    # A read works in each mode.
+    assert (await _call(pictured, member, "GET", f"{path}/picture")).status_code == 200
+
+
+async def test_r8_a_picture_counts_in_the_storage_and_goes_with_its_product(
+        pictured, app_engine) -> None:  # noqa: F811
+    from gateway.studio import files_store
+
+    member = _member(pictured.org_a)
+    path = await _a_product(pictured, pictured.org_a)
+
+    async def used(db: Any) -> tuple[int, int]:
+        return await files_store.used_bytes(db, member.email)
+
+    before = await _in_org(pictured, pictured.org_a, used)
+    assert (await _call(pictured, member, "PUT", f"{path}/picture", _photo())).status_code == 200
+    size = _picture_rows(pictured, pictured.org_a)[0][1]
+    after = await _in_org(pictured, pictured.org_a, used)
+    assert after == (before[0] + size, before[1]), "it is no upload of the member"
+    with pictured.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM studio_records WHERE id = CAST(:i AS uuid)"),
+                  {"i": path.rsplit("/", 1)[1]})
+    assert _picture_rows(pictured, pictured.org_a) == []
+
+
+async def test_r8_with_the_quotes_off_the_list_names_no_picture(pictured, app_engine, monkeypatch) -> None:  # noqa: F811
+    await _a_product(pictured, pictured.org_a)
+    monkeypatch.setattr(get_settings(), "crm_quotes_orgs", "", raising=False)
+    assert "picture" not in await _listed(pictured, pictured.org_a)

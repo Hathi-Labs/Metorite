@@ -84,6 +84,9 @@ _MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirr
                   "form_again.py": {"_refuse_mirror"},
                   # WF-3c (task 6092): the draft of a live form, the same way.
                   "form_versions.py": {"_refuse_mirror"},
+                  # OI-6b-5a (task 7496): the picture of a product calls ``assert_writable``
+                  # through ``_writable``, proven in ``test_crm_product_r8.py``.
+                  "product_pictures.py": {"_writable"},
                   # CRX 6b (task 6131): a merge and its Undo, proven in
                   # ``test_crm_merge_r8.py``.
                   "merge.py": {"_gate"},
