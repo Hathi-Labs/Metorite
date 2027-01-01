@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1 and APP-4c-2 are built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1 and APP-4c-2 are built on 2026-12-31 with no key. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -24,6 +24,7 @@ one), not only Claude Code.
 4. The conflicts (§13), the slices (§14), the fences (§15), the verify commands (§16) and the open questions (§17).
 5. The places where an agent runs, with its own slices (§19, approved by the owner on 2026-12-23).
 6. The one rule that says if a machine can take a task now (§21, owner, 2026-12-30).
+7. The Foreman app (§22) and the servers with no screen (§23).
 
 ---
 
@@ -48,7 +49,7 @@ one), not only Claude Code.
 | Decides | Which task, which order, which machine, and who may use it | Nothing about the work. It says yes or no to one start | How the work is done and proved |
 | Does | Writes the order. Takes the answer of a person. Keeps the record | Starts, watches and stops agents. Counts them. Sends one report | Plans, builds, verifies, opens the pull request |
 | Holds | The run, the task, the machine record | Its own token, the list of allowed folders, the journal of starts | The code |
-| Never | Reaches into a machine. Holds a login. Sends a command | Chooses the work. Opens a login file. Sends a log | Starts a machine |
+| Never | Reaches into a machine. Holds a login. Sends a command | Chooses the work. Opens a login file. Sends the raw text of a log (§23.5 holds the work log) | Starts a machine |
 
 **Why.** Today one person must hold a terminal on each machine, and a job stops when that terminal closes. The box of HathiLabs has a keeper, a watcher and a queue for this. They are scripts for our own machines, so no customer can use them.
 
@@ -2911,7 +2912,7 @@ Two limits that we accept. In each one, the person runs the install command agai
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and wait for their pull requests.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -2930,7 +2931,7 @@ Two limits that we accept. In each one, the person runs the install command agai
 
 1. It looks at the server and changes nothing. It stops with no systemd, and with no root or `sudo`. It also stops on a system that is not Ubuntu 22.04, Ubuntu 24.04 or Debian 12.
 2. It shows each change and each download address. The person says yes one time. `remoteControl` is its own question, because it gives each Claude session a link.
-3. It makes the ordinary user with a home of mode 0700, in no other group. It never uses a user that can use `sudo`. A user that exists counts only when its Foreman has the same person and organization, or no sign-in.
+3. It makes the ordinary user with a home of mode 0700, in no other group. It never uses a user that can use `sudo`. A user that exists counts only when its Foreman has the same person and organization, or no sign-in. A server that this PC saved can also go on after a yes (see "The same person and organization" below).
 4. It installs git, curl and the certificates from the system. Node comes from `nodejs.org` with a checked sha256, and Claude Code from its vendor, as the new user.
 5. It turns on linger, and waits 30 seconds at most for `systemctl --user` to answer. Each command of the user gets `XDG_RUNTIME_DIR=/run/user/<uid>`.
 6. It clones a public repository, or takes a folder that exists. The person then signs in to Claude Code there and answers the trust question.
@@ -2980,7 +2981,7 @@ The app gets the same flow behind "Add a server", in a later slice of §22.
 
 ### 23.3 Install with nobody at a terminal (SRV-2)
 
-A new VPS can set itself up from cloud-init or a script. Metorite makes a one-time code for it. This is the code of §19.5, so CLD-5 and SRV-2 share one door.
+A new VPS can set itself up from cloud-init or a script. Metorite makes a one-time code for it. This is the code of §19.5, so CLD-5 and SRV-2 share one door. SRV-2 builds the door behind `FORGE_ENROLL_ORGS`. CLD-5 then uses it, and adds only the Codespaces part behind its own flag.
 
 - The code lives 10 minutes and works one time. Metorite stores only its hash. The trade gives the two tokens of the machine.
 - The installer reads the code from a file that only its user can read, and deletes the file before the trade. It refuses a code in an argument.
@@ -3044,7 +3045,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 3. Replace the forms of `REDACTION_SHAPES` and `REDACTION_BEARER`.
 4. Remove links, email addresses and absolute paths. A path in the project becomes relative.
 5. Make one line and cut it to 1,000 characters. The cut is last, so no half of a key stays.
-- The server then runs `scrub_text(text, limit=1000, strict=True)`, only while the log is on. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. The samples of `tests/fixtures/work_log_mask_cases.json` run through both, and a difference fails.
+- The server then runs `scrub_text(text, limit=1000, strict=True)`, only while the log is on. SRV-5a adds `strict`. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. The samples of `tests/fixtures/work_log_mask_cases.json` run through both, and a difference fails.
 - The mask also takes the tokens that Metorite makes: `mbt_`, `mlc_`, `mdl_`, `mul_`, `msbx_` and `cc_`. It takes a token of 43 characters with no prefix too. A setup code with no name before it stays.
 - **The promise on the admin screen:** "Metorite hides known forms of secrets. It cannot know each secret, and the agent can repeat a part of a file in its own words." Never write "no secret can leave".
 
@@ -3086,7 +3087,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-2 (7388) | The one-time code and the installer with no terminal | HIGH | `FORGE_ENROLL_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | SRV-1a |
 | SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
-| SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`. Changed: `agent_oauth.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
+| SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`, `routes/admin/agent_work_log.py`. Changed: `agent_oauth.py`, `tool_refusals.py`, `secret_shapes.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
 | SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 | SRV-5c (7395) | The transcript of `claude --bg`: `bgsupervisor.mjs`, `worklog.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5b |
 | SRV-5d (7396) | The card (`AgentRunPanel.tsx`) and the admin switch | STANDARD | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
@@ -3126,6 +3127,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
 - 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
@@ -3177,6 +3179,5 @@ Each slice is in rung 4 (§14.4).
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
 - 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.
-- 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
 - 2026-12-30. APP-4b (task 7340): the agent edge gives the update files of the Foreman, and a sync names the latest version. §22.5 holds the criteria U7 to U11. It is dark behind `FOREMAN_UPDATE_ON`.
 - 2026-12-30. APP-4c (task 7340): §22.5 holds the rules of the download, the swap, the proof and the return, U12 to U26. An audit changed the proof: a program that got no good answer is not proven, and the old one comes back.
