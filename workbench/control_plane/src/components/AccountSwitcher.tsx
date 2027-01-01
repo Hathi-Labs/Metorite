@@ -45,7 +45,6 @@ import { ProductMark } from "@/components/ProductMark";
 import { productName, supportMail } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
-import { mayLeaveAccount, stayInAccount } from "@/lib/accountLeave";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
 import {
@@ -59,6 +58,7 @@ import {
   type Accounts,
   type OtherAccount,
 } from "@/lib/accountSwitch";
+import { askToLeave, leaveFirst, takeBackLeave } from "@/lib/accountQuestion";
 import {
   fetchPushReach,
   pushRowOf,
@@ -118,12 +118,12 @@ export function useAccounts(withOrgs = false) {
   return { accounts, reload, loaded };
 }
 
-/** Each act that ends the account of this page asks an unsaved form first (`onAccountAsk`). */
+/** Each act that ends the account of this page asks an unsaved form first (`lib/accountQuestion.ts`). */
 function leaveAll(): void {
-  if (mayLeaveAccount()) void signOutAll();
+  void leaveFirst(() => signOutAll());
 }
 function leaveToAdd(): void {
-  if (mayLeaveAccount()) void addAccount().then((ok) => ok || stayInAccount(), stayInAccount);
+  void leaveFirst(() => addAccount());
 }
 
 /**
@@ -131,13 +131,16 @@ function leaveToAdd(): void {
  * error when the account is no longer signed in. The menu, the phone's
  * organization block and the chat's other-account notice share it, so all
  * of them switch the same way.
+ *
+ * A page with unsaved text asks first (`lib/accountQuestion.ts`), before the
+ * cover and before any request. A caller that asked already says `asked`.
  */
 export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover | null) => void) {
   const [switching, setSwitching] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pick = async (o: OtherAccount) => {
+  const pick = async (o: OtherAccount, { asked = false }: { asked?: boolean } = {}) => {
     // A form with text that is not saved asks first, while this account still holds the page.
-    if (!mayLeaveAccount()) return;
+    if (!asked && !(await askToLeave())) return;
     setError(null);
     setSwitching(o.email);
     onCover?.({ email: o.email });
@@ -147,7 +150,7 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
       onCover?.(null);
       setError(failed.error);
       if (failed.gone) onChanged();
-      stayInAccount();
+      takeBackLeave();
     }
   };
   return { switching, error, pick };
@@ -978,14 +981,14 @@ export function AccountFootMenu({
   // either account in between. Each good path ends in a navigation, so the
   // cover stays. Only a throw keeps this tab here, and then it comes down.
   const signOut = async () => {
-    if (!mayLeaveAccount()) return;
+    if (!(await askToLeave())) return;
     setLeaving(true);
     setCover({ email: null, message: "Signing out…" });
     try {
       if (others.length === 0) await signOutAll();
       else if ((await signOutThis(active.email, others[0])) === "all") onChanged();
     } catch {
-      stayInAccount();
+      takeBackLeave();
       setLeaving(false);
       setCover(null);
       onChanged();

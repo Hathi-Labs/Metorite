@@ -162,6 +162,9 @@ def _set_confirmation(monkeypatch: Any, answer: bool) -> list[dict]:
     async def _stub(**kwargs: Any) -> bool:
         # Every card a test draws is checked for the member's words.
         assert_card_words(kwargs)
+        # Task 7408: the client hides the « » marks of a card only when told.
+        text = "".join(str(kwargs.get(k) or "") for k in ("title", "detail", "context"))
+        assert "«" not in text or kwargs.get("fenced") is True, text
         asked.append(dict(kwargs))
         return answer
 
