@@ -600,19 +600,24 @@ def test_the_change_log_is_empty_and_its_token_does_not_stop_the_export(clone) -
 
 def _unruled(eng) -> list[str]:
     """Each credential-shaped column that step 5 does not empty or blank, and
-    that the ``reviewed`` list does not name. The names come from step 6."""
+    that the ``reviewed`` list does not name. The names come from step 6.
+
+    Only a whole DELETE, a TRUNCATE, or a blank value for each row counts. A
+    column in a WHERE, a comment or a partial change is no rule."""
     sql = _SQL.read_text(encoding="utf-8")
     head, step6 = sql.split("-- 6. Nothing credential-shaped is left.", 1)
     names = step6.split("a.attname ~* '", 1)[1].split("'", 1)[0]
     reviewed = set(re.findall(r"^\s+'(\w+\.\w+)', \$q\$", head, re.M))
-    code = "\n".join(ln for ln in head.splitlines() if not ln.lstrip().startswith("--"))
-    # A DELETE with a WHERE leaves rows, so only a whole DELETE counts.
+    code = re.sub(r"/\*.*?\*/", "", re.sub(r"--[^\n]*", "", head), flags=re.S)
     emptied = set(re.findall(r"DELETE FROM public\.(\w+);", code))
     for stmt in re.findall(r"TRUNCATE ([^;]+);", code):
         emptied |= set(re.findall(r"public\.(\w+)", stmt))
-    blanked = {f"{table}.{col}"
-               for table, sets in re.findall(r"UPDATE public\.(\w+)\s+SET ([^;]+);", code)
-               for col in re.findall(r"(\w+) = ", sets)}
+    blanked = set()
+    for table, rest in re.findall(r"UPDATE public\.(\w+)\s+SET ([^;]+);", code):
+        sets, _, where = rest.partition("WHERE")
+        for col in re.findall(r"(\w+) = (?:NULL|''|'\{\}'::jsonb|'\[\]'::jsonb)\s*(?:,|$)", sets):
+            if not where or where.strip() == f"{col} IS NOT NULL":
+                blanked.add(f"{table}.{col}")
     with eng.connect() as c:
         rows = c.execute(text(
             "SELECT c.relname, a.attname FROM pg_attribute a"
@@ -628,10 +633,10 @@ def _unruled(eng) -> list[str]:
 
 
 def test_each_credential_column_of_the_schema_has_a_rule(clone) -> None:
-    """Task 7111: `crm_forms.token` had no rule, and no reduced copy left
-    production for eight weeks. Step 6 finds such a column only when it holds a
-    value, and the test database holds none. So this test reads the schema.
-    Mutation: remove one rule of step 5 -> its column is named here."""
+    """Task 7111: six columns had no rule, and the nightly export stopped. Step 6
+    finds such a column only when it holds a value, and the test database holds
+    none. So this test reads the schema. Mutation: remove the rule of
+    ``crm_forms.token``, or narrow it with a WHERE -> the column is named here."""
     assert _unruled(clone) == [], (
         "give each column a rule in step 5 of infra/staging/minimise.sql")
     with clone.begin() as c:
@@ -641,7 +646,7 @@ def test_each_credential_column_of_the_schema_has_a_rule(clone) -> None:
 
 def _seed_public_surfaces(c, org: str) -> dict[str, str]:
     """A live form with its door, an unsubscribe door, a signature image, an
-    import and an agent connection, each with a value in its column."""
+    import, an agent connection and a mail rule, each with a value."""
     tok, hashed = "T" * 43, "ab" * 32
     door = c.execute(text(
         "INSERT INTO public_doors (organization_id, kind, ref_id, token_hash, status)"
@@ -668,13 +673,24 @@ def _seed_public_surfaces(c, org: str) -> dict[str, str]:
         "INSERT INTO agent_connection (organization_id, member_email, client_id, client_name,"
         " client_origin, scopes, credential, expires_at) VALUES (:o, 'a@h3rls.test', 'c', 'Box',"
         " 'https://x.test', '{}', 'box', now())"), {"o": org})
+    account = c.execute(text(
+        "INSERT INTO email_accounts (organization_id, user_id, provider, email_address,"
+        " credentials_encrypted) VALUES (:o, 'a@h3rls.test', 'google', 'a7111@h3rls.test', '')"
+        " RETURNING id"), {"o": org}).scalar_one()
+    c.execute(text(
+        "WITH r AS (INSERT INTO email_rules (organization_id, account_id, name)"
+        " VALUES (:o, :a, 'Call us') RETURNING id)"
+        " INSERT INTO email_actions (organization_id, rule_id, type, url)"
+        " SELECT :o, id, 'CALL_WEBHOOK', 'https://hooks.x.test/key' FROM r"),
+        {"o": org, "a": account})
     return {"token": tok, "hash": hashed}
 
 
 def test_the_public_forms_and_pages_keep_no_token(clone) -> None:
-    """Task 7111. The token of a live form opens it on production. The rows
-    stay, and so does the form's door, because a form that is not a draft must
-    name one. Mutation: remove one of the three statements -> red."""
+    """Task 7111. The token of a live form opens it on production. The form
+    stays with its door, because a form that is not a draft must name one. The
+    unsubscribe door, the signature image and the address of a mail rule go.
+    Mutation: remove one of the five statements -> red."""
     with clone.begin() as c:
         old = _seed_public_surfaces(c, clone.org_a)
     res = _run(clone, "h3rls-a")
@@ -685,9 +701,10 @@ def test_the_public_forms_and_pages_keep_no_token(clone) -> None:
             " JOIN public_doors d ON d.id = f.door_id")).one()
         doors = c.execute(text("SELECT token_hash, public_token FROM public_doors")).all()
         assert (form.status, form.token) == ("live", None)
-        assert len({d.token_hash for d in doors}) == 2
-        assert old["hash"] not in {d.token_hash for d in doors}
-        assert [d.public_token for d in doors] == [None, None]
+        assert len(doors) == 1, "only the door of the form stays"
+        assert doors[0].token_hash != old["hash"]
+        assert doors[0].public_token is None
+        assert c.execute(text("SELECT url FROM email_actions")).scalars().all() == [None]
         assert c.execute(text("SELECT count(*) FROM email_signature_images")).scalar_one() == 0
         assert c.execute(text("SELECT headers FROM crm_import_runs")).scalar_one() == ["Name"]
         assert c.execute(text("SELECT credential FROM agent_connection")).scalar_one() == "box"
@@ -695,9 +712,15 @@ def test_the_public_forms_and_pages_keep_no_token(clone) -> None:
 
 @pytest.mark.parametrize("column, statement", [
     ("agent_connection.credential", "UPDATE agent_connection SET credential = 'a-real-secret'"),
+    # A trigger that always runs puts the old hash back after step 5.
+    ("public_doors.token_hash",
+     "CREATE FUNCTION zz_keep() RETURNS trigger LANGUAGE plpgsql AS "
+     "$$ BEGIN NEW.token_hash := OLD.token_hash; RETURN NEW; END $$;"
+     "CREATE TRIGGER zz_keep BEFORE UPDATE ON public_doors FOR EACH ROW EXECUTE FUNCTION zz_keep();"
+     "ALTER TABLE public_doors ENABLE ALWAYS TRIGGER zz_keep"),
     ("crm_import_runs.headers",
      "UPDATE crm_import_runs SET headers = CAST('{\"X-Key\": \"abc\"}' AS jsonb)"),
-], ids=["label", "headers"])
+], ids=["label", "door_hash", "headers"])
 def test_a_reviewed_column_with_another_value_refuses(clone, column: str, statement: str) -> None:
     """The exemption is for the safe value, and not for the column.
     Mutation: make the ``reviewed`` test of the column ``true`` -> red."""

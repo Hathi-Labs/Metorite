@@ -32,7 +32,7 @@
 --      It deletes the company details of each organization, which hold a bank
 --      account (OI-6a). It empties the change log of projects (LOG-3).
 --      It blanks the token of each public form and page, and it deletes the
---      signature images (task 7111).
+--      signature images and the webhook addresses of mail rules (task 7111).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
 --      `reviewed` below names the three columns that may hold a safe value.
@@ -167,6 +167,9 @@ BEGIN
   UPDATE public.mcp_servers             SET url = '' WHERE url IS NOT NULL;
   -- Names of env vars, not values. Blanked so that step 6 never stops the export on them.
   UPDATE public.custom_api_definitions  SET env_vars = '{}'::jsonb;
+  -- The address that a mail rule calls. Such an address often holds its key
+  -- (task 7111). Step 6 does not match the name `url`.
+  UPDATE public.email_actions           SET url = NULL WHERE url IS NOT NULL;
   -- The member's own words to the assistant (WS-63 PZ-9, personalization.md
   -- §7 point 5). No copy of the profile leaves production.
   UPDATE public.user_settings           SET assistant_profile = NULL;
@@ -232,10 +235,14 @@ BEGIN
   -- is NOT NULL, unique and 64 hex characters, so each door gets the hash of
   -- its own id. No token gives that hash, because a token has 43 characters.
   UPDATE public.crm_forms               SET token = NULL WHERE token IS NOT NULL;
+  -- The unsubscribe door of an organization goes: with no token, the copy could
+  -- not make an unsubscribe link, and the next mail opens a new door.
+  DELETE FROM public.public_doors WHERE kind = 'mail_optout';
   UPDATE public.public_doors            SET public_token = NULL,
                                             token_hash = encode(sha256(convert_to(id::text, 'UTF8')), 'hex');
-  -- The logo and the photo in an email signature, each with its public address
-  -- (task 7111). Nothing points to a row.
+  -- The logo and the photo in an email signature (task 7111). No foreign key
+  -- points to a row. The public address of an image stays in the text of the
+  -- signature and of each sent mail, and each recipient has it already.
   DELETE FROM public.email_signature_images;
 
   -- Again, so that a token in a logged text cannot stop step 7 (LOG-3).
