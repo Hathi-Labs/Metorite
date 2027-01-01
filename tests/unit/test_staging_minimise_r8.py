@@ -873,7 +873,10 @@ def test_a_draft_step_keeps_no_argument_and_no_unknown_setting(clone) -> None:
         _node("a", "tool", {"action": "notify.activity", "args": left}),
         _node("b", "tool", {"action": "", "args": left}),
         _node("c", "condition", {"left": "{{trigger.x}}", "op": "equals", "right": key}),
-        _node("d", "output", {"value": {"say": "Done", "my_token": key}, "newer": {"deep": [key]}}),
+        _node("d", "output", {"value": {"deep": key}, "newer": {"deep": [key]}}),
+        _node("f", "condition", {"left": key, "op": "equals", "right": "{{trigger.x}}"}, args=[key]),
+        _node("g", "trigger", {"connections": [{"name": "mcp:x", "my_token": key}]}),
+        _node("h", "trigger", [key]),
         _node("e", "agent", {"agent": "mira", "message": "Say hello", "api_key": key})]}
     with clone.begin() as c:
         c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
@@ -887,8 +890,11 @@ def test_a_draft_step_keeps_no_argument_and_no_unknown_setting(clone) -> None:
     assert [n["data"]["config"] for n in got["nodes"]] == [
         {"action": "notify.activity", "args": empty}, {"action": "", "args": empty},
         {"left": "{{trigger.x}}", "op": "equals", "right": ""},
-        {"value": {"say": "Done", "my_token": ""}, "newer": {"deep": [""]}},
+        {"value": {"deep": ""}, "newer": {"deep": [""]}},
+        {"left": "", "op": "equals", "right": "{{trigger.x}}"},
+        {"connections": [{"name": "mcp:x", "my_token": ""}]}, [""],
         {"agent": "mira", "message": "Say hello", "api_key": ""}]
+    assert key not in json.dumps(got)
 
 
 def test_a_workflow_nested_too_deep_does_not_stop_the_export(clone) -> None:

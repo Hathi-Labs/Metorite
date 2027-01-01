@@ -61,7 +61,7 @@ SELECT set_config('staging.keep_slugs', :'keep_slugs', true);
 --     because a `{{ref}}` in the address can have spaces.
 --   * `config` holds the settings of a step or a trigger. A setting keeps its
 --     text only when its name is in `known`: a choice, an id, or the words that
---     a person reads. Each other one keeps its shape and loses its text, and so
+--     a person reads, as one text or a list. Each other one keeps its shape and loses its text, and so
 --     does a new one from its first day. That takes the arguments of each
 --     action, also the ones that a changed step left behind.
 --   * A variable loses its text too, and so does each value whose name reads
@@ -76,9 +76,9 @@ LANGUAGE plpgsql AS $fn$
 DECLARE
   gone  constant text := 'https://removed.invalid';
   known constant text[] := ARRAY['action', 'agent', 'assignee', 'channel_id', 'connections',
-    'cron', 'description', 'digest', 'event_type', 'kind', 'kinds', 'left', 'message', 'model',
-    'module_id', 'module_name', 'op', 'package_id', 'record_id', 'record_write', 'refs',
-    'source', 'task_id', 'text', 'timezone', 'title', 'value'];
+    'cron', 'description', 'digest', 'event_type', 'kind', 'message', 'model', 'module_id',
+    'module_name', 'op', 'package_id', 'record_id', 'refs', 'source', 'task_id', 'text',
+    'timezone', 'title', 'value'];
   res   jsonb;
 BEGIN
   CASE jsonb_typeof(j)
@@ -95,7 +95,8 @@ BEGIN
                     THEN v - 'pin' ELSE v END,
                CASE WHEN mode = 'blank' OR k IN ('variables', 'args', 'assignments', 'inputs')
                       OR k ~* '(secret|passw|token|api.?key|auth|credential|header|cookie)'
-                      OR (mode = 'config' AND k <> ALL (known)) THEN 'blank'
+                      OR (mode = 'config' AND (k <> ALL (known) OR jsonb_typeof(v) = 'object'))
+                      OR (k = 'config' AND jsonb_typeof(v) <> 'object') THEN 'blank'
                     WHEN k = 'config' AND mode = 'plain' THEN 'config'
                     ELSE 'plain' END))
         INTO res FROM jsonb_each(j) AS e(k, v)
@@ -117,7 +118,8 @@ $fn$;
 CREATE FUNCTION pg_temp.safe_workflow_json(j jsonb, mode text) RETURNS jsonb
 LANGUAGE plpgsql AS $fn$
 BEGIN
-  RETURN pg_temp.no_web_address(j, mode);
+  RETURN pg_temp.no_web_address(j,
+    CASE WHEN mode = 'config' AND jsonb_typeof(j) <> 'object' THEN 'blank' ELSE mode END);
 EXCEPTION WHEN statement_too_complex THEN
   RETURN CASE jsonb_typeof(j) WHEN 'array' THEN '[]'::jsonb ELSE '{}'::jsonb END;
 END
