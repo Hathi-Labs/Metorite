@@ -38,6 +38,8 @@ STUCK_SLOTS = 2
 REPO_URL = "https://github.com/Hathi-Labs/Metorite.git"
 GIT_TIMEOUT_S = 120
 TASK_RE = re.compile(r"task (\d+)")
+#: Old DONE lines have a PR number or a note in the place of the SHA. That is no commit.
+SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 
 
 def _env(name: str, default: str = "") -> str:
@@ -107,7 +109,7 @@ def read_merges(lanes: Path) -> dict[tuple[str, str], str]:
                 key = (parts[1], parts[2])
                 if merges.get(key, "-") == "-":
                     merges[key] = task
-    return merges
+    return {k: task for k, task in merges.items() if SHA_RE.fullmatch(k[1])}
 
 
 def read_version(url: str = "") -> str | None:
@@ -132,7 +134,7 @@ def read_version(url: str = "") -> str | None:
 
 
 def ensure_clone(src: Path, shas: list[str]) -> bool:
-    """Make the clone when it is missing, then fetch main and each SHA."""
+    """Make the clone when it is missing, then fetch main, and each SHA that main does not have."""
     if not (src / ".git").exists() and not (src / "HEAD").exists():
         src.parent.mkdir(parents=True, exist_ok=True)
         done = subprocess.run(
@@ -143,7 +145,7 @@ def ensure_clone(src: Path, shas: list[str]) -> bool:
             return False
     _git(src, "fetch", "-q", "--no-tags", "origin", "main")
     for sha in shas:  # best effort: a short SHA or a gone SHA fails, and that is fine
-        if re.fullmatch(r"[0-9a-f]{40}", sha):
+        if re.fullmatch(r"[0-9a-f]{40}", sha) and resolve(src, sha) is None:
             _git(src, "fetch", "-q", "--no-tags", "origin", sha)
     return True
 

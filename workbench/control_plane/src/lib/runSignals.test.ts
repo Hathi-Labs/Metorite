@@ -369,11 +369,11 @@ describe("an outage marks nothing and toasts nothing", () => {
     see([A]);
     const got = end([], { degradedAt: NOW - 20_000 });
     expect(got).toEqual([{ threadId: "t-a", agent: "task-manager", title: "Plan the week", interrupted: true }]);
-    expect(finishedToast(got[0]).title).toBe("Task manager was interrupted");
+    expect(finishedToast(got[0]).title).toBe("Metorite was interrupted");
     see([B]);
     const later = end([], { degradedAt: NOW - RESTART_WINDOW_MS - 1 });
     expect(later[0].interrupted).toBe(false);
-    expect(finishedToast(later[0]).title).toBe("Assistant finished");
+    expect(finishedToast(later[0]).title).toBe("Metorite finished");
   });
 });
 
@@ -468,15 +468,15 @@ describe("the finished toast", () => {
     expect(src).toMatch(/plan\.kind === "summary"[\s\S]*?onClick: \(\) => openActivity\(\)/);
   });
 
-  it("says '<Agent> finished', names the chat, and offers Open", () => {
+  it("says 'Metorite finished', names the chat, and offers Open", () => {
     expect(finishedToast({ threadId: "t-a", agent: "task-manager", title: "Plan the week" })).toEqual({
       key: "run-finished:t-a",
-      title: "Task manager finished",
+      title: "Metorite finished",
       description: "Plan the week",
       actionLabel: "Open",
       timeout: 8_000,
     });
-    expect(finishedToast({ threadId: "t-b", agent: "orchestrator", title: "  " }).title).toBe("Assistant finished");
+    expect(finishedToast({ threadId: "t-b", agent: "orchestrator", title: "  " }).title).toBe("Metorite finished");
   });
 
   it("goes through the shell's one toast, and Open takes the open-chat link", () => {
@@ -644,9 +644,9 @@ describe("the phone's agent pill", () => {
   it("shows the newest run with its step, or Working", () => {
     const m = pillModel([row({ threadId: "t-1", lastStep: "Search tasks" }), row({ threadId: "t-2" })], NONE);
     expect(m?.row.threadId).toBe("t-1");
-    expect(m?.text).toBe("Task manager · Search tasks");
-    expect(pillText(row({ threadId: "x", agentName: "orchestrator" }))).toBe("Assistant · Working");
-    expect(pillText(row({ threadId: "x", state: "needs_input", lastStep: "Ignored" }))).toBe("Task manager · Needs your answer");
+    expect(m?.text).toBe("Metorite · Search tasks");
+    expect(pillText(row({ threadId: "x", agentName: "orchestrator" }))).toBe("Metorite · Working");
+    expect(pillText(row({ threadId: "x", state: "needs_input", lastStep: "Ignored" }))).toBe("Metorite · Needs your answer");
   });
 
   it("counts the other runs as +N", () => {
@@ -663,7 +663,7 @@ describe("the phone's agent pill", () => {
 
   it("hides the open chat, and shows the next run in its place", () => {
     const rows = [row({ threadId: "t-1" }), row({ threadId: "t-2", lastStep: "Read mail" })];
-    expect(pillModel(rows, new Set(["t-1"]))?.text).toBe("Task manager · Read mail");
+    expect(pillModel(rows, new Set(["t-1"]))?.text).toBe("Metorite · Read mail");
     expect(pillModel(rows, new Set(["t-1"]))?.more).toBe(0);
     expect(pillModel([rows[0]], new Set(["t-1"]))).toBeNull();
   });

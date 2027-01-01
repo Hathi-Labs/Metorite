@@ -263,10 +263,13 @@ KIND_ORDER = {
     # or deal that holds an open form task of the member. It comes after
     # `notification` and before `needs_reply`, the newest first.
     "form_record": 12,
-    "needs_reply": 13,
+    # WN-6 (proactive_reach.md §20.7): an admin invites the member to link
+    # WhatsApp. One row at most, after the member's own work of the day.
+    "whatsapp_invite": 13,
+    "needs_reply": 14,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 14}
+    "reminder_unconfirmed": 15}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -282,7 +285,8 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
                 "connection_ask": False, "timer_soon": False,
                 "connection_broken": False, "form_record": True,
-                "connection_attention": False, "server_down": False}
+                "connection_attention": False, "server_down": False,
+                "whatsapp_invite": True}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -2048,6 +2052,51 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
     return Found(shown, len(shown), capped=len(items) > per_app())
 
 
+# ── An invite to link WhatsApp (WN-6) ──────────────────────────────────────
+#
+# proactive_reach.md §20.7, task 7157. An admin invited the member. ONE row, to that
+# member only, for 7 days, and it goes when the member links a phone. The row IS the
+# invite: no mail, no push and no WhatsApp message goes out (Reach class `none`). It
+# names no number and it is no yes. The member links and chooses on the page.
+#
+# `WHATSAPP_TEAM_INVITE_ORGS` gates it inside (SourceAbsent), before any SQL. So does
+# `team.link_open`, because a row must not open a page that cannot link. This file
+# writes no SQL, and the org comes from the session (R5). The client
+# `NEEDS_SOURCE_APP` does not map the source, so it adds to no count of an app.
+# My Day shows a card for it with one act, "Link". A link bumps no version of the
+# feed, so `next_edge` ends a cached answer after 60 seconds, as for a Reconnect card.
+# Fence: `tests/unit/test_whatsapp_team_r8.py`.
+
+WHATSAPP_INVITE_KINDS = frozenset({"whatsapp_invite"})
+WHATSAPP_INVITE_WHY = "An admin invited you. Link your phone, then say yes or no to messages."
+
+
+async def _whatsapp_invite(user: UserContext) -> Found:
+    from gateway.routes.whatsapp_channel import flags as wa_flags
+    from gateway.routes.whatsapp_channel import team
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not wa_flags.team_invite_on(org) or not await team.link_open(org):
+        raise SourceAbsent("WHATSAPP_TEAM_INVITE_ORGS does not hold the org, "
+                           "or a member cannot link yet")
+    me = str(getattr(user, "email", None) or "").strip()
+    at = await team.open_invite(org, me) if "@" in me else None
+    if at is None:
+        return Found([], 0, capped=False)
+    title, href, when = "Link your WhatsApp", "/settings/notifications", _iso(at)
+    card = Signal(
+        signal_id="whatsapp:invite", app="integrations", kind="whatsapp_invite",
+        entity={"type": "connection", "id": "whatsapp", "label": title}, title=title,
+        # A new invite has a new time, so a card that the member hid comes back once.
+        facts={"waiting_since": when}, href=href,
+        acts=(link("link", "Link", href),), at=when)
+    return Found([_item(
+        id=card.signal_id, app=card.app, kind=card.kind, title=title,
+        detail=WHATSAPP_INVITE_WHY, href=href, at=when)], 1, capped=False,
+        signals=lambda: [card],
+        next_edge=_iso(_now() + timedelta(seconds=OWN_RECONNECT_EDGE_S)))
+
+
 # ── The member's own mail and calendar that need a new sign-in (OB-16a) ─────
 #
 # onboarding.md §12.5, task 1357. Two sources behind one flag, one for each app,
@@ -2380,6 +2429,11 @@ register(Provider("mcp_health", ("integrations",), _servers_down, SERVER_DOWN_KI
 register(Provider("whatsapp_numbers", ("whatsapp",), _whatsapp_numbers,
                   CONNECTION_ATTENTION_KINDS, hash_permission=CONNECT_RIGHT,
                   app="integrations"))
+# WN-6: the invite to link WhatsApp registers right after the WhatsApp numbers. The
+# gate is `feature:chat`, the gate of the link routes. The flag lives inside
+# (SourceAbsent).
+register(Provider("whatsapp_invite", ("chat",), _whatsapp_invite,
+                  WHATSAPP_INVITE_KINDS, app="integrations"))
 # OB-16a: the member's own mailboxes and calendars that need a new sign-in register
 # right after the WhatsApp numbers. No permission: each row is the member's own.
 # The flag lives inside (SourceAbsent).

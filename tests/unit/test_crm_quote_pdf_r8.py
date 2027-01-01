@@ -295,12 +295,13 @@ def _hold(p: Any, monkeypatch: Any, module: Any, nth: int) -> tuple[asyncio.Even
     return held, waits
 
 
-@pytest.mark.parametrize("act", ["save", "delete", "bin"])
+@pytest.mark.parametrize("act", ["save", "delete", "bin", "next"])
 async def test_r8_a_write_during_the_layout_drops_the_page(
         pq, app_engine, monkeypatch, act) -> None:
     """The write starts while the page is laid out, and it does not wait for that. The
     download then waits for the write, and freezes nothing. Mutations: no second check of
-    ``updated_at``; the second check before the lock; a lock during the layout."""
+    ``updated_at``; the second check before the lock; a lock during the layout; no check of
+    ``replaced_by`` in the last step (CRX 10g-5)."""
     from gateway.routes.crm import quotes, records
 
     admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
@@ -317,13 +318,15 @@ async def test_r8_a_write_during_the_layout_drops_the_page(
     monkeypatch.setattr(pdf_render, "_run_child", slow)
     line = {**_save(quote)["lines"][0], "qty": "7"}
     write = {"save": ("PUT", path, _save(quote, line)), "delete": ("DELETE", path, None),
-             "bin": ("DELETE", f"/crm/deals/{deal}", None)}[act]
+             "bin": ("DELETE", f"/crm/deals/{deal}", None), "next": (
+                 "POST", f"{path}/next", {"idem_key": str(uuid.uuid4()), "today": "2027-03-10"})}[act]
     pdf, done = await _together(pq, admin, [("POST", f"{path}/pdf", _seen(quote)), write],
                                 after=layout)
     assert waits, "the download never waited for the write"
-    assert done.status_code == (204 if act == "delete" else 200), done.text
+    assert done.status_code == {"delete": 204, "next": 201}.get(act, 200), done.text
     assert (pdf.status_code, pdf.json()["detail"]["code"]) == (
-        (409, "quote_changed") if act == "save" else (404, "quote_not_found"))
+        {"save": (409, "quote_changed"), "next": (409, "quote_replaced")}.get(
+            act, (404, "quote_not_found")))
     monkeypatch.setattr(pdf_render, "_run_child", real)
     if act == "delete":
         assert _run(pq, "SELECT 1 FROM crm_quotes WHERE id = CAST(:q AS uuid)", q=quote["id"]) == []
@@ -333,6 +336,20 @@ async def test_r8_a_write_during_the_layout_drops_the_page(
         # The old version of the page stays refused, and the new one goes out.
         await _no(pq, admin, "POST", f"{path}/pdf", _seen(quote), 409, "quote_changed")
         assert "700.00" in _text((await _pdf(pq, admin, done.json())).content)
+
+
+async def test_r8_a_replaced_version_keeps_its_file(pq, app_engine) -> None:
+    """CRX 10g-5. The customer can have it, so a second download gives the same page, and the
+    next version says nothing of the old price."""
+    member, deal = _member(pq.org_a), _make(pq, pq.org_a, "crm_deals")
+    quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a, "100.00")))
+    first = _text((await _pdf(pq, member, quote)).content)
+    when, path = _when(pq, quote["id"]), f"/crm/quotes/{quote['id']}"
+    made = await _ok(pq, member, "POST", f"{path}/next",
+                     {"idem_key": str(uuid.uuid4()), "today": "2027-03-10"}, 201)
+    assert _text((await _pdf(pq, member, quote)).content) == first
+    assert _when(pq, quote["id"]) == when
+    assert "Old price" not in _text((await _pdf(pq, member, made)).content)
 
 
 @pytest.mark.parametrize("act", ["save", "delete", "bin"])

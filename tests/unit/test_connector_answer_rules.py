@@ -298,8 +298,9 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
 
 @pytest.mark.parametrize("said", [
     "two balances alone give no safe total when the period holds the first or the last day of a "
-    "financial year",
-    "a period that holds the first or the last day of a financial year is a special case",
+    "financial year: give none from them alone",
+    "For a year account, a period that holds the first or the last day of a financial year is a "
+    "special case",
     "first read account_type from bc_balance_at_date, also for a period of one day",
     "When it is not Posting, or it is empty, say that you have no safe total for this account in "
     "this period", "When it is Posting, do these steps",
@@ -315,16 +316,10 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
     "When more is true for one day and you cannot read the rest of the rows, say that you have "
     "no safe total",
     "it is not a sale or a cost, and say that you left it out",
-    "For such an account, when you do not know the first day of the financial year and the period "
-    "is three months or shorter, go on, and say beside the total that it is wrong when a "
-    "financial year starts or ends in the period",
-    "When you do not know it and the period is longer than three months, ask for it first, and "
-    "give no total of an income or expense account, or of a total that has one in it, before the "
-    "answer. Take this day only from the member or from the admin's text about this system. Do "
-    "not guess it",
-    "goes much nearer to zero from the first date to the last, a new year can have started "
-    "between them: when you do not know the first day of the financial year, ask for it, and "
-    "give no total before the answer",
+    "When you do not know the day, go on only for an equity account or for a period of three "
+    "months or shorter. Else ask for it first, and give no total of a year account before the answer",
+    "Take these days only from the member or from the admin's text about this system, and do not "
+    "guess them",
 ])
 def test_the_guide_covers_the_year_start(said: str) -> None:
     assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
@@ -358,10 +353,8 @@ def test_the_guide_covers_the_year_start(said: str) -> None:
     "give no number for it, and offer the accounts below it",
     # Condition 11: the refusal is for the accounts that a year end changes, and it goes on.
     "the result goes to an equity account, such as retained earnings",
-    "For these accounts, and for a total that has one or more of them in it",
     "Another account, such as a bank, a customer, a vendor or a stock account, has no special "
     "case: use the two balances",
-    "When you cannot tell which one an account is, take the special case",
     "Then offer to do the steps below for the Posting accounts that can belong to it",
     "Find their numbers with bc_balance_at_date and no account",
     "A balance in that list is not the total of a period",
@@ -516,6 +509,91 @@ async def test_the_steps_for_a_year_start_give_the_true_total(
         if end == "2026-03-31":
             total += await entries(end)
         assert total == -sum(n for d, n in sales.items() if start <= d <= end)
+
+
+# Task 7425: the year start that the chat knows can be wrong, old or changed.
+YEAR_DAY = {
+    "the accounts": "A year account is an income, expense or equity account, a total that has one in it, "
+    "or an account whose name does not show its kind. A total of only equity accounts counts as an "
+    "equity account",
+    "no day in the text": "April to March means 1 April. FY2026 gives no day",
+    "a day with no year": "A day with no year, such as 1 April, holds for each year until a change is given",
+    "a short year": "A financial year can be short or long",
+    "two texts": "When the member and the admin's text do not agree, ask which day is right for this "
+    "period, and use the answer",
+    "the day beside the total": "Beside each total of a year account, say which first day you used and "
+    "who gave it, or that you do not know it. Say also that the total is wrong when a financial year "
+    "starts or ends in the period on a day that you did not use",
+    "the sign": "When the balance of a year account, but not of an equity account, goes much nearer to "
+    "zero from one date to a later one, and you know no first or last day of a year in that time, ask "
+    "if a financial year started or ended there, and give no total before the answer",
+    "the end of the question": "After a no, give the total, and say that the member said so. After a "
+    "yes, ask for the day if it is not given, and use it",
+}
+
+
+@pytest.mark.parametrize("rule", sorted(YEAR_DAY))
+def test_the_guide_does_not_trust_a_year_start_too_much(rule: str) -> None:
+    # A server with no entries gets the rules too: the two balances are the way to the wrong total.
+    for tools in (bc_tools(), ["bc_balance_at_date"]):
+        assert YEAR_DAY[rule] in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, tools)
+
+
+@pytest.mark.parametrize(("new_sales", "sign"), [(50, True), (8000, False), (20000, False)])
+async def test_a_wrong_year_start_gives_a_wrong_total_also_with_no_sign(
+        fake, new_sales: int, sign: bool) -> None:  # noqa: F811
+    """The reason for two rules of YEAR_DAY. It proves the arithmetic only and reads no guide.
+    The text says 1 April, and the books closed a short year on 31 December. The period holds
+    no day that the chat knows, so it subtracts two balances. The total is wrong each time.
+    Large sales of the new year hide the sign. Then only the words beside the total help."""
+    old, late = 9000, 400
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    by_date["2026-11-14"] = _balance_line(-old)
+    by_date["2027-01-15"] = _balance_line(-new_sales)  # the closing entry took old + late to zero
+    server = _server(fake.url)
+    before, last = [_net(_ok(await _call(server, "bc_balance_at_date", {
+        "company": TRADING, "date": d, "account": ACCOUNT}))) for d in ("2026-11-14", "2027-01-15")]
+    assert last - before != -(late + new_sales)
+    assert (abs(last) * 2 < abs(before)) is sign  # "much nearer to zero"
+
+
+async def test_the_steps_give_the_true_total_when_the_year_start_changed(fake) -> None:  # noqa: F811
+    """The arithmetic of the five steps, not the words of the guide. The text says: 1 April, and
+    from 2027 on 1 January. The short year ends on 31 December."""
+    sales = {"2026-11-10": 9000, "2026-11-20": 300, "2026-12-31": 100, "2027-01-01": 20, "2027-01-10": 8000}
+    old_year = sum(n for d, n in sales.items() if d < "2027")
+    fake.api_rows["generalLedgerEntries"]["value"] = [
+        *(_entry(i, d, -n, SALE) for i, (d, n) in enumerate(sales.items(), 1)),
+        _entry(99, "2026-12-31", old_year)]
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    for on, net in (("2026-11-14", -9000), ("2026-12-30", -9300), ("2027-01-01", -20), ("2027-01-15", -8020)):
+        by_date[on] = _balance_line(net)
+    server = _server(fake.url)
+
+    async def balance(on: str) -> Decimal:
+        return _net(_ok(await _call(server, "bc_balance_at_date", {
+            "company": TRADING, "date": on, "account": ACCOUNT})))
+
+    async def entries(on: str) -> list[dict[str, Any]]:
+        return _ok(await _call(server, "bc_gl_entries", {
+            "company": TRADING, "from_date": on, "to_date": on, "account": ACCOUNT}))["rows"]
+
+    stop = await balance("2026-12-30")
+    case, day = _last_day(stop, await entries("2026-12-31"))
+    assert case == "d" and day is not None  # the one closing entry is left out
+    short_year = stop - await balance("2026-11-14") + day
+    first = sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0)
+                 for r in await entries("2027-01-01")), Decimal(0))
+    new_year = first + await balance("2027-01-15") - await balance("2027-01-01")
+    assert (short_year, new_year) == (-400, -8020)
+
+
+#: No limit was written down before task 7425. Each character goes to the model in each turn.
+GUIDE_CHARS_MAX = 8_400
+
+
+def test_the_guide_stays_in_its_size_limit() -> None:
+    assert len(sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())) <= GUIDE_CHARS_MAX
 
 
 def _entry(number: int, on: str, net: int, kind: str = "", document: str = "",

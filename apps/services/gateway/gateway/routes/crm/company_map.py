@@ -40,9 +40,9 @@ their number there.
    DEALS, as the Sources report does ("one lead can have two" deals), so each
    deal of a lead counts and its money is never lost.
    * Enquiries: each enquiry of the period.
-   * Quotes: each deal of those enquiries with a first quote. The CRM keeps no
-     quote record and no history of a deal amount, so the amount of a deal
-     stands for its first quote (§13.10, "The source of a first quote"). A deal
+   * Quotes: each deal of those enquiries with a first quote. This map
+     reads no quote record, and the CRM keeps no history of a deal amount. So
+     the amount of a deal stands for its first quote (§13.10, "The source of a first quote"). A deal
      with an amount above zero has a quote. A deal in a Won stage has one too,
      with its amount or nothing. ``quote_source`` names the source.
    * Orders won: each of those quotes whose deal is in a Won stage now (rule 5

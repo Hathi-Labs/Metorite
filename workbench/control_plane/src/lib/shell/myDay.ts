@@ -141,6 +141,7 @@ export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   reminder_check: "Reminder still open",
   reminder_unconfirmed: "Reminder not confirmed",
   provider_alert: "AI providers",
+  whatsapp_invite: "Invited to WhatsApp",
 };
 
 /**

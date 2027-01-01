@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) is 🔨 BUILT, behind the same flag, with migration 914. 12c (task 7257) is 📋 SPEC'D.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) is 🔨 BUILT, behind the same flag, with migration 914. 12c (task 7257) is 🔨 BUILT: a command with no migration, and only the owner runs it on a live company.
 
 Tier: HIGH
 
@@ -62,7 +62,7 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 ## Later slices
 
 - **12b (task 7256).** The name of the kept record shows on an append-only record that still names the other one.
-- **12c (task 7257).** A one-time repair of the links of merges before the flip, from the bin rows of the last 30 days. It writes customer data, so the owner runs it.
+- **12c (task 7257).** A command that repairs the links of the merges before the flip. It writes customer data, so the owner runs it. The design is below.
 - **12d (task 7258).** A save from a screen that was open before the merge, and the Undo of a link that a member changed between two merges. Decide it before the flip.
 
 ## 12b, the design
@@ -165,12 +165,67 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 - A CRM module that the company made tests its contact first. A stale contact gives 422 there, and nothing is saved.
 - A data migration writes the ids that the agent sent.
 
+## 12c, the design
+
+**One command repairs the old merges of one company.** A merge before the flip of `CRM_MERGE_APP_LINKS_ORGS` left the links of the Studio apps on the record that went. The command does for that merge what 12a does today. It writes the same trace, so the Undo needs no new code.
+
+- **The files.** The command is `scripts/crm_merge_links_repair.py`, and it only reads the options and prints. The work is in `gateway/routes/crm/merge_links_repair.py`. No route and no job calls it. The pattern is `scripts/crm_journey_backfill.py`. The runbook is `docs/crm_merge_links_repair.md`.
+- **Which merges.** Each lead, contact and company that a merge took away. They come from the rows of the Recycle bin, at any age, and from `crm_merged_ids` (12b). So the owner has no deadline of 30 days. For two traces of one id, the bin wins, and then the newest. That is the choice of `kept_records`.
+- **Which merges it leaves.** A record that is live again. A chain that ends at no live record, because a move would only name another record that is gone. A second run takes that merge when the kept record comes back.
+- **The order.** A merge of A into B runs before the merge that took B away. The chain gives that order, never the source and never `deleted_at`. Other merges run by `merged.at`, or by `merged_at` for a pair. Each bin row then holds its own part, so both Undos of a chain work, the later merge first.
+- **It replays the merges after the flip too.** In a chain, the first merge can be older than the flip and the second one newer. The command counts each merge directly before its own transaction, after the earlier merges are committed. So it sees the links that the merge before it brought.
+- **One merge is one transaction.** It takes the turn lock of the imports, and then the mode of the CRM `FOR SHARE`. Then it holds the bin row `FOR UPDATE`, and at last the org lock of the store. The first three wait 5 seconds at most. The org lock keeps its own bound of 1 second.
+- **It looks again under the lock.** The mode, the trace and the kept record are read again. An Undo, an erase or a start over can come between the list and the transaction. Then the command changes nothing for that merge. Somebody can also merge the kept record into another one. Then that merge waits for the next run, and the exit code is 1. When the cleanup made a pair of the bin row, a second statement reads the pair.
+- **The flag** is read at the start of the process. A flip to off does not stop a run.
+- **The SQL on the two tables** is new functions of `recycle.py`. Each takes the org as an argument, and none reads `current_tenant()`, because a command binds no tenant in the context.
+- **The trace.** The items that moved go into `merged.moved` of the bin row, as `{"t": "studio_records", ...}`. An entry of the same object and field gets the new ids, because the Undo joins one entry for each record and field. The save must change exactly one row, or the transaction rolls back. A merge that only `crm_merged_ids` holds gets no trace. It has no Undo today, and that stays.
+- **The bound.** The count runs in a read-only transaction. With no link, no write transaction opens. When the links and the rows of the merge are more than `MAX_MOVES`, the command leaves the merge. A busy store, a lock wait, a deadlock and the time limit leave the merge too. The command goes on with the next one.
+- **The history** of each record gets one row, with the actor `system:merge-repair`. No event starts, as in 12a. An append-only record stays, and 12b gives its name.
+- **The options.** `--list` prints the ids of the companies. `--org <id>` counts, and `--org <id> --apply` repairs. `--all` counts for each company, and it refuses `--apply`.
+- **The flag.** `--apply` needs `CRM_MERGE_APP_LINKS_ORGS` for that company, or the next merge breaks links again. A count needs no flag, so the owner sees the numbers before the flip. A Mirror CRM is refused for `--apply`.
+- **What it prints.** Counts and the name of the company. It prints no id of a record and no value. The count and the apply both count each record one time for each merge.
+- **The exit code.** 0 is done. Append-only records, records with no room and chains with no live end do not change that. 1 is a fault, a busy store, a timeout, a kept record that somebody merged on, or a merge past `MAX_MOVES`. 2 is a refusal.
+
+⚠️ **Only the owner runs `--apply` on a live company.** It writes customer data.
+
+**Done when (12c)**
+
+1. A test on a real database merges with the flag off. Then it turns the flag on, and it runs the command. Each link now names the kept record. It covers a lead, a contact and a company. It also covers a list, the alias and a hot field. The tests bind no tenant in the context.
+2. A count writes nothing, in a READ ONLY transaction, and it works off the flag. For merges with no chain, its numbers are the numbers of the apply. This also holds for a list that names the record two times. `--all` shows each company that has such links.
+3. A second run changes no row of any table, also no history and no `updated_at`.
+4. The Undo of a repaired merge gives each link back. In a chain, both Undos work in their order. This also holds when the first merge is older than the flip and the second one newer. In two merges into one record, each order of the Undos works, as in 12d.
+5. One record takes a merge from before the flip and one from after it. The repair adds to the trace of the first one. Both Undos give the right record. New ids of an object and a field that the trace holds already go into the same entry.
+6. A merge that only `crm_merged_ids` holds gets its links moved, and no row of the bin changes. A chain can mix the two sources.
+7. The command leaves a record that is live again, and a chain that ends at no live record. It also leaves an append-only record and a record with no room. The report counts them.
+8. The links of another company do not change.
+9. An Undo or an erase between the list and the transaction makes no fault and moves no link. A cleanup in between still moves the links. A merge of the kept record in between leaves the link whole, and the next run repairs it.
+10. A busy store, a held turn lock, the time limit and too many rows each leave that merge whole. The command goes on, and it gives exit code 1. The next run repairs it, except the merge with too many rows.
+11. After a stop in the middle of a chain, the reads of 12b can still follow each link. The next run ends the work.
+12. Off the flag, for a Mirror CRM and for an unknown id, `--apply` gives exit code 2 and writes nothing.
+13. The output holds no id of a record and no value.
+14. A trace that cannot be saved rolls back the move of the links.
+
+**Limits that stay (12c)**
+
+- An admin erased a merge, so no trace is there. The link stays on the record that went.
+- The cleanup removed some merges before 12b was live. They have no trace.
+- The command has no undo of its own. The Undo of each merge gives its links back, and the history of each record holds the old value.
+- The count also counts a record that has no room for the change. The apply then names it as one that stays.
+- In a chain, the count counts a link one time. The apply moves it two times, so its number is higher.
+- A merge with more than `MAX_MOVES` rows stays. A new run does not help.
+- ⚠️ A restore of an app from a backup before the merge brings an old link back. After a repair, the Undo can then change one item too many of a list that holds both records. The runbook says it.
+- Each count reads the records of all linked objects. With 200,000 records, 1,000 merges can take 10 minutes.
+
 ## Files
 
 `gateway/studio/objects_store.py`, `gateway/routes/crm/merge.py`, `gateway/routes/crm/recycle.py`, `gateway/routes/crm/core.py`, `gateway/routes/crm/flags.py`, `gateway/routes/studio/invoke.py`, `gateway/studio/late_records.py`, the migration of `crm_merged_ids`, the flag lists. Fence: `tests/unit/test_crm_merge_studio_links_r8.py`.
 
+12c: `scripts/crm_merge_links_repair.py`, `gateway/routes/crm/merge_links_repair.py`, `gateway/routes/crm/recycle.py`, `docs/crm_merge_links_repair.md`, `tests/fences.json`. Fence: `tests/unit/test_crm_merge_links_repair_r8.py`.
+
 ## Verify with
 
 `eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 1800 uv run pytest -q -rs tests/unit/test_crm_merge_studio_links_r8.py tests/unit/test_crm_merge_r8.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_recycle_scan.py tests/unit/test_studio_objects_r8.py tests/unit/test_studio_hot_num_f8.py tests/unit/test_studio_lines_r8.py tests/unit/test_studio_append_only.py tests/unit/test_studio_csv_import_r8.py tests/unit/test_studio_batch_r8.py tests/unit/test_studio_append_only_r8.py tests/unit/test_flag_reload.py tests/unit/test_crm_kill_switch_scan.py`.
+
+12c: `timeout 1800 uv run pytest -q -rs tests/unit/test_crm_merge_links_repair_r8.py tests/unit/test_crm_recycle_scan.py tests/unit/test_deploy_pipeline.py`, and `uv run ruff check` on the new files.
 
 Then `timeout 1800 uv run pytest -q -rs tests/unit/test_studio_core_names.py tests/unit/test_studio_core_names_r8.py tests/unit/test_studio_core_names_r4c_r8.py tests/unit/test_feed_studio_late.py tests/unit/test_feed_studio_late_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_crm_tags_r8.py tests/unit/test_crm_mirror_readonly.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`. No test may skip.

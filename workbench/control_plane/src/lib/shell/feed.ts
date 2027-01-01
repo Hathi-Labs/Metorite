@@ -57,6 +57,7 @@ import {
   needsKey,
   readFeed,
 } from "./needs";
+import { readChatAsk } from "./chatAsk";
 import { shellChatOn } from "./chatFlag";
 import { ACT_HOLD_MS } from "./needsActs";
 import { productName } from "@/lib/brand";
@@ -161,6 +162,12 @@ export interface FeedCard {
    * `DraftPreview`, and its one act opens the draft. Absent: no draft.
    */
   draft?: string;
+  /**
+   * WAIT-2 (`chatAsk.ts`): the question of a waiting chat, which a model wrote,
+   * and the name of the chat. Draw the question with `cardTitle` only.
+   */
+  ask?: string;
+  chat?: string;
 }
 
 /**
@@ -417,6 +424,7 @@ function readCard(raw: unknown): FeedCard | null {
     ...readState(c),
     ...readWhy(c.why_seen),
     ...readDraft(c),
+    ...readChatAsk(c),
   };
 }
 
@@ -1309,6 +1317,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
+  // WN-6: an admin invited me to link WhatsApp.
+  whatsapp_invite: "Invited to WhatsApp",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
   // BRAIN-11: a Studio record that is past its due time and waits on me.
@@ -1358,8 +1368,11 @@ export function stateMark(card: Pick<FeedCard, "updated" | "still_open">): strin
  * why line of a task due today says "Due today.", so the state stays out, and
  * the row does not say it twice (RX-5).
  */
-export function sourceLine(card: Pick<FeedCard, "app" | "kind">): string {
+export function sourceLine(card: Pick<FeedCard, "app" | "kind" | "chat">): string {
   const app = FEED_APP_NAMES[card.app as FeedApp] ?? card.app;
+  // WAIT-2: the name of the chat says more than the fixed state, and the line
+  // of a phone has room for one of them.
+  if (card.chat) return `${app} · ${card.chat}`;
   const state = card.kind === "due_today" ? null : FEED_KIND_LABELS[card.kind];
   return state ? `${app} · ${state}` : app;
 }

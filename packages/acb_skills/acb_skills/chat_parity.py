@@ -320,12 +320,16 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/custom_app_tools.py",
     # PAR-8b: the Home tools send the shell routes, the brief and the test push.
     "packages/acb_skills/acb_skills/home_tools.py",
+    # NDG-6 (task 7008): the pause of the nudges sends the Reach pause routes.
+    "packages/acb_skills/acb_skills/reach_tools.py",
     # SEM-8: ``org_facts`` sends the verified-question routes of the CRM.
     "packages/acb_skills/acb_skills/org_facts_tools.py",
     # PAR-2a: the org-admin pack sends the admin routes of the Members tab.
     "packages/acb_skills/acb_skills/org_admin_tools.py",
     # PAR-4a: the groups, roles, overrides and name of the org, in the same pack.
     "packages/acb_skills/acb_skills/org_admin_more_tools.py",
+    # WN-6 (task 7157): the invite of the team to WhatsApp sends its two admin routes.
+    "packages/acb_skills/acb_skills/whatsapp_team_tools.py",
     # PAR-6a: the org-admin pack sends the routes of the Integrations app.
     "packages/acb_skills/acb_skills/integrations_admin_tools.py",
     # P-5b-1: the people pack sends the People routes and the two Reach reads.
@@ -617,6 +621,15 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # P-5b-5 (task 3946, OD7 A): send my brief now, on one card each time. The
     # tool sends the route as the verified member of the run, with no body.
     "POST /api/me/reach/brief": "reach_send_brief",
+    # NDG-6 (task 7008): the pause, a core tool of the orchestrator behind REACH_PAUSE_ORGS.
+    "GET /api/me/reach/pause": "pause_nudges",
+    "PUT /api/me/reach/pause": "pause_nudges",
+    # WN-3 (task 7154): the settings of the member, core tools of the orchestrator
+    # behind REACH_SETTINGS_ORGS. The yes to WhatsApp and the removal of a phone show a card.
+    "GET /api/me/reach/settings": "reach_get_preferences",
+    "PUT /api/me/reach/settings": "reach_set_preferences",
+    "PUT /api/me/whatsapp-link/nudges": "reach_set_preferences",
+    "DELETE /api/me/whatsapp-link/{}": "reach_set_preferences",
     # ACC-3c (task 5235): may I use each integration, and why (My access). The
     # tool sends the gateway route as the member of the run, with no parameter.
     "GET /api/me/integrations": ("people_my_integrations", "GET /auth/me/integrations"),
@@ -931,6 +944,10 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "PUT /api/admin/members/{}/roles": "set_member_roles",
     # The approve and the deny of a sign-in request: the last part is the verb.
     "POST /api/admin/members/requests/{}/{}": "answer_access_request",
+    # WN-6 (task 7157): who linked WhatsApp, and the invite. Core tools of the
+    # orchestrator behind WHATSAPP_TEAM_INVITE_ORGS. The invite shows ONE card first.
+    "GET /api/admin/whatsapp-team": "whatsapp_team",
+    "POST /api/admin/whatsapp-team/invites": "invite_to_whatsapp",
     # ── Admin, groups, roles, access and the org name (PAR-4a, task 3107) ──
     # The same pack and the same rule: each write reads GET /auth/me first and
     # shows ONE card. A role create and an overrides write give only rights
@@ -1329,6 +1346,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "Pairing makes and ends a linked-device credential of the company number. The QR is "
         "that credential, and it goes only to the browser of the admin who scans it. No agent "
         "pairs a number (team_chats.md section 7.12.6).",
+    ),
+    "POST /api/team-chats/whatsapp/team": (
+        "member-only",
+        "An admin reads that WhatsApp can block the number, ticks it, and lets the number "
+        "write to the team. No agent makes that choice (team_chats.md section 7.12.8).",
     ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (
