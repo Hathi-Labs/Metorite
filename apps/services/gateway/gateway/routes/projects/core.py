@@ -55,6 +55,7 @@ from acb_auth.agent_oauth import ACTOR_VIA_PATTERN  # noqa: F401 - a re-export
 from acb_auth.permissions import normalize_grant_subject
 from acb_common import get_logger, get_settings
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL as _ARCHIVED_PROJECT_REFUSAL
+from acb_common.tool_refusals import ARCHIVED_TASK_REFUSAL
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from gateway.db import ACTOR_VIA
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
@@ -721,6 +722,18 @@ async def assert_task_project_open(db: Any, task: Any) -> None:
     """
     if await project_is_archived(db, str(task.project_id)):
         raise HTTPException(status_code=409, detail=ARCHIVED_PROJECT_REFUSAL)
+
+
+def assert_task_takes_new_work(task: Any) -> None:
+    """Refuse a NEW assignee or a NEW link on an archived task (task 7325).
+
+    ``one_projects_app.md`` §9b.6 rule 5. An archived task is on no list, so
+    the person who gets it never sees it. A claim and the add to a cycle
+    refuse it with the same words. Call it AFTER the visibility load (R5).
+    A removal never calls it, and a comment does not: a note is a record.
+    """
+    if getattr(task, "archived_at", None) is not None:
+        raise HTTPException(status_code=409, detail=ARCHIVED_TASK_REFUSAL)
 
 
 def assert_holds_tasks(node: Any, *, then: str) -> None:
