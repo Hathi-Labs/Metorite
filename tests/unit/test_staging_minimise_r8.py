@@ -25,6 +25,8 @@ What it fences:
 9. It leaves no company details, which hold a bank account (OI-6a).
 10. It leaves no change log of the projects, so a token in the text of a project
     does not stop the export (LOG-3).
+11. Each credential-shaped column of the whole schema has a rule, so a new one
+    fails here and not on the production box at night (task 7111).
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from __future__ import annotations
 import itertools
 import json
 import pathlib
+import re
 import subprocess
 import uuid
 
@@ -593,3 +596,115 @@ def test_the_change_log_is_empty_and_its_token_does_not_stop_the_export(clone) -
     assert res.returncode == 0, res.stdout + res.stderr
     with clone.connect() as c:
         assert c.execute(text("SELECT count(*) FROM pm_change_log")).scalar_one() == 0
+
+
+def _unruled(eng) -> list[str]:
+    """Each credential-shaped column that step 5 does not empty or blank, and
+    that the ``reviewed`` list does not name. The names come from step 6."""
+    sql = _SQL.read_text(encoding="utf-8")
+    head, step6 = sql.split("-- 6. Nothing credential-shaped is left.", 1)
+    names = step6.split("a.attname ~* '", 1)[1].split("'", 1)[0]
+    reviewed = set(re.findall(r"^\s+'(\w+\.\w+)', \$q\$", head, re.M))
+    code = "\n".join(ln for ln in head.splitlines() if not ln.lstrip().startswith("--"))
+    # A DELETE with a WHERE leaves rows, so only a whole DELETE counts.
+    emptied = set(re.findall(r"DELETE FROM public\.(\w+);", code))
+    for stmt in re.findall(r"TRUNCATE ([^;]+);", code):
+        emptied |= set(re.findall(r"public\.(\w+)", stmt))
+    blanked = {f"{table}.{col}"
+               for table, sets in re.findall(r"UPDATE public\.(\w+)\s+SET ([^;]+);", code)
+               for col in re.findall(r"(\w+) = ", sets)}
+    with eng.connect() as c:
+        rows = c.execute(text(
+            "SELECT c.relname, a.attname FROM pg_attribute a"
+            " JOIN pg_class c ON c.oid = a.attrelid"
+            " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition"
+            " AND a.attnum > 0 AND NOT a.attisdropped AND a.attname ~* :names"
+            " AND a.atttypid IN ('text'::regtype, 'bytea'::regtype, 'jsonb'::regtype,"
+            " 'json'::regtype, 'varchar'::regtype, 'bpchar'::regtype)"), {"names": names}).all()
+    assert len(rows) > 20, "the query finds the known columns"
+    return sorted(f"{t}.{a}" for t, a in rows
+                  if t not in emptied and f"{t}.{a}" not in blanked | reviewed)
+
+
+def test_each_credential_column_of_the_schema_has_a_rule(clone) -> None:
+    """Task 7111: `crm_forms.token` had no rule, and no reduced copy left
+    production for eight weeks. Step 6 finds such a column only when it holds a
+    value, and the test database holds none. So this test reads the schema.
+    Mutation: remove one rule of step 5 -> its column is named here."""
+    assert _unruled(clone) == [], (
+        "give each column a rule in step 5 of infra/staging/minimise.sql")
+    with clone.begin() as c:
+        c.execute(text("CREATE TABLE public.zz_new (organization_id uuid, api_key text)"))
+    assert _unruled(clone) == ["zz_new.api_key"]
+
+
+def _seed_public_surfaces(c, org: str) -> dict[str, str]:
+    """A live form with its door, an unsubscribe door, a signature image, an
+    import and an agent connection, each with a value in its column."""
+    tok, hashed = "T" * 43, "ab" * 32
+    door = c.execute(text(
+        "INSERT INTO public_doors (organization_id, kind, ref_id, token_hash, status)"
+        " VALUES (:o, 'crm_form', gen_random_uuid(), :h, 'live') RETURNING id"),
+        {"o": org, "h": hashed}).scalar_one()
+    c.execute(text(
+        "INSERT INTO public_doors (organization_id, kind, ref_id, token_hash, status, public_token)"
+        " VALUES (:o, 'mail_optout', gen_random_uuid(), :h, 'live', :t)"),
+        {"o": org, "h": "cd" * 32, "t": tok})
+    c.execute(text(
+        "INSERT INTO crm_forms (organization_id, name, target, status, door_id, token, created_by,"
+        " owner_rule, thank_you) VALUES (:o, 'Ask us', 'lead', 'live', :d, :t, 'a@h3rls.test',"
+        " CAST(:r AS jsonb), CAST(:y AS jsonb))"),
+        {"o": org, "d": door, "t": tok, "r": '{"kind": "member"}', "y": '{"kind": "message"}'})
+    c.execute(text(
+        "INSERT INTO email_signature_images (organization_id, created_by, kind, content_type,"
+        " width, height, bytes, sha256, public_token) VALUES (:o, 'a@h3rls.test', 'logo',"
+        " 'image/png', 10, 10, '\\x01', :h, :t)"), {"o": org, "h": hashed, "t": tok})
+    c.execute(text(
+        "INSERT INTO crm_import_runs (organization_id, entity, file_name, file_sha, headers,"
+        " mapping, total, created_by) VALUES (:o, 'leads', 'a.csv', 'x', CAST('[\"Name\"]' AS jsonb),"
+        " CAST('[null]' AS jsonb), 1, 'a@h3rls.test')"), {"o": org})
+    c.execute(text(
+        "INSERT INTO agent_connection (organization_id, member_email, client_id, client_name,"
+        " client_origin, scopes, credential, expires_at) VALUES (:o, 'a@h3rls.test', 'c', 'Box',"
+        " 'https://x.test', '{}', 'box', now())"), {"o": org})
+    return {"token": tok, "hash": hashed}
+
+
+def test_the_public_forms_and_pages_keep_no_token(clone) -> None:
+    """Task 7111. The token of a live form opens it on production. The rows
+    stay, and so does the form's door, because a form that is not a draft must
+    name one. Mutation: remove one of the three statements -> red."""
+    with clone.begin() as c:
+        old = _seed_public_surfaces(c, clone.org_a)
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        form = c.execute(text(
+            "SELECT f.status, f.token, d.token_hash FROM crm_forms f"
+            " JOIN public_doors d ON d.id = f.door_id")).one()
+        doors = c.execute(text("SELECT token_hash, public_token FROM public_doors")).all()
+        assert (form.status, form.token) == ("live", None)
+        assert len({d.token_hash for d in doors}) == 2
+        assert old["hash"] not in {d.token_hash for d in doors}
+        assert [d.public_token for d in doors] == [None, None]
+        assert c.execute(text("SELECT count(*) FROM email_signature_images")).scalar_one() == 0
+        assert c.execute(text("SELECT headers FROM crm_import_runs")).scalar_one() == ["Name"]
+        assert c.execute(text("SELECT credential FROM agent_connection")).scalar_one() == "box"
+
+
+@pytest.mark.parametrize("column, statement", [
+    ("agent_connection.credential", "UPDATE agent_connection SET credential = 'a-real-secret'"),
+    ("crm_import_runs.headers",
+     "UPDATE crm_import_runs SET headers = CAST('{\"X-Key\": \"abc\"}' AS jsonb)"),
+], ids=["label", "headers"])
+def test_a_reviewed_column_with_another_value_refuses(clone, column: str, statement: str) -> None:
+    """The exemption is for the safe value, and not for the column.
+    Mutation: make the ``reviewed`` test of the column ``true`` -> red."""
+    with clone.begin() as c:
+        _seed_public_surfaces(c, clone.org_a)
+        c.execute(text("ALTER TABLE agent_connection DROP CONSTRAINT agent_connection_credential"))
+        c.exec_driver_sql(statement)
+    res = _run(clone, "h3rls-a")
+    assert res.returncode != 0
+    assert column in res.stderr

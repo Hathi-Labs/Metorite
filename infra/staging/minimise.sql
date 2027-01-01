@@ -31,8 +31,13 @@
 --      chat (TC-2a).
 --      It deletes the company details of each organization, which hold a bank
 --      account (OI-6a). It empties the change log of projects (LOG-3).
+--      It blanks the token of each public form and page, and it deletes the
+--      signature images (task 7111).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
+--      `reviewed` below names the three columns that may hold a safe value.
+--      A test reads each column of the schema, so a new one goes red before
+--      the nightly export stops (test_staging_minimise_r8.py, task 7111).
 --   7. Refuses when any JSON value looks like a live token (a bearer header,
 --      an `sk-` key, a GitHub or Slack token, an AWS key, a private key).
 --
@@ -72,6 +77,16 @@ DECLARE
                             'user_identity', 'agent_client', 'auth_email_otp_token',
                             'email_detached_purges', 'failure_fingerprints',
                             'failure_daily', 'failure_config'];
+  -- Columns with a credential-shaped name that may hold a value, each with the
+  -- test of a safe value (task 7111).
+  --   agent_connection.credential  the KIND of the credential: a word, no secret
+  --   crm_import_runs.headers      the column names of an import file, as a list.
+  --                                An object would be HTTP headers. Step 7 reads it too.
+  --   public_doors.token_hash      the hash of the row's own id, set in step 5
+  reviewed jsonb := jsonb_build_object(
+    'agent_connection.credential', $q$credential IN ('oauth', 'box')$q$,
+    'crm_import_runs.headers', $q$jsonb_typeof(headers) = 'array'$q$,
+    'public_doors.token_hash', $q$token_hash = encode(sha256(convert_to(id::text, 'UTF8')), 'hex')$q$);
 BEGIN
   IF slugs IS NULL OR cardinality(slugs) = 0 OR slugs = ARRAY[''] THEN
     RAISE EXCEPTION 'keep_slugs is empty: refusing to export';
@@ -211,6 +226,18 @@ BEGIN
   -- the names of columns, so it does not see a key of this table.
   DELETE FROM public.org_settings WHERE key = 'document_details';
 
+  -- The public surfaces of a kept organization (task 7111). The token opens the
+  -- live form or the live page on production, so it goes, with its hash. The
+  -- rows stay, because a form that is not a draft must name its door. The hash
+  -- is NOT NULL, unique and 64 hex characters, so each door gets the hash of
+  -- its own id. No token gives that hash, because a token has 43 characters.
+  UPDATE public.crm_forms               SET token = NULL WHERE token IS NOT NULL;
+  UPDATE public.public_doors            SET public_token = NULL,
+                                            token_hash = encode(sha256(convert_to(id::text, 'UTF8')), 'hex');
+  -- The logo and the photo in an email signature, each with its public address
+  -- (task 7111). Nothing points to a row.
+  DELETE FROM public.email_signature_images;
+
   -- Again, so that a token in a logged text cannot stop step 7 (LOG-3).
   TRUNCATE public.pm_change_log;
 
@@ -232,8 +259,10 @@ BEGIN
        AND a.attname ~* '(secret|password|passwd|credential|private_key|encryption_key|api_?key|access_key|cookie|encrypted|cipher|token|client_state|^headers$|env_vars|^env$|p256dh|^auth$|code_hash)'
   LOOP
     -- Blank is '', an empty JSON object or array, or JSON null.
-    EXECUTE format('SELECT count(*) FROM public.%I WHERE %I IS NOT NULL AND %I::text NOT IN (%L, %L, %L, %L)',
-                   t.relname, t.attname, t.attname, '', '{}', '[]', 'null') INTO n;
+    -- `reviewed` names the one value that a column may keep. Any other value refuses.
+    EXECUTE format('SELECT count(*) FROM public.%I WHERE %I IS NOT NULL AND %I::text NOT IN (%L, %L, %L, %L) AND NOT (%s)',
+                   t.relname, t.attname, t.attname, '', '{}', '[]', 'null',
+                   coalesce(reviewed ->> (t.relname || '.' || t.attname), 'false')) INTO n;
     IF n > 0 THEN
       RAISE EXCEPTION 'credential column %.% still holds % value(s). Blank it in infra/staging/minimise.sql.',
         t.relname, t.attname, n;
