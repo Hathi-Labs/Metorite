@@ -798,8 +798,8 @@ _RUN_AGENT_WITHOUT_SESSION_USER: dict[tuple[str, str], tuple[int, str]] = {
     # H-240 (2026-11-07): `agent_dispatch._run_and_record` left this list. It
     # passes the assigner that the gateway's emitter took from the session.
     ("apps/services/gateway/gateway/routes/agent.py", "_run"): (
-        1, "OPEN (H-152): the HMAC-signed /agent/webhook has no owning member "
-           "or organization; it runs memberless or on a signed body claim"),
+        1, "OPEN (H-152): the HMAC-signed /agent/webhook has no owning member, so it "
+           "runs memberless, for the one org that owns agents.json (task 6833)"),
     ("apps/services/gateway/gateway/routes/workflows/engine/handlers.py",
      "execute_node"): (
         1, "`services.run_agent` is the workflow seam, `_agent_runner`, which "
