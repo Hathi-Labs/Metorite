@@ -4876,6 +4876,14 @@ same member. `executor._delegated_instance` keys a personal agent by that
 member, so it works in `u:<email>`. A personal agent with no member raises
 `RunWorkspaceRefused`. It never falls back to `o:<org>`.
 
+**A personal agent with no parent run** (task 6895, 2027-01-01). The two API
+run routes pass the session's member as `folder_member`, so the agent works in
+`u:<email>` when the body names nobody. That argument chooses the folder only.
+It is not the member of the run. A workflow step and a signed webhook belong to
+the organization, so they keep `o:<org>`. Each such run writes the warning
+`executor.personal_agent_without_member`. Fence:
+`tests/unit/test_batch_run_folder.py`. It also lists each batch caller.
+
 **Also closed.** §21.15 recorded that the Copilot sub-agent path mirrored
 its files under the parent's agent name and key. The sub-agent's own
 context now carries its own agent name and store key, so its blob rows are

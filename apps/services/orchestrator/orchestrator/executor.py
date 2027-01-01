@@ -5254,6 +5254,37 @@ def _delegated_instance(
     return ""
 
 
+def _own_instance(
+    agent_config: dict[str, Any], agent_name: str, actor: str, event_payload: Any,
+) -> str:
+    """The partition key of a run with no parent run, with one log line.
+
+    Task 6895. A workflow step and a signed webhook name no member, so their
+    run of a personal agent works in the organization's dir, by decision. No
+    such run may be silent, so this writes one warning. It never refuses, and
+    it never takes the member who pays for the run (:func:`_run_member`).
+    Fence: ``tests/unit/test_batch_run_folder.py``.
+    """
+    instance = _resolve_agent_instance(agent_config, agent_name, actor)
+    if instance:
+        return instance
+    try:
+        from acb_skills.manifest import AgentManifest
+        personal = (
+            AgentManifest.from_config(agent_config, name=agent_name)
+            .sharing.instancing == "personal"
+        )
+    except Exception:
+        personal = False
+    if personal:
+        source = event_payload.get("source") if isinstance(event_payload, dict) else ""
+        _log.warning(
+            "executor.personal_agent_without_member", agent=agent_name,
+            source=str(source or "")[:40],
+        )
+    return ""
+
+
 def _bind_run_instance(instance: str, run_id: str = "") -> None:
     """Top up this run's correlation context with its tenant partition (WS-6a).
 
@@ -7261,6 +7292,7 @@ async def run_agent(
     session_user: str | None = None,
     solo_room: bool | None = None,
     consult_packs: tuple[str, ...] = (),
+    folder_member: str | None = None,
 ) -> dict[str, Any]:
     """Dynamically load and execute a named agent.
 
@@ -7291,6 +7323,12 @@ async def run_agent(
         consult_packs: RSA-3 row A. The packs of a consult run. Only
                        ``orchestrator.consult.run_consult`` passes it. The run then
                        holds the read tools of these packs and nothing else.
+        folder_member: Task 6895. The member that the SESSION of an API run
+                       route proves. It chooses the working dir of a personal
+                       agent when the payload names nobody, and nothing else.
+                       It is not the run's member, so it opens no approval and
+                       no tool. A delegated run ignores it. Never pass the
+                       member who pays for a workflow.
 
         The final MAF agent result dict.
 
@@ -7340,6 +7378,7 @@ async def run_agent(
                     organization_id=organization_id,
                     session_user=session_user,
                     consult_packs=consult_packs,
+                    folder_member=folder_member,
                 )
             finally:
                 # WS-43d (§16.3): inside the scope, so the run's own context
@@ -7370,6 +7409,8 @@ async def _run_agent_inner(
     #: The signed-in member, from the route's session. See `_run_member`.
     session_user: str | None = None,
     consult_packs: tuple[str, ...] = (),
+    #: The member whose dir a personal agent works in. See `run_agent`.
+    folder_member: str | None = None,
 ) -> dict[str, Any]:
     """The batch run itself. Call :func:`run_agent`, not this — this one assumes
     the acting-user scope is already open.
@@ -7638,8 +7679,10 @@ async def _run_agent_inner(
                     event_payload.get("user_email")
                     or event_payload.get("user_id") or ""
                 ) if isinstance(event_payload, dict) else ""
-                _agent_instance = _resolve_agent_instance(
-                    loaded.config, agent_name, _run_actor,
+                _agent_instance = _own_instance(
+                    loaded.config, agent_name,
+                    _run_actor if "@" in _run_actor else str(folder_member or ""),
+                    event_payload,
                 )
             _bind_run_app(loaded.config)
             # H-201 part 3: a shared agent works in its tenant dir. The tenant
@@ -9434,8 +9477,8 @@ async def run_agent_stream(
             # resolve BEFORE the artifact context, the visible-folder mkdir
             # and the rehydrate below — all three must agree on the same
             # directory, or one person's files surface in another's run.
-            _agent_instance = _resolve_agent_instance(
-                loaded.config, agent_name, _corr_user,
+            _agent_instance = _own_instance(
+                loaded.config, agent_name, _corr_user, event_payload,
             )
             # Attribution (WS-6a): every log line and every model activation
             # from here on carries the partition this run is executing in, and

@@ -6412,6 +6412,9 @@ async def run_agent_sync(
             # client input. So a live thread of another org lent its tenant.
             organization_id=getattr(user, "organization_id", None),
             session_user=_session_member(user),
+            # Task 6895: a personal agent works in the folder of this member,
+            # also when the body names nobody.
+            folder_member=_session_member(user),
         )
         return AgentRunResponse(
             run_id=run_id,
@@ -6486,7 +6489,8 @@ async def run_agent_async(
                 await run_agent(agent, req.payload, run_id=run_id,
                                 thread_id=req.thread_id, model=req.model,
                                 organization_id=getattr(user, "organization_id", None),
-                                session_user=_session_member(user))
+                                session_user=_session_member(user),
+                                folder_member=_session_member(user))  # task 6895
         except Exception as exc:  # noqa: BLE001
             _log.error(
                 "agent.async_run_error",
