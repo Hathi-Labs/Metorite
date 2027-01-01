@@ -11672,6 +11672,13 @@ _DRAFT_SENDING_PREFIX = "This draft is sending now."
 #: What the model reads then. The draft did not change, and only the first
 #: send can go.
 _DRAFT_SENDING = "This draft is being sent now. Nothing else was sent."
+#: The same for a draft whose last send ended with no clear answer
+#: (``draft_claim.DRAFT_UNSURE_DETAIL``, task 599). A test holds them equal.
+_DRAFT_UNSURE_PREFIX = "This draft may have gone out already."
+_DRAFT_UNSURE = (
+    "An earlier send of this draft ended with no clear answer, so it may have "
+    "gone out already. Nothing was sent now. Ask the member to check Sent, and "
+    "send it again only when the member says that it is not there.")
 
 
 async def _send_refusal(draft_id: str, draft: dict[str, Any], files_version: str,
@@ -11682,6 +11689,8 @@ async def _send_refusal(draft_id: str, draft: dict[str, Any], files_version: str
     said = str(getattr(exc, "detail", "") or "")
     if said.startswith(_DRAFT_SENDING_PREFIX):
         return _DRAFT_SENDING
+    if said.startswith(_DRAFT_UNSURE_PREFIX):
+        return _DRAFT_UNSURE
     if files_version:
         return await _send_changed_text(draft_id, draft, _SEND_CHANGED_ACT)
     return _SEND_CHANGED_OFF

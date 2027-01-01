@@ -50,6 +50,12 @@ from gateway.routes.email.automation.draft_budget import (
     plan_draft,
     tier_for_size,
 )
+from gateway.routes.email.automation.draft_claim import (
+    DRAFT_SENDING_DETAIL,
+    DRAFT_UNSURE_DETAIL,
+    DraftClaim,
+    claim_draft_send,
+)
 from gateway.routes.email.automation.draft_files import (
     NO_LIMIT_RULE,
     UNREAD_IMAGE,
@@ -82,7 +88,6 @@ from gateway.routes.email.core import (
     body_fetch_times,
     email_memory_scope,
     mail_refused,
-    provider_session,
     router,
     signed_in_provider,
 )
@@ -4480,24 +4485,23 @@ def _is_gmail(provider: Any) -> bool:
 
 
 async def _html_to_keep(
-    db: Any, provider: Any, account_id: str, draft_id: str,
-    provider_message_id: str,
+    provider: Any, stored: str, provider_message_id: str,
 ) -> tuple[str | None, str]:
-    """The HTML that a Gmail save with ``keep_html`` sends, and its state.
+    """The HTML that a signed send of a Gmail draft keeps, and its state.
 
-    WS-17 EM-G3a-f7 (D-G3a-f7-6, -6a and -10). The row HTML wins. With none,
-    the draft HTML comes from Gmail through ``get_message_body``. Here that
-    read runs inside the session of the signed send. ``PUT /email/drafts``
-    calls the two halves itself, with no session open for the second one.
-    A failed read answers ``lost``, so the save sends the text only. A read with no HTML answers ``none``. The
-    log names the class of the error only, never a subject or an address.
+    WS-17 EM-G3a-f7 (D-G3a-f7-6, -6a and -10). The row HTML wins, and the
+    caller reads it (``_stored_draft_html``) in its own session: *stored*.
+    With none, the draft HTML comes from Gmail through ``get_message_body``,
+    with no session open (EM-T4a-4 slice 5). ``PUT /email/drafts`` calls the
+    two halves itself. A failed read answers ``lost``, so the save sends the
+    text only. A read with no HTML answers ``none``. The log names the class
+    of the error only, never a subject or an address.
 
     Review round 1: the sync cuts a large body and ends it with
     ``TRUNCATION_MARKER``. A cut row HTML counts as absent, or the save
     would write the cut HTML back into Gmail and drop each cid after the
     cut. The read waits ``BODY_FETCH_TIMEOUT_S`` at most, and a timeout
     answers ``lost``."""
-    stored = await _stored_draft_html(db, account_id, draft_id)
     if stored:
         return stored, HTML_KEPT
     return await _provider_draft_html(provider, provider_message_id)
@@ -4533,7 +4537,7 @@ HTML_UNAVAILABLE = "html_unavailable"
 
 
 async def _gmail_signed_html(
-    db: Any, provider: Any, req: DraftSendRequest, provider_message_id: str,
+    stored_html: str, provider: Any, req: DraftSendRequest, provider_message_id: str,
     signature: str, signed: tuple[str, str | None], *, unsigned: str,
     forms: SignatureForms, spaced: bool,
 ) -> tuple[str, str | None]:
@@ -4541,8 +4545,8 @@ async def _gmail_signed_html(
     the pair that ``build_signed_bodies`` made, and ``text_html`` its HTML.
 
     WS-17 EM-G3a-f7 PR-C1b (D-G3a-f7-6, -6a, -7, -10, -11 and -11a). The HTML
-    of the draft comes from ``_html_to_keep``: from the row, else from Gmail,
-    inside the session of the route. ``sign_html`` signs it once, above the
+    of the draft comes from ``_html_to_keep``: from the row (*stored_html*),
+    else from Gmail, with no session open. ``sign_html`` signs it once, above the
     quote. With no HTML anywhere, the send keeps ``text_html``, the HTML that
     ``build_signed_bodies(signature, body_text, None)`` made, as main does.
     A failed read with ``allow_text_only`` False answers 409 before any
@@ -4555,8 +4559,7 @@ async def _gmail_signed_html(
     Gmail writes the text part again with its own marks, so ``signature`` can
     be a form that the draft does not hold."""
     text_, text_html = signed
-    kept, state = await _html_to_keep(
-        db, provider, req.account_id, req.draft_id, provider_message_id)
+    kept, state = await _html_to_keep(provider, stored_html, provider_message_id)
     if kept:
         if spaced and html_holds_a_form(forms, kept):
             return unsigned, kept
@@ -4568,7 +4571,7 @@ async def _gmail_signed_html(
 
 
 async def _signed_parts(
-    db: Any, provider: Any, req: DraftSendRequest, drow: Any, signature: str,
+    stored_html: str, provider: Any, req: DraftSendRequest, drow: Any, signature: str,
     signed: tuple[str, str | None], *, live: Any, forms: SignatureForms, spaced: bool,
 ) -> tuple[str, str | None]:
     """The text and the HTML that a signed send writes over the draft.
@@ -4580,7 +4583,7 @@ async def _signed_parts(
     unsigned = drow.body_text or ""
     if _is_gmail(provider):
         return await _gmail_signed_html(
-            db, provider, req, drow.provider_message_id, signature, signed,
+            stored_html, provider, req, drow.provider_message_id, signature, signed,
             unsigned=unsigned, forms=forms, spaced=spaced)
     if live is None:
         return signed
@@ -5306,9 +5309,7 @@ async def _live_draft_row(
     old: the sync of Outlook carries no body, so an edit in Outlook never
     reaches the row. So the route reads the body live and uses it. The text
     is ``draft_body.live_draft_text`` of the read: no CSS, and the spacing of
-    a chat save. It lives in memory only. 🔴 No write of ``email_messages``: a row lock
-    inside the send transaction blocks ``_commit_draft_move`` from its second
-    session for ever, and holds a lock across the provider calls. The open
+    a chat save. It lives in memory only. 🔴 No write of ``email_messages``. The open
     (``EMAIL_DRAFT_LIVE_BODY_ORGS``) refreshes the stored body. A failed read
     answers 502 with *detail*, before any provider write. With the flag off,
     *skip*, or IMAP (whose read of a UID is checked, and whose sync holds the
@@ -5384,25 +5385,23 @@ async def draft_seal(
             "body_text": drow.body_text or ""}
 
 
-#: Task 5642: the lock of one send of a draft (``/drafts/send``). It is an
-#: advisory lock of the transaction, keyed by the draft id, so two sends of
-#: the same draft never both reach the provider. A try, never a wait: the
-#: first send holds it through the provider call.
+#: Task 5642: the lock of one claim of a draft send. It is an advisory lock of
+#: the transaction, keyed by the draft id. It makes the claim step serial, and
+#: it stops a send while a gateway of before slice 5 still sends the draft,
+#: because that one holds it through the provider call. A try, never a wait.
 DRAFT_SEND_LOCK_SQL = (
     "SELECT pg_try_advisory_xact_lock("
     "hashtextextended('email-draft-send:' || CAST(:id AS text), 0))"
 )
-#: The 409 of a second send of a draft while the first one runs.
-DRAFT_SENDING_DETAIL = "This draft is sending now. Check Sent in a moment."
 
 
 async def _lock_draft_send(db: Any, draft_id: str) -> None:
-    """Task 5642: one send of a draft at a time, or a 409.
+    """Task 5642: one claim of a draft at a time, or a 409.
 
-    The lock is of the transaction of *db*, so it ends with the DELETE of the
-    row in the same block. A second send of the same draft gets 409 and calls
-    no provider. Never a row lock: ``_commit_draft_move`` updates the row from
-    a second session, and it would wait on the first for ever."""
+    The lock ends with the session of the checks, before the provider call.
+    From there the stored claim keeps a second send out (``draft_claim.py``).
+    Never a row lock: ``_commit_draft_move`` updates the row from a session of
+    its own."""
     if not (await db.execute(text(DRAFT_SEND_LOCK_SQL), {"id": draft_id})).scalar():
         raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
 
@@ -5430,13 +5429,37 @@ async def _note_draft_send(user: UserContext, drow: Any) -> None:
 DROP_DRAFT_SQL = "DELETE FROM email_messages WHERE id = :id"
 
 
-async def _drop_sent_draft(req: DraftSendRequest) -> None:
-    """The same delete in its own session, after the first one was lost. The
-    route proved the owner of the mailbox before the send."""
+async def _drop_sent_draft(req: DraftSendRequest, claim: DraftClaim) -> None:
+    """Delete the row and the claim again in a new session, after the first
+    one was lost. The route proved the owner of the mailbox before the send."""
     async with _tenant_session() as db:
         await db.execute(
             text(DROP_DRAFT_SQL + " AND account_id = :aid"),
             {"id": req.draft_id, "aid": req.account_id})
+        await claim.drop(db)
+
+
+def _after_draft_send(
+    background: BackgroundTasks, req: DraftSendRequest, drow: Any,
+) -> None:
+    """The tasks that run after the answer of a draft send."""
+    # Reply complete: learn from the sent body and move the thread out of
+    # "Reply" → Awaiting Reply (same hooks as the full /send path).
+    if drow.thread_id:
+        from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
+            _mark_thread_replied,
+        )
+        # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
+        # `_learn_from_sent` deletes the `email_ai_drafts` row.
+        background.add_task(
+            _cleanup_thread_drafts, req.account_id, drow.thread_id,
+            req.draft_id)
+        background.add_task(
+            _learn_from_sent, req.account_id, drow.thread_id,
+            drow.body_text or "")
+        background.add_task(
+            _mark_thread_replied, req.account_id, drow.thread_id,
+            drow.body_text or "", drow.subject or "")
 
 
 @router.post("/drafts/send")
@@ -5463,32 +5486,24 @@ async def send_draft_endpoint(
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
         if not drow:
             raise HTTPException(status_code=404, detail="Draft not found")
-        # Task 6226: the sent-mail mark, as soon as the draft is known and
-        # before the provider sign-in. It never fails, refuses or changes it.
-        await _note_draft_send(user, drow)
-        # Send only what the card of the email assistant showed. A changed
-        # row answers 409 before any provider call (EM-T13b-1).
-        if req.expect is not None and not _draft_matches(drow, req.expect):
-            raise HTTPException(
-                status_code=409, detail=DRAFT_RECIPIENTS_CHANGED_DETAIL)
-        # HRD-10d-2: the files that the card showed, when it sent them.
-        if req.expect is not None:
-            await check_draft_files(db, req.draft_id, req.expect)
-        async with provider_session(
-            db, user.email or "anonymous", account_id=req.account_id,
-        ) as sess:
-            provider = sess.provider
-
-            # The account signature is appended at send time; the stored draft
-            # is signature-free. The provider draft is already threaded onto its
-            # conversation (created via Gmail threadId / Outlook createReply),
-            # so we sign it IN PLACE (update_draft, which preserves the thread)
-            # and then send it natively — the reply lands in its conversation.
-            # Sending a fresh message instead would start a new thread (the
-            # "reply shows up as a separate email in Sent" bug). Providers
-            # without an update/send-draft primitive (IMAP) fall back to a
-            # thread-aware fresh send.
-            from gateway.routes.email.signature import build_signed_bodies  # noqa: PLC0415
+        # EM-T4a-4 slice 5: the claim stays after this session. A refusal below
+        # rolls it back. ``None`` wrote the warning, which must commit, so its
+        # 409 waits for the end of the block.
+        token = await claim_draft_send(
+            db, account_id=req.account_id, draft_id=req.draft_id,
+            provider_message_id=str(drow.provider_message_id or ""))
+        if token is not None:
+            # Task 6226: the sent-mail mark, as soon as the draft is known and
+            # before the provider sign-in. It never fails, refuses or changes it.
+            await _note_draft_send(user, drow)
+            # Send only what the card of the email assistant showed. A changed
+            # row answers 409 before any provider call (EM-T13b-1).
+            if req.expect is not None and not _draft_matches(drow, req.expect):
+                raise HTTPException(
+                    status_code=409, detail=DRAFT_RECIPIENTS_CHANGED_DETAIL)
+            # HRD-10d-2: the files that the card showed, when it sent them.
+            if req.expect is not None:
+                await check_draft_files(db, req.draft_id, req.expect)
             # WS-17 SG-2 (D-EM-66): the resolver gives the signature. SG-5b:
             # the ``draft_kind`` of the row picks the form, and NULL reads as
             # ``new``. A form that the text holds above the quote stays
@@ -5496,157 +5511,171 @@ async def send_draft_endpoint(
             # it goes as it is. The seal check takes no kind (``held_form``,
             # decision 9), as the two seal routes.
             forms = await signature_forms(db, req.account_id)
-            kind = getattr(drow, "draft_kind", None)
-            # Task 6416: a signed send writes the text of the row over the
-            # provider draft, and a chat card checks it. So the text is read
-            # live first. An unsigned send with no card writes no body.
-            # Task 6457: ``spaced`` is by the flag and not by ``live``. An IMAP
-            # draft makes no live read, and its chat save changed the spacing
-            # too. The skip asks with the same ``spaced`` as the signature
-            # below. Else it skips the read of a draft that the send rewrites,
-            # and the stored text goes over an edit of the mail app.
-            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
-            drow, live = await _live_draft_row(
-                provider, drow, getattr(user, "organization_id", None),
-                detail=DRAFT_BODY_UNREAD_DETAIL,
-                skip=(req.expect is None
-                      and not draft_form(
-                          forms, drow.body_text, kind, spaced=spaced).strip()))
-            signature = draft_form(forms, drow.body_text, kind, spaced=spaced)
-            if req.expect is not None:
-                await _check_chat_send(
-                    provider, drow, req.expect,
-                    held_form(forms, drow.body_text, spaced=spaced, seal=True), live=live)
-            # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
-            # F1 and F2). Gmail rebuilds the whole draft on the signing
-            # update, and Outlook PATCHes each list that it gets.
-            to = _draft_addresses(drow.to_addresses)
-            cc = _draft_addresses(drow.cc_addresses)
-            bcc = _draft_addresses(drow.bcc_addresses)
+            provider, store, _owner = await _provider_for_account(
+                db, req.account_id, user.email or "anonymous")
+            # EM-G3a-f7: the HTML that a signed Gmail send keeps.
+            stored_html = (await _stored_draft_html(db, req.account_id, req.draft_id)
+                           if _is_gmail(provider) else "")
+    if token is None:
+        raise HTTPException(status_code=409, detail=DRAFT_UNSURE_DETAIL)
+    # 🔴 EM-T4a-4 slice 5: no session is open from here. Each block below is
+    # short, and none holds a provider call.
+    claim = DraftClaim(req.draft_id, token)
+    async with claim.held(provider), signed_in_provider(
+            provider, store, req.account_id, refused=SIGN_IN_REFUSED):
+        # The account signature is appended at send time; the stored draft
+        # is signature-free. The provider draft is already threaded onto its
+        # conversation (created via Gmail threadId / Outlook createReply),
+        # so we sign it IN PLACE (update_draft, which preserves the thread)
+        # and then send it natively — the reply lands in its conversation.
+        # Sending a fresh message instead would start a new thread (the
+        # "reply shows up as a separate email in Sent" bug). Providers
+        # without an update/send-draft primitive (IMAP) fall back to a
+        # thread-aware fresh send.
+        from gateway.routes.email.signature import build_signed_bodies  # noqa: PLC0415
+        kind = getattr(drow, "draft_kind", None)
+        # Task 6416: a signed send writes the text of the row over the
+        # provider draft, and a chat card checks it. So the text is read
+        # live first. An unsigned send with no card writes no body.
+        # Task 6457: ``spaced`` is by the flag and not by ``live``. An IMAP
+        # draft makes no live read, and its chat save changed the spacing
+        # too. The skip asks with the same ``spaced`` as the signature
+        # below. Else it skips the read of a draft that the send rewrites,
+        # and the stored text goes over an edit of the mail app.
+        spaced = draft_stale_body_on(getattr(user, "organization_id", None))
+        drow, live = await _live_draft_row(
+            provider, drow, getattr(user, "organization_id", None),
+            detail=DRAFT_BODY_UNREAD_DETAIL,
+            skip=(req.expect is None
+                  and not draft_form(
+                      forms, drow.body_text, kind, spaced=spaced).strip()))
+        signature = draft_form(forms, drow.body_text, kind, spaced=spaced)
+        if req.expect is not None:
+            await _check_chat_send(
+                provider, drow, req.expect,
+                held_form(forms, drow.body_text, spaced=spaced, seal=True), live=live)
+        # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
+        # F1 and F2). Gmail rebuilds the whole draft on the signing
+        # update, and Outlook PATCHes each list that it gets.
+        to = _draft_addresses(drow.to_addresses)
+        cc = _draft_addresses(drow.cc_addresses)
+        bcc = _draft_addresses(drow.bcc_addresses)
 
-            async def _send_new_and_trash() -> None:
-                # Fallback (e.g. IMAP): send a fresh message threaded via the
-                # reply reference, then bin the leftover draft.
-                send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None, above_quote=forms.rendered,
-                    spaced=spaced)
-                await provider.send_message(
-                    to=to, subject=drow.subject or "",
-                    body_text=send_text, body_html=send_html,
-                    cc=cc or None, bcc=bcc or None,
-                    # Task 5648: an IMAP draft keeps the id of the mail it
-                    # answers as its last reference. A thread key of D-EM-76
-                    # is no Message-ID, so it never names the parent.
-                    reply_to_message_id=(
-                        drow.thread_refs[-1] if getattr(drow, "thread_refs", None)
-                        else drow.thread_id) or None,
-                    thread_id=drow.thread_id or None)
-                try:  # task 4100: the draft's own Message-ID
-                    await trash_checked(provider, drow.provider_message_id,
-                                        drow.internet_message_id)
-                except Exception:  # noqa: BLE001
-                    pass
+        async def _send_new_and_trash() -> None:
+            # Fallback (e.g. IMAP): send a fresh message threaded via the
+            # reply reference, then bin the leftover draft.
+            send_text, send_html = build_signed_bodies(
+                signature, drow.body_text or "", None, above_quote=forms.rendered,
+                spaced=spaced)
+            await claim.start_sending(None)
+            await provider.send_message(
+                to=to, subject=drow.subject or "",
+                body_text=send_text, body_html=send_html,
+                cc=cc or None, bcc=bcc or None,
+                # Task 5648: an IMAP draft keeps the id of the mail it
+                # answers as its last reference. A thread key of D-EM-76
+                # is no Message-ID, so it never names the parent.
+                reply_to_message_id=(
+                    drow.thread_refs[-1] if getattr(drow, "thread_refs", None)
+                    else drow.thread_id) or None,
+                thread_id=drow.thread_id or None)
+            try:  # task 4100: the draft's own Message-ID
+                await trash_checked(provider, drow.provider_message_id,
+                                    drow.internet_message_id)
+            except Exception:  # noqa: BLE001
+                pass
 
-            # EM-T13b-1 review rounds 1 and 2 (P1). The card of the email
-            # assistant showed the row, and ``expect`` checked the row. But
-            # the provider draft can hold other recipients: an Outlook reply
-            # draft keeps the Reply-To that ``createReply`` set, and the mail
-            # app can add a Bcc. The signed path rewrites the draft anyway, so
-            # with ``expect`` it writes EXACTLY the three lists of the row,
-            # empty ones too. The unsigned path does not rewrite the draft. It
-            # compares the recipients of the provider draft with the card.
-            exact = req.expect is not None
-            if exact:
-                send_to, send_cc, send_bcc = to, cc, bcc
-            else:
-                send_to, send_cc, send_bcc = to or None, cc or None, bcc or None
+        # EM-T13b-1 review rounds 1 and 2 (P1). The card of the email
+        # assistant showed the row, and ``expect`` checked the row. But
+        # the provider draft can hold other recipients: an Outlook reply
+        # draft keeps the Reply-To that ``createReply`` set, and the mail
+        # app can add a Bcc. The signed path rewrites the draft anyway, so
+        # with ``expect`` it writes EXACTLY the three lists of the row,
+        # empty ones too. The unsigned path does not rewrite the draft. It
+        # compares the recipients of the provider draft with the card.
+        exact = req.expect is not None
+        if exact:
+            send_to, send_cc, send_bcc = to, cc, bcc
+        else:
+            send_to, send_cc, send_bcc = to or None, cc or None, bcc or None
 
-            if signature.strip():
-                # Task 6416 fix round 5: a live text has the spacing of
-                # ``visible_spacing``, so the dedupe looks for the signature
-                # in that form. Else a signed draft gets a second signature.
-                send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None, above_quote=forms.rendered,
-                    spaced=spaced)
-                send_text, send_html = await _signed_parts(
-                    db, provider, req, drow, signature, (send_text, send_html),
-                    live=live, forms=forms, spaced=spaced)
-                try:
-                    # A Gmail draft whose files make the signed mail too
-                    # large answers 413 (EM-G3c-1 item 7).
-                    with _draft_changed_upstream(), _mail_too_large():
-                        # No ``attachments``: Outlook keeps the files of its
-                        # draft, and Gmail reads them back from its draft.
-                        async with _in_time(SIGN_MAX_S, SIGN_TOO_SLOW_DETAIL):
-                            with _gmail_refused(
-                                    provider, route="draft_sign", updating=True):
-                                signed_id = await provider.update_draft(
-                                    drow.provider_message_id, to=send_to,
-                                    cc=send_cc, bcc=send_bcc,
-                                    subject=drow.subject or None,
-                                    body_text=send_text, body_html=send_html,
-                                    thread_id=drow.thread_id or None,
-                                ) or drow.provider_message_id
-                        # Gmail gives the draft a new message id at each
-                        # update, so the send takes the id that the update
-                        # returns (EM-G3a E-A1). The row moves to it, and the
-                        # move commits BEFORE the send, so a failed send
-                        # leaves the row on the live id (review round 1, F3).
-                        # Outlook returns the same id and moves nothing.
-                        if signed_id != drow.provider_message_id:
-                            await _commit_draft_move(
-                                req.account_id, req.draft_id, signed_id)
-                        with _sent_in_time(provider, send_by):
-                            await provider.send_draft(signed_id)
-                except NotImplementedError:
-                    await _send_new_and_trash()
-            else:
-                try:
-                    if req.expect is not None:
-                        await _check_provider_recipients(
-                            provider, drow.provider_message_id, req.expect)
-                    with (_draft_changed_upstream(), _mail_too_large(),
-                          _sent_in_time(provider, send_by)):
-                        await provider.send_draft(drow.provider_message_id)
-                except NotImplementedError:
-                    await _send_new_and_trash()
-            # Task 6754: from here the mail has gone. The delete of the row can
-            # run again, because a draft that stays invites a second send.
-            took({"sent": True}, functools.partial(_drop_sent_draft, req))
-            # Reply complete: learn from the sent body and move the thread out of
-            # "Reply" → Awaiting Reply (same hooks as the full /send path).
-            if drow.thread_id:
-                from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                    _mark_thread_replied,
-                )
-                # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
-                # `_learn_from_sent` deletes the `email_ai_drafts` row.
-                background.add_task(
-                    _cleanup_thread_drafts, req.account_id, drow.thread_id,
-                    req.draft_id)
-                background.add_task(
-                    _learn_from_sent, req.account_id, drow.thread_id,
-                    drow.body_text or "")
-                background.add_task(
-                    _mark_thread_replied, req.account_id, drow.thread_id,
-                    drow.body_text or "", drow.subject or "")
-            # The draft has left the mailbox — remove the local row.
+        if signature.strip():
+            # Task 6416 fix round 5: a live text has the spacing of
+            # ``visible_spacing``, so the dedupe looks for the signature
+            # in that form. Else a signed draft gets a second signature.
+            send_text, send_html = build_signed_bodies(
+                signature, drow.body_text or "", None, above_quote=forms.rendered,
+                spaced=spaced)
+            send_text, send_html = await _signed_parts(
+                stored_html, provider, req, drow, signature, (send_text, send_html),
+                live=live, forms=forms, spaced=spaced)
+            try:
+                # A Gmail draft whose files make the signed mail too
+                # large answers 413 (EM-G3c-1 item 7).
+                with _draft_changed_upstream(), _mail_too_large():
+                    # No ``attachments``: Outlook keeps the files of its
+                    # draft, and Gmail reads them back from its draft.
+                    async with _in_time(SIGN_MAX_S, SIGN_TOO_SLOW_DETAIL):
+                        with _gmail_refused(
+                                provider, route="draft_sign", updating=True):
+                            signed_id = await provider.update_draft(
+                                drow.provider_message_id, to=send_to,
+                                cc=send_cc, bcc=send_bcc,
+                                subject=drow.subject or None,
+                                body_text=send_text, body_html=send_html,
+                                thread_id=drow.thread_id or None,
+                            ) or drow.provider_message_id
+                    # Gmail gives the draft a new message id at each
+                    # update, so the send takes the id that the update
+                    # returns (EM-G3a E-A1). The row moves to it, and the
+                    # move commits BEFORE the send, so a failed send
+                    # leaves the row on the live id (review round 1, F3).
+                    # Outlook returns the same id and moves nothing.
+                    if signed_id != drow.provider_message_id:
+                        await _commit_draft_move(
+                            req.account_id, req.draft_id, signed_id)
+                    await claim.start_sending(signed_id)
+                    with _sent_in_time(provider, send_by):
+                        await provider.send_draft(signed_id)
+            except NotImplementedError:
+                await _send_new_and_trash()
+        else:
+            try:
+                if req.expect is not None:
+                    await _check_provider_recipients(
+                        provider, drow.provider_message_id, req.expect)
+                await claim.start_sending(drow.provider_message_id)
+                with (_draft_changed_upstream(), _mail_too_large(),
+                      _sent_in_time(provider, send_by)):
+                    await provider.send_draft(drow.provider_message_id)
+            except NotImplementedError:
+                await _send_new_and_trash()
+        # Task 6754: from here the mail has gone. The delete of the row can
+        # run again, because a draft that stays invites a second send.
+        took({"sent": True}, functools.partial(_drop_sent_draft, req, claim))
+        claim.gone = True
+        _after_draft_send(background, req, drow)
+        # The draft has left the mailbox: remove the local row and the claim.
+        # Inside the sign-in block, because its token store can wait.
+        async with _tenant_session() as db:
             await db.execute(text(DROP_DRAFT_SQL), {"id": req.draft_id})
-        # WS-PZ MM-1: the member's own send of a draft, after the provider took
-        # it. The composer, the inline reply and a yes on a chat card send here.
-        # The send-later sweep sends inside ``member_actions.job_acts``, so it
-        # records nothing. The row holds the recipients the server took, and no
-        # text. Dark behind MEMBER_ACTIONS_ORGS, and it never fails the send.
-        await member_actions.record_act(
-            db, org=member_actions.org_of(user), member=user.email or "",
-            app="email", act="reply" if drow.thread_id else "send",
-            via="app", item_kind="email", item_id=req.draft_id,
-            mailbox_id=req.account_id,
-            features={"is_reply": bool(drow.thread_id),
-                      "new_thread": not drow.thread_id},
-            targets=member_actions.sent_to(
-                to, getattr(provider, "last_refused", None) or ()))
-        return {"sent": True}
+            await claim.drop(db)
+            # WS-PZ MM-1: the member's own send of a draft, after the provider
+            # took it. The composer, the inline reply and a yes on a chat card
+            # send here. The send-later sweep sends inside
+            # ``member_actions.job_acts``, so it records nothing. The row holds
+            # the recipients the server took, and no text. Dark behind
+            # MEMBER_ACTIONS_ORGS, and it never fails the send.
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="reply" if drow.thread_id else "send",
+                via="app", item_kind="email", item_id=req.draft_id,
+                mailbox_id=req.account_id,
+                features={"is_reply": bool(drow.thread_id),
+                          "new_thread": not drow.thread_id},
+                targets=member_actions.sent_to(
+                    to, getattr(provider, "last_refused", None) or ()))
+    return {"sent": True}
 
 
 class SaveDraftRequest(BaseModel):
