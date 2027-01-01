@@ -31,6 +31,8 @@ is ``routes/projects/agent_runs.py`` and ``B`` is ``routes/box_health.py``.
   ``test_a_restart_on_another_machine_passes_the_rule``.
 * R9. ``agent_access._seats_of`` says that a failed read is a good one.
   ``test_a_failed_read_makes_nothing_ready``.
+* R10. ``S`` :func:`seat_uses` ignores *ready*, or ``agent_access`` does not give it.
+  ``test_the_setup_dialog_gets_the_step_of_a_cli_that_takes_tasks``.
 * R8. The routes read ``task_id`` with the flag off.
   ``test_with_the_flag_off_nothing_changes``.
 """
@@ -427,6 +429,30 @@ class TestTheScopeOfTheList:
         assert left_of((await listed(ws))[seat]) is None
         await sync(ws, **facts(ws, folders=[], agents=[cli(signed_in="no")]))
         assert left_of((await listed(ws))[seat]) == "signed_out"
+
+    async def test_the_setup_dialog_gets_the_step_of_a_cli_that_takes_tasks(self, ready) -> None:
+        """Task 7041. ``agent_left`` is what the setup dialog reads. Claude Code is
+        signed out, and a CLI that takes no task is signed in."""
+        ws, seat = ready, ready.c["seat_a"]
+        other = cli("codex", takes_tasks=False)
+        for agents, left, code in (
+            ([cli(signed_in="no"), other], "signed_out", "signed_out"),
+            ([other], "agent_missing", "agent_missing"),
+            ([cli(), other], None, None),
+            # The status command gave no answer, so "Ready" would be false.
+            ([cli(signed_in="unknown", blocked="sign_in"), other], "signed_out", "sign_in"),
+            # A full machine has no step for a person.
+            ([cli(blocked="room"), other], None, "room"),
+            # An older Foreman does not say which CLI takes a task.
+            ([cli(signed_in="no", takes_tasks=None), cli("codex", takes_tasks=None)],
+             None, "foreman_old"),
+            ([cli(signed_in="no", takes_tasks=None)], "signed_out", "foreman_old"),
+        ):
+            await sync(ws, **facts(ws, agents=agents))
+            place = (await listed(ws))[seat]
+            assert (place.get("agent_left"), left_of(place)) == (left, code), agents
+            if code is not None:
+                refused(await press(ws, _task(ws)), code)
 
     async def test_an_assignee_asks_by_the_task(self, ready) -> None:
         """An assignee sees a task in a project that they cannot open."""

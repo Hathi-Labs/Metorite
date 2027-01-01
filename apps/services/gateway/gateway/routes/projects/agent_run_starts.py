@@ -136,7 +136,7 @@ from acb_common.brand import branded
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway import agent_places
-from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, words
+from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, setup_step, words
 from gateway.routes.projects import agent_runs
 from gateway.routes.projects.agent_runs import (
     _HOLDER_SQL,
@@ -406,15 +406,23 @@ async def ready_target(user: UserContext, task_ids: Sequence[str],
 
 
 def seat_uses(seen: Mapping[str, Any],
-              agents: Mapping[str, frozenset[str]]) -> dict[str, agent_places.SeatUse]:
+              agents: Mapping[str, frozenset[str]], *,
+              ready: bool = False) -> dict[str, agent_places.SeatUse]:
     """What ``agent_places.make_places`` reads of each own machine with a
     Foreman. *seen* is of ``box_health.own_seats``, and *agents* is of
     :func:`seat_agents`. ``agent_left`` is the word of :func:`pick_agent`, the
     rule that gives a start order its CLI. A report with no list of CLIs says
-    nothing, so nothing is left."""
+    nothing, so nothing is left. With *ready* (``FORGE_READY_ORGS``, task 7041),
+    it is the word of :func:`setup_step`, which counts only a CLI that can take a
+    task."""
+    def left(clis: Sequence[Mapping[str, Any]] | None) -> str | None:
+        if clis is None:
+            return None
+        return setup_step(clis) if ready else pick_agent(None, clis)[1] or None
+
     return {cid: agent_places.SeatUse(
                 s.seen, agents.get(cid, frozenset()), s.projects,
-                None if s.agents is None else pick_agent(None, s.agents)[1] or None,
+                left(s.agents),
                 silent=s.silent, clis=s.agents)
             for cid, s in seen.items()}
 
@@ -437,7 +445,7 @@ async def _place_left(db: Any, me: str, seat: str, target: Target) -> dict[str, 
         if facts and seat in others else {}
     place = agent_places.make_places(
         rows, {}, now, ready=target,
-        seats=seat_uses({cid: f.own for cid, f in facts.items()}, agents)).get(seat)
+        seats=seat_uses({cid: f.own for cid, f in facts.items()}, agents, ready=True)).get(seat)
     if place is None:
         raise HTTPException(status_code=422, detail=NOT_OWN_CONNECTION)
     return place.get("left")
