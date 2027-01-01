@@ -241,7 +241,7 @@ describe("the words of a row", () => {
       )[0].hint;
     // With no quiet row (the flag is off), the text is as before.
     expect(hint([stalled])).toBe(
-      "An agent stopped working, and no session came back after one nudge. Resume asks the same agent client to continue. Close the run frees the task for anyone.",
+      "An agent stopped working, and no session came back after one nudge. Resume asks an agent to continue. Close the run frees the task for anyone.",
     );
     const quiet = row({ reason: "quiet_blocking", run_id: "r2" });
     for (const rows of [[quiet], [stalled, quiet]]) {
@@ -290,7 +290,8 @@ describe("the acts of a row", () => {
   });
 
   it("says which act keeps the task and which frees it", () => {
-    expect(ACTION_HINT.resume).toContain("same agent client");
+    // READY-4: the agent that goes on can be a new one.
+    expect(`${ACTION_HINT.resume} ${STALLED_QUIET_HINT}`).not.toContain("same agent client");
     expect(ACTION_HINT.resume).toContain("keeps the task");
     expect(ACTION_HINT.close_run).toContain("free the task for anyone");
     expect(ACTION_HINT.close_run).toContain("moves to its lane");

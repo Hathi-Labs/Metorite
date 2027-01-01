@@ -447,7 +447,8 @@ export async function wordsToSend(
     answer ??= answerWords(activities);
   }
   const first = activities.find(
-    (a) => a.type === "prompt" && !a.in_reply_to && a.signal !== "stop" && !isServerPrompt(a) && a.content.body?.trim(),
+    (a) => a.type === "prompt" && !a.in_reply_to && a.signal !== "stop" && !isServerPrompt(a) &&
+      !a.content.resume && a.content.body?.trim(),
   );
   const wish = first?.content.body?.trim() ?? "";
   const own = wish === BLOCK_COPY.defaultBody ? "" : wish;
