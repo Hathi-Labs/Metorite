@@ -59,32 +59,45 @@ SELECT set_config('staging.keep_slugs', :'keep_slugs', true);
 -- calls it.
 --   * A string keeps its text up to an http(s) address. The rest of it goes,
 --     because a `{{ref}}` in the address can have spaces.
---   * A web step keeps its method only. Its address, headers, body and each
---     argument that it does not know can hold a key with no address around it.
---     The runner strips each kind of white space from the name of the action, so
+--   * `config` holds the settings of a step or a trigger. A setting keeps its
+--     text only when its name is in `known`: a choice, an id, or the words that
+--     a person reads. Each other one keeps its shape and loses its text, and so
+--     does a new one from its first day. That takes the arguments of each
+--     action, also the ones that a changed step left behind.
+--   * A variable loses its text too, and so does each value whose name reads
+--     like a key. Lost text is '', but a value that is one `{{ref}}` stays.
+--   * A web step keeps its method and gets an address that goes nowhere. The
+--     runner strips each kind of white space from the name of the action, so
 --     the name only has to be in the text.
---   * A variable, a value that a `set` step assigns and an input of a module
---     keep their name. Their text goes, but for a value that is one `{{ref}}`.
 --   * The sample answer of a step (`pin`) goes.
--- The shape stays, so the workflow still opens on the copy.
-CREATE FUNCTION pg_temp.no_web_address(j jsonb, is_var boolean DEFAULT false) RETURNS jsonb
+-- `mode` is plain, config or blank. The shape stays, so the workflow opens.
+CREATE FUNCTION pg_temp.no_web_address(j jsonb, mode text DEFAULT 'plain') RETURNS jsonb
 LANGUAGE plpgsql AS $fn$
 DECLARE
-  gone constant text := 'https://removed.invalid';
-  res  jsonb;
+  gone  constant text := 'https://removed.invalid';
+  known constant text[] := ARRAY['action', 'agent', 'assignee', 'channel_id', 'connections',
+    'cron', 'description', 'digest', 'event_type', 'kind', 'kinds', 'left', 'message', 'model',
+    'module_id', 'module_name', 'op', 'package_id', 'record_id', 'record_write', 'refs',
+    'source', 'task_id', 'text', 'timezone', 'title', 'value'];
+  res   jsonb;
 BEGIN
   CASE jsonb_typeof(j)
     WHEN 'string' THEN
-      RETURN to_jsonb(CASE WHEN is_var AND (j #>> '{}') !~ '^\{\{[^{}]*\}\}$' THEN ''
+      RETURN to_jsonb(CASE WHEN mode = 'blank' AND (j #>> '{}') !~ '^\{\{[^{}]*\}\}$' THEN ''
                            ELSE regexp_replace(j #>> '{}', 'https?://.*', gone, 'i') END);
     WHEN 'array' THEN
-      SELECT jsonb_agg(pg_temp.no_web_address(v, is_var) ORDER BY i) INTO res
+      SELECT jsonb_agg(pg_temp.no_web_address(v, mode) ORDER BY i) INTO res
         FROM jsonb_array_elements(j) WITH ORDINALITY AS e(v, i);
       RETURN coalesce(res, '[]');
     WHEN 'object' THEN
       SELECT jsonb_object_agg(regexp_replace(k, 'https?://.*', gone, 'i'), pg_temp.no_web_address(
-               CASE WHEN k = 'data' AND j ? 'id' AND jsonb_typeof(v) = 'object' THEN v - 'pin' ELSE v END,
-               is_var OR k IN ('variables', 'assignments', 'inputs')))
+               CASE WHEN k = 'data' AND (j ? 'id' OR j ? 'type') AND jsonb_typeof(v) = 'object'
+                    THEN v - 'pin' ELSE v END,
+               CASE WHEN mode = 'blank' OR k IN ('variables', 'args', 'assignments', 'inputs')
+                      OR k ~* '(secret|passw|token|api.?key|auth|credential|header|cookie)'
+                      OR (mode = 'config' AND k <> ALL (known)) THEN 'blank'
+                    WHEN k = 'config' AND mode = 'plain' THEN 'config'
+                    ELSE 'plain' END))
         INTO res FROM jsonb_each(j) AS e(k, v)
        WHERE k <> 'pin' OR NOT (j ? 'config' OR j ? 'label');
       IF (j ->> 'action') ~* 'http\.request' AND j ? 'args' THEN
@@ -101,10 +114,10 @@ $fn$;
 
 -- The same, and a value that is nested too deep to read goes as a whole. So one
 -- such row does not stop the export.
-CREATE FUNCTION pg_temp.safe_workflow_json(j jsonb, is_var boolean) RETURNS jsonb
+CREATE FUNCTION pg_temp.safe_workflow_json(j jsonb, mode text) RETURNS jsonb
 LANGUAGE plpgsql AS $fn$
 BEGIN
-  RETURN pg_temp.no_web_address(j, is_var);
+  RETURN pg_temp.no_web_address(j, mode);
 EXCEPTION WHEN statement_too_complex THEN
   RETURN CASE jsonb_typeof(j) WHEN 'array' THEN '[]'::jsonb ELSE '{}'::jsonb END;
 END
@@ -257,7 +270,8 @@ BEGIN
   LOOP
     EXECUTE format('UPDATE public.%1$I SET %2$I = pg_temp.safe_workflow_json(%2$I::jsonb, %3$L)::%4$s'
                    ' WHERE %2$I IS NOT NULL',
-                   t.relname, t.attname, t.attname = 'variables', t.kind);
+                   t.relname, t.attname, CASE t.attname WHEN 'variables' THEN 'blank'
+                                                        WHEN 'config' THEN 'config' ELSE 'plain' END, t.kind);
   END LOOP;
   -- A module is code and two JSON schemas. A schema names its fields, so only
   -- an address goes from it, up to the end of its JSON string. Code can build an

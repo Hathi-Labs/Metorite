@@ -776,7 +776,8 @@ def test_no_web_address_of_a_workflow_leaves(clone) -> None:
             ids)
         c.execute(text(
             "INSERT INTO workflow_triggers (organization_id, workflow_id, kind, config)"
-            " VALUES (:o, :w, 'webhook', CAST(:c AS jsonb))"), {**ids, "c": as_json({"to": url})})
+            " VALUES (:o, :w, 'webhook', CAST(:c AS jsonb))"), {**ids, "c": as_json({
+                "source": "webhook", "secret": key, "filter": {"k": key}})})
         c.execute(text(
             "INSERT INTO workflow_modules (organization_id, name, description, code, input_schema,"
             " output_schema, provenance, created_by) VALUES (:o, :name, :d, :code,"
@@ -826,7 +827,8 @@ def test_no_web_address_of_a_workflow_leaves(clone) -> None:
     assert rows["workflows"][0]["description"] == f"Calls {gone}"
     assert rows["workflows"][0]["name"] == f"Call {gone}"
     assert rows["workflow_versions"][0]["serialized"] == got
-    assert rows["workflow_triggers"][0]["config"] == {"to": gone}
+    assert rows["workflow_triggers"][0]["config"] == {
+        "source": "webhook", "secret": "", "filter": {"k": ""}}
     plain, module = sorted(rows["workflow_modules"], key=lambda m: m["name"])
     assert (plain["name"], plain["code"]) == ("Plain", "def run(inputs): return inputs")
     assert module["name"] == f"removed {module['id']}"
@@ -860,13 +862,42 @@ def test_a_workflow_with_no_address_keeps_its_json(clone) -> None:
         assert c.execute(text("SELECT graph, variables FROM workflows")).one() == (graph, {})
 
 
+def test_a_draft_step_keeps_no_argument_and_no_unknown_setting(clone) -> None:
+    """A web step that got another action keeps its old arguments in the draft,
+    where nobody sees them. A condition compares with a value that can be a key.
+    Mutation: put ``args``, ``right`` or ``newer`` in ``known``, or remove the test of the
+    name (``secret|passw|...``) -> red."""
+    key = "SENTINELdraft"
+    left = {"url": f"{{{{vars.d}}}}/{key}", "headers": {"X-Api-Key": key}, "body": [key], "n": 3}
+    graph = {"nodes": [
+        _node("a", "tool", {"action": "notify.activity", "args": left}),
+        _node("b", "tool", {"action": "", "args": left}),
+        _node("c", "condition", {"left": "{{trigger.x}}", "op": "equals", "right": key}),
+        _node("d", "output", {"value": {"say": "Done", "my_token": key}, "newer": {"deep": [key]}}),
+        _node("e", "agent", {"agent": "mira", "message": "Say hello", "api_key": key})]}
+    with clone.begin() as c:
+        c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
+                       " VALUES (:o, 'Draft', 'a@h3rls.test', CAST(:g AS jsonb))"),
+                  {"o": clone.org_a, "g": json.dumps(graph)})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        got = c.execute(text("SELECT graph FROM workflows")).scalar_one()
+    empty = {"url": "", "headers": {"X-Api-Key": ""}, "body": [""], "n": 3}
+    assert [n["data"]["config"] for n in got["nodes"]] == [
+        {"action": "notify.activity", "args": empty}, {"action": "", "args": empty},
+        {"left": "{{trigger.x}}", "op": "equals", "right": ""},
+        {"value": {"say": "Done", "my_token": ""}, "newer": {"deep": [""]}},
+        {"agent": "mira", "message": "Say hello", "api_key": ""}]
+
+
 def test_a_workflow_nested_too_deep_does_not_stop_the_export(clone) -> None:
     """Its JSON goes as a whole, and each other workflow stays. The sample of a
     step with no name and no settings goes too.
     Mutations: remove the EXCEPTION of ``safe_workflow_json``, or the ``data``
     rule of ``no_web_address`` -> red."""
     deep = '{"a":' * 3000 + '"https://x.test/SENTINELdeep"' + "}" * 3000
-    bare = {"nodes": [{"id": "a", "type": "tool", "data": {"pin": {"token": "SENTINELpin"}}}]}
+    bare = {"nodes": [{"type": "tool", "data": {"pin": {"token": "SENTINELpin"}}}]}
     with clone.begin() as c:
         for name, graph in (("Deep", deep), ("Flat", json.dumps(bare))):
             c.execute(text("INSERT INTO workflows (organization_id, name, owner_email, graph)"
@@ -877,7 +908,7 @@ def test_a_workflow_nested_too_deep_does_not_stop_the_export(clone) -> None:
     with clone.connect() as c:
         rows = c.execute(text("SELECT name, graph FROM workflows ORDER BY name")).all()
     assert [tuple(r) for r in rows] == [
-        ("Deep", {}), ("Flat", {"nodes": [{"id": "a", "type": "tool", "data": {}}]})]
+        ("Deep", {}), ("Flat", {"nodes": [{"type": "tool", "data": {}}]})]
 
 
 @pytest.mark.parametrize("column, statement", [
