@@ -168,15 +168,15 @@ _MARKS = re.compile(MARKS)
 def bare_text(text: str) -> str:
     """*text* in lower case with none of :data:`MARKS`, and "ß" as "ss": "Díaz" gives "diaz". A
     search by a part of a name compares this on both sides. :func:`bare_sql` is its SQL half.
-    Python writes the last sigma of a Greek word as "ς" and SQL does not, so both give "σ"."""
-    return _MARKS.sub("", unicodedata.normalize("NFKD", text)).lower().replace("ß", "ss").replace("ς", "σ")
+    Python writes the last sigma of a Greek word as "ς" and SQL does not, so both take the plain sigma."""
+    return _MARKS.sub("", unicodedata.normalize("NFKD", text)).lower().replace("ß", "ss").replace("\u03c2", "\u03c3")
 
 
 def bare_sql(expr: str) -> str:
     """The SQL of :func:`bare_text` for the column *expr*, which is never text of a caller. The
     ladder has no ``unaccent``. It uses no index, so use it on the rows of one company."""
     low = f"lower(regexp_replace(normalize({expr}, NFKD), '{MARKS}', '', 'g'))"
-    return f"replace(replace({low}, 'ß', 'ss'), 'ς', 'σ')"
+    return f"replace(replace({low}, 'ß', 'ss'), '\u03c2', '\u03c3')"
 
 
 def name_parts(name: str) -> list[str]:
