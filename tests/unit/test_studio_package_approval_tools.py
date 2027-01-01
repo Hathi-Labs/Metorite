@@ -1015,15 +1015,18 @@ async def test_the_reject_card_shows_no_hidden_character_in_the_summary(world: _
 
 async def test_a_reject_card_at_the_caps_still_fits(world: _World) -> None:
     """Each row of the summary is capped, so the card fits for any manifest,
-    and a reject is never refused for room. Mutation: raise
-    ``MAX_OUTLINE_LINE_CHARS`` far past the room of the card -> red."""
+    and a reject is never refused for room. Mutations, each red: raise
+    ``MAX_OUTLINE_LINE_CHARS`` far past the room of the card, or keep the
+    BRAIN-10h lines on the card of a reject."""
     pid = world.store.pid
     long = "N" * 90
     world.store.manifests = {pid: {
         "studio": 1, "id": long, "name": long, "skill": {"actions": []},
         **{part: [{"id": f"{long}{i}"} for i in range(50)]
            for part in ("actions", "views", "workflows", "pages")},
-        "objects": [{"name": f"{long}{i}", "fields": []} for i in range(50)],
+        "objects": [{"name": f"{long}{i}", "fields": [], "search": {"fields": ["title"], "semantic": True}}
+                    for i in range(50)],
+        "shell": {"search": [f"{long}{i}" for i in range(50)]},
         "connections": [f"{long}{i}" for i in range(50)], "nav": [{"rows": [{"count": True}]}]}}
     world.store.meta = {pid: (long, "o" * 110 + "@j2b3a.test")}  # the row's owner and asker
     assert (await st.studio_request_approval(pid, 1))["ok"]
@@ -1031,8 +1034,10 @@ async def test_a_reject_card_at_the_caps_still_fits(world: _World) -> None:
     out = await st.studio_reject(pid, 1)
     assert out["ok"] is True and out["review_status"] == "rejected", out
     [shown] = world.card.shown
+    sent = st.sent_lines(world.store.manifests[pid])
     for line in _summary(world.store.manifests[pid]):
-        assert line in shown["context"].split("\n")
+        assert line in sent or line in shown["context"].split("\n")
+    assert len(sent) == 50 and "outside AI service" not in shown["context"]
 
 
 # ── 6c. What the app can do, on the approve card (STU-J2b-3c, task 4290) ──
