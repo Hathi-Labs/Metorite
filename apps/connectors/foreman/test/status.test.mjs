@@ -72,7 +72,39 @@ connected('status: no answer of Metorite never reads as "nothing needs a person"
   looked(f.home, { refused: 'revoked' });
   const no = await statusReport({ read: async () => { throw new MetoriteError('revoked'); } });
   assert.match(no.text, /Metorite does not accept this machine now\./);
+  assert.equal(no.out.needs.length, 1);
   assert.match(no.out.needs[0], /A person revoked this machine in Metorite.*Run: foreman connect --code$/);
+  // It refuses for now, and a watcher runs: no line asks for a second watcher or a new sign-in.
+  looked(f.home, { refused: 'later' });
+  const later = await statusReport({ read: async () => { throw new MetoriteError('signin'); } });
+  assert.equal(later.out.needs.length, 1);
+  assert.match(later.out.needs[0], /Foreman tries again by itself/);
+  assert.doesNotMatch(later.text, /foreman watch|foreman connect/);
+});
+
+connected('status: a list that Foreman cannot read, or only a part of it, is no "nobody asks"', async (f) => {
+  looked(f.home);
+  for (const m of [null, {}, { runs: 'x' }, { ...fx.map, runs: [], truncated: true }]) {
+    const r = await statusReport({ read: async () => ({ map: m, machines: null }) });
+    assert.equal(r.out.questions, null, JSON.stringify(m)?.slice(0, 40));
+    assert.match(r.text, /Foreman does not know if an agent waits/);
+  }
+});
+
+connected('status: a damaged sign-in says so, and it names the command', async (f) => {
+  looked(f.home);
+  fs.writeFileSync(path.join(f.home, 'connection.json'), '{bad');
+  const r = await statusReport({ read: async () => assert.fail('no read without a sign-in') });
+  assert.match(r.text, /^Metorite: The saved sign-in of this machine does not read\. Run: foreman connect\n/);
+  assert.ok(r.out.needs.includes('The saved sign-in of this machine does not read. Run: foreman connect'));
+});
+
+connected('status: a long list stays in one screen, and --json holds all of it', async (f) => {
+  looked(f.home, { trouble: [null, ...Array.from({ length: 40 }, () => ({ task: '11111111-2222-4333-8444-555555555555', reason: 'why '.repeat(90), dead: true }))] });
+  const r = await statusReport({ read: nobodyAsks });
+  assert.equal(r.out.needs.length, 40);
+  assert.match(r.text, /\n {2}and 34 more\. Run: foreman status --json/);
+  assert.ok(r.text.split('\n').reduce((n, l) => n + Math.ceil(l.length / 120), 0) <= 24, r.text);
 });
 
 mine('status on a new machine names each step that is left, and it asks Metorite nothing', async (sb) => {
@@ -82,6 +114,14 @@ mine('status on a new machine names each step that is left, and it asks Metorite
   assert.equal(r.json.questions, null);
   assert.ok(r.json.needs.some((n) => /^Not done yet: This machine is connected to Metorite\./.test(n)));
   assert.match(sb.run(['status']).out, /^Metorite: This machine is not connected to Metorite\. Run: foreman connect\n/);
+});
+
+mine('status with no Claude Code says to install it, and it names no command of the screen', async (sb) => {
+  for (const n of fs.readdirSync(sb.bin)) if (n.startsWith('claude')) fs.rmSync(path.join(sb.bin, n));
+  const empty = path.join(sb.root, 'empty'); fs.mkdirSync(empty);
+  const r = sb.run(['status', '--json'], { env: { PATH: sb.bin, Path: sb.bin, HOME: empty, USERPROFILE: empty, LOCALAPPDATA: empty, APPDATA: empty } });
+  assert.ok(r.json.needs.includes('Foreman did not find Claude Code. Install it, and sign in.'), r.out + r.err);
+  assert.doesNotMatch(r.out, /foreman screen/);
 });
 
 mine('pause and resume use the switch of "foreman watch --off" and "--on"', async (sb) => {
@@ -111,6 +151,10 @@ mine('log shows the last lines of both loops, oldest first, also after the log s
   const said = (...a) => sb.run(['log', '--json', ...a]).json.lines.map((l) => Number(l.split(' ').at(-1)));
   assert.deepEqual(said(), [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(said('--tail', '4'), [3, 4, 5, 6]);
+  // A line that is no line of the watcher never hides one, and no token and no control character comes out.
+  fs.appendFileSync(path.join(sb.home, 'watch/watch.log'), `${at(7)} mbt_${'a'.repeat(43)} \u001b[31mred\njunk\njunk\n`);
+  const last = sb.run(['log', '--json', '--tail', '1']).json.lines;
+  assert.deepEqual(last, [`${at(7)} mbt_[redacted]  [31mred`]);
   for (const bad of ['0', 'x', '1.5']) assert.match(sb.run(['log', '--json', `--tail=${bad}`]).json.error, /whole number above 0/, bad);
 });
 

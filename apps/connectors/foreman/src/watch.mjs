@@ -574,7 +574,7 @@ export function watchReport() {
   const s = readJson(statusFile(), null);
   const age = s && Number.isFinite(s.at) ? Math.max(0, Math.round((Date.now() - s.at) / 1000)) : null;
   const live = age !== null && s.loop === true && age < (s.waitS ?? 0) + 60;
-  const trouble = s && Array.isArray(s.trouble) ? s.trouble : [];
+  const trouble = s && Array.isArray(s.trouble) ? s.trouble.filter((t) => t && typeof t === 'object') : [];
   const here = copiesHere().length;
   const stuck = stuckSessions();
   const daily = dailyReport();
