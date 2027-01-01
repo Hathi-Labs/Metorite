@@ -317,6 +317,21 @@ class TestCatchUpReads:
             await outbox.finish(p.org_a, str(row), state="failed", reason="send_failed")
             assert await outbox.full_brief_due(p.org_a, A, day, f"brief:fail-{TAG}:full")
 
+    @pytest.mark.parametrize(("reason", "regime", "due"), [
+        ("send_unsure", "free_text", False),  # the number of a company: it may have gone
+        ("send_unsure", None, True),          # the bot: as before
+        ("send_retry", None, True),
+        (None, None, True),
+    ])
+    async def test_only_a_brief_that_may_have_gone_calls_for_no_full_brief(
+            self, promoted, reason, regime, due):  # noqa: F811
+        p, day, key = promoted, date(2026, 10, 15), f"brief:un-{reason}-{regime}-{TAG}"
+        async with _as_member(p, p.org_a):
+            row = await outbox.plan(p.org_a, A, kind="brief", signal_ids=[],
+                                    key=key, body="b", local_date=day)
+            await outbox.finish(p.org_a, str(row), state="failed", reason=reason, regime=regime)
+            assert await outbox.full_brief_due(p.org_a, A, day, f"{key}:full") is due
+
     async def test_an_empty_brief_calls_for_no_full_brief(self, promoted):  # noqa: F811
         p = promoted
         day = date(2026, 10, 15)

@@ -2126,7 +2126,8 @@ class Settings(FlagRegistry):
     whatsapp_assistant_access_token: str = ""
     # WAC-10a (spec §12): the WhatsApp run profile and its native UI. ON, a
     # bot run drops the web-only tools, gets `whatsapp_ui`, and shows the
-    # typing indicator. OFF, the run is the WAC-3 run. Default OFF. Fence:
+    # typing indicator. OFF, the run is the WAC-3 run, and since WN-10b it
+    # holds no web-only tool either. Default OFF. Fence:
     # tests/unit/test_wac_native_ui.py.
     whatsapp_assistant_native_ui: bool = False
     # WAC-10f (spec §13.8): WhatsApp charts drawn by the web app's chart
