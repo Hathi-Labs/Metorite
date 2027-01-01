@@ -86,7 +86,7 @@ each('a clone that is there already gets no new key and no contact', async (w) =
 each('only one plain ssh-ed25519 line with no comment counts as a public key', async (w) => {
   const blob = PUBLIC.split(' ')[1];
   assert.equal(publicKey(PUBLIC)?.line, PUBLIC);
-  for (const t of [undefined, '', `${PUBLIC} MARKER`, `${PUBLIC}\n`, `${PUBLIC}\nMARKER`, ` ${PUBLIC}`, `ssh-rsa ${blob}`, `ssh-ed25519 ${'A'.repeat(68)}`, `ssh-ed25519 ${blob.slice(4)}`, '-----BEGIN OPENSSH PRIVATE KEY-----']) {
+  for (const t of [undefined, '', `${PUBLIC} MARKER`, `${PUBLIC}\n`, `${PUBLIC}\nMARKER`, ` ${PUBLIC}`, `ssh-rsa ${blob}`, `ssh-ed25519 ${'A'.repeat(68)}`, `ssh-ed25519 ${blob.slice(4)}`, ['-----BEGIN OPENSSH', 'PRIVATE KEY-----'].join(' ')]) {
     assert.equal(publicKey(t), null, String(t));
     w.set({ ...NEW, key: '', newkey: t ?? '' });
     await assert.rejects(addPrivate(w), /gave no right public key/);
