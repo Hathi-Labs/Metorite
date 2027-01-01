@@ -24,7 +24,9 @@ const restFile = () => path.join(homeDir(), 'screen-stopped.json');
 const REST_MS = 5 * 60000;
 /** The time of the last stop, or null. Each stop writes a new one, and nothing removes it. @returns {number|null} */
 export const stoppedAt = () => readJson(restFile(), null)?.at ?? null;
-export const restScreen = () => { try { writeJson(restFile(), { at: Date.now() }); } catch { /* disk */ } };
+/** The last stop of this program itself. @type {number|null} */ let own = null;
+export const ownStop = () => own;
+export const restScreen = () => { const at = Date.now(); try { writeJson(restFile(), { at }); own = at; } catch { own = stoppedAt(); /* disk */ } };
 export const screenRests = (now = Date.now()) => { const f = readJson(restFile(), null); return Boolean(f && Number.isFinite(f.at) && f.at <= now && now - f.at < REST_MS && readJson(screenFile(), null)?.after !== f.at); };
 /**
  * Did a stop come after the start of a screen? `at` is the last stop, and `before` is the last one that the starter knew.

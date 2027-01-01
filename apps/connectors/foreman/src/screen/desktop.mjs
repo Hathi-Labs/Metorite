@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
 import { ICON } from './icon.mjs';
 import { lastingNode } from '../service.mjs';
-import { launchCode, ownScreen, restScreen, savedScreen, screenAnswers, startScreen, stoppedAt } from './server.mjs';
+import { launchCode, ownScreen, ownStop, restScreen, savedScreen, screenAnswers, startScreen, stoppedAt } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
 
@@ -173,10 +173,14 @@ export function browser(c = context(), target = url(), app = false) {
 
 /** Carries `before` to a new screen. */
 const BEFORE = 'FOREMAN_SCREEN_BEFORE';
-/** Start the server that stays, with no window. Returns at once. After a newer stop than `before`, the new screen ends itself. @param {number|null} [before] */
-export function spawnScreen(before = stoppedAt()) {
-  const foreman = fs.realpathSync(fileURLToPath(new URL('../../foreman.mjs', import.meta.url)));
-  const child = spawn(process.execPath, [foreman, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, [BEFORE]: String(before ?? '') } });
+/**
+ * Start the server that stays, with no window. Returns at once. After a newer stop than `before`, the new screen ends itself. With
+ * no `before`, the caller stopped the old screen itself, and only that stop is known.
+ * @param {number|null} [before] @param {string} [foreman] @param {NodeJS.ProcessEnv} [env]
+ */
+export function spawnScreen(before = ownStop(), foreman = fs.realpathSync(fileURLToPath(new URL('../../foreman.mjs', import.meta.url))), env = process.env) {
+  const child = spawn(process.execPath, [foreman, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...env, [BEFORE]: String(before ?? '') } });
+  child.on('error', () => {});
   child.unref();
   return child;
 }
@@ -301,4 +305,21 @@ export async function stopScreen(ms = BUSY_MS) {
     await new Promise((r) => setTimeout(r, 100));
   } while (performance.now() < until);
   return null;
+}
+
+/**
+ * Put a new program in the place of the old one, and its screen too. A person can press Open while `change` copies the files, and
+ * that starts the old program. So the screen stops one more time before the new one starts.
+ * @param {()=>void} change @param {{stop?:()=>Promise<boolean|null>,start?:()=>void}} [o]
+ * @returns {Promise<boolean|null>} true: a new screen starts. false: none ran. null: the old one did not stop.
+ */
+export async function renewAround(change, { stop = stopScreen, start = () => { spawnScreen(); } } = {}) {
+  const was = await stop();
+  /** @type {boolean|null} */ let up = null;
+  try { change(); } finally { // the screen comes back also when the change fails
+    const again = await stop();
+    up = again === null ? null : was !== false || again;
+    if (up) start();
+  }
+  return up;
 }

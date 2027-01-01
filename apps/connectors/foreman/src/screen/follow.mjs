@@ -18,7 +18,7 @@
 import readline from 'node:readline';
 import { openCode, stopScreen } from './desktop.mjs';
 import { url } from './guard.mjs';
-import { readTray, savedScreen, screenRests, stoppedAt, visit } from './server.mjs';
+import { ownStop, readTray, savedScreen, screenRests, stoppedAt, visit } from './server.mjs';
 import { fileURLToPath } from 'node:url';
 import { FOREMAN_VERSION } from '../forge.mjs';
 import { pinnedKeys } from '../selfupdate/get.mjs';
@@ -71,7 +71,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
     if (r && r.status === 404 && !renewed) {
       if (await stopScreen() !== true) return 'An older Foreman screen still runs';
       renewed = true;
-      began = stoppedAt(); // that stop was our own
+      began = ownStop();
       r = await enter(began);
     }
     return r && r.status === 200 && r.json ? r.json : 'The Foreman screen gives no answer';

@@ -130,6 +130,9 @@ fn window(app: &AppHandle, address: &str, screen: u64) {
         let _ = w.navigate(home);
         return;
     }
+    if there {
+        return; // the person closed it a moment ago
+    }
     let (a, b, me) = (home.clone(), home.clone(), app.clone());
     let mut w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(home))
         .title("Foreman")

@@ -91,6 +91,8 @@ mod tests {
         w.asked(true);
         assert!(w.opened(7, false));
         assert!(!w.failed());
+        w.asked(true);
+        assert!(w.failed(), "the address counted as an answer too");
     }
 
     #[test]
@@ -118,6 +120,9 @@ mod tests {
         w.asked(true); // the first line of the next child
         assert!(w.failed(), "the answer that never came does not count");
         w.asked(false); // no child runs
+        w.asked(true); // the first line of the next child
+        assert!(w.failed(), "a question that did not go out gets no answer");
+        w.asked(false);
         assert!(w.give_up());
         assert!(!w.give_up());
     }
