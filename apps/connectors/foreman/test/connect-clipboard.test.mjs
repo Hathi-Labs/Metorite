@@ -10,6 +10,7 @@ import path from 'node:path';
 import { filesWith, MACHINE, ME, newToken, PERSON, world } from './forge-helpers.mjs';
 import { WIN } from './helpers.mjs';
 import { clipboardCommand, PS_CLEAR, PS_READ, windowsClipboard } from '../src/clipboard.mjs';
+import { connectCode } from '../src/connect.mjs';
 import { connectionFile, connectionInfo, loadRunner, loadToken, powershell, runnerFile, saveConnection, savedOrganization, savedProject, savePair } from '../src/connection.mjs';
 import { allowFolder, jobsDir, saveBindings } from '../src/store.mjs';
 
@@ -66,7 +67,7 @@ at('B17 the plan saves nothing, the yes saves both tokens, and no output and no 
   const c = clip(`\n ${f.code}\r\n`);
   const p = await plan(c);
   assert.deepEqual(seat(), [null, null]);
-  assert.deepEqual(p.r, { email: ME, machine: MACHINE, project: { id: P1, name: 'Website' }, otherOrganization: false, check: crypto.createHash('sha256').update(JSON.stringify([ME, MACHINE, ORG, P1])).digest('hex') });
+  assert.deepEqual(p.r, { email: ME, machine: MACHINE, project: { id: P1, name: 'Website' }, otherOrganization: false, check: crypto.createHash('sha256').update(JSON.stringify([ME, MACHINE, ORG, P1, crypto.createHash('sha256').update(f.code).digest('hex')])).digest('hex') });
   const s = await save(c, p.r.check);
   assert.deepEqual(s.r, { connected: true, email: ME, machine: MACHINE, project: { id: P1, name: 'Website' }, cleared: true });
   assert.deepEqual([loadToken(), loadRunner(), savedProject(), savedOrganization()], [f.token, f.runner, P1, ORG]);
@@ -94,7 +95,7 @@ test('B17 the code is in no argument and in no environment value of PowerShell, 
   let c;
   try { const w = windowsClipboard(powershell); c = [w.read(), w.clear(code)]; } finally { cp.spawnSync = real; syncBuiltinESMExports(); }
   assert.deepEqual(c, [code, true]);
-  assert.deepEqual(calls.map((x) => [x.args.at(-1) === PS_READ || x.args.at(-1) === PS_CLEAR, x.o.input, x.o.stdio[2], x.o.windowsHide]), [[true, '\n', 'ignore', true], [true, `${code}\n`, 'ignore', true]]);
+  assert.deepEqual(calls.map((x) => [x.args.at(-1) === PS_READ || x.args.at(-1) === PS_CLEAR, x.o.input, x.o.stdio[2], x.o.windowsHide, x.o.timeout]), [[true, '\n', 'ignore', true, 10000], [true, `${code}\n`, 'ignore', true, 10000]]);
   for (const x of calls) { assert.match(x.exe, /powershell\.exe$/); assert.ok(!JSON.stringify([x.exe, x.args, x.o.env]).includes('mbt_' + code.slice(4, 20))); }
 });
 
@@ -108,6 +109,8 @@ test('B17 the two texts are fixed, with no cmdlet, and the comparison stands bef
   assert.doesNotMatch(PS_READ, /Clear\(/);
   assert.ok(PS_CLEAR.indexOf('In.ReadLine()') < PS_CLEAR.indexOf('::Equals(') && PS_CLEAR.indexOf('::Equals(') < PS_CLEAR.indexOf('::Clear()'));
   assert.doesNotMatch(PS_CLEAR, /Write\(\$/, 'it gives no word of the clipboard');
+  assert.match(PS_READ, /else\{\[Console\]::Out\.Write\('none'\)\}$/, 'a text that is no code has its own answer');
+  assert.match(PS_CLEAR, /elseif\(\$c\.Length -gt 0\)\{\[Console\]::Out\.Write\('other'\)\}$/, 'an empty read is no answer');
 });
 
 test('B17 a test gets no real clipboard', () => {
@@ -131,10 +134,11 @@ test('B17 B19 Windows PowerShell reads a whole code only, and it empties only th
   };
   const code = `${newToken()}.${newToken()}.${P1}`;
   assert.equal(run(PS_READ, `~ ${code} ~`), `${code}|False`);
-  for (const bad of [PRIVATE, `${code}~${PRIVATE}`, `${PRIVATE} ${code}`, code.slice(0, 47), code.slice(0, 95), code.replaceAll('mbt_', 'MBT_')]) assert.equal(run(PS_READ, bad), '|False', 'another text never leaves PowerShell');
+  for (const bad of [PRIVATE, `${code}~${PRIVATE}`, `${PRIVATE} ${code}`, code.slice(0, 47), code.slice(0, 95), code.replaceAll('mbt_', 'MBT_')]) assert.equal(run(PS_READ, bad), 'none|False', 'another text never leaves PowerShell');
   assert.equal(run(PS_CLEAR, `${code}\n ${code}~`), 'emptied|True');
   const swapped = code.slice(0, 10) + [...code.slice(10, 47)].map((x) => (x === x.toLowerCase() ? x.toUpperCase() : x.toLowerCase())).join('') + code.slice(47);
   for (const other of [PRIVATE, `${code}x`, swapped]) assert.equal(run(PS_CLEAR, `${code}\n${other}`), 'other|False');
+  assert.deepEqual([run(PS_READ, ' ~'), run(PS_CLEAR, `${code}\n ~`)], ['none|False', '|False']);
 });
 
 // ---- B18 ----
@@ -156,13 +160,21 @@ at('B18 an agent is refused before a read of the clipboard, at both calls, and s
 
 at('B18 each text that is not one whole code gives the one sentence, and Metorite hears nothing', async (f) => {
   const two = `${f.token}.${f.runner}`;
-  for (const bad of [null, '', ' \n', PRIVATE, f.token, two, `${two}.`, `${two}.x`, `${f.code}\n${f.code}`, `${f.code}.${P1}`, `${f.code} x`, `"${f.code}"`, `${f.token}.${f.token}.${P1}`, f.code.replace('mbt_', 'MBT_')]) {
-    const c = clip(bad ?? ''); if (bad === null) c.read = () => null;
+  for (const bad of ['none', '', ' \n', PRIVATE, f.token, two, `${two}.`, `${two}.x`, `${f.code}\n${f.code}`, `${f.code}.${P1}`, `${f.code} x`, `"${f.code}"`, `${f.token}.${f.token}.${P1}`, f.code.replace('mbt_', 'MBT_')]) {
+    const c = clip(bad);
     for (const x of [await plan(c), await save(c, 'a'.repeat(64))]) assert.equal(x.error, NO_CODE);
     assert.equal(c.clears.length, 0);
   }
   assert.equal(network(f), 0);
   assert.deepEqual(seat(), [null, null]);
+});
+
+at('B18 a clipboard that does not read has its own sentence', async (f) => {
+  for (const read of [() => null, () => { throw new Error(f.code); }, windowsClipboard(() => null).read]) {
+    for (const words of ['--plan', `--who=${'a'.repeat(64)}`]) assert.equal((await app({ read, clear: () => true }, words)).error, 'Foreman could not read the clipboard. Try again, or run: foreman connect --code');
+  }
+  assert.equal((await plan(windowsClipboard(() => 'none'))).error, NO_CODE);
+  assert.equal(network(f), 0);
 });
 
 at('B18 an old code gives the sentence of connect --code, and each half counts', async (f) => {
@@ -216,7 +228,7 @@ at('B21 a live connection is never replaced, also by a code of another organizat
   for (const organizationId of [ORG, ORG2]) {
     savePair({ token: f.token, runner: f.runner, email: ME, machine: 'Old name', organizationId });
     const was = seat();
-    for (const x of [await plan(c), await save(c, p.check)]) assert.match(x.error, /connected to Metorite already.*foreman disconnect/);
+    for (const x of [await plan(c), await save(c, p.check)]) assert.match(x.error, /connected to Metorite already.*foreman disconnect\. The setup code can still be on the clipboard/);
     assert.deepEqual(seat(), was);
   }
   assert.deepEqual(c.clears, []);
@@ -231,6 +243,42 @@ at('B21 a sign-in that Metorite refuses, or that does not open, gives its place 
     assert.ok((await save(c, p.r.check)).r.connected);
     assert.deepEqual([loadToken(), loadRunner()], [f.token, f.runner]);
   }
+});
+
+at('B21 a live sign-in with a revoked runner token gives its place, because the page shows the button then', async (f) => {
+  savePair({ token: f.token, runner: newToken(), email: ME, machine: MACHINE, organizationId: ORG });
+  const c = clip(f.code); const p = await plan(c);
+  assert.ok((await save(c, p.r.check)).r.connected);
+  assert.equal(loadRunner(), f.runner);
+  assert.match((await plan(clip(f.code))).error, /connected to Metorite already/, 'both tokens are live now');
+});
+
+/** A job that ended, with its session still open and idle. `org` is undefined when nobody saved the run. */
+const openSession = (id, org) => { const d = path.join(jobsDir(), id); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'job.json'), JSON.stringify({ id, agent: 'claude', status: 'done', turn: 1, bgId: 'bbbbbbb1', startedAt: new Date().toISOString() })); if (org !== undefined) fs.writeFileSync(path.join(d, 'run.json'), JSON.stringify({ run: P1, task: P1, org })); return d; };
+
+at('B21 an idle open session of another organization, or of none that is known, stops both calls', async (f) => {
+  const c = clip(f.code); const p = (await plan(c)).r;
+  for (const org of [ORG2, null, undefined]) {
+    const d = openSession('ccccccc1', org);
+    for (const x of [await plan(c), await save(c, p.check)]) assert.match(x.error, /still open on this PC, so nothing changed\. To close it, run: foreman stop ccccccc1\./);
+    assert.ok(!fs.existsSync(path.join(d, 'closed')), 'Foreman closes nothing here');
+    fs.rmSync(d, { recursive: true });
+  }
+  await during(() => openSession('ccccccc2', ORG2), async () => assert.match((await save(c, p.check)).error, /foreman stop ccccccc2/));
+  assert.deepEqual([seat(), c.text], [[null, null], f.code]);
+  fs.writeFileSync(path.join(jobsDir(), 'ccccccc2', 'closed'), '');
+  openSession('ccccccc3', ORG);
+  assert.ok((await save(c, p.check)).r.connected, 'a closed one, and one of the same organization, stop nothing');
+});
+
+at('B21 connect --code refuses in the same way, and the old pair stays', async (f) => {
+  savePair({ token: newToken(), runner: newToken(), email: ME, machine: MACHINE, organizationId: ORG2 });
+  const was = seat(); const d = openSession('ccccccc1', ORG2);
+  await assert.rejects(connectCode({ readSecret: async () => f.code }), /run: foreman stop ccccccc1\./);
+  assert.deepEqual(seat(), was);
+  fs.writeFileSync(path.join(d, 'closed'), '');
+  await connectCode({ readSecret: async () => f.code });
+  assert.equal(loadToken(), f.token);
 });
 
 at('B21 with no clear answer of Metorite nothing changes, and the sentence says to try later', async (f) => {
@@ -286,7 +334,11 @@ at('B22 when the code stands for another person, machine, organization or projec
   c.text = f.code.replace(P1, ORG2);
   assert.match((await save(c, p.check)).error, /saved nothing/);
   assert.deepEqual([seat(), c.clears], [[null, null], []]);
-  c.text = f.code;
+  const other = newToken(); // another live runner token, with the same agent half
+  f.set({ runnerToken: other }); c.text = f.code.replace(f.runner, other);
+  assert.match((await save(c, p.check)).error, /changed after the question/, 'one half of the code is another one');
+  f.set({ runnerToken: f.runner }); c.text = f.code;
+  assert.deepEqual([seat(), c.clears], [[null, null], []]);
   assert.ok((await save(c, p.check)).r.connected, 'the same code still counts');
 });
 

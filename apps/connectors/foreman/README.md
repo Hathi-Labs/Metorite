@@ -105,6 +105,7 @@ Each command accepts `--json`.
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
 | `foreman connect --code` | Saves both tokens of the setup code. It asks at one hidden prompt, and it saves both or none. The installer uses it. |
+| `foreman connect --clipboard` | The Foreman app runs this after a person said yes. It takes the setup code from the clipboard of Windows. |
 | `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. `foreman watch` then uses the sync. |
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |

@@ -113,6 +113,32 @@ def test_nothing_is_saved_before_the_person_said_yes_to_the_question() -> None:
     assert "Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there." in asks
 
 
+def test_the_app_waits_longer_for_the_save_than_its_parts_can_take() -> None:
+    # An end between the save and the clear leaves the code on the clipboard, and the person hears nothing of the save.
+    src = ROOT / "apps/connectors/foreman/src"
+
+    def number(file: str, pattern: str) -> int:
+        found = re.search(pattern, (src / file).read_text(encoding="utf-8"))
+        assert found, pattern
+        return int(found[1]) // 1000
+
+    clip = number("clipboard.mjs", r"CLIP_MS = (\d+);")
+    seal = number("connection.mjs", r"function powershell\(script, input, timeout = (\d+)\)")
+    call = number("metorite.mjs", r"(?m)^const TIMEOUT_MS = (\d+);")
+    lock = number("store.mjs", r"const end = Date\.now\(\) \+ (\d+);")
+    look = number("tree.mjs", r"timeout: (\d+), stdio: \['pipe'")
+    assert clip == 10
+    # Two looks at the clipboard, two saved tokens that open and two that are sealed, two looks for work, and the lock.
+    # Five readers, and each one makes six calls when the server ends its session one time.
+    parts = 2 * clip + 4 * seal + 2 * look + lock + 5 * 6 * call
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    limit = re.search(r"const SAVE_LIMIT: Duration = Duration::from_secs\((\d+)\);", asks)
+    assert limit and int(limit[1]) > parts
+    assert '&format!("--who={check}")], None, SAVE_LIMIT)' in asks
+    body = asks[asks.index("fn connect(") :]
+    assert body.count("failed(&e)") == 2 and "failed(UNREAD)" in body and "End::Failed(e)" not in body
+
+
 def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None:
     main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
     assert _rust().count("request_restart()") == 1

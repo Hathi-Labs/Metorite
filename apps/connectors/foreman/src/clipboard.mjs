@@ -9,8 +9,9 @@
 import crypto from 'node:crypto';
 import { boundFolders, projectName } from './bindings.mjs';
 import { checkAgent, checkRunner, newCode, readCode, shown } from './connect.mjs';
-import { connectionInfo, loadToken, powershell, savePair, savedOrganization, seatStamp } from './connection.mjs';
+import { connectionInfo, hasRunner, loadRunner, loadToken, powershell, savePair, savedOrganization, seatStamp } from './connection.mjs';
 import { MetoriteError, createReader } from './metorite.mjs';
+import { noOtherSession } from './reach.mjs';
 import { HIDDEN, inAgent } from './safety.mjs';
 import { works } from './selfupdate/swap.mjs';
 import { allowedFolders, bindings, testOn, withLock } from './store.mjs';
@@ -22,50 +23,69 @@ const WHOLE = new RegExp(`^${FORM}$`);
 // Both texts are fixed, and they hold no cmdlet: the module log of PowerShell can record the parameters of one
 // (see connection.mjs). The code comes out on stdout and goes in on stdin.
 const PS_HEAD = "$ErrorActionPreference='Stop';[void][Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms');";
-/** It writes the clipboard only when all of it is a setup code. So another text of the person never leaves it. */
-export const PS_READ = `${PS_HEAD}$c=[Windows.Forms.Clipboard]::GetText('UnicodeText').Trim();if([regex]::IsMatch($c,'\\A${FORM}\\z')){[Console]::Out.Write($c)}`;
-/** It compares and empties in one step. An answer is `emptied` or `other`, and no answer is a failure. */
-export const PS_CLEAR = `${PS_HEAD}$t=[Console]::In.ReadLine();$c=[Windows.Forms.Clipboard]::GetText('UnicodeText').Trim();if([String]::Equals($c,$t,[StringComparison]::Ordinal)){[Windows.Forms.Clipboard]::Clear();[Console]::Out.Write('emptied')}else{[Console]::Out.Write('other')}`;
+/** It writes the clipboard only when all of it is a setup code, else `none`. So another text of the person never leaves it. */
+export const PS_READ = `${PS_HEAD}$c=[Windows.Forms.Clipboard]::GetText('UnicodeText').Trim();if([regex]::IsMatch($c,'\\A${FORM}\\z')){[Console]::Out.Write($c)}else{[Console]::Out.Write('none')}`;
+/** It compares and empties in one step. An answer is `emptied` or `other`. No answer is a failure, and an empty read is one too. */
+export const PS_CLEAR = `${PS_HEAD}$t=[Console]::In.ReadLine();$c=[Windows.Forms.Clipboard]::GetText('UnicodeText').Trim();if([String]::Equals($c,$t,[StringComparison]::Ordinal)){[Windows.Forms.Clipboard]::Clear();[Console]::Out.Write('emptied')}elseif($c.Length -gt 0){[Console]::Out.Write('other')}`;
+/** How long one of them may take. The app counts on it (`SAVE_LIMIT` of asks.rs). */
+export const CLIP_MS = 10000;
 
 /**
- * `read` gives a setup code or null. `clear` empties the clipboard when it still holds the code, and it is true when the
+ * `read` gives a setup code, or another text when there is none. Null means that nobody could read the clipboard. `clear` empties the clipboard when it still holds the code, and it is true when the
  * code is not there any more.
  * @typedef {{read:()=>string|null,clear:(code:string)=>boolean}} Clipboard
  */
 
-/** The clipboard of Windows. A test never gets it. @param {(script:string,input:string)=>string|null} [run] @returns {Clipboard} */
+/** The clipboard of Windows. A test never gets it. @param {(script:string,input:string,timeout:number)=>string|null} [run] @returns {Clipboard} */
 export function windowsClipboard(run) {
   if (!run && testOn()) throw new Error('A test must give its own clipboard.');
   const ps = run ?? powershell;
-  return { read: () => ps(PS_READ, ''), clear: (code) => ['emptied', 'other'].includes(ps(PS_CLEAR, code) ?? '') };
+  return { read: () => ps(PS_READ, '', CLIP_MS), clear: (code) => ['emptied', 'other'].includes(ps(PS_CLEAR, code, CLIP_MS) ?? '') };
 }
 
 const NO_CODE = 'Foreman found no setup code on the clipboard. In Metorite, press Copy beside the code, then try again. Nothing changed.';
+const UNREAD = 'Foreman could not read the clipboard. Try again, or run: foreman connect --code';
 const LATER = 'Foreman got no clear answer from Metorite, so nothing changed. Try again in some minutes.';
-const LIVE = 'This PC is connected to Metorite already, so nothing changed. To connect it again, first open PowerShell and run: foreman disconnect';
+const LIVE = 'This PC is connected to Metorite already, so nothing changed. To connect it again, first open PowerShell and run: foreman disconnect. The setup code can still be on the clipboard. Copy another text to remove it.';
 const BUSY = 'An agent or an update still works on this PC, so nothing changed. Wait for its end, then try again.';
 const CHANGED = 'The setup code or this PC changed after the question, so Foreman saved nothing. Try again.';
 
-/** The setup code of the clipboard, or null. @param {Clipboard} clip */
+/** The setup code of the clipboard. @param {Clipboard} clip */
 function codeOf(clip) {
-  let text = '';
-  try { text = (clip.read() ?? '').trim(); } catch { /* an error can hold words of the clipboard */ }
+  let read = null;
+  try { read = clip.read(); } catch { /* an error can hold words of the clipboard */ }
+  if (read === null) throw new Error(UNREAD);
+  const text = read.trim();
   const code = WHOLE.test(text) ? readCode(text) : null;
-  return code && code.projectId ? { text, agent: code.agent, runner: code.runner, projectId: code.projectId } : null;
+  if (!code || !code.projectId) throw new Error(NO_CODE);
+  return { text, agent: code.agent, runner: code.runner, projectId: code.projectId };
 }
 
 /** An agent of now must never get the sign-in of another organization. */
 function idle() { if (works()) throw new Error(BUSY); }
 
-/** Stop when Metorite takes the saved sign-in. Only one that it refuses, or that does not open, gives its place to a new one. */
+/** True when Metorite refuses a token. Each other failure goes to the caller. @param {string} token */
+async function refused(token) {
+  try { await createReader(token).read('whoami'); } catch (e) {
+    if (e instanceof MetoriteError && e.runner) return false; // a live runner token gets this answer
+    if (e instanceof MetoriteError && (e.kind === 'signin' || e.kind === 'revoked')) return true;
+    throw e;
+  }
+  return false;
+}
+
+/**
+ * Stop when Metorite takes the saved sign-in. Only one that it refuses, or that does not open, gives its place to a new one.
+ * A person can revoke the runner token alone. Then no agent starts here, and the page shows the button, so that counts too.
+ */
 async function notLive() {
   if (connectionInfo() === null) return;
   let token;
   try { token = loadToken(); } catch { return; }
-  try { await createReader(token).read('whoami'); } catch (e) {
-    if (e instanceof MetoriteError && (e.kind === 'signin' || e.kind === 'revoked')) return;
-    throw e;
-  }
+  if (await refused(token)) return;
+  let runner = null;
+  try { runner = hasRunner() ? loadRunner() : null; } catch { /* it does not open, and the sign-in is live */ }
+  if (runner && await refused(runner)) return;
   throw new Error(LIVE);
 }
 
@@ -90,7 +110,6 @@ export async function connectClipboard({ who, clipboard, platform = process.plat
   idle();
   const seat = seatStamp();
   const code = codeOf(clip);
-  if (!code) throw new Error(NO_CODE);
   try {
     await notLive();
     const c = await checkAgent(code.agent).catch(newCode);
@@ -98,14 +117,18 @@ export async function connectClipboard({ who, clipboard, platform = process.plat
     const org = c.organizationId;
     const machine = show(c.machine, 120);
     if (!org || !machine) throw new Error(LATER);
+    noOtherSession(org);
     const project = { id: code.projectId, name: show(await projectName(createReader(code.agent), code.projectId), 80) };
-    const check = crypto.createHash('sha256').update(JSON.stringify([c.email, c.machine, org, project.id])).digest('hex');
+    // The hash of the whole code is in it, so another half of a code is another check. No token comes back from a hash.
+    const sha = (/** @type {string} */ t) => crypto.createHash('sha256').update(t).digest('hex');
+    const check = sha(JSON.stringify([c.email, c.machine, org, project.id, sha(code.text)]));
     const seen = { email: show(c.email, 320), machine, project };
     if (who === undefined) return { ...seen, otherOrganization: otherOrganization(org), check };
     if (who !== check) throw new Error(CHANGED);
     // The tokens are sealed first, because Windows can need many seconds for that. The last look and the write are one step.
     savePair({ token: code.agent, runner: code.runner, email: c.email, machine: c.machine, organizationId: org, projectId: project.id }, (write) => withLock(() => {
       idle();
+      noOtherSession(org);
       if (seatStamp() !== seat) throw new Error(CHANGED);
       write();
     }));

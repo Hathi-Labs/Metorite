@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { TOKEN_RE, connectionInfo, forgetConnection, forgetRunner, hasRunner, redact, saveConnection, savePair, saveRunner, savedOrganization } from './connection.mjs';
-import { serviceFile } from './store.mjs';
+import { noOtherSession } from './reach.mjs';
+import { serviceFile, withLock } from './store.mjs';
 import { MetoriteError, createReader } from './metorite.mjs';
 
 /** The string of a field, from its `untrusted_text` wrapper or a bare string, else null. @param {any} v */
@@ -261,7 +262,7 @@ export async function connectCode({ readSecret = readHidden } = {}) {
   const who = await checkAgent(code.agent).catch(newCode);
   const runner = alone ? await askRunner(readSecret) : code.runner;
   await checkRunner(runner).catch(newCode);
-  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId, projectId: code.projectId });
+  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId, projectId: code.projectId }, (write) => withLock(() => { noOtherSession(who.organizationId); write(); }));
   return { email: who.email, machine: who.machine, projectId: code.projectId };
 }
 

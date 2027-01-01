@@ -16,6 +16,9 @@ use crate::gate::Ask;
 use crate::{browser, renew, App, NAME, WINDOW};
 
 const LIMIT: Duration = Duration::from_secs(180);
+/// The save of a connection. An end in the middle leaves a saved sign-in, a full clipboard and no answer. So this is more than
+/// the sum of its parts: the clipboard, the saved and the new tokens in PowerShell, the lock, and each call to Metorite.
+const SAVE_LIMIT: Duration = Duration::from_secs(900);
 const REST: Duration = Duration::from_secs(3); // The page holds its button for the same time.
 /// The second press of a double click must not land on a button of the new dialog.
 const SETTLE: Duration = Duration::from_millis(600);
@@ -265,7 +268,7 @@ fn who(plan: &serde_json::Value) -> Option<(String, &str)> {
     } else {
         ""
     };
-    Some((format!("Person: {email}\nMachine: {machine}\nProject in Metorite: {project}\n\nAgents on this PC then work for this person. If this is not you, press Cancel.{other}"), check))
+    Some((format!("Person: {email}\nMachine: {machine}\nProject in Metorite: {project}\n\nAgents on this PC then work for this person. If this is not you, press Cancel.{other}\n\nIf you press Cancel, the code stays on the clipboard. Copy another text to remove it."), check))
 }
 
 /// The last dialog (B19). It never promises that no copy of the code is left.
@@ -273,6 +276,14 @@ fn connected(done: &serde_json::Value) -> String {
     let text = |k: &str| done[k].as_str().unwrap_or("?").to_string();
     let stays = if done["cleared"] == true { "" } else { "Foreman could not empty the clipboard, so the code can still be there. Copy another text now.\n\n" };
     format!("This PC is connected as {} on {}.\n\n{stays}Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there.", text("email"), text("machine"))
+}
+
+/// An error leaves the clipboard as it was. One sentence of the engine says so itself.
+fn failed(why: &str) -> End {
+    if why.contains("still be on the clipboard") {
+        return End::Failed(why.into());
+    }
+    End::Failed(format!("{why}\n\nIf you copied a code, it stays on the clipboard. Copy another text to remove it."))
 }
 
 /// This app never reads the clipboard, and it never gets the code. The engine does both, and it saves nothing before the last yes.
@@ -289,18 +300,18 @@ fn connect(w: &WebviewWindow, place: &Place) -> End {
     }
     let plan = match once(place, &["connect", "--clipboard", "--plan"], None, LIMIT) {
         Ok(v) => v,
-        Err(e) => return End::Failed(e),
+        Err(e) => return failed(&e),
     };
-    let Some((question, check)) = who(&plan) else { return End::Failed(UNREAD.into()) };
+    let Some((question, check)) = who(&plan) else { return failed(UNREAD) };
     if !agree(w, "Connect this PC?", &question, "Connect this PC") {
         return End::No;
     }
-    match once(place, &["connect", "--clipboard", &format!("--who={check}")], None, LIMIT) {
+    match once(place, &["connect", "--clipboard", &format!("--who={check}")], None, SAVE_LIMIT) {
         Ok(done) => {
             dialog(w, MessageLevel::Info, "This PC is connected", &connected(&done), MessageButtons::Ok);
             End::Done
         }
-        Err(e) => End::Failed(e),
+        Err(e) => failed(&e),
     }
 }
 
@@ -361,6 +372,7 @@ mod tests {
         let (text, check) = who(&same).unwrap();
         assert_eq!(check, good);
         assert!(["me@example.invalid", "My PC", "Website"].iter().all(|t| text.contains(t)) && !text.contains("organization"));
+        assert!(text.ends_with("If you press Cancel, the code stays on the clipboard. Copy another text to remove it."));
         assert!(who(&other).unwrap().0.contains("another organization than before. The folders that you chose before do not count there"));
         for bad in ["", "0a", &"0A".repeat(32), &format!("{}\n", "0a".repeat(32)), &"g".repeat(64)] {
             assert_eq!(who(&plan(bad, false)), None, "{bad}");
@@ -370,6 +382,17 @@ mod tests {
             p[key] = serde_json::Value::Null;
             assert_eq!(who(&p), None, "{key}");
         }
+    }
+
+    #[test]
+    fn an_error_says_one_time_that_the_code_stays() {
+        let text = |why: &str| match failed(why) {
+            End::Failed(t) => t,
+            _ => panic!(),
+        };
+        assert_eq!(text("No."), "No.\n\nIf you copied a code, it stays on the clipboard. Copy another text to remove it.");
+        let own = "The setup code can still be on the clipboard. Copy another text to remove it.";
+        assert_eq!(text(own), own);
     }
 
     #[test]
