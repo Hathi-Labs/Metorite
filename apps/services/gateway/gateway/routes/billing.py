@@ -70,6 +70,7 @@ from acb_auth import UserContext, get_current_user
 from acb_auth.console_resolve import (
     CAPABILITY_REFUSAL_PREFIX,
     ConsoleBillingUnavailable,
+    ask_credits_on_console,
     billing_read_on_console,
     create_order_on_console,
     is_wired,
@@ -268,6 +269,9 @@ _NOT_PURCHASER = {
 }
 
 
+_NOT_CREDIT_ADMIN = {"detail": "Ask an admin of your company to get more credits."}
+
+
 def _is_purchaser(user: UserContext | None) -> bool:
     """The tenant plane's answer. No access resolved means no."""
     return bool(user is not None and user.access.has(_PURCHASE_PERMISSION))
@@ -296,6 +300,44 @@ async def _checkout_body(request: Request) -> dict[str, Any] | JSONResponse:
             },
         )
     return raw
+
+
+@router.post("/credit-request")
+async def billing_request_credits(
+    request: Request,
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> Any:
+    """An admin asks for more credits (task 7139). It charges and adds nothing.
+
+    The right to spend decides, as it will when this button opens the payment.
+    """
+    if not _is_purchaser(user):
+        return JSONResponse(status_code=403, content=dict(_NOT_CREDIT_ADMIN))
+    body = await _checkout_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    credits = body.get("credits")
+    if not isinstance(credits, int) or isinstance(credits, bool) or credits < 1:
+        return JSONResponse(status_code=400, content={"detail": "Choose how many credits."})
+    return await _ask(
+        "credit_request",
+        lambda actor: ask_credits_on_console(actor_email=actor, credits=credits),
+        user,
+        write=True,
+    )
+
+
+@router.post("/credit-ask")
+async def billing_ask_for_credits(
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> Any:
+    """A member asks the admins of the company to get credits (task 7139)."""
+    return await _ask(
+        "credit_ask",
+        lambda actor: ask_credits_on_console(actor_email=actor),
+        user,
+        write=True,
+    )
 
 
 @router.post("/orders")

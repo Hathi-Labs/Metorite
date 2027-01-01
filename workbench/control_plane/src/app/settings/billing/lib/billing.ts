@@ -63,6 +63,15 @@ export function formatCredits(credits: number): string {
   }).format(credits);
 }
 
+/**
+ * The balance as the headline of the page. With the credit limit on it is what a
+ * person can use, so it stops at 0. `owed` is the part below zero, for small
+ * text: the next top-up pays it back. With no limit the balance shows as it is.
+ */
+export function headline(balance: number, limited: boolean): { shown: number; owed: number } {
+  return limited && balance < 0 ? { shown: 0, owed: -balance } : { shown: balance, owed: 0 };
+}
+
 export type RunwayState =
   | { kind: "unknown"; reason: string }
   | { kind: "days"; days: number }
