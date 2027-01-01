@@ -88,6 +88,9 @@ export function isInside(parent, child) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+/** A character that a question to a person must not show: it could change the words around it. A long row of spaces could too. */
+export const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}]|\p{Zs}{3,}/gu;
+
 /** True when one of two folders holds the other, or they are the same. Both must be real paths. @param {string} a @param {string} b */
 export const overlaps = (a, b) => isInside(a, b) || isInside(b, a);
 

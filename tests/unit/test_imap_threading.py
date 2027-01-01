@@ -240,12 +240,12 @@ async def test_the_draft_send_names_the_parent_not_the_key() -> None:
 
 @pytest.mark.parametrize(("stored", "parent"), [
     (["<root@x>", "<P@x>"], "<P@x>"), ([], None), (None, None), (OSError("gone"), None)])
-async def test_the_update_with_a_session_names_the_stored_parent(
-    monkeypatch: pytest.MonkeyPatch, stored: object, parent: str | None,
+async def test_a_reply_draft_reads_the_parent_of_the_old_draft(
+    stored: object, parent: str | None,
 ) -> None:
-    """``_update_provider_draft`` (the reply drafts) reads the parent of the old
-    draft when the provider has no update. A failed read never stops the save.
-    Mutation: pass a ``parent`` that answers None."""
+    """``_draft_parent`` (the reply drafts) reads the parent of the old draft, and
+    the write names it when the provider has no update. A failed read never
+    stops the save. Mutation: make ``_draft_parent`` answer None."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -257,17 +257,17 @@ async def test_the_update_with_a_session_names_the_stored_parent(
     provider = SimpleNamespace(
         update_draft=AsyncMock(side_effect=NotImplementedError),
         create_draft=AsyncMock(return_value="draft-Drafts"), trash_message=AsyncMock())
-    moved = AsyncMock()
-    monkeypatch.setattr(drafting, "_move_local_draft", moved)
-    got = await drafting._update_provider_draft(
-        db, provider, "acc", "local-1", "old-id", to=["ravi@acme.example"], subject="Re: Q",
-        body="Hi", thread_id="root@x", cc=[], bcc=[], attachments=None)
+    found = await drafting._draft_parent(db, "acc", "local-1")
+    assert found == parent
+    got = await drafting._write_provider_draft(
+        provider, "old-id", to=["ravi@acme.example"], subject="Re: Q",
+        body="Hi", thread_id="root@x", cc=[], bcc=[], attachments=None,
+        parent=AsyncMock(return_value=found))
     assert got == "draft-Drafts"
     [call] = provider.create_draft.await_args_list
     assert call.kwargs["reply_to_message_id"] == parent
     [read] = db.execute.await_args_list
     assert "thread_refs" in str(read.args[0]) and read.args[1] == {"id": "local-1", "aid": "acc"}
-    moved.assert_awaited_once_with(db, "acc", "local-1", "draft-Drafts")
 
 
 def test_thread_refs_is_not_counted_by_the_storage_meter() -> None:

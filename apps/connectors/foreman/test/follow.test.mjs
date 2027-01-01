@@ -11,20 +11,20 @@ import { TRAYS, trayOf } from '../src/screen/tray.mjs';
 
 const base = {
   metorite: { connected: true }, watcher: { on: true, refused: null }, running: 0, setup: [{ id: 'watch', title: 'New agents can start here', done: true }],
-  machines: { status: 'ok', view: { top: { asks: 0, asksText: 'No agent waits for your answer' } } },
+  machines: { status: 'ok', view: { top: { asks: 0, asksText: 'No agent waits for your answer' }, groups: [] } },
 };
-const ask = { status: 'ok', view: { top: { asks: 1, asksText: '1 agent waits for your answer' } } };
+const ask = { status: 'ok', view: { top: { asks: 1, asksText: '1 agent waits for your answer' }, groups: [] } };
 
 test('the tray: a problem goes first, then a question, then a pause', () => {
   const t = (x) => { const r = trayOf({ ...base, ...x }); assert.ok(TRAYS.includes(r.tray)); return [r.tray, r.line]; };
   const off = { on: false, refused: null };
   const watchOpen = [{ id: 'watch', title: 'x', done: false }];
   assert.deepEqual(t({}), ['ready', 'No agent works here now']);
-  assert.deepEqual(t({ running: 1 }), ['ready', '1 agent works here']);
-  assert.deepEqual(t({ running: 3 }), ['ready', '3 agents work here']);
+  assert.deepEqual(t({ running: 1 }), ['ready', '1 agent is on this PC']);
+  assert.deepEqual(t({ running: 3 }), ['ready', '3 agents are on this PC']);
   assert.deepEqual(t({ machines: ask }), ['ask', '1 agent waits for your answer']);
-  assert.deepEqual(t({ machines: { ...ask, status: 'old' } })[0], 'ready', 'an old list asks for nothing');
-  assert.deepEqual(t({ watcher: off, setup: watchOpen, running: 2 }), ['paused', 'Paused. 2 agents work here']);
+  assert.deepEqual(t({ machines: { ...ask, status: 'old' } })[0], 'ask', 'a question in an old list still waits');
+  assert.deepEqual(t({ watcher: off, setup: watchOpen, running: 2 }), ['paused', 'Paused. 2 agents are on this PC']);
   assert.deepEqual(t({ watcher: off, setup: watchOpen, machines: ask })[0], 'ask');
   assert.deepEqual(t({ setup: watchOpen })[0], 'problem');
   assert.deepEqual(t({ setup: [{ id: 'folder', title: 'Agents have a folder', done: false }] }), ['ask', 'Finish the set-up: Agents have a folder']);

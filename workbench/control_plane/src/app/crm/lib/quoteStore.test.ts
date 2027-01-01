@@ -6,10 +6,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const saved = vi.hoisted(() => [] as string[]);
+vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: (_: Blob, name: string) => saved.push(name) }));
+
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, GONE, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
-import { MAKE_UNSURE, MAX_LINES, type ItemLine, type Quote } from "./quotes";
+import { BAD_DISCOUNT, createQuoteStore, GONE, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { DOWNLOAD_GONE, DOWNLOAD_LEFT, DOWNLOAD_UNSURE, MAKE_UNSURE, MAX_LINES, SAVE_FIRST, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
@@ -18,7 +21,7 @@ const item = (id: string, more: Partial<ItemLine> = {}): ItemLine => ({
   qty: "1", price: "100.00", price_day: "2027-03-10", discount_bp: 0, amount: "100.00", needs_price: false, ...more,
 });
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", state: "priced",
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, state: "priced",
   subtotal: "200.00", item_count: 2, updated_by: "asha@example.com", updated_at: "T1", bill_to: NONE, ship_to: NONE,
   lines: [item("a"), item("b")], ...more,
 });
@@ -35,6 +38,7 @@ beforeEach(() => {
   script = [];
   sent = [];
   hold = undefined;
+  saved.length = 0;
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     sent.push({ method: init?.method ?? "GET", path: url.replace("/api/crm", ""), body: init?.body ? JSON.parse(String(init.body)) : null });
     const next = script.shift();
@@ -635,6 +639,330 @@ it("an answer of an older open changes nothing", async () => {
   go();
   await slow;
   expect(store.get().openId).toBeNull();
+});
+
+/** Mutations: send with unsaved changes; show the old quote after a file; drop the words of a closed form. */
+describe("a download", () => {
+  const WHEN = "2027-03-11T09:00:00+00:00";
+  const pdf = () => new Response("%PDF", { status: 200, headers: { "content-type": "application/pdf", "content-disposition": 'attachment; filename="Quote A version 1 DRAFT.pdf"' } });
+
+  it("saves the file, and shows the quote as the gateway holds it now", async () => {
+    const store = await opened();
+    script.push(pdf(), json(200, quote({ issued_at: WHEN, subtotal: "9.00" })));
+    await store.download();
+    expect(sent.map((s) => `${s.method} ${s.path}`)).toEqual(["POST /quotes/q1/pdf", "GET /quotes/q1"]);
+    // The page names the version that it shows.
+    expect(sent[0].body).toEqual({ updated_at: "T1" });
+    expect(saved).toEqual(["Quote A version 1 DRAFT.pdf"]);
+    expect([store.get().saved!.issued_at, store.get().saved!.subtotal, store.get().download.words]).toEqual([WHEN, "9.00", ""]);
+    // The second one reads nothing again.
+    script.push(pdf());
+    await store.download();
+    expect([sent.length, saved.length]).toEqual([3, 2]);
+  });
+
+  it("is over also when the read after it fails", async () => {
+    const store = await opened();
+    script.push(pdf(), LOST());
+    await store.download();
+    expect(store.get().saved!.issued_at).not.toBeNull();
+    expect(store.get().download).toEqual({ running: false, words: "", mend: null });
+  });
+
+  it("asks for a save first, and sends nothing", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    await store.download();
+    expect(sent).toHaveLength(0);
+    expect(store.get().download.words).toBe(SAVE_FIRST);
+    script.push(json(200, quote({ lines: [item("a", { qty: "7" }), item("b")] })));
+    await store.save();
+    expect(store.get().download.words).toBe("");
+  });
+
+  it("takes one press, and no change of the form while it runs", async () => {
+    const store = await opened();
+    const [a, b] = keys(store);
+    const undo = store.remove(b);
+    undo();
+    const again = store.remove(b);
+    again();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(refusal(409, "quote_empty", "This quote has no products."));
+    const one = store.download();
+    void store.download();
+    store.setLine(a, { qty: "7" });
+    store.setDay("quote_date", "2027-01-01");
+    expect([store.addText("note"), undo()]).toEqual([null, false]);
+    await store.save();
+    go();
+    await one;
+    expect(sent).toHaveLength(1);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it.each([
+    [409, "quote_needs_price", "A product in this quote has no price.", null],
+    [409, "company_details_missing", "The company details have no legal name.", "details"],
+    [409, "company_details_off", "Your organization does not have the company details yet.", null],
+    [503, "company_details_unread", "We could not read your company details.", null],
+    [429, "pdf_failed", "A PDF is already being made for you.", null],
+  ])("a %i %s keeps the words of the gateway and the form", async (status, code, words, mend) => {
+    const store = await opened();
+    script.push(refusal(status, code, words));
+    await store.download();
+    expect(store.get().download).toEqual({ running: false, words, mend });
+    expect([store.get().saved!.issued_at, sent.length, saved.length]).toEqual([null, 1, 0]);
+    // The form is open again.
+    store.setLine(keys(store)[0], { qty: "7" });
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  /** Mutations: load over typed words; take a late version into another form. */
+  it("of a quote that changed offers the new version, and prints nothing", async () => {
+    const changed = () => refusal(409, "quote_changed", "This quote changed after you opened it.");
+    const store = await opened();
+    script.push(changed());
+    await store.download();
+    expect([store.get().download, saved.length, sent.length]).toEqual([{ running: false, words: "This quote changed after you opened it.", mend: "load" }, 0, 1]);
+    // Typed words stay: no read, and the next save asks.
+    store.setLine(keys(store)[0], { qty: "7" });
+    await store.loadNew();
+    expect([sent.length, store.get().draft!.lines[0].qty]).toEqual([1, "7"]);
+    store.setLine(keys(store)[0], { qty: "1" });
+    script.push(LOST());
+    await store.loadNew();
+    expect([store.get().download.mend, store.get().saved!.updated_at]).toEqual(["load", "T1"]);
+    script.push(json(200, quote({ updated_at: "T2", subtotal: "9.00" })));
+    await store.loadNew();
+    expect([store.get().saved!.updated_at, store.get().download.words, store.get().loads]).toEqual(["T2", "", 1]);
+    script.push(pdf(), json(200, quote({ issued_at: WHEN, updated_at: "T2" })));
+    await store.download();
+    expect(sent.filter((s) => s.method === "POST").at(-1)!.body).toEqual({ updated_at: "T2" });
+    const other = await opened();
+    script.push(changed());
+    await other.download();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(json(200, quote({ updated_at: "T2" })));
+    const late = other.loadNew();
+    other.close();
+    go();
+    await late;
+    expect(other.get().openId).toBeNull();
+  });
+
+  it("with no clear answer reads if the quote is downloaded now", async () => {
+    const store = await opened();
+    script.push(new Response("bad gateway", { status: 502 }), json(200, quote({ issued_at: WHEN })));
+    await store.download();
+    expect([store.get().download.words, store.get().saved!.issued_at, saved.length]).toEqual([DOWNLOAD_UNSURE, WHEN, 0]);
+  });
+
+  it("is no file when the answer is not a PDF", async () => {
+    const store = await opened();
+    script.push(json(200, {}), json(200, quote()));
+    await store.download();
+    expect([store.get().download.words, saved.length]).toEqual([DOWNLOAD_UNSURE, 0]);
+  });
+
+  it("belongs to one account", async () => {
+    const store = await opened();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(pdf(), json(200, quote({ issued_at: WHEN })));
+    const late = store.download();
+    leaveAccount();
+    go();
+    await late;
+    expect([store.get().download.words, saved.length]).toEqual([DOWNLOAD_LEFT, 0]);
+    await store.download();
+    expect(sent.filter((s) => s.method === "POST")).toHaveLength(1);
+  });
+
+  it("of a form that closed gives its file, and its refusal goes to the list", async () => {
+    for (const bad of [false, true]) {
+      const store = await opened();
+      let go = () => {};
+      hold = new Promise((r) => (go = r));
+      script.push(...(bad ? [refusal(404, "quote_not_found", "No.")] : [pdf(), json(200, quote({ issued_at: WHEN }))]));
+      const late = store.download();
+      store.close();
+      go();
+      await late;
+      expect([store.get().openId, store.get().saved, store.get().told]).toEqual([null, null, bad ? `Version 1: ${DOWNLOAD_GONE}` : ""]);
+    }
+    expect(saved).toHaveLength(1);
+  });
+
+  /** Mutations: `told` cleared by an open or a close before the member sees it; words that never go. */
+  it("keeps its reason until the member is back at the list, through a quote that opens meanwhile", async () => {
+    const words = `Version 1: ${DOWNLOAD_GONE}`;
+    for (const when of ["open", "opening"] as const) {
+      const store = await opened();
+      let go = () => {};
+      hold = new Promise((r) => (go = r));
+      script.push(refusal(404, "quote_not_found", "No."), json(200, quote({ id: "q2", version: 2 })));
+      const late = store.download();
+      store.close();
+      let show = () => {};
+      hold = when === "opening" ? new Promise((r) => (show = r)) : undefined;
+      const next = store.open("q2");
+      if (when === "open") await next;
+      go();
+      await late;
+      show();
+      hold = undefined;
+      await next;
+      expect([when, store.get().openId, store.get().told]).toEqual([when, "q2", words]);
+      expect(store.get().download.words).toBe("");
+      store.close();
+      expect(store.get().told).toBe(words);
+      // The member saw it, so the next open clears it.
+      script.push(json(200, quote({ id: "q2", version: 2 })));
+      await store.open("q2");
+      store.close();
+      expect(store.get().told).toBe("");
+    }
+  });
+
+  const BUSY = () => refusal(503, "pdf_failed", "The renderer is busy.");
+  const REASON = "Version 1: The renderer is busy.";
+  /** A held answer: the next request waits until the function that this gives is called. */
+  const holdNext = () => {
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    return () => go();
+  };
+
+  /** Mutation: no `listStays` in one of the two ways that a make ends in the list. */
+  it.each([
+    ["is refused", () => refusal(409, "too_many_quotes", "No.")],
+    ["gives a quote that does not open", () => json(201, quote({ id: "q2", version: 2 }))],
+  ])("fails while a make runs that %s: the reason stands in the list, and does not come back", async (_, answer) => {
+    const store = await opened();
+    const failNow = holdNext();
+    script.push(BUSY(), answer(), json(200, quote({ id: "q3", version: 3 })));
+    const late = store.download();
+    store.close();
+    const makeNow = holdNext();
+    const make = store.make("INR", () => "away");
+    hold = undefined;
+    failNow();
+    await late;
+    makeNow();
+    await make;
+    expect([store.get().openId, store.get().told]).toEqual([null, REASON]);
+    await store.open("q3");
+    store.close();
+    expect(store.get().told).toBe("");
+  });
+
+  /** Mutation: a make that ends while another quote is open takes the reason away. */
+  it("keeps its reason when a make ends behind an open quote", async () => {
+    const store = await opened();
+    const failNow = holdNext();
+    script.push(BUSY(), refusal(409, "too_many_quotes", "No."), json(200, quote({ id: "q3", version: 3 })));
+    const late = store.download();
+    store.close();
+    const makeNow = holdNext();
+    const make = store.make("INR");
+    hold = undefined;
+    await store.open("q3");
+    failNow();
+    await late;
+    makeNow();
+    await make;
+    store.close();
+    expect(store.get().told).toBe(REASON);
+  });
+
+  /** Mutation: `withWords` that gives only the new words. */
+  it("twice in a row, with nobody at the list, keeps both reasons, the older one first", async () => {
+    const store = await opened();
+    script.push(BUSY(), json(200, quote({ id: "q2", version: 2 })), refusal(404, "quote_not_found", "No."), json(200, quote({ id: "q3", version: 3 })));
+    const failFirst = holdNext();
+    const first = store.download();
+    store.close();
+    hold = undefined;
+    await store.open("q2");
+    const failSecond = holdNext();
+    const second = store.download();
+    store.close();
+    hold = undefined;
+    await store.open("q3");
+    failFirst();
+    await first;
+    failSecond();
+    await second;
+    const both = `${REASON} Version 2: ${DOWNLOAD_GONE}`;
+    expect([store.get().openId, store.get().told]).toEqual(["q3", both]);
+    store.close();
+    expect(store.get().told).toBe(both);
+  });
+
+  it("of a form that closed changes nothing in the quote that is open now, when its file comes late", async () => {
+    const store = await opened();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(pdf());
+    const late = store.download();
+    store.close();
+    hold = undefined;
+    script.push(json(200, quote({ id: "q2", version: 2 })), json(200, quote({ issued_at: WHEN })));
+    await store.open("q2");
+    const before = store.get();
+    go();
+    await late;
+    expect(saved).toHaveLength(1);
+    expect(store.get()).toBe(before);
+  });
+
+  it("of somebody else stops the save, and keeps the typed words", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(refusal(409, "quote_issued", "This quote was downloaded."), json(200, quote({ issued_at: WHEN })));
+    expect(await failed(store.save())).toBe(ISSUED);
+    expect([store.get().draft!.lines[0].qty, store.get().refusal, store.get().conflict, isDirty(store.get())]).toEqual(["7", "blocked", null, true]);
+  });
+
+  it("after a lost save shows that the save landed", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(LOST());
+    expect(await failed(store.save())).toBe(SAVE_UNSURE);
+    script.push(refusal(409, "quote_issued", "This quote was downloaded."), json(200, quote({ issued_at: WHEN, lines: [item("a", { qty: "7" }), item("b")] })));
+    expect(await failed(store.save())).toBe("");
+    expect([store.get().saved!.issued_at, isDirty(store.get())]).toEqual([WHEN, false]);
+  });
+});
+
+/** Mutation: a row that goes away with no words. */
+it("says that a quote is gone, when the member went on to another control", async () => {
+  for (const [version, words] of [[4, "Version 4 is not there any more."], [undefined, "That quote is not there any more."]] as const) {
+    const store = createQuoteStore("d1");
+    let reads = 0;
+    store.bind(null, () => reads++);
+    script.push(refusal(404, "quote_not_found", "No."));
+    await store.open("q1", () => "away", version);
+    expect([store.get().told, store.get().openId, store.get().opening, reads]).toEqual([words, null, null, 1]);
+    // Once: the next open clears it.
+    script.push(LOST());
+    await store.open("q2", () => "away", 5);
+    expect([store.get().told, store.get().ready!.failed === null]).toEqual(["", false]);
+  }
+});
+
+describe("an open that got its quote", () => {
+  // A read that answers 200 never ends with nothing on the screen (task 7296).
+  it.each(["open", "away", "form"] as const)("ends in the form or in an offer (the place: %s)", async (place) => {
+    const store = createQuoteStore("deal-1");
+    script.push(json(200, quote()));
+    await store.open("q1", () => place);
+    const { opening, openId, ready } = store.get();
+    expect([opening, openId, ready?.id ?? null]).toEqual(place === "open" ? [null, "q1", null] : [null, null, "q1"]);
+  });
 });
 
 describe("an open of a quote that is gone, while the member does something else", () => {

@@ -45,7 +45,7 @@ export default function LiveApp({ pkg, version, device, onRead }: LiveAppProps) 
   const [keeper] = useState(() => createDoorKeeper());
   const detail = read.data?.live === true ? read.data : null;
   const controls = useMemo(() => (detail ? previewControls(detail.access, detail.actions, detail.can) : null), [detail]);
-  const door = controls ? keeper(pkg, controls.actions, codeFirst) : null;
+  const door = detail && controls ? keeper(pkg, controls.actions, codeFirst, detail.connectionReads) : null;
   // An answer that is not the published app is a failed read too.
   const state: LiveRead = detail ? "ready" : read.error || read.data !== undefined ? "failed" : "loading";
   useEffect(() => { onRead?.(state); }, [onRead, state]);

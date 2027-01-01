@@ -174,3 +174,44 @@ describe("ApprovalDetail, the code of a tool version (SBX-6d)", () => {
     expect(retryTag(draw(row(), { kind: "ready", review: TOOL }))).toBe("");
   });
 });
+
+// CONN-2 mutations, each run once on 2026-12-31:
+//  - drop `<Accounts>` from the detail                    -> "names the connection and whose account" turns red.
+//  - drop `?? accountBlock(row, chosen)`                  -> "two accounts turn Approve off" turns red.
+//  - draw Reject on an account row                        -> "an approved version offers the account" turns red.
+describe("ApprovalDetail, the accounts of an app (CONN-2)", () => {
+  const acc = (id: string, by: string, sign_in = "account") =>
+    ({ connection_id: id, consent_id: `k-${id}`, connected_by: by, sign_in });
+  const erp = (state: string, accounts = [acc("1", "ada@x.io")]) =>
+    [{ provider: "mcp:erp", label: "ERP server", state, accounts }];
+  const accountButton = (html: string) =>
+    html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Approve account<\/button>/)?.[0] ?? "";
+
+  it("names the connection and whose account it is", () => {
+    const html = draw(row({ accounts: erp("new") }));
+    expect(html).toContain("Accounts this app uses");
+    expect(html).toContain("ERP server");
+    expect(html).toContain("The account of ada@x.io.");
+    expect(html).toContain("Not approved");
+  });
+  it("draws nothing new when the server names no account", () => {
+    expect(draw(row())).not.toContain("Accounts this app uses");
+  });
+  it("two accounts turn Approve off until the member chooses", () => {
+    const html = draw(row({ accounts: erp("new", [acc("1", "ada@x.io"), acc("2", "bo@x.io", "key")]) }));
+    expect(approveTag(html)).toContain(' disabled=""');
+    expect(html).toContain("Choose an account");
+  });
+  it("an approved version offers the account and no Reject", () => {
+    const html = draw(row({ account_only: true, accounts: erp("changed") }), { kind: "none" });
+    expect(accountButton(html)).not.toBe("");
+    expect(accountButton(html)).not.toContain(' disabled=""');
+    expect(html).not.toContain("Reject");
+    expect(html).toContain("Connected again since the last approval");
+  });
+  it("the owner reads why another member approves, and gets no button", () => {
+    const html = draw(row({ account_only: true, owner_email: "ada@x.io", accounts: erp("new") }), { kind: "none" });
+    expect(html).toContain("You own this app, so another member with the right approves its account.");
+    expect(accountButton(html)).toBe("");
+  });
+});

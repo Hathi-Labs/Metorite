@@ -17,6 +17,7 @@ import { productName } from "@/lib/brand";
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
 import { ageWords } from "./agentBaton";
+import { type MachineState, parseMachineStates } from "./machineStateRows";
 import { PAUSED_LIMIT_TEXT, type PausedLimit } from "./agentRuns";
 import type { LensSession } from "./agentLenses";
 import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
@@ -154,6 +155,8 @@ export interface AgentMachines {
   machines: AgentMachine[];
   offline_after_s: number;
   truncated: boolean;
+  /** MCAP-6: the state of each machine. Absent while `AGENT_MACHINE_STATE_ORGS` leaves the organization out. */
+  states?: MachineState[];
 }
 
 const QUOTA_STATES: readonly string[] = ["ok", "near_limit", "limited", "unknown"];
@@ -356,7 +359,8 @@ export function parseAgentMachines(raw: unknown): AgentMachines | null {
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.machines)) return null;
   const machines = r.machines.map(parseMachine).filter((m): m is AgentMachine => m !== null);
-  return { machines, offline_after_s: num(r.offline_after_s) ?? 180, truncated: r.truncated === true };
+  const states = parseMachineStates(r.states);
+  return { machines, offline_after_s: num(r.offline_after_s) ?? 180, truncated: r.truncated === true, ...(states ? { states } : {}) };
 }
 
 /* ── The words ───────────────────────────────────────────────────────────── */

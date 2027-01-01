@@ -26,6 +26,7 @@ import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob, sto
 import { createReader, MetoriteError, refusedKind } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
+import { leaveProgram } from './selfupdate/lock.mjs';
 import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, updateRuns, writeFileAtomic, writeJson, testNumber } from './store.mjs';
 import { dailyReport, watchDaily } from './dailyupdate.mjs';
 import { sessionName } from './bg.mjs';
@@ -505,6 +506,7 @@ async function startOne(w, c, n) {
   } catch (e) {
     dropAttempt(mine); // the job did not start, so the press is still free
     later(w, c.id, Date.now());
+    if (/** @type {any} */ (e)?.code === 'updating') return null; // a new Foreman is being put in its place, so this waits
     const reason = String(e && e.message).split('\n')[0];
     w.trouble.set(c.id, { task: c.taskId, reason, dead: false });
     w.say(`Run ${c.id} did not start. ${reason}`);
@@ -593,15 +595,25 @@ function report() {
 
 /**
  * `foreman watch`. Returns the exit code.
- * @param {any} values @param {string[]} rest @param {(data:any,text:string)=>void} out
+ * @param {any} values @param {string[]} rest @param {(data:any,text:string)=>void} out @param {any} [parts] for a test: the parts of `newSwap`
  */
-export async function watchCommand(values, rest, out) {
+export async function watchCommand(values, rest, out, parts = {}) {
   if (rest.length) throw new Error('foreman watch takes no other words. Run: foreman help');
   if (values.status) { const r = report(); out(r.out, r.text); return 0; }
   if (values.off) { turnOff(); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
   if (values.on) { turnOn(); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
+  if (values.once) return await watch(values, out, null);
+  // The first act: a new version on trial says that it lives, and then what stopped it (§22.5 U23).
+  const swap = (await import('./selfupdate/swap.mjs')).newSwap({ say: (t) => { const line = log(t); if (!values.json) console.log(line); }, ...parts });
+  await swap.begin();
+  try { return await watch(values, out, swap); } catch (e) { swap.failed(e); throw e; }
+}
+
+/** @param {any} values @param {(data:any,text:string)=>void} out @param {ReturnType<import('./selfupdate/swap.mjs').newSwap>|null} swap */
+async function watch(values, out, swap) {
   // With a runner token, each order names its agent and its folder. A given one is then a limit.
   const limit = { agent: values.agent ? agentFor(values.agent) : null, folder: values.folder !== undefined ? folderFor(values.folder) : null };
+  leaveProgram();
   const say = (t) => { const line = log(t); if (!values.json && !values.once) console.log(line); };
   /** @type {Watcher|null} */
   let made = null;
@@ -614,9 +626,13 @@ export async function watchCommand(values, rest, out) {
   const tell = () => { const w = reading(); if (!told) { told = true; say(`The watcher starts ${w.agent} in ${w.folder}. Press Ctrl+C to end it.`); } return w; };
   // `refused`: Metorite does not take the sign-in, so no agent can start.
   const save = (state, waitS = 0, loop = true, trouble = [], /** @type {'revoked'|'later'|null} */ refused = null) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble, refused }); } catch { /* disk */ } };
+  // Foreman swaps only with a runner token, so in a trial it went away since then.
+  if (!connectionInfo() || !hasRunner()) swap?.result('changed');
   if (!hasRunner()) reading();
-  if (!connectionInfo()) throw new Error(NOT_CONNECTED);
-  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS, refused) => save(state, waitS, !once, [], refused) });
+  if (!connectionInfo()) throw Object.assign(new Error(NOT_CONNECTED), { trial: 'changed' });
+  /** @type {{heard:(latest:unknown)=>void,end:()=>void}|null} */
+  let update = null; // `--once` never looks for a new Foreman
+  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS, refused) => save(state, waitS, !once, [], refused), heard: (latest) => update?.heard(latest), swap });
   if (values.once && hasRunner()) {
     // Also while watching is off: a stop must arrive, and nothing starts.
     const s = await sync(true);
@@ -637,51 +653,57 @@ export async function watchCommand(values, rest, out) {
   }
   if (!hasRunner()) tell();
   watchDaily(say); // beside both loops, also while watching is off (§20.7)
+  update = (await import('./selfupdate/get.mjs')).watchUpdate(say);
   let fails = 0;
   let failing = null;
   let saidOff = false;
-  for (;;) {
-    let wait = tickMs();
-    const seat = seatStamp();
-    const off = isOff();
-    const failed = (e) => {
-      fails += 1;
-      const text = e instanceof MetoriteError || (e && e.code === undefined) ? String(e.message).split('\n')[0] : 'Foreman could not use a file of its home folder.';
-      wait = backoffMs(e, fails);
-      if (failing !== text) say(text); // one time, and not at each tick
-      failing = text;
-      save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : [], e instanceof MetoriteError ? refusedKind(e.kind) : null);
-    };
-    if (hasRunner()) {
-      let s = null;
-      try { s = await sync(false); } catch (e) { failed(e); }
-      if (s) {
-        fails = 0;
-        failing = null;
+  try {
+    for (;;) {
+      if (await swap?.before()) return 0;
+      let wait = tickMs();
+      const seat = seatStamp();
+      const off = isOff();
+      const failed = (e) => {
+        fails += 1;
+        const text = e instanceof MetoriteError || (e && e.code === undefined) ? String(e.message).split('\n')[0] : 'Foreman could not use a file of its home folder.';
+        wait = backoffMs(e, fails);
+        if (failing !== text) say(text); // one time, and not at each tick
+        failing = text;
+        save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : [], e instanceof MetoriteError ? refusedKind(e.kind) : null);
+      };
+      if (hasRunner()) {
+        let s = null;
+        try { s = await sync(false); } catch (e) { swap?.failed(e); failed(e); }
+        if (s) {
+          fails = 0;
+          failing = null;
+          saidOff = false;
+          // It ends when the sign-in changes. An error here is the lock: another Foreman runs the sync, so this one ends.
+          const how = await s.run();
+          if (how === 'lock_lost') { swap?.result('held'); return 1; }
+          if (how === 'ended') return 0;
+          continue;
+        }
+      } else if (off) {
+        if (!saidOff) say('Watching is off. Run: foreman watch --on');
+        saidOff = true;
+        save('Watching is off.', wait / 1000);
+      } else {
         saidOff = false;
-        // It ends when the sign-in changes. An error here is the lock: another Foreman runs the sync, so this one ends.
-        if (await s.run() === 'lock_lost') return 1;
-        continue;
+        try {
+          const w = tell();
+          if (!swap?.trial()) await tick(w);
+          if (failing) say('Metorite answers again.');
+          fails = 0;
+          failing = null;
+          save(w.waits ?? swap?.note() ?? 'All is well.', wait / 1000, true, [...w.trouble.values()]);
+        } catch (e) { failed(e); }
       }
-    } else if (off) {
-      if (!saidOff) say('Watching is off. Run: foreman watch --on');
-      saidOff = true;
-      save('Watching is off.', wait / 1000);
-    } else {
-      saidOff = false;
-      try {
-        const w = tell();
-        await tick(w);
-        if (failing) say('Metorite answers again.');
-        fails = 0;
-        failing = null;
-        save(w.waits ?? 'All is well.', wait / 1000, true, [...w.trouble.values()]);
-      } catch (e) { failed(e); }
+      // A new sign-in, a runner token or the off switch ends a long wait.
+      for (const end = Date.now() + wait; Date.now() < end;) {
+        await sleep(Math.max(1, Math.min(1000, end - Date.now())));
+        if (seatStamp() !== seat || isOff() !== off) break;
+      }
     }
-    // A new sign-in, a runner token or the off switch ends a long wait.
-    for (const end = Date.now() + wait; Date.now() < end;) {
-      await sleep(Math.max(1, Math.min(1000, end - Date.now())));
-      if (seatStamp() !== seat || isOff() !== off) break;
-    }
-  }
+  } finally { update.end(); } // each way out ends a download too
 }

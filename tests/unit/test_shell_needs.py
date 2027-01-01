@@ -355,6 +355,7 @@ class TestTheFeatureGate:
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
                                       "studio_connections": "absent", "mcp_health": "absent",
+                                     "whatsapp_invite": "absent",
                                       "whatsapp_numbers": "absent",
                                       "own_mailboxes": "absent", "own_calendars": "absent",
                                       "crm_forms": "absent"}}
@@ -580,6 +581,7 @@ class TestTheAnswer:
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
                                      "studio_connections": "absent", "mcp_health": "absent",
+                                     "whatsapp_invite": "absent",
                                      "whatsapp_numbers": "absent",
                                      "own_mailboxes": "absent", "own_calendars": "absent",
                                      "crm_forms": "absent"}
@@ -860,6 +862,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("mcp_health") == "absent"
         # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
         assert answer["sources"].pop("whatsapp_numbers") == "absent"
+        # WN-6: `whatsapp_invite` is absent for a member without `feature:chat`.
+        assert answer["sources"].pop("whatsapp_invite") == "absent"
         # OB-16a: the two own-account sources are absent while OWN_RECONNECT_ORGS is off.
         assert answer["sources"].pop("own_mailboxes") == "absent"
         assert answer["sources"].pop("own_calendars") == "absent"
@@ -878,6 +882,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("mcp_health") == "absent"
         # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
         assert answer["sources"].pop("whatsapp_numbers") == "absent"
+        # WN-6: `whatsapp_invite` is absent for a member without `feature:chat`.
+        assert answer["sources"].pop("whatsapp_invite") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         # OB-16a: this member holds no `feature:tasks`. They hold `feature:email`, and no
         # run starts here, so `own_mailboxes` reads `failed`, as `email` does.
@@ -1796,6 +1802,7 @@ class TestTheConnectionAskSource:
         assert order.index("mcp_health") == order.index("whatsapp_numbers") - 1
         # OB-16a: the member's own accounts sit between `whatsapp_numbers` and `studio`.
         assert order[order.index("whatsapp_numbers") + 1:order.index("studio")] == [
+            "whatsapp_invite",  # WN-6
             "own_mailboxes", "own_calendars"]
         assert order[-1] == "approvals"
 
@@ -2628,7 +2635,9 @@ class TestTheFormBell:
     def test_the_kind_comes_after_notification_and_before_needs_reply(self):
         order = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
         assert order.index("form_record") == order.index("notification") + 1
-        assert order.index("form_record") == order.index("needs_reply") - 1
+        # WN-6: the invite to WhatsApp sits between the two.
+        assert order[order.index("form_record") + 1:order.index("needs_reply")] == [
+            "whatsapp_invite"]
         assert "form_record" not in shell.YIELDING_KINDS
         assert shell.NEWEST_FIRST["form_record"] is True
 
