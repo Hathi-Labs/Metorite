@@ -44,7 +44,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -92,6 +93,25 @@ TEXT_FILES_BUSY = "Too many files arrive now, so run the same command again in a
 TEXT_CONNECTION_OFF = (
     "This connection can no longer write to the task, so sign in again and call"
     " attach_task_file again.")
+
+
+@dataclass(frozen=True)
+class Words:
+    """The sentences of a door that reads a body, and the most bytes of it.
+    ``studio_app_upload`` has its own (STU-CAP-2 slice B1). *cap* ``None`` is
+    the cap of a task file."""
+
+    link_bad: str
+    no_length: str
+    too_large: str
+    size: str
+    slow: str
+    cap: int | None = None
+
+
+#: The words of ``POST /files/upload``.
+_WORDS = Words(link_bad=TEXT_LINK_BAD, no_length=TEXT_NO_LENGTH,
+               too_large=tools.TEXT_FILE_TOO_LARGE, size=TEXT_FILE_SIZE, slow=TEXT_FILE_SLOW)
 
 
 class _Refused(Exception):
@@ -161,34 +181,37 @@ def _bearer(request: Request) -> str:
     return raw.strip() if scheme.lower() == "bearer" else ""
 
 
-def _link_of(request: Request) -> tuple[str, links.Link]:
-    """The link and whose it is, or raise :data:`TEXT_LINK_BAD`.
+def _link_of(request: Request, *, words: Words = _WORDS,
+             read: Callable[[object, Iterable[str]], links.Link | None] = links.read_link,
+             ) -> tuple[str, links.Link]:
+    """The link and whose it is, or raise the ``link_bad`` of *words*. *read*
+    is the reader of the kind of link that the door takes.
 
     One ``Authorization: Bearer`` header, and nothing else. The organization
     and the connection are the ones that the server signed into the link (R5).
     A forged link and a late link end here."""
     link = _bearer(request)
-    whose = links.read_link(link, agent_signing.usable_keys().values())
+    whose = read(link, agent_signing.usable_keys().values())
     if whose is None:
-        raise _Refused(404, TEXT_LINK_BAD)
+        raise _Refused(404, words.link_bad)
     return link, whose
 
 
-def _declared(request: Any) -> int:
-    """The one ``Content-Length``, or raise. It reads the headers only, so a
+def _declared(request: Any, words: Words = _WORDS) -> int:
+    """The one ``Content-Length``, at most the cap of *words*, or raise. It reads the headers only, so a
     chunked body never reaches the read."""
     sent = request.headers.getlist("content-length")
     if len(sent) != 1 or not (sent[0].isascii() and sent[0].isdigit()):
-        raise _Refused(411, TEXT_NO_LENGTH)
+        raise _Refused(411, words.no_length)
     length = int(sent[0])
-    if length > agent_oauth.AGENT_FILE_MAX_BYTES:
-        raise _Refused(413, tools.TEXT_FILE_TOO_LARGE)
+    if length > (agent_oauth.AGENT_FILE_MAX_BYTES if words.cap is None else words.cap):
+        raise _Refused(413, words.too_large)
     if length < 1:
-        raise _Refused(400, TEXT_FILE_SIZE)
+        raise _Refused(400, words.size)
     return length
 
 
-async def _read(request: Request, size: int) -> bytes:
+async def _read(request: Request, size: int, words: Words = _WORDS) -> bytes:
     """Exactly *size* bytes of the body, or raise. The read stops at the
     first byte past *size*. Its first bytes come in
     :data:`FIRST_BYTES_TIMEOUT_S`, and it ends in :data:`BODY_TIMEOUT_S`."""
@@ -200,13 +223,13 @@ async def _read(request: Request, size: int) -> bytes:
                 first.reschedule(None)
                 body += chunk
                 if len(body) > size:
-                    raise _Refused(400, TEXT_FILE_SIZE)
+                    raise _Refused(400, words.size)
     except TimeoutError:
-        raise _Refused(408, TEXT_FILE_SLOW) from None
+        raise _Refused(408, words.slow) from None
     except ClientDisconnect:
-        raise _Refused(400, TEXT_FILE_SIZE) from None
+        raise _Refused(400, words.size) from None
     if len(body) != size:
-        raise _Refused(400, TEXT_FILE_SIZE)
+        raise _Refused(400, words.size)
     return bytes(body)
 
 
