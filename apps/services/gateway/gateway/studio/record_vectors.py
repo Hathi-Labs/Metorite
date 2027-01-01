@@ -242,6 +242,18 @@ def opted_in(manifest: Any) -> dict[str, tuple[str, ...]]:
     return out
 
 
+def newly_sent(live: Any, after: Any) -> dict[str, list[list[str]]]:
+    """BRAIN-10g. ``sent``: each object and field whose text goes to the vendor with the manifest
+    *after*, and did not with *live*, the live version (None is "no version"). A publish, a prepared
+    version and a restore answer it, and with no row the key is absent. The versions of the installs do
+    not count, because only the live version decides what the sweep sends. Pure. The twin for the
+    publish dialog is ``diffSent`` of ``manifestDiff.ts``."""
+    held = opted_in(live)
+    rows = sorted({(name, k) for name, keys in opted_in(after).items()
+                   for k in keys if k not in held.get(name, ())})
+    return {"sent": [list(row) for row in rows]} if rows else {}
+
+
 async def _units(db: Any) -> tuple[list[Unit], list[tuple[str, str]]]:
     """The objects that may be sent now, and each ``(object id, key)`` that keeps its vectors. An
     app that is paused is in the second only."""

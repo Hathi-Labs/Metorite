@@ -672,6 +672,27 @@ def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(w
         "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
 
 
+def test_r8_the_read_names_the_text_that_goes_out_after_the_press(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-10g. The owner sees it before the press, with no export in the app. Mutation: no ``sent`` in
+    the keys of the read -> red."""
+    for name in ("studio", "studio_search", "studio_search_meaning", "studio_field_sensitivity"):
+        monkeypatch.setattr(get_settings(), f"{name}_orgs", "*")
+
+    def on(d: Any) -> None:
+        _object(d, "invoice")["search"] = {"fields": ["title"], "semantic": True}
+        d.setdefault("shell", {})["search"] = ["invoice"]
+
+    async def go() -> Any:
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, on)
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        return _ok(await _read(world, bid))
+
+    assert _run(world, go)["sync"]["sent"] == [["invoice", "title"]]
+
+
 def test_r8_the_read_counts_the_version_that_the_org_has_now(world) -> None:  # noqa: F811
     """BRAIN-9e. The live version gives a field that the version of the org does not. The press moves
     the org, so its other apps get the field then. Mutation: ``_land`` gives no installs to
