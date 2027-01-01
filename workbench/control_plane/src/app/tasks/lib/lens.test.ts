@@ -893,6 +893,15 @@ describe("the CRUD tail (S6a)", () => {
     expect(b.calls[0].body).toEqual({ parent_task_id: "parent" });
   });
 
+  // Task 7268: a blob address has our origin, so a file that runs gets none.
+  it("gives a picked page or SVG no address, and keeps its bytes", () => {
+    for (const [name, type] of [["a.html", "text/html"], ["a.svg", "image/svg+xml"], ["a", ""]]) {
+      const file = new File(["<script>1</script>"], name, { type });
+      expect(lensStageAttachment(file)).toMatchObject({ name, url: "", file });
+    }
+    expect(lensStageAttachment(new File(["x"], "a.png", { type: "image/png" })).url).toMatch(/^blob:/);
+  });
+
   it("holds a picked file until the task exists, then uploads it AFTER the create", async () => {
     const file = new File(["bytes"], "notes.txt", { type: "text/plain" });
     const staged = lensStageAttachment(file);
