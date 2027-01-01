@@ -243,6 +243,8 @@ With a yes of Metorite, Foreman sends two things from a job that Metorite starte
 Foreman never sends a prompt, a thought, a file, a command line, the output of a command or the text of a sub-agent.
 
 - Foreman hides known forms of secrets before the text leaves this machine, and Metorite hides them again. It also removes links, email addresses and blocks of code. It removes each path outside the project. It cannot know each secret, and an agent can repeat a part of a file in its own words.
+- A path with a space and no quotes can lose only its first part. The words after the space can then stay in the text.
+- When an admin turns the log off and on again while Foreman is down, or between two calls, Foreman does not hear the no. Text from that time can then reach Metorite.
 - To say no on this machine, run `foreman config workLog off`. Foreman then deletes the text that waits. When `settings.json` does not read, the log is off too.
 - `foreman watch --status` and the page show "Work log: on" or "Work log: off". That is the word of this machine. The organization has its own switch.
 - A new runner token ends the log of the jobs that run then. Their later text stays here.

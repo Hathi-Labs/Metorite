@@ -44,6 +44,24 @@ test('each path outside the project goes, a path in the project is short, and co
   ]) assert.equal(maskSaid(text, o), out, text);
 });
 
+test('a path goes also behind a mark of bold text, with two slashes, and between quotes with its spaces', () => {
+  for (const [text, out, o] of [
+    ['see **/data/acme/secret-plan.md** ok', 'see **<path removed> ok', POSIX],
+    ['see */workspace/acme/a.md* ok', 'see *<path removed> ok', POSIX],
+    ['see _/data/acme/x_ ok', 'see _<path removed> ok', POSIX],
+    ['(**_/data/acme/x_**)', '(**_<path removed>', POSIX],
+    ['see //data/acme ok', 'see <path removed> ok', POSIX],
+    ['see _D:\\acme\\x_ ok', 'see _<path removed> ok', WINDOWS],
+    ['see "/home/vj/Client Acme/merger plan.docx" ok', 'see "<path removed>" ok', POSIX],
+    ["see '/data/Client Acme/merger plan.docx', ok", "see '<path removed>', ok", POSIX],
+    ['see `D:\\Data\\Acme merger.docx` ok', 'see `<path removed>` ok', WINDOWS],
+    ['see `\\\\srv\\Client Acme\\merger plan.docx` ok', 'see `<path removed>` ok', WINDOWS],
+    ['see "C:\\code\\my proj\\src\\a b.ts" ok', 'see "src\\a b.ts" ok', WINDOWS],
+    ['from "/data/a b" to `/data/c d`.', 'from "<path removed>" to `<path removed>`.', POSIX],
+  ]) assert.equal(maskSaid(text, o), out, text);
+  for (const text of ['and/or, 3/4, a*b, a*b/c, snake_case and _so_', 'run `npm run a/b`', 'each */5 minutes', 'src/**/*.ts and **/*.ts', 'x = 1; // a note', '"/" and "a/b c"', "it's 1/2 of 'a b'"]) assert.equal(maskSaid(text, POSIX), text);
+});
+
 test('hidden characters go first, so they hide no secret', () => {
   const key = `sk-${'ant-'}${'Zq7Xw9Kd2Lm4Pv8RJ6sF1gY0'}`;
   for (const c of ['\u{200B}', '\u{2060}', '\u{E0041}', '\u{FE0F}', '\u{0}']) {
@@ -95,6 +113,7 @@ test('no hostile text makes the mask slow', { timeout: 200000 }, () => {
   const stuck = worst(`const t=${JSON.stringify('a'.repeat(40) + '!')};/(a+)+$/.test(t);console.log(0)`, 1500);
   assert.equal(stuck.stdout, '', 'the limit finds a bad pattern');
   const pieces = ['s\n', 'sk-\n', 'token=', 'token:"', '1&token=x', 'a-', 'password: a\n', 'mbt_', 'mbt_a\n', 'aB3-', 'AAAA1', `${'a'.repeat(43)} `, 'AKIA\n',
+    '**/a', '_/a', '*_/', '*', '_', '//', '"/a', "'/a ", '`/a b', '`D:\\a b', '"\\\\a ', '"/a\'/a`/a',
     '`', '```\n', '``` `', '~~~\n', '/', '/a', 'C:\\', 'C:\\a b', '\\\\a ', '\\', 'a@', 'a@b.', 'a.', 'a://', HEAD, '-----BEGIN A B C D ', '\\n', 'ya29.a.', 'eyJa.', 'password=\\"', "'", 'bearer ', '<secret removed>', 'C:/a b/', '\u{E9}', '\u{1D4B3}', ' ', '\t'];
   const r = worst(`const { maskSaid } = await import(${JSON.stringify(MODULE)});
     let most = [0, ''];

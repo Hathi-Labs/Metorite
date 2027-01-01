@@ -10,8 +10,8 @@
  *
  * ⚠️ THE YES. The sender saves the last answer with its organization, its runner token and a
  * number for that yes. No file means no. The collector keeps nothing with no yes. Each batch
- * names its yes, and a batch of another yes goes away. So no text from before a yes leaves, and
- * no text of organization A goes to organization B.
+ * names its yes, and a batch of another yes goes away. So no text from before a yes that this
+ * Foreman heard leaves, and no text of organization A goes to organization B.
  *
  * ⚠️ This file reads no other output of a job. Each line is built again from a closed list of
  * keys. Fence: test/worklog.test.mjs.
@@ -20,6 +20,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { runnerStamp } from './connection.mjs';
 import { jobDir, listJobIds, readJson, settings, testNumber, workLogYesFile, writeFileAtomic, writeJson } from './store.mjs';
 import { maskSaid, SAID_MAX } from './worklogmask.mjs';
 
@@ -84,10 +85,10 @@ function goodBatch(raw, start, seq) {
 
 /**
  * The log of turn 1 of one job. Each function can throw on a full disk only inside, so the
- * supervisor goes on. `folder` is where the agent works, and `env` is its environment.
- * @param {{dir:string,log:LogOrder,env:NodeJS.ProcessEnv,folder:string,now?:()=>number,mono?:()=>number}} o
+ * supervisor goes on. `stamp` is of the runner token that this machine has now. `folder` is where the agent works, and `env` is its environment.
+ * @param {{dir:string,log:LogOrder,env:NodeJS.ProcessEnv,folder:string,now?:()=>number,mono?:()=>number,stamp?:()=>string|null}} o
  */
-export function newCollector({ dir, log, env, folder, now = Date.now, mono = () => performance.now() }) {
+export function newCollector({ dir, log, env, folder, now = Date.now, mono = () => performance.now(), stamp = runnerStamp }) {
   const good = Boolean(log) && UUID.test(log.start) && typeof log.org === 'string';
   const first = testNumber('FOREMAN_LOG_BATCH_MS') ?? FIRST_BATCH_MS;
   const later = testNumber('FOREMAN_LOG_BATCH_MS') ?? BATCH_MS;
@@ -106,7 +107,7 @@ export function newCollector({ dir, log, env, folder, now = Date.now, mono = () 
   /** The number of the yes that holds now for this job, or 0. */
   const may = () => {
     const y = good && settings().workLog && !fs.existsSync(endFile(dir)) ? savedYes() : null;
-    return y && y.org === log.org && y.seat === log.seat ? y.yes : 0;
+    return y && y.org === log.org && y.seat === log.seat && stamp() === log.seat ? y.yes : 0;
   };
   const drop = () => { lines = []; size = 0; step = null; uses.clear(); };
   /** True while the same yes holds. Else what is in memory goes. */
@@ -216,6 +217,7 @@ export function newSender({ org, seat, instance, entries, post, same, now = Date
   function on() {
     const y = savedYes();
     if (y && y.org === org && y.seat === seat && (asked || !heard)) return;
+    discard(); // what waits is of another yes, or of another organization
     try { writeJson(workLogYesFile(), { org, seat, yes: Math.max(now(), (y?.yes ?? 0) + 1) }); } catch { /* disk */ }
   }
   /** The batches that may go now, the oldest of each job first. */

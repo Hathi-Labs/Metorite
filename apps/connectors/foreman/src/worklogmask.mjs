@@ -274,9 +274,15 @@ const MARKED = '<(?:secret|link|address) removed>';
 const MARKED_LINK = new RegExp(`(?<![A-Za-z0-9+.\\-])${atom('[A-Za-z0-9+.\\-]+')}://(?:<secret removed>|\\S)+`, 'gu');
 const EMAIL = new RegExp(`(?<![A-Za-z0-9._%+\\-])(?:${atom('[A-Za-z0-9._%+\\-]+')}@(?:${atom('[A-Za-z0-9\\-]*')}\\.)+[A-Za-z]{2,})+`, 'gu');
 const LAST = `(?:${MARKED}|[^\\s"'\`<>|])*`;
+/** The marks of bold, slanted or struck text before a path. They begin a word, so `a*b/c` and `src/**` stay. */
+const MARKS = `(?<=(?<![^\\s"'\`([{,;:=|>])(?:[*_]|~~){1,6})`;
+/** The start of an absolute path: a slash or two, a drive or a share. */
+const ROOT = `(?:/+(?=[${W}.@~<\\-])|[A-Za-z]:[\\\\/]|\\\\\\\\(?=[^\\s\\\\]))`;
+/** A path between two equal quotes goes whole, because a space in it is no end there. It is read before the patterns below. */
+const QUOTED_PATH = new RegExp(`(?<=(["'\`]))${ROOT}(?:(?!\\1)[^\\r\\n])*(?=\\1)`, 'gu');
 /** A drive or a share. A name of a folder can hold a space, so a part with a separator after it goes too. */
-const WINDOWS_PATH = new RegExp(`(?:(?<![${W}])[A-Za-z]:[\\\\/]|(?<![\\\\${W}])\\\\\\\\(?=[^\\s\\\\]))(?:(?:${MARKED}|[^\\\\/:*?"<>|\\r\\n]){0,60}[\\\\/]){0,40}${LAST}`, 'gu');
-const POSIX_PATH = new RegExp(`(?<![${W}.~/\\\\<\\-)\\]}*$%])/(?=[${W}.@~<\\-])(?:\\\\ |${MARKED}|[^\\s"'\`<>|])*`, 'gu');
+const WINDOWS_PATH = new RegExp(`(?:(?:(?<![${W}])|${MARKS})[A-Za-z]:[\\\\/]|(?:(?<![\\\\${W}])|${MARKS})\\\\\\\\(?=[^\\s\\\\]))(?:(?:${MARKED}|[^\\\\/:*?"<>|\\r\\n]){0,60}[\\\\/]){0,40}${LAST}`, 'gu');
+const POSIX_PATH = new RegExp(`(?:(?<![${W}.~/\\\\<\\-)\\]}*$%])|${MARKS}(?!/\\d{1,3}(?![^\\s*_])))/+(?=[${W}.@~<\\-])(?:\\\\ |${MARKED}|[^\\s"'\`<>|])*`, 'gu');
 /** `_PATH` of the server, with more first folders. It also finds one that is glued to a word, as in `-I/usr/include`. */
 const ROOT_PATH = new RegExp(`(?:/(?:opt|home|srv|var|Users|etc|usr|tmp|root|mnt|private|Volumes)/|(?<![${W}])[A-Za-z]:\\\\)\\S*`, 'gu');
 
@@ -297,7 +303,7 @@ function withoutPaths(text, folder, home) {
   if (own) text = text.replace(own, (m) => (/[\\/]$/.test(m) ? '' : '.'));
   const user = home && /\s/.test(home) ? folderForm(home, '') : null; // a home with a space in its name
   if (user) text = text.replace(user, '/home/~');
-  return text.replace(WINDOWS_PATH, PATH).replace(POSIX_PATH, PATH).replace(ROOT_PATH, PATH);
+  return text.replace(QUOTED_PATH, PATH).replace(WINDOWS_PATH, PATH).replace(POSIX_PATH, PATH).replace(ROOT_PATH, PATH);
 }
 
 /**

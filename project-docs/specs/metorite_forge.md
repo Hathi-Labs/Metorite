@@ -3143,7 +3143,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - Body: `{instance, batches: [{start_id, seq, lines: [{at, said} or {at, k, n, failed}]}]}`. Unknown keys get 422, with no echo of the body.
 - Limits: 12 batches in a call, 50 lines and 8 KB in a batch, 96 KB in a body. One call a minute for each connection, and one each 20 seconds to catch up. That is 30 of the 120 writes in 10 minutes, which the sync shares.
 - **Text leaves only after a yes.** Foreman first sends `batches: []`. The answer is `{on, wait_s, gone}`. While `on` is false, it sends no text and asks again after 15 minutes.
-- **Before the yes.** The sender saves the last answer with its organization. The supervisor collects only while that answer is `on: true` and `workLog` is on. `on: false`, a 404 or `workLog` off deletes each waiting batch. So no text from before the yes ever leaves.
+- **Before the yes.** The sender saves the last answer with its organization. The supervisor collects only while that answer is `on: true` and `workLog` is on. `on: false`, a 404 or `workLog` off deletes each waiting batch. So no text from before the first yes leaves. After a no that Foreman heard, only text from after the next yes leaves. Part G names the no that it cannot hear.
 - **Organization.** The sender sends a batch only when `org` of its journal entry equals the organization of the sign-in. An entry with no `org` sends nothing.
 - **Answers.** A 200 with `on: true` ends each batch of the call. After a 400, 413 or 422, Foreman sends each batch of that call alone, and it drops one that is refused again. A 401, 403, 429, 5xx or no answer keeps the bytes. The next call waits for the longest of 60 s, `wait_s` and Retry-After. After a 200 it waits `wait_s`, and 20 s at least. A 401 of the log never counts as `revoked` for the sync.
 - **Loop.** One sender runs beside the sync, as `reportReach` does, and `--once` sends nothing.
@@ -3175,10 +3175,13 @@ A session of another CLI has no link today. Its results still come to the card, 
 - **Links first.** The mask removes links before step 3, as `scrub_text` does. Else the shared case of a link gives another result than the server.
 - **A bare token over a line break.** Foreman also takes a token of 43 characters that a line break cuts, with no secret name near it. `mask_secrets` of the server does not, so the sample is in `worklogmask.test.mjs` and not in the shared cases.
 - **The yes has a number.** `forge/worklog.json` holds the organization, a stamp of the runner token and the number of the yes. Each waiting batch names that number, and a batch of another yes is deleted.
-- **A new runner token ends the yes.** Foreman cannot see the organization of a runner token. So a running job sends no more lines after a new token.
+- **A new runner token ends the yes.** Foreman cannot see the organization of a runner token. So a running job sends no more lines after a new token. After `foreman disconnect`, the supervisor also collects nothing. A new yes deletes each batch that waits.
 - **Off is at once.** `foreman config workLog off` deletes the saved yes. So a fast off and on lets no old text leave.
 - **At most 60 batches of a job wait.** The server keeps 60 rows, so the oldest batch goes first.
 - **A batch ends a step line.** Foreman writes one batch each minute, and the first one after 15 seconds. So a group of steps can show as two lines.
+- **A no that Foreman does not hear.** An admin can turn the log off and on again while Foreman is down, or between two calls. Foreman then hears only the yes. So text from that time can leave, and text from before it that still waits.
+- **An error of the API is no `said`.** Claude Code wraps it in a line of the main session. Foreman knows it by `error`, by `is_api_error_message`, by `isApiErrorMessage` or by the model `<synthetic>`.
+- **A path with a space.** Between two equal quotes or backticks, the whole path goes. With no quotes, Foreman cannot see where the path ends. So the words after its first space can stay.
 - **A line over 256 KB is cut before it is read.** So its text does not show, and its step does not count.
 
 ### 23.6 The slices
@@ -3233,6 +3236,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. A review of SRV-5b changed the mask of a path, the error of the API and the yes after a disconnect (§23.5 G).
 - 2027-01-01. SRV-5b is built (task 7394). §23.5 holds what the build settled.
 - 2027-01-01. The audit of SRV-5b (task 7394) cleared its text: the source, the test runners, the mask, the yes, the organization, the answers and the loop (§23.5). The row of §23.6 names each file.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.

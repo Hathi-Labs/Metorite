@@ -43,6 +43,10 @@ const HOSTILE = [
   ...STREAM.map(marked),
   says('LEAK-subagent', { parent_tool_use_id: 'tool_05', agent_id: 'agent_01' }),
   (({ parent_tool_use_id: _, ...o }) => o)(says('LEAK-nokey')),
+  // Claude Code wraps an error of its API in a line of the main session. Each of its marks alone is enough.
+  says('API Error: 403 {"error":{"message":"Your organization LEAK-api has no access"}}', { error: 'authentication_failed' }),
+  says('LEAK-api-2', { is_api_error_message: true }), says('LEAK-api-3', { isApiErrorMessage: true }),
+  { ...says(''), message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: 'LEAK-synthetic' }] } },
   says(`LEAK-long ${'word '.repeat(60000)}`),
   { type: 'result', subtype: 'error', is_error: true, result: 'LEAK-error' },
 ].map((o) => JSON.stringify(o)).concat('LEAK-raw: a line that is no JSON', '"LEAK-string"');
@@ -81,7 +85,7 @@ async function bench(body) {
   let clock = Date.parse('2027-01-01T10:00:00.000Z');
   const jobs = [];
   const b = {
-    root, calls: [], ok: true, next: [],
+    root, runner: 'seat', calls: [], ok: true, next: [],
     answer: { on: true, wait_s: 60, gone: [] },
     tick: (ms) => { clock += ms; },
     /** One order job. `inJournal` changes its entry. */
@@ -91,15 +95,15 @@ async function bench(body) {
       const dir = jobDir(id);
       fs.mkdirSync(dir, { recursive: true });
       jobs.push({ startId: start, jobId: id, org, ...inJournal });
-      const c = newCollector({ dir, log: { start, org, seat }, env, folder: path.join(root, 'work'), now: () => clock, mono: () => clock });
+      const c = newCollector({ dir, log: { start, org, seat }, env, folder: path.join(root, 'work'), now: () => clock, mono: () => clock, stamp: () => b.runner });
       const claude = getAdapter('claude');
       return { id, start, dir, c, log: path.join(dir, 'worklog'), files: () => { try { return fs.readdirSync(path.join(dir, 'worklog')); } catch { return []; } },
         feed: (...lines) => { for (const l of lines) { const e = claude.parse(JSON.stringify(l)); if (e) c.take(e.said, e.steps); } },
         say: (t) => { c.take([t], undefined); clock += 61000; c.tick(); } };
     },
     /** The sender of one sign-in. Each item of `next` is one answer, or one error. */
-    sender: (org = A, seat = 'seat') => newSender({ org, seat, instance: 'a'.repeat(16), entries: () => jobs, same: () => b.ok, now: () => clock,
-      post: async (raw) => { b.calls.push({ raw, ...JSON.parse(raw) }); b.during?.(); const n = b.next.shift() ?? b.answer; if (n instanceof Error) throw n; return n; } }),
+    sender: (org = A, seat = 'seat') => { b.runner = seat; return newSender({ org, seat, instance: 'a'.repeat(16), entries: () => jobs, same: () => b.ok, now: () => clock,
+      post: async (raw) => { b.calls.push({ raw, ...JSON.parse(raw) }); b.during?.(); const n = b.next.shift() ?? b.answer; if (n instanceof Error) throw n; return n; } }); },
     last: () => b.calls.at(-1).batches,
     sent: () => b.calls.flatMap((c) => c.batches).map((x) => JSON.stringify(x)).join('\n'),
   };
@@ -185,9 +189,26 @@ unit('an entry with no organization, or of another one, sends nothing', async (b
 
 unit('a new runner token ends the yes, because it can be of another organization', async (b) => {
   const j = b.job(A, 'one'); await b.sender(A, 'one').pass(); j.say('OLD');
+  assert.equal(j.files().length, 1);
   const s = b.sender(A, 'two'); await s.pass();
   j.say('ALSO-OLD'); await s.pass();
   assert.deepEqual([b.last(), j.files().filter((n) => n.startsWith('1-'))], [[], []]);
+});
+
+unit('after a disconnect the collector writes nothing, also while the old yes is on the disk', async (b) => {
+  const j = b.job(); await b.sender().pass(); j.say('one');
+  b.runner = 'none'; // the runner token went away, and no sender runs
+  assert.ok(fs.existsSync(workLogYesFile()));
+  j.say('AFTER'); j.c.take(['AFTER'], undefined);
+  b.runner = 'seat'; j.c.end();
+  assert.deepEqual(j.files().map((n) => n.split('-')[0]), ['0']);
+});
+
+unit('a new yes deletes each batch of the yes before, also of a job of another organization', async (b) => {
+  const j = b.job(A); await b.sender(A).pass(); j.say('ONLY-A');
+  assert.equal(j.files().length, 1);
+  await b.sender(B, 'other').pass();
+  assert.deepEqual(j.files(), []);
 });
 
 unit('a sign-in that changes during a call saves no yes and deletes nothing', async (b) => {

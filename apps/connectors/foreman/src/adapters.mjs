@@ -90,16 +90,19 @@ function stepOf(name, input) {
  * The two keys of the work log, from a line that Claude Code marks as its main session: the key
  * `parent_tool_use_id` is there and it is null. A line of a sub-agent holds an id, and each other
  * line has no such key (test/fixtures/claude-stream-p.jsonl, recorded from 2.1.358).
+ * Claude Code also wraps an error of its API in such a line. That text is not of the agent, and it can
+ * name an organization, so it is no `said`.
  * A result counts as failed only when `is_error` is true. Its other words are never read.
  * @param {any} o @returns {{said?:string[],steps?:Step[]}}
  */
 function logOf(o) {
   if (o.parent_tool_use_id !== null || !Array.isArray(o.message?.content)) return {};
+  const wrapped = Boolean(o.error || o.is_api_error_message || o.isApiErrorMessage || o.message.model === '<synthetic>');
   const said = [];
   /** @type {Step[]} */
   const steps = [];
   for (const b of o.message.content) {
-    if (o.type === 'assistant' && b?.type === 'text' && typeof b.text === 'string') said.push(b.text);
+    if (o.type === 'assistant' && b?.type === 'text' && typeof b.text === 'string' && !wrapped) said.push(b.text);
     if (o.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string') steps.push({ id: b.id, ...stepOf(b.name, b.input) });
     if (o.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') steps.push({ id: b.tool_use_id, failed: b.is_error === true });
   }
