@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * The texts that `foreman server` runs on a server (SRV-1a, metorite_forge.md §23.2). Pure: it starts nothing.
+ * The texts that `foreman server` runs on a server (SRV-1a and SRV-1b, metorite_forge.md §23.2). Pure: it starts nothing.
  *
  * Each script is a FIXED text. A free word (a name, a folder, an address) is never a part of it. It goes beside the
  * script as base64url, and `dec` checks the pattern and decodes it there. So no shell reads a free word.
@@ -263,10 +263,68 @@ if [ "$K" = repo ] && [ ! -e "$HOME/code/$B" ] && [ ! -L "$HOME/code/$B" ]; then
 fi
 `;
 
-/** The steps 3, 4 and 5 that need root. After a lost connection, the old script can still run for a moment. So a new one waits for it. */
-const SETUP_ROOT = String.raw`exec 9>/run/metorite-foreman-setup.lock || die disk
+/**
+ * The repository of text 2 to 7, as the ordinary user. `P` is the folder of its one key. Git gives `core.sshCommand` to a
+ * shell, so the path of the key may hold plain characters only. `-F /dev/null`: no ssh setting of that user can offer
+ * another key, and none can turn the check of the host key off.
+ */
+const KEY_USER = String.raw`case "$HOME" in *[!A-Za-z0-9._/-]*) die homechars ;; esac
+command -v git >/dev/null && command -v ssh >/dev/null && command -v ssh-keygen >/dev/null || die nossh
+Y=$HOME/.metorite/foreman/keys
+P=$Y/$(printf %s "$X" | sha256sum | cut -c1-64)
+S="ssh -F /dev/null -i $P/key -o IdentitiesOnly=yes"
+has_key() { [ ! -L "$P" ] && [ -d "$P" ] && [ ! -L "$P/key" ] && [ -f "$P/key" ]; }
+show_key() {
+  L=$(ssh-keygen -y -P '' -f "$P/key" </dev/null 2>/dev/null | cut -d' ' -f1,2)
+  [ -n "$L" ] || die keybad
+  fact key "$L"
+}
+O=
+repo_git() { $O git -c credential.helper= -c protocol.allow=never -c protocol.ssh.allow=always "$@"; }
+`;
+
+/** One key for this address, or the one that is there. The public line comes from the private key itself, and its comment stays here. */
+const KEY_MAKE = String.raw`mkdir -p "$Y" && chmod 0700 "$Y" || die disk
+rm -rf -- "$Y"/.new-*
+if [ ! -e "$P" ] && [ ! -L "$P" ]; then
+  T=$(mktemp -d "$Y/.new-XXXXXX") || die disk
+  ssh-keygen -q -t ed25519 -N '' -C metorite-foreman -f "$T/key" </dev/null >/dev/null 2>&1 && chmod 0600 "$T/key" && sync "$T/key" || { rm -rf -- "$T"; die keymake; }
+  mv -T "$T" "$P" || die disk
+fi
+has_key && chmod 0700 "$P" && chmod 0600 "$P/key" || die keybad
+show_key
+`;
+
+/**
+ * The clone, and the proof of the right to write. The proof runs each time, so a stop after the clone does not lose it.
+ * A repository with no commit gets one for this question alone. It stays on the server, and no branch names it.
+ */
+const KEY_CLONE = String.raw`F=$HOME/code/$B
+if [ ! -e "$F" ] && [ ! -L "$F" ]; then
+  has_key || die keybad
+  echo 'Foreman clones the repository.'
+  mkdir -p "$HOME/code" || die disk
+  rm -rf -- "$HOME/code/.part-$B"
+  O='timeout 3000'
+  E=$(GIT_TERMINAL_PROMPT=0 repo_git clone --quiet -c core.sshCommand="$S -o BatchMode=yes" -- "$X" "$HOME/code/.part-$B" 2>&1 </dev/null) || {
+    rm -rf -- "$HOME/code/.part-$B"
+    printf '%s
+' "$E"
+    case "$E" in *'Host key verification failed'*) die hostkey ;; *'Permission denied'*) die keydenied ;; *) die cloneprivate ;; esac
+  }
+  mv -T "$HOME/code/.part-$B" "$F" || die disk
+fi
+place
+V=$(git -C "$F" rev-parse --quiet --verify HEAD 2>/dev/null) || V=$(git -C "$F" -c user.name=Foreman -c user.email=foreman@localhost commit-tree -m check "$(git -C "$F" hash-object -w -t tree /dev/null)" </dev/null)
+if GIT_TERMINAL_PROMPT=0 timeout 300 git -C "$F" -c core.hooksPath=/dev/null push --dry-run --quiet origin "$V:refs/heads/foreman-check-$(date +%s)-$$" </dev/null; then fact push yes; else fact push no; ! has_key || show_key; fi
+`;
+
+/** After a lost connection, the old script can still run for a moment. So a new one waits for it. */
+const LOCK = String.raw`exec 9>/run/metorite-foreman-setup.lock || die disk
 flock -w 900 9 || die busy
-waits() { [ -n "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ] || grep -Eq '^Status: .* (half-installed|unpacked|half-configured|triggers-awaited|triggers-pending)$' /var/lib/dpkg/status; }
+`;
+/** The steps 3, 4 and 5 that need root. */
+const SETUP_ROOT = String.raw`${LOCK}waits() { [ -n "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ] || grep -Eq '^Status: .* (half-installed|unpacked|half-configured|triggers-awaited|triggers-pending)$' /var/lib/dpkg/status; }
 missing
 if [ -n "$M" ]; then
   # A new server often updates itself, so an installation that still runs gets time. One that nobody finishes is not ours.
@@ -282,6 +340,7 @@ if ! find_user; then
   [ ! -e "/home/$U" ] && [ ! -L "/home/$U" ] || die homeleft
   echo 'Step 3: Foreman makes the Linux user.'
   useradd --create-home --home-dir "/home/$U" --user-group --shell /bin/bash -K HOME_MODE=0700 "$U" || die useradd
+  fact made yes
   find_user || die useradd
 fi
 check_user
@@ -339,17 +398,37 @@ const userLook = `${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}look\n`;
  * `keep`: the person got no question. A no turns it off before the folder is allowed, and a yes turns it on after. So a
  * stop between the two never leaves it on against the last answer.
  * The words of `claude` are: user, folder. The one word of `install` is the user.
+ * The words of `key` and `contact` are: user, address. Those of `clone` are the ones of `look`, with the kind `repo`.
+ * `contact` has the terminal: ssh shows the key of the git host there and asks. It is no proof, and the clone is.
+ * The words of `set` are: user, setting, value.
  */
 export function scripts() {
   const src = sources();
   const look = (/** @type {string} */ quiet) => `${head('')}${PLAIN}${SYSTEM}${quiet}${BECOME}${USER}${LOOK_ROOT}${beside(userLook)}`;
-  const typed = (/** @type {string} */ text) => `${head('')}${BECOME}${USER}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${pack(`${head('u_')}${text}`)} "$@"\n`;
+  const own = (/** @type {string} */ text) => `${head('')}${PLAIN}${BECOME}${USER}${LOCK}find_user || die useradd\ncheck_user\n${beside(`${head('u_')}${PLAIN}${text}`)}`;
+  const typed = (/** @type {string} */ text, first = '') => `${head('')}${BECOME}${USER}${first}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${pack(`${head('u_')}${text}`)} "$@"\n`;
   return Object.freeze({
     look: look(QUIET),
     /** The same look on a terminal, for a `sudo` that asks for a password. */
     lookAsk: look(''),
     setup: `${head('')}${PLAIN}${SYSTEM}${BECOME}${USER}${SETUP_ROOT}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${programs(src)}look\n`)}`,
-    allow: `${head('')}${PLAIN}${BECOME}${USER}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${String.raw`dec "$5"; Q=$D
+    key: own(`cd "$HOME" || die userhome\ndec "$1"; X=$D\n${KEY_USER}${KEY_MAKE}`),
+    contact: typed(`cd "$HOME" || exit 1\nexport LC_ALL=C\ndec "$1"; X=$D\n${KEY_USER}${String.raw`has_key || exit 0
+GIT_SSH_COMMAND="$S -o ConnectTimeout=30 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no" repo_git ls-remote -- "$X" HEAD >/dev/null 2>&1
+exit 0
+`}`, LOCK),
+    clone: `${head('')}${PLAIN}${BECOME}${USER}${LOCK}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${KEY_USER}${KEY_CLONE}look\n`)}`,
+    set: own(String.raw`cd "$HOME" || die userhome
+dec "$1"; K=$D
+dec "$2"; V=$D
+case "$K" in *[!A-Za-z]*) die word ;; esac
+A=$HOME/.local/share/metorite-foreman/app/foreman.mjs
+[ -f "$A" ] || die noprogram
+timeout 60 node "$A" config -- "$K" "$V" </dev/null >/dev/null || die set
+E=$(timeout 60 node "$A" config </dev/null) || die set
+fact setting "$(printf '%s\n' "$E" | sed -n "s/^$K //p" | head -n 1)"
+`),
+    allow: `${head('')}${PLAIN}${BECOME}${USER}${LOCK}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${String.raw`dec "$5"; Q=$D
 dec "$6"; R=$D
 dec "$7"; J=$D
 A=$HOME/.local/share/metorite-foreman/app/foreman.mjs
