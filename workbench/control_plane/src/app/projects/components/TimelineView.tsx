@@ -581,6 +581,8 @@ export function TimelineView({
    */
   const [viewport, setViewport] = useState({ left: 0, width: 0 });
   const [leftCol, setLeftCol] = useState(LEFT_COL);
+  const narrow = leftCol < LEFT_COL;
+  const widthRef = useRef(0);
   const frameRef = useRef(0);
   /** The day in the middle of the viewport — a REF, so scrolling is free. */
   const centredRef = useRef<string | null>(null);
@@ -602,7 +604,11 @@ export function TimelineView({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    // ⚠️ Only when the width changes. This effect also runs on a new range, so
+    // a read here would move the day that a zoom change must hold.
     const fit = () => {
+      if (widthRef.current === el.clientWidth) return;
+      widthRef.current = el.clientWidth;
       setLeftCol(leftColFor(el.clientWidth));
       readViewport();
     };
@@ -1138,6 +1144,7 @@ export function TimelineView({
                       : undefined
                   }
                   onOpen={milestoneView.open}
+                  narrow={narrow}
                   // The timeline has its own read, with its own cap.
                   partial={groupBy === "milestone" && truncated}
                   key={`band-${row.band.key}`}
@@ -1170,7 +1177,10 @@ export function TimelineView({
                   height: ROW_H,
                   // Indented under its band heading, so the rail reads as a
                   // hierarchy rather than a flat list with dividers in it.
-                  paddingLeft: 8 + row.depth * 14 + (grouped ? 12 : 0),
+                  // A narrow column steps less, so a deep row keeps its name.
+                  paddingLeft: narrow
+                    ? 2 + Math.min(row.depth, 3) * 5
+                    : 8 + row.depth * 14 + (grouped ? 12 : 0),
                 }}
               >
                 {row.hasKids ? (
@@ -1217,7 +1227,7 @@ export function TimelineView({
                 {/* The meta column. `shrink-0` against the title's `flex-1`,
                     so the NAME gives way first — a truncated title is still
                     recognisable, a truncated date is a lie. */}
-                {leftCol < LEFT_COL ? null : (
+                {narrow ? null : (
                 <div className="shrink-0">
                   <TaskMeta
                     chips={visibleChips(
@@ -1639,7 +1649,10 @@ function BandHeading({
   head,
   onOpen,
   partial,
+  narrow,
 }: {
+  /** The task column of a phone: a milestone shows its name only. */
+  narrow?: boolean;
   /** More tasks can load, so the count of a milestone group can be short. */
   partial?: boolean;
   head?: MilestoneHead;
@@ -1663,6 +1676,7 @@ function BandHeading({
             onToggle={onToggle}
             onOpen={onOpen}
             more={Boolean(partial)}
+            nameOnly={narrow}
           />
         </span>
       ) : (

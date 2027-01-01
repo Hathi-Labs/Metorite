@@ -109,7 +109,7 @@ describe("the Board draws no card for a milestone", () => {
 });
 
 describe("a group count while more tasks can load", () => {
-  const draw = (more: boolean) =>
+  const draw = (more: boolean, nameOnly = false) =>
     renderToStaticMarkup(
       createElement(
         MilestoneViewProvider,
@@ -119,6 +119,7 @@ describe("a group count while more tasks can load", () => {
             id: "m", title: "Handover", due_at: null, state: null, closed: false, project_id: "p1",
           } as never,
           count: 80,
+          nameOnly,
           onOpen: () => {},
         }),
       ),
@@ -132,6 +133,11 @@ describe("a group count while more tasks can load", () => {
   it("is a plain count when every task is loaded", () => {
     expect(draw(false)).not.toContain("80+");
     expect(draw(false)).toContain("80 tasks in Handover");
+  });
+
+  it("gives all the room to the name in a narrow column", () => {
+    expect(draw(false, true)).toContain("Handover");
+    expect(draw(false, true)).not.toContain("80 tasks");
   });
 });
 
