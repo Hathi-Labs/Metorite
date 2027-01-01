@@ -1352,10 +1352,11 @@ cut stream all use it.
 - It never starts beside a stream that already reads the thread.
 - It replays the WHOLE run, with no cursor. The gateway resets the stream
   for each run.
-- It redraws the reply at most once in each 100 ms (task 6032). A redraw for each
+- It redraws the reply at most once in each 50 ms (task 6032). A redraw for each
   event froze the page of a long run, so the card that waits did not show. A new
   phase of the run and each other field draw at once, because the order of the
   cards needs the phase. The pace is `paceSession` in `lib/chatStore.ts`.
+  The live loop keeps the same pace (task 7386).
   Fences: `chatStore.test.ts`, and the task 6032 tests in
   `e2e/chat-card-order.spec.ts`.
 - It replays into the message of the run. That is the message this tab saw,

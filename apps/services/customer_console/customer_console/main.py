@@ -3008,6 +3008,7 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
             reference=reference,
             expires_at=expires_at,
         )
+        _live_caller(conn, staff)
         _audit(
             conn,
             None,
@@ -3128,8 +3129,8 @@ def _admin_refusal(exc: Exception) -> HTTPException:
 def _live_caller(conn: Any, staff: StaffIdentity) -> None:
     """Read the session of the caller again, and answer **401** when it is over.
 
-    A route that makes a key calls it after the write of the credential, in the same
-    transaction. Another write calls it after its last lock.
+    A route that makes a key or an elevation window calls it after that write, in the
+    same transaction. Another write calls it after its last lock.
     The shared key has no session, so there is nothing to read.
     """
     if staff.session_id is None:
