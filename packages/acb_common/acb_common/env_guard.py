@@ -1100,7 +1100,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
+    "PATH", "HOME", "USER", "LOGNAME", "SUDO_USER", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
     "PS4", "SHELLOPTS", "CDPATH", "GLOBIGNORE", "POSIXLY_CORRECT",
     "EPOCHREALTIME",

@@ -165,6 +165,15 @@ The one reader of `AGENT_NOTICES_ORGS` is
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_OAUTH_LIMIT_ENABLED` turns it on: the request counts of `/oauth/token`
+and `/oauth/revoke` on the agent edge (EA-7a, `external_agent_access.md` §15).
+The edge counts each request by its source address, and past a limit it answers
+429 with `Retry-After`. The database part of both routes runs in one turn, and
+a busy turn answers 503. An empty or unknown value is no boolean, so the edge
+does not start. Its one reader is `acb_auth.agent_oauth.oauth_limit_enabled`. It is not a `*_ORGS` or `*_MODES`
+key, so a reload does NOT apply it. Set it in the env file of the edge, then
+restart `acb-agent-edge`. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
 (`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
 `POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.

@@ -181,8 +181,9 @@ test.describe("the chevron takes the icon's slot", () => {
     await rest(page);
     const space = row(page, "Hardware");
     const toggle = space.locator("[data-rail-toggle]");
-    expect(await opacityOf(space, "[data-rail-toggle]")).toBe(0);
-    expect(await opacityOf(space, "[data-rail-icon]")).toBe(1);
+    // The swap fades, so one read can catch it half way (red in 1 of 6 runs).
+    await expect.poll(() => opacityOf(space, "[data-rail-toggle]")).toBe(0);
+    await expect.poll(() => opacityOf(space, "[data-rail-icon]")).toBe(1);
     await expect(toggle).toHaveAttribute("aria-label", "Collapse Hardware");
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
 

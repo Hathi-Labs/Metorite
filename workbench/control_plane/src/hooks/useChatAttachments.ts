@@ -6,6 +6,7 @@
  * The chip shows its state. The rules live in `lib/chatAttachments.ts`.
  */
 import { useCallback, useEffect, useReducer, useRef } from "react";
+import { pickedFileUrl } from "@/lib/fileHeaders";
 import type { FileEntry } from "@/components/ArtifactSidebar";
 import {
   attachReducer,
@@ -75,11 +76,9 @@ export function useChatAttachments(sessionId: string) {
             : new File([named], safeFileName(named.name), { type: named.type });
         files.current.set(id, file);
         uploadSession.current.set(id, sid);
-        let previewUrl: string | undefined;
-        if (isImageName(file.name) && typeof URL !== "undefined" && URL.createObjectURL) {
-          previewUrl = URL.createObjectURL(file);
-          urls.current.set(id, previewUrl);
-        }
+        // The name says picture, and the type can still say SVG (task 7268).
+        const previewUrl = isImageName(file.name) ? pickedFileUrl(file) : undefined;
+        if (previewUrl) urls.current.set(id, previewUrl);
         return { id, name: file.name, size: file.size, state: "uploading", previewUrl };
       });
       dispatch({ type: "add", items: next });

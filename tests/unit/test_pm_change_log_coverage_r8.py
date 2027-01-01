@@ -11,7 +11,7 @@ source.
 
 **When it fails.** A new table: add the triggers, or give a reason in
 :data:`EXEMPT`. A new column: put it in ``saved`` or ``left``. A ``left`` column
-also needs a new ``pm_change_log_write`` that names it. With no database URL,
+also needs a new trigger function (:data:`WRITTEN_BY`) that names it. With no database URL,
 both cases skip, and a skip is not a pass.
 """
 from __future__ import annotations
@@ -44,9 +44,31 @@ COLUMNS: dict[str, dict[str, set[str]]] = {
                   "created_by", "created_at"},
         "left": set(),
     },
+    "pm_tasks": {
+        "saved": {
+            "id", "organization_id", "project_id", "root_project_id", "task_number",
+            "parent_task_id", "type_id", "status_id", "title", "description", "importance",
+            "leveraged", "estimate_mins", "start_date", "due_at", "completed_at", "tags",
+            "created_by", "source", "created_at", "archived_at", "custom_fields",
+            "recurrence_id", "recurrence_copy", "merged_into_task_id", "merged_at",
+            "merged_by", "origin", "check_text", "goal_task_id", "agent_reviewer",
+            "agent_review_requested_at"},
+        "left": {"updated_at", "fields_at", "recurrence_spawned_at", "check_last_run_at",
+                 "check_last_result", "check_last_evidence", "clickup_id",
+                 "clickup_snapshot", "clickup_synced_at"},
+    },
+    "pm_task_assignees": {
+        "saved": {"task_id", "assignee", "assigned_by", "assigned_at", "organization_id"},
+        "left": set(),
+    },
 }
 
-_LOG4 = "waits for LOG-4 (task 7216)"
+#: The trigger function that writes each logged table.
+WRITTEN_BY = {
+    "pm_projects": "pm_change_log_write", "pm_project_grants": "pm_change_log_write",
+    "pm_tasks": "pm_change_log_write_task", "pm_task_assignees": "pm_change_log_write_task",
+}
+
 _LOG5 = "waits for LOG-5 (task 7217)"
 _RUNS = "a record of agent runs, with its own history (§3.8a.6)"
 _CYCLE = "cycles are not in the log (§3.8a.6)"
@@ -58,7 +80,6 @@ _OPEN = "not decided in §3.8a.6: a rule or an access list, open for the owner (
 #: Each ``pm_`` table with no log trigger, and the reason.
 EXEMPT: dict[str, str] = {
     "pm_change_log": "the log itself",
-    "pm_tasks": _LOG4, "pm_task_assignees": _LOG4,
     "pm_task_statuses": _LOG5, "pm_task_types": _LOG5, "pm_custom_fields": _LOG5,
     "pm_tags": _LOG5, "pm_task_links": _LOG5, "pm_recurrences": _LOG5,
     "pm_epic_contracts": _LOG5,
@@ -96,7 +117,7 @@ EXEMPT: dict[str, str] = {
 }
 
 def test_the_lists_agree() -> None:
-    assert set(WRITERS) == set(COLUMNS)
+    assert set(WRITERS) == set(COLUMNS) == set(WRITTEN_BY)
     assert not set(COLUMNS) & set(EXEMPT), "a logged table is not exempt"
     assert all(reason.strip() for reason in EXEMPT.values())
 
@@ -127,9 +148,11 @@ def test_1_each_table_has_its_triggers_or_a_reason(catalog) -> None:
         " AND c.relname LIKE 'pm\\_%'")).scalars())
     # tgtype: 4 INSERT, 8 DELETE, 16 UPDATE. `O` is a trigger that is on.
     logged: dict[str, int] = {}
-    for table, kind in catalog.execute(text(
-            "SELECT t.tgrelid::regclass::text, t.tgtype FROM pg_trigger t"
-            " WHERE t.tgfoid = 'pm_change_log_write'::regproc AND t.tgenabled = 'O'")):
+    for table, writer, kind in catalog.execute(text(
+            "SELECT t.tgrelid::regclass::text, p.proname, t.tgtype FROM pg_trigger t"
+            " JOIN pg_proc p ON p.oid = t.tgfoid"
+            " WHERE p.proname LIKE 'pm\\_change\\_log\\_write%' AND t.tgenabled = 'O'")):
+        assert WRITTEN_BY[table] == writer
         logged[table] = logged.get(table, 0) | (kind & 28)
     # A table with only some of the three events fails here too.
     assert logged == dict.fromkeys(COLUMNS, 28)
@@ -148,7 +171,7 @@ def test_2_each_column_of_a_logged_table_is_decided(catalog, table) -> None:
     assert not lists["saved"] & lists["left"]
     assert real == lists["saved"] | lists["left"], "put the new column on one list"
     source = catalog.execute(text(
-        "SELECT prosrc FROM pg_proc WHERE oid = 'pm_change_log_write'::regproc")).scalar_one()
+        "SELECT prosrc FROM pg_proc WHERE proname = :f"), {"f": WRITTEN_BY[table]}).scalar_one()
     named = re.search(r"c_left\s+constant text\[\] := ARRAY\[([^\]]*)\]", source)
     assert named, "the trigger function names its left-out columns in c_left"
     assert real & set(re.findall(r"'(\w+)'", named.group(1))) == lists["left"]
