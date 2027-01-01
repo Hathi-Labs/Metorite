@@ -127,7 +127,9 @@ class FakeOutbox:
         sent_template = any(
             r["kind"] == "brief" and r["local_date"] == local_date and r["member"] == member
             and ((r["state"] == "sent" and r.get("regime") == "template")
-                 or r["state"] == "failed") for r in self.rows)
+                 or (r["state"] == "failed" and not (
+                     r["reason"] == "send_unsure" and r.get("regime") == "free_text")))
+            for r in self.rows)
         return sent_template and not any(r["key"] == key for r in self.rows)
 
 
@@ -457,6 +459,36 @@ class TestHoldAndCatchUp:
         world.open, world.now = True, kolkata(10)
         assert await loop.member_pass(ORG, ME) == "brief_full:sent"
         assert await loop.member_pass(ORG, ME) == "nothing"
+
+    async def test_a_slow_brief_never_sends_its_cards_as_a_second_message(
+            self, world, monkeypatch):
+        # WN-10b: the send outlives the member timeout, and the rows of its cards do too.
+        # Mutation: log them in member_pass, after the send -> red.
+        no_brief_yet(world)
+        await loop.member_pass(ORG, ME)
+        world.now = kolkata(9, 30)
+        world.cards = [approval("approvals:1", "Refund")]
+        real, done = channel.deliver, asyncio.Event()
+
+        async def slow(*a, **kw):
+            await asyncio.sleep(0.2)
+            done.set()
+            return await real(*a, **kw)
+
+        async def note(org, error):
+            return None
+
+        monkeypatch.setattr(channel, "deliver", slow)
+        monkeypatch.setattr(loop, "_note_failure", note)
+        monkeypatch.setattr(loop, "MEMBER_TIMEOUT_S", 0.05)
+        assert await loop._one(ORG, ME, None) == "timeout"
+        await asyncio.wait_for(done.wait(), 5)
+        await asyncio.sleep(0.05)
+        assert [c["kind"] for c in world.sent.calls] == ["brief"]
+        assert [v for k, v in world.outbox.log_rows.items()
+                if k[2] == "approvals:1"] == ["deferred"]
+        assert await loop.member_pass(ORG, ME) == "nothing"
+        assert len(world.sent.calls) == 1
 
     async def test_one_pass_sends_one_template_not_two(self, world, monkeypatch):
         # Review of RE-2a, P2: with both templates set, the brief template
