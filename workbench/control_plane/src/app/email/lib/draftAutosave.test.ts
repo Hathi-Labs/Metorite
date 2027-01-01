@@ -1517,7 +1517,7 @@ describe("email-send-failed-shows: a failed send shows its text", () => {
   });
 
   it("draws each send error in text-destructive, never text-red-500", () => {
-    expect(compose).toContain('<span className="text-[10px] text-destructive">{sendError}</span>');
+    expect(compose).toContain('<span role="alert" className="text-[10px] text-destructive">{sendError}</span>');
     expect(detail).toContain("{sendErr ?? saveFailure}");
     for (const [name, src] of Object.entries(COMPOSERS)) {
       expect(src, name).not.toMatch(/text-red-500">\s*\{send/);

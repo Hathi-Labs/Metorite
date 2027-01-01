@@ -901,7 +901,7 @@ export function ComposePanel({
         <div className="shrink-0 px-4 py-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
             {sendError ? (
-              <span className="text-[10px] text-destructive">{sendError}</span>
+              <span role="alert" className="text-[10px] text-destructive">{sendError}</span>
             ) : draftStatus === "saving" ? (
               <span className="text-[10px] text-muted-foreground">Saving draft…</span>
             ) : draftStatus === "saved" ? (
