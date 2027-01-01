@@ -212,6 +212,27 @@ async def test_a_pending_plan_is_taken_only_in_its_own_org_under_the_owner_role(
     assert [r[4] for r in _day_rows(db, email)] == [None, None]
 
 
+async def test_a_take_leaves_the_plan_of_the_other_org_on_the_same_day(db) -> None:
+    """Both orgs hold a plan on DAY_A. The take in org B returns and clears the
+    plan of org B only. Under the owner role only the org filter of the UPDATE
+    keeps it off the row of org A."""
+    from gateway.routes.tasks.calendar import _take_pending_plan
+
+    email = _address()
+    db.made.append(email)
+    with db.admin_engine.begin() as c:
+        for org, tag in ((db.org_a, "plan-orga"), (db.org_b, "plan-orgb")):
+            _seed_day(c, email=email, org=org, day=DAY_A, one=str(uuid.uuid4()),
+                      seed=str(uuid.uuid4()), tag=tag)
+
+    async with _as_owner(db, db.org_b), tenant_session() as s:
+        taken = await _take_pending_plan(s, email, DAY_A, "plan", datetime.now(UTC))
+
+    assert taken is not None and taken.notes == "plan-orgb"
+    assert {r[1]: r[4] for r in _day_rows(db, email)} == {
+        db.org_a: "plan-orga", db.org_b: None}
+
+
 # ── The day state: the writes ───────────────────────────────────────────────
 
 
@@ -769,6 +790,8 @@ def test_932_moves_the_key_keeps_each_row_and_runs_twice(db) -> None:
             _run(conn, _body(_REKEY))
             assert _key_of(conn) == _NEW_KEY
             assert _all_days(conn) == before
+        # The file sets its own limit, so it never waits long for the lock.
+        assert conn.execute(text("SHOW lock_timeout")).scalar() == "5s"
 
         # The second organization of one member now holds the same day.
         _add_day(conn, "a@h312c.test", o2)
