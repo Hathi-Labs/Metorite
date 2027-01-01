@@ -90,9 +90,10 @@ def test_outlook_is_an_opt_in_section_in_the_declared_order() -> None:
     # §8 R3 declares the whole order. Each slice adds its name in its place.
     # WS-27bn RA-3 adds `waiting` after `stuck` (§6.8 A, question 3), and
     # RA-4 adds `agent_runs` after `waiting`, and RA-5 adds `quality` after
-    # `agent_runs`.
+    # `agent_runs`. WS-39 EM-13a puts `milestones` first, because it holds the
+    # answer.
     declared = (
-        "finished", "throughput", "outlook", "load", "capacity", "pulse",
+        "milestones", "finished", "throughput", "outlook", "load", "capacity", "pulse",
         "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts",
         "rebalance",
     )

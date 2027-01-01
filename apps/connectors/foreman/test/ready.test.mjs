@@ -297,6 +297,17 @@ machine('a clock that went back blocks nothing for longer than the limit', (w) =
   assert.equal(w.word(), undefined);
 });
 
+machine('a clock that goes back while a job runs: its limit blocks nothing', (w) => {
+  // The job started before the new time of the clock, and it ended after it.
+  w.job('failed', { limit: 'x', ran: 60 * MIN });
+  const back = NOW - 30 * MIN;
+  w.at(back);
+  assert.equal(fullAccounts(back).size, 0);
+  assert.equal(w.word(), undefined);
+  // A small correction of the clock is no fault.
+  assert.deepEqual([...fullAccounts(NOW - MIN)], ['claude']);
+});
+
 // ---- blocked: sign_in and room ----
 
 machine('only a CLI with a status command that gave no clear answer reads `sign_in`', (w) => {

@@ -236,22 +236,22 @@ export function getSessionState(id: string): SessionStreamState {
   return _store.get(id)!;
 }
 
-// ── The pace of a replay (task 6032) ────────────────────────────────────────
+// ── The pace of a stream (tasks 6032 and 7386) ──────────────────────────────
 //
-// A page that opens a chat with a live run replays each event of the run. Each
-// event wrote the store two or three times, and each write drew the whole reply
-// again. So the time grew faster than the turn: 250 events took 6 s, and 1000
-// took 46 s. The page was frozen, and the approval card at the end of the
-// stream did not show. While a replay runs, the listeners hear a write of the
-// reply at most once in each `REPLAY_PACE_MS`. The store itself is always up to
-// date, so a render for another reason draws the newest state.
+// A stream brings a reply in thousands of events. Each event wrote the store two
+// or three times, and each write drew the whole reply again. So the time grew
+// faster than the reply. A page that opened a chat with a live run replays each
+// event: 1000 events froze it for 46 s, and the approval card at the end of the
+// stream did not show. While a loop reads a stream, the listeners hear a write
+// of the reply at most once in each `REDRAW_PACE_MS`. The store itself is always
+// up to date, so a render for another reason draws the newest state.
 //
 // Only the reply waits. A new phase of the run, and each other field, draws at
 // once. `AgentChat` reads the phase to know that the replay brings the cards. A
 // late phase let the server's list put a later card above an earlier one.
 
-/** The shortest time between two redraws of one chat while a replay runs. */
-export const REPLAY_PACE_MS = 100;
+/** The shortest time between two redraws of a reply while its stream is read. */
+export const REDRAW_PACE_MS = 50;
 
 interface Pace { holders: number; timer: ReturnType<typeof setTimeout> | null }
 const _paces = new Map<string, Pace>();
@@ -283,7 +283,7 @@ function _notifySession(id: string, prev: SessionStreamState, next: SessionStrea
   // One timer waits at a time. The next one starts at the first write after
   // the redraw, so a slow redraw never follows itself with no pause.
   if (pace.timer) return;
-  pace.timer = setTimeout(() => { pace.timer = null; _fireSession(id); }, REPLAY_PACE_MS);
+  pace.timer = setTimeout(() => { pace.timer = null; _fireSession(id); }, REDRAW_PACE_MS);
 }
 
 /**
@@ -316,7 +316,7 @@ export function setSessionState(
   const prev = getSessionState(id);
   const next = updater(prev);
   _store.set(id, next);
-  // Notify per-session subscribers. A replay paces the writes of the reply.
+  // Notify per-session subscribers. A stream paces the writes of the reply.
   _notifySession(id, prev, next);
   // Notify global subscribers when isLoading toggles.
   if (prev.isLoading !== next.isLoading) {

@@ -138,7 +138,7 @@ as paths, and starts at the selected node.
 | Group | Section | Body | Scope on the server |
 |---|---|---|---|
 | Organization | Import & export | The recent imports (`ImportHistory`), "Import from ClickUp", which opens the wizard, and "Export", marked Soon | The organization |
-| Organization | Deleted work (planned, LOG-7, D288) | The lookup of deleted shared projects and tasks (`project_management_app.md` §3.8a.10). A member who is not an admin reads one sentence that says so | The organization |
+| Organization | Deleted work (LOG-7, D288) | `DeletedWork`: the lookup of deleted shared projects and tasks (`project_management_app.md` §3.8a.10). A member who is not an admin reads one sentence that says so | The organization |
 | Space | General | `SpaceSettings`: name, icon and colour | The space |
 | Space | Statuses | `StatusManager` for the space's set, and a line on how roll-ups read it | The space's status set |
 | Space | Custom fields | `FieldManager` | The space, and org-wide rows |
