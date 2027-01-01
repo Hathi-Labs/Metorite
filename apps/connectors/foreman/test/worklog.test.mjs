@@ -12,7 +12,7 @@ import { installFake, sleep, until } from './helpers.mjs';
 import { getAdapter } from '../src/adapters.mjs';
 import { forgetRunner, runnerStamp, saveConnection, saveRunner } from '../src/connection.mjs';
 import { claimStart, journalFile } from '../src/forge.mjs';
-import { MetoriteError } from '../src/metorite.mjs';
+import { createLogger, MetoriteError } from '../src/metorite.mjs';
 import { jobDir, setSetting, workLogYesFile } from '../src/store.mjs';
 import { LOG_WIRE, newCollector, newSender, STEP_KINDS, WAITING_MAX } from '../src/worklog.mjs';
 
@@ -85,13 +85,13 @@ async function bench(body) {
     answer: { on: true, wait_s: 60, gone: [] },
     tick: (ms) => { clock += ms; },
     /** One order job. `inJournal` changes its entry. */
-    job(org = A, seat = 'seat', inJournal = {}) {
+    job(org = A, seat = 'seat', inJournal = {}, env = {}) {
       const id = crypto.randomBytes(4).toString('hex');
       const start = crypto.randomUUID();
       const dir = jobDir(id);
       fs.mkdirSync(dir, { recursive: true });
       jobs.push({ startId: start, jobId: id, org, ...inJournal });
-      const c = newCollector({ dir, log: { start, org, seat }, env: {}, folder: path.join(root, 'work'), now: () => clock, mono: () => clock });
+      const c = newCollector({ dir, log: { start, org, seat }, env, folder: path.join(root, 'work'), now: () => clock, mono: () => clock });
       const claude = getAdapter('claude');
       return { id, start, dir, c, log: path.join(dir, 'worklog'), files: () => { try { return fs.readdirSync(path.join(dir, 'worklog')); } catch { return []; } },
         feed: (...lines) => { for (const l of lines) { const e = claude.parse(JSON.stringify(l)); if (e) c.take(e.said, e.steps); } },
@@ -215,7 +215,8 @@ unit('with workLog off there is no call, each batch goes, and a fast off and on 
   j.say('on again'); await s.pass();
   assert.equal(lines(b.last())[0].said, 'on again');
   fs.writeFileSync(path.join(String(process.env.FOREMAN_HOME), 'settings.json'), '{');
-  j.say('BROKEN'); await s.pass();
+  j.say('BROKEN'); assert.deepEqual(j.files(), [], 'nothing is on the disk, also when no command turned it off');
+  await s.pass();
   assert.doesNotMatch(b.sent(), /BROKEN/);
 });
 
@@ -321,6 +322,14 @@ unit('steps of one kind are one line, files count one time, and text, kind or 60
   assert.doesNotMatch(b.sent(), /\/a|git status|LEAK/);
 });
 
+unit('the batch on the disk is masked already, with the variables and the folder of the job', async (b) => {
+  const s = b.sender(); await s.pass();
+  const j = b.job(A, 'seat', {}, { DEMO_TOKEN: 'correct-horse-battery' });
+  j.say(`I saw correct-horse-battery in ${path.join(b.root, 'work', 'src', 'a.ts')} and ${path.join(b.root, 'other', 'b.ts')} ok.`);
+  const raw = fs.readFileSync(path.join(j.log, j.files()[0]), 'utf8');
+  assert.equal(JSON.parse(raw).lines[0].said, `I saw <secret removed> in ${path.join('src', 'a.ts')} and <path removed> ok.`);
+});
+
 unit('the first batch goes soon, and not more than 60 batches wait', async (b) => {
   const s = b.sender(); await s.pass(); const j = b.job();
   j.c.take(['x'], undefined); b.tick(16000); j.c.tick(); assert.equal(j.files().length, 1);
@@ -343,9 +352,22 @@ test('source: the log reads no other output of a job, and the supervisor gives i
 
 // ---- 3. Real processes ----
 
+world('each refusal of the log has its own word, and none says that the sign-in is revoked', {}, async (f) => {
+  const log = createLogger(f.token); const body = '{"instance":"aaaaaaaaaaaaaaaa","batches":[]}';
+  const kind = async (st) => { f.set({ runnerToken: f.token, log: st }); return log.post(body).then((a) => a, (e) => [e.kind, e.retryAfterS ?? null]); };
+  assert.deepEqual(await kind({}), { on: true, wait_s: 60, gone: [] });
+  assert.deepEqual(await kind(null), ['notyet', null]);
+  assert.deepEqual(await kind({ status: 401, body: { error: 'revoked' } }), ['signin', null]);
+  assert.deepEqual(await kind({ status: 403 }), ['refused', null]);
+  for (const status of [400, 413, 422]) assert.deepEqual(await kind({ status }), ['bad_body', null]);
+  assert.deepEqual(await kind({ status: 429, retryAfter: 200 }), ['busy', 200]);
+  assert.deepEqual(await kind({ status: 503, retryAfter: 3 }), ['down', 3]);
+  assert.deepEqual(await kind({ answer: { on: 'yes' } }), ['down', null], 'an answer of another shape is no yes');
+});
+
 const order = () => ({ start_id: crypto.randomUUID(), run_id: crypto.randomUUID(), task_id: crypto.randomUUID(), project_id: PROJECT, agent: 'claude', folder: 'Work', kind: 'work' });
 /** A machine with a bound folder and a runner token. The fake claude writes what the test gives it. */
-const live = (name, body, log = {}) => world(name, { extraEnv: { FOREMAN_TEST_MACHINE: '0123456789abcdef0123456789abcdef', FOREMAN_POLITE_MS: '1500', FOREMAN_LOG_BATCH_MS: '200', FOREMAN_LOG_WAIT_MS: '200', FAKE_FORGE_MODE: 'stream' } }, async (f) => {
+const live = (name, body, log = {}) => world(name, { extraEnv: { FOREMAN_TEST_MACHINE: '0123456789abcdef0123456789abcdef', FOREMAN_POLITE_MS: '1500', FOREMAN_LOG_BATCH_MS: '200', FOREMAN_LOG_WAIT_MS: '200', FAKE_FORGE_MODE: 'stream', DEMO_TOKEN: 'LEAK-correct-horse' } }, async (f) => {
   installFake(f.bin, 'claude', 'fake-claude-forge.cjs');
   const stream = path.join(f.root, 'stream'); fs.mkdirSync(stream); f.env.FAKE_STREAM = stream;
   const runnerToken = newToken();
@@ -374,7 +396,7 @@ const live = (name, body, log = {}) => world(name, { extraEnv: { FOREMAN_TEST_MA
 });
 
 live('only what the main session said and its steps reach Metorite, also over a restart, and a tell turn adds nothing', async (f) => {
-  f.write(says('Hello from the main session.'), ...HOSTILE);
+  f.write(says('Hello from the main session.'), says('The value is LEAK-correct-horse here.'), ...HOSTILE);
   f.put('tell.jsonl', text([says('LEAK-tell, and the job folder has it')]));
   let w = f.start(['watch']);
   await f.yes();
@@ -382,7 +404,7 @@ live('only what the main session said and its steps reach Metorite, also over a 
   assert.equal(f.logs().every((c) => c.runner), true, 'the runner token sends the log');
   const j = await f.begin();
   await until(() => f.says().includes('Hello from the main session.') && f.says().some((s) => s.startsWith('**Done.**')), 30000);
-  for (const s of MAIN_SAYS) assert.ok(f.says().includes(s), s);
+  for (const s of [...MAIN_SAYS, 'The value is <secret removed> here.']) assert.ok(f.says().includes(s), s);
   // Foreman ends, and the agent goes on. The next Foreman asks first, and then sends what waited.
   w.child.kill('SIGKILL'); await w.ended;
   f.write(says('While no Foreman ran.'));

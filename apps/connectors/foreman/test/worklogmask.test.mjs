@@ -81,7 +81,7 @@ test('no hostile text makes the mask slow', { timeout: 200000 }, () => {
     '`', '```\n', '``` `', '~~~\n', '/', '/a', 'C:\\', 'C:\\a b', '\\\\a ', '\\', 'a@', 'a@b.', 'a.', 'a://', HEAD, '-----BEGIN A B C D ', '\\n', 'ya29.a.', 'eyJa.', 'password=\\"', "'", 'bearer ', '<secret removed>', 'C:/a b/', '\u{E9}', '\u{1D4B3}', ' ', '\t'];
   const r = worst(`const { maskSaid } = await import(${JSON.stringify(MODULE)});
     let most = [0, ''];
-    for (const p of ${JSON.stringify(pieces)}) for (const pre of ['', 'password="']) {
+    for (const p of ${JSON.stringify(pieces)}) for (const pre of ['', 'password="', 'C:\\\\', ${JSON.stringify(`${HEAD}\n`)}]) {
       let t = pre + p.repeat(Math.ceil(65000 / p.length)); while (Buffer.byteLength(t) > 65500) t = t.slice(0, Math.floor(t.length * 0.9));
       const a = performance.now(); maskSaid(t + '!', { env: { MY_TOKEN: 'aaaaaaaa' }, folder: 'C:\\\\work\\\\a b', home: '/home/a' });
       const ms = performance.now() - a; if (ms > most[0]) most = [ms, pre + p];
