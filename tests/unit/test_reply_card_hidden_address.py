@@ -6,16 +6,16 @@ reason, after its draft was saved.
 
 R7, each with the mutation that turns it red:
 
-* ``test_a_bad_cc_*`` - take ``_showable`` out of ``_Mail``, or the count out of
-  ``reply_to_notices``.
+* ``test_a_bad_cc_*`` - take ``_showable`` out of ``card_recipients``, or the notice out
+  of ``reply_card``.
 * ``test_a_bad_sender_or_reply_to_*`` - drop ``ANSWER_ADDRESS_REFUSED`` in ``reply_card``.
-* ``test_a_bad_address_of_the_draft_*`` - take ``_showable`` out of ``_draft_people``.
+* ``test_a_bad_address_of_the_draft_*`` - drop ``_showable(carried)`` in ``reply_card``.
+* ``test_a_follow_up_*`` - filter in ``_Mail`` or ``recipients``, and not for the card only.
 
 No test sends a mail.
 """
 from __future__ import annotations
 
-import types
 from typing import Any
 
 import pytest
@@ -25,7 +25,7 @@ from gateway.routes.email.automation import reply_card as rc
 
 from tests.unit import _held_card_fakes as F
 from tests.unit._held_card_fakes import email_tool_mode  # noqa: F401 - OA-7b: owner and pack
-from tests.unit.test_recipient_intent import ANANDA, MAIL, SAGAR, _mail, _World
+from tests.unit.test_recipient_intent import ANANDA, MAIL, MEMBER, SAGAR, _mail, _World
 
 HIDDEN = pytest.mark.parametrize(
     "ch", [chr(c) for c in (0x202E, 0x2066, 0x200B)], ids=["RLO", "LRI", "ZWSP"])
@@ -65,21 +65,34 @@ async def test_a_bad_sender_or_reply_to_is_refused_before_a_draft(
 
 
 @HIDDEN
-async def test_a_bad_address_of_the_draft_is_left_out_and_counted(
+async def test_a_follow_up_to_a_bad_to_is_refused_and_never_goes_to_the_member(
         ch: str, monkeypatch: Any) -> None:
-    w = _World(monkeypatch)
-    row = types.SimpleNamespace(cc_addresses=[{"email": _bad(ch)}, {"email": ANANDA}],
-                                bcc_addresses=[{"email": _bad(ch)}])
+    """The member wrote the mail, so the reply goes to its To, not to the sender."""
+    mail = _mail(cc=[ANANDA])
+    mail.sender, mail.to = MEMBER, [_bad(ch)]
+    w = _World(monkeypatch, mail)
+    with pytest.raises(HTTPException) as err:
+        await w.card()
+    assert err.value.detail == rc.ANSWER_ADDRESS_REFUSED and not w.drafts
+    # A path with no form keeps the address of the mail, so no fallback to the sender.
+    to, cc, notices = await rc.reply_recipients_with_notices(MAIL, MEMBER)
+    assert (to, cc, notices) == ([_bad(ch)], [], [])
 
-    async def execute(*_a: Any, **_k: Any) -> Any:
-        return types.SimpleNamespace(fetchone=lambda: row)
 
-    monkeypatch.setattr(w.db, "execute", execute)
-    w.mail.thread_id = "t-1"
-    assert await rc._draft_people(w.mail) == ([ANANDA], [])
-    assert "2 addresses" in w.mail.reply_to_notices()[-1]
+@HIDDEN
+async def test_a_bad_address_of_the_draft_is_left_out_and_counted_once(
+        ch: str, monkeypatch: Any) -> None:
+    mail = _mail(cc=[_bad(ch)])
+    mail.thread_id = "t-1"
+    w = _World(monkeypatch, mail)
+    w.db.draft = {"cc_addresses": [{"email": _bad(ch)}, {"email": ANANDA}],
+                  "bcc_addresses": [{"email": "b" + _bad(ch)}]}
+    out = await w.card()
+    assert out["recipients"]["reply_all"]["cc"] == [ANANDA]
+    assert not out["recipients"]["reply_all"].get("bcc")
+    assert out["notices"][0].startswith("2 addresses of this conversation hold ")
 
 
-def test_a_mail_with_good_addresses_says_nothing_new() -> None:
-    assert _mail(cc=[ANANDA]).reply_to_notices() == []
-    assert MAIL
+async def test_a_mail_with_good_addresses_says_nothing_new(monkeypatch: Any) -> None:
+    out = await _World(monkeypatch, _mail(cc=[ANANDA])).card()
+    assert not any("no copy" in n for n in out["notices"])
