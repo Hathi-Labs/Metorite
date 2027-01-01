@@ -131,47 +131,53 @@ export function UndoProvider({ children }: { children: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scopeRef = useRef<string | null>(null);
-  // The listener is bound once; it must not close over a stale stack.
+  // The listener is bound once; it must not close over a stale stack. Each
+  // change writes the ref FIRST, so a step that fails before the next render
+  // reads the stack that holds a new step (7535).
   const stackRef = useRef<UndoStack>(EMPTY_UNDO);
-  stackRef.current = stack;
+  const epochRef = useRef(0);
+  const write = useCallback((next: UndoStack) => {
+    stackRef.current = next;
+    setStack(next);
+  }, []);
+  const clear = useCallback(() => {
+    epochRef.current += 1;
+    write(EMPTY_UNDO);
+  }, [write]);
 
   const setScope = useCallback((next: string) => {
     if (scopeRef.current === next) return;
     scopeRef.current = next;
-    setStack(EMPTY_UNDO);
+    clear();
     setError(null);
-  }, []);
+  }, [clear]);
 
   const doRecord = useCallback((entry: UndoEntry) => {
-    setStack((current) => record(current, entry));
+    write(record(stackRef.current, entry));
     setError(null);
-  }, []);
-
-  const clear = useCallback(() => setStack(EMPTY_UNDO), []);
+  }, [write]);
 
   /**
    * Run one step, and put the stack back if it fails.
    *
    * The optimistic move is deliberate: the buttons update immediately, so a
-   * slow network does not make undo feel broken. A rejection rolls the stack
-   * back to exactly where it was, so the failed step is still the next one —
-   * pressing undo again retries rather than skipping past it silently.
+   * slow network does not make undo feel broken. A rejection puts the step back
+   * in its place, so pressing undo again retries rather than skipping past it
+   * silently. A change that came in meanwhile stays, on top of it.
    * `createUndoRunner` holds that rule and the one-at-a-time gate.
    */
   const runner = useMemo(
     () =>
       createUndoRunner({
         read: () => stackRef.current,
-        write: (next) => {
-          stackRef.current = next;
-          setStack(next);
-        },
+        write,
+        epoch: () => epochRef.current,
         busy: (on) => {
           setBusy(on);
           if (on) setError(null);
         },
       }),
-    [],
+    [write],
   );
   const fail = useCallback((err: unknown) => {
     setError(String((err as Error)?.message ?? err));

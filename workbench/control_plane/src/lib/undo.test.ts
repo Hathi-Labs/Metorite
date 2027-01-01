@@ -269,6 +269,71 @@ describe("createUndoRunner — one step at a time, the toast included", () => {
     expect(h.stack).toEqual({ past: [older], future: [newest] });
   });
 
+  const failing = (label: string) => {
+    let fail = () => {};
+    const io = () => new Promise<void>((_ok, no) => { fail = () => no(new Error("busy")); });
+    return { entry: { label, undo: io, redo: io } as UndoEntry, fail: () => fail() };
+  };
+
+  it("puts a failed Undo back under a step that came in while it ran", async () => {
+    const [older, newer] = [entry("older"), entry("newer")];
+    const slow = failing("slow");
+    const h = host(record(record(EMPTY_UNDO, older), slow.entry));
+    const run = createUndoRunner(h.host).undo();
+    h.host.write(record(h.host.read(), newer));
+    slow.fail();
+    await expect(run).rejects.toThrow("busy");
+    expect(h.stack).toEqual({ past: [older, slow.entry, newer], future: [] });
+  });
+
+  it("keeps an older step of a toast in its place, and a step that came in", async () => {
+    const [older, next, newer] = [entry("older"), entry("next"), entry("newer")];
+    const slow = failing("slow");
+    const h = host([older, slow.entry, next].reduce((s, e) => record(s, e), EMPTY_UNDO));
+    const run = createUndoRunner(h.host).undoEntry(slow.entry);
+    h.host.write(record(h.host.read(), newer));
+    slow.fail();
+    await expect(run).rejects.toThrow("busy");
+    expect(h.stack).toEqual({ past: [older, slow.entry, next, newer], future: [] });
+  });
+
+  it("drops a failed Redo when a step came in while it ran", async () => {
+    const [older, newer] = [entry("older"), entry("newer")];
+    const slow = failing("slow");
+    const h = host({ past: [older], future: [slow.entry] });
+    const run = createUndoRunner(h.host).redo();
+    h.host.write(record(h.host.read(), newer));
+    slow.fail();
+    await expect(run).rejects.toThrow("busy");
+    expect(h.stack).toEqual({ past: [older, newer], future: [] });
+  });
+
+  it("keeps the depth when a failed Undo goes back", async () => {
+    const slow = failing("slow");
+    const full = Array.from({ length: UNDO_DEPTH - 1 }, (_, i) => entry(`e${i}`));
+    const h = host({ past: [...full, slow.entry], future: [] });
+    const run = createUndoRunner(h.host).undo();
+    h.host.write(record(h.host.read(), entry("newer")));
+    slow.fail();
+    await expect(run).rejects.toThrow("busy");
+    expect(h.stack.past).toHaveLength(UNDO_DEPTH);
+    expect(h.stack.past.at(-2)).toBe(slow.entry);
+  });
+
+  for (const way of ["undo", "redo"] as const) {
+    it(`brings no step back after the host emptied the history (${way})`, async () => {
+      const slow = failing("slow");
+      const h = host(way === "undo" ? { past: [slow.entry], future: [] } : { past: [], future: [slow.entry] });
+      let epoch = 0;
+      const run = createUndoRunner({ ...h.host, epoch: () => epoch })[way]();
+      epoch += 1;
+      h.host.write(EMPTY_UNDO);
+      slow.fail();
+      await expect(run).rejects.toThrow("busy");
+      expect(h.stack).toEqual(EMPTY_UNDO);
+    });
+  }
+
   it("drops a step that was refused for good, both ways, and keeps the others", async () => {
     const older = entry("older");
     const spent = { ...entry("spent"), spent: () => true };
