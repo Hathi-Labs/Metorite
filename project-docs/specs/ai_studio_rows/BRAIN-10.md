@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
 Task: 6543
 
-Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 885. Audited at `22ad3fb656`. The flip waits for SHARE-2c-2c.
+Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 885. Audited at `22ad3fb656`. SHARE-2c-2c is merged, so the flip waits for the owner (task 7449).
 
 ## What
 
@@ -153,7 +153,7 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 ## Before the flip (owner)
 
 - The owner decides if an install must ask again when a version adds `search`, because the text goes to a vendor. The consent names no `search` now (`studio_consent.NO_REACH`).
-- The publish dialog says when a version starts to send text to a vendor. `manifestDiff.ts` does not compare `search`. When only `search` changes, it adds the general line "changes other parts of the app". When another line exists, it adds nothing. No line names the vendor.
+- **The publish dialog names it (BRAIN-10f, task 7451, 2027-01-01).** `diffSent` of `manifestDiff.ts` gives one line for each record type, with each field whose text starts or stops to go to an outside AI service. The change bar of the IDE shows the same line. No cut of the list hides a start. ⚠️ A publish from the chat, from an agent or of a prepared version takes its list from the server, and that list does not name it yet (BRAIN-10g, task 7452).
 - The owner accepts a known limit. A publish drops a formula, and its target keeps the copied values at the level `normal`. A later raise of the source does not reach that target (SHARE-2a). With `search` on that target, the values also go to the vendor.
 
 - **The word `timed_out` is repaired (BRAIN-10d, task 7288, 2026-12-30).** A slow embed that no source asked for gives `meaning: ran`, and an embed that failed still gives `failed`. The embed still stops with the answer, so the next equal search pays for it again.
