@@ -24,13 +24,13 @@ Fence: ``tests/unit/test_email_draft_send_no_session_r8.py``.
 from __future__ import annotations
 
 import asyncio
-import smtplib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import uuid4
 
 import httpx
+from email_ingestion.providers.base import ProviderMailTooLarge, ProviderTooSlow
 from fastapi import HTTPException
 from gateway.routes.email.core import _log, _tenant_session
 from sqlalchemy import text
@@ -82,19 +82,32 @@ CLAIM_SWEEP_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM email_messages m WHERE m.id = c.draft_id)")
 
 
-async def claim_draft_send(
-    db: Any, *, account_id: str, draft_id: str, provider_message_id: str,
-) -> str | None:
-    """Claim the draft on the session *db*, and give the token.
+async def read_claim(db: Any, draft_id: str) -> Any:
+    """The claim of the draft now, or None.
 
-    None means: the warning was written. The caller then lets *db* commit, and
-    answers 409 :data:`DRAFT_UNSURE_DETAIL`. A raise inside the block would
-    lose the warning, and no later press could send. *db* holds the advisory
-    lock of the draft, so two claims never read at one time."""
+    🔴 Read it BEFORE the draft row. A send that ends deletes the row and the
+    claim in one commit, and each statement here sees its own moment. In the
+    other order, a second send could read the row, then find no claim, and
+    send the same mail again."""
+    return (await db.execute(text(CLAIM_READ_SQL), {"id": draft_id})).fetchone()
+
+
+async def claim_draft_send(
+    db: Any, held: Any, *, account_id: str, draft_id: str, provider_message_id: str,
+    warn: bool = True,
+) -> str | None:
+    """Claim the draft on the session *db*, and give the token. *held* is the
+    answer of :func:`read_claim`.
+
+    None means: the member must read :data:`DRAFT_UNSURE_DETAIL`. The caller
+    then lets *db* commit, and answers that 409. A raise inside the block would
+    lose the warning, and no later press could send. With *warn* False (a job)
+    the claim stays as it is and a ``warned`` one is never taken over, because no
+    member reads the answer or presses again. *db* holds
+    the advisory lock of the draft, so two claims never run at one time."""
     await db.execute(text(CLAIM_SWEEP_SQL), {"aid": account_id})
     token = str(uuid4())
     ids = {"id": draft_id, "aid": account_id, "token": token}
-    held = (await db.execute(text(CLAIM_READ_SQL), {"id": draft_id})).fetchone()
     if held is None:
         made = (await db.execute(text(CLAIM_NEW_SQL), ids)).fetchone()
         if made is None:
@@ -103,13 +116,14 @@ async def claim_draft_send(
     age = float(held.age)
     if held.stage in ("checking", "sending") and age < CLAIM_LIVE_S:
         raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
-    if held.stage == "warned" and age < WARNED_WAIT_S:
+    if held.stage == "warned" and (age < WARNED_WAIT_S or not warn):
         raise HTTPException(status_code=409, detail=DRAFT_UNSURE_DETAIL)
     provable = (held.provider_message_id is not None
                 and held.provider_message_id == provider_message_id)
     if held.stage in ("sending", "unsure") and not provable:
-        await db.execute(text(CLAIM_STAGE_SQL), {
-            "id": draft_id, "token": str(held.token), "to": "warned", "pid": None})
+        if warn:
+            await db.execute(text(CLAIM_STAGE_SQL), {
+                "id": draft_id, "token": str(held.token), "to": "warned", "pid": None})
         _log.warning("email.draft_send_unsure", draft_id=draft_id, was=held.stage)
         return None
     taken = (await db.execute(text(CLAIM_TAKE_SQL), {
@@ -129,9 +143,10 @@ def nothing_went(exc: BaseException, provider: Any) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
         return 400 <= code < 500 and code != 408
-    if isinstance(exc, (OSError, smtplib.SMTPException)):
-        return smtp_said_no(exc) or getattr(provider, "mail_started", None) is False
-    return False
+    # No time was left, or the server refused the size of the mail.
+    if isinstance(exc, (ProviderTooSlow, ProviderMailTooLarge)) or smtp_said_no(exc):
+        return True
+    return getattr(provider, "mail_started", None) is False
 
 
 class DraftClaim:

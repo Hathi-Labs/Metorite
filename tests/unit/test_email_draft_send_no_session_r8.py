@@ -15,6 +15,7 @@ Mutations (R7). Each one turns the named tests red:
 * Let a cancel in ``sending`` delete the claim: ``cancel``.
 * Take over an ``unsure`` claim without the check of the provider id:
   ``crash_rule`` and ``new_provider_draft``.
+* Read the claim after the draft row: ``another_one_ends``.
 * Raise the 409 of the warning inside the session: ``warning_is_stored``.
 * Drop the token from ``CLAIM_STAGE_SQL``: ``lost_its_claim``.
 * Drop the claim for each fault of a send: ``fault_of_the_send``.
@@ -40,8 +41,9 @@ import pytest
 pytest.importorskip("asyncpg")
 
 import httpx
+from acb_common import member_actions
 from acb_common.db import tenant_session
-from email_ingestion.providers.base import ProviderDidNotAnswer
+from email_ingestion.providers.base import ProviderDidNotAnswer, ProviderMailTooLarge
 from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.email import core
 from gateway.routes.email.automation import draft_claim, drafting
@@ -342,6 +344,43 @@ async def test_r8_six_sends_that_start_together_send_one_mail(w) -> None:
     assert len(w.sender.mails) == 1
 
 
+@pytest.mark.parametrize("when", ["before-the-claim", "before-the-row"])
+@pytest.mark.parametrize("kind", KINDS)
+async def test_r8_a_send_that_starts_as_another_one_ends_sends_nothing(w, kind, when) -> None:
+    """The first send deletes its row and its claim in one commit, between two
+    reads of the second one. Mutation: read the claim after the row."""
+    w.be(kind)
+    _leave(w, "sending", age=1, pid=_row(w).provider_message_id)
+
+    def _ends() -> None:
+        with w.p.admin_engine.begin() as c:
+            for table, key in (("email_messages", "id"), ("email_draft_sends", "draft_id")):
+                c.execute(text(f"DELETE FROM {table} WHERE {key} = CAST(:d AS uuid)"),
+                          {"d": w.draft})
+
+    if when == "before-the-claim":
+        real = drafting.claim_draft_send
+
+        async def _claim_after(*a: Any, **kw: Any) -> Any:
+            _ends()
+            return await real(*a, **kw)
+
+        w.patch.setattr(drafting, "claim_draft_send", _claim_after)
+    else:
+        real_read = drafting.read_claim
+
+        async def _read_then(*a: Any) -> Any:
+            held = await real_read(*a)
+            _ends()
+            return held
+
+        w.patch.setattr(drafting, "read_claim", _read_then)
+    with pytest.raises(HTTPException) as err:
+        await w.go()
+    assert err.value.status_code == (409 if when == "before-the-claim" else 404)
+    assert w.sender.steps == [] and w.sender.mails == [] and _claim(w) is None
+
+
 async def test_r8_a_send_of_the_gateway_of_before_keeps_a_new_one_out(w, app_engine) -> None:  # noqa: F811
     """That one holds the advisory lock through its provider call (a deploy)."""
     with app_engine.connect() as c, c.begin():
@@ -432,6 +471,42 @@ async def test_r8_the_warning_is_stored_and_the_next_press_sends(w) -> None:
     assert len(w.sender.mails) == 1
 
 
+async def test_r8_a_job_does_not_use_up_the_warning(w) -> None:
+    """A schedule meets the claim at night. The member still reads the warning."""
+    w.be("imap")
+    _leave(w, "sending", age=200)
+    with member_actions.job_acts():
+        await _refused(w.go(), 409, UNSURE)
+    assert _claim(w).stage == "sending"
+    await _refused(w.go(), 409, UNSURE)
+    _older(w, 60)
+    with member_actions.job_acts():  # the press of the member, not of the job
+        await _refused(w.go(), 409, UNSURE)
+    assert _claim(w).stage == "warned" and w.sender.mails == []
+
+
+@pytest.mark.parametrize("held", ["checking", None])
+async def test_r8_a_claim_that_moves_after_the_read_is_not_taken(w, held) -> None:
+    """An old send wakes up, or a claim appears, between the read and the write.
+    Mutations: drop the stage from ``CLAIM_TAKE_SQL``, or the 409 of a lost insert."""
+    w.be("imap")
+    token = _leave(w, held, age=200) if held else ""
+    real = drafting.claim_draft_send
+
+    async def _moved_first(*a: Any, **kw: Any) -> Any:
+        if held:
+            h.seed(w.p, "UPDATE email_draft_sends SET stage = 'sending', stage_at = now() "
+                   "WHERE draft_id = CAST(:d AS uuid)", d=w.draft)
+        else:
+            _leave(w, "sending", age=0)
+        return await real(*a, **kw)
+
+    w.patch.setattr(drafting, "claim_draft_send", _moved_first)
+    await _refused(w.go(), 409, SENDING)
+    assert w.sender.mails == [] and _claim(w).stage == "sending"
+    assert not token or str(_claim(w).token) == token
+
+
 async def test_r8_a_save_does_not_clear_the_claim(w) -> None:
     """The composer saves and then sends, so a save is no answer to the warning."""
     w.be("imap")
@@ -450,6 +525,13 @@ async def test_r8_an_old_claim_with_no_draft_is_swept(w) -> None:
     assert await w.go() == {"sent": True}
     assert h.rows(w.p, "SELECT 1 FROM email_draft_sends WHERE draft_id = "
                   "CAST(:d AS uuid)", d=gone) == []
+
+
+async def test_r8_an_old_claim_of_a_live_draft_stays(w) -> None:
+    w.be("imap")
+    _leave(w, "sending", age=8 * 86400)
+    await _refused(w.go(), 409, UNSURE)
+    assert _claim(w).stage == "warned" and w.sender.mails == []
 
 
 # ── 4: a stop and a fault ───────────────────────────────────────────────────
@@ -497,6 +579,9 @@ NOT_SENT = {
     "429": ("gmail", lambda: _status_error(429)),
     "too-large": ("outlook", lambda: HTTPException(status_code=413, detail="large")),
     "too-slow": ("gmail", lambda: snd.ProviderTooSlow()),
+    "smtp-too-large": ("imap", lambda: ProviderMailTooLarge(1, None)),
+    "smtp-too-slow": ("imap", lambda: snd.ProviderTooSlow()),
+    "no-smtp-host": ("imap", lambda: ValueError("Missing SMTP configuration: smtp_host")),
     "smtp-no": ("imap", lambda: smtplib.SMTPDataError(554, b"no")),
     "smtp-people": ("imap", lambda: smtplib.SMTPRecipientsRefused({RAVI: (550, b"no")})),
     "smtp-not-started": ("imap", lambda: ConnectionRefusedError("no server")),
@@ -517,7 +602,7 @@ async def test_r8_the_fault_of_the_send_sets_the_claim(w, name) -> None:
     w.be(kind)
     w.sender.error = fault()
     if kind == "imap":
-        w.sender.mail_started = name != "smtp-not-started"
+        w.sender.mail_started = name not in ("smtp-not-started", "no-smtp-host")
     with pytest.raises(Exception) as err:
         await w.go()
     assert not isinstance(err.value, AssertionError)
@@ -528,6 +613,8 @@ async def test_r8_the_fault_of_the_send_sets_the_claim(w, name) -> None:
         assert await w.go() == {"sent": True}
     else:
         assert _claim(w).stage == "unsure"
+        assert _claim(w).provider_message_id == (
+            None if kind == "imap" else _row(w).provider_message_id)
 
 
 async def test_r8_an_imap_mail_that_went_with_no_answer_does_not_go_twice(w) -> None:
@@ -648,7 +735,11 @@ async def test_r8_a_refusal_leaves_no_claim(w) -> None:
                   "CAST(:d AS uuid)", d=unknown) == []
 
 
-async def test_r8_a_send_with_too_little_time_sends_nothing(w) -> None:
+@pytest.mark.parametrize("how", ["plain", "signed"])
+@pytest.mark.parametrize("kind", KINDS)
+async def test_r8_a_send_with_too_little_time_sends_nothing(w, kind, how) -> None:
+    w.be(kind)
+    w.forms = SIGNED if how == "signed" else PLAIN
     w.patch.setattr(drafting, "SEND_MAX_S", 1.0)
     began = time.monotonic()
     await _refused(w.go(), 504, snd.SEND_TOO_SLOW)

@@ -20,7 +20,11 @@ from typing import Any
 
 import httpx
 import pytest
-from email_ingestion.providers.base import ProviderDidNotAnswer
+from email_ingestion.providers.base import (
+    ProviderDidNotAnswer,
+    ProviderMailTooLarge,
+    ProviderTooSlow,
+)
 from fastapi import HTTPException
 from gateway.routes.email.automation import draft_claim, drafting, send_later
 from gateway.routes.email.transport.send import SEND_MAX_S
@@ -108,7 +112,10 @@ def _status(code: int) -> httpx.HTTPStatusError:
     (smtplib.SMTPDataError(250, b"ok"), True, False),
     (smtplib.SMTPServerDisconnected("closed"), True, False),
     (smtplib.SMTPServerDisconnected("closed"), False, True),
-    (TimeoutError(), True, False), (RuntimeError("a bug"), False, False),
+    (ProviderTooSlow(), True, True), (ProviderMailTooLarge(1, None), True, True),
+    (ValueError("Missing SMTP configuration: smtp_host"), False, True),
+    (TimeoutError(), True, False), (RuntimeError("a bug"), True, False),
+    (RuntimeError("a bug"), None, False),
 ], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else str(v))
 def test_the_proof_that_no_mail_went(exc: Exception, started: bool | None, sure: bool) -> None:
     provider = SimpleNamespace() if started is None else SimpleNamespace(mail_started=started)

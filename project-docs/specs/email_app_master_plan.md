@@ -4063,6 +4063,7 @@ uv run pytest -q -rs tests/unit/test_team_channel_email_adapter_r8.py \
 **Slice 5, as built (2027-01-01).** `POST /email/drafts/send` holds no session while a mail provider answers. It has a migration, `email_draft_sends`, and no flag. It also closes the send half of task 7266. Before, the route held one transaction through the sign-in, the live read, the signing update and the send. An advisory lock of that transaction kept a second send out, so the session could not close.
 
 - **The claim.** One row of `email_draft_sends` is one send of one draft. `draft_claim.claim_draft_send` writes it in the session of the checks. The key holds the organization, because `draft_id` comes from a request. The table has no foreign key to the mail, because the sync can delete the draft row during its send.
+- **The claim is read before the draft row.** A send that ends deletes both in one commit. In the other order, a second send could read the row and then find no claim, and the mail would go twice.
 - **The advisory lock stays.** It makes the claim step serial. It also stops a send while a gateway of before slice 5 still sends the same draft.
 - **The stage step.** `DraftClaim.start_sending` writes `sending` and the id of the provider draft, just before the provider call. A send that lost its claim finds no row with its token. It answers 409 and sends nothing.
 - **After the send.** One short session deletes the draft row and the claim, and it writes the act record. It runs before the token store, which can wait.
@@ -4084,9 +4085,12 @@ uv run pytest -q -rs tests/unit/test_team_channel_email_adapter_r8.py \
 - A fault of the send deletes the claim only when it proves that no mail went: a refusal of the gateway, a 4xx answer, or a refusal of the mail server. `draft_claim.nothing_went` holds the rule. Each other fault sets `unsure`.
 - 🔴 A cancel during the send writes nothing. The SMTP send runs in a thread, and a cancel does not stop it. So the mail can still go, and the claim stays `sending`.
 - A save does not clear a claim, because the composer saves before each send.
+- A scheduled send never uses up the warning, and it never sends after one. No member reads its answer or presses again at that time. Its row fails, and the list tells the member to check Sent.
 - No member is locked out. The longest wait is 180 seconds, and the warning costs one more press.
 
 **Known limits of slice 5, as before it.** An Outlook save can land between the checks and the send. A Discard of an IMAP draft does not stop a send that runs. All IMAP drafts of one mailbox share one row, so a draft that is saved during a send uses the row of that send.
+
+**One new limit of IMAP.** That shared row also shares its claim. A send ends with no clear answer, and the member then writes another mail in the same mailbox. That mail meets the claim of the first one. It waits for up to 180 seconds, or it needs one more press after the warning. Nothing is lost.
 
 **One limit of the first release.** Aroh runs the old and the new gateway beside each other for about one minute. The old one does not read the claim. An IMAP draft can go twice when the member presses Send in both, in that minute. Gmail and Outlook refuse the second one.
 

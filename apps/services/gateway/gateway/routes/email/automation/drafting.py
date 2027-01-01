@@ -55,6 +55,7 @@ from gateway.routes.email.automation.draft_claim import (
     DRAFT_UNSURE_DETAIL,
     DraftClaim,
     claim_draft_send,
+    read_claim,
 )
 from gateway.routes.email.automation.draft_files import (
     NO_LIMIT_RULE,
@@ -5477,6 +5478,7 @@ async def send_draft_endpoint(
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         await _lock_draft_send(db, req.draft_id)
+        held = await read_claim(db, req.draft_id)  # before the row: see there
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
             " bcc_addresses, body_text, thread_id, internet_message_id,"
@@ -5490,8 +5492,9 @@ async def send_draft_endpoint(
         # rolls it back. ``None`` wrote the warning, which must commit, so its
         # 409 waits for the end of the block.
         token = await claim_draft_send(
-            db, account_id=req.account_id, draft_id=req.draft_id,
-            provider_message_id=str(drow.provider_message_id or ""))
+            db, held, account_id=req.account_id, draft_id=req.draft_id,
+            provider_message_id=str(drow.provider_message_id or ""),
+            warn=not member_actions.in_job())
         if token is not None:
             # Task 6226: the sent-mail mark, as soon as the draft is known and
             # before the provider sign-in. It never fails, refuses or changes it.
@@ -5568,17 +5571,19 @@ async def send_draft_endpoint(
                 signature, drow.body_text or "", None, above_quote=forms.rendered,
                 spaced=spaced)
             await claim.start_sending(None)
-            await provider.send_message(
-                to=to, subject=drow.subject or "",
-                body_text=send_text, body_html=send_html,
-                cc=cc or None, bcc=bcc or None,
-                # Task 5648: an IMAP draft keeps the id of the mail it
-                # answers as its last reference. A thread key of D-EM-76
-                # is no Message-ID, so it never names the parent.
-                reply_to_message_id=(
-                    drow.thread_refs[-1] if getattr(drow, "thread_refs", None)
-                    else drow.thread_id) or None,
-                thread_id=drow.thread_id or None)
+            # The limit binds this send too, or a claim could end before it.
+            with _mail_too_large(), _sent_in_time(provider, send_by):
+                await provider.send_message(
+                    to=to, subject=drow.subject or "",
+                    body_text=send_text, body_html=send_html,
+                    cc=cc or None, bcc=bcc or None,
+                    # Task 5648: an IMAP draft keeps the id of the mail it
+                    # answers as its last reference. A thread key of D-EM-76
+                    # is no Message-ID, so it never names the parent.
+                    reply_to_message_id=(
+                        drow.thread_refs[-1] if getattr(drow, "thread_refs", None)
+                        else drow.thread_id) or None,
+                    thread_id=drow.thread_id or None)
             try:  # task 4100: the draft's own Message-ID
                 await trash_checked(provider, drow.provider_message_id,
                                     drow.internet_message_id)
