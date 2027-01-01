@@ -57,7 +57,8 @@ test('the app starts it: a tray line, an address that works one time, pause, res
     assert.ok(!('app' in a.tray()), 'a checkout never changes the app');
     a.send('open');
     await until(() => a.lines.some((l) => l.type === 'open'), 30000);
-    const { url } = a.lines.find((l) => l.type === 'open');
+    const { url, screen } = a.lines.find((l) => l.type === 'open');
+    assert.equal(screen, a.tray().screen, 'the app then leaves an open window of this screen alone');
     assert.match(url, new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?c=[A-Za-z0-9_-]+$`));
     const get = () => new Promise((r) => { http.get(url, { agent: false }, (res) => { res.resume(); r(res.statusCode); }); });
     assert.equal(await get(), 302);
@@ -178,6 +179,13 @@ stopped('a press of a person after the stop starts the screen', async ({ a, stop
   a.send('open');
   assert.match((await answer(1)).url ?? '', /\?c=/);
   assert.equal(runs(), true);
+});
+
+stopped('the app asks in the stop, and then the person presses: each one gets its own answer, in order', async ({ a, stop, answer }) => {
+  await stop();
+  a.send('start'); a.send('open');
+  assert.match((await answer(1)).error ?? 'an address', /was stopped, and an update can be at work/);
+  assert.match((await answer(2)).url ?? '', /\?c=/, 'the app counts the answers, so the error of its own question hides no press');
 });
 
 stopped('a press of a person before the stop starts no screen, also when the look before it ends later', async ({ a, stop, answer, runs }) => {

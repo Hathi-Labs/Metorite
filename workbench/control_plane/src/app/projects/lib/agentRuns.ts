@@ -141,6 +141,8 @@ export interface AgentActivity {
     withdraws?: string | null;
     /** FORGE-6b. The server wrote this prompt, and not a person. */
     system?: boolean | null;
+    /** The fixed text of Resume. A person pressed it, and nobody typed it. */
+    resume?: boolean | null;
     /** SW-24. On a `response`: the note of an agent that stops. */
     handoff?: {
       done?: string | null;

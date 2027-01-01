@@ -117,7 +117,7 @@ export const KIND_COPY: Readonly<
   stalled: {
     heading: "Stalled agent runs",
     hint:
-      "An agent stopped working, and no session came back after one nudge. Resume asks the same agent client to continue. Close the run frees the task for anyone.",
+      "An agent stopped working, and no session came back after one nudge. Resume asks an agent to continue. Close the run frees the task for anyone.",
     hue: "amber",
   },
   dangling: {
@@ -143,7 +143,7 @@ export const KIND_COPY: Readonly<
  * still come back, so the line must not invite a close of a live run.
  */
 export const STALLED_QUIET_HINT =
-  "A row that says it blocks open work has no recovery record yet, and it offers no Resume. Unless the row says its connection ended, the agent may still come back. Ask the owner of the run before you close it. On any other row, no session came back after one nudge. There, Resume asks the same agent client to continue, and Close the run frees the task.";
+  "A row that says it blocks open work has no recovery record yet, and it offers no Resume. Unless the row says its connection ended, the agent may still come back. Ask the owner of the run before you close it. On any other row, no session came back after one nudge. There, Resume asks an agent to continue, and Close the run frees the task.";
 
 /** The label of each act. One act has one label, everywhere. */
 export const ACTION_LABEL: Readonly<Record<AttentionAction, string>> = {
@@ -163,10 +163,11 @@ export const ACTION_ICON: Readonly<Record<AttentionAction, string>> = {
 
 /**
  * What each act does, for the tooltip of its button (spec §12.7). Resume
- * keeps the task with the same agent client. Close the run frees it.
+ * keeps the task held: the same agent goes on, or a new one (READY-4,
+ * `metorite_forge.md` §21.12). Close the run frees it.
  */
 export const ACTION_HINT: Readonly<Record<AttentionAction, string>> = {
-  resume: "Ask the same agent client to continue this run. The run keeps the task.",
+  resume: "Ask an agent to continue this work. An agent run keeps the task.",
   close_run: "End this run and free the task for anyone. The task moves to its lane.",
   open_blocker: "Open the task that blocks this one.",
   open_project: "Open this project. Its settings name its lead.",
@@ -175,6 +176,9 @@ export const ACTION_HINT: Readonly<Record<AttentionAction, string>> = {
 /** The line of a stalled row whose agent connection is revoked or expired. */
 export const CONNECTION_GONE =
   "The agent's connection is revoked or expired, so it cannot resume. Close the run to free the task.";
+
+/** READY-4: the line after a Resume that no computer can take now. */
+export const RESUME_ELSEWHERE = "Close the run to start on another computer.";
 
 /** What a row says when the caller may not take its act. */
 export const CANNOT_ACT =

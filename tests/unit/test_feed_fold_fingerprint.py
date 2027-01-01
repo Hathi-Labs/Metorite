@@ -71,6 +71,8 @@ NO_BUILDER = {
     "form_record": "crm_forms:lead:l-1",
     # LCJ-5: the link bell gives no feed signal. Its entity is the connection.
     "connection_attention": "integrations:link:tally-office:needs_pairing",
+    # WN-6: the invite to WhatsApp gives no feed signal. A member has one.
+    "whatsapp_invite": "whatsapp:invite",
 }
 
 

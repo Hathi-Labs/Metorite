@@ -117,7 +117,7 @@ def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None
     main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
     assert _rust().count("request_restart()") == 1
     body = main[main.index("fn renew(") : main.index("app.request_restart()")]
-    for word in ("&s.wanted, &s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
+    for word in ("s.wish.lock().unwrap().wanted()", "&s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
         assert word in body, word
     # A new version can come while a dialog is open. The end of the last dialog asks again, and a "Quit anyway" stays a quit.
     end = main[main.index("TALKS.fetch_sub(1") : main.index("fn trouble(")]
@@ -142,6 +142,18 @@ def test_only_a_press_of_a_person_says_open() -> None:
     follow = (ROOT / "apps/connectors/foreman/src/screen/follow.mjs").read_text(encoding="utf-8")
     for word in ("open", "start", "pause", "resume", "quit"):
         assert f"word === '{word}'" in follow, word
+
+
+def test_a_press_asks_the_engine_also_with_an_open_window() -> None:
+    # The screen of an open window can be gone, and only the engine can start it again (§22.4). `wish.rs` holds the rules.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    press = main[main.index("fn open(") : main.index("fn browser(")]
+    assert press.index("w.set_focus()") < press.index('say("open")')
+    assert re.findall(r"return[^;]*;", press) == ["return trouble(why);"]
+    # Each question counts, and each answer goes through the rules.
+    assert len(re.findall(r'\.asked\(s\.engine\.say\("(?:open|start)"\)\)', main)) == 3
+    for word in (".opened(screen, there)", ".failed()", ".ended();", ".give_up()"):
+        assert word in main, word
 
 
 def test_a_new_window_never_asks() -> None:

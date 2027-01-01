@@ -366,7 +366,7 @@ class TestOneRegistry:
         # `email_notify`, after `email_followups`.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
                                         "studio_connections", "mcp_health", "whatsapp_numbers",
-                                        "own_mailboxes", "own_calendars",
+                                        "whatsapp_invite", "own_mailboxes", "own_calendars",
                                         "studio", "studio_timers",
                                         "crm_forms", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
@@ -385,7 +385,7 @@ class TestOneRegistry:
     def test_the_needs_subset_is_todays_five_in_todays_order(self):
         assert list(shell.PROVIDERS) == ["tasks", "projects", "email", "integrations",
                                          "studio_connections", "mcp_health", "whatsapp_numbers",
-                                         "own_mailboxes", "own_calendars",
+                                         "whatsapp_invite", "own_mailboxes", "own_calendars",
                                          "studio", "studio_timers",
                                          "crm_forms", "providers", "reminders",
                                          "approvals"]
@@ -424,7 +424,7 @@ class TestOneRegistry:
         ]
         assert set(today["sources"]) == {"tasks", "projects", "email", "integrations",
                                          "studio_connections", "mcp_health", "whatsapp_numbers",
-                                         "own_mailboxes", "own_calendars",
+                                         "whatsapp_invite", "own_mailboxes", "own_calendars",
                                          "studio", "studio_timers",
                                          "crm_forms", "providers", "reminders",
                                          "approvals"}
@@ -464,7 +464,7 @@ class TestOneRegistry:
         assert {i["kind"] for i in alone["items"]} <= NEEDS_KINDS
         assert set(alone["sources"]) == {"tasks", "projects", "email", "integrations",
                                          "studio_connections", "mcp_health", "whatsapp_numbers",
-                                         "own_mailboxes", "own_calendars",
+                                         "whatsapp_invite", "own_mailboxes", "own_calendars",
                                          "studio", "studio_timers",
                                          "crm_forms", "providers", "reminders",
                                          "approvals"}
@@ -626,6 +626,7 @@ class TestTheCardShape:
         assert answer["sources"] == {"tasks": "ok", "projects": "ok", "email": "ok",
                                      "integrations": "absent", "studio_connections": "absent",
                                      "mcp_health": "absent", "whatsapp_numbers": "absent",
+                                     "whatsapp_invite": "absent",
                                      "own_mailboxes": "absent", "own_calendars": "absent",
                                      "reminders": "absent", "studio": "absent", "providers": "absent",
                                      "studio_timers": "absent", "crm_forms": "absent",
@@ -1167,10 +1168,12 @@ class TestTheBudgets:
         assert answer["sources"]["mcp_health"] == "absent"
         # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
         assert answer["sources"]["whatsapp_numbers"] == "absent"
+        # WN-6: `whatsapp_invite` is absent while WHATSAPP_TEAM_INVITE_ORGS is off.
+        assert answer["sources"]["whatsapp_invite"] == "absent"
         assert answer["sources"]["crm_forms"] == "absent"
         absent = ("reminders", "studio", "providers", "integrations", "studio_timers",
                   "studio_connections", "mcp_health", "whatsapp_numbers", "own_mailboxes", "own_calendars",
-                  "crm_forms")
+                  "whatsapp_invite", "crm_forms")
         assert answer["needs"]["sources"] == {
             k: "absent" if k in absent else "ok" for k in shell.PROVIDERS}
         assert answer["needs"] == run_needs(user)
@@ -1215,6 +1218,7 @@ class TestTheBudgets:
         assert answer["sources"].pop("studio_connections") == "absent"
         assert answer["sources"].pop("mcp_health") == "absent"
         assert answer["sources"].pop("whatsapp_numbers") == "absent"
+        assert answer["sources"].pop("whatsapp_invite") == "absent"
         # OB-16a: the own-account sources are absent while OWN_RECONNECT_ORGS is off.
         assert answer["sources"].pop("own_mailboxes") == "absent"
         assert answer["sources"].pop("own_calendars") == "absent"
@@ -1309,7 +1313,7 @@ def with_source_apps(old_text: str) -> str:
             # CRM-FORMS S8: `crm_forms` is a needs source of the CRM app.
             apps = {"reminders": "calendar", "studio_timers": "studio",
                     "studio_connections": "integrations", "mcp_health": "integrations",
-                    "whatsapp_numbers": "integrations",
+                    "whatsapp_numbers": "integrations", "whatsapp_invite": "integrations",
                     "own_mailboxes": "email", "own_calendars": "calendar",
                     "crm_forms": "crm"}
             out["source_apps"] = {source: apps.get(source, source) for source in value}
@@ -1714,7 +1718,7 @@ class TestTheFeedOnlyGather:
         answer = run_feed(member(*FULL))
         assert list(answer["sources"]) == [
             "tasks", "projects", "email", "integrations", "studio_connections", "mcp_health",
-            "whatsapp_numbers", "own_mailboxes", "own_calendars", "studio",
+            "whatsapp_numbers", "whatsapp_invite", "own_mailboxes", "own_calendars", "studio",
             "studio_timers", "crm_forms", "providers",
             "reminders", "approvals", "calendar", "late", "early"]
 

@@ -480,15 +480,22 @@ each('G1 an install stops a screen that runs, and starts the new one after the p
   const stopScreen = async () => { order.push(['stop', fs.existsSync(at)]); return true; };
   const startScreen = (/** @type {string} */ main) => { order.push(['start', main === path.join(at, 'foreman.mjs') && fs.existsSync(main), fs.readFileSync(path.join(at, 'command.txt'), 'utf8').trim()]); };
   const r = await install({ ...o, stopScreen, startScreen, from: program(root) });
-  assert.deepEqual(order, [['stop', false], ['start', true, r.command]]);
+  assert.deepEqual(order, [['stop', false], ['stop', true], ['start', true, r.command]], 'a press during the copy starts the old program, so the screen stops again');
   assert.match(r.command, /foreman/);
   order.length = 0;
   await assert.rejects(install({ ...o, stopScreen, startScreen, from: path.join(root, 'nothing') }));
-  assert.deepEqual(order.map((x) => x[0]), ['stop', 'start'], 'a failure brings the old screen back');
+  assert.deepEqual(order.map((x) => x[0]), ['stop', 'stop', 'start'], 'a failure brings the old screen back');
   order.length = 0;
   await install({ ...o, stopScreen: async () => false, startScreen, from: program(root) });
   assert.deepEqual(order, [], 'with no screen before, none starts');
   assert.doesNotMatch(m.said.join('\n'), /could not stop/);
+  for (const first of [false, null]) {
+    const answers = [first, true]; order.length = 0;
+    await install({ ...o, stopScreen: async () => /** @type {any} */ (answers.shift()), startScreen, from: program(root) });
+    assert.deepEqual(order.map((x) => x[0]), ['start'], 'the second stop ended an old screen');
+    assert.doesNotMatch(m.said.join('\n'), /could not stop/);
+  }
+  order.length = 0;
   await install({ ...o, stopScreen: async () => null, startScreen, from: program(root) });
   assert.deepEqual(order, [], 'the old screen still has the port');
   assert.match(m.said.at(-1), /The Foreman screen gives no answer/, 'the last words, so the person sees it');
