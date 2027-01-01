@@ -2590,6 +2590,14 @@ Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
 message, so a reload applies at once. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`REACH_CARD_PUSH_ORGS` gives the interrupt cards of each listed org a web push
+(`proactive_reach.md` §19.1, NDG-5, task 7007). `*` lists every org, and the
+default is empty. Its one reader is `gateway.reach.flags.card_push_allowed`. The
+loop of `reach/card_push.py` asks it on each tick, and the send asks it again. So
+a reload applies at once, and a row that waits after a flip back sends nothing.
+The first pass of a member after the flip sends nothing. The flip stays
+OWNER-GATE (`enforcement-flip`), for each org.
+
 `REACH_PAUSE_ORGS` lets a member of each listed org pause the nudges
 (`proactive_reach.md` §19.4, NDG-6, task 7008). The pause holds each push and
 each WhatsApp message that Reach decides to send, for 24 hours at most. The

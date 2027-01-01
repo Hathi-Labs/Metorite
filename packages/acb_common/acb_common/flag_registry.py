@@ -3369,6 +3369,15 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_reach_pause_r8.py.
     reach_pause_orgs: str = ""
 
+    # NDG-5 (task 7007): REACH_CARD_PUSH_ORGS lists the org ids whose interrupt
+    # cards of My Day send a web push. `*` opens every org. Empty opens none, the
+    # default. WEB_PUSH_ENABLED and CALENDAR_REMINDERS must be on too. It reaches a
+    # real person, so a flip in production is the owner's, for each org. Reader:
+    # `gateway.reach.flags.card_push_allowed`. A SIGHUP reload applies a change.
+    # Spec: proactive_reach.md section 19.1. Fence:
+    # tests/unit/test_reach_card_push_r8.py.
+    reach_card_push_orgs: str = ""
+
     # WN-2 (task 7153): REACH_SETTINGS_ORGS lists the org ids whose members can
     # change the Reach settings: the channel of each group, the limit, quiet
     # hours, the brief and "hide details". It also turns on the rule that a card
@@ -4696,6 +4705,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     public_door_orgs
     push_interrupts_orgs
     reach_link_orgs
+    reach_card_push_orgs
     reach_pause_orgs
     reach_settings_orgs
     salesforce_mirror_orgs

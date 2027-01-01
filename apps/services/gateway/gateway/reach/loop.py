@@ -494,14 +494,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
 
     did: list[str] = []
     logged = await outbox.logged_pairs(org, member)
-    # WhatsApp only: a reminder never interrupts there, whatever its class
-    # (D114.7, RM-9 lifts it).
-    cards = exceptions.with_notify(plan.on_whatsapp(snap.cards),
-                                   await block_notify(org, member))
-    candidates = plan.interrupt_candidates(cards, logged, snap.now,
-                                           rules=brief_flags.exceptions(org),
-                                           muted=await muted_rules(org, member),
-                                           lowered=snap.lowered)
+    candidates = await interrupt_cards(org, member, snap, logged)
 
     if not yes:
         return await _no_consent_step(org, member, snap, reach, candidates, stopped, mine)
@@ -570,6 +563,21 @@ async def _no_consent_step(org: str, member: str, snap: Snapshot,
         _log.info("reach.no_consent", items=len(closed))
     await _message_step(org, member, snap, reach, [], own, did, mine)
     return ",".join(did)
+
+
+async def interrupt_cards(org: str, member: str, snap: Snapshot,
+                          logged: set[plan.Pair]) -> list[dict[str, Any]]:
+    """The cards of *snap* that may interrupt, without the pairs of *logged*. The
+    WhatsApp pass and the web push (``card_push.py``) both call it.
+
+    A reminder is never one, whatever its class (D114.7, RM-9 lifts it on
+    WhatsApp). On web push it has a path of its own."""
+    cards = exceptions.with_notify(plan.on_whatsapp(snap.cards),
+                                   await block_notify(org, member))
+    return plan.interrupt_candidates(cards, logged, snap.now,
+                                     rules=brief_flags.exceptions(org),
+                                     muted=await muted_rules(org, member),
+                                     lowered=snap.lowered)
 
 
 async def muted_rules(org: str, member: str) -> frozenset[str]:

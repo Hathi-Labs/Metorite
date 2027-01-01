@@ -398,6 +398,7 @@ _READERS = {
     "PROJECTS_PLAN_VIEW_ORGS": ("gateway.routes.projects.flags", "plan_view_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "REACH_CARD_PUSH_ORGS": ("gateway.reach.flags", "card_push_allowed"),
     "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
     "REACH_PAUSE_ORGS": ("gateway.reach.flags", "pause_allowed"),
     "REACH_SETTINGS_ORGS": ("gateway.reach.flags", "settings_allowed"),

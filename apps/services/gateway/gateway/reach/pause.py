@@ -128,10 +128,12 @@ async def paused(org: str, member: str, now: datetime) -> bool:
 
 def holds(kind: str, key: str) -> bool:
     """True when a pause holds the push row of *kind* and *key*. The member
-    asked for a reminder and for a "Notify me" push, so those go."""
+    asked for a reminder, for a "Notify me" push and for the alert before each
+    block, so those go."""
+    from gateway.reach.card_push import is_ask
     from gateway.reach.mail_push import is_mail
 
-    if is_mail(key):
+    if is_mail(key) or is_ask(key):
         return False
     return kind == push_message.INTERRUPT or kind in push_message.SUMMARIES
 
@@ -177,7 +179,8 @@ def _items(row: outbox.PushRow) -> int:
     pause held is the count in its key."""
     if is_batch(row.key):
         return _count(row.key) or 0
-    return int(row.kind == push_message.INTERRUPT)
+    # A card row that an earlier claim joined holds several items (NDG-5).
+    return max(1, len(row.signal_ids)) if row.kind == push_message.INTERRUPT else 0
 
 
 def _count(key: str) -> int | None:
@@ -186,7 +189,8 @@ def _count(key: str) -> int | None:
     return int(parts[1]) if len(parts) == 3 and parts[1].isdigit() else None
 
 
-async def _waits(db: Any, row: outbox.PushRow, now: datetime) -> bool:
+async def _waits(db: Any, row: outbox.PushRow, now: datetime,
+                 cards: dict[str, Any] | None = None) -> bool:
     """True when the item of *row* still waits for the member. A read that fails
     runs in a savepoint, so it stops only itself: an interrupt then counts, and a
     summary does not."""
@@ -194,15 +198,17 @@ async def _waits(db: Any, row: outbox.PushRow, now: datetime) -> bool:
 
     try:
         async with db.begin_nested():
-            return (await push_channel.read_item(db, row, now)).skip is None
+            return (await push_channel.read_item(db, row, now, cards)).skip is None
     except Exception as exc:
         _log.warning("reach.pause.read_failed", kind=row.kind, error=type(exc).__name__)
         return row.kind == push_message.INTERRUPT
 
 
-async def end_batch(org: str, outbox_id: str, now: datetime) -> str | None:
+async def end_batch(org: str, outbox_id: str, now: datetime,
+                    cards: dict[str, Any] | None = None) -> str | None:
     """Turn the held rows of the member of *outbox_id* into ONE planned push.
-    Answers its id, or None when there is nothing to send.
+    Answers its id, or None when there is nothing to send. *cards* is the feed of
+    the member now, for the card rows (``card_push.look``).
 
     One transaction under the lock of the member. A second worker then finds
     no held row. One item whose read fails never stops the others
@@ -218,7 +224,7 @@ async def end_batch(org: str, outbox_id: str, now: datetime) -> str | None:
             return None
         rows = await outbox.held_pushes(db, member)
         ttl = push_message.ttl_of(push_message.INTERRUPT)
-        live = [r for r in rows if r.age_s <= ttl and await _waits(db, r, now)]
+        live = [r for r in rows if r.age_s <= ttl and await _waits(db, r, now, cards)]
         await outbox.close_held(db, [r.id for r in rows])
         if not live:
             return None
