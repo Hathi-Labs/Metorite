@@ -34,7 +34,9 @@ export const ADMIN_COPY = {
   dayWords: (n: number) => (n === 1 ? "1 day" : `${n} days`),
   off: "Off stops new lines and hides the log. Old lines are still deleted after their days. On again shows the lines that are left.",
   loadFailed: "The work log setting did not load.",
-  saveFailed: "The work log setting was not saved.",
+  saveFailed: "The work log setting was not saved. Try again.",
+  saving: "Saving\u2026",
+  saved: "Saved.",
   tryAgain: "Try again",
 } as const;
 

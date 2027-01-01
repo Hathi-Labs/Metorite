@@ -72,7 +72,7 @@ export function AgentWorkLog({ rows, failed, onRetry }: { rows: readonly WorkLog
           icon={all ? "ChevronUp" : "ChevronDown"}
           aria-expanded={all}
           onClick={() => setAll((v) => !v)}
-          className="text-[11px]"
+          className="text-xs"
         >
           {all ? WORK_LOG_COPY.showLess : WORK_LOG_COPY.showAll(lines)}
         </Button>

@@ -33,6 +33,14 @@ describe("the switch", () => {
     expect(off).not.toContain('role="alert"');
   });
 
+  it("shows the result of a save", () => {
+    const view = (over: { saving: boolean; saved?: boolean }) =>
+      renderToStaticMarkup(createElement(WorkLogView, { setting: ON, refused: null, onChange: () => undefined, ...over }));
+    expect(view({ saving: true })).toContain("Saving\u2026");
+    expect(view({ saving: false, saved: true })).toContain("Saved.");
+    expect(view({ saving: false })).not.toContain("Sav");
+  });
+
   it("shows why the log cannot run, and the words of a refused press", () => {
     expect(draw({ ...ON, on: false, works: false, why: NO_DELETE })).toContain(NO_DELETE);
     expect(draw({ ...ON, works: false, why: NO_DELETE })).toContain(NO_DELETE);
@@ -71,6 +79,6 @@ describe("the reads and the write", () => {
     vi.stubGlobal("fetch", async () => {
       throw new Error("down");
     });
-    expect(await saveWorkLogSetting(false, 30)).toEqual({ ok: false, why: "The work log setting was not saved." });
+    expect(await saveWorkLogSetting(false, 30)).toEqual({ ok: false, why: "The work log setting was not saved. Try again." });
   });
 });

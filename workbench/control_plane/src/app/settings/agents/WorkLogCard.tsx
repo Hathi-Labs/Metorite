@@ -34,10 +34,12 @@ export interface WorkLogViewProps {
   saving: boolean;
   /** The words of a refused save. */
   refused: string | null;
+  /** The last save went through. */
+  saved?: boolean;
   onChange: (on: boolean, days: number) => void;
 }
 
-export function WorkLogView({ setting, saving, refused, onChange }: WorkLogViewProps) {
+export function WorkLogView({ setting, saving, refused, saved = false, onChange }: WorkLogViewProps) {
   // One line for one problem: the refusal of the last press, or why it cannot run.
   const problem = refused ?? (setting.works ? null : setting.why);
   return (
@@ -59,6 +61,9 @@ export function WorkLogView({ setting, saving, refused, onChange }: WorkLogViewP
               disabled={saving}
             />
           </div>
+          <span role="status" className="text-xs text-muted-foreground" data-work-log-save="">
+            {saving ? ADMIN_COPY.saving : saved ? ADMIN_COPY.saved : ""}
+          </span>
         </div>
         {problem ? (
           <p role="alert" className="text-xs text-destructive" data-work-log-problem="">
@@ -78,14 +83,17 @@ export default function WorkLogCard() {
   const read = useCachedResource(WORK_LOG_KEY, readWorkLogSetting);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
 
   async function change(on: boolean, days: number) {
     if (saving) return;
     setSaving(true);
     setRefused(null);
+    setDone(false);
     const saved = await saveWorkLogSetting(on, days);
     if (saved.ok) put<WorkLogRead>(WORK_LOG_KEY, { kind: "ok", setting: saved.setting });
     else setRefused(saved.why);
+    setDone(saved.ok);
     setSaving(false);
   }
 
@@ -105,6 +113,7 @@ export default function WorkLogCard() {
       setting={read.data.setting}
       saving={saving}
       refused={refused}
+      saved={done}
       onChange={(on, days) => void change(on, days)}
     />
   );

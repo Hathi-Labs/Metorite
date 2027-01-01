@@ -2967,7 +2967,7 @@ Two limits that we accept. In each one, the person runs the install command agai
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-1a, SRV-5a and SRV-5d are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-1a, SRV-5d and SRV-5a (PR 5538) are built and not merged.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -3133,7 +3133,6 @@ A session of another CLI has no link today. Its results still come to the card, 
 **What the build of SRV-5d settled.**
 - **"This coding tool sends no steps." is not on the card yet.** The read of a run and of its log names no coding tool. The read must give the tool of the start order first.
 - **A gap** is a jump in `seq` between two batches of one order. The first batch shows no gap, because the server deletes and hides old batches.
-- **The switch** is the last card of Settings, Rules for AI agents.
 
 ### 23.6 The slices
 

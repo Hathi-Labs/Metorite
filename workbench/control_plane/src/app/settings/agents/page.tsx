@@ -333,14 +333,15 @@ export default function AgentsSettingsPage() {
             </>
           )}
 
-          <WorkLogCard />
-
           <p className="text-xs text-muted-foreground">
             No AI agent connected yet?{" "}
             <Link href="/integrations?view=agents" className="text-primary hover:underline">
               Connect your AI agents
             </Link>
           </p>
+
+          {/* Last, so its late arrival moves nothing (DESIGN_SYSTEM.md M1). */}
+          <WorkLogCard />
         </div>
       </div>
     </div>
