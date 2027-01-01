@@ -514,6 +514,46 @@ def test_r4_the_routes_key_the_caps_by_the_authenticated_caller() -> None:
     assert "org=current_tenant()" in ws
 
 
+def test_a_held_turn_keeps_the_caps_and_lets_go(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CRX 10g-3: ``render_turn`` holds the member, the organization and the slot from the
+    first line of its block, before any layout. A fault in the block frees all three."""
+    monkeypatch.setattr(pdf_render, "ORG_WAIT_S", 0.2)
+
+    async def status(member: str, org: str) -> int:
+        try:
+            await render_pdf("html", "<p>x</p>", member=member, org=org)
+        except PdfRenderError as exc:
+            return exc.status
+        return 200
+
+    async def scenario() -> list[int]:
+        out = []
+        async with pdf_render.render_turn(member="Asha@x.test", org="org-1") as lay_out:
+            out += [await status("asha@x.test", "org-2"), await status("ravi@x.test", "org-1")]
+            with pytest.raises(PdfRenderError) as err:
+                await lay_out("docx", "x")
+            out.append(err.value.status)
+            assert (await lay_out("html", "<p>x</p>")).startswith(b"%PDF")
+        with pytest.raises(RuntimeError):
+            async with pdf_render.render_turn(member="asha@x.test", org="org-1"):
+                raise RuntimeError
+        return [*out, await status("asha@x.test", "org-1")]
+
+    assert asyncio.run(scenario()) == [429, 429, 415, 200]
+    assert not pdf_render._members_rendering and not pdf_render._orgs_rendering
+
+
+def test_a_quote_takes_its_turn_before_its_session() -> None:
+    """A wait for the renderer with a session open empties the pool of the gateway."""
+    import inspect
+
+    from gateway.routes.crm import quotes
+
+    source = inspect.getsource(quotes.quote_pdf)
+    assert "render_turn(member=actor(user), org=_org())" in source
+    assert source.index("render_turn(") < source.index("_tenant_session()")
+
+
 # ── Fix round 5 ─────────────────────────────────────────────────────────────
 
 

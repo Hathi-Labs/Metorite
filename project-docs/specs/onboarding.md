@@ -94,7 +94,7 @@ it:
 |---|---|---|---|
 | `invite_team` | Invite your team | Addresses on the card, then Send (OB-1c) | The org has a member other than the founder, invited or active |
 | `connect_email` | Connect your email | Opens the email connect flow (`email/components/ConnectChoices.tsx`) | The member has one row or more in `email_accounts` |
-| `first_project` | Start your first project | Opens the new project form. A second link opens the file import (`specs/project_import.md`) | The org has one `pm_projects` row or more with `personal_owner` null |
+| `first_project` | Make your first space (task 7399) | Opens the row for a new space. The step is open only while the org has no project, so the first row is a space. A second link opens the file import (`specs/project_import.md`) | The org has one `pm_projects` row or more with `personal_owner` null |
 | `ask_assistant` | Ask the assistant something | Opens the assistant with three example asks | The member asked one question in a chat: typed, edited, or a tapped example (task 7135) |
 
 Under "More steps", for an admin:
@@ -103,7 +103,7 @@ Under "More steps", for an admin:
 |---|---|---|
 | `org_profile` | Add your logo and company details | The org settings row has a logo (`234_org_settings_per_org.sql`) |
 | `phone_push` | Get notifications on your phone | The member has a `push_subscriptions` row. It shows only where web push is on |
-| `know_me` | Tell the assistant how you work (PZ-27) | `assistant_profile.interview.started_at` is set |
+| `know_me` | Tell the assistant how you work (PZ-27) | `assistant_profile.interview.started_at` is set. It shows only where the assistant profile is on for the org (task 7399) |
 | `connect_calendar` | Connect your calendar | Waits on CE-10 (`calendar_events_reminders.md`). Hidden until then |
 
 ## 5. The invited member's path
