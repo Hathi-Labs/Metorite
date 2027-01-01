@@ -1,6 +1,8 @@
-"""WS-STU SHARE-3a-3b (task 6701): ``studio_app_people`` over the real routes, on a real database (R8).
+"""WS-STU: ``studio_app_people`` over the real routes, on a real database (R8).
 
-Spec: ``project-docs/specs/ai_studio_rows/SHARE-3a-3.md``. The hermetic twin is
+Two slices. SHARE-3a-3b (task 6701) shares an app and takes a share back, by
+``project-docs/specs/ai_studio_rows/SHARE-3a-3.md``. SHARE-1c-3b (task 6698) reads, gives and takes
+the roles of an app, by ``project-docs/specs/ai_studio_rows/SHARE-1c-3b.md``. The hermetic twin is
 ``test_studio_people_tool.py``. The world is that of ``test_studio_package_audience_r8.py``: two orgs
 on a phase-4 promoted scratch database, and the app role, so FORCE RLS binds each statement. The
 REAL tool calls the REAL router over ``httpx.ASGITransport``. Only the card is a stand-in, and it
@@ -16,10 +18,14 @@ records what a person sees. Without the database each test SKIPS, and a skip is 
 * ``_ppl_pages``: the first page alone. ``test_r8_case_12_each_page``.
 * ``packages.share_package``, ``check_share`` and ``unshare_package``: no ``_acting_agent``.
   ``test_r8_case_9``.
+* SHARE-1c-3b, ``_rol_change``: no second check. ``test_r8_a_change_behind_a_role_card_saves_nothing``.
+* ``_rol_save``: no ``based_on``. ``test_r8_two_approved_cards_of_one_map_write_once``.
+* SHARE-1c-3b: each other test of a role names its own mutation in its docstring.
 * ``share_check._roles``: ``can_delete`` as ``can_save``. ``test_r8_the_card_names_the_roles``.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -36,16 +42,18 @@ from acb_auth import AgentScope, UserContext, UserRole, build_access, get_curren
 from acb_auth.roles import SandboxScope
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from acb_common.studio_access import EDITOR
+from acb_common.studio_access import EDITOR, Viewer
 from acb_skills import ask_tools, egress
 from acb_skills import studio_tools as st
 from fastapi import FastAPI, Request
 from gateway.package_host import resolve, share_check
+from gateway.routes.studio import invoke
 from gateway.routes.studio import router as studio_router
-from gateway.studio import packages_store
+from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 
 from tests.unit import test_studio_package_audience_r8 as aud
+from tests.unit import test_studio_package_viewer_r8 as vr
 from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_studio_package_audience_r8 import (  # noqa: F401
     _DB_GATE,
@@ -68,6 +76,7 @@ from tests.unit.test_studio_package_audience_r8 import (  # noqa: F401
     promoted,
     world,
 )
+from tests.unit.test_studio_role_check_r8 import _manifest as role_manifest
 from tests.unit.test_studio_share_check_r8 import (
     PUBLISHER,
     UNKNOWN,
@@ -695,3 +704,411 @@ def test_r8_the_list_names_the_teams_and_the_people(chat) -> None:
         {"name": "Gus Guest", "address": GUS, "can_use": False, "why_not": "this person has no AI Studio"}]
     assert (out["people_with_a_share"], out["people_with_a_share_who_can_use_it"], out["people_without_access"]) == (2, 1, 1)
     assert SUE not in json.dumps(out)
+
+
+# ── The roles: give and take (SHARE-1c-3b) ─────────────────────────────────
+
+CHECK, SAVE, READ = (("POST", "install/roles/check"), ("PUT", "install/roles"), ("GET", "install/roles?scope=private"))
+
+
+@pytest.fixture
+def roles(chat, monkeypatch):
+    """The chat with an app of two roles: ``rep`` writes own visits, and ``lead`` reads the cost."""
+    w = chat.w
+    settings = get_settings()
+    for name, value in (("studio_app_roles_orgs", w.a), ("studio_field_sensitivity_orgs", w.a),
+                        ("studio_direct_key", vr.DIRECT_KEY)):
+        monkeypatch.setattr(settings, name, value)
+
+    async def event(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(invoke, "emit_record_event", event)
+
+    async def make() -> None:
+        status, got = await aud._call("create_package", w.a, OWEN, payload=role_manifest())
+        assert status == 200, got
+        w.pid = str(got["package"]["id"])
+        await aud._publish(w)
+
+    _run(w, make)
+    yield chat
+    invoke._IN_FLIGHT.clear()
+
+
+def _role(t: Any, act: str, *people: str, role: str = "rep", scope: str | None = None) -> dict[str, Any]:
+    async def go() -> dict[str, Any]:
+        token = bind_tenant(t.org)
+        try:
+            return await st.studio_app_people(t.w.pid, act, list(people) or None, role, scope)
+        finally:
+            release_tenant(token)
+
+    t.sent.clear()
+    return _run(t.w, go)
+
+
+def _held(w: Any, scope: str = "private") -> dict[str, list[str]]:
+    with w.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT role_map FROM package_install WHERE app_id = CAST(:p AS uuid) AND "
+            "CASE WHEN scope_kind = 'private' THEN 'private' ELSE scope_subject END = :s"),
+            {"p": w.pid, "s": scope}).scalar_one() or {}
+
+
+def _saves(w: Any) -> list[Any]:
+    return _rows(w, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                    "AND detail->>'op' = 'package.roles' ORDER BY id")
+
+
+def _door(w: Any, email: str, who: str = "") -> int:
+    """The status of one new visit of *email* at the real door of the app."""
+    data = {"site": "Roof", "who": who or email}
+    return _run(w, lambda: vr._write_door(w.a, email, w.pid, "visit_create", {"data": data}))[0]
+
+
+def test_r8_a_give_opens_the_save_and_a_take_closes_it(roles) -> None:
+    """The row: a person with a share gets a role and saves a record at the real door."""
+    w = roles.w
+    assert _do(roles, "share", ANA)["ok"] is True and _door(w, ANA_LOW) == 403
+    roles.cards.clear()
+    out = _role(roles, "give_role", "ana")
+    assert out["ok"] is True and out["changed"] is True and out["without_the_app"] == 0, out
+    assert roles.sent == [("GET", "audience"), CHECK, CHECK, SAVE]
+    assert roles.cards == [(
+        "Give the role «rep» in the app «Site visits» to 1 person?\n"
+        "They can do what this role opens, if they have the app and AI Studio.\n"
+        "Approve to give this role. Reject to change nothing.\n"
+        "App: «Site visits»\nVersion: 1\nList: The roles of the people you share this app with\nRole: «rep»\n"
+        "Opens 1: «visit»: can see, add and delete, with this role alone only where «who» is that person. "
+        "This role alone does not show «cost».\n"
+        f"Person 1: «Ana Diaz», «{ANA_LOW}». Gets this role.\n"
+        "Message: Metorite sends them no message.")]
+    assert _held(w) == {"rep": [ANA_LOW]} and _door(w, ANA_LOW) == 200
+    again = _role(roles, "give_role", ANA)
+    assert again["ok"] is True and again["changed"] is False and len(roles.cards) == 1
+    gone = _role(roles, "take_role", "Ana Diaz")
+    assert gone["ok"] is True and _held(w) == {} and _door(w, ANA_LOW) == 403
+    assert f"Person 1: «Ana Diaz», «{ANA_LOW}». Loses this role. Has no role here then." in roles.cards[1]
+    assert [a["roles"] for a in _saves(w)] == [{"rep": 1}, {}]
+
+
+def test_r8_a_team_and_everyone_get_a_role_and_the_rest_stays(roles) -> None:
+    """Each entry that the card did not name is still in the map. Ben gets it through Sales."""
+    w = roles.w
+    assert _do(roles, "share", BEN, CAT)["ok"] is True
+    _map(w, OWEN, {"lead": [CAT, SUE], "ghost": [ANA_LOW]})
+    out = _role(roles, "give_role", "Sales", "everyone")
+    assert out["ok"] is True and _held(w) == {"lead": sorted([CAT, SUE]), "rep": sorted([SALES, "org"])}
+    card = roles.cards[-1]
+    assert f"Team 1: «Sales», «{SALES.removeprefix('group:')}». Gets this role by name, and has it through everyone too." in card
+    assert "1 of 1 person gets it now." in card and "Everyone: Gets this role." in card
+    assert "Old roles: The app does not have «ghost» (1 entry) any more, so this also removes it." in card
+    assert _door(w, BEN) == 200
+    assert _role(roles, "take_role", "everyone", role="rep")["ok"] is True
+    assert _held(w) == {"lead": sorted([CAT, SUE]), "rep": [SALES]}
+    # The card of a lead names the sensitive field that the role shows.
+    _role(roles, "give_role", "ben", role="Lead")
+    assert "Sensitive fields: The role also shows «cost» in «visit»." in roles.cards[-1]
+
+
+def _new_app(t: Any, doc: dict[str, Any]) -> None:
+    """Owen publishes *doc*, installs it for himself and shares it with Ana."""
+    w = t.w
+
+    async def make() -> None:
+        status, got = await aud._call("create_package", w.a, OWEN, payload=doc)
+        assert status == 200, got
+        w.pid = str(got["package"]["id"])
+        await aud._publish(w)
+
+    _run(w, make)
+    assert _do(t, "share", ANA)["ok"] is True
+    t.cards.clear()
+
+
+def test_r8_the_card_names_the_lines_that_a_role_writes_with_a_job(roles) -> None:
+    """``part`` and ``kid`` declare a list only, so ``can`` gives them no write verb. The real door
+    saves their lines with a job, and the card says so. Mutation: no ``inside`` in ``can_do`` ->
+    "This role alone cannot change records" of records that the door saves -> red."""
+    w = roles.w
+    doc = vr._lines_manifest(vr._mid())
+    # Two more kinds of line: one that nobody changes, and one with no key that the clerk writes.
+    for key, name, more, clerk in (("logs", "log", {"append_only": True}, {}), ("tags", "tag", {}, {"hide": ["text"]})):
+        doc["objects"][0]["fields"].append({"key": key, "type": "relation", "to": name, "lines": "job"})
+        doc["objects"].append({"name": name, **more, "fields": [
+            {"key": "job", "type": "relation", "to": "job", "hot": True}, {"key": "text", "type": "text"}],
+            "access": [{**vr._all("clerk"), **clerk}, vr._all("chief"), vr._all("mate")]})
+        doc["actions"].append({"id": f"{name}_list", "uses": f"object:{name}.list"})
+    _new_app(roles, doc)
+
+    async def own(name: str, data: dict[str, Any]) -> str:
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, name, package_id=w.pid)
+            return (await objects_store.create_record(
+                db, OWEN, obj.id, data, package_id=w.pid, viewer=Viewer(OWEN))).id
+
+    async def seed() -> tuple[str, dict[str, str]]:
+        job = await own("job", {"title": "Roof", "memo": "m"})
+        link = {"job": {"id": job}, "text": "a"}
+        return job, {"parts": await own("part", {**link, "code": "c1", "price": 5}), "kids": await own("kid", link),
+                     "logs": await own("log", link), "tags": await own("tag", link)}
+
+    job, lines = _run(w, seed)
+
+    def save(key: str, line: dict[str, Any]) -> bool:
+        return _run(w, lambda: vr._write_door(w.a, ANA_LOW, w.pid, "job_update", {
+            "id": job, "data": {key: [line]}}))[0] == 200
+
+    words = {(True, False): "Can add these records inside «job».",
+             (True, True): "Can add and change these records inside «job».",
+             (False, True): "Can change these records inside «job».", (False, False): "This role alone cannot change records."}
+    seen = {}
+    for role in ("clerk", "chief", "mate", "eye"):
+        assert _role(roles, "give_role", ANA, role=role)["ok"] is True
+        opens = [x for x in roles.cards[-1].splitlines() if x.startswith("Opens ")]
+        for key, name in (("parts", "part"), ("kids", "kid"), ("logs", "log"), ("tags", "tag")):
+            new = {"text": "x", **({"code": "c9"} if key == "parts" else {})}
+            door = (save(key, {"data": new}) or save(key, {"data": {"text": "x"}}) or save(key, {"data": {}}),
+                    save(key, {"id": lines[key], "data": {"text": "y"}}))
+            said = [x for x in opens if f"«{name}»" in x.split(": ")[1]]
+            seen[role, name] = door
+            if role == "eye":  # The eye reads the job alone.
+                assert said == [] and door == (False, False), (opens, door)
+            else:
+                assert len(said) == 1 and words[door] in said[0], (role, name, door, opens)
+        assert _role(roles, "take_role", ANA, role=role)["ok"] is True
+    assert seen["clerk", "part"] == (False, True) and seen["chief", "part"] == (True, True)
+    assert seen["clerk", "log"] == seen["clerk", "tag"] == (True, False) and seen["chief", "tag"] == (True, True)
+    assert seen["mate", "part"] == (False, False) and seen["mate", "kid"] == (True, True)
+
+
+def test_r8_two_roles_of_one_person_write_a_line_that_neither_writes(roles) -> None:
+    """The role hand writes ``kid``. The clerk writes ``job`` and only reads ``kid``. The real door
+    refuses the line of each role alone, and it saves the line of a person with both. So the card of
+    the clerk speaks of this role alone. Mutation: "Cannot change records" -> red."""
+    w = roles.w
+    doc = vr._lines_manifest(vr._mid())
+    doc["roles"].append("hand")
+    kid = next(o for o in doc["objects"] if o["name"] == "kid")
+    kid["access"] = [vr._all("hand"), {"role": "clerk", "read": "all"}]
+    _new_app(roles, doc)
+
+    async def own() -> str:
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, "job", package_id=w.pid)
+            return (await objects_store.create_record(
+                db, OWEN, obj.id, {"title": "Roof", "memo": "m"}, package_id=w.pid, viewer=Viewer(OWEN))).id
+
+    job = _run(w, own)
+
+    def save() -> tuple[int, Any]:
+        status, said = _run(w, lambda: vr._write_door(w.a, ANA_LOW, w.pid, "job_update", {
+            "id": job, "data": {"kids": [{"data": {"text": "x"}}]}}))
+        return status, said.get("code")
+
+    assert _role(roles, "give_role", ANA, role="hand")["ok"] is True and save() == (403, "read_only")
+    assert _role(roles, "take_role", ANA, role="hand")["ok"] is True
+    assert _role(roles, "give_role", ANA, role="clerk")["ok"] is True
+    opens = [x for x in roles.cards[-1].splitlines() if x.startswith("Opens ") and "«kid»" in x.split(": ")[1]]
+    assert len(opens) == 1 and "can see. This role alone cannot change records." in opens[0], opens
+    assert save() == (422, "access_denied")
+    assert _role(roles, "give_role", ANA, role="hand")["ok"] is True and save()[0] == 200
+
+
+def test_r8_no_role_runs_a_logic_action(roles, monkeypatch) -> None:
+    """``books`` is written by a logic module alone. The door refuses each logic action of a member
+    who does not own the app, with each role. So "This role alone cannot change records" is true. The door has
+    two guards (``_switched_refusal`` and ``_other_source``). Mutation: drop both -> the code is
+    another one -> red."""
+    from gateway.studio import logic
+
+    from tests.unit.test_studio_append_only_r8 import _poster
+
+    w = roles.w
+    monkeypatch.setattr(get_settings(), "studio_logic_orgs", w.a)
+    monkeypatch.setitem(logic.MODULES, vr._POSTER, _poster())
+    doc = vr._can_manifest(vr._mid())
+    books = next(o for o in doc["objects"] if o["name"] == "books")
+    books["access"].append(vr._all("clerk"))
+    _new_app(roles, doc)
+
+    def post(who: str) -> tuple[int, Any]:
+        return _run(w, lambda: vr._write_door(w.a, who, w.pid, "post", {}))
+
+    for role in ("clerk", "app editor"):
+        assert _role(roles, "give_role", ANA, role=role)["ok"] is True
+        opens = [x for x in roles.cards[-1].splitlines() if x.startswith("Opens ")]
+        status, said = post(ANA_LOW)
+        assert (status, said["code"]) == (403, "read_only"), (role, said)
+        assert post(OWEN)[1].get("code") != "read_only"  # The switch is open, so the role decides.
+        if role == "clerk":
+            assert [x for x in opens if "«books»" in x and "can see. This role alone cannot change records." in x], opens
+
+
+def test_r8_two_approved_cards_of_one_map_write_once(roles) -> None:
+    """The second card is approved while the first one still waits for its second check. Mutation:
+    no ``based_on`` and no second check -> the last one wins, and Cat loses the role -> red."""
+    w, real, held = roles.w, st._rol_check, []
+
+    async def both() -> list[dict[str, Any]]:
+        gate = asyncio.Event()
+
+        async def check(pid: str, sent: dict[str, Any]) -> Any:
+            got = await real(pid, sent)
+            held.append(got)
+            if len(held) == 4:  # Each of the two has its second check, and no one saved.
+                gate.set()
+            if len(held) > 2:
+                await gate.wait()
+            return got
+
+        st._rol_check = check
+        token = bind_tenant(w.a)
+        try:
+            return list(await asyncio.gather(*(
+                st.studio_app_people(w.pid, "give_role", [who], "rep", "private") for who in (ANA, CAT))))
+        finally:
+            release_tenant(token)
+            st._rol_check = real
+
+    _map(w, OWEN, {"lead": [BEN]})
+    roles.sent.clear()
+    outs = _run(w, both)
+    won, lost = sorted(outs, key=lambda o: not o["ok"])
+    assert won["ok"] is True and lost["code"] == "roles_changed" and _said(lost) == st._ROL_MOVED, outs
+    [rep] = _held(w)["rep"]
+    assert rep in (ANA_LOW, CAT) and _held(w)["lead"] == [BEN] and len(_saves(w)) == 1
+    assert roles.sent.count(SAVE) == 2 and len(roles.cards) == 2
+
+
+def test_r8_a_lost_answer_of_the_save_reads_the_map(roles, monkeypatch) -> None:
+    """The route commits, and the answer never comes. The tool sends one ``PUT`` only."""
+    real = st._send
+
+    async def lose(method: str, path: str, *a: Any, **kw: Any) -> Any:
+        got = await real(method, path, *a, **kw)
+        if method == "PUT":
+            raise st._Refused("late")
+        return got
+
+    monkeypatch.setattr(st, "_send", lose)
+    out = _role(roles, "give_role", ANA, scope="private")
+    assert out["ok"] is True and _held(roles.w) == {"rep": [ANA_LOW]}
+    assert roles.sent == [CHECK, CHECK, SAVE, READ]
+
+
+@pytest.mark.parametrize(("answer", "channel", "decision"), [
+    (ask_tools.REVISED, True, "revised"), (False, True, "stopped"), (False, False, "no_card")])
+def test_r8_only_an_approval_changes_a_role(roles, answer: Any, channel: bool, decision: str) -> None:
+    w = roles.w
+    _map(w, OWEN, {"rep": [CAT]})
+    roles.answer, roles.channel = answer, channel
+    for act, who in (("give_role", ANA), ("take_role", CAT)):
+        out = _role(roles, act, who, scope="private")
+        assert out["ok"] is False and out["decision"] == decision and roles.sent == [CHECK]
+    assert _held(w) == {"rep": [CAT]} and _saves(w) == []
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+    "UPDATE app_user SET display_name = 'Ana Other' WHERE email = :e",
+    "UPDATE apps SET paused_at = now() WHERE id = CAST(:p AS uuid) AND :e <> ''",
+    "DELETE FROM app_grants WHERE app_id = CAST(:p AS uuid) AND :e <> ''",
+    "UPDATE package_install SET role_map = '{\"lead\": [\"org\"]}' WHERE app_id = CAST(:p AS uuid) AND :e <> ''",
+], ids=["a person leaves", "a new name", "a pause", "an unshare", "a save"])
+def test_r8_a_change_behind_a_role_card_saves_nothing(roles, sql: str) -> None:
+    w = roles.w
+    assert _do(roles, "share", ANA)["ok"] is True
+    _between(roles, sql, e=ANA)
+    out = _role(roles, "give_role", ANA, scope="private")
+    assert out["ok"] is False and out["decision"] == "approved", out
+    assert SAVE not in roles.sent and "rep" not in _held(w) and _saves(w) == []
+
+
+def test_r8_two_lists_of_roles_are_never_guessed(roles) -> None:
+    w = roles.w
+    _run(w, lambda: _install(w, SALES))
+    roles.cards.clear()
+    for act in st.ROLE_ACTS:
+        out = _role(roles, act, *(() if act == "roles" else (BEN,)))
+        assert out["ok"] is False and roles.sent == [("GET", "audience")] and roles.cards == []
+        assert {r["scope"] for r in json.loads(out["lists"].splitlines()[1])} == {"private", SALES}
+    assert _role(roles, "give_role", BEN, scope=SALES)["ok"] is True
+    assert _held(w, SALES) == {"rep": [BEN]} and _held(w) == {} and _door(w, BEN) == 200
+    assert "List: The roles of the team «Sales»" in roles.cards[-1]
+    # Ana has no way to the app of that team, and the card says so.
+    out = _role(roles, "give_role", ANA, scope=SALES)
+    assert out["without_the_app"] == 1 and "Only people of that team get it." in out["note"]
+    assert "Gets this role. Is not in the team that has the app here, so no role here counts." in roles.cards[-1]
+
+
+def test_r8_the_read_names_who_has_a_role(roles) -> None:
+    w = roles.w
+    _map(w, OWEN, {"rep": [ANA_LOW, SALES]})
+    out = _role(roles, "roles")
+    assert out["ok"] is True and roles.sent == [("GET", "audience"), READ]
+    rep, lead, editor = json.loads(out["app_roles"].splitlines()[1])[0]["roles"]
+    assert [(r["role"], r["send"]) for r in (rep, lead, editor)] == [
+        ("«rep»", "rep"), ("«lead»", "lead"), ("app editor", "+editor")]
+    assert [(p["name"], p["send"]) for p in rep["who"]] == [("Sales", SALES), ("Ana Diaz", ANA_LOW)]
+    assert "You have not shared the app with this person" in rep["who"][1]["why_not"]
+    assert editor["opens"] == ["«note»: can see, add and delete."]
+    lost = _role(roles, "give_role", ANA, role="boss")
+    assert _said(lost) == st._ROL_UNKNOWN and "site" not in lost["app_roles"] and "Ana" not in lost["app_roles"]
+
+
+def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
+    w = roles.w
+    _map(w, OWEN, {"rep": [CAT]})
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", f"{w.a},{w.b}")
+    for roles.who, roles.org in ((ANA, w.a), (ZED, w.b), (OWEN, w.b)):
+        for act in st.ROLE_ACTS:
+            for scope in (None, "private"):
+                out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
+                assert out["status"] == 404 and _said(out) == st._PPL_NOT_FOUND, (roles.who, act)
+                assert "Cat" not in json.dumps(out) and "@" not in json.dumps(out)
+    # The list of a team and the list of the company, each with Cat in it. Ana and Ben are in the team.
+    for scope in (SALES, "org"):
+        _run(w, lambda s=scope: _install(w, s))
+        _map(w, scope, {"rep": [CAT]})
+    for roles.who, roles.org in ((ANA, w.a), (BEN, w.a), (CAT, w.a), (ZED, w.b)):
+        for act in st.ROLE_ACTS:
+            for scope in (SALES, "org"):
+                out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
+                assert out.get("status") == 404 and _said(out) == st._PPL_NOT_FOUND, (roles.who, act, scope, out)
+                assert "cat" not in json.dumps(out).lower() and "@" not in json.dumps(out)
+    roles.who, roles.org, roles.grants = OWEN, w.a, STUDIO
+    out = _role(roles, "take_role", "cat", scope="private")
+    assert out["status"] == 403 and _said(out) == st._ROL_FORBIDDEN
+    roles.grants, roles.more = PUBLISHER, {"run_agent": "agent-x"}
+    assert _role(roles, "give_role", ANA, scope="private")["status"] == 404
+    roles.more = {}
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+    for act in st.ROLE_ACTS:
+        assert _said(_role(roles, act, CAT)) == st._ROL_OFF and roles.sent == []
+    assert roles.cards == [] and _saves(w) == []
+    assert [_held(w, s) for s in ("private", SALES, "org")] == [{"rep": [CAT]}] * 3
+
+
+def test_r8_a_hidden_name_stops_a_give_and_a_team_that_is_gone_can_leave(roles) -> None:
+    w = roles.w
+    _admin(w, "UPDATE app_user SET display_name = :n WHERE email = :e", n="Ana\u202e zaiD", e=ANA)
+    assert "name of entry 1" in _said(_role(roles, "give_role", ANA)) and roles.cards == []
+    _map(w, OWEN, {"rep": [ANA_LOW], "lead": ["group:gone"]})
+    # The store refuses a map with a team that is gone, and the text names no place.
+    stuck = _role(roles, "take_role", ANA)
+    assert _said(stuck) == st._ROL_WORDS["unknown_group"] and "group:gone" not in json.dumps(stuck)
+    assert _role(roles, "take_role", "group:gone", role="lead")["ok"] is True
+    assert _role(roles, "take_role", ANA)["ok"] is True and _held(w) == {}
+    assert f"Person 1: {st._PPL_UNSAFE_NAME}, «{ANA_LOW}». Loses this role." in roles.cards[-1]
+
+
+def test_r8_a_role_change_leaves_no_address_in_a_log(roles, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    with structlog.testing.capture_logs() as lines:
+        assert _role(roles, "give_role", "Ana Diaz")["ok"] is True
+        assert _role(roles, "roles")["ok"] is True
+        assert _role(roles, "take_role", ANA)["ok"] is True
+    said = (json.dumps(lines, default=str) + caplog.text).lower()
+    assert "studio.packages.roles" in said and ANA_LOW not in said and "diaz" not in said

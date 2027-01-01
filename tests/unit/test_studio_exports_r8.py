@@ -1494,6 +1494,8 @@ def test_r8_the_role_check_says_for_each_person_what_the_door_says(copies) -> No
     first, wide, old, new, doors, after = _run(w, go)
     assert {p["subject"]: p["core"] for p in first["people"]} == {ANA_LOW: True, CAT: False}
     assert first["core"] is False and all(p["in_scope"] for p in first["people"])
+    # SHARE-1c-3b: the card of a team or of everyone then says that a member can still be refused.
+    assert first["reads_apps"] is True and wide["reads_apps"] is True
     assert doors == [READ_ONLY, SAVED]
     assert [p["core"] for p in wide["people"]] == [None, None]
     assert {p["subject"]: p["core"] for p in new["people"]} == {ANA_LOW: False, CAT: False}

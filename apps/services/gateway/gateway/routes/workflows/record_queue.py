@@ -81,8 +81,10 @@ _LIVE = (
     "AND GREATEST(r.started_at, (SELECT max(p.resolved_at) FROM workflow_run_pauses p "
     "WHERE p.run_id = r.id)) > now() - interval '1 hour'"
 )
+#: BRAIN-5f-3c: a run with its yes, before the next pass goes on with it.
+_HOLDS = f"(({_LIVE}) OR {record_write._ANSWERED})"
 _COUNT = "(SELECT count(*) FROM workflow_runs r WHERE r.workflow_id = CAST(:wid AS uuid) AND {})"
-_TAKEN = f"(({record_write._OPEN_CARDS_SQL}) + {_COUNT.format(_LIVE)})"
+_TAKEN = f"(({record_write._OPEN_CARDS_SQL}) + {_COUNT.format(_HOLDS)})"
 _PLACES_SQL = f"SELECT {_TAKEN} AS taken, {_COUNT.format(_WAITING)} AS waiting"
 _KEEP_SQL = (
     "INSERT INTO workflow_runs (workflow_id, workflow_name, version, trigger_kind, "
@@ -211,13 +213,20 @@ async def _start(org: str, flow: Any, one: Any, serialized: dict[str, Any],
         started_by="event:studio", organization_id=org, waiting_id=one.id)
 
 
-async def _ask(org: str, wid: str, one: Any, flows: list[Any]) -> tuple[Any, dict[str, Any]] | str:
+async def _ask(
+    org: str, wid: str, one: Any, flows: list[Any], live: Any,
+) -> tuple[Any, dict[str, Any]] | str:
     """The match of the door and its payload when the change still starts the workflow. Else
-    the words of a plain end, or ``""`` for a later question. As at the door, a trigger with no
-    condition that hears the change now starts the run, and no condition is asked."""
+    the words of an end, or ``""`` for a later question. As at the door, a trigger with no
+    condition that hears the change now starts the run, and no condition is asked.
+
+    BRAIN-5f-3c: *live* is the live version. One that may not wait never starts from the line, so
+    the rights of a start are not asked. Only the condition is, and a record that lost the value
+    then ends with no task. The marks of ``record_loss`` are no part of the event."""
     from gateway.routes.workflows import record_condition, triggers
 
-    payload = parse_jsonb(one.payload, {})
+    payload = {k: v for k, v in parse_jsonb(one.payload, {}).items()
+               if k not in record_loss.MARKS}
     source, event_type = str(payload.get("source")), str(payload.get("event_type"))
     link = (one.package_id, one.record_id, int(one.change_id))
 
@@ -228,17 +237,23 @@ async def _ask(org: str, wid: str, one: Any, flows: list[Any]) -> tuple[Any, dic
     plain, asked = heard_by([f for f in flows if f.enabled])
     if not plain and not asked:
         return "" if any(heard_by(flows)) else NO_TRIGGER
+    if live is None:
+        return ""
     owners: set[str] = set()
     row = plain[0] if plain else asked[wid][0]
-    heard = await triggers._heard(org, link, source, event_type, payload, [row], asked, owners)
-    if not heard:
-        return ""
+    waits, heard = can_wait(org, live, link), []
+    if waits:
+        heard = await triggers._heard(org, link, source, event_type, payload, [row], asked, owners)
+        if not heard:
+            return ""
     if asked:
         answer = (await record_condition.starts(
             org, link, str(payload.get("object") or ""),
             [(wid, triggers._author(row), asked[wid][1])]))[wid]
         if answer != record_condition.YES:
             return NOT_NOW if answer == record_condition.NO else ""
+    if not waits:
+        return STEPS_REASON
     event = {k: v for k, v in payload.items() if k not in ("source", "event_type")}
     return heard[0], {"source": source, "event_type": event_type,
                       **triggers._payload_for(row, source, event, owners)}
@@ -247,14 +262,20 @@ async def _ask(org: str, wid: str, one: Any, flows: list[Any]) -> tuple[Any, dic
 async def _advance(org: str, wid: str, end: float) -> int:
     """Start the oldest waiting changes of one workflow in its free places."""
     from gateway.routes.workflows import triggers
-    from gateway.routes.workflows.service import ChannelPostRefused, DuplicateDelivery, RunRejected
+    from gateway.routes.workflows.service import (
+        ChannelPostRefused,
+        DuplicateDelivery,
+        RunRejected,
+        load_version_serialized,
+    )
 
     async with asyncio.timeout(ASK_MAX_S), _tenant_session(org) as db:
         flows = (await db.execute(text(_FLOW_SQL), {"wid": wid})).fetchall()
         line = (await db.execute(text(_LINE_SQL), {"wid": wid})).fetchall()
-    if (not line or not flows or flows[0].status != "published"
-            or flows[0].latest_version is None):
-        return 0  # off: the changes wait
+        if (not line or not flows or flows[0].status != "published"
+                or flows[0].latest_version is None):
+            return 0  # off: the changes wait
+        live = await load_version_serialized(db, wid, int(flows[0].latest_version))
     free, started = record_write.OPEN_CARDS_MAX - int(line[0].taken), 0
     for one in line:
         if free <= 0 or _clock() >= end or not studio_write_on(org):
@@ -265,10 +286,11 @@ async def _advance(org: str, wid: str, end: float) -> int:
         _later[one.id] = _clock() + RETRY_S
         try:
             async with asyncio.timeout(ASK_MAX_S):
-                found = await _ask(org, wid, one, flows)
+                found = await _ask(org, wid, one, flows, live)
             if isinstance(found, str):
                 if found:
-                    await _end(org, wid, found, one.id)
+                    await _end(org, wid, found, one.id,
+                               lost=record_loss.NEW_STEPS if found == STEPS_REASON else "")
                 continue
             (flow, serialized, facts), stored = found
             if not can_wait(org, serialized, (one.package_id, one.record_id, one.change_id)):
@@ -296,6 +318,11 @@ async def _advance(org: str, wid: str, end: float) -> int:
     return started
 
 
+def ask_later(row_id: str) -> None:
+    """Ask the waiting row *row_id* again after :data:`RETRY_S`, in this process."""
+    _later[row_id] = _clock() + RETRY_S
+
+
 def _forget() -> None:
     """Drop the old times, so the two maps stay small."""
     now = _clock()
@@ -311,7 +338,10 @@ async def scan(org: str) -> int:
     and *org* comes from its own list. Answers the number of runs that it started."""
     if not studio_write_on(org):
         return 0
+    from gateway.routes.workflows import record_again
+
     _forget()
+    await record_again.stuck(org)  # BRAIN-5f-3c
     started, end = 0, _clock() + SCAN_MAX_S
     try:
         async with asyncio.timeout(ASK_MAX_S), _tenant_session(org) as db:

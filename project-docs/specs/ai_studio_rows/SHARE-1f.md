@@ -15,6 +15,7 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 - `closed` also names a lines field when the member writes no line of it.
 - `closed` of a line object holds its closed keys also with no write verb, because the member writes it with the parent.
 - `no_new` names each lines field that takes no new line. The sheet then has no "Add row", and it refuses a paste that makes a line.
+- `inside` (SHARE-1c-3b) is on a line object that the member writes with a save of the parent: `{"object": "<parent>", "verbs": ["create", "update"]}`. Each other object does not have the key.
 - `readableDetail` marks each closed field. So a cell, a paste, a drag and a form leave it out.
 - An object that only a logic module writes keeps its read verbs.
 - `create` goes when a save can never work, such as a required field that is closed.

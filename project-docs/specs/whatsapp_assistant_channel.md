@@ -2894,18 +2894,18 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - A sibling of `send_plain_as_owner` in `routes/email/transport/send.py` sends one plain mail to a list of addresses. It keeps each rule of its sibling: the owner session, no Cc, no attachment, no signature and no HTML. It does not try a send again after the send call starts (B8).
 - The sender is the reader. The mail goes from the reader's own private mailbox. The adapter refuses when the reader has no connected private mailbox, or more than one. Default, the owner may change it.
 - The addresses are the member addresses of the email channel, read at send time. `channel_audience` maps each one to an active member, and an outsider pauses the channel (CH-TEAM-1a).
-- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter opens no second session (R5). The registry keeps one path out, through the send check.
-- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` turns it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
-- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`.
+- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter makes each check and loads the mailbox on that session, and it opens no second one for them (R5). Then it returns a `ReadySend`. `adapters.finish_send` sends it after the session closes (EM-T4a-4 slice 4d). The registry keeps one path out, through the send check.
+- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` and `finish_send` turn it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
+- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`. `finish_send` adds `wrong_tenant`, for a send outside the org of the channel.
 - `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
 - The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
-- Just before the send, the adapter reads the audience again. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
+- Just before the session of the checks closes, the adapter reads the audience again. After that come only the mailbox load, the sent-mail mark, the sign-in and the send. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
 - The subject is the title of the channel. The body is the checked message.
 - The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
 
 **Done when.**
 
-1. DW1, through `send_to_channel`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
+1. DW1, through `send_to_channel` and then `finish_send`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
 2. DW2 as amended. A ref outside the policy of the channel comes out of the mail.
 3. An org that `TEAM_CHANNELS_ORGS` does not hold sends nothing, and the fake records no call.
 4. A reader who is not an active member sends nothing.
@@ -2954,7 +2954,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   2. It resolves the reader (decision 3).
   3. It locks the channel row, reads the pause key and counts the day's rows of the ledger.
   4. It writes a `sending` row. A row that exists for the same `(run, node)` stops the step, and nothing goes out again.
-  5. It calls `send_to_channel`, and it sets the row to `sent` or `failed`.
+  5. It calls `send_to_channel`, closes that session and calls `finish_send`. Then it sets the row to `sent`, `failed` or `unsure`.
 - A refusal writes a `refused` row with its reason. The node output names the reason, so the run console says why.
 - The post ledger, the pause key and its admin route (decision 6).
 - The palette gate (decision 7).
@@ -3473,7 +3473,30 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
 - The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
 - A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
-- The chat tools for these acts are task 6764.
+
+**The chat tools of Part 5** (task 6764). Code: `acb_skills/whatsapp_answer_tools.py`. The pack is `whatsapp-answers`, of the owner `org-admin`. It is a pack of its own, because `whatsapp-groups` can be on while the answers are dark.
+
+| Tool | What |
+|---|---|
+| `whatsapp_answers` | If Mira answers in each linked group, and why she is silent. With one group: its settings, and what its team can share |
+| `set_whatsapp_answers` | Turns the answers of one group on or off, or changes what she may share, after one card |
+| `pause_whatsapp_answers` | Pauses one group or every group, or ends that pause, after one card |
+| `whatsapp_people` | Who is in the groups. It can ask WhatsApp again for one group |
+| `say_who_is` | Says that one person is a member, a guest or not known, after one card |
+
+1. The pack is hidden for an org off `TEAM_CHATS_REPLY_ORGS`. A sub-agent and a read-only turn hold none of the tools.
+2. Each tool calls the route of the page as the member. A member without the admin right gets a refusal and no card.
+3. The card is the consent. A turn-on shows the whole notice, and only Approve sends `notice_confirmed`.
+4. The tool reads the settings, the pause or the person again after Approve. When one changed, it sends nothing.
+5. No tool suggests a member from the name in WhatsApp. The card says that the name proves nothing.
+6. The model and the card get the last four digits of a phone number, and never the whole number. A name that is a phone number is masked. The title of a group stays as it is, because it names no person.
+7. A chat that read a message or a mail changes nothing. The tool says so.
+8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
+9. The list of people marks no chat, as the list of groups does (`team_chats.md` §7.12.7 item 5). Its names sit in one untrusted block, and each write shows a card. So an admin reads the list and says who a person is in the same chat.
+10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. A chat that read outside text cannot ask. When WhatsApp does not answer, Mira is silent in that group until an ask works.
+11. When two projects, two teams, two groups or two people of one group show the same words, the tool shows no card and sends the admin to the page.
+12. A fault of the server after the send is never "nothing changed". The tool says that the change may have worked.
+
 
 **Gate of Part 5.** The owner approves the page before the merge.
 

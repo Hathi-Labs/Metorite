@@ -37,8 +37,8 @@ draft of an app and restores one after one card. The backups tool (STU-MCP S5,
 task 6734) lists, restores and deletes the data backups of an app. They are the
 two tools of the pack ``studio-history``.
 The people tool (WS-STU SHARE-3a-3b, task 6701) lists who can use an app, and
-shares or unshares it with people after one card. It is the one tool of the
-pack ``studio-people``.
+shares or unshares it with people after one card. It also gives or takes a role in
+the app (SHARE-1c-3b). It is the one tool of the pack ``studio-people``.
 
 It never runs as an agent. The name "studio-builder" is in no agent list: not
 the registry, the picker, a specialist tool or the registry block. Only the

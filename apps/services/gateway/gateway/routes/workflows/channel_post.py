@@ -29,7 +29,8 @@ node, only on the resume of the decided scan (``service.ParkedApproval``):
 4. The claim writes ONE ledger row for the ``(run, node)``. A row that exists
    stops the step, and nothing goes out again.
 5. ``adapters.send_to_channel`` sends through the send check, as the reader
-   (``run_tools.open_channel_run``). The row moves to ``sent`` or ``failed``.
+   (``run_tools.open_channel_run``). ``adapters.finish_send`` then sends with
+   no session open. The row moves to ``sent``, ``failed`` or ``unsure``.
 
 Each refusal fails the node with words that name the reason, so the run
 console says why. A refusal after the decision read writes a ``refused`` row.
@@ -825,7 +826,8 @@ async def _claim_level(facts: Any, posts: Any, post_levels: Any) -> Any:
 async def _send(facts: Any, post: PinnedPost, claim: Any, posts: Any) -> Any:
     """Step 5: the send as the reader, then the row to its end state.
 
-    The send runs in its own session. The ``sending`` row committed before
+    The checks run in their own session, and the send runs with no session
+    open (:func:`_deliver`). The ``sending`` row committed before
     it, so a crash during the send leaves a row that counts and that a
     resume never sends again (B8). ``posts.settle_state`` names the end
     state, so each outcome where the mail may have gone still counts.
@@ -851,10 +853,11 @@ async def _send(facts: Any, post: PinnedPost, claim: Any, posts: Any) -> Any:
 
 
 async def _deliver(facts: Any, post: PinnedPost) -> Any:
-    """Open the channel run of the reader and send through the seam. A raise
-    after the claim gives ``send_error:<class>``, because the mail may have
-    gone (B8)."""
-    from gateway.team_channels.adapters import SendResult, send_to_channel
+    """Open the channel run of the reader and send through the seam. The
+    session closes before ``finish_send``, so no session is open while the
+    mailbox signs in and sends (EM-T4a-4 slice 4d). A raise after the claim
+    gives ``send_error:<class>``, because the mail may have gone (B8)."""
+    from gateway.team_channels.adapters import SendResult, finish_send, send_to_channel
     from gateway.team_channels.posts import SEND_ERROR
     from gateway.team_channels.run_tools import open_channel_run
 
@@ -865,7 +868,8 @@ async def _deliver(facts: Any, post: PinnedPost) -> Any:
                 return SendResult(False, "no_channel")
             for kind, rid in post.refs:
                 run.pin.returned[rid] = kind
-            return await send_to_channel(db, run, post_text(post))
+            checked = await send_to_channel(db, run, post_text(post))
+        return await finish_send(checked)
     except Exception as exc:
         # The mail may have gone (B8). The row says unsure and counts, and
         # nothing tries the send again.

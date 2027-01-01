@@ -161,6 +161,10 @@ class Hit:
     #: They say which values stay out of the chat. The dict holds the key only
     #: when there are rules.
     rules: str = ""
+    #: True when the member does not own the Studio app of the record (SHARE-1c-5).
+    #: ``None`` for each other source. The dict holds the key for each Studio hit, also
+    #: with False, because a reader takes a missing key as True.
+    other_member: bool | None = None
 
     def as_dict(self, *, stamp: bool = False, find: bool = False) -> dict[str, Any]:
         """The hit for a consumer. *stamp* adds ``stamp`` as the ninth key.
@@ -180,6 +184,8 @@ class Hit:
             out["stamp"] = self.stamp
         if self.rules:
             out["rules"] = self.rules
+        if self.other_member is not None:
+            out["other_member"] = self.other_member
         if self.flag is not None:
             out["flag"] = self.flag
             out["review_at"] = self.review_at
@@ -1031,7 +1037,7 @@ def _studio_hit(f: Any) -> Hit:
         hint=f"{f.package_name} · {f.object_name}" if f.package_name else f.object_name,
         href=f"/apps/{quote(f.package_id, safe='')}",
         snippet=_clip(f.snippet), when=_when(f.updated_at), stamp=_when(f.updated_at),
-        rules=f.rules,
+        rules=f.rules, other_member=f.other_member,
     )
 
 
@@ -1068,7 +1074,7 @@ async def _studio_opened(user: UserContext, refs: list[str]) -> list[Hit]:
             hint=f"{r.package_name} · {r.object_label}" if r.package_name else r.object_label,
             href=f"/apps/{quote(r.package_id, safe='')}",
             when=_when(r.updated_at), stamp=_when(r.updated_at), names=r.names,
-            rules=r.rules)
+            rules=r.rules, other_member=r.other_member)
         for r in await graph_records.open_records(user, ids)
     ]
 

@@ -37,6 +37,26 @@ def test_only_a_clear_yes_of_the_author_opts_an_object_in(manifest: Any, found: 
     assert sweep.opted_in(manifest) == found
 
 
+def _sends(**objects: list[str]) -> dict[str, Any]:
+    return {"shell": {"search": list(objects)}, "objects": [
+        {"name": n, "search": {"fields": keys, "semantic": True}} for n, keys in objects.items()]}
+
+
+@pytest.mark.parametrize(("live", "after", "rows"), [
+    (None, _sends(note=["title", "body"]), [["note", "body"], ["note", "title"]]),
+    (_sends(note=["title"]), _sends(note=["title", "body"]), [["note", "body"]]),
+    (_sends(note=["title"]), _sends(note=["title"], case=["title"]), [["case", "title"]]),
+    (_sends(note=["title", "body"]), _sends(note=["title"]), None),
+    (_sends(note=["title"]), {}, None),
+    # The live version names the object and the yes, but `shell.search` does not: nothing went out before.
+    ({**_sends(note=["title"]), "shell": {}}, _sends(note=["title"]), [["note", "title"]]),
+])
+def test_a_version_names_only_the_text_that_starts_to_go_out(live: Any, after: Any, rows: Any) -> None:
+    """BRAIN-10g. Mutation: ``newly_sent`` reads no live version, or reads ``objects`` and not
+    ``opted_in`` -> red."""
+    assert sweep.newly_sent(live, after) == ({} if rows is None else {"sent": rows})
+
+
 def test_the_bounds_fit_each_other() -> None:
     """The lease outlives the last request and its writes. An outage stays below the day cap. One
     bad text of a full request is found in one tick. Mutation: ``LEASE_S = 100`` -> red. Mutation:

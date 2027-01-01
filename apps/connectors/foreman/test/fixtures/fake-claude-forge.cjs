@@ -4,6 +4,7 @@
 // grandchild, to FAKE_PIDS/<pid>.json. FAKE_FORGE_MODE picks the behaviour:
 //   quick    : it ends at once with a result
 //   limit    : it ends at a limit, with the reset time of FAKE_RESET (a JSON value)
+//   old      : FAKE_OLD (JSON) gives the text of the agent, its stderr, and the error of its result line
 //   stubborn : it and its grandchild ignore SIGTERM, and they run on
 //   polite   : it ends at SIGTERM, and its grandchild ignores SIGTERM
 //   (none)   : it runs on, and SIGTERM ends it
@@ -26,6 +27,14 @@ process.stdin.on('end', () => {
   if (mode === 'limit') {
     out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', ...(process.env.FAKE_RESET ? { resetsAt: JSON.parse(process.env.FAKE_RESET) } : {}) } });
     out({ type: 'result', is_error: true, result: 'Usage limit reached', session_id: 'sess-forge' });
+    process.exit(1);
+  }
+  if (mode === 'old') {
+    const o = JSON.parse(process.env.FAKE_OLD);
+    if (o.agent) out({ type: 'assistant', message: { content: [{ type: 'text', text: o.agent }] } });
+    if (o.stderr) fs.writeSync(2, o.stderr);
+    if (o.limit) out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } });
+    if (o.result) out({ type: 'result', is_error: true, result: o.result, session_id: 'sess-forge' });
     process.exit(1);
   }
   let grandchild = null;

@@ -140,6 +140,18 @@ async def test_the_answer_names_each_field_that_other_apps_read_now(edge, monkey
     assert not {"exported", "copied"} & set((await shown())["outputSchema"]["properties"])
 
 
+async def test_the_answer_names_the_text_that_goes_out(edge, monkeypatch):  # noqa: F811
+    """BRAIN-10g. It needs no flag of the edge, so an old env never hides it. Mutation: ``_exported_out``
+    leaves ``SENT_KEY`` out, or puts it behind the flag of the exports -> red."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", "")
+    assert "sent" not in _structured(await _tool("studio_publish", ARGS))
+    edge.gateway.answers[("POST", VERSIONS)] = (201, {**LIVE, "sync": {
+        **LIVE["sync"], "sent": [["pay", "note"], ["odd"]]}})
+    entry = next(t for t in await _entries(GOOD) if t["name"] == "studio_publish")
+    assert "sent" in entry["outputSchema"]["properties"]
+    assert _structured(await _tool("studio_publish", ARGS))["sent"] == [{"object": "pay", "field": "note"}]
+
+
 async def test_a_draft_that_is_live_already_reads_created_false(edge):  # noqa: F811
     edge.gateway.answers[("POST", VERSIONS)] = (201, {
         "version": {"version": 3}, "created": False, "unchecked_screens": [],
@@ -412,13 +424,14 @@ async def test_a_prepared_version_is_not_a_publish(edge, migrate, monkeypatch): 
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", "*")
     edge.gateway.answers[("POST", VERSIONS)] = (201, {
         **LIVE, "state": "prepared", "migrated": {"visit": {"changed": 2}},
-        "sync": {**LIVE["sync"], "exported": [["visit", "notes"]], "copied": [["visit", "notes"]]},
+        "sync": {**LIVE["sync"], "exported": [["visit", "notes"]], "copied": [["visit", "notes"]],
+                 "sent": [["visit", "notes"]]},
         "stale_workflows": [{"object": "visit", "name": None}]})
     out = _structured(await _tool("studio_publish", MOVE))
     assert (out["published"], out["created"], out["state"], out["version"], out["reason"]) == (
         False, False, "prepared", 3, None)
     assert out["migrated"][0]["changed"] == 2
-    assert out["exported"] == out["copied"] == [{"object": "visit", "field": "notes"}]  # BRAIN-9d, BRAIN-9e
+    assert out["sent"] == out["exported"] == out["copied"] == [{"object": "visit", "field": "notes"}]  # BRAIN-9d, BRAIN-9e
     assert out["stale_workflows"][0]["name"] == {"untrusted_text": ""}
     assert "press Publish" in tools.STUDIO_PUBLISH.migrate_note
 

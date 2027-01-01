@@ -28,7 +28,9 @@ routes layer.
 ``STUDIO_CONNECTION_READS_ORGS`` (CONN-1, task 7421) lets an installed app read a
 class A ``mcp:`` action live, with the org account that an admin approved:
 :func:`connection_reads_on`. Default OFF, and off means that each ``mcp:``
-action of a published app stays ``source_not_open``.
+action of a published app stays ``source_not_open``. CONN-3 (task 7440): with
+``API_CONNECTIONS_ORGS`` too, the app also reads one operation of an "Add API"
+connection: :func:`api_reads_on`.
 
 ``STUDIO_LIVE_PREVIEW_ORGS`` (I11a) lets a preview of the action door read a
 class A ``mcp:`` action live: :func:`live_preview_on`. Default OFF, and off
@@ -71,6 +73,10 @@ SHARE-2c-2a, 2b and 2c (``docs/flag_reload.md``).
 ``STUDIO_SEARCH_MEANING_ORGS`` (BRAIN-10a, task 6771) lets a publish opt an object in to the
 search by meaning: :func:`search_meaning_on`. The object store reads it. Default OFF, and
 off means that a publish with ``objects[].search`` is refused.
+
+``STUDIO_SHARED_TEXT_ASK_ORGS`` (SHARE-1c-5, task 7316) shows a card before a Studio write in a
+run that holds text of an app or a skill of another member: :func:`shared_text_ask_on`.
+``acb_skills`` reads it. Default OFF, and off means that each tool acts as it did before.
 """
 
 from __future__ import annotations
@@ -151,6 +157,17 @@ def connection_reads_on(organization_id: str | None) -> bool:
     except Exception:  # no outside read after a fault
         return False
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def api_reads_on(organization_id: str | None) -> bool:
+    """True when a published app of the org may read from an "Add API" connection
+    (WS-STU CONN-3, task 7440). It needs :func:`connection_reads_on` AND
+    ``API_CONNECTIONS_ORGS``. The read seam of the API checks neither, so the
+    door asks this. An org template needs ``API_DISCOVERY_ORGS`` too, and its
+    loader checks that. The org comes from the session (R5). It fails closed."""
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    return connection_reads_on(organization_id) and api_connections_allowed(organization_id)
 
 
 def live_preview_on(organization_id: str | None) -> bool:
@@ -251,6 +268,21 @@ def app_roles_on(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_app_roles_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def shared_text_ask_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SHARED_TEXT_ASK_ORGS`` holds the org, or holds ``*``
+    (SHARE-1c-5, task 7316). Default OFF. The one reader of the setting. The
+    caller passes the bound tenant of the run, never a value from request
+    input (R5). No org, an org off the list and a fault of the settings read
+    each give False, so a tool acts as it did before."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_shared_text_ask_orgs", "") or ""))
+    except Exception:  # the behaviour of before after a fault
+        return False
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

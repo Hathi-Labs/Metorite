@@ -3,6 +3,7 @@
  * `operator_passkey_signin.md` §9). Each real route runs over a fake Console.
  */
 import { readFileSync } from "node:fs";
+import { NextRequest } from "next/server";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,7 +37,7 @@ import { POST as addOptions } from "@/app/api/operator/passkeys/register/options
 import { POST as addVerify } from "@/app/api/operator/passkeys/register/verify/route";
 import { POST as reset } from "@/app/api/operator/operators/[id]/passkeys/reset/route";
 import LoginPage from "@/app/login/page";
-import { config as proxyConfig, proxy } from "@/proxy";
+import { proxy } from "@/proxy";
 import { callConsole } from "./console";
 import { gate } from "./route";
 import { staffSession } from "./session";
@@ -44,6 +45,7 @@ import { answerOf, NO_ANSWER, post as send } from "./signinPost";
 import { CODE_FLOW_COOKIE, clientHeaders, passkeyWord, PASSKEY_FLOW_COOKIE, SETUP_COOKIE, SETUP_FOR_COOKIE, consoleOrigin, waitWords, WORDS } from "./passkeySignin";
 
 const ORIGIN = "https://operator.example.test";
+const LOGIN = new NextRequest(`${ORIGIN}/login`);
 const TICKET = `cc_setup_${"t".repeat(20)}`;
 const SESSION = `cc_sess_${"s".repeat(20)}`;
 const FLOW = "f".repeat(43);
@@ -105,7 +107,7 @@ describe("the setting", () => {
     held();
     for (const go of Object.values(ROUTES)) expect((await go()).status).toBe(404);
     expect(calls).toEqual([]);
-    expect(proxy({} as never).headers.get("content-security-policy")).toBeNull();
+    expect(proxy(LOGIN).headers.get("content-security-policy")).toBeNull();
     // The page of before, with its own way in and none of the new words.
     const page = await html({ use: "code" });
     expect(page).toContain("Sign-in is not configured on this deployment");
@@ -115,12 +117,11 @@ describe("the setting", () => {
   it("🔴 test_the_signin_pages_forbid_a_frame", () => {
     for (const word of ["on", "yes"]) {
       vi.stubEnv("OPERATOR_PASSKEY_SIGNIN", word);
-      expect(proxy({} as never).headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+      expect(proxy(LOGIN).headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
     }
-    // The own passkeys open on each page, so the header is on each page too.
-    const on = new RegExp(`^${proxyConfig.matcher[0]}$`);
-    for (const path of ["/", "/login", "/login/callback", "/team/staff", "/customers/acme"]) expect(on.test(path), path).toBe(true);
-    for (const path of ["/api/operator/orgs", "/_next/static/a.js"]) expect(on.test(path), path).toBe(false);
+    // Each address passes the proxy (`ownPages.test.ts`), and each page gets the header.
+    expect(proxy(new NextRequest(`${ORIGIN}/customers`)).headers.get("content-security-policy")).not.toBeNull();
+    expect(proxy(new NextRequest(`${ORIGIN}/api/operator/orgs`)).headers.get("content-security-policy")).toBeNull();
   });
 
   it("a wrong word or a missing part says which setting, on the page and in each route", async () => {

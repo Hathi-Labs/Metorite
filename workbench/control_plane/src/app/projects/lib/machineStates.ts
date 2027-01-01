@@ -100,6 +100,27 @@ export function withoutSessions(model: LensModel, ids: ReadonlySet<string>): Len
   return { ...model, people, sessions, byId: new Map(sessions.map((s) => [s.id, s])) };
 }
 
+/**
+ * The same map, with the agents of *ids* marked as stopped. Each list keeps the
+ * one object of a session. A stopped agent takes the quiet state, because its
+ * last state (Working, or a wait on CI) ended with the machine. So no card, no
+ * filter and no count of the map calls it live, and `stopped` gives its word.
+ */
+export function markStopped(model: LensModel, ids: ReadonlySet<string>): LensModel {
+  if (ids.size === 0) return model;
+  const byId = new Map(model.sessions.map((s) => [s.id, ids.has(s.id) ? { ...s, state: "idle" as const, ownState: "quiet" as const, wait: null, stopped: true as const } : s]));
+  const marked = (s: LensSession): LensSession => byId.get(s.id) ?? s;
+  return {
+    ...model,
+    byId,
+    sessions: model.sessions.map(marked),
+    people: model.people.map((p) => ({
+      ...p,
+      groups: p.groups.map((g) => ({ ...g, orch: g.orch && marked(g.orch), sessions: g.sessions.map(marked) })),
+    })),
+  };
+}
+
 /* ── The words ───────────────────────────────────────────────────────────── */
 
 export const MACHINE_DOWN = "Down";
@@ -110,10 +131,13 @@ export const NOT_IN_USE = "Not in use";
 /** The words of the press. "Not in use" alone reads as a state. */
 export const SET_ASIDE = "Mark as not in use";
 export const USE_AGAIN = "Use again";
-export const MOVE_WORK = "Move its work";
-export const MOVE_WORK_COPY =
+/** The list on the card of a machine that is down. The card moves nothing, so the words promise no move (FORGE-20). */
+export const STOPPED_AGENTS = "Stopped agents";
+export const STOPPED_AGENTS_COPY =
   "Open an agent to see its task. There you can release the task. You can also start the agent on another machine if it waits for your answer.";
 export const NOT_IN_USE_COPY = "The machine then leaves the Active map. It comes back by itself when it works again.";
+/** A row of "Not in use" with no button. */
+export const COMES_BACK = "Comes back when it works again.";
 export const USE_FAILED = "The machine did not change. Try again in a moment.";
 export const WORKS_NOW = "Works now";
 
@@ -171,10 +195,10 @@ export function longAge(seconds: number): string {
   return hours < 48 ? say(hours, "hour") : say(Math.floor(hours / 24), "day");
 }
 
-/** "Offline since 3 days", or "Offline" with no time. */
+/** "Offline for 3 days", or "Offline" with no time. */
 export function offlineFor(m: MachineState, nowMs: number): string {
   const at = Date.parse(m.silent_since ?? "");
-  return Number.isNaN(at) ? "Offline" : `Offline since ${longAge(Math.max(0, nowMs - at) / 1000)}`;
+  return Number.isNaN(at) ? "Offline" : `Offline for ${longAge(Math.max(0, nowMs - at) / 1000)}`;
 }
 
 /** The words of a row of the panel for a state with no health record. */

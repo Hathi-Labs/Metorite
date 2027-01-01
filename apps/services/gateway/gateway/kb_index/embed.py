@@ -43,6 +43,7 @@ it never calls a vendor. A refusal or an outage FAILS (D57.7):
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from acb_common import get_logger
@@ -124,8 +125,11 @@ def _attribution() -> dict[str, Any]:
         return {}
 
 
-async def _post(texts: list[str], timeout: float) -> list[list[float] | None]:
-    """One request for *texts*. Each failure is ``None`` for every text."""
+async def _post(
+    texts: list[str], timeout: float, on_refusal: Callable[[int], None] | None = None,
+) -> list[list[float] | None]:
+    """One request for *texts*. Each failure is ``None`` for every text.
+    *on_refusal* gets the status of an answer that is not a 200."""
     nothing: list[list[float] | None] = [None] * len(texts)
     try:
         from acb_auth import console_resolve
@@ -140,6 +144,8 @@ async def _post(texts: list[str], timeout: float) -> list[list[float] | None]:
         return nothing
     if status != 200:
         _log.warning("knowledge.embed_failed", error="refused", status=status)
+        if on_refusal is not None:
+            on_refusal(status)
         return nothing
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, list) or len(data) != len(texts):
@@ -154,6 +160,7 @@ async def embed(
     *,
     org: str | None = None,
     timeout: float = TIMEOUT_S,
+    on_refusal: Callable[[int], None] | None = None,
 ) -> list[list[float] | None]:
     """One vector or ``None`` for each text, in order. Never raises.
 
@@ -165,6 +172,11 @@ async def embed(
     422 for an empty text, and one 422 makes every text of its request
     ``None``. So a text that is empty after ``strip()`` keeps its position as
     ``None``, and only the other texts go out, in batches of :data:`BATCH`.
+
+    *on_refusal* (task 7289) gets the status of each request that the Router
+    refused, so a caller can tell no credits (402) from another fault. An
+    outage and a timeout report nothing. The result is the same with and
+    without it.
     """
     if not texts:
         return []
@@ -176,7 +188,7 @@ async def embed(
         positions = sendable[start:start + BATCH]
         batch = [clipped[i] for i in positions]
         try:
-            vectors = await _post(batch, timeout)
+            vectors = await _post(batch, timeout, on_refusal)
         except Exception as exc:  # `_post` never raises; this is the backstop
             _log.warning("knowledge.embed_failed", error=type(exc).__name__)
             continue

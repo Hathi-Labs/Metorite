@@ -314,8 +314,9 @@ async def reads_outside(db: Any, app: InstalledApp) -> OutsideReads:
     outside the app: CRM records, tasks and exports. A tab can stay open on an old version
     after an upgrade, so each version counts.
 
-    CONN-1: a read of a connected server counts too, while ``STUDIO_CONNECTION_READS_ORGS``
-    holds the bound org. Off, no published app reads one, so the answer is that of before."""
+    CONN-1: a read of a connected server, or of an "Add API" connection (CONN-3), counts
+    too, while ``STUDIO_CONNECTION_READS_ORGS`` holds the bound org. Off, no published app
+    reads one, so the answer is that of before."""
     now = outside_reads(app.manifest)
     if not now.core:
         now = now | await ever_reads(db, app.id)
@@ -475,6 +476,11 @@ def can_do(app: InstalledApp, viewer: Viewer,
       one of the two shows, and ``unread`` still names it. So the screen can say
       "Hidden" for an empty value, and it never says "empty" for a hidden one.
 
+    * ``inside`` (SHARE-1c-3b): only on a line object whose records the member writes
+      with a save of the parent: ``{"object": parent, "verbs": [...]}``, of ``create``
+      and ``update``. The door asks no declared verb for a line, so such an object can
+      have no write verb in ``verbs``.
+
     * ``changed`` (SHARE-1g-2): what a newer publish stops, or None. ``read``: the access
       of the object changed, so the door answers ``app_changed`` for each act of each
       member. ``write``: the member reads it, and each write that the role has stops for
@@ -504,7 +510,9 @@ def can_do(app: InstalledApp, viewer: Viewer,
     out: dict[str, dict[str, Any]] = {}
     by_name = {o.name: o for o in rows}
     shut: dict[str, frozenset[str]] = {}
-    lined: set[str] = set()
+    # Each line object that the member writes with a save: the parent, the verbs of the
+    # parent, and its lines field.
+    lined: dict[str, tuple[str, list[str], Any]] = {}
     # The objects whose writes stop, although the role has them.
     stopped: list[str] = []
     # Read once, so the cost grows with the objects and not with their square.
@@ -545,7 +553,7 @@ def can_do(app: InstalledApp, viewer: Viewer,
                 if f.lines is None or f.key not in known - closed:
                     continue
                 child = by_name[str(f.to)]
-                lined.add(child.name)
+                lined[child.name] = (obj.name, writes, f)
                 if create_never_saves(child, object_scope(viewer, child), rows, sources,
                                       app.field_keys(child.name), link=f.lines):
                     no_new.append(f.key)
@@ -553,8 +561,16 @@ def can_do(app: InstalledApp, viewer: Viewer,
                          "no_new": sorted(no_new), "changed": changed}
     _mark_stopped(out, stopped, app, rows, declared)
     # The door asks no declared verb for a line, so a child with no verb is written too.
-    for name in lined & set(out):
-        out[name]["closed"] = sorted(set(out[name]["closed"]) | shut.get(name, frozenset()))
+    for name in lined.keys() & out.keys():
+        closed = frozenset(out[name]["closed"]) | shut.get(name, frozenset())
+        out[name]["closed"] = sorted(closed)
+        parent, saves, line = lined[name]
+        # A line that is there changes with an update of its parent, and by an open key.
+        changes = ("update" in saves and not by_name[name].append_only
+                   and bool(app.field_keys(name) - closed - {line.lines}))
+        acts = [*([] if line.key in out[parent]["no_new"] else ["create"]), *(["update"] if changes else [])]
+        if acts:
+            out[name]["inside"] = {"object": parent, "verbs": acts}
     return out
 
 

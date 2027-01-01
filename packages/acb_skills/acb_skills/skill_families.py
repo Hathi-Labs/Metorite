@@ -1499,12 +1499,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-people": {
         "label": "AI Studio app sharing",
         "summary": (
-            "List who can use a Studio app of the member, or share or unshare it with people."
+            "List who can use a Studio app of the member, share or unshare it with people, or "
+            "give or take a role in it."
         ),
         "description": (
             "A tool pack: the one tool that reads who can use an app of the member, and shares "
-            "or unshares it with named people of the organization. Each share and each unshare "
-            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "or unshares it with named people of the organization. It also gives or takes a role "
+            "in the app, where roles are open. Each change shows one card first, and no message goes out. A run loads a pack only where tool "
             "packs are on, so until then this switch has no effect."
         ),
         "tools": (
@@ -2221,6 +2222,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "on the Connect WhatsApp switch."
         ),
         "tools": ("whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # FO-71b (whatsapp_assistant_channel.md §19.3, task 6764): what Mira answers in a linked
+    # group, for an admin. Two reads, and three writes that each show one card. A pack of its
+    # own, so that it is hidden for an org off TEAM_CHATS_REPLY_ORGS (tool_packs.hidden_packs)
+    # while whatsapp-groups is live. Fence: test_whatsapp_answer_tools.py.
+    "whatsapp-answers": {
+        "label": "Mira in WhatsApp groups",
+        "summary": (
+            "For an admin: let Mira answer in a linked WhatsApp group, pause her, choose what "
+            "she may share there, and say who each person is."
+        ),
+        "description": (
+            "A tool pack: what Mira answers in a linked WhatsApp group, for the main assistant "
+            "to load when an admin asks for it. The admin turns the answers on or off, picks "
+            "what she may share, pauses them, and says who each person of a group is. Each "
+            "change shows one card first, and the route checks the admin right. A run loads a "
+            "pack only where tool packs are on, and this one only for a company on the switch "
+            "of the answers."
+        ),
+        "tools": ("whatsapp_answers", "set_whatsapp_answers", "pause_whatsapp_answers",
+                  "whatsapp_people", "say_who_is"),
         "owner": "org-admin",
         "core": False,
         "scope_governed": True,

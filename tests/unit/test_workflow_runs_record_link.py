@@ -113,7 +113,8 @@ def test_only_start_run_writes_the_link_columns() -> None:
     """Each statement text of a function that inserts into or updates ``workflow_runs``
     and names ``record_id`` is in ``service.start_run``. BRAIN-5f-3b: the row of a change
     that waits has the link too. ``record_queue.keep`` writes it, and only
-    ``triggers._wait_or_skip`` calls it, with the link of the door."""
+    ``triggers._wait_or_skip`` calls it, with the link of the door. BRAIN-5f-3c: a start that
+    was cut off comes again with the link of its own stored row (``record_again._again``)."""
     writers: set[tuple[str, str]] = set()
     for path in _sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -132,6 +133,12 @@ def test_only_start_run_writes_the_link_columns() -> None:
     assert "record_id" in record_queue._KEEP_SQL
     assert _callers_of("record_queue.keep") == {
         ("routes/workflows/triggers.py", "_wait_or_skip")}
+    from gateway.routes.workflows import record_again
+
+    assert "record_id" in record_again._BACK_SQL
+    assert _callers_of("_again") == {
+        ("routes/workflows/record_again.py", "at_gate"),
+        ("routes/workflows/record_again.py", "_each")}
     skipped = next(f for f in _functions(ast.parse(src)) if f.name == "record_skipped_run")
     assert not {a.arg for a in skipped.args.kwonlyargs} & _LINK_KEYS
 

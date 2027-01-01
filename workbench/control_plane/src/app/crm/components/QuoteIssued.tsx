@@ -24,6 +24,7 @@ import {
   dayText,
   DETAILS_LINK,
   discountText,
+  gstText,
   DOWNLOADED,
   issuedText,
   LOAD_NEW,
@@ -162,6 +163,7 @@ function Row({ line, currency }: { line: QuoteLine; currency: string }) {
     return <p className={`whitespace-pre-line break-words text-xs ${line.kind === "section" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>{line.text}</p>;
   }
   const off = discountText(line.discount_bp);
+  const gst = gstText(line.gst_bp);
   return (
     <div className="flex items-start justify-between gap-3 text-xs">
       <div className="min-w-0">
@@ -179,6 +181,7 @@ function Row({ line, currency }: { line: QuoteLine; currency: string }) {
               · HSN <bdi>{line.hsn_sac}</bdi>
             </>
           ) : null}
+          {gst ? ` · GST ${gst}` : null}
         </p>
       </div>
       <p className="shrink-0 text-right tabular-nums text-foreground">{sumText(line.amount, currency)}</p>

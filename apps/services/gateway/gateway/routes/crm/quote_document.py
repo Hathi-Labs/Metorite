@@ -6,8 +6,13 @@ page itself is the format ``quote`` of ``gateway/pdf_render.py``.
 **It works out no money.** Each price and each sum is a text of ``quotes.quote_out``, so
 of ``quote_money.py``. :func:`_grouped` only puts the commas in that text.
 
-**The tax.** No tax settings exist (OI-6b), so the page says :data:`TAX_LINE` and shows
-no tax sum. ⚠️ Never read the ``gst_rate`` of a product here.
+**The tax.** The page says :data:`TAX_LINE` and shows no tax sum (10g-6). With GST on
+(OI-6b-4), it prints the address and the GSTIN that sell, and the place of supply.
+⚠️ Never read the ``gst_rate`` of a product here.
+
+**The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
+(OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
+prints while one line has a discount, because the amounts would not add up without it.
 
 **The seller.** *details* is ``document_details.printable_details``. The text has the
 bank account of the company, so no log line and no JSON answer holds it.
@@ -24,6 +29,7 @@ from typing import Any
 
 from acb_skills.hidden_text import strip_hidden
 from gateway import pdf_render
+from gateway.document_details import CHARGE_GST, HIDE
 from gateway.places_data import STATE_NAME
 
 TAX_LINE = "Tax as applicable"
@@ -73,12 +79,52 @@ def _party(title: str, party: Mapping[str, str]) -> dict[str, str] | None:
         ("", party["address"]), ("", place), ("GSTIN ", party["gstin"]))}
 
 
-def _seller(company: Mapping[str, str]) -> dict[str, str]:
+def _selling(details: Mapping[str, Any]) -> tuple[str, str]:
+    """The address and the GSTIN that sell. Two places of one state share a GSTIN. Then it
+    is the first one with an address: the company, or the premises in the order of the
+    form. ⚠️ ``sellersOf`` of ``documentDetails.ts`` names the same place to the admin.
+    ``printable_details`` refuses a seller with no such place."""
+    company, tax = details["company"], details["tax"]
+    places = [(company["registered_address"], company["gstin"])]
+    if tax["mode"] != CHARGE_GST:
+        return places[0]
+    for one in details["premises"]:
+        state = STATE_NAME.get(one["state"], "")
+        said = state.casefold() in one["address"].casefold()
+        places.append((one["address"] if said or not one["address"]
+                       else f"{one['address']}\n{state}", one["gstin"]))
+    return next(x for x in places if x[0] and x[1] == tax["seller_gstin"])
+
+
+def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
+    """The state of the place of supply, or "" when the two addresses do not settle it.
+
+    Goods that go to the buyer are supplied where they arrive (IGST Act, section
+    10(1)(a)). Goods that go to another person for the buyer are supplied at the place of
+    the buyer (section 10(1)(b)). Two GSTINs show two persons. ⚠️ Two names alone can be
+    two offices of one buyer, so then the page names no place."""
+    if details["tax"]["mode"] != CHARGE_GST:
+        return ""
+    bill, ship = quote["bill_to"], quote["ship_to"]
+    if not any(ship.values()):
+        return STATE_NAME.get(bill["state_code"], "")
+    to = STATE_NAME.get(ship["state_code"], "")
+    if not to or not any(bill.values()) or ship["state_code"] == bill["state_code"]:
+        return to
+    if ship["gstin"] and bill["gstin"] and ship["gstin"] != bill["gstin"]:
+        return STATE_NAME.get(bill["state_code"], "")
+    names = {" ".join(x["name"].split()).casefold() for x in (bill, ship)} - {""}
+    same = len(names) < 2 and (ship["gstin"] in ("", bill["gstin"]))
+    return to if same else ""
+
+
+def _seller(details: Mapping[str, Any]) -> dict[str, str]:
+    company, (address, gstin) = details["company"], _selling(details)
     trade = company["trade_name"]
     return {"name": company["legal_name"], "text": _lines(
         ("", trade if trade != company["legal_name"] else ""),
-        ("", company["registered_address"]),
-        ("GSTIN ", company["gstin"]), ("PAN ", company["pan"]),
+        ("", address),
+        ("GSTIN ", gstin), ("PAN ", company["pan"]),
         ("Phone ", company["phone"]), ("Email ", company["email"]), ("", company["website"]))}
 
 
@@ -95,10 +141,22 @@ def _blocks(details: Mapping[str, Any]) -> list[dict[str, str]]:
     return [{"title": title, "text": text} for title, text in said if text]
 
 
+def _hidden(quote: Mapping[str, Any], details: Mapping[str, Any]) -> frozenset[str]:
+    """The columns that the page leaves out."""
+    off = {key for key, said in details["format"].items() if said == HIDE}
+    if any(x["kind"] == "item" and x["discount_bp"] for x in quote["lines"]):
+        off.discard("discount")
+    return frozenset(off)
+
+
 def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                  logo: bytes | None) -> dict[str, Any]:
     """The layout of *quote*, an answer of ``quotes.quote_out`` whose state is ``priced``."""
-    currency = quote["currency"]
+    currency, off = quote["currency"], _hidden(quote, details)
+
+    def shown(row: dict[str, str]) -> dict[str, str]:
+        return {key: text for key, text in row.items() if key not in off}
+
     lines: list[dict[str, str]] = []
     number = 0
     for x in quote["lines"]:
@@ -106,25 +164,26 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
             lines.append({"kind": x["kind"], "text": x["text"]})
             continue
         number += 1
-        lines.append({
+        lines.append(shown({
             "kind": "item", "no": str(number), "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
             "unit": x["unit"] or "", "price": _grouped(x["price"]),
-            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])})
+            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])}))
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
     facts = (("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
-             ("Version", str(quote["version"])))
+             ("Version", str(quote["version"])),
+             ("Place of supply", _supply(quote, details)))
     return {
         "title": "Quotation",
         "running": f"Quotation, version {quote['version']}",
         "logo": logo,
-        "seller": _seller(details["company"]),
+        "seller": _seller(details),
         "facts": [{"label": k, "value": v} for k, v in facts if v],
         "parties": [p for p in parties if p],
-        "heads": {"no": "No.", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
+        "heads": shown({"no": "No.", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
                   "unit": "Unit", "price": f"Price ({currency})", "discount": "Discount",
-                  "amount": f"Amount ({currency})"},
+                  "amount": f"Amount ({currency})"}),
         "lines": lines,
         "totals": [{"label": f"Subtotal ({currency})",
                     "value": _grouped(quote["subtotal"])},

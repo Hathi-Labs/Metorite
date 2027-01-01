@@ -50,7 +50,7 @@ feature as production does, and a 402 is the real ``RoutedRefusal``.
 - item 2: two seeds give one live job (the dedupe key), and a second tick
   and a retry make no second call;
 - item 3: a mark with no result gives up ``SummaryUncertain``, and so does
-  the claim that loses the mark. A 402 gives up ``OutOfCredits``, another
+  the claim that loses the mark. A 402 takes its mark back, another
   fault and a call over the limit give up ``SummaryFailed``, and the mark
   stays. With the Router off the seed enqueues nothing, and a job gives up
   ``RouterOff`` with no call;
@@ -778,7 +778,7 @@ def job(graph_as_app, monkeypatch):
     from acb_auth import console_resolve
     from acb_common import _log, get_settings
     from acb_common.settings import install_settings
-    from acb_llm import routed
+    from acb_llm import decide_policy, routed
     from gateway import chat_summary_job
     from gateway.jobs import worker
 
@@ -799,6 +799,11 @@ def job(graph_as_app, monkeypatch):
         monkeypatch.setattr(worker, name, value)
     worker._stopping.clear()
     chat_summary_job.register_jobs()
+    # Task 7289: a refusal for credits pauses the org for 15 real minutes.
+    # The clock of a test is frozen, so `end_pause` ends that time.
+    pause = decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA]
+    pause.clear()
+    ns.end_pause = pause.clear
     ns.router = {"on": True}
     monkeypatch.setattr(routed, "routing_is_on", lambda: ns.router["on"])
     ns.console = _Console()
@@ -821,6 +826,7 @@ def job(graph_as_app, monkeypatch):
     try:
         yield ns
     finally:
+        pause.clear()
         install_settings(original)
         with ns.admin_engine.begin() as c:
             c.execute(text("DELETE FROM jobs WHERE kind = :k"), {"k": summaries.KIND})
@@ -1233,17 +1239,88 @@ async def test_3_a_forget_behind_a_new_row_wins_too(job, monkeypatch) -> None:
     assert stored["through"] == "m20" and "text" not in stored and "mark" not in stored
 
 
-async def test_3_a_402_gives_up_out_of_credits_and_the_mark_stays(job) -> None:
+async def test_3_a_402_takes_its_mark_back_and_a_top_up_makes_the_summary(job) -> None:
+    """Task 7289. No new message comes, and the summary comes after the top-up."""
     sid, newest = _job_chat(job, org=job.org_a)
     job.console.status = 402
-    assert await _tick(job, job.org_a) == Counter(failed=1)
-    _given_up(job, sid, "OutOfCredits")
+    assert await _tick(job, job.org_a) == Counter(done=1)
+    assert [r.state for r in _jobs(job, sid)] == ["done"], "not failed for good"
     assert len(job.console.calls) == 1
+    assert _summary(job, sid) is None, "the chat reads as before the job"
+    # Inside the 15 minutes the next pass sends nothing and sets no mark.
+    assert await _tick(job, job.org_a, T + timedelta(minutes=15)) == Counter(done=1)
+    assert len(job.console.calls) == 1 and _summary(job, sid) is None
+    job.end_pause()
+    job.console.status = 200
+    assert await _tick(job, job.org_a, T + timedelta(minutes=30)) == Counter(done=1)
+    assert len(job.console.calls) == 2
     stored = _summary(job, sid)
-    assert stored["mark"]["through"] == newest and "text" not in stored
-    # The mark stays, so the next tick does not try the same rows again.
-    assert await _tick(job, job.org_a, T + timedelta(minutes=15)) == Counter()
-    assert len(job.console.calls) == 1
+    assert (stored["text"], stored["through"]) == (SUMMARY["text"], newest)
+
+
+async def test_3_a_402_puts_the_earlier_mark_and_its_waterline_back(job) -> None:
+    """A paid call that stored nothing left a waterline. A later 402 must not
+    lose it, or a row of Mira alone buys a call for the same words again."""
+    sid, first = _job_chat(job, org=job.org_a)
+    job.console.content = "not json"
+    await _tick(job, job.org_a)
+    paid = _summary(job, sid)
+    assert paid["mark"]["through"] == first and len(job.console.calls) == 1
+    job.console.content = None
+    day = T + timedelta(days=1)
+    _row_at(job, job.org_a, sid, "m10", "user", "Book the review with Priya.",
+            day - timedelta(hours=1))
+    job.console.status = 402
+    assert await _tick(job, job.org_a, day) == Counter(done=1)
+    assert _summary(job, sid) == paid
+    # The new typed row still buys its call after the top-up, with no new row.
+    job.end_pause()
+    job.console.status = 200
+    assert await _tick(job, job.org_a, day + timedelta(minutes=20)) == Counter(done=1)
+    assert _summary(job, sid)["through"] == "m10" and len(job.console.calls) == 3
+
+
+async def test_3_a_402_keeps_the_stored_summary(job) -> None:
+    sid, first = _job_chat(job, org=job.org_a)
+    assert await _tick(job, job.org_a) == Counter(done=1)
+    before = _summary(job, sid)
+    day = T + timedelta(days=1)
+    _row_at(job, job.org_a, sid, "m10", "user", "Book the review with Priya.",
+            day - timedelta(hours=1))
+    job.console.status = 402
+    assert await _tick(job, job.org_a, day) == Counter(done=1)
+    assert _summary(job, sid) == before and before["through"] == first
+
+
+async def test_3_a_forget_during_a_refused_call_wins(job) -> None:
+    sid, newest = _job_chat(job, org=job.org_a)
+
+    async def forget_then_refuse(payload: dict[str, Any], **_: Any) -> tuple[int, Any]:
+        async with tenant_session(job.org_a) as other:
+            assert await summaries.clear_for_member(other, ASHA) >= 1
+        return 402, {"detail": "out of credits"}
+
+    from acb_auth import console_resolve
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(console_resolve, "chat_completion_on_console", forget_then_refuse)
+        assert await _tick(job, job.org_a) == Counter(done=1)
+    stored = _summary(job, sid)
+    assert stored["through"] == newest and "mark" not in stored and "text" not in stored
+
+
+async def test_3_unmark_takes_back_only_the_mark_of_its_own_job(db) -> None:
+    sid = _chat(db, org=db.org_a, user_id=ALICE, subjects=(ALICE,))
+    later = NOW + timedelta(minutes=5)
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert await _in(db.org_a, summaries.mark, sid, through="m3", at=NOW)
+        for through, at, org in (("m2", NOW, db.org_a), ("m3", later, db.org_a),
+                                 ("m3", NOW, db.org_b)):
+            assert not await _in(org, summaries.unmark, sid, through=through, at=at,
+                                 earlier=None), (through, at, org)
+        assert (await _in(db.org_a, summaries.read, sid)).mark_through == "m3"
+        assert await _in(db.org_a, summaries.unmark, sid, through="m3", at=NOW, earlier=None)
+        assert await _in(db.org_a, summaries.read, sid) is None
 
 
 async def test_3_another_fault_gives_up_summary_failed_and_the_mark_stays(job) -> None:

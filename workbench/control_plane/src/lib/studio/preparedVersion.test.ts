@@ -72,6 +72,10 @@ describe("the read", () => {
     expect(parsed({ sync: { copied: [["visit", "phone"]] } }).opens).toEqual([
       "Other apps can keep a copy of «phone» in «Visit». The owner of such an app can read the copy, and that app can give it to other apps."]);
   });
+  it("names the text that goes to an outside AI service after the press (BRAIN-10g)", () => {
+    expect(parsed({ sync: { sent: [["visit", "phone"]] } }).opens).toEqual([
+      "The text of «phone» in each record of «Visit» goes to an outside AI service, so that search finds it by meaning."]);
+  });
   it("names each open table that takes roles, by its label", () => {
     expect(parsed().closes).toEqual([]);
     expect(parsed({ closed_objects: ["visit"] }).closes).toEqual(["«Visit» closes: a person with no role for it no longer sees its records."]);

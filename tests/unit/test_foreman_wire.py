@@ -18,6 +18,9 @@ ids, numbers and closed words only". The R8 half is
   ``test_the_real_report_of_the_foreman_fits_the_model_and_the_rule``.
 * W6. ``foremanInstallBuild.mjs`` names the files with another key than ``files``.
   ``test_the_engine_of_an_update_is_the_bundle_of_the_installer``.
+* W7. ``apps/connectors/foreman/src/needsupdate.mjs`` ``NEEDS_UPDATE`` and
+  ``forge_checks.CLI_NEEDS_UPDATE_PATTERN`` differ.
+  ``test_the_pattern_of_needs_update_is_equal_on_both_sides``.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from acb_common import get_settings
 from gateway import agent_place_ready
 from gateway.routes import box_health, foreman_sync
 from gateway.routes.projects import agent_run_starts as starts
+from gateway.routes.projects import forge_checks
 from pydantic import ValidationError
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -152,6 +156,11 @@ fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(
   { id: '0a0a0a0a', agent: 'claude', status: 'failed', startedAt: at, endedAt: at }));
 fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ limit: 'x' }));
 out.account = say();
+fs.rmSync(path.join(dir, 'result.json'));
+fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(
+  { id: '0a0a0a0a', agent: 'claude', status: 'failed', startedAt: at, endedAt: at,
+    tooOld: { needs: '1.3.0', from: '1.2.3', at } }));
+out.old = say();
 process.stdout.write(JSON.stringify({ words: BLOCKED, out }));
 """
 
@@ -179,7 +188,8 @@ def test_the_real_report_of_the_foreman_fits_the_model_and_the_rule(tmp_path: Pa
         codes[state] = agent_place_ready.place_ready(agent_place_ready.Machine(clis=rows))
     assert {state: verdict.code for state, verdict in codes.items()} == {
         "ready": None, "sign_in": "sign_in", "room": "room", "account": "account",
-        "admin": "agent_missing", "many": "agent_missing"}
+        "admin": "agent_missing", "many": "agent_missing", "old": None}
+    assert said["out"]["old"]["agents"][0]["needs_update"] == "1.3.0"
     assert codes["ready"].cli == "claude" and codes["account"].about == "claude"
 
 
@@ -226,6 +236,14 @@ def test_the_real_report_of_the_foreman_fits_the_model_and_the_rule(tmp_path: Pa
 def test_each_cap_is_held(over: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         foreman_sync.ForemanSyncIn.model_validate(_with(**over))
+
+
+def test_the_pattern_of_needs_update_is_equal_on_both_sides() -> None:
+    """CLI-4b (§20.8, N13). Foreman checks its value with the pattern of the
+    server, so no value of it makes the server refuse the whole report."""
+    text = (_REPO / "apps/connectors/foreman/src/needsupdate.mjs").read_text(encoding="utf-8")
+    found = re.findall(r"^export const NEEDS_UPDATE = /(.+)/;$", text, re.M)
+    assert [p.replace(r"\/", "/") for p in found] == [forge_checks.CLI_NEEDS_UPDATE_PATTERN]
 
 
 def test_the_closed_words_are_those_of_the_migration() -> None:
@@ -377,7 +395,7 @@ async def test_the_two_orders_hold_their_keys_and_no_other(monkeypatch) -> None:
     monkeypatch.setattr(starts, "member_sees_project", sees)
     monkeypatch.setattr(get_settings(), "forge_orgs", "acme")
     row = SimpleNamespace(id=uuid.uuid4(), run_id=uuid.uuid4(), task_id=uuid.uuid4(),
-                          agent=None, kind="work", busy=False)
+                          agent=None, agent_picked=False, kind="work", busy=False)
     db = _Db({starts._CANDIDATES_SQL: [row], starts._TAKE_SQL: [row],
               starts._STOPS_SQL: [SimpleNamespace(id=uuid.uuid4())]})
     args = {"seat": str(uuid.uuid4()), "me": "a@x.test", "instance": "0" * 16,
