@@ -15,8 +15,10 @@ channels.
 **The outbox is the memory.** The key is ``card:<digest of the member and
 plan.pair>``, under the UNIQUE of ``(organization_id, dedupe_key)``. So one
 reason of one card plans one row, for ever, and no second log exists. The first
-pass of a member writes each open card as ``skipped`` with ``baseline``. An old
-card then sends nothing.
+pass of a member writes each open card as ``skipped`` with ``baseline``, so an old
+card sends nothing. A pass after a gap of :data:`GAP` does the same, such as after
+the flag was off. A source that cut its rows can show an old card later, so there
+a card from before the first pass is ``baseline`` too.
 
 **The send reads the item again.** A row that waited goes out only when the feed
 of THIS pass still holds its card. A closed item, a card that the member put
@@ -33,7 +35,8 @@ Several open My Day.
 hours and the settings of the member are those of ``push_channel``. A card that
 comes in quiet hours, or past the cap, sends nothing later, and My Day holds it.
 No second interrupt push goes within ``loop.BATCH_WINDOW`` of the last one: the
-row waits, and the next pass joins what came in between. A row ends
+row waits, and the next pass joins what came in between. An email that a
+"Notify me" rule already pushed sends no second push. A row ends
 ``push_message.INTERRUPT_TTL_S`` after its plan.
 
 **The pause** holds each row (``pause.py``), and its end counts the cards that
@@ -43,8 +46,11 @@ still comes, so its key starts :data:`ASK_PREFIX`.
 **A loop of its own.** A feed read can take seconds, and a reminder must reach
 its send inside 90 s (``reminders/loop.py``). So these rows never ride in the
 send phase of the reminders (``outbox._PLANNED_PUSHES_SQL``). A member is read
-once in :data:`READ_EVERY_S` at most, by a Redis mark that one worker wins. With
-Redis down, no member is read, and My Day still holds each card.
+once in :data:`READ_EVERY_S` at most, by a Redis mark that one worker wins. A tick
+that ran out of time goes on with the next member in the next tick, so each member
+gets a turn. With Redis down, no member is read, and My Day still holds each card.
+The loop is background work (``db.mark_background``), so its reads leave the
+connections of the members free.
 
 **Dark by default.** ``REACH_CARD_PUSH_ORGS`` is empty. It opens both steps with
 ``push_channel.push_on()``. With it empty, a tick runs no statement. The org
@@ -62,11 +68,17 @@ import contextlib
 import hashlib
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common import get_logger, tenant_redis
-from acb_common.db import bind_tenant, current_tenant, release_tenant, tenant_session
+from acb_common.db import (
+    bind_tenant,
+    current_tenant,
+    mark_background,
+    release_tenant,
+    tenant_session,
+)
 from acb_common.tenant_redis import key, organization_scope
 
 from gateway.reach import classes, exceptions, flags, outbox, push_message, settings
@@ -85,7 +97,9 @@ TICK_SECONDS = 60.0
 #: One member's feed is read once in this many seconds, at most.
 READ_EVERY_S = 170
 #: The members of one org that are read at the same time.
-PARALLEL = 3
+PARALLEL = 2
+#: After this long with no pass, the open cards are old: a new ``baseline``.
+GAP = timedelta(days=2)
 #: Seconds that one read of the feed may take.
 READ_TIMEOUT_S = 30.0
 #: The same for the end of a pause, which runs in the send phase of the reminders.
@@ -102,6 +116,8 @@ _task: asyncio.Task[None] | None = None
 _stopping = asyncio.Event()
 #: Each tick starts at the next org, so a full org starves no other.
 _turn = 0
+#: The last member that each org read. The next tick goes on after them.
+_last_member: dict[str, str] = {}
 
 
 def allowed(organization_id: str | None) -> bool:
@@ -212,6 +228,7 @@ def _live(row: outbox.PushRow, cards: Cards, mine: settings.Settings,
           org: str | None) -> tuple[list[dict[str, Any]], str | None]:
     """The cards of *row* that may go, and the reason when none may. A row that
     an earlier claim joined holds the ids of several items."""
+    # One id is the card of the row itself, and its key says which reason.
     ids = row.signal_ids if len(row.signal_ids) > 1 else ()
     own = [c for k, c in cards.items() if k == row.key or str(c["signal_id"]) in ids]
     reasons = [why_not(c, mine, org) for c in own]
@@ -222,28 +239,47 @@ def _live(row: outbox.PushRow, cards: Cards, mine: settings.Settings,
 # ── The plan ────────────────────────────────────────────────────────────────
 
 
+def _from_before(card: dict[str, Any], snap: Any, began: datetime) -> bool:
+    """True for a card that its source held back at the first pass: the source cut
+    its rows, and the card is older than that pass."""
+    from gateway.reach.plan import _instant
+
+    if str(card.get("source") or card.get("app") or "") not in snap.capped:
+        return False
+    at = _instant(card.get("at"))
+    return at is not None and at < began
+
+
 async def _plan(org: str, member: str, snap: Any, cards: Cards) -> str | int:
     """One row for each new card. Answers how many, or ``baseline`` for the first
     pass. The lock of the member makes two workers plan in turn."""
-    start = start_key(member)
+    start, today = start_key(member), snap.local_date
     async with tenant_session(org) as db:
         await outbox.lock_member(db, member)
-        known = await outbox.known_keys(db, [start, *cards])
+        known = await outbox.known_keys(db, list(cards))
         new = {k: c for k, c in cards.items() if k not in known}
-        first = start not in known
-        if first:
+        began = await outbox.card_start(db, start)
+        first = began is None or began[1] is None or today - began[1] > GAP
+        if began is None:
             await outbox.note_push(db, member, kind=KIND, signal_ids=[], key=start, body=BODY,
-                                   reason="baseline", local_date=snap.local_date)
+                                   reason="baseline", local_date=today)
+        elif began[1] != today:
+            await outbox.touch_card_start(db, start, today, fresh=first)
         for row_key, card in new.items():
             ids = [str(card["signal_id"])]
-            if first:
+            if began is None or first or _from_before(card, snap, began[0]):
                 await outbox.note_push(db, member, kind=KIND, signal_ids=ids, key=row_key,
-                                       body=BODY, reason="baseline",
-                                       local_date=snap.local_date)
+                                       body=BODY, reason="baseline", local_date=today)
             else:
                 await outbox.plan_push(db, member, kind=KIND, signal_ids=ids, key=row_key,
-                                       body=BODY, local_date=snap.local_date)
+                                       body=BODY, local_date=today)
     return "baseline" if first else len(new)
+
+
+def _mail_of(card: dict[str, Any]) -> str | None:
+    """The item of ``mail_push`` for the newest email of *card*, or None."""
+    found = (card.get("facts") or {}).get("message_id")
+    return f"email:{found}" if found else None
 
 
 # ── The claim ───────────────────────────────────────────────────────────────
@@ -270,20 +306,28 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime,
     live, why = _live(row, cards, mine, org)
     if not live:
         return Facts(why)
-    until = await outbox.window_ends(db, row.member, BATCH_WINDOW)
+    waiting = await outbox.waiting_cards(db, row.member, row.id)
+    mailed = await outbox.mailed_signals(db, row.member, [
+        m for c in (*live, *(cards[k] for _, k in waiting if k in cards)) if (m := _mail_of(c))])
+    live = [c for c in live if _mail_of(c) not in mailed]
+    if not live:
+        return Facts("mail")
+    until = await outbox.window_ends(db, row.member, BATCH_WINDOW, self_id=row.id)
     if until is not None:
         await outbox.wait_push(db, row.id, until)
         return Facts(outbox.WAITS)
     held = await pause.paused_until(db, row.member, now) is not None
-    others = {k: i for i, k in await outbox.waiting_cards(db, row.member, row.id)
+    others = {k: i for i, k in waiting
               if k in cards and why_not(cards[k], mine, org) is None
+              and _mail_of(cards[k]) not in mailed
               and not (held and not is_ask(k))}
     own = {str(c["signal_id"]) for c in live}
     # The order of the feed, so the push names the first card of My Day.
     go = [c for k, c in cards.items() if k in others or str(c["signal_id"]) in own]
-    if others or len(row.signal_ids) != len(go):
-        await outbox.join_pushes(db, row.id, [str(c["signal_id"]) for c in go],
-                                 list(others.values()))
+    if others:
+        # The ids only grow. A send that fails then finds each joined item again.
+        ids = dict.fromkeys((*row.signal_ids, *(str(c["signal_id"]) for c in go)))
+        await outbox.join_pushes(db, row.id, list(ids), list(others.values()))
     org_name, hide = await reader_of(db, row.member)
     message = push_message.build_cards(
         go, now=now, org_name=org_name, hide_details=hide or mine.hide, org_id=org,
@@ -309,6 +353,8 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
     did = []
     # No timeout here: the sender bounds itself, and a cut would leave a claim.
     for outbox_id in await outbox.due_cards(org, member):
+        if _stopping.is_set():
+            break
         did.append(await push_channel.send_one(org, outbox_id, at, cards))
     return ",".join(did) or "nothing"
 
@@ -330,14 +376,23 @@ async def run_org(org: str, over: Callable[[], bool], now: datetime | None = Non
     """Each member of *org* with a push device whose turn it is."""
     from gateway.push import store
 
+    await outbox.expire_cards(org)
     members = await store.members_with_device(org)
+    last = _last_member.get(org, "")
+    members = [m for m in members if m > last] + [m for m in members if m <= last]
+    left = 0
     gate = asyncio.Semaphore(PARALLEL)
     done: dict[str, str] = {}
 
     async def one(member: str) -> None:
+        nonlocal left
         async with gate:
-            if over() or not await _turn_of(org, member):
+            if over():
+                left += 1
                 return
+            if not await _turn_of(org, member):
+                return
+            _last_member[org] = member
             try:
                 done[member] = await member_pass(org, member, now)
             except Exception as exc:  # one member must not stop the others
@@ -345,6 +400,8 @@ async def run_org(org: str, over: Callable[[], bool], now: datetime | None = Non
                 done[member] = "failed"
 
     await asyncio.gather(*(one(m) for m in members))
+    if left:
+        _log.info("reach.card_push.tick_over", left=left, read=len(done))
     return done
 
 
@@ -384,6 +441,7 @@ async def run_tick(now: datetime | None = None) -> dict[str, dict[str, str]]:
 
 
 async def _loop() -> None:
+    mark_background()  # its reads never take the last connection of a member
     while not _stopping.is_set():
         try:
             await run_tick()

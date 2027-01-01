@@ -147,7 +147,8 @@ FEED_PROVIDER_TIMEOUT_S = 2.0
 #: EMAXCONNSESSION 2026-09-20).
 FEED_CONCURRENCY = 2
 #: The same for the My Day pass of the loop (``read=False``). The loop runs
-#: three members at once, so it holds three of these connections at most.
+#: three members at once, so it holds three of these connections at most. The card
+#: push (``reach/card_push.py``) reads two more, in the background lane of the pool.
 FEED_PASS_CONCURRENCY = 1
 #: Seconds for all the feed-only providers, from the start of their run. A
 #: provider still queued or running then reads ``failed`` (MD-3b). The read's

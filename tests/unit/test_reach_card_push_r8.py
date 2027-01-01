@@ -31,6 +31,13 @@ Run (one R8 suite at a time)::
   ``test_r8_the_reminder_loop_never_sends_a_card``.
 * M8. ``pause.end_batch``: pass no cards to ``_waits``.
   ``test_r8_the_batch_after_a_pause_counts_the_cards_that_wait``.
+* M10. ``card_push.run_org``: start each tick at the first member.
+  ``test_r8_each_member_of_a_big_org_gets_a_turn``.
+* M11. ``card_push.read_facts``: drop ``mailed``.
+  ``test_r8_an_email_that_a_rule_pushed_sends_no_second_push``.
+* M12. ``card_push._from_before``: answer False.
+  ``test_r8_an_old_card_behind_the_row_limit_sends_nothing``.
+* M13. ``card_push._plan``: drop the gap. ``test_r8_a_second_flip_sends_no_old_card``.
 * M9. ``card_push.allowed``: answer True. ``test_r8_the_flag_gates_both_steps``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
@@ -418,7 +425,9 @@ def test_r8_a_tick_serves_each_org_alone_and_only_members_with_a_device(
 
 
 def test_r8_two_workers_send_each_card_once(w, monkeypatch) -> None:
+    """Two rows wait, so each worker can claim one and join the other."""
     _waiting_card(w, monkeypatch)
+    _mention(w, _more(w, "Second deal", 9140), monkeypatch)
     b = w.p.org_b
 
     async def both() -> list[str]:
@@ -428,6 +437,113 @@ def test_r8_two_workers_send_each_card_once(w, monkeypatch) -> None:
     got = _in_org(w, b, both)
     assert sum(g.count("sent") for g in got) == 1, got
     assert len(_payloads(w, ALICE)) == 1
+
+
+def test_r8_each_member_of_a_big_org_gets_a_turn(w, monkeypatch) -> None:
+    """A tick has time for one member, and the marks ended before the next tick.
+    Three ticks still read all three members of org B."""
+    read: list[str] = []
+    over = [False]
+
+    async def turn(org: str, member: str) -> bool:
+        return True
+
+    async def one_pass(org: str, member: str, now: Any) -> str:
+        read.append(member)
+        over[0] = True
+        return "nothing"
+
+    monkeypatch.setattr(card_push, "_turn_of", turn)
+    monkeypatch.setattr(card_push, "member_pass", one_pass)
+    monkeypatch.setattr(card_push, "PARALLEL", 1)
+    card_push._last_member.clear()
+    for _ in range(3):
+        over[0] = False
+        _in_org(w, w.p.org_b, lambda: card_push.run_org(w.p.org_b, lambda: over[0]))
+    assert len(set(read)) == 3, read
+
+
+def test_r8_an_email_that_a_rule_pushed_sends_no_second_push(w, monkeypatch) -> None:
+    """The mail card names the message that ``mail_push`` already sent."""
+    _pass(w)
+    _mention(w, w.task_b, monkeypatch)
+    real = loop.snapshot
+
+    async def with_mail(*a: Any, **k: Any) -> Any:
+        snap = await real(*a, **k)
+        for card in snap.cards:
+            card["facts"] = {**card["facts"], "message_id": "m-1"}
+        return snap
+
+    monkeypatch.setattr(loop, "snapshot", with_mail)
+    _sql(w, "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, signal_ids, "
+            "dedupe_key, body, state, sent_at, local_date) VALUES (CAST(:o AS uuid), :m, "
+            "'web_push', 'interrupt', '{email:m-1}', 'mail:m-1:r', 'mail', 'sent', now(), "
+            "'2099-03-10')", o=w.p.org_b, m=ALICE.lower())
+    assert _pass(w) == "mail" and _payloads(w, ALICE) == []
+
+
+@pytest.mark.parametrize(("capped", "want"), [(True, "nothing"), (False, "sent")])
+def test_r8_an_old_card_behind_the_row_limit_sends_nothing(w, monkeypatch, capped, want) -> None:
+    """The source cut its rows at the first pass. An older card that comes up later
+    is no news. A source that cut nothing gives a real new card."""
+    from dataclasses import replace
+
+    _pass(w)
+    _mention(w, w.task_b, monkeypatch)
+    real = loop.snapshot
+
+    async def late(*a: Any, **k: Any) -> Any:
+        snap = await real(*a, **k)
+        sources = set()
+        for card in snap.cards:
+            card["at"] = "2020-01-01T00:00:00+00:00"
+            sources.add(card.get("source") or card["app"])
+        return replace(snap, capped=frozenset(sources) if capped else frozenset())
+
+    monkeypatch.setattr(loop, "snapshot", late)
+    assert _pass(w) == want
+
+
+def test_r8_a_second_flip_sends_no_old_card(w, monkeypatch) -> None:
+    """Three days with no pass, then the cards of those days are old."""
+    _pass(w)
+    _mention(w, w.task_b, monkeypatch)
+    assert _pass(w, at=AT + timedelta(days=3)) == "baseline"
+    assert _states(w) == [("skipped", "baseline")]
+    _mention(w, _more(w, "Second deal", 9150), monkeypatch)
+    assert _pass(w, at=AT + timedelta(days=4)) == "sent"
+
+
+def test_r8_a_row_that_no_pass_reads_ends_after_a_day(w, monkeypatch) -> None:
+    _waiting_card(w, monkeypatch)
+    _sql(w, "UPDATE reach_outbox SET created_at = now() - interval '25 hours' "
+            "WHERE state = 'planned'")
+    _in_org(w, w.p.org_b, lambda: outbox.expire_cards(w.p.org_b))
+    assert _states(w) == [("skipped", "expired")]
+
+
+def test_r8_a_joined_item_goes_after_two_failed_sends(w, monkeypatch) -> None:
+    """One push joined two cards, and its send failed. The first card closes. The
+    second one still goes."""
+    from gateway.push import sender
+
+    _waiting_card(w, monkeypatch)
+    _mention(w, _more(w, "Second deal", 9160), monkeypatch)
+    real = sender.send_to_member
+
+    async def broken(*a: Any, **k: Any) -> Any:
+        raise ConnectionError
+
+    monkeypatch.setattr(sender, "send_to_member", broken)
+    assert _pass(w).startswith("error")
+    _sql(w, "UPDATE pm_notifications SET read_at = now() WHERE task_id = CAST(:t AS uuid)",
+         t=w.task_b)
+    assert _pass(w) == "error"
+    monkeypatch.setattr(sender, "send_to_member", real)
+    assert _pass(w) == "sent"
+    [got] = _payloads(w, ALICE)
+    assert got["title"].endswith("Second deal")
 
 
 def test_the_docstring_names_real_tests() -> None:

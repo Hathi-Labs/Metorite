@@ -1184,7 +1184,10 @@ cards the web push channel, behind `REACH_CARD_PUSH_ORGS`.
   3 minutes at most. It plans one outbox row for each new card, and sends the
   rows that are due. It has a loop of its own, because a feed read can take
   seconds and must never delay a reminder.
-- **The first pass sends nothing.** It marks the cards that are open then.
+- **The first pass sends nothing.** It marks the cards that are open then. So does
+  the first pass after two days with no pass, such as after the flag was off.
+- **A "Notify me" rule keeps its email** (§11.5). An email that the rule pushed
+  sends no second push.
 - **One budget.** The row has the kind `interrupt`. So the bell pushes and the
   card pushes share the cap of `REACH_DAILY_CAP`, the quiet hours and the
   settings of the member (§20.4). A card that comes in quiet hours or past the

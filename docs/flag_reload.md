@@ -2595,7 +2595,8 @@ message, so a reload applies at once. The flip stays OWNER-GATE
 default is empty. Its one reader is `gateway.reach.flags.card_push_allowed`. The
 loop of `reach/card_push.py` asks it on each tick, and the send asks it again. So
 a reload applies at once, and a row that waits after a flip back sends nothing.
-The first pass of a member after the flip sends nothing. The flip stays
+The first pass of a member after the flip sends nothing, and so does the first
+pass after two days with no pass. The flip stays
 OWNER-GATE (`enforcement-flip`), for each org.
 
 `REACH_PAUSE_ORGS` lets a member of each listed org pause the nudges
