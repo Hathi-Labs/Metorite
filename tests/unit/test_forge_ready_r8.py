@@ -512,6 +512,39 @@ class TestALeaseThatEnded:
         assert (row.agent, row.agent_picked, row.reason) == ("claude", True, "signed_out")
 
 
+@_DB_GATE
+class TestAnOrderThatGoesOn:
+    """Task 7487. Mutations: :func:`_hand_over` gives no *picked*, or always true.
+    The take asks for any CLI first when ``agent_picked`` is true."""
+
+    @pytest.mark.parametrize(("named", "full", "want"), [
+        (None, False, (["claude"], "taken", "claude", True, None)),
+        (None, True, (["codex"], "taken", "codex", True, None)),
+        ("claude", False, (["claude"], "taken", "claude", False, None)),
+        ("claude", True, ([], "waiting", "claude", False, "account")),
+    ])
+    async def test_a_restart_keeps_the_mark_and_the_cli_while_it_is_ready(
+            self, ready, named, full, want) -> None:
+        ws = ready
+        await sync(ws, **facts(ws))
+        made = await order(ws, agent=named)
+        await sync(ws, **facts(ws))
+        job = {"start_id": made["id"]}
+        await sync(ws, **facts(ws, jobs=[{**job, "state": "running"}]))
+        await sync(ws, **facts(ws, jobs=[{**job, "state": "ended", "result": "lost"}]))
+        got = await person(ws, "POST", f"/projects/agent-seats/{ws.c['seat_a']}/lost-jobs",
+                           {"run_ids": [made["run_id"]]})
+        assert got.status_code == 200, got.text
+        (new,) = got.json()["starts"]
+        # Codex stands first in the report. The order still keeps a CLI that is ready.
+        claude = cli(blocked="account") if full else cli()
+        out = await sync(ws, **facts(ws, agents=[CODEX, claude]))
+        row = _order(ws, new["id"])
+        assert ([o["agent"] for o in out["start"]], row.state, row.agent, row.agent_picked,
+                row.reason if row.state == "waiting" else None) == want
+
+
+@_DB_GATE
 class TestTheFlagOff:
 
     @pytest.mark.parametrize("flags", [("*", ""), ("", "*"), ("*", "other")])
