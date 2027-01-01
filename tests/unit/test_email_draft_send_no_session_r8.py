@@ -503,7 +503,7 @@ async def test_r8_a_claim_that_moves_after_the_read_is_not_taken(w, held) -> Non
 
     w.patch.setattr(drafting, "claim_draft_send", _moved_first)
     await _refused(w.go(), 409, SENDING)
-    assert w.sender.mails == [] and _claim(w).stage == "sending"
+    assert w.sender.steps == [] and _claim(w).stage == "sending"
     assert not token or str(_claim(w).token) == token
 
 
