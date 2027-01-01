@@ -250,7 +250,7 @@ Before you add a table, a registry, a manifest, a queue, an engine or a spec, do
 | Waiting seam | `tests/unit/test_waiting_seam_r8.py` | V |
 | Retrieval | `tests/unit/test_company_search_sources.py` | V |
 | CRM change history | `tests/unit/test_crm_change_history.py` | V |
-| Projects change log | `tests/unit/test_pm_change_log_coverage_r8.py` and `test_pm_change_log_writers.py` (LOG-3) | P |
+| Projects change log | `tests/unit/test_pm_change_log_coverage_r8.py`, `test_pm_change_log_privacy_r8.py`, `test_pm_change_log_parts_r8.py` and `test_pm_change_log_writers.py` (LOG-3 to LOG-5) | P |
 | Credentials out of the environment | `tests/unit/test_integration_env_scoping.py` | V |
 | One sound player | `src/lib/shell/soundSeam.test.ts` (SND-1, task 2865) | P |
 | The cohesion map (§10) names a fence for each row, or says advisory | `tests/unit/test_cohesion_map.py` | V |

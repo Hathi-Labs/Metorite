@@ -35,6 +35,8 @@ savepoint of the enqueue and the four write sites. The R8 half
 * M12. Write ``pm_task_vectors`` from another gateway module, or add a
   ``'task'`` kind to a ``kb_chunks`` CHECK.
   ``test_no_second_vector_store_for_tasks`` goes red.
+* M13. ``run_job``: drop the ``402 in refused`` branch.
+  ``test_only_a_refusal_for_credits_counts_no_failure`` goes red.
 """
 
 from __future__ import annotations
@@ -54,6 +56,7 @@ import structlog
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
+from acb_llm import decide_policy
 from gateway.jobs import worker
 from gateway.routes.projects import core, flags, intake, task_vectors, tasks
 
@@ -306,6 +309,42 @@ def test_a_failed_vector_counts_a_failure(monkeypatch: Any) -> None:
     monkeypatch.setattr(task_vectors.embed_door, "embed", down)
     asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
     assert settled[0][0] == task_vectors._FAILED_SQL
+
+
+@pytest.mark.parametrize(("status", "sql"), [
+    (402, task_vectors._OUTDATED_SQL), (403, task_vectors._FAILED_SQL), (503, task_vectors._FAILED_SQL)])
+def test_only_a_refusal_for_credits_counts_no_failure(
+    monkeypatch: Any, status: int, sql: str,
+) -> None:
+    """Task 7289: a 402 clears only the vector of an older text."""
+    _gate(monkeypatch, orgs=ORG)
+    _door, settled = _job_world(monkeypatch, _state())
+
+    async def refused(texts: list[str], *, on_refusal: Any, **_: Any) -> Any:
+        on_refusal(status)
+        return [None]
+
+    monkeypatch.setattr(task_vectors.embed_door, "embed", refused)
+    pause = decide_policy.ISOLATED_UNTIL[decide_policy.EMBED_JOBS_AREA]
+    pause.clear()
+    try:
+        asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
+        assert [s[0] for s in settled] == [sql]
+        assert (ORG in pause) is (status == 402)
+    finally:
+        pause.clear()
+
+
+def test_a_paused_org_makes_no_embed_call(monkeypatch: Any) -> None:
+    """One refusal answers for the whole batch of the reconcile."""
+    _gate(monkeypatch, orgs=ORG)
+    door, settled = _job_world(monkeypatch, _state())
+    decide_policy.start_cooldown(ORG, area=decide_policy.EMBED_JOBS_AREA)
+    try:
+        asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
+    finally:
+        decide_policy.ISOLATED_UNTIL[decide_policy.EMBED_JOBS_AREA].clear()
+    assert door.calls == [] and [s[0] for s in settled] == [task_vectors._OUTDATED_SQL]
 
 
 def test_the_write_is_guarded_on_the_md5_that_the_job_read() -> None:

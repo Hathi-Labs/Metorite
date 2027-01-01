@@ -4,7 +4,7 @@
 
 **5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. **5f-2, the editor of the condition, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6847).**
 
-**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. **5f-3b is 🔨 BUILT, dark behind the same flag (2026-12-28, task 6848).** It has no migration. 5f-3c is 📋 SPEC'D.
+**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. **5f-3b is 🔨 BUILT, dark behind the same flag (2026-12-28, task 6848).** It has no migration. **5f-3c is 🔨 BUILT, dark behind the same flag (2027-01-01, task 6856).** It has no migration.
 
 **5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. **5g-2, the picker of a link, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6883).** **5g-3, the link in the workflow helper, is 🔨 BUILT, dark behind the same flag (2026-12-27, task 6884).**
 
@@ -44,7 +44,7 @@ Task: 6538
 | **5f-2** | 6847 | STANDARD, UI | 🔨 BUILT, dark. The owner sets the condition in the trigger form, and the helper names it |
 | **5f-3a** | 6855 | HIGH | 🔨 BUILT, dark. The owner is told of each match that ends with no card. Server only |
 | **5f-3b** | 6848 | HIGH | 🔨 BUILT, dark. A match that finds no free place, comes in a rush or meets a paused workflow waits, and it starts later. Server only |
-| **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
+| **5f-3c** | 6856 | HIGH | 🔨 BUILT, dark. A start that a restart or a full gate cut off comes again, at most three times. One change gives at most one card. Server only |
 | **5g-1** | 6882 | HIGH | 🔨 BUILT, dark. The step copies a link to a CRM record. The card names the record, and the yes writes exactly that one. Server only |
 | **5g-2** | 6883 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a field that links to a CRM record |
 | **5g-3** | 6884 | HIGH | 🔨 BUILT, dark. The workflow helper copies a link to a CRM record. Server only |
@@ -179,7 +179,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 7. **An empty value** leaves its field out, so an update clears nothing. The card says "(empty, not set)". An empty value for a required field gets no card. An update whose values are all empty gets no card.
 8. **The card** shows each value, its field and its app. It says who can read the values after the write. The limit of 8000 characters stays, and nothing is cut.
 9. **No stored value outside the card.** The write reads the record again in its own transaction and compares the digest. A difference writes nothing, and the run says that a value changed. The code resolves one time, so a `{{` inside a value stays text.
-10. **No value in another place.** The question, the notification, the log, the audit row, the pause and the run hold none. A refusal names the key of a field. A fault of the database gives only its type.
+10. **No value in another place.** The question, the notification, the log, the audit row, the pause and the run hold none. A refusal names the key of a field. A fault of the database gives only its type. The change log of Projects keeps one private copy of the card for a year (D288).
 11. **Money.** A money value holds its own currency, and a money field names none. So a create copies the amount with its currency, and the card shows it. An update stops when the record holds another currency now.
 
 **The flag off.** The publish refuses each `{{`, as before. The one change is the schedule run of point 3. On `main`, such a run asks the owner to write the text `{{…}}` itself, and a yes writes that text. A publish refuses such a step there, so no stored workflow needs it.
@@ -192,7 +192,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The target app must belong to the owner of the workflow, as in 5b. The source app can be an installed one.
 - An installed app gives values only from a list that it shows, with a `list` or `get` action.
 - The card shows no old value of an update.
-- The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
+- The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it. The change log keeps the card for a year, also after a delete of the card. That row is private, and no screen shows it.
 - An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
 
@@ -349,7 +349,7 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - An owner with a row rule reads the history from the last change of a field of that rule. When such a field changes while a card waits, the run ends as `condition_gone`.
 - More than one page of later history rows (`PAGE_MAX`) reads as "a later change". The door then starts nothing, and an earlier write of the run does not count.
 - A trigger on `studio.record.created` only can lose a match. The record is created as approved, goes to pending, and comes back before the door reads the first event. The later change is an update, and this trigger does not hear it.
-- A match that finds no free place at the door waits since 5f-3b. One that meets the cap at the gate waits for 5f-3c.
+- A match that finds no free place at the door waits since 5f-3b. One that meets the cap at the gate waits since 5f-3c.
 - A match of a paused workflow waits since 5f-3b, when its workflow may wait. Else it is lost, and the owner hears of it (5f-3a).
 - A fault or a timeout can lose a match. Since 5f-3a, the row names the record, and the owner hears of it.
 - The change that brings a record into the rows of an owner with a row rule shows no old value. So it starts nothing.
@@ -490,7 +490,7 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 
 **The limits that stay.**
 
-- Two events at the same instant can both find the last place. So can an event or a pass that comes after a yes and before the run goes on, for a workflow with two approvals. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
+- Two events at the same instant can both find the last place. So can an event or a pass that comes after a yes and before the run goes on, for a workflow with two approvals. The gate counts again under its lock, and since 5f-3c the second run goes back into the line.
 - `start_run` allows two live runs of a workflow. So 5 free places can take three passes.
 - A row whose app is closed to the owner for 30 days becomes a loss. 5f-3a asks for the app again before it tells anybody.
 - The time of the next question is in the memory of one process. A second process can ask sooner.
@@ -503,6 +503,79 @@ uv run mypy apps/services/gateway/gateway/routes/workflows/record_queue.py
 ```
 
 **Fences**: `test_workflows_record_queue.py` and `test_workflows_record_queue_r8.py` (R8).
+
+## 5f-3c, a start that was cut off comes again
+
+Task 6856. Design of 2027-01-01, with the corrections of its audit. `routes/workflows/record_again.py` holds it. AGENT-SAFE. The flip is OWNER-GATE.
+
+**What a person gets.** A claim becomes approved, and the platform restarts in the same second. The owner still gets the card, in about three minutes. Without this slice, the owner gets a task about a lost change and does the work by hand.
+
+1. **Which runs come again.** A run of a record change that met a condition, and that got no card yet. `record_queue.can_wait` must say yes for the version of the run: data steps and approved writes only. So nothing outside the run happened, and a second start repeats nothing. A run with any row in `workflow_run_pauses` never comes again, because a person may have seen its card.
+2. **How it comes again.** One transaction locks the row of the workflow first. Then ONE UPDATE ends the old run as `cancelled`, with plain words of its own. It takes the `delivery_key` away and writes the mark `came_again`. Then an INSERT puts a new row of the same change into the line of 5f-3b. It has the key and the three ids. The sweep of 5f-3b asks each question again, and it starts the change. The history shows one row for each start.
+   - **The exact conditions.** The run has a record link, the starter `event:studio` and a key `record:`. It has no `told_at`, no `not_started` and no pause row. The startup sweep takes `running` only. The gate and the scan take `paused` only. A run that the owner was told of never comes again.
+   - **A conflict or a fault** rolls back both steps. The INSERT has no `ON CONFLICT`.
+   - **The marks.** The new row takes the payload with no mark of `record_loss.MARKS`. Only `cuts` and `first_at` are written again. The engine gets a payload with no mark.
+3. **A new row, not the old one.** A second gateway can still run the old start. Its run id then names an ended run. It can write no card and no status there, and it cannot touch the new start.
+4. **The fence at the card.** `record_write.hold` locks the row of the workflow, and then it locks the row of its run. The run must be `paused`. If it is not, no card is made. So either the card exists and no new row comes, or the new row exists and no old card comes. A run that is still `running` there lost its own status to a database fault. It comes again as one cut. When it may not, it ends and the owner is told.
+5. **The fence at the end of a start.** `service._finish_run` writes nothing to a run that came again. The guard is in the WHERE of its one UPDATE, and it does not ask the flag. The row must be `cancelled`, have a `package_id`, have no `delivery_key` and hold the mark. The mark alone never decides, because a member can type any payload. `runs.input_for` takes out each mark of `record_loss.MARKS`, for a run with a record link only.
+6. **Three causes.**
+
+| The cause | Who sees it | Result |
+|---|---|---|
+| 5 places are taken at the card, or the workflow is paused there | `record_write.hold` | Back in the line. It counts as no cut, and the number of cuts stays |
+| The run is `running` when the gateway starts | `service.reconcile_orphaned_runs`, before it fails such runs | Back in the line. It counts as one cut |
+| The run is `paused` with no pause row for 2 minutes | `record_queue.scan`. It writes the time itself in each pass (`no_card_since`) | Back in the line. It counts as one cut |
+
+   - **The startup sweep cannot hang the gateway.** Each run comes again in a transaction of its own, with a `lock_timeout` of 2 seconds. The old step comes after that, in one transaction as before. All runs of one organization have 10 seconds together. A run that a fault, a lock or the deadline stops is failed by the old UPDATE, and the owner is told.
+   - Both sweeps look at runs of the last 30 days, as 5f-3a does.
+   - A run with no stored version, a broken version or a deleted workflow behaves as today.
+   - A change that came back for a pause is asked again after 10 minutes.
+7. **Three cuts.** The third cut does not come again. The run keeps the state of 5f-3a, and the owner is told.
+8. **The 100 waiting changes.** A change that comes back was accepted before. So it goes into the line also when 100 changes wait. It is then among the oldest ones, because the line has the order of the changes.
+9. **The 30 days.** The take of a waiting row writes `first_at` from the old `started_at`, when the row has no `first_at`. A run that came from the door uses its own `started_at`. A row that comes back takes `first_at` as `started_at`. So the age does not start again.
+10. **A place for a run after a yes.** Such a run has an answered decision on its pending pause, or it is live with a resolved approval pause. It holds its place for at most 1 hour after the answer. Each run that the gate counts is a run that the door and the sweep count. So the two cannot send a change to and fro. The gate counts the cards and these runs in ONE statement, after its lock. Only the first card of a run that may wait uses the new count. Each other card counts open cards only, as today.
+    - Today, the door and the sweep count such a run only after its resume, and the gate never counts it.
+11. **A new version that may not wait.** The sweep asks the trigger first, as today. Then it loads the live version. A version that is missing leaves the row. If the version may wait, the rights and the condition follow as today. If it may not wait, the sweep asks only the condition, for the present owner. "No" ends the row with no task. "Yes", or a trigger with no condition, ends it with "new steps". A fault, or a field or an app that is closed to the owner, leaves the row. Today, a version with a task step gives "ask later" for 30 days, and then the wrong reason.
+12. **The stop limit of 5a** counts each start, also the second one. The sweep waits at the limit, as in 5f-3b.
+13. **The health of the workflow.** A cut that comes again is `cancelled`, so it is no failure for the auto-disable. It also ends a series of failures, as each cancelled run does.
+14. **The flag.** An organization off `WORKFLOW_STUDIO_WRITE_ORGS` gets no new statement, and each run behaves as on `main`. No migration. ⚠️ The flag goes on only after the release with this slice is the only gateway.
+
+**Done when**
+
+1. Five cards are open, and a run reaches its card. It ends, its change waits, and no task is filed. After one answer, the change gets its card.
+2. A run is `running` at the start of the gateway. Its change waits again, and then it gets one card. A run that is `paused` with no pause row does the same.
+3. The third cut gives the owner one task, and no new start.
+4. The old process goes on after the sweep took its run. It makes no card, writes no status, and ends no other run. This holds in both orders of the two transactions, on a real database. In the other order the card stays, and the change does not come again.
+5. A run with two approvals gets its second card. This holds with four other cards, and with a new match between the yes and the second step. A cut after its first write does not come again.
+6. A workflow with another step, such as a mail, behaves as today. The run fails, and the owner is told. With 4 open cards and one run after a yes, it gets its fifth card.
+7. A timer run, a schedule run, a webhook run and a run with no condition behave as today. A manual run, a webhook run and a safe test with the marks in the payload end as today.
+8. The new waiting row has the time of the first start, and its key is unique. A second event of the same change makes no row. A change that waited 29 days and was cut keeps its first time.
+9. Off the flag, no statement of this slice goes out.
+10. A live version with a task step ends the waiting change. The reason is "new steps", and the owner is told. When the value is gone, the change ends with no task. A missing version leaves the row.
+11. Two sweeps and one free place start one change. The count in `record_queue.keep` comes after its lock.
+12. A run that the owner was told of never comes again, in both orders of `_tell` and the new start.
+13. A return for a full gate keeps the number of cuts, and the new row holds no `no_card_since`.
+14. With a full line and no answer, ten sweeps make no new row.
+15. A lock on the workflow at the start does not stop the gateway. The run fails, and the owner is told.
+
+**The limits that stay.**
+
+- A run that a second gateway started stays `running` when that gateway stops. The next start of the main gateway finds it.
+- A cut between the yes and the write goes back on its card, as in 5b. This slice does not change it.
+- A cut between the first write and the second card is no loss of 5f-3a. The run history shows it.
+- The second card of a run can still lose its place to three things. They are a card of a schedule run, a run with no condition, and a yes that is older than one hour. The owner is then told, as today.
+- The list of runs of a record shows both rows. A page walk can miss the waiting one when it starts in between. The gallery shows `cancelled` while the change waits.
+
+**Verify with**
+
+```bash
+uv run pytest tests/unit/test_workflows_record_again_r8.py tests/unit/test_workflows_record_queue_r8.py tests/unit/test_workflows_record_loss_r8.py tests/unit/test_workflows_record_condition_r8.py -q
+uv run pytest tests/unit/test_studio_workflow_write_r8.py tests/unit/test_workflows_safe_test_r8.py tests/unit/test_workflow_runs_record_link.py tests/unit/test_workflows_start_run_org_fence.py tests/unit/test_workflows_automation_health.py -q
+uv run pytest tests/unit/test_workflows_record_queue.py tests/unit/test_workflows_record_loss.py tests/unit/test_workflows_engine.py tests/unit/test_deploy_pipeline.py -q
+uv run mypy apps/services/gateway/gateway/routes/workflows/record_again.py
+```
+
+**Files**: `record_again.py` (new), `record_write.py` (`hold`, the counts), `record_queue.py`, `record_loss.py` (the marks), `runs.py` (`input_for`), `service.py` (`reconcile_orphaned_runs`, `_finish_run`, the take of a waiting row), `tests/fences.json`. **Fence**: `test_workflows_record_again_r8.py` (R8).
 
 ## 5g-1, a link to a CRM record
 

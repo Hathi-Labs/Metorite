@@ -11,7 +11,7 @@ source.
 
 **When it fails.** A new table: add the triggers, or give a reason in
 :data:`EXEMPT`. A new column: put it in ``saved`` or ``left``. A ``left`` column
-also needs a new ``pm_change_log_write`` that names it. With no database URL,
+also needs a new trigger function (:data:`WRITTEN_BY`) that names it. With no database URL,
 both cases skip, and a skip is not a pass.
 """
 from __future__ import annotations
@@ -44,24 +44,102 @@ COLUMNS: dict[str, dict[str, set[str]]] = {
                   "created_by", "created_at"},
         "left": set(),
     },
+    "pm_tasks": {
+        "saved": {
+            "id", "organization_id", "project_id", "root_project_id", "task_number",
+            "parent_task_id", "type_id", "status_id", "title", "description", "importance",
+            "leveraged", "estimate_mins", "start_date", "due_at", "completed_at", "tags",
+            "created_by", "source", "created_at", "archived_at", "custom_fields",
+            "recurrence_id", "recurrence_copy", "merged_into_task_id", "merged_at",
+            "merged_by", "origin", "check_text", "goal_task_id", "agent_reviewer",
+            "agent_review_requested_at"},
+        "left": {"updated_at", "fields_at", "recurrence_spawned_at", "check_last_run_at",
+                 "check_last_result", "check_last_evidence", "clickup_id",
+                 "clickup_snapshot", "clickup_synced_at"},
+    },
+    "pm_task_assignees": {
+        "saved": {"task_id", "assignee", "assigned_by", "assigned_at", "organization_id"},
+        "left": set(),
+    },
+    "pm_task_statuses": {
+        "saved": {"id", "project_id", "name", "color", "category", "is_default", "created_at",
+                  "organization_id"},
+        "left": {"position", "updated_at"},
+    },
+    "pm_task_types": {
+        "saved": {"id", "project_id", "name", "icon", "color", "is_default", "is_system",
+                  "created_at", "organization_id", "is_epic", "is_goal"},
+        "left": {"updated_at"},
+    },
+    "pm_custom_fields": {
+        "saved": {"id", "project_id", "field_key", "name", "description", "field_type",
+                  "options", "created_by", "created_at", "organization_id", "required"},
+        "left": {"position", "updated_at"},
+    },
+    "pm_tags": {
+        "saved": {"id", "project_id", "name", "color", "description", "created_by",
+                  "created_at", "organization_id"},
+        "left": {"updated_at"},
+    },
+    "pm_task_links": {
+        "saved": {"id", "source_task_id", "target_task_id", "link_type", "created_by",
+                  "created_at", "organization_id", "note"},
+        "left": {"note_read_at"},
+    },
+    "pm_recurrences": {
+        "saved": {"id", "project_id", "freq", "interval", "weekdays", "day_of_month",
+                  "month_of_year", "anchor", "until_at", "max_occurrences",
+                  "created_by", "created_at", "organization_id"},
+        "left": {"occurrences_made", "updated_at"},
+    },
+    "pm_epic_contracts": {
+        "saved": {"task_id", "organization_id", "outcome", "acceptance", "out_of_scope",
+                  "risk_tier", "appetite_credits", "appetite_review_hours", "workstream",
+                  "spec_link", "updated_by", "created_at"},
+        "left": {"updated_at"},
+    },
+    "pm_project_authorities": {
+        "saved": {"id", "organization_id", "project_id", "page_id", "page_version", "pinned_by",
+                  "pinned_at", "state", "removed_by", "removed_at"},
+        "left": set(),
+    },
+    "pm_answer_stand_ins": {
+        "saved": {"id", "organization_id", "giver", "stand_in", "created_at", "created_via",
+                  "expires_at", "revoked_at", "revoked_by"},
+        "left": set(),
+    },
+    "pm_agent_policies": {
+        "saved": {"id", "organization_id", "scope_kind", "project_id", "scope_ref", "tier",
+                  "key", "value", "version", "written_by", "written_at"},
+        "left": set(),
+    },
+    "pm_agent_guidance": {
+        "saved": {"id", "organization_id", "project_id", "kind", "rule_key", "version", "body",
+                  "written_by", "written_at", "source_page_id", "source_page_version",
+                  "level", "state", "proposed_by"},
+        "left": {"quote"},
+    },
 }
 
-_LOG4 = "waits for LOG-4 (task 7216)"
-_LOG5 = "waits for LOG-5 (task 7217)"
+#: The trigger function that writes each logged table.
+WRITTEN_BY = {
+    "pm_projects": "pm_change_log_write", "pm_project_grants": "pm_change_log_write",
+    "pm_tasks": "pm_change_log_write_task", "pm_task_assignees": "pm_change_log_write_task",
+    **dict.fromkeys(("pm_task_statuses", "pm_task_types", "pm_custom_fields", "pm_tags",
+                     "pm_task_links", "pm_recurrences", "pm_epic_contracts",
+                     "pm_project_authorities", "pm_answer_stand_ins", "pm_agent_policies",
+                     "pm_agent_guidance"),
+                    "pm_change_log_write_part"),
+}
+
 _RUNS = "a record of agent runs, with its own history (§3.8a.6)"
 _CYCLE = "cycles are not in the log (§3.8a.6)"
 _GITHUB = "a GitHub mirror (§3.8a.6)"
 _DERIVED = "the server derives it, and it can make it again"
 _OWN = "a row is itself a record of one act, with its person and its time"
-#: Not decided by §3.8a.6, so the list says it. Access or policy of a project.
-_OPEN = "not decided in §3.8a.6: a rule or an access list, open for the owner (task 7162)"
 #: Each ``pm_`` table with no log trigger, and the reason.
 EXEMPT: dict[str, str] = {
     "pm_change_log": "the log itself",
-    "pm_tasks": _LOG4, "pm_task_assignees": _LOG4,
-    "pm_task_statuses": _LOG5, "pm_task_types": _LOG5, "pm_custom_fields": _LOG5,
-    "pm_tags": _LOG5, "pm_task_links": _LOG5, "pm_recurrences": _LOG5,
-    "pm_epic_contracts": _LOG5,
     "pm_activities": "the feed of members, and comments are not in the log (§3.8a.6)",
     "pm_task_attachments": "files are not in the log (§3.8a.6)",
     "pm_task_watchers": "watchers are not in the log (§3.8a.6)",
@@ -74,6 +152,7 @@ EXEMPT: dict[str, str] = {
     "pm_cycle_committed": _CYCLE,
     "pm_agent_runs": _RUNS, "pm_agent_run_activities": _RUNS, "pm_agent_run_notices": _RUNS,
     "pm_agent_run_seen": _RUNS, "pm_agent_run_starts": _RUNS, "pm_agent_run_strands": _RUNS,
+    "pm_agent_run_log": _RUNS,
     "pm_agent_dispatches": _RUNS, "pm_agent_dispatch_runs": _RUNS,
     "pm_github_issues": _GITHUB, "pm_github_repos": _GITHUB, "pm_github_writeback": _GITHUB,
     "pm_release_events": _GITHUB,
@@ -90,12 +169,10 @@ EXEMPT: dict[str, str] = {
     "pm_templates": "a template holds no project work",
     "pm_reports": "a report is made from the work", "pm_report_recipients":
         "the list of readers of a report",
-    "pm_project_authorities": _OPEN, "pm_agent_policies": _OPEN, "pm_agent_guidance": _OPEN,
-    "pm_answer_stand_ins": _OPEN,
 }
 
 def test_the_lists_agree() -> None:
-    assert set(WRITERS) == set(COLUMNS)
+    assert set(WRITERS) == set(COLUMNS) == set(WRITTEN_BY)
     assert not set(COLUMNS) & set(EXEMPT), "a logged table is not exempt"
     assert all(reason.strip() for reason in EXEMPT.values())
 
@@ -126,9 +203,11 @@ def test_1_each_table_has_its_triggers_or_a_reason(catalog) -> None:
         " AND c.relname LIKE 'pm\\_%'")).scalars())
     # tgtype: 4 INSERT, 8 DELETE, 16 UPDATE. `O` is a trigger that is on.
     logged: dict[str, int] = {}
-    for table, kind in catalog.execute(text(
-            "SELECT t.tgrelid::regclass::text, t.tgtype FROM pg_trigger t"
-            " WHERE t.tgfoid = 'pm_change_log_write'::regproc AND t.tgenabled = 'O'")):
+    for table, writer, kind in catalog.execute(text(
+            "SELECT t.tgrelid::regclass::text, p.proname, t.tgtype FROM pg_trigger t"
+            " JOIN pg_proc p ON p.oid = t.tgfoid"
+            " WHERE p.proname LIKE 'pm\\_change\\_log\\_write%' AND t.tgenabled = 'O'")):
+        assert WRITTEN_BY[table] == writer
         logged[table] = logged.get(table, 0) | (kind & 28)
     # A table with only some of the three events fails here too.
     assert logged == dict.fromkeys(COLUMNS, 28)
@@ -147,7 +226,7 @@ def test_2_each_column_of_a_logged_table_is_decided(catalog, table) -> None:
     assert not lists["saved"] & lists["left"]
     assert real == lists["saved"] | lists["left"], "put the new column on one list"
     source = catalog.execute(text(
-        "SELECT prosrc FROM pg_proc WHERE oid = 'pm_change_log_write'::regproc")).scalar_one()
+        "SELECT prosrc FROM pg_proc WHERE proname = :f"), {"f": WRITTEN_BY[table]}).scalar_one()
     named = re.search(r"c_left\s+constant text\[\] := ARRAY\[([^\]]*)\]", source)
     assert named, "the trigger function names its left-out columns in c_left"
     assert real & set(re.findall(r"'(\w+)'", named.group(1))) == lists["left"]

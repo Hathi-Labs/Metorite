@@ -209,28 +209,35 @@ async function* readSSEEvents(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  while (true) {
-    if (!isOwner()) return;
-    const { done, value } = await reader.read();
-    if (done) return;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const raw = line.slice(6).trim();
-      if (!raw || raw === "[DONE]") continue;
-      let evt: Record<string, unknown>;
-      try { evt = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
-      // Track the last SSE event id for reconnection support.
-      if (evt._stream_id) {
-        setSessionState(threadId, (prev) => ({
-          ...prev,
-          lastEventId: String(evt._stream_id),
-        }));
+  // Tasks 6032 and 7386: the live loop and the replay both read here. One redraw
+  // for each event drew the whole reply again, so a long reply slowed the page.
+  const releasePace = paceSession(threadId);
+  try {
+    while (true) {
+      if (!isOwner()) return;
+      const { done, value } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const raw = line.slice(6).trim();
+        if (!raw || raw === "[DONE]") continue;
+        let evt: Record<string, unknown>;
+        try { evt = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
+        // Track the last SSE event id for reconnection support.
+        if (evt._stream_id) {
+          setSessionState(threadId, (prev) => ({
+            ...prev,
+            lastEventId: String(evt._stream_id),
+          }));
+        }
+        yield evt;
       }
-      yield evt;
     }
+  } finally {
+    releasePace();
   }
 }
 
@@ -1509,9 +1516,6 @@ export function useAgentChat({
         dispatchRun(threadId, { type: "event", at: Date.now(), step: stepOfMessage(m) });
       };
 
-      // Task 6032: a long run replays thousands of events. One redraw for each
-      // froze the page, and the card that waits at the end did not show.
-      const releasePace = paceSession(threadId);
       try {
         for await (const evt of readSSEEvents(
           res.body, threadId, () => !!reconToken && ownsStream(threadId, lastId, reconToken),
@@ -1665,7 +1669,6 @@ export function useAgentChat({
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }
       } finally {
-        releasePace();
         if (commitTimer) clearTimeout(commitTimer);
         // The replay came back with something: it is the message now. An
         // empty one (the stream expired) keeps what shows, and polling

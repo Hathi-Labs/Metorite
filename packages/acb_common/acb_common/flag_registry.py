@@ -334,9 +334,14 @@ class FlagRegistry(BaseSettings):
     # between them, or `*`. Default empty means NO organization (fail closed).
     # The registry is deployment-wide, a register clones a repo with the
     # operator's GITHUB_TOKEN, and its code runs inside the shared gateway. So
-    # only the platform operator's organization belongs here. The one reader
-    # is `gateway.routes.agent._require_registry_operator`. Fence:
-    # tests/unit/test_agent_registry_operator_only.py.
+    # only the platform operator's organization belongs here. The one parse
+    # is `acb_auth.agent_operator.registry_operator_orgs`.
+    # ⚠️ Exactly ONE id also names the org that owns the deployment
+    # `agents.json` (`_agents_file_org`), and the org of each agent run that a
+    # signed webhook starts. With `*`, or with a second id, the file has no
+    # owner and no webhook starts an agent (task 6833). Fences:
+    # tests/unit/test_agent_registry_operator_only.py and
+    # tests/unit/test_webhook_run_org.py.
     agent_registry_orgs: str = ""
 
     # SW-34a (agent_coordination.md SW-34a, external_agent_access.md §9.3): the
@@ -2400,6 +2405,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_fix_r8.py.
     forge_fix_orgs: str = ""
 
+    # ── Metorite Forge: the work log of an agent session (SRV-5a, task 7391,
+    #    metorite_forge.md §23.5) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an admin of the org may turn the work log on
+    # (`/admin/agent-work-log`). A Foreman then sends what its agents said and
+    # one line for each step, and a person who can open the task reads them.
+    # Off, the edge door and each gateway route answer 404, and nothing is
+    # stored. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. The
+    # gateway and the edge both read it, so both units need the same value. A
+    # SIGHUP reload applies a change in the gateway. On, text of a session can
+    # leave its machine, so the flip is owner-only (`enforcement-flip`). Measure
+    # the table before a flip to `*`. Fence: tests/unit/test_forge_log_r8.py.
+    forge_log_orgs: str = ""
+
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
     #
@@ -3248,6 +3268,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_decide_seam.py.
     projects_decide_orgs: str = ""
 
+    # ── Deleted work (WS-39 LOG-6, project_management_app.md §3.8a.9) ──────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /projects/deleted` and `GET /projects/deleted/
+    # {kind}/{item_id}` answer 404, and the chat tool says that the feature is
+    # off. On, an admin of the org looks up deleted projects and tasks. The one
+    # reader is `gateway.routes.projects.change_log.lookup_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_deleted_work_r8.py.
+    projects_deleted_lookup_orgs: str = ""
+
     # ── The Goals of Projects (WS-39 WM-5, task 984) ───────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3349,6 +3380,15 @@ class FlagRegistry(BaseSettings):
     # opens none. Reader: `gateway.push.flags.prompt_allowed`. Spec:
     # calendar_events_reminders.md section 10.4.
     push_prompt_orgs: str = ""
+
+    # NDG-5 (task 7007): REACH_CARD_PUSH_ORGS lists the org ids whose interrupt
+    # cards of My Day send a web push. `*` opens every org. Empty opens none, the
+    # default. WEB_PUSH_ENABLED and CALENDAR_REMINDERS must be on too. It reaches a
+    # real person, so a flip in production is the owner's, for each org. Reader:
+    # `gateway.reach.flags.card_push_allowed`. A SIGHUP reload applies a change.
+    # Spec: proactive_reach.md section 19.1. Fence:
+    # tests/unit/test_reach_card_push_r8.py.
+    reach_card_push_orgs: str = ""
 
     # `reach_link_orgs` (WS-59 WN-4, task 7155, 2026-12-29) lists the
     # organization ids whose Reach messages link each item, or `*`
@@ -4554,6 +4594,20 @@ class FlagRegistry(BaseSettings):
     # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
     whatsapp_team_invite_orgs: str = ""
 
+    # ── The company number writes to its own team (WN-10, task 7171, D286) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, an admin may turn "Send to the team" on for the linked WhatsApp
+    # number of the org. A member who links the phone to that number then gets
+    # the nudges there, and can ask the assistant. Off, the gateway sends
+    # nothing through the number, and its door answers a signed 404. The one
+    # reader is `gateway.team_channels.flags.team_number_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4), because WhatsApp can block the number. Fences:
+    # tests/unit/test_wa_direct.py, tests/unit/test_flag_reload.py.
+    whatsapp_team_number_orgs: str = ""
+
     # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
     # step `http.request` calls only a host on the list of the org. An empty
     # list refuses each host, so an admin fills the list before the flip. `*`
@@ -4675,6 +4729,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_cli_orgs
     forge_cli_update_orgs
     forge_fix_orgs
+    forge_log_orgs
     forge_orgs
     forge_playbook_orgs
     forge_ready_orgs
@@ -4707,6 +4762,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     public_door_orgs
     push_interrupts_orgs
+    reach_card_push_orgs
     reach_link_orgs
     reach_pause_orgs
     reach_settings_orgs
@@ -4748,6 +4804,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
     whatsapp_team_invite_orgs
+    whatsapp_team_number_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
 

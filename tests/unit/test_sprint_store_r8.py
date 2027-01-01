@@ -1167,7 +1167,7 @@ class TestTheCycleStoreOnARealDatabase:
                                                   {"task_id": survivor, "choice": "backlog"}]})
                 assert refused.status_code == 422 and _error(refused) == "task_archived", (
                     choice, refused.text)
-                assert "Unarchive it first" in refused.json()["detail"]["message"]
+                assert "Restore it first" in refused.json()["detail"]["message"]
             added = await _add(call, w.u_alice, nxt, merged)
             assert added.status_code == 422 and _error(added) == "task_archived"
             assert _members_of(w.p, cycle) == {merged, survivor}

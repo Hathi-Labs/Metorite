@@ -216,7 +216,10 @@ TEAM_CHAT_READS = frozenset({
     # FILES-3c (task 6785): a copy of a file of a group. Only the chat that asked holds it.
     "save_team_chat_files",
     # TC-WA-3b (task 6231): the titles of the groups are for an admin only.
-    "whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"})
+    "whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group",
+    # Task 6764: the settings of a group and its people are for an admin only.
+    "whatsapp_answers", "set_whatsapp_answers", "pause_whatsapp_answers",
+    "whatsapp_people", "say_who_is"})
 
 #: The source that a child item gets when its own source is not one that the
 #: parser can check (§6.4). The kind is ``inferred`` too. A page can tell a

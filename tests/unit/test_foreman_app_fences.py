@@ -47,6 +47,7 @@ def test_the_app_starts_only_the_engine() -> None:
         '"disallow", "--plan"',
         '"disallow", "--exact"',
         '"service", "install"',
+        '"update", "--now"',
     ]
     assert 'cmd.arg("--").arg(f)' in code
     # B5: the window is in front at the press, and again after the wait, just before the dialog.
@@ -66,6 +67,45 @@ def test_the_first_button_of_each_question_changes_nothing() -> None:
     ]
     for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
         assert word in asks, word
+    # The two questions of the tray, "Quit Foreman?" and "Foreman could not pause", go through one function.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", main) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(no.into(), yes.into())",
+    ]
+    assert "if r == MessageDialogResult::Custom(yes.into()) {" in main and "MessageDialogResult::Ok" not in main
+    assert re.findall(r'"([^"]+)",\n\s+"([^"]+)",\n\s+move \|\|', main) == [("Quit Foreman", "Cancel"), ("Quit anyway", "Keep it open")]
+
+
+def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert _rust().count("request_restart()") == 1
+    body = main[main.index("fn renew(") : main.index("app.request_restart()")]
+    for word in ("&s.wanted, &s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
+        assert word in body, word
+    # A new version can come while a dialog is open. The end of the last dialog asks again, and a "Quit anyway" stays a quit.
+    end = main[main.index("TALKS.fetch_sub(1") : main.index("fn trouble(")]
+    assert "== 1 {" in end and "HANDLE.get()" in end and "renew(app);" in end
+    assert "HANDLE.set(app.handle().clone())" in main
+    # The end of an ask does the same. One swap of `ending` lets one caller through, so two ends make one start.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    asked = asks[asks.index("pub fn asked(") : asks.index("fn in_front(")]
+    assert asked.count("s.asks.end(") == 1 and asked.count("end_ask(") == 2
+    assert asked.index("s.asks.end(") < asked.index("renew(&app);") < asked.index("s.asks.wait()")
+    assert "s.ending.swap(true" in body
+    leave = main[main.index('"Quit anyway"') : main.index("fn heard(")]
+    assert ".ending.store(true" in leave.split("app.exit(0)")[0]
+
+
+def test_only_a_press_of_a_person_says_open() -> None:
+    # After a stop of the screen, "open" starts it again and "start" does not. An install can write the files at that time.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    press = main[main.index("fn open(") : main.index("fn browser(")]
+    assert re.findall(r'say\("(\w+)"\)', press) == ["open"]
+    assert re.findall(r'say\("(open|start)"\)', main) == ["open", "start", "start"]
+    follow = (ROOT / "apps/connectors/foreman/src/screen/follow.mjs").read_text(encoding="utf-8")
+    for word in ("open", "start", "pause", "resume", "quit"):
+        assert f"word === '{word}'" in follow, word
 
 
 def test_a_new_window_never_asks() -> None:

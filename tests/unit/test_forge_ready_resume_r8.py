@@ -20,6 +20,9 @@ every test SKIPS, and a skip is not a pass.
   ``test_a_run_with_no_order_goes_to_the_machine_of_its_token``.
 * M6. ``S`` makes each order an ``answer``. ``test_a_fix_stays_a_fix``.
 * M7. ``R`` drops ``goes_on`` on a replay. ``test_a_new_agent_goes_on``.
+* M8. ``S`` :func:`resume_target` drops the return for a live order on a machine
+  that answers. ``test_a_live_order_on_a_machine_that_answers``.
+* M9. ``R`` ``_mark_refused`` tests no state. ``test_the_card_reads_a_refusal``.
 """
 
 from __future__ import annotations
@@ -252,6 +255,16 @@ class TestNotReady:
             assert refused(await _resume(ws, run), code), name
             assert _all(ws) == before, name
 
+    async def test_a_sign_in_that_is_no_place(self, ready) -> None:  # noqa: F811
+        """Y16, ``not_a_place``: the newest order is of an editor sign-in."""
+        ws = ready
+        _task_id, run, sid = await _stalled(ws)
+        _sql(ws, "UPDATE pm_agent_run_starts SET seat_connection_id = CAST(:c AS uuid)"
+                 " WHERE id = CAST(:s AS uuid)", c=ws.c["oauth_a"], s=sid)
+        before = _all(ws)
+        refused(await _resume(ws, run), "not_a_place")
+        assert _all(ws) == before
+
     @pytest.mark.parametrize("state", [ENDED, ""], ids=["over", "running"])
     async def test_a_silent_machine(self, ready, state) -> None:  # noqa: F811
         """A silent machine starts nothing, also when its order still runs."""
@@ -301,6 +314,18 @@ class TestAsBefore:
         assert body["run"]["id"] == run and "start" not in body
         assert body["activity"]["content"]["resume"] is True
         assert _runs(ws, task) == {run: "in_progress"} and _order(ws, sid).state == "running"
+
+    async def test_a_live_order_on_a_machine_that_answers(self, ready) -> None:  # noqa: F811
+        """The machine is full, and its agent still lives. So Resume writes the
+        prompt as before, and it does not say that the machine is not ready."""
+        ws = ready
+        task, run, sid = await _stalled(ws, "")
+        await sync(ws, **facts(ws, agents=[cli(blocked="room")], jobs=[
+            {"start_id": sid, "state": "running"}]))
+        got = await _resume(ws, run)
+        assert got.status_code == 200, got.text
+        assert got.json()["run"]["id"] == run and "start" not in got.json()
+        assert _runs(ws, task) == {run: "in_progress"}
 
     async def test_a_machine_that_comes_back_in_the_press(self, ready, monkeypatch) -> None:  # noqa: F811
         """The order is live, the first read says silent, and the second says ready."""
@@ -381,3 +406,27 @@ class TestAskForAChange:
         assert got.status_code == 201, got.text
         assert _runs(ws, task) == {run: "completed", got.json()["run"]["id"]: "created"}
         assert _ids(await sync(ws, **facts(ws))) == [got.json()["start"]["id"]]
+
+
+@_DB_GATE
+class TestTheCardOfAStart:
+    """Task 7417."""
+
+    async def test_the_card_reads_a_refusal(self, ready) -> None:  # noqa: F811
+        """A refusal of the machine is final. The key is there only then."""
+        ws = ready
+        await sync(ws, **facts(ws))
+        made = (await press(ws, _task(ws), agent="claude")).json()
+        path, sid = f"/projects/agent-runs/{made['run']['id']}", made["start"]["id"]
+
+        async def card() -> dict[str, Any]:
+            return (await person(ws, "GET", path)).json()["run"]
+
+        assert "start_refused" not in await card()
+        await sync(ws, **facts(ws))  # the machine takes the order
+        assert "start_refused" not in await card()
+        await sync(ws, **facts(ws, jobs=[
+            {"start_id": sid, "state": "refused", "result": "room"}]))
+        silent(ws)
+        got = await card()
+        assert got["start_refused"] is True and got["agent_has_it"] is False

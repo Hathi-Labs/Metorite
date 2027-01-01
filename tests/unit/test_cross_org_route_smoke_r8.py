@@ -1,7 +1,7 @@
-"""MT-1j-v0 (task 2899): two organizations read every simple GET route, and
-neither sees a marker of the other.
+"""MT-1j-v0 and v1 (tasks 2899 and 7443): two organizations read every simple GET
+route, and the GET routes that take an id. Neither sees a marker of the other.
 
-Spec: ``project-docs/specs/saas_multitenancy.md`` §11, MT-1j-v0.
+Spec: ``project-docs/specs/saas_multitenancy.md`` §11, MT-1j-v0 and MT-1j-v1.
 
 The other two-organization suites call one handler or one SQL text. This one
 sends real requests through ``gateway.main.app``: the internal token, the member
@@ -11,10 +11,11 @@ routes from the live route table, so a new route enters by itself.
 * The database is a phase-4 promoted catalog of its own, read as a role that
   cannot bypass RLS. ``generated/04`` runs after the ladder there, so this suite
   proves nothing about the catalog of production.
-* Each organization gets a marker in eight tables, and a colleague of the member
-  that signs in. The rows of ``email_accounts``, ``user_settings`` and
-  ``pm_task_assignees`` exist twice. The second row names the member of the OTHER
-  organization, so only the tenant wall can hide it.
+* Each organization gets a marker in each table of ``_seed`` and ``_seed_crm``, and
+  a colleague of the member that signs in. The rows of ``email_accounts``,
+  ``user_settings``, ``pm_task_assignees`` and ``crm_deals`` exist twice. The second
+  row names the member of the OTHER organization, so only the tenant wall can hide it.
+* The CRM flags are on for the test, but for the mirror and the cutover.
 * A Python socket and a psycopg connection reach the scratch database only. The
   files of the agents go to a temporary folder.
 
@@ -27,8 +28,15 @@ REFUSED        a 3xx or a 4xx
 NO EVIDENCE    a 200 without a seeded marker of its own organization
 ISOLATED       a 200 with its own marker, and none of the other
 EXCLUDED       not called, for the reason in ``EXCLUDED``
-NOT CALLED     needs a path parameter or a required input
+NOT CALLED     needs a required input, or an id that ``IDS`` does not hold
 =============  ==============================================================
+
+A route with an id gets three requests in each direction: the own id, an id of
+the other organization, and an id that exists nowhere. The last two answers must
+be the same after the sent id is taken out. A difference is a LEAK, because it
+tells a member that the id exists. A marker of the other organization in any of the
+three answers is a LEAK too. A request with no answer is an ERROR. ISOLATED also needs a 200 for the own id that
+differs from the answer for the unknown id.
 
 **Only ISOLATED is a proof**, and a narrow one: no seeded marker of the other
 organization is in the default answer. The sweep cannot see
@@ -39,8 +47,9 @@ organization is in the default answer. The sweep cannot see
   the owner meets,
 * the address of the owner of the other organization. The trap rows name it.
 
-An empty answer proves nothing, so it never counts as a pass. LEAK fails for each route. The other verdicts fail only for the routes
-of ``MUST_PROVE``. The report shows them all. A route behind a flag that is off
+An empty answer proves nothing, so it never counts as a pass. LEAK fails for each
+route, and so does a route that the time limit cut. The other verdicts fail only for
+the routes of ``MUST_PROVE`` and ``MUST_PROVE_BY_ID``. The report shows them all. A route behind a flag that is off
 reads REFUSED. The sweep cannot read a marker inside a zip or an xlsx file.
 Run it with ``-s``::
 
@@ -55,13 +64,16 @@ import asyncio
 import errno
 import json
 import os
+import re
 import socket
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -99,15 +111,64 @@ _APP_PW = "xorgsmoke_scratch_pw"
 #: Seconds for one request. A route that needs more is an ERROR in the report. A
 #: sync route runs in a thread, and a time-out waits for the thread to end.
 _REQUEST_S = 30.0
-#: Seconds for the sweep. The routes after it are an ERROR. It stays under the
-#: 600 s of pytest, so a slow box still gets the report.
+#: Seconds for the sweep. A route after it has no answer, and that fails a test. It
+#: stays under the 600 s of pytest, so a slow box still gets the report.
 _SWEEP_S = 400.0
+_NO_TIME = "no time left"
 _GAP = Path(__file__).with_name("tenancy_ladder_gap.json")
 
 #: These routes must show their own marker to both organizations.
 MUST_PROVE = ("/observability/runs", "/observability/avatars",
               "/email/accounts", "/tasks/settings", "/projects/tasks",
-              "/projects/assigned-to-me")
+              "/projects/assigned-to-me",
+              "/crm/leads", "/crm/contacts", "/crm/organizations", "/crm/deals",
+              "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home",
+              "/crm/export/leads.csv", "/crm/export/contacts.csv",
+              "/crm/export/organizations.csv", "/crm/export/deals.csv")
+
+#: The ids that each organization has. The first part of the route path names the
+#: resource, because ``run_id`` and ``name`` mean another thing in another family.
+IDS = (
+    ("/projects/nodes/{project_id}", "project_id", "project"),
+    ("/projects/{project_id}/agent-summary", "project_id", "project"),
+    ("/project-rules/projects/{project_id}", "project_id", "project"),
+    ("/projects/tasks/{task_id}", "task_id", "task"),
+    ("/projects/my/tasks/{task_id}", "task_id", "task"),
+    ("/agent-guidance/tasks/{task_id}", "task_id", "task"),
+    ("/apps/{slug}", "slug", "app"),
+    ("/debug/runs/{run_id}", "run_id", "run"),
+    ("/agent/run/{run_id}/status", "run_id", "run"),
+    ("/agent/{name}/skills", "name", "agent"),
+    ("/people/{person_id}", "person_id", "person"),
+    ("/admin/members/{email}", "email", "member"),
+    ("/email/accounts/{account_id}", "account_id", "mailbox"),
+    ("/crm/leads/{record_id}", "record_id", "lead"),
+    ("/crm/contacts/{record_id}", "record_id", "contact"),
+    ("/crm/organizations/{record_id}", "record_id", "company"),
+    ("/crm/deals/{record_id}", "record_id", "deal"),
+    ("/crm/deals/{deal_id}", "deal_id", "deal"),
+    ("/crm/activities/{activity_id}", "activity_id", "activity"),
+    ("/crm/forms/{form_id}", "form_id", "form"),
+    ("/crm/quotes/{quote_id}", "quote_id", "quote"),
+)
+#: The rows of the CRM that have an id of their own.
+CRM_ROWS = ("lead", "contact", "company", "deal", "activity", "form", "quote")
+
+#: These routes with an id must read ISOLATED in both directions.
+MUST_PROVE_BY_ID = (
+    "/projects/nodes/{project_id}", "/projects/tasks/{task_id}",
+    "/projects/my/tasks/{task_id}", "/apps/{slug}", "/debug/runs/{run_id}",
+    "/agent/run/{run_id}/status", "/agent/{name}/skills", "/people/{person_id}",
+    "/admin/members/{email}/access", "/email/accounts/{account_id}/hard-resync",
+    # A legal id, and then a list from a wider query.
+    "/projects/nodes/{project_id}/members", "/projects/nodes/{project_id}/grants",
+    "/projects/nodes/{project_id}/audience", "/projects/tasks/{task_id}/candidates",
+    "/people/{person_id}/work",
+    "/crm/leads/{record_id}", "/crm/contacts/{record_id}",
+    "/crm/organizations/{record_id}", "/crm/deals/{record_id}",
+    "/crm/deals/{record_id}/timeline", "/crm/deals/{deal_id}/contacts",
+    "/crm/deals/{deal_id}/quotes", "/crm/activities/{activity_id}",
+    "/crm/forms/{form_id}", "/crm/forms/{form_id}/submissions", "/crm/quotes/{quote_id}")
 
 #: Routes that the sweep does not call, and why. A stale entry fails.
 EXCLUDED = {
@@ -118,6 +179,12 @@ EXCLUDED = {
     "/integrations/mcp/oauth/callback": "the return leg of an outside sign-in",
     "/knowledge/sources/google_drive/callback": "the return leg of an outside sign-in",
     "/settings/llm/health": "calls the model providers",
+    "/projects/tasks/{task_id}/refs": "can read GitHub and write the result",
+    "/apps/{slug}/files": "can write the folder of the app",
+    "/apps/{slug}/checkpoints": "can write the folder of the app, and runs git",
+    "/email/accounts/{account_id}/folders": "calls the mail provider",
+    "/email/accounts/{account_id}/labels": "calls the mail provider",
+    "/email/accounts/{account_id}/import/estimate": "calls the mail provider",
 }
 
 LEAK, ERROR, REFUSED = "LEAK", "ERROR", "REFUSED"
@@ -143,6 +210,44 @@ def verdict(answer: Answer, own: list[str], foreign: list[str]) -> str:
     if answer.status != 200:
         return REFUSED
     return ISOLATED if any(m in answer.raw for m in own) else NO_EVIDENCE
+
+
+def _without(answer: Answer, sent: str) -> tuple[int, str]:
+    """The status and the text, with the id that the member sent taken out."""
+    raw = answer.raw
+    for form in {sent, sent.lower(), quote(sent, safe=""), quote(sent, safe="").lower()}:
+        raw = raw.replace(form, "<id>")
+    return answer.status, raw
+
+
+class ById(NamedTuple):
+    """The three answers for one route with an id, and the ids that were sent."""
+
+    own: Answer
+    foreign: Answer
+    unknown: Answer
+    own_id: str
+    foreign_id: str
+    unknown_id: str
+
+
+def verdict_by_id(got: ById, foreign: list[str]) -> str:
+    """The member may not learn that the foreign id exists, so the answer for it
+    must be the answer for an unknown id."""
+    theirs = _without(got.foreign, got.foreign_id)
+    nowhere = _without(got.unknown, got.unknown_id)
+    # The own answer is the one with content: a wider query below a legal id shows here.
+    if any(m in text for m in foreign for text in (theirs[1], nowhere[1], got.own.raw)):
+        return LEAK
+    if 0 in (got.own.status, got.foreign.status, got.unknown.status):
+        return ERROR
+    if theirs != nowhere:
+        return LEAK
+    if max(got.own.status, got.foreign.status) >= 500:
+        return ERROR
+    if got.own.status != 200:
+        return REFUSED
+    return ISOLATED if _without(got.own, got.own_id) != nowhere else NO_EVIDENCE
 
 
 def _rows(raw_body: str) -> str:
@@ -178,16 +283,35 @@ class Org:
         self.dynamic = f"xorg-dyn-{tag}"
         self.mailbox = f"xorg-box-{tag}"
         self.model = f"xorg-model-{tag}"
+        self.person = f"xorg-person-{tag}"
+        self.crm = f"xorg-crm-{tag}"
+        self.stage = f"xorg-stage-{tag}"
+        rows = ("project", "task", "person", "own box", "trap box", "trap deal", *CRM_ROWS)
+        self.row = {name: str(uuid.uuid4()) for name in rows}
+
+    def ids(self) -> dict[str, str]:
+        """The id of each kind in ``IDS`` that a member of this organization uses."""
+        return {"project": self.row["project"], "task": self.row["task"],
+                "person": self.row["person"], "mailbox": self.row["own box"],
+                "app": self.app, "run": self.run, "agent": self.dynamic,
+                "member": self.colleague, **{name: self.row[name] for name in CRM_ROWS}}
+
+    def bait(self) -> dict[str, str]:
+        """The ids that the other organization tries. Its owner is named on the trap
+        mailbox, so only the tenant wall can hide that one."""
+        return {**self.ids(), "mailbox": self.row["trap box"]}
 
     def seeded(self) -> list[str]:
         """Only a stored row can put one of these in an answer."""
         return [self.run, self.agent, self.app, self.dynamic, self.mailbox, self.model,
-                self.colleague, self.project, self.task]
+                self.colleague, self.project, self.task, self.person, self.crm,
+                *self.row.values()]
 
     def secrets(self) -> list[str]:
         """What the other organization must never see. The address of the owner is
-        not here: a trap row of the other organization names it on purpose."""
-        return [*self.seeded(), self.id, self.slug]
+        not here: a trap row of the other organization names it on purpose. The name
+        of a stage is no proof of its own, because a board without a deal shows it."""
+        return [*self.seeded(), self.id, self.slug, self.stage]
 
 
 def _seed(c, org: Org, other: Org) -> None:
@@ -216,7 +340,12 @@ def _seed(c, org: Org, other: Org) -> None:
         s=org.app, e=org.email)
     put("INSERT INTO dynamic_agents (name, description, organization_id) VALUES "
         "(:n, :n, CAST(:o AS uuid))", n=org.dynamic)
-    project, status, task = (str(uuid.uuid4()) for _ in range(3))
+    put("INSERT INTO audit_event (actor, action, target, payload, organization_id) VALUES "
+        "(:e, 'agent_run_complete', :a, CAST(:p AS jsonb), CAST(:o AS uuid))",
+        e=org.colleague, a=org.agent, p=json.dumps({"run_id": org.run}))
+    put("INSERT INTO people (id, name, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, CAST(:o AS uuid))", i=org.row["person"], n=org.person)
+    project, task, status = org.row["project"], org.row["task"], str(uuid.uuid4())
     put("INSERT INTO pm_projects (id, name, created_by, owns_statuses, organization_id) "
         "VALUES (CAST(:p AS uuid), :n, :e, true, CAST(:o AS uuid))",
         p=project, n=org.project, e=org.colleague)
@@ -229,15 +358,59 @@ def _seed(c, org: Org, other: Org) -> None:
         t=task, p=project, s=status, n=org.task, e=org.colleague)
     # Its own member, and the trap: the member of the OTHER organization.
     for who, member in (("own", org.email), ("trap", other.email)):
-        put("INSERT INTO email_accounts (user_id, provider, email_address, label, "
-            "credentials_encrypted, sync_enabled, organization_id) VALUES (:u, 'gmail', "
-            ":m, :l, 'x', false, CAST(:o AS uuid))",
-            u=member, m=f"{who}-{org.mailbox}@box.test", l=org.mailbox)
+        put("INSERT INTO email_accounts (id, user_id, provider, email_address, label, "
+            "credentials_encrypted, sync_enabled, organization_id) VALUES "
+            "(CAST(:i AS uuid), :u, 'gmail', :m, :l, 'x', false, CAST(:o AS uuid))",
+            i=org.row[f"{who} box"], u=member, m=f"{who}-{org.mailbox}@box.test", l=org.mailbox)
         put("INSERT INTO user_settings (user_id, chat_model, organization_id) VALUES "
             "(:u, :m, CAST(:o AS uuid))", u=member, m=org.model)
         put("INSERT INTO pm_task_assignees (task_id, assignee, assigned_by, "
             "organization_id) VALUES (CAST(:t AS uuid), :u, :e, CAST(:o AS uuid))",
             t=task, u=member, e=org.colleague)
+    _seed_crm(put, org, other)
+
+
+def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
+    """One row of each kind in ``CRM_ROWS``, with the same marker in each name. The
+    second deal is the trap: its owner is the member of the OTHER organization."""
+    row, name = org.row, org.crm
+    lead_status, deal_status, tag = (str(uuid.uuid4()) for _ in range(3))
+    for table, status in (("crm_lead_statuses", lead_status), ("crm_deal_statuses", deal_status)):
+        put(f"INSERT INTO {table} (id, name, type, position, organization_id) VALUES "
+            "(CAST(:i AS uuid), :n, 'open', 90, CAST(:o AS uuid))", i=status, n=org.stage)
+    put("INSERT INTO crm_companies (id, name, owner_email, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, :e, CAST(:o AS uuid))", i=row["company"], n=name, e=org.email)
+    put("INSERT INTO crm_contacts (id, first_name, company_id, owner_email, organization_id) "
+        "VALUES (CAST(:i AS uuid), :n, CAST(:c AS uuid), :e, CAST(:o AS uuid))",
+        i=row["contact"], n=name, c=row["company"], e=org.email)
+    put("INSERT INTO crm_leads (id, lead_name, status_id, owner_email, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, CAST(:s AS uuid), :e, CAST(:o AS uuid))",
+        i=row["lead"], n=name, s=lead_status, e=org.email)
+    for deal, owner in (("deal", org.email), ("trap deal", other.email)):
+        put("INSERT INTO crm_deals (id, name, company_id, status_id, amount, owner_email, "
+            "organization_id) VALUES (CAST(:i AS uuid), :n, CAST(:c AS uuid), "
+            "CAST(:s AS uuid), 100, :e, CAST(:o AS uuid))",
+            i=row[deal], n=name, c=row["company"], s=deal_status, e=owner)
+    put("INSERT INTO crm_deal_contacts (deal_id, contact_id, organization_id) VALUES "
+        "(CAST(:d AS uuid), CAST(:c AS uuid), CAST(:o AS uuid))", d=row["deal"], c=row["contact"])
+    put("INSERT INTO crm_activities (id, type, subject, body, deal_id, created_by, due_at, "
+        "organization_id) VALUES (CAST(:i AS uuid), 'task', :n, :n, CAST(:d AS uuid), :e, "
+        "now(), CAST(:o AS uuid))", i=row["activity"], n=name, d=row["deal"], e=org.email)
+    put("INSERT INTO crm_tags (id, name, name_fold, created_by, organization_id) VALUES "
+        "(CAST(:i AS uuid), :n, :n, :e, CAST(:o AS uuid))", i=tag, n=name, e=org.email)
+    put("INSERT INTO crm_record_tags (entity, record_id, tag_id, organization_id) VALUES "
+        "('deals', CAST(:d AS uuid), CAST(:t AS uuid), CAST(:o AS uuid))", d=row["deal"], t=tag)
+    put("INSERT INTO crm_lost_reasons (label, organization_id) VALUES "
+        "(:n, CAST(:o AS uuid))", n=name)
+    put("INSERT INTO crm_forms (id, name, created_by, thank_you, owner_rule, organization_id) "
+        "VALUES (CAST(:i AS uuid), :n, :e, CAST(:t AS jsonb), CAST(:r AS jsonb), "
+        "CAST(:o AS uuid))", i=row["form"], n=name, e=org.email,
+        t=json.dumps({"kind": "message", "text": name}),
+        r=json.dumps({"kind": "member", "email": org.email}))
+    put("INSERT INTO crm_quotes (id, deal_id, version, currency, quote_date, idem_key, "
+        "created_by, updated_by, organization_id) VALUES (CAST(:i AS uuid), CAST(:d AS uuid), "
+        "1, 'INR', current_date, :i, :e, :e, CAST(:o AS uuid))",
+        i=row["quote"], d=row["deal"], e=org.email)
 
 
 @pytest.fixture(scope="module")
@@ -261,7 +434,8 @@ def world():
                       "EXECUTE ON ALL FUNCTIONS IN SCHEMA public"):
             c.execute(text(f"GRANT {grant} TO {_APP_ROLE}"))
     admin = create_engine(mine, future=True, poolclass=NullPool)
-    a, b = Org("a"), Org("b")
+    # `nobody` never gets a row. Its ids have the shape and the length of real ones.
+    a, b, nobody = Org("a"), Org("b"), Org("n")
     with admin.begin() as c:
         for org in (a, b):
             org.id = str(c.execute(text(
@@ -271,7 +445,7 @@ def world():
         with admin.begin() as c:
             _seed(c, org, other)
     app_url = mine.set(username=_APP_ROLE, password=_APP_PW)
-    yield SimpleNamespace(admin=admin, a=a, b=b,
+    yield SimpleNamespace(admin=admin, a=a, b=b, nobody=nobody,
                           dsn=app_url.render_as_string(hide_password=False))
     admin.dispose()
     _drop_database(admin_url, dedicated)
@@ -282,8 +456,10 @@ def world():
 # ---------------------------------------------------------------------------
 
 def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
-    """Refuse each Python socket and each psycopg connection that does not go to
-    the scratch database. libpq opens its own sockets, so it needs its own gate."""
+    """Refuse each Python socket, psycopg connection and asyncpg connection that does
+    not go to the scratch database. libpq opens its own sockets, so it needs its own
+    gate. The socket gate cannot see the name of the database, so asyncpg has one too."""
+    import asyncpg
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
 
@@ -311,10 +487,33 @@ def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
             raise psycopg.OperationalError("the smoke test lets no call out")
         return real_psycopg(conninfo, **kw)
 
+    real_asyncpg = asyncpg.connect
+
+    async def asyncpg_connect(dsn=None, **kw):
+        base = make_url(dsn) if dsn else None
+        target = [kw.get("host") or (base and base.host), kw.get("port") or (base and base.port),
+                  kw.get("database") or (base and base.database)]
+        if list(map(str, target)) != [host, str(port), name]:
+            raise ConnectionRefusedError("the smoke test lets no call out")
+        return await real_asyncpg(dsn, **kw)
+
+    mp.setattr(asyncpg, "connect", asyncpg_connect)
+    mp.setattr(asyncpg.connection, "connect", asyncpg_connect)
     mp.setattr(socket.socket, "connect", connect)
     mp.setattr(socket.socket, "connect_ex", connect_ex)
     mp.setattr(psycopg, "connect", psycopg_connect)
     mp.setattr(psycopg.Connection, "connect", staticmethod(psycopg_connect))
+
+
+def _open_the_crm(mp: pytest.MonkeyPatch) -> None:
+    """Each flag of a CRM page on for each organization, in this process only. A flag
+    of the mirror or the cutover stays off: both need an outside CRM."""
+    settings = get_settings()
+    mp.setattr(settings, "crm_enabled", True)
+    for name in type(settings).model_fields:
+        if (re.fullmatch(r"(crm_\w*|company_map_|semantic_model_|app_home_)orgs", name)
+                and not re.search("mirror|cutover", name)):
+            mp.setattr(settings, name, "*")
 
 
 @pytest.fixture(scope="module")
@@ -333,6 +532,7 @@ def gateway(world, tmp_path_factory):
             # `GET /agent/artifacts` makes a folder for the member that asks.
             mp.setattr(get_settings(), "agents_clone_dir", str(files))
             mp.setattr(agent_routes, "_get_agents_file", lambda: files / "agents.json")
+            _open_the_crm(mp)
             mp.setenv("GATEWAY_INTERNAL_TOKEN", INTERNAL)
             mp.setenv("IDENTITY_CUTOVER", "1")
             mp.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
@@ -365,15 +565,37 @@ def _ask(app, world, pairs: list[tuple[Org, str]]) -> list[Answer]:
         end = time.monotonic() + _SWEEP_S
         async with tenant_engine_scope(world.dsn):
             return [await _get(app, org, path) if time.monotonic() < end
-                    else Answer(0, "", "no time left") for org, path in pairs]
+                    else Answer(0, "", _NO_TIME) for org, path in pairs]
 
     return asyncio.run(go())
 
 
-def _needs_input(route: Any) -> bool:
-    """A path parameter, or a required query, header, cookie or body value."""
-    if "{" in route.path:
-        return True
+def _asks_by_id(world, path: str) -> list[tuple[Org, str, str]]:
+    """The six requests of a route with an id: the member, the address and the id."""
+    _, param, kind = next(i for i in IDS if path.startswith(i[0]))
+    return [(me, path.replace("{" + param + "}", quote(sent, safe="")), sent)
+            for me, other in ((world.a, world.b), (world.b, world.a))
+            for sent in (me.ids()[kind], other.bait()[kind], world.nobody.ids()[kind])]
+
+
+def _by_id(asks: list[tuple[Org, str, str]], answers: list[Answer]) -> tuple[ById, ById]:
+    sent = [i for _, _, i in asks]
+    return ById(*answers[:3], *sent[:3]), ById(*answers[3:], *sent[3:])
+
+
+def _judge_by_id(world, pair: tuple[ById, ById]) -> str:
+    return min(verdict_by_id(pair[0], world.b.secrets()),
+               verdict_by_id(pair[1], world.a.secrets()), key=_ORDER.index)
+
+
+def _has_ids(path: str) -> bool:
+    """``IDS`` holds a value for each path parameter of this route."""
+    names = re.findall(r"{(\w+)", path)
+    return any(path.startswith(start) and names == [param] for start, param, _ in IDS)
+
+
+def _requires_a_value(route: Any) -> bool:
+    """A required query, header, cookie or body value."""
     pending = [route.dependant] if getattr(route, "dependant", None) else []
     while pending:
         dep = pending.pop()
@@ -387,15 +609,18 @@ def _needs_input(route: Any) -> bool:
 
 class Sweep(NamedTuple):
     total: int
-    not_called: list[str]
+    needs_value: list[str]
+    no_id: list[str]
     excluded: dict[str, str]
     verdicts: dict[str, str]
     answers: dict[str, tuple[Answer, Answer]]
+    id_verdicts: dict[str, str]
+    id_answers: dict[str, tuple[ById, ById]]
 
 
 @pytest.fixture(scope="module")
 def sweep(gateway, world) -> Sweep:
-    """Every simple GET route, one time for each organization."""
+    """Every simple GET route and every GET route with a known id, both ways."""
     from gateway.main import PUBLIC_ROUTES
 
     routes = {r.path: r for r in served_routes(gateway.routes) if "GET" in (r.methods or ())}
@@ -403,16 +628,28 @@ def sweep(gateway, world) -> Sweep:
     skip |= {p: why for p, why in EXCLUDED.items() if p in routes}
     skip |= {p: "the API document" for p in routes
              if p in (gateway.docs_url, gateway.redoc_url, gateway.openapi_url)}
-    not_called = sorted(p for p, r in routes.items() if p not in skip and _needs_input(r))
-    paths = sorted(set(routes) - set(skip) - set(not_called))
-    got = _ask(gateway, world, [(o, p) for p in paths for o in (world.a, world.b)])
-    answers = dict(zip(paths, zip(got[::2], got[1::2], strict=True), strict=True))
+    left = sorted(set(routes) - set(skip))
+    needs_value = [p for p in left if _requires_a_value(routes[p])]
+    left = [p for p in left if p not in needs_value]
+    paths = [p for p in left if "{" not in p]
+    with_id = [p for p in left if "{" in p and _has_ids(p)]
+    no_id = [p for p in left if "{" in p and not _has_ids(p)]
+    asks = {p: _asks_by_id(world, p) for p in with_id}
+    simple = [(o, p) for p in paths for o in (world.a, world.b)]
+    # One call, so both parts share one time limit.
+    got = _ask(gateway, world, simple + [(o, p) for six in asks.values() for o, p, _ in six])
+    first, rest = got[:len(simple)], got[len(simple):]
+    answers = dict(zip(paths, zip(first[::2], first[1::2], strict=True), strict=True))
+    id_answers = {p: _by_id(six, rest[n * 6:n * 6 + 6])
+                  for n, (p, six) in enumerate(asks.items())}
     a, b = world.a, world.b
     verdicts = {
         p: min(verdict(in_a, a.seeded(), b.secrets()),
                verdict(in_b, b.seeded(), a.secrets()), key=_ORDER.index)
         for p, (in_a, in_b) in answers.items()}
-    result = Sweep(len(routes), not_called, skip, verdicts, answers)
+    id_verdicts = {p: _judge_by_id(world, pair) for p, pair in id_answers.items()}
+    result = Sweep(len(routes), needs_value, no_id, skip, verdicts, answers,
+                   id_verdicts, id_answers)
     print(_report(result))
     return result
 
@@ -422,13 +659,21 @@ def _report(s: Sweep) -> str:
     for path, v in sorted(s.verdicts.items(), key=lambda kv: (_ORDER.index(kv[1]), kv[0])):
         x, y = s.answers[path]
         lines.append(f"{v:12} {x.status}/{y.status:<4} {x.note + '/' + y.note:8} {path}")
+    lines += ["", "Routes with an id. STATUS is own/foreign/unknown, for each organization.",
+              f"{'VERDICT':12} {'STATUS':24} ROUTE"]
+    for path, v in sorted(s.id_verdicts.items(), key=lambda kv: (_ORDER.index(kv[1]), kv[0])):
+        status = " ".join(f"{g.own.status}/{g.foreign.status}/{g.unknown.status}"
+                          for g in s.id_answers[path])
+        lines.append(f"{v:12} {status:24} {path}")
     lines += [f"{'EXCLUDED':12} {path}: {why}" for path, why in sorted(s.excluded.items())]
     gap = sorted(json.loads(_GAP.read_text(encoding="utf-8")))
-    count = Counter(s.verdicts.values())
+    count, by_id = Counter(s.verdicts.values()), Counter(s.id_verdicts.values())
     lines += [
-        "", f"{s.total} GET routes: {len(s.not_called)} need an input and were not called, "
-            f"{len(s.excluded)} excluded, "
-            + ", ".join(f"{count[v]} {v}" for v in _ORDER) + ". Only ISOLATED is a proof.",
+        "", f"{s.total} GET routes: {len(s.needs_value)} need another input, {len(s.no_id)} "
+            f"need an id that no organization has here, {len(s.excluded)} excluded.",
+        f"{len(s.verdicts)} without an id: " + ", ".join(f"{count[v]} {v}" for v in _ORDER) + ".",
+        f"{len(s.id_verdicts)} with an id: " + ", ".join(f"{by_id[v]} {v}" for v in _ORDER)
+        + ". Only ISOLATED is a proof.",
         f"Ladder gap, not a measurement of production: {len(gap)} tables whose tenancy the "
         "migrations alone do not make: " + ", ".join(gap)]
     return "\n".join(lines)
@@ -454,6 +699,38 @@ def test_the_verdict_of_an_answer(answer, expected):
     assert verdict(answer, ["mine"], ["theirs"]) == expected
 
 
+_404_B, _404_N = Answer(404, "no run 'id-b'"), Answer(404, "no run 'id-n'")
+
+
+@pytest.mark.parametrize(("own", "foreign", "unknown", "expected"), [
+    (Answer(200, "id-a: ok"), _404_B, _404_N, ISOLATED),
+    (Answer(200, "id-a: ok"), Answer(200, "id-b: none"), Answer(200, "id-n: none"), ISOLATED),
+    # The member learns that the id exists.
+    (Answer(200, "ok"), Answer(403, "no"), Answer(404, "no"), LEAK),
+    (Answer(200, "ok"), Answer(404, "not yours"), Answer(404, "no"), LEAK),
+    (Answer(200, "ok"), Answer(500, "boom"), Answer(404, "no"), LEAK),
+    # A marker of the other organization, also when both answers are the same.
+    (Answer(200, "ok"), Answer(200, "theirs"), Answer(200, "theirs"), LEAK),
+    # A list below the own id that also holds a row of the other organization.
+    (Answer(200, "ok and theirs"), _404_B, _404_N, LEAK),
+    (Answer(404, "no theirs"), _404_B, _404_N, LEAK),
+    # The own id shows nothing, so the equal refusals prove nothing.
+    (Answer(404, "no"), _404_B, _404_N, REFUSED),
+    (Answer(200, "id-a: []"), Answer(200, "id-b: []"), Answer(200, "id-n: []"), NO_EVIDENCE),
+    (Answer(200, "ok"), Answer(500, "boom"), Answer(500, "boom"), ERROR),
+    (Answer(500, "boom"), _404_B, _404_N, ERROR),
+    (Answer(200, "ok"), Answer(0, "", _NO_TIME), Answer(0, "", _NO_TIME), ERROR),
+])
+def test_the_verdict_of_a_route_with_an_id(own, foreign, unknown, expected):
+    got = ById(own, foreign, unknown, "id-a", "id-b", "id-n")
+    assert verdict_by_id(got, ["theirs"]) == expected
+
+
+@pytest.mark.parametrize("echo", ["Me@x.test", "me@x.test", "Me%40x.test", "me%40x.test"])
+def test_an_echo_of_the_sent_id_is_not_a_difference(echo):
+    assert _without(Answer(404, f"no {echo}"), "Me@x.test") == (404, "no <id>")
+
+
 @_DB_GATE
 def test_all_three_database_paths_use_a_role_that_rls_binds(gateway, world):
     """A superuser on one path would make each verdict of that path empty."""
@@ -477,29 +754,45 @@ def test_all_three_database_paths_use_a_role_that_rls_binds(gateway, world):
 @_DB_GATE
 def test_the_guard_refuses_each_other_address(gateway, world):
     """Another host on the same port, and another database of the same server."""
+    import asyncpg
     import psycopg
 
     url = make_url(world.dsn)
     with socket.socket() as s, pytest.raises(ConnectionRefusedError):
         s.connect(("192.0.2.1", url.port))
-    for other in (url.set(database="postgres"), url.set(port=5432)):
+    for other in (url.set(database="postgres"), url.set(port=url.port + 1)):
         dsn = other.set(drivername="postgresql").render_as_string(hide_password=False)
         with pytest.raises(psycopg.OperationalError, match="lets no call out"):
             psycopg.connect(dsn)
+        with pytest.raises(ConnectionRefusedError, match="lets no call out"):
+            asyncio.run(asyncpg.connect(dsn))
 
 
 @_DB_GATE
 def test_each_get_route_has_one_place_in_the_report(sweep):
     """The parts add up, so no route drops out in silence."""
-    assert sweep.total == len(sweep.not_called) + len(sweep.excluded) + len(sweep.verdicts)
+    assert sweep.total == sum(map(len, (
+        sweep.needs_value, sweep.no_id, sweep.excluded, sweep.verdicts, sweep.id_verdicts)))
     stale = sorted(set(EXCLUDED) - set(sweep.excluded))
     assert not stale, f"no live GET route has this path: {stale}"
+    unused = [start for start, _, _ in IDS
+              if not any(p.startswith(start) for p in sweep.id_verdicts)]
+    assert not unused, f"no called GET route starts with this path: {unused}"
     assert len(sweep.verdicts) > 200, "the walk of the route table lost most routes"
 
 
 @_DB_GATE
+def test_the_time_limit_cut_no_route(sweep):
+    """A cut sweep has routes with no answer, so it must not read as a pass."""
+    cut = [p for p, pair in sweep.answers.items() if _NO_TIME in {x.note for x in pair}]
+    cut += [p for p, pair in sweep.id_answers.items()
+            if _NO_TIME in {x.note for g in pair for x in (g.own, g.foreign, g.unknown)}]
+    assert not cut, f"{len(cut)} routes got no request in {_SWEEP_S} s, from {cut[0]}"
+
+
+@_DB_GATE
 def test_no_route_shows_the_other_organization(sweep):
-    leaks = [p for p, v in sweep.verdicts.items() if v == LEAK]
+    leaks = [p for p, v in (sweep.verdicts | sweep.id_verdicts).items() if v == LEAK]
     assert not leaks, f"these routes show data of another organization: {leaks}"
 
 
@@ -507,6 +800,12 @@ def test_no_route_shows_the_other_organization(sweep):
 @pytest.mark.parametrize("path", MUST_PROVE)
 def test_the_route_is_proven_isolated(sweep, path):
     assert sweep.verdicts[path] == ISOLATED, sweep.answers[path]
+
+
+@_DB_GATE
+@pytest.mark.parametrize("path", MUST_PROVE_BY_ID)
+def test_the_route_with_an_id_is_proven_isolated(sweep, path):
+    assert sweep.id_verdicts[path] == ISOLATED, sweep.id_answers[path]
 
 
 @_DB_GATE
@@ -526,3 +825,29 @@ def test_a_table_without_rls_shows_as_a_leak(gateway, world):
     (wall,) = _ask(gateway, world, [(world.b, path)])
     own, foreign = world.b.seeded(), world.a.secrets()
     assert (verdict(open_wall, own, foreign), verdict(wall, own, foreign)) == (LEAK, ISOLATED)
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("table", "path"), [
+    ("agent_run", "/debug/runs/{run_id}"),
+    ("email_accounts", "/email/accounts/{account_id}/hard-resync"),
+    ("crm_contacts", "/crm/contacts/{record_id}"),
+])
+def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
+    """The red proof for the routes with an id. The read of each table here names
+    no organization, so RLS is its only wall."""
+    def look() -> str:
+        asks = _asks_by_id(world, path)
+        got = _ask(gateway, world, [(o, p) for o, p, _ in asks])
+        return _judge_by_id(world, _by_id(asks, got))
+
+    def flip(word: str) -> None:
+        with world.admin.begin() as c:
+            c.execute(text(f"ALTER TABLE {table} {word} ROW LEVEL SECURITY"))
+
+    flip("DISABLE")
+    try:
+        open_wall = look()
+    finally:
+        flip("ENABLE")
+    assert (open_wall, look()) == (LEAK, ISOLATED)

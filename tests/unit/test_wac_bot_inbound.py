@@ -410,7 +410,7 @@ def test_the_same_person_in_a_second_org_links_without_current(
     world.phone_links = [{"organization_id": ORG_A, "member_email": MEMBER.upper(),
                           "is_current": True}]
     _post(_message(f"Link me: {CODE}"))
-    (activate,) = [p for sql, p in world.calls if "'active'" in sql]
+    (activate,) = [p for sql, p in world.calls if "SET status = 'active'" in sql]
     assert activate["cur"] is False
     assert world.sent[0][1].startswith("Linked to ")
 

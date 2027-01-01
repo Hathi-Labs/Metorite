@@ -6,9 +6,17 @@
  * A click on an in-app link, such as the back link, asks with a confirm. The
  * click listener runs in the capture phase, so it runs before the router
  * reads the click. A refused confirm stops the click.
+ *
+ * A switch of the account and a sign-out are no link, so the form also registers with
+ * `lib/accountQuestion.ts`, which asks before they start (task 7249). After "Leave"
+ * there, the browser does not ask again.
+ *
+ * Fence: `useLeaveGuard.live.test.tsx`.
  */
 
 import { useEffect, type RefObject } from "react";
+
+import { leaveAgreed, onUnsaved } from "@/lib/accountQuestion";
 
 export const LEAVE_QUESTION = "You have unsaved changes. Leave this page and lose them?";
 
@@ -35,7 +43,7 @@ export function useLeaveGuard(dirty: boolean, skip: RefObject<boolean>) {
   useEffect(() => {
     if (!dirty) return;
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (skip.current) return;
+      if (skip.current || leaveAgreed()) return;
       e.preventDefault();
       e.returnValue = "";
     };
@@ -48,9 +56,11 @@ export function useLeaveGuard(dirty: boolean, skip: RefObject<boolean>) {
         e.stopPropagation();
       }
     };
+    const offUnsaved = onUnsaved(() => !skip.current);
     window.addEventListener("beforeunload", onUnload);
     document.addEventListener("click", onClick, true);
     return () => {
+      offUnsaved();
       window.removeEventListener("beforeunload", onUnload);
       document.removeEventListener("click", onClick, true);
     };

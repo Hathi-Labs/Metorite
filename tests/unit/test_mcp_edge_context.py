@@ -503,6 +503,8 @@ class TestMyWork:
         listed = next(r.pairs for r in board.requests if r.path == "/projects/tasks")
         assert listed["assignee"] == ME
         assert listed["status_category"] == "backlog,todo,in_progress"
+        # Task 7243: the gateway leaves out the work of a finished project.
+        assert listed["on_lists"] == "true"
 
     async def test_y2_the_rows_come_in_the_order_of_the_three_groups(self, board):
         queued, answered, stopping, held, free = (_uuid(7100 + n) for n in range(5))
@@ -993,7 +995,8 @@ def _replace_origin(lookup: Any, origin: str) -> Any:
 
 #: The query parameters that EA-15 sends, by route.
 SENT: dict[tuple[str, str], set[str]] = {
-    ("GET", "/projects/tasks"): {"assignee", "status_category", "page", "page_size"},
+    ("GET", "/projects/tasks"): {"assignee", "status_category", "on_lists", "page",
+                                 "page_size"},
     ("GET", "/projects/agent-runs"): {"client_via", "needs_agent", "limit", "status",
                                        "cursor"},
     ("GET", "/projects/tasks/{task_id}/timeline"): {"kind", "page", "page_size"},

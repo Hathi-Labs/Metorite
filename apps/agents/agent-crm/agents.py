@@ -1369,7 +1369,31 @@ def _fields_block(payload: dict[str, Any], note: str = _ZOHO_NOTE) -> str:
     newline can forge a line of the card.
     """
     return card_body(
-        note, [(key, f"{key}: {one_line(value)}") for key, value in payload.items()])
+        note, [(key, _card_line(key, value)) for key, value in payload.items()])
+
+
+#: The longest key that the client reads as a row (``ConfirmationCard.tsx`` ``FIELD``).
+_CARD_KEY_MAX = 48
+
+
+def _card_line(key: str, value: Any) -> str:
+    """One ``key: value`` line that the client reads as a row (task 7408).
+
+    A key can hold the label of a field, which a person wrote. With a colon, a
+    « » mark or more than 48 characters, the client draws the WHOLE card as raw
+    text. So the key loses those marks. A longer one is cut, and its whole label
+    then stands before the value, so two long labels never look the same."""
+    name = one_line(key).replace(":", " -").replace("«", "").replace("»", "")
+    short = name
+    # The client counts UTF-16 units, so an emoji is two.
+    while len(short.encode("utf-16-le", "surrogatepass")) // 2 > _CARD_KEY_MAX - (short != name):
+        short = short[:-1]
+    if short == name:
+        return f"{name}: {one_line(value)}"
+    # No « » mark and no arrow: a card with no ``fenced`` would show the mark, and the
+    # client splits a change at the arrow.
+    whole = name.removeprefix("field ").replace("→", "-")
+    return f"{short.rstrip()}…: ({whole}) · {one_line(value)}"
 
 
 def _cut_refusal_words(body: object) -> str:
@@ -2321,7 +2345,7 @@ async def _undo_setup(set_id: str) -> str:
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title="Undo this CRM setup?",
         detail=(f"Setup of {first.split('T')[0] or 'unknown date'} · "
                 f"{sum(1 for r in rows if isinstance(r, dict) and not r.get('undone_by'))} "
@@ -2446,7 +2470,7 @@ async def crm_apply_setup(
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Set up the CRM with {' and '.join(parts)}?",
         detail=" · ".join([
             *([parts[0], _setup_count(count, "stage", "stages")] if plan else []),
@@ -5290,7 +5314,7 @@ async def crm_edit_field(
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card, nothing is
         # written, and the model reads the message as a user turn.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=plan["title"],
         detail=plan["detail"],
         context=await _held_fields_block(plan["card"], note=_FIELD_NOTE),
@@ -5368,7 +5392,7 @@ async def crm_retire_field(entity: str, label: str) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Retire the {noun} field {data(title)}?",
         detail=f"{data(title)} · retire",
         context=await _held_fields_block(card, note=_RETIRE_NOTE),
@@ -5455,7 +5479,7 @@ async def crm_edit_field_section(
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=title,
         detail=f"{data(body['label'])} · {act}",
         context=await _held_fields_block(card, note=_FIELD_NOTE),
@@ -5505,7 +5529,7 @@ async def crm_delete_field_section(entity: str, label: str) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Delete the section {data(title)} of the {noun} form?",
         detail=f"{data(title)} · delete",
         context=await _held_fields_block({
@@ -5735,7 +5759,7 @@ async def crm_order_fields(entity: str, groups: list[dict[str, Any]]) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Set the order of the {noun} form?",
         detail=f"{len(plan)} groups · {len(body['fields'])} fields · new order",
         context=block,
@@ -6038,7 +6062,7 @@ async def crm_map_conversion_field(lead_field: str, entity: str, target: str) ->
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Change what {data(plan['name'])} fills in a {_MAP_TARGET_WORDS[where]}?",
         detail=f"{data(plan['name'])} · {_MAP_TARGET_WORDS[where]}",
         context=await _held_fields_block(plan["card"], note=_CONVERT_NOTE),
@@ -6326,7 +6350,7 @@ async def crm_edit_field_rule(
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=plan["title"],
         detail=plan["detail"],
         context=await _held_fields_block(plan["card"], note=_RULE_NOTE),
@@ -6657,7 +6681,7 @@ async def crm_draft_mapping_plan(changes: list[dict[str, Any]]) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Make a draft of the field map with {len(lines)} changes?",
         detail=f"Draft · {len(lines)} changes",
         context=await _held_fields_block(card, note=_DRAFT_NOTE),
@@ -6718,7 +6742,7 @@ async def crm_approve_mapping_plan(version: int) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Approve the draft version {number} of the field map?",
         detail=f"Version {number} · {len(lines)} changes",
         context=await _held_fields_block(card, note=_PLAN_NOTE),
@@ -6770,7 +6794,7 @@ async def crm_restore_mapping_plan(version: int) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Restore version {number} of the field map?",
         detail=f"Version {number} · {len(lines)} changes",
         context=await _held_fields_block(card, note=_PLAN_NOTE),
@@ -7290,7 +7314,7 @@ async def crm_answer_setup_question(
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Answer the CRM question about {_question_label(q)}?",
         detail=f"{_question_label(q)} · {shown}",
         context=await _held_fields_block(card, note=note),
@@ -7368,7 +7392,7 @@ async def crm_dismiss_question(question_id: str) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Dismiss the CRM question about {_question_label(q)}?",
         detail=f"{_question_label(q)} · Not relevant",
         context=await _held_fields_block(card, note=_DISMISS_NOTE),
@@ -7525,7 +7549,7 @@ async def crm_accept_best_guesses(question_ids: list[str] | None = None) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Accept {len(items)} best guesses of the AI for the CRM?",
         detail=f"{len(items)} answers",
         context=await _held_fields_block(card, note=_ANSWER_NOTE),
@@ -7749,7 +7773,7 @@ async def crm_undo_dismissal(question_id: str) -> str:
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card. The title has
         # no "this ...?" form, so ``cardSummary`` joins nothing to it.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title="Ask a CRM setup question again?",
         detail=f"{named} · ask again",
         context=await _held_fields_block({
@@ -7799,7 +7823,7 @@ async def crm_clear_my_question_pick(question_id: str) -> str:
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         # The title has no "this ...?" form: ``cardSummary`` would join the
         # first fenced name of the detail to it, and that reads as the question.
         title="Clear your own pick of a CRM answer?",
@@ -7998,7 +8022,7 @@ async def crm_change_setup_answer(
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Change the CRM answer about {_question_label(q)}?",
         detail=f"{_question_label(q)} · {plan['label']}",
         context=await _held_fields_block(card, note=_CATALOGUE_NOTE),
@@ -8225,7 +8249,7 @@ async def crm_edit_rule(action: str, words: str, rule: str = "", scope: str = "m
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=plan["title"],
         detail=plan["detail"],
         context=await _held_fields_block(plan["card"], note=_RULE_NOTE),
@@ -8316,7 +8340,7 @@ async def crm_delete_rule(rule: str) -> str:
     reach = ("each member" if row.get("scope") == "org" else "your own answers")
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title="Remove a business rule?",
         detail=f"{data(old)} · remove",
         context=await _held_fields_block({
@@ -8574,7 +8598,7 @@ async def crm_edit_view(
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=plan["title"],
         detail=plan["detail"],
         context=await _held_fields_block(plan["card"], note=_VIEW_NOTE),
@@ -8715,7 +8739,7 @@ async def crm_delete_view(entity: str, name: str) -> str:
     title = str(row.get("name") or name)
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Delete the view {data(title)}?",
         detail=f"{data(title)} · delete",
         context=await _held_fields_block({
@@ -8942,7 +8966,7 @@ async def crm_delete_record(entity: str, record_id: str) -> str:
     binned = "Recycle bin" in card["what changes"]
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Delete the {label} {data(title)}{'' if binned else ' for good'}?",
         detail=f"{data(title)} · delete",
         context=await _held_fields_block(
@@ -9102,7 +9126,7 @@ async def crm_update_module_record(module: str, record_id: str, name: str | None
     title = str(plan["row"].get("name") or "(unnamed)")
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Change this {data(noun)} record?",
         detail=f"{data(title)} · " + ", ".join(k.removeprefix("field ") for k in plan["lines"]),
         context=await _held_fields_block({
@@ -9252,7 +9276,7 @@ async def crm_create_module(
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Make the module {data(wanted)}?",
         detail=f"{data(wanted)} · {len(shown)} stages · {len(asked)} fields",
         context=await _held_fields_block(card, note=_MODULE_WRITE_NOTE),
@@ -9661,7 +9685,7 @@ async def crm_add_module_record(
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Add {data(title)} to {data(noun)}?",
         detail=f"{data(title)} · {data(noun)}",
         context=await _held_fields_block(card, note=_MODULE_WRITE_NOTE),
@@ -9723,7 +9747,7 @@ async def crm_add_deal_contact(deal_id: str, contact_id: str, primary: bool = Fa
                             if mine is not None else "The contact joins the deal.")
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Put {data(who)} on the deal {data(title)}?" if mine is None
         else f"Make {data(who)} the primary contact of {data(title)}?",
         detail=f"{data(title)} · {data(who)}",
@@ -9760,7 +9784,7 @@ async def crm_remove_deal_contact(deal_id: str, contact_id: str) -> str:
             + (" The deal then has no primary contact." if mine.get("is_primary") else "")}
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Take {data(who)} off the deal {data(title)}?",
         detail=f"{data(title)} · {data(who)} · remove",
         context=await _held_fields_block(card, note=_DEAL_CONTACT_NOTE),
@@ -10184,7 +10208,7 @@ async def crm_sync_now(module: str | None = None) -> str:
     credits = card["field Zoho credits"].split(" used", 1)[0]
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=(f"Sync {_sync_key_words(key)} from Zoho now?" if key
                else "Start a Zoho sync now?"),
         detail=f"Zoho sync · {credits} credits used",
@@ -10247,7 +10271,7 @@ async def crm_set_module_sync(module: str, sync: bool) -> str:
         "deleted. You can still sync it on its own.")
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=(f"Turn the scheduled sync of {words} on?" if want
                else f"Hold {words} from the scheduled sync?"),
         detail=f"{words} · {'sync' if want else 'hold'}",
@@ -10742,7 +10766,7 @@ async def crm_rename_records(record_type: str, name: str = "",
     title_name = data(plural) if plural else "its default names"
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Rename {_DEFAULT_RECORD_NAMES[slug][0]} to {title_name}?",
         detail=f"{_DEFAULT_RECORD_NAMES[slug][0]} · rename",
         context=await _held_fields_block(card, note=_RENAME_NOTE),
@@ -12708,7 +12732,7 @@ async def crm_create_form(
     from acb_skills.ask_tools import request_confirmation
 
     answer = (clear and not asks) or await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
     if not answer:
         return _not_written(answer, unchanged="No form was made.")
@@ -12822,7 +12846,7 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         if waits:
             shown["field Visitors"] = "see no change until a CRM admin publishes the changes"
     answer = (clear and not asks) or await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
                            shown))
     if not answer:
@@ -12889,7 +12913,7 @@ async def crm_publish_form_changes(form: str) -> str:
         return (f"Nothing was changed. The changes of the form {data(title)} are too long to show "
                 "on one card, so the chat cannot publish them. Publish them in the editor: "
                 f"{_form_link(record)}.")
-    answer = await request_confirmation(close_on_steer=True, **shown)
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **shown)
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
@@ -12944,7 +12968,7 @@ async def crm_restore_form(form: str, version: int = 0) -> str:
                                    f"{_form_key_names(waiting)}")
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(close_on_steer=True, **await _form_card(
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **await _form_card(
         f"Go back to version {number} of the form {data(title)}?",
         f"{data(title)} · version {number}", card))
     if not answer:
@@ -13094,7 +13118,7 @@ async def crm_module_from_form(
         return (f"Nothing was changed. The form {data(title)} has too many questions for one card. "
                 f"Make the module in the form editor: {_form_link(record)}.")
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=_form_seen(f"Make the module {data(wanted)} from the form {data(title)}?"),
         detail=_form_seen(f"{data(wanted)} · {len(shown)} stages · {len(picks)} fields"),
         context=context,
@@ -13146,7 +13170,7 @@ async def crm_publish_form(form: str) -> str:
         return (f"Nothing was changed. The form {data(title)} is too long to show on one card, "
                 "so the chat cannot publish it. Read it in the editor, and publish it there: "
                 f"{_form_link(record)}.")
-    answer = await request_confirmation(close_on_steer=True, **card)
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **card)
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
@@ -13174,7 +13198,7 @@ async def crm_pause_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **await _form_status_card(
         row, form, "Pause", "The form takes no post until a CRM admin publishes it again."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
@@ -13198,7 +13222,7 @@ async def crm_close_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **await _form_status_card(
         row, form, "Close", "Visitors see 'This form is closed'. It cannot open again."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
@@ -13224,7 +13248,7 @@ async def crm_new_form_link(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(close_on_steer=True, **await _form_card(
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **await _form_card(
         f"Give the form {data(title)} a new link?", f"{data(title)} · new link",
         {"name": data(title), "status": str(row.get("status") or ""),
          "what changes": "Each pasted code and each printed QR stops at once."}))
@@ -13254,7 +13278,7 @@ async def crm_delete_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, fenced=True, **await _form_status_card(
         row, form, "Delete", "The submissions stay. Old links show 'This form is not available'."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} stays.")
@@ -13697,7 +13721,7 @@ async def crm_add_price(product: str, amount: str, currency: str = "INR",
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Add the price {data(cur)} {data(money)} to {who}?",
         detail=f"{who} · new price",
         context=await _held_fields_block(card, note=_PRICE_NOTE),
@@ -13759,7 +13783,7 @@ async def crm_change_price(product: str, price_id: str, amount: str = "",
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Change the price of {who} from {price.get('valid_from')}?",
         detail=f"{who} · change a price",
         context=await _held_fields_block(card, note=_PRICE_NOTE),
@@ -14121,13 +14145,27 @@ def _quote_state(row: dict[str, Any]) -> str:
     """The subtotal of a quote, or why it has none."""
     if row.get("subtotal") is not None:
         return f"subtotal {_quote_money(row.get('currency'), row['subtotal'])}"
+    if _quote_fixed(row):
+        return ("no product, so no subtotal" if row.get("state") == "empty"
+                else "a product has no price, so no subtotal")
     return ("no product yet, so no subtotal" if row.get("state") == "empty"
             else "a product needs a price, so no subtotal yet")
 
 
+def _quote_fixed(row: dict[str, Any]) -> str:
+    """Why nobody can change this quote now, or an empty text for a draft."""
+    newer = row.get("replaced_by")
+    why = [*(["downloaded"] if row.get("issued_at") else []),
+           *([f"replaced by version {newer.get('version')}"] if isinstance(newer, dict) else [])]
+    return " and ".join(why)
+
+
 def _quote_row(row: dict[str, Any]) -> str:
+    """One quote in words. ⚠️ Only a quote that a member can still change is "a draft"."""
+    fixed = _quote_fixed(row)
+    what = f"{fixed}, so it does not change now" if fixed else "a draft"
     until = f", valid until {_quote_day(row['valid_until'])}" if row.get("valid_until") else ""
-    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, a draft{until}: "
+    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, {what}{until}: "
             f"{_quote_state(row)}")
 
 
@@ -14205,7 +14243,7 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         return _quote_refusal(refused, _QUOTE_NOTHING)
     who = _quote_seen(row.get("name"))
     if look.get("made"):
-        return (f"This request made a draft quote on {who} already, so nothing new was made. "
+        return (f"This request made a quote on {who} already, so nothing new was made. "
                 f"It is {_quote_row(look['made'])} (id={look['made'].get('id')}). The member "
                 "adds another one like it on the deal.")
     draft = look["draft"]
@@ -14250,8 +14288,8 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     if whose != "new":
         there = (f"The deal {who} had a quote of this request already, so nothing new was made."
                  if whose == "old" else f"The quote of this request is on {who}.")
-        alike = ("It is the draft of the card." if _as_shown(made, draft) else
-                 "It is NOT the draft of the card: a price, a day, an address or a line is different. "
+        alike = ("It is the quote of the card." if _as_shown(made, draft) else
+                 "It is NOT the quote of the card: a price, a day, an address or a line is different. "
                  "Tell the member, with the subtotal of this quote.")
         return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."
     tail = (f" Line {missing} needs a price, which a member adds in Products." if missing else "")

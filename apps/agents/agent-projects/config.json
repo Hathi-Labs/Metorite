@@ -106,6 +106,7 @@
     "project_authorities",
     "list_project_updates",
     "project_history",
+    "find_deleted_work",
     "list_cycles",
     "cycle_detail",
     "list_templates",

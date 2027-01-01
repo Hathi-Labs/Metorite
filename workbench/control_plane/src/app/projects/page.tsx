@@ -34,7 +34,7 @@ import { LayoutBoundary } from "@/components/LayoutBoundary";
 import { useMobileDrawer } from "@/components/AppShell";
 import { AppHomeCanvas, HOME_NAV_LABEL, HomeNavRow, dashboardName, useAppHome } from "@/components/appHome/appHomeView";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import {
@@ -5964,6 +5964,7 @@ function ProjectsWorkspace() {
         initialSpaceId={settingsSeed.spaceId ?? (selected ? spaceOf(allRoots, selected).id : null)}
         initialSection={settingsSeed.section ?? null}
         mayImport={mayImport}
+        deletedOn={tree.data?.deleted_lookup === true}
         onStartImport={() => {
           setImportRunId(null);
           setImporting(true);
@@ -6391,6 +6392,7 @@ function ProjectsWorkspace() {
           ) : mode === "backlog" ? (
             <BacklogCanvas
               node={selected}
+              planOn={planOn}
               phone={isMobile}
               statuses={statuses}
               onOpenTask={(id) => void openTaskById(id)}
@@ -6802,7 +6804,9 @@ function ProjectsWorkspace() {
   ) : null;
 
   /** Everything that floats above the layout, in ONE place — so the two
-   *  branches cannot end up offering different dialogs. */
+   *  branches cannot end up offering different dialogs. Both returns draw it
+   *  under the key `overlays`, so a dialog keeps its words when the window
+   *  crosses the phone width (task 7417). */
   const overlays = (
     <>
       {newMilestone ? (
@@ -7415,7 +7419,7 @@ function ProjectsWorkspace() {
           </div>
         ) : null}
 
-        {overlays}
+        <Fragment key="overlays">{overlays}</Fragment>
       </div>
     );
   }
@@ -7703,7 +7707,7 @@ function ProjectsWorkspace() {
         onSave={(space, values) => void saveSpaceSettings(space, values)}
       />
 
-      {overlays}
+      <Fragment key="overlays">{overlays}</Fragment>
     </div>
   );
 }

@@ -10,6 +10,8 @@ The rules (R7):
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.unit.test_aroh_seat_waiting_setting import GCP, _run, needs_bash
@@ -48,22 +50,20 @@ def test_the_box_refuses_a_limit_with_nobody_to_ask(limit: str, contact: str, wa
     assert _run(f"credit_limit='{limit}'\ncredit_contact='{contact}'\n{line}\necho ok\n") == want
 
 
-def test_uvicorn_reads_the_stop_limit_from_the_env() -> None:
-    from uvicorn.main import main
-
-    assert _env_of(TEMPLATE)["UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"] == "80"
-    assert main.context_settings["auto_envvar_prefix"] == "UVICORN"
-    assert "timeout_graceful_shutdown" in {p.name for p in main.params}
-
-
 def test_the_stop_ends_before_systemd_kills_the_console() -> None:
-    """The wait plus the settle time stays under the systemd default of 90 s."""
+    """The wait plus the settle time stays under the time of the unit. The unit is
+    the one place of the wait, so the env file does not name it."""
     from customer_console.main import STREAM_SETTLE_SECONDS
 
     unit = _read(GCP.parent / "hostinger" / "acb-customer-console.service")
-    assert "TimeoutStopSec" not in unit
-    wait = int(_env_of(TEMPLATE)["UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"])
-    assert wait + STREAM_SETTLE_SECONDS + 3 < 90
+    assert "UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN" not in _env_of(TEMPLATE)
+    (wait,) = re.findall(r"^ExecStart=.* --timeout-graceful-shutdown (\d+)$", unit, re.M)
+    (kill,) = re.findall(r"^TimeoutStopSec=(\d+)$", unit, re.M)
+    assert int(wait) + STREAM_SETTLE_SECONDS + 3 < int(kill)
+    # The candidate of a release has the same wait. Its unit has the systemd default of 90 s.
+    candidate = re.findall(
+        r"customer_console\.main:app .*--timeout-graceful-shutdown (\d+)", _read(GCP / "release.sh"))
+    assert candidate == [wait]
 
 
 @needs_bash

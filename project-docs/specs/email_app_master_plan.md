@@ -2613,7 +2613,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ EM-T4a-4 slices 4a and 4b MERGED (#5177, #5428). ✅ EM-T4a-4 slice 4c-1 MERGED (#5529, `d26243dcf6`, 2026-12-31). 🔨 EM-T4a-4 slice 4c-2 BUILT (task 599, 2026-12-31). Slices 4c-3, 4d, 4e and 5 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ EM-T4a-4 slices 4a and 4b MERGED (#5177, #5428). ✅ EM-T4a-4 slice 4c-1 MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ EM-T4a-4 slice 4c-2 MERGED (#5560, `158d798da8`, 2027-01-01). 🔨 EM-T4a-4 slice 4c-3 BUILT (task 599, 2027-01-01). Slices 4d, 4e and 5 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -3699,7 +3699,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). 🔨 Slice 4c-2 (the reply draft of the chat) is BUILT on branch `em-t4a4-4c2` (task 599, 2026-12-31). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). 🔨 Slice 4e (an unsubscribe and the filters of a sender) is BUILT on branch `em-t4a4-4e` (task 599, 2027-01-01). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
@@ -3709,10 +3709,10 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4a | `send_plain_as_owner`, the one send of the thank-you job, and the limit of the token store of `core.signed_in_provider` | ✅ Merged |
 | 4b | `upsert_draft`: the provider draft calls of a draft save | ✅ Merged |
 | 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | ✅ Merged |
-| 4c-2 | The reply draft of the chat: `_upsert_reply_draft`, and the SAVE step of its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft` | 🔨 Built |
-| 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already does it for `_compose_assist_run` | Not built |
+| 4c-2 | The reply draft of the chat: `_upsert_reply_draft`, and the SAVE step of its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft` | ✅ Merged |
+| 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | ✅ Merged |
 | 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
-| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, the mailto branch of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | Not built |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | 🔨 Built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -3863,10 +3863,10 @@ uv run pytest -q -rs tests/unit/test_email_card_no_session_r8.py \
   tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
 ```
 
-**Slice 4c-2, as built (2026-12-31).** The SAVE of a reply draft of the chat holds no session while a mail provider answers. `draft_reply_smart` still holds one across its body fetch and its model call, and slice 4c-3 ends that. It has no migration and no flag.
+**Slice 4c-2, as built (2026-12-31).** The SAVE of a reply draft of the chat holds no session while a mail provider answers. `draft_reply_smart` still held one across its body fetch and its model call, and slice 4c-3 ended that. It has no migration and no flag.
 
 - **One writer.** `_upsert_reply_draft` opens its own sessions, so no caller calls it inside one. Block 1 reads the mailbox, the drafts of the thread, the signature forms and the record of the chat. The sign-in, the live read and the draft write then run with no session. Block 2 stores.
-- **`draft_reply_smart`.** Its session closes after the model call, before the Reply-To reads and the save. A mail body fetch that rotated a token has then committed it. The session still covers the body fetch, the files and the model call. Slice 4c-3 splits that part.
+- **`draft_reply_smart`.** Its session closes after the model call, before the Reply-To reads and the save. A mail body fetch that rotated a token has then committed it. Slice 4c-3 split the part before it.
 - **`save_draft`.** Block 1 reads the mail, the signature and the address of the mailbox. The Reply-To read and the save come after it.
 - **`reply_card._write_draft`.** The card gives the text that Metorite wrote as `record`, and block 2 stores it in the same transaction as the row. `draft_reply_smart` gives its `record` too, unless it is a follow-up. `save_draft` and the Save of a card give none.
 - **The turn of a conversation.** Two chat writes of one conversation of one mailbox go one after the other, so they leave one draft. A write with no thread takes no turn.
@@ -3918,6 +3918,105 @@ uv run pytest -q -rs tests/unit/test_email_reply_draft_no_session_r8.py \
   tests/unit/test_email_draft_files.py tests/unit/test_email_reply_draft_save.py \
   tests/unit/test_email_draft_gmail_refusals.py \
   tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+```
+
+**Slice 4c-3, as built (2027-01-01).** The context and model step of `draft_reply_smart` (`POST /email/draft-reply`) holds no session while the mailbox gives the mail, and none while the model writes. It has no migration and no flag. The split is the one of `_compose_assist_run` (§17.3.7), and it adds no second builder.
+
+- **`_draft_reply_context`.** Block 1 proves the `send` level, and it reads the mail, the thread and the provider through `_build_reply_context(..., phased=)`. The body fetch and the embed then run with no session. A short block stores the body and a rotated token. Block 2 reads what needs the whole body: the memories, the sent examples, the calendar, and the voice with its knowledge.
+- **The files.** `load_draft_files(None, ...)` lists them in a short session of its own, and each read already closed its session before the provider call (slice 1).
+- **The model.** `_agent_draft_reply` runs with no session of its caller.
+- **The token.** Before, a failed model made the route commit by hand, or the rotated token went away with the rollback (task 3541). Now the token is stored before the model starts. A refused mail (task 6066) and a failed read of the voice also keep it. Before, these two lost it, and so did a body read that raised and a model error that was not an `HTTPException`.
+- **The limits.** `BODY_FETCH_TIMEOUT_S` (8 seconds) now covers the sign-in and the body read together. Before, it covered the read only, so a slow sign-in can now give the preview. A limit that ends a token refresh in flight can lose the new token. The embed now ends at `SIDE_STEP_BOUND_S` (5 seconds), as in the composer. Past it, the draft goes on with no sent examples.
+
+**Between the blocks.** The `send` level is proved once, in block 1, as before. A right that goes away later stops the next file read and the save, and the text still goes back. A mail that is deleted after block 1 still gives a text. A lost database or a full pool in block 1 or block 2 fails the request, and a token that was stored stays. Each block can wait 10 seconds for a connection, and the chat tool stops at 60 seconds.
+
+**Slice 4c-3 accepts when.** The tests are in `tests/unit/test_email_draft_reply_no_session_r8.py`.
+
+1. R8: the sign-in, the body read, the embed, the file read, the model and the save see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: the fetched body reaches the model and the row, and the next draft fetches nothing.
+3. R8: a rotated token is stored when the model fails, when the body read fails or is too slow, when the read of the voice fails, and when the mail is refused. A failed model keeps its status and its words.
+4. R8: a store that fails does not stop the draft, and the model still gets the fetched body. A token that rotated in that fetch is then lost, and the log names the class only.
+5. R8: a refused mail gives its status and its words, and the model does not run. A sign-in that is too slow gives the draft of the preview, with no error.
+6. R8: the embed, the memories and the knowledge of the member are read with the fetched body, and not with the preview.
+7. R8: a mail of another member or of another organization gives 404 with no sign-in. A reader of a shared mailbox gets 404 too, and the `send` level gets the text of a draft, when the text of the mail is stored.
+8. A declined draft names its files and saves nothing.
+
+**Slice 4c-3 does not do this.** The loader of a missing body asks for the `manage` level of a shared mailbox. So a member with the `send` level gets 404 for a mail whose text is not stored yet, as before. The composer does the same. With the `send` level, a save also answers `created: false`, and a file that is not in the cache is not read. Shared mailboxes are off (`EMAIL_SHARED_MAILBOX`).
+
+The store of the token is a new session, with one try, as in each other slice. With a full pool or a lost database it fails, and the rotated token is lost. The files and the save then sign in with the old token, so a file can read as not read, and `created` can be false. The composer and the rules job do the same. A process that stops, or a request that is cancelled, between the sign-in and the store loses a rotated token too. The embed runs inside that gap, for 5 seconds at most.
+
+When the list of files gets no connection, the draft goes on with no files, and no notice says so. The composer does the same.
+
+**Verify with** (slice 4c-3, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_reply_draft_no_session_r8.py \
+  tests/unit/test_email_draft_reply_created.py tests/unit/test_email_draft_no_stall.py \
+  tests/unit/test_email_ai_context.py tests/unit/test_email_draft_files.py \
+  tests/unit/test_email_llm_cap.py tests/unit/test_email_no_tier_choice.py \
+  tests/unit/test_team_chats_reply_memory.py tests/unit/test_email_compose_latency.py \
+  tests/unit/test_email_imap_checked_read.py tests/unit/test_email_owner_scope_fence.py \
+  tests/unit/test_email_draft_context.py tests/unit/test_email_reply_draft_upsert.py \
+  tests/unit/test_email_reply_draft_upsert_r8.py tests/unit/test_email_drafts_keep_html.py \
+  tests/unit/test_email_draft_kind_r8.py tests/unit/test_email_chat_reply.py \
+  tests/unit/test_email_card_no_session_r8.py tests/unit/test_email_rulepath_draft_parity.py \
+  tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_draft_reply_created.py
+```
+
+**Slice 4e, as built (2027-01-01).** An unsubscribe, the filters of a sender and the Rules screen hold no session at the mail provider or at the site of the sender. It has no migration and no flag.
+
+- **`unsubscribe_sender`.** The first block checks the member, reads the link and loads the mailbox for a `mailto:` link. Then it closes. The mail or the web request goes with no session open. A last block writes the status and archives the mail of the sender.
+- The web request of a one-click link held the session too. The plan did not name it. It goes to a site that the sender chose, so a slow site kept one connection of the pool.
+- **`_create_block_filter` and `_remove_block_filter`.** One block loads the mailbox. The sign-in and the filter call come after it. A last block writes the filter id, or clears it.
+- **`rule_policies`.** One block reads the settings and the senders of Metorite. A second block loads the mailbox. The list of the provider comes with no session open.
+- A rotated token is stored in each case, also after a failed call. Before, a failed filter call or a failed list lost it. An unsubscribe lost it only when its record failed.
+
+**The crash rule of an unsubscribe and of a filter.** The act comes first and its record after it. A record that gets no connection runs once more (`label_settle.once_more`), and the act does not.
+
+- **An unsubscribe.** When the record fails again, the answer is an error, as before. The sender still has the request. On the web page, a second click sends it again, and that does no harm. In a held chat the member needs a new card.
+- **A new filter.** A filter that no row names hides the mail of the sender for ever, because no code can find it to remove it. So the filter goes again when its id finds no place. The delete is one try, and the log names the filter id when it fails. An id finds no place when the write failed, when the row is gone, or when the member approved the sender during the call.
+- **A removed filter.** The clear names the id that went. A newer filter of the same sender keeps its id. Before, the clear removed it.
+
+**Slice 4e accepts when.** The tests are in `tests/unit/test_email_sender_filter_no_session_r8.py`.
+
+1. R8: the sign-in, the send, the web request and each filter call see zero open sessions. The pool has zero connections out. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good call, after a failed one and after a refused sign-in.
+3. The answers of `POST /email/unsubscribe` and `GET /email/rules/policies` keep each key and value. The address, the subject and the body of the unsubscribe mail do not change.
+4. R8: a refused sign-in makes the unsubscribe a block with the detail `auth-failed`. A sign-in with no answer does the same. The clear of a filter still runs. The Rules screen shows the part of Metorite, with `provider_rules_supported` false.
+5. R8: a filter with no place is deleted at the provider. The cases are an approved sender, a row that is gone, two tries with no connection, and another fault.
+6. R8: one busy moment after the act loses no record, and the act runs once. The background jobs of the unsubscribe are queued once.
+7. R8: a mailbox of another member or of another organization gives 404, with no sign-in and no web request.
+
+**Slice 4e does not do this.** Each point is as before the slice.
+
+- A process that stops between an act and its record loses the record. A new filter then stays with no id.
+- Two clicks at one time send two unsubscribe mails.
+- A removal with no sign-in clears the id, and the filter stays at the provider. Task 7467 owns this.
+- On Outlook, a second block of one sender makes a second filter. The new id replaces the old one, and the old filter stays. Task 7467 owns this too.
+- Both routes ask for the level `send`, and the mailbox of a provider call asks for `manage`. So a member with `send` on a shared mailbox gets 404 for a `mailto:` link. On the Rules screen that member sees no rule of the provider. Shared mailboxes are off.
+
+One case is new and rare. The record of a new filter lands, and the connection drops before the answer. The filter then goes, and the row still names it. So the screen counts one filter too many until the member approves the sender. No mail is lost, because the sync archives the mail of a blocked sender.
+
+The slice also adds three tests to slice 4c-3: what the member asks of the drafter, who gets the draft, and the log of a failed store.
+
+**Verify with** (slice 4e, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_unsubscribe.py tests/unit/test_email_request_jobs_tenancy.py \
+  tests/unit/test_held_unsubscribe.py tests/unit/test_held_card_writes.py \
+  tests/unit/test_email_agent_write_cards.py tests/unit/test_email_send_cards.py \
+  tests/unit/test_email_disconnect_order.py tests/unit/test_gmail_move_and_filters.py \
+  tests/unit/test_email_chat_parity.py tests/unit/test_email_notify_flag_r8.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py
 ```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
@@ -6243,6 +6342,13 @@ is the true size.
     error in `errors_out`. Before the fix, the rule made a draft with no file.
 12. **A file of 0 bytes (N7).** It goes in one POST, and a refusal raises with its name. A file with
     `content=None` raises, in place of the `or b""` at `outlook.py:953`.
+
+**A repeated save (task 7315 point 1, built 2026-12-31).** `update_draft` reads the files of
+the draft first. It adds only a file that no listed file matches by name and bytes, one for one.
+It deletes nothing. A refused read ends the save. In `upsert_draft`, a second save WITH files of
+one draft waits for the first, and answers 504 when the first still runs. Known limits: a file
+that Graph takes after the read goes up twice, and one more equal file added later is skipped.
+Fences: `test_outlook_draft_files_once.py` and the file-turn cases of `test_outlook_attachments.py`.
 
 **Non-goals.** No change to Gmail or IMAP. No change to the composer or to `drafts/send`. No change
 to the cut of 10 MiB in the Next proxy, which EM-G3c owns (§12.3.12 item 3). No change to

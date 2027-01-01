@@ -24,6 +24,8 @@
 
 **FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 909. It is dark behind the same flag.
 
+**The FO-76 half of FO-71b part 6 is built (2026-12-24, task 5109)**: a request for a task waits on a card of the asker. It has no migration, and it is dark behind the same flag.
+
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
 **FILES-5a is merged (2026-12-29, PR 5284, `f71d016024`, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 875. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`.
@@ -443,7 +445,9 @@ different member email, and tells the sender why.
 `feature:chat`, because the run of WAC-3 is a Chat run. Both refuse when
 `WHATSAPP_ASSISTANT_ENABLED` is off or the bound org is not in
 `WHATSAPP_ASSISTANT_ORGS`. The org comes from the bound tenant, never from the
-request.
+request. WN-10 opens both routes too for an org of `WHATSAPP_TEAM_NUMBER_ORGS`.
+They then give the number of the company while it is healthy
+(`team_chats.md` §7.12.8).
 
 **A new code replaces the old one.** Issuing a code revokes the member's earlier
 `pending` row in the same org, so one member has at most one live code per org.
@@ -475,7 +479,8 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   once, so a copy of the database cannot be used to redeem one later.
 - **Uniqueness** *(amended 2026-10-09)*. A partial unique index on
   `(wa_id, organization_id)` where `status = 'active'`, and a second partial
-  unique index on `wa_id` where `is_current` is true. A column `is_current`
+  unique index on `wa_id` where `is_current` is true. From WN-10 (migration 925)
+  the second index binds the links of the bot only. A column `is_current`
   (boolean, default false) joins the column list.
 - **The cross-tenant read returns every active link of the phone**, each as
   `(organization_id, member_email, is_current)`. The org switcher needs the
@@ -615,7 +620,9 @@ before the first part of its reply goes out, and nothing runs it again.
   member is active in the link's org (a bound read of `app_user.status`). The
   member holds `feature:chat` there. The kill switch is on. The org allowlist
   still holds the org. Refuse a second live run on the same thread. WAC-3 refuses the
-  run of a removed member. WAC-8 revokes the link.
+  run of a removed member. WAC-8 revokes the link. A message to the number of a
+  company asks `WHATSAPP_TEAM_NUMBER_ORGS` and the switch of its admin, and not
+  the two switches of the bot (WN-10, `team_chats.md` §7.12.8).
 - **The scope rule.** The run carries a channel instruction: answer about this
   member's Metorite work only, and refuse other topics in one line. Keep replies
   short, and write plain text, because WhatsApp shows plain text and a little
@@ -3421,7 +3428,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 10. The caps hold: 6 answers in a minute for one group, 60 in an hour for one org, and one answer at a time for one org. A tag that comes while another answer goes out writes nothing, so its run can ask again. When an admin removes a group and links it again, the count for the group starts again, and the count for the org goes on. Past a cap Mira stays silent. An `unsure` answer counts, and a refused one does not. Part 5 shows the words on the page of the group.
 11. An admin pauses the answers of the org or of one group. The pause applies to the next send, also when the claim stands already. So does an unlink, the flag, the switch of the group and a device that is away. Part 5 adds the two controls.
 12. Each post leaves an audit row with no text. The stored message of Mira has `from_bot` and the chosen id. A fault of that store never undoes `sent`. No insight comes from a message of Mira.
-13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and nothing cuts a longer one: it is refused.
+13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and the send refuses a longer one. Part 6 makes the words of Mira shorter, so that its link fits.
 14. Two orgs can link one group. Each org reads and counts only its own answers.
 15. No log line holds the text, a name, a phone, a JID or an id of WhatsApp.
 
@@ -3466,13 +3473,50 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
 - The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
 - A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
-- The chat tools for these acts are task 6764.
+
+**The chat tools of Part 5** (task 6764). Code: `acb_skills/whatsapp_answer_tools.py`. The pack is `whatsapp-answers`, of the owner `org-admin`. It is a pack of its own, because `whatsapp-groups` can be on while the answers are dark.
+
+| Tool | What |
+|---|---|
+| `whatsapp_answers` | If Mira answers in each linked group, and why she is silent. With one group: its settings, and what its team can share |
+| `set_whatsapp_answers` | Turns the answers of one group on or off, or changes what she may share, after one card |
+| `pause_whatsapp_answers` | Pauses one group or every group, or ends that pause, after one card |
+| `whatsapp_people` | Who is in the groups. It can ask WhatsApp again for one group |
+| `say_who_is` | Says that one person is a member, a guest or not known, after one card |
+
+1. The pack is hidden for an org off `TEAM_CHATS_REPLY_ORGS`. A sub-agent and a read-only turn hold none of the tools.
+2. Each tool calls the route of the page as the member. A member without the admin right gets a refusal and no card.
+3. The card is the consent. A turn-on shows the whole notice, and only Approve sends `notice_confirmed`.
+4. The tool reads the settings, the pause or the person again after Approve. When one changed, it sends nothing.
+5. No tool suggests a member from the name in WhatsApp. The card says that the name proves nothing.
+6. The model and the card get the last four digits of a phone number, and never the whole number. A name that is a phone number is masked. The title of a group stays as it is, because it names no person.
+7. A chat that read a message or a mail changes nothing. The tool says so.
+8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
+9. The list of people marks no chat, as the list of groups does (`team_chats.md` §7.12.7 item 5). Its names sit in one untrusted block, and each write shows a card. So an admin reads the list and says who a person is in the same chat.
+10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. A chat that read outside text cannot ask. When WhatsApp does not answer, Mira is silent in that group until an ask works.
+11. When two projects, two teams, two groups or two people of one group show the same words, the tool shows no card and sends the admin to the page.
+12. A fault of the server after the send is never "nothing changed". The tool says that the change may have worked.
+
 
 **Gate of Part 5.** The owner approves the page before the merge.
 
 **Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task.
 
 FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
+
+**What is built here:** the FO-76 row, with task 5109.
+
+**How part 6 works** (task 5109). It needs no migration.
+
+- `acts.park_act` and the settle ask the flag of the channel. A linked WhatsApp group asks `TEAM_CHATS_REPLY_ORGS`, and each other channel asks `TEAM_CHANNELS_ORGS`. Both also need `DECISIONS_ORGS`.
+- An admin lets people ask for a task on the page of the group ("What may people ask Mira to do?"). The start is off. The choice shares no project.
+- The bell row of the decision plans the push (`reach/interrupt_push.py`, `PUSH_INTERRUPTS_ORGS`). Part 6 adds no second path.
+- The run of a tag holds the task tool only when the admin lets people ask for a task (`tag_run._task_tools`). Its prompt then says that a card waits for a Yes, and that no task is made. A run that makes a card still posts its line when it writes no word, fails or runs out of time. When the send check or a pause refuses the answer, the group gets no line. The card then waits in My Day of the asker.
+- The run keeps each card in `ChannelRun.parked`, 5 at most. `send_check` adds one line for each card after the check, and only for the answer to a tag. The line holds the name of the asker and the link, and no title. The words of Mira become shorter when the answer is too long.
+- The link opens a private task of the asker. Another member gets a 404, and so does an owner of the org.
+- A Yes counts also after an unlink, a remove, a pause, or a change of the settings. The task is private, and nothing more goes to the group. A removed group does not say its kind, so either flag settles its act.
+- The line holds a name, and never an address, a link of its own or a sign that WhatsApp formats. A card that a rollback took gets no line.
+- Mira posts no second message after the Yes. One tag gets one answer (part 3), so the task link does not go to the group. A later slice can add it.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group. `tests/unit/test_wac_group_tag_run_r8.py` (R8) holds the run of Part 4.
 

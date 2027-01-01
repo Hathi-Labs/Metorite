@@ -46,6 +46,7 @@ import {
   freeName,
   installCommand,
   leftWords,
+  REVOKED_WORDS,
   machineNameProblem,
   machineReady,
   makePair,
@@ -169,7 +170,15 @@ export function RunAgentsSteps({
   const [left, setLeft] = useState<StepLeft | null>(initialLeft);
   // D12: the poll gets the id of the runner row and never a token.
   const ready = useCallback((row: AgentConnection) => machineReady(row, projectId), [projectId]);
-  const between = useCallback((row: AgentConnection | null) => setLeft(row ? stepLeft(row, projectId) : null), [projectId]);
+  // The last read had no row of this machine, so a person revoked it.
+  const [revoked, setRevoked] = useState(false);
+  const between = useCallback(
+    (row: AgentConnection | null) => {
+      setLeft(row ? stepLeft(row, projectId) : null);
+      setRevoked(row === null);
+    },
+    [projectId],
+  );
   const seen = useBoxSeen(pair.runner.connection_id, false, ready, between);
   useEffect(() => {
     if (holdRef) holdRef.current = !copied.current;
@@ -208,7 +217,7 @@ export function RunAgentsSteps({
         </Step>
       </ol>
       {/* One region that stays, so a screen reader hears each change. */}
-      <BoxSeenStatus state={seen} words={step ? leftWords(step) : MACHINE_SEEN_WORDS} />
+      <BoxSeenStatus state={seen} words={revoked ? REVOKED_WORDS : step ? leftWords(step) : MACHINE_SEEN_WORDS} />
       {step === "folder" ? (
         <div data-testid="run-agents-folder-left" className="flex flex-col gap-1.5">
           <Command options text={allowCommand(projectId)} label="Copy the folder command" />

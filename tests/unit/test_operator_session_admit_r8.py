@@ -3,7 +3,8 @@
 Spec: ``project-docs/specs/operator_identity_and_access.md`` §6.1. The write
 ``store.operator_session_touch`` takes the session row and judges the session and its
 person. A call that it does not admit gets 401, and its route does not run. A route
-that makes a credential for staff needs a live session too (``main._live_caller``).
+that makes a credential or an elevation window for staff needs a live session too
+(``main._live_caller``).
 
 ⚠️ **R8.** These cases read and write true rows, so they need a true Postgres.
 
@@ -711,6 +712,40 @@ def test_the_settings_of_an_app_need_a_live_session(client, eng, makers, live) -
     else:
         assert _said(answer) == OVER and row() == before
     assert len(_records(eng, "app.connection.settings")) == live
+
+
+# ── The elevation window ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("end", [_nothing, _sign_out, _deactivate, _reset],
+                         ids=["nothing", "a sign-out", "a deactivation", "a reset"])
+def test_an_elevation_window_needs_a_live_session(client, eng, monkeypatch, end) -> None:
+    """With a live session the call opens one window, and writes one record."""
+    monkeypatch.setenv("OPERATOR_ELEVATION_REQUIRED", "true")
+    who = _admin(eng)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        # The new row names its person, so its write waits for this lock.
+        conn.execute(text("SELECT 1 FROM operator WHERE id = CAST(:i AS UUID) FOR UPDATE"),
+                     {"i": who.id})
+        call = pool.submit(client.post, "/operators/elevate", headers=who.header,
+                           json={"reason": "a planned change of one customer"})
+        _in_the_queue(eng, 1, call)
+        assert not call.done(), call.result().text
+        end(conn, who)
+        act.commit()
+        answer = call.result(30)
+    made = 1 if end is _nothing else 0
+    assert answer.status_code == (200 if made else 401), answer.text
+    assert made or _said(answer) == OVER
+    assert _one(eng, "SELECT count(*) FROM operator_elevation "
+                     "WHERE operator_id = CAST(:i AS UUID)", i=who.id) == made
+    assert len(_records(eng, "operator.elevate")) == made
+    # A refusal of a route writes one record, and a refusal of the door writes none.
+    assert len(_records(eng, "refused")) == 1 - made
+    if made:
+        window = client.get("/operators/elevate", headers=who.header).json()
+        assert window["required"] is True and window["elevated"] is True
 
 
 def test_ci_runs_this_suite() -> None:
