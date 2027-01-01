@@ -371,8 +371,10 @@ def _skill_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
     """The class of each action that a SKILL may hold: :func:`_app_classes` with no
     read of :func:`_app_only_read`. The skill route refuses these reads
     (``skills._catalog_ids``), so the chat refuses them before the card. A check of
-    an app calls :func:`_app_classes`, because an app may name them."""
-    return {k: v for k, v in _app_classes(rows).items() if not _app_only_read(k)}
+    an app calls :func:`_app_classes`, because an app may name them. CONN-3: a row of
+    the source ``api`` (a read of an "Add API" connection) is for an app only too."""
+    return {k: v for k, v in _app_classes([r for r in rows if r.get("source") != "api"]).items()
+            if not _app_only_read(k)}
 
 
 # ── The result shape ────────────────────────────────────────────────────────
@@ -5502,6 +5504,12 @@ def _problems(reply: _Reply, manifest: dict[str, Any]) -> dict[str, Any]:
                    note=_PROBLEMS_NOTE_FIRST if _code_first() else _PROBLEMS_NOTE)
 
 
+def _sent_line(keys: str, table: str) -> str:
+    """BRAIN-10g. The one line for the fields of one table whose text leaves for the search by meaning."""
+    return (f"The text of {keys} in each record of {table} goes to an outside AI service, "
+            "so that search finds it by meaning.")
+
+
 def _opened(sync: Any) -> dict[str, Any]:
     """SHARE-2c-2. What the publish opened, in words: each role that reads a sensitive field now, and
     each level that went down. With none, no key."""
@@ -5521,6 +5529,10 @@ def _opened(sync: Any) -> dict[str, Any]:
         found = rows(name, 2)
         said += [f"Other apps can {does} {', '.join(k for t, k in found if t == obj)} in {obj}{how}"
                  for obj in dict.fromkeys(t for t, _ in found)]
+    # BRAIN-10g. The text that goes to the vendor of the embeddings, in the words of the page.
+    found = rows("sent", 2)
+    said += [_sent_line(', '.join(k for t, k in found if t == obj), obj)
+             for obj in dict.fromkeys(t for t, _ in found)]
     # BRAIN-9e and task 6942. Why a copy mark gives no copy, in the words of the publish box.
     found = sync.get("copy_blocked") if isinstance(sync, dict) else None
     blocked = [r for r in (found if isinstance(found, list) else []) if isinstance(r, list) and len(r) == 4
@@ -16464,11 +16476,11 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
         return None
     parts = (sync.get("revealed", []), sync.get("lowered", []), raw.get("more_roles", []),
              sync.get("chat_readers", []), sync.get("exported", []), sync.get("copied", []),
-             sync.get("copy_blocked", []))
+             sync.get("copy_blocked", []), sync.get("sent", []))
     closed = raw.get("closed_objects", [])
     if not all(isinstance(p, list) and all(
             isinstance(r, (list, tuple)) and len(r) == size and all(isinstance(x, str) for x in r)
-            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2, 2, 4), strict=True)):
+            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2, 2, 4, 2), strict=True)):
         return None
     if any(cause not in ("level", "older") or effect not in ("stops", "waits")
            for _table, _key, cause, effect in parts[6]):
@@ -16501,6 +16513,8 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
         for table in dict.fromkeys(t for t, _ in rows):
             keys = ", ".join(_shown(_clip(k, 60)) for t, k in rows if t == table)
             out.append(f"Other apps can {does} {keys} in {named(table)}{how}")
+    out += [_sent_line(", ".join(_shown(_clip(k, 60)) for t, k in parts[7] if t == table), named(table))
+            for table in dict.fromkeys(t for t, _ in parts[7])]
     out += [_bkp_blocked(named(table), [r[1:] for r in parts[6] if r[0] == table])
             for table in dict.fromkeys(r[0] for r in parts[6])]
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
