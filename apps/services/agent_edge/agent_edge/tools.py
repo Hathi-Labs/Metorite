@@ -7565,6 +7565,9 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
     body = await _get(ctx, LIST_TASKS_ROUTE, TEXT_PROJECT_NOT_FOUND, query=[
         ("assignee", email), ("status_category", MY_WORK_CATEGORIES),
+        # Task 7243: no open task of a done or a stopped project. A run row
+        # of such a task stays: its task comes from the task route below.
+        ("on_lists", "true"),
         ("page", "1"), ("page_size", str(MY_WORK_TASK_PAGE))])
     assigned = _rows_of(body)
 
