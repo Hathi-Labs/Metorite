@@ -30,6 +30,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -39,9 +40,10 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from acb_common import get_settings
 from fastapi import FastAPI
-from gateway.reach import consent, loop, requests, team_number
+from gateway.reach import consent, loop, outbox, requests, team_number
 from gateway.reach import routes as reach_routes
 from gateway.reach import whatsapp as reach_channel
+from gateway.routes.shell.state import Day
 from gateway.routes.whatsapp_channel import company, inbound, link
 from gateway.team_channels import wa_link
 from sqlalchemy import text
@@ -50,6 +52,7 @@ from sqlalchemy.exc import IntegrityError
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import _wa_door_kit as kit
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_reach_loop import card
 from tests.unit.test_wa_connect_routes_r8 import _Service
 from tests.unit.test_wac_bot_run_r8 import (  # noqa: F401  (fixtures used by name)
     _ANSWER,
@@ -554,6 +557,37 @@ async def test_the_answers_of_the_service(wa: Any, says: Any, state: str,
             wa.svc.direct_says.append((200, {"sent_at": "2026-12-24T10:00:00Z"}))
         got = await _nudge(wa, phone)
         assert (got.state, got.reason) == (state, reason) and wa.bot.sent == []
+
+
+async def test_a_brief_with_no_clear_answer_never_goes_twice(
+        wa: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """WN-10b, with the real loop and the real outbox, and the ledger off.
+    Mutation: let a ``send_unsure`` brief call for its full brief -> red."""
+    now = datetime(2026, 12, 30, 9, 30, tzinfo=UTC)  # a Wednesday
+    day, cards = Day(ZoneInfo("UTC"), 9, 18), [card("tasks:1", "overdue")]
+
+    async def resolve(org: str, member: str) -> Any:
+        return SimpleNamespace(email=member, organization_id=org)
+
+    async def snapshot(org: str, user: Any, at: Any = None) -> Any:
+        return loop.Snapshot(list(cards), at or now, day, True, True)
+
+    async def quiet(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(loop, "resolve", resolve)
+    monkeypatch.setattr(loop, "snapshot", snapshot)
+    monkeypatch.setattr(loop, "_quiet_day", quiet)
+    monkeypatch.setattr(loop.unattended, "ledger_enabled", lambda: False)
+    async with _live(wa):
+        await _link(wa)
+        await _yes(wa)
+        await outbox.log(wa.a, wa.asha, [loop.BASELINE_MARK], "baseline")
+        wa.svc.direct_says = [(502, {"error": "unsure"})]
+        assert await loop.member_pass(wa.a, wa.asha, now) == "brief:failed:send_unsure"
+        for minutes in (1, 2, 30):
+            await loop.member_pass(wa.a, wa.asha, now + timedelta(minutes=minutes))
+        assert len(wa.svc.directs) == 1
 
 
 # ── The switch (point 9) ────────────────────────────────────────────────────

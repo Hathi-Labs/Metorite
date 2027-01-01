@@ -286,7 +286,7 @@ async def test_with_the_flag_off_the_draft_send_touches_no_mark(flag, monkeypatc
 @pytest.mark.parametrize("fn,first_slow_step", [
     (fwd.forward_email, "signature_forms("),
     (snd.send_plain_as_owner, "_tenant_session("),
-    (snd.send_plain_to_many_as_owner, "provider_session("),
+    (snd.send_plain_to_many_as_owner, "signed_in_provider("),
     (snd.send_email, "_bodies_of("),
     (d.send_draft_endpoint, "check_draft_files("),
 ], ids=["forward", "plain_one", "plain_many", "send", "draft"])

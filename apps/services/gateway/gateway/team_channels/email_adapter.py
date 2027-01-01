@@ -25,6 +25,12 @@ Rules that must stay true:
   the check, and an empty allowed set each refuse. The adapter reads no
   participant row and no ``people`` row of its own. It adds no Cc and no Bcc.
 * The subject is the title of the channel, and the body is the checked text.
+* ``deliver_checked`` makes each check on the session of the caller, and it
+  loads the mailbox there too. Then it returns a ``ReadySend``. The mailbox
+  signs in and sends in ``adapters.finish_send``, after that session closes
+  (EM-T4a-4 slice 4d). No later read chooses a mailbox, so the mail goes from
+  the one that passed the check of a private mailbox. The flag is read once
+  more at the start of that send.
 * A refusal before the send starts raises
   :class:`~gateway.team_channels.adapters.ChannelSendRefused`. A raise after
   the send starts goes up as it is, because the mail may have gone (B8).
@@ -48,6 +54,7 @@ from sqlalchemy import text
 
 from gateway.team_channels.adapters import (
     ChannelSendRefused,
+    ReadySend,
     register_adapter,
     unregister_adapter,
 )
@@ -131,13 +138,15 @@ class EmailChannelAdapter:
 
     async def deliver_checked(
         self, channel: TeamChannel, message: CheckedMessage, sender: str, *, db: Any,
-    ) -> None:
-        """Send *message* to the members of *channel*, from the private
-        mailbox of *sender*. *db* is the tenant session of the caller."""
+    ) -> ReadySend:
+        """Check the send of *message* to the members of *channel*, from the
+        private mailbox of *sender*. *db* is the tenant session of the caller.
+        No mail goes here: the returned ``ReadySend`` sends it."""
         # Inside the function, for the reason of ``_mailbox_sql``.
         from gateway.routes.email.transport.send import (
             PlainSendNotStarted,
             PlainSendPartlyRefused,
+            load_plain_mailbox,
             send_plain_to_many_as_owner,
         )
 
@@ -164,13 +173,22 @@ class EmailChannelAdapter:
             raise ChannelSendRefused(NO_READER)
         account_id = await private_mailbox_of(db, reader)
         try:
-            await send_plain_to_many_as_owner(
-                db, reader, account_id, to, channel.title, message.text)
+            mailbox = await load_plain_mailbox(db, reader, account_id)
         except PlainSendNotStarted as exc:
             raise ChannelSendRefused(NOT_STARTED + exc.code) from exc
-        except PlainSendPartlyRefused as exc:
-            # The mail went to the others. Nothing tries it again (B8).
-            raise ChannelSendRefused(f"{PARTLY_REFUSED}{len(exc.refused)}") from exc
+
+        async def _send() -> None:
+            if not team_channels_allowed(channel.organization_id):
+                raise ChannelSendRefused(FLAG_OFF)
+            try:
+                await send_plain_to_many_as_owner(mailbox, to, channel.title, message.text)
+            except PlainSendNotStarted as exc:
+                raise ChannelSendRefused(NOT_STARTED + exc.code) from exc
+            except PlainSendPartlyRefused as exc:
+                # The mail went to the others. Nothing tries it again (B8).
+                raise ChannelSendRefused(f"{PARTLY_REFUSED}{len(exc.refused)}") from exc
+
+        return ReadySend(channel.organization_id, _send)
 
 
 def register_email_adapter() -> EmailChannelAdapter:

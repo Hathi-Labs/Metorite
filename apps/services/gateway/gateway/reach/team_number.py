@@ -47,6 +47,8 @@ _log = get_logger("gateway.reach.team_number")
 NOT_READY = "number_not_ready"
 SENT = "sent"
 UNSURE = "unsure"
+#: The service did not run, so it surely sent nothing (WN-10b).
+RETRY = "send_retry"
 
 #: The refusals of the service that end by themselves, and the wait before the
 #: next try. The gap of a nudge is 20 seconds in the service.
@@ -171,6 +173,8 @@ async def _ask(org: str, wa_id: str, kind: str, message_id: str, body: str) -> s
         got = await wa_control.call("/v2/direct", {
             "to": wa_id, "id": message_id, "kind": kind, "text": body})
     except wa_control.ControlError as exc:
+        if exc.unreached:
+            return RETRY
         # No answer, or one that nobody can read: WhatsApp may have it.
         return UNSURE if exc.code in ("unavailable", "bad_answer") else NOT_READY
     except asyncio.CancelledError:
