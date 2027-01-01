@@ -137,9 +137,9 @@ describe("the Undo of a drag, through the hook", () => {
     fake.task.mockRejectedValue(new Error("Failed to fetch"));
 
     // Ctrl+Z calls the step itself, with no toast button in front of it.
-    await expect(entry().undo()).rejects.toThrow("Failed to fetch");
+    await expect(entry().undo()).rejects.toThrow("The connection dropped");
     const after = fake.toasts[1] as Toasted;
-    expect(after.title).toBe("Nothing was undone. Failed to fetch");
+    expect(after.title).toBe("Nothing was undone. The connection dropped. Try again.");
     expect(after.action).toBeDefined();
   });
 
@@ -198,7 +198,7 @@ describe("Ctrl+Shift+Z after the Undo of a drag, through the hook", () => {
     await step.redo();
     expect(fake.apply).toHaveBeenCalledTimes(1);
     expect(fake.toasts.at(-1)?.title).toBe(
-      "Somebody changed “Paint” after the Undo, so it was not done again.",
+      "“Paint” changed after the Undo, so it was not done again.",
     );
   });
 });
