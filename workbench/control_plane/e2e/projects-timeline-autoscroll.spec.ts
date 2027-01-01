@@ -102,6 +102,7 @@ const EMPTY = {
 async function openTimeline(
   page: import("@playwright/test").Page,
   writes?: string[],
+  tasks = TASKS,
 ) {
   await page.route("**/api/**", async (route) => {
     const method = route.request().method();
@@ -120,7 +121,7 @@ async function openTimeline(
     // broken chart rather than as a missing stub.
     if (p.includes("projects/calendar"))
       return route.fulfill({
-        json: { rows: TASKS, links: [], undated: 0, unscheduled: [], truncated: false },
+        json: { rows: tasks, links: [], undated: 0, unscheduled: [], truncated: false },
       });
     // ⚠️ The SINGLE-task read first. `projects/tasks` also matches
     // `projects/tasks/t1`, and answering that with a list shape leaves the
@@ -410,4 +411,44 @@ test("a DEPENDENCY drag DOES scroll vertically, to reach a task below the fold",
   await page.mouse.up();
 
   expect(after, "the arrow can reach a row below the fold").toBeGreaterThan(50);
+});
+
+test("a narrow timeline gives most of its room to the chart (task 7427)", async ({ page }) => {
+  // Mutation: return LEFT_COL from `leftColFor` at each width, and this is red.
+  test.setTimeout(120_000);
+  await openTimeline(page);
+  const names = page.locator("[data-timeline-names]");
+  expect((await names.boundingBox())!.width).toBe(340);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(async () => {
+    const box = (await names.boundingBox())!;
+    expect(box.width).toBeLessThan(160);
+    expect(390 - (box.x + box.width), "room for the chart").toBeGreaterThan(200);
+  }).toPass({ timeout: 10_000 });
+  // The name of a task still opens it from the narrow column.
+  await names.getByRole("button", { name: "Bootloader spike" }).click();
+  await expect(page.getByRole("heading", { name: "Bootloader spike" }).first()).toBeVisible();
+});
+
+test("a zoom change holds the day on the screen", async ({ page }) => {
+  // Mutation: drop the width check in `fit` of `TimelineView.tsx`, and this is
+  // red. The tasks run far in both directions, so the range stays the same.
+  test.setTimeout(120_000);
+  const far = [
+    { ...base, id: "a1", task_number: 91, title: "Long ago", start_date: on(-300), due_at: `${on(-290)}T00:00:00Z` },
+    { ...base, id: "a2", task_number: 92, title: "Far ahead", start_date: on(400), due_at: `${on(405)}T00:00:00Z` },
+  ];
+  await openTimeline(page, undefined, [...TASKS, ...far]);
+  const chart = page.locator("[data-timeline-names]").locator("xpath=../..");
+  await chart.evaluate((el) => { el.scrollLeft -= 1200; });
+  await page.waitForTimeout(400);
+  const before = await chart.evaluate((el) => el.scrollLeft);
+  for (const zoom of ["Quarter", "Month", "Week", "Month"]) {
+    await page.getByRole("button", { name: zoom, exact: true }).click();
+    await page.waitForTimeout(400);
+  }
+  const after = await chart.evaluate((el) => el.scrollLeft);
+  // Each step rounds to a day, so a few days of drift are fair.
+  expect(Math.abs(after - before)).toBeLessThan(100);
 });
