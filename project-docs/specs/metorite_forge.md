@@ -2999,7 +2999,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-1a, SRV-5a and SRV-5b are built and not merged. SRV-5a is PR 5538. SRV-5b sends nothing while `FORGE_LOG_ORGS` is empty.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -3169,6 +3169,17 @@ A session of another CLI has no link today. Its results still come to the card, 
 - The organization: `org_settings` key `agent_work_log`, `{on: false, days: 30}`. `days` is 1, 3, 7, 14 or 30. Only an admin changes it, and the audit log records it. Off stops new lines and hides the log. The rows still end after their days, so On again shows the rows that are left. The switch says this. The log counts as on only while the daily delete can run. That means that the job worker is on and holds the delete of the log. If not, the setting says why, and On gets 409.
 - The machine: `workLog` in the settings of Foreman, default on, because rule 6 says that a machine can say no. Any value but `true` or no key is off, and so is a settings file that does not read. Off works for anyone. On again needs a person, as other settings do. The status and the screen show "Work log: on" or "off".
 
+**G. What the build of SRV-5b settled.**
+- **The real stream.** Claude Code 2.1.358 writes `parent_tool_use_id: null` in each `assistant` and `user` line of the main session. A line of a sub-agent holds the id of its tool call. Each other line has no such key. A cleaned recording is in `test/fixtures/claude-stream-p.jsonl`.
+- **`is_error`.** A good result of Write, Read or Agent has no `is_error`. So a step failed only when the key is `true`.
+- **Links first.** The mask removes links before step 3, as `scrub_text` does. Else the shared case of a link gives another result than the server.
+- **The yes has a number.** `forge/worklog.json` holds the organization, a stamp of the runner token and the number of the yes. Each waiting batch names that number, and a batch of another yes is deleted.
+- **A new runner token ends the yes.** Foreman cannot see the organization of a runner token. So a running job sends no more lines after a new token.
+- **Off is at once.** `foreman config workLog off` deletes the saved yes. So a fast off and on lets no old text leave.
+- **At most 60 batches of a job wait.** The server keeps 60 rows, so the oldest batch goes first.
+- **A batch ends a step line.** Foreman writes one batch each minute, and the first one after 15 seconds. So a group of steps can show as two lines.
+- **A line over 256 KB is cut before it is read.** So its text does not show, and its step does not count.
+
 ### 23.6 The slices
 
 Each slice is in rung 4 (§14.4).
@@ -3182,7 +3193,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
 | SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`, `routes/admin/agent_work_log.py`. Changed: `agent_oauth.py`, `tool_refusals.py`, `secret_shapes.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
-| SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs`, `connection.mjs`, `jobs.mjs`, `forge.mjs`, `watch.mjs`, `screen/state.mjs`, `screen/web/screen.js`, `README.md`, `test/safety.test.mjs`, `test/fixtures/fake-metorite.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
+| SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs`, `connection.mjs`, `jobs.mjs`, `forge.mjs`, `watch.mjs`, `screen/state.mjs`, `screen/web/screen.js`, `README.md`, `AGENTS.md`, `test/safety.test.mjs`, `test/forge-wire.test.mjs`, `test/selfupdate-get.test.mjs`, `test/screen-look.test.mjs`, `test/fixtures/fake-metorite.mjs`, `test/fixtures/fake-claude-forge.cjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 | SRV-5c (7395) | The transcript of `claude --bg`: `bgsupervisor.mjs`, `worklog.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5b |
 | SRV-5d (7396) | The card (`AgentRunPanel.tsx`) and the admin switch | STANDARD | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 
@@ -3221,6 +3232,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. SRV-5b is built (task 7394). §23.5 holds what the build settled.
 - 2027-01-01. The audit of SRV-5b (task 7394) cleared its text: the source, the test runners, the mask, the yes, the organization, the answers and the loop (§23.5). The row of §23.6 names each file.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.

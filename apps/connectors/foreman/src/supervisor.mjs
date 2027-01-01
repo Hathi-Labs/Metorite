@@ -15,6 +15,7 @@ import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
 import { endTree, makeStopper } from './tree.mjs';
+import { newCollector } from './worklog.mjs';
 
 // bgsupervisor.mjs loads this file at its start, and it can need it hours later (§22.5 U20).
 await /** @type {any} */ (globalThis)[Symbol.for('foreman.headless')];
@@ -86,6 +87,16 @@ function emitWrite(text) {
   written += buf.length;
 }
 
+// The work log (§23.5): turn 1 of an order job only. A failure of the log never reaches the job.
+const log = spec.log && turn === 1 ? (() => { try { return newCollector({ dir, log: spec.log, env: scrubEnv(process.env), folder: spec.cwd }); } catch { return null; } })() : null;
+/** @param {'take'|'tick'|'end'} step @param {import('./adapters.mjs').Event} [ev] */
+function logStep(step, ev) {
+  try {
+    if (!log || !isCurrentTurn()) return;
+    if (step === 'take') log.take(ev?.said, ev?.steps); else log[step]();
+  } catch { /* the log only */ }
+}
+
 const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, limitReset: null, question: null, done: false };
 let midChunk = false;
 let wrongMode = false;
@@ -94,6 +105,7 @@ function onEvent(ev) {
   // The agent says in which mode it started. A narrower one can do nothing, and a wider one must not run: end it.
   if (ev.mode && (ev.mode === 'bypassPermissions' || (spec.mode && ev.mode !== spec.mode))) { res.error = MODE_ERROR; wrongMode = true; emit(`\n[error] ${MODE_ERROR}\n`); killChildTree(); return; }
   if (wrongMode) return;
+  if (ev.said || ev.steps) logStep('take', ev);
   if (validSessionId(ev.sessionId)) res.sessionId = ev.sessionId;
   if (ev.limit) res.limit = ev.limit;
   if (ev.limitReset) res.limitReset = ev.limitReset; // the last line that names one wins
@@ -143,6 +155,7 @@ function finish(code, spawnError) {
   if (ended) return;
   ended = true;
   if (lineBuf && !dropping) onLine(lineBuf);
+  logStep('end');
   const stopped = fs.existsSync(stopFile);
   // A polite stop: what is left of the tree of the child ends now (FORGE-7).
   // The child has exited, so Windows ends nothing here (endAfterExit).
@@ -197,6 +210,7 @@ setInterval(() => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   }
   beat(); // first thing on waking: show that we live
+  logStep('tick');
   if (fs.existsSync(stopFile)) onStop();
 }, 250);
 

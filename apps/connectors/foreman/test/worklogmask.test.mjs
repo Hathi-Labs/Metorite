@@ -1,0 +1,90 @@
+// The mask of the work log (SRV-5b, §23.5 C). The shared cases are the ones that
+// tests/unit/test_foreman_log_wire.py gives to the Python of the server.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { isPairName, maskSaid, SAID_MAX, TEXT_MAX_BYTES } from '../src/worklogmask.mjs';
+
+const CASES = JSON.parse(fs.readFileSync(new URL('../../../../tests/fixtures/work_log_mask_cases.json', import.meta.url), 'utf8'));
+const MODULE = new URL('../src/worklogmask.mjs', import.meta.url).href;
+const WINDOWS = { folder: 'C:\\code\\my proj', home: 'C:\\Users\\J S' };
+const POSIX = { folder: '/srv/code/proj', home: '/home/js' };
+
+test('each shared case gives the same result here as in Python, and a second mask changes nothing', () => {
+  assert.ok(CASES.masked.length > 80 && CASES.kept.length > 5);
+  for (const c of CASES.masked) {
+    const out = maskSaid(c.parts.join(''));
+    assert.equal(out, c.out, c.id);
+    for (const leak of c.leak) assert.ok(!out?.includes(leak), c.id);
+    assert.equal(maskSaid(String(out)), out, c.id);
+  }
+  for (const c of CASES.kept) assert.equal(maskSaid(c.text), c.out);
+});
+
+test('the value of a variable with a secret name goes, and each other value stays', () => {
+  const env = { DB_PASS: 'hunter2-hunter2', NPM_TOKEN: 'abc+def.ghi', SHORT_KEY: 'x1y2z3', EDITOR: 'notepad-plus' };
+  assert.equal(maskSaid('I saw hunter2-hunter2, abc+def.ghi, x1y2z3 and notepad-plus.', { env }), 'I saw <secret removed>, <secret removed>, x1y2z3 and notepad-plus.');
+  assert.ok(isPairName('DB_PASSWORD') && isPairName('npm_token') && !isPairName('PATH'));
+});
+
+test('each path outside the project goes, a path in the project is short, and code between fences goes', () => {
+  for (const [text, out, o] of [
+    ['I read C:\\code\\my proj\\src\\a.ts and C:/code/my proj/b.ts.', 'I read src\\a.ts and b.ts.', WINDOWS],
+    ['Also /c/code/my proj/c.ts here', 'Also c.ts here', WINDOWS],
+    ['see C:\\Users\\J S\\x.txt ok', 'see <path removed> ok', WINDOWS],
+    ['C:\\code\\my proj2\\x ok', '<path removed> ok', WINDOWS],
+    ['\\\\srv\\share\\f.txt ok', '<path removed> ok', WINDOWS],
+    ['I read /srv/code/proj/src/a.ts and /etc/passwd now', 'I read src/a.ts and <path removed> now', POSIX],
+    ['see /home/js/.ssh/id ok', 'see <path removed> ok', POSIX],
+    ['and/or src/a.ts, 3 / 4', 'and/or src/a.ts, 3 / 4', POSIX],
+    ['a\n```js\nconst x = 1;\n```\nb', 'a [code removed] b', POSIX],
+    ['a\n~~~\nconst x = 1;', 'a [code removed]', POSIX],
+  ]) assert.equal(maskSaid(text, o), out, text);
+});
+
+test('hidden characters go first, so they hide no secret', () => {
+  const key = `sk-${'ant-'}${'Zq7Xw9Kd2Lm4Pv8RJ6sF1gY0'}`;
+  for (const c of ['\u{200B}', '\u{2060}', '\u{E0041}', '\u{FE0F}', '\u{0}']) {
+    const out = maskSaid(`key ${key.slice(0, 9)}${c}${key.slice(9)} ok`);
+    assert.equal(out, 'key <secret removed> ok', JSON.stringify(c));
+  }
+  assert.equal(maskSaid('a\u{200B}b'), 'ab');
+});
+
+test('the cut counts code points and splits no character, and a text over 64 KB gives nothing', () => {
+  const out = maskSaid('\u{1F600}'.repeat(SAID_MAX + 100));
+  assert.equal([...String(out)].length, SAID_MAX);
+  assert.ok(String(out).endsWith('\u{2026}') && !/\p{Cs}/u.test(String(out)));
+  assert.equal(maskSaid('a'.repeat(SAID_MAX)), 'a'.repeat(SAID_MAX));
+  assert.equal(maskSaid('a'.repeat(TEXT_MAX_BYTES + 1)), null);
+  for (const none of ['', ' \n ', '\u{200B}']) assert.equal(maskSaid(none), null);
+});
+
+test('a step that throws drops the text', () => {
+  assert.equal(maskSaid('hello'), 'hello');
+  assert.equal(maskSaid('hello', { env: { get MY_TOKEN() { throw new Error('x'); } } }), null);
+  assert.equal(maskSaid(/** @type {any} */ ({ replace: () => 'x' })), null);
+});
+
+/** The longest time of one text, from a child that ends from outside: a regex that hangs cannot stop itself. @param {string} body */
+const worst = (body, timeout) => spawnSync(process.execPath, ['--input-type=module', '-e', body], { encoding: 'utf8', timeout, windowsHide: true });
+
+test('no hostile text makes the mask slow', { timeout: 200000 }, () => {
+  const stuck = worst(`const t=${JSON.stringify('a'.repeat(40) + '!')};/(a+)+$/.test(t);console.log(0)`, 1500);
+  assert.equal(stuck.stdout, '', 'the limit finds a bad pattern');
+  const pieces = ['s\n', 'sk-\n', 'token=', 'token:"', '1&token=x', 'a-', 'password: a\n', 'mbt_', 'mbt_a\n', 'aB3-', 'AAAA1', `${'a'.repeat(43)} `, 'AKIA\n',
+    '`', '```\n', '``` `', '~~~\n', '/', '/a', 'C:\\', 'C:\\a b', '\\\\a ', '\\', 'a@', 'a@b.', 'a.', 'a://', '-----BEGIN PRIVATE KEY-----', '-----BEGIN A B C D ', '\\n', 'ya29.a.', 'eyJa.', 'password=\\"', "'", 'bearer ', '<secret removed>', 'C:/a b/', '\u{E9}', '\u{1D4B3}', ' ', '\t'];
+  const r = worst(`const { maskSaid } = await import(${JSON.stringify(MODULE)});
+    let most = [0, ''];
+    for (const p of ${JSON.stringify(pieces)}) for (const pre of ['', 'password="', 'C:\\\\', '-----BEGIN PRIVATE KEY-----\\n']) for (const tail of ['', '!']) {
+      let t = pre + p.repeat(Math.ceil(65000 / p.length)); while (Buffer.byteLength(t) > 65500) t = t.slice(0, Math.floor(t.length * 0.9));
+      const a = performance.now(); maskSaid(t + tail, { env: { MY_TOKEN: 'aaaaaaaa' }, folder: 'C:\\\\work\\\\a b', home: '/home/a' });
+      const ms = performance.now() - a; if (ms > most[0]) most = [ms, pre + p];
+    }
+    console.log(JSON.stringify(most));`, 180000);
+  assert.ok(r.stdout, `the mask hangs: ${r.stderr}`);
+  const [ms, piece] = JSON.parse(r.stdout);
+  assert.ok(ms < 5000, `${ms} ms for ${JSON.stringify(piece)}`);
+});

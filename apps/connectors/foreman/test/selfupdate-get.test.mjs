@@ -318,6 +318,30 @@ world('U13 autoUpdate is on by default, a bad file stays off after a save, and o
   } finally { sb.cleanup(); }
 });
 
+world('F the work log is on by default, a file that does not read means off, and only a person turns it on', async (w) => {
+  const file = path.join(w.home, 'settings.json');
+  assert.equal(settings().workLog, true, 'an absent file');
+  fs.writeFileSync(file, '{"maxRunning":3}');
+  assert.equal(settings().workLog, true, 'an absent key');
+  for (const text of ['{', '', 'null', '[]', '1', '{"workLog":"on"}', '{"workLog":null}', '{"workLog":false}', '{"workLog":1}']) { fs.writeFileSync(file, text); assert.equal(settings().workLog, false, text); }
+  fs.writeFileSync(file, '{"workL');
+  setSetting('maxRunning', '3');
+  assert.deepEqual([settings().maxRunning, settings().workLog], [3, false], 'the next save keeps that');
+  assert.throws(() => setSetting('workLog', 'yes'), /must be on or off/);
+  const sb = sandbox({ allow: false });
+  const agent = { CLAUDECODE: '1' }; const person = { CLAUDECODE: '', CODEX_SANDBOX: '', CODEX_THREAD_ID: '', GEMINI_CLI: '' };
+  const config = (v, env) => sb.run(['config', ...(v ? ['workLog', v] : []), '--json'], { env });
+  const status = () => { const j = sb.run(['watch', '--status', '--json']).json; return [j.workLog, sb.run(['watch', '--status']).out.match(/^Work log: .*$/m)?.[0]]; };
+  try {
+    assert.deepEqual(status(), [true, 'Work log: on.']);
+    assert.equal(config('off', agent).json.workLog, false);
+    assert.match(config('on', agent).json.error, /A person must turn on the work log/);
+    assert.equal(config('', agent).json.workLog, false);
+    assert.deepEqual(status(), [false, 'Work log: off.']);
+    assert.equal(config('on', person).json.workLog, true);
+  } finally { sb.cleanup(); }
+});
+
 world('U14 no request holds a token, each is a GET of a fixed address, and no redirect is followed', async (w) => {
   w.put('app/foreman-app.exe', 'old');
   await w.look();

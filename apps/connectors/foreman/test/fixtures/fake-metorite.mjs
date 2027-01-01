@@ -4,6 +4,9 @@
 // gateway/routes/foreman_sync.py): state.sync holds the status and the body of a
 // refusal, or the answer. The refusal {"error":"revoked"} is the body of
 // agent_edge/connector_link.py:85.
+// POST /foreman/log is the shape of gateway/routes/foreman_log.py (SRV-5a). With no state.log it is dark (404).
+// state.log: `status` and `body` refuse, `retryAfter` is a header, `lost` saves the rows and gives no answer, and
+// `answer` replaces {on:true, wait_s:60, gone:[]}. Each new row (start_id, seq) is a line {row} of the calls.
 // Usage: node fake-metorite.mjs <state.json> <calls.jsonl>. It prints its port.
 // It reads the state at each request, so a test changes it by writing the file.
 import fs from 'node:fs';
@@ -15,6 +18,7 @@ process.stdin.on('end', () => process.exit(0)).on('error', () => process.exit(0)
 const claimed = new Set();
 let reaching = 0; // the reports that wait for their answer
 let held = []; // the answers that wait for a gate
+const rows = new Set(); // the saved rows of the log: start_id and seq
 const record = (o) => fs.appendFileSync(callsFile, JSON.stringify({ at: Date.now(), ...o }) + '\n');
 
 http.createServer((req, res) => {
@@ -28,7 +32,7 @@ http.createServer((req, res) => {
     const msg = raw ? JSON.parse(raw) : {};
     const tool = msg.params && msg.params.name;
     const args = (msg.params && msg.params.arguments) || {};
-    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' ? { body: msg, runner } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
+    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' || req.url === '/foreman/log' ? { body: msg, runner } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body)); };
     if (st.status && st.status !== 200) return send(st.status, { error: 'x' }, { ...(st.status >= 300 && st.status < 400 ? { Location: '/evil' } : {}), ...(st.retryAfter ? { 'Retry-After': String(st.retryAfter) } : {}) });
     if (req.url === '/foreman/sync') {
@@ -36,6 +40,19 @@ http.createServer((req, res) => {
       const sy = st.sync || {};
       if (sy.status) return send(sy.status, sy.body === undefined ? { error: 'x' } : sy.body);
       return send(200, sy.answer || { start: [], stop: [], wait_s: 60 });
+    }
+    if (req.url === '/foreman/log') {
+      if (!st.log) return send(404, { detail: 'Not Found' });
+      if (!runner) return send(401, { error: 'invalid_token' });
+      if (st.log.status) return send(st.log.status, st.log.body ?? { error: 'x' }, st.log.retryAfter ? { 'Retry-After': String(st.log.retryAfter) } : {});
+      const line = (l) => (Object.keys(l).join() === 'at,said' ? l.said.length > 0 : Object.keys(l).join() === 'at,k,n,failed');
+      const ok = Object.keys(msg).join() === 'instance,batches' && msg.batches.length <= 12 && raw.length <= 96 * 1024
+        && msg.batches.every((b) => Object.keys(b).join() === 'start_id,seq,lines' && b.lines.length >= 1 && b.lines.length <= 50 && b.lines.every(line));
+      if (!ok) return send(422, { detail: 'bad' });
+      const answer = { on: true, wait_s: 60, gone: [], ...(st.log.answer || {}) };
+      if (answer.on) for (const b of msg.batches) { const key = `${b.start_id} ${b.seq}`; if (!rows.has(key)) { rows.add(key); record({ row: b }); } }
+      if (st.log.lost) return req.socket.destroy();
+      return send(200, answer);
     }
     if (req.url !== '/mcp') return send(200, { evil: true });
     if (!goodToken) return send(401, { error: 'invalid_token' });
