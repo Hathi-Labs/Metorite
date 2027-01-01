@@ -99,6 +99,8 @@ export function settings() {
   return out;
 }
 
+/** The closed list of `foreman config`. `foreman server set` takes no other key. */
+export const SETTINGS = Object.freeze([...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates', 'autoUpdate', 'workLog']);
 /** @param {string} key @param {string} value */
 export function setSetting(key, value) {
   if (key === 'agentsFolder') {
@@ -112,7 +114,7 @@ export function setSetting(key, value) {
     if (key === 'workLog' && value === 'off') { try { fs.unlinkSync(workLogYesFile()); } catch { /* there is none */ } }
     return;
   }
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates', 'autoUpdate', 'workLog'].join(', ')}.`);
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${SETTINGS.join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
   writeJson(settingsFile(), { ...savedSettings(), [key]: n });

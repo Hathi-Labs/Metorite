@@ -60,20 +60,62 @@ foreman server add root@203.0.113.7 --repo https://example.com/team/app.git
 6. Foreman asks if agents may run commands in the folder. Press Enter for no.
 7. It waits for a good sync with Metorite. If a step is left, it names that step.
 
+- A public repository has an `https` address. For a private one, see below.
 - After a stop or a lost connection, run the same command again. Foreman looks again and goes on. On a complete server it changes nothing.
 - The setup code goes from your terminal to `ssh`. No program of Foreman on the PC reads it.
-- The repository must be public. For a folder that is on the server, use `--folder <path>` in place of `--repo`. The user `agents` must be able to write there.
+- For a folder that is on the server, use `--folder <path>` in place of `--repo`. The user `agents` must be able to write there.
 - For a Linux user that is there already, agents get all its files. Each person who can sign in as that user can read your sign-ins. Foreman closes the home folder of that user, so a web server that reads it stops working.
 - One Linux user belongs to one person in one organization. For another user, give `--user`, such as `--user agents-acme`.
-- When that user is signed in to Metorite as another person or organization than your PC, Foreman shows both and asks one time. After a no, run `foreman disconnect` on the server as that user.
+- When that user is signed in to Metorite as another person or organization than your PC, Foreman shows both and asks one time. After a no, run `foreman disconnect` on the server as that user. With no program there, Foreman names the two files to delete.
 - The end of each run names the email and the organization id of the server, and says if the links to its Claude sessions are on. Read that line when you have one email in two organizations.
 - The PC keeps five facts of each server in `servers.json`: the name, the ssh target, the Linux user, if Foreman made that user, and if the server is complete. After a yes to another sign-in, it also keeps the email and the organization id of that sign-in. It keeps no key, no password and no code.
 - With a `sudo` that needs a password, the server asks for it again at each step. A sign-in as root asks less often.
-- A coding agent cannot run `foreman server add`. An agent that may run commands on your PC can still run `ssh` itself, with your keys.
+- A coding agent cannot run `foreman server add`, `allow` or `set`. An agent that may run commands on your PC can still run `ssh` itself, with your keys.
 - During the sign-in and the installer, `ssh` has your whole terminal. Foreman cannot clean the text of the server at that time.
 - When packages wait for an installation that is not finished, Foreman stops and names the command. It installs with `--no-remove`, so it removes no package.
 - Foreman cannot use a proxy to set up a server.
 - A stop at the hidden prompt can leave a folder `/tmp/metorite-foreman-*` on the server. It holds no code, and you can delete it.
+
+#### A private repository
+
+Give the ssh address, such as `git@example.com:team/app.git` or `ssh://git@example.com:2222/team/app.git`. The user is always `git`, and Foreman refuses an address with a password.
+
+```
+foreman server add root@203.0.113.7 --repo git@example.com:team/app.git
+```
+
+1. The server makes one deploy key for that repository. Foreman shows the public half and its fingerprint.
+2. At the git host, add that key to that one repository. Give it write access. Then press Enter.
+3. `ssh` on the server asks about the key of the git host, if it does not know that host. Compare the fingerprint with the one that the git host publishes. Then type `yes`.
+4. Foreman clones the repository. Then it asks the git host if the key may push, and it pushes nothing. If the key may not push, Foreman gives a warning and the step to do.
+
+- **WARNING: An agent that may run commands in the folder can read the private half of the key.** So give the key to one repository only. At the git host, protect the main branch.
+- The private half stays on the server, in `~/.metorite/foreman/keys` of the Linux user. No script prints it, copies it or sends it.
+- Each repository has a key of its own. A second run uses the key that is there.
+- `ssh` uses this key with no settings of `~/.ssh/config`. So give the real name of the git host, and not a short name of your own.
+- To end a key, delete it at the git host.
+
+**To make a new key after one leaked,** do these steps in this order. `foreman server add` replaces no key, and the clone stays as it is.
+
+1. At the git host, delete the old deploy key. From then on, it opens nothing.
+2. Sign in to the server as the Linux user of the agents. Run these commands in the folder of the repository, such as `~/code/app`:
+
+```
+KEY=$(git config core.sshCommand | sed 's/.* -i \([^ ]*\) .*/\1/')
+rm -f "$KEY" "$KEY.pub"
+ssh-keygen -q -t ed25519 -N '' -C metorite-foreman -f "$KEY"
+cat "$KEY.pub"
+```
+
+3. At the git host, add the line that shows as a deploy key of that one repository, with write access.
+4. On the server, run `git push --dry-run origin HEAD:refs/heads/foreman-check`. It pushes nothing. With no error, the new key works.
+
+If the set-up of the server was not complete yet, run `foreman server add` again after that.
+
+#### One more folder, and one setting
+
+- `foreman server allow <name> <folder>` lets agents work in one more folder of a complete server. Claude Code opens there for the question about trust. For a folder that is there already, Foreman shows the right to run commands, and Enter changes nothing.
+- `foreman server set <name> <key> <value>` changes one setting of `foreman config` on the server. `remoteControl on` asks you first.
 
 From a checkout, install it in its own place, so that no agent can change it. Run these two commands in this folder:
 
@@ -111,6 +153,8 @@ Each command accepts `--json`.
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
 | `foreman server add <user@host> [--name n] [--user u] [--repo <address> or --folder <path>]` | Sets up Foreman on a server over `ssh`, or goes on where it stopped. Exit code 0: complete. 1: a step is left. Only a person can do this. |
+| `foreman server allow <name> <folder>` | Lets agents work in one more folder of a complete server, or changes their right to run commands there. Only a person can do this. |
+| `foreman server set <name> <key> <value>` | Changes one setting of `foreman config` on a server. Only a person can do this. |
 | `foreman server list` | Lists the servers that this PC knows, with the state of the last `server add`. It calls no server. |
 | `foreman server status <name>` | Looks at one server: the state, the version, the jobs and the step that is left. It changes nothing. |
 | `foreman uninstall` | Removes the service, the desktop entries, both tokens and the program. Only a person can do this. |

@@ -5,121 +5,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { gunzipSync } from 'node:zlib';
-import { FOREMAN, WIN } from './helpers.mjs';
+import { pathToFileURL } from 'node:url';
+import { WIN } from './helpers.mjs';
 import { PERSON } from './forge-helpers.mjs';
+import { BASH, CODE, FULL, NEW, ORG, REPO, SCRIPTS, SRC, YES, bash, cli, each, facts, inner, noBash, withTools } from './server-helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { saveConnection } from '../src/connection.mjs';
-import { projectOf, reader, serverCommand, servers, sshArgs } from '../src/server.mjs';
-import { BOOT, CLAUDE_FROM, CLAUDE_URL, NODE, command, pack, scripts, sources, word } from '../src/serverscript.mjs';
+import { projectOf, reader, servers, sshArgs } from '../src/server.mjs';
+import { BOOT, CLAUDE_FROM, CLAUDE_URL, NODE, command, pack, sources, word } from '../src/serverscript.mjs';
 
-process.env.FOREMAN_TEST = '1';
-const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
-const CODE = `mbt_${'A'.repeat(43)}.mbt_${'B'.repeat(43)}.11111111-2222-4333-8444-555555555555`;
-const ORG = '99999999-2222-4333-8444-555555555555';
-const REPO = 'https://example.com/team/app.git';
-const SCRIPTS = scripts();
 const STEPS = ['setup', 'claude', 'install', 'allow'];
-
-// ---- The fake server ----
-
-/** The fake `ssh`: it records its call, plays the script by name on state.json, and answers with the facts of a real one. */
-const FAKE = String.raw`
-const fs = require('fs'), path = require('path');
-const root = process.env.FAKE_SSH;
-const args = process.argv.slice(2);
-const at = args.indexOf('--');
-const m = /^exec bash -c '([^']*)' ([A-Za-z0-9+\/=]+)((?: [A-Za-z0-9_-]+)*)$/.exec(args[at + 2] || '');
-const names = JSON.parse(fs.readFileSync(path.join(root, 'names.json'), 'utf8'));
-const name = m ? names[m[2]] : null;
-const words = m ? m[3].trim().split(' ').map((w) => Buffer.from(w, 'base64url').toString('utf8')) : [];
-fs.appendFileSync(path.join(root, 'calls.jsonl'), JSON.stringify({ name, target: args[at + 1], args, words, env: process.env }) + '\n');
-if (!name) process.exit(99);
-const file = path.join(root, 'state.json');
-const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-const save = () => fs.writeFileSync(file, JSON.stringify(s));
-const say = (t) => fs.writeSync(1, t);
-const fact = (k, v) => say('\nFM1 ' + k + ' ' + Buffer.from(String(v)).toString('base64') + '\r\n');
-const lost = (when) => { if (s.lose === when + ' ' + name) { delete s.lose; save(); process.exit(255); } };
-lost('before');
-if (s.noise) say(s.noise);
-if (s.die && s.die[name]) { fact('os', 'ubuntu 24.04'); if (s.proxy) fact('proxy', 'yes'); fact(s.die[name].startsWith('u_') ? 'u_stop' : 'stop', s.die[name].replace(/^u_/, '')); process.exit(3); }
-const [user, kind, value, repo] = words;
-if (name === 'claude') { s.signedin = true; save(); }
-if (name === 'install') {
-  if (s.paste) fs.writeFileSync(path.join(root, 'pasted.txt'), fs.readFileSync(0, 'utf8'));
-  s.installed = true; s.signin = true; s.starts = (s.starts || 0) + 1; save();
-}
-if (name === 'setup') { Object.assign(s, { user: true, home: '700', missing: '', node: 'v24.24.0', claude: true, linger: true }); if (kind === 'repo') s.clone = true; save(); }
-if (name === 'allow') { const f = words[5]; if (!s.bound.includes(f)) s.bound.push(f); s.commands = words[6]; if (words[7] !== 'keep') s.remote = words[7] === 'yes'; save(); }
-if (name !== 'claude' && name !== 'install') {
-  fact('os', 'ubuntu 24.04'); fact('arch', 'x64');
-  if (name === 'look' && s.sudo) { fact('sudo', 'password'); process.exit(0); }
-  fact('sudo', 'ok'); fact('missing', s.missing + ' '); fact('user', s.user ? 'there' : 'new');
-  if (s.user) {
-    fact('home', s.home); if (s.linger) { fact('linger', 'yes'); fact('manager', 'yes'); }
-    if (s.node) fact('u_node', s.node); if (s.claude) fact('u_claude', 'yes'); if (s.signedin) fact('u_signedin', 'yes');
-    if (s.signin) { fact('u_signin', 'yes'); fact('u_email', s.email); fact('u_org', s.org); }
-    if (s.installed) {
-      fact('u_version', '0.1.0'); fact('u_remote', s.remote ? 'on' : 'off');
-      fact('u_status', JSON.stringify({ connected: true, sync: true, on: true, watching: true, state: s.state, running: 1, maxRunning: 4 }));
-      fact('u_service', JSON.stringify({ installed: true, running: true }));
-      fact('u_allowed', JSON.stringify({ allowed: s.bound, commands: [], bindings: s.bound.map((folder) => ({ folder, organizationId: s.org })) }));
-    }
-    if (kind === 'repo' && s.clone) fact('u_folder', '/home/' + user + '/code/' + repo);
-    if (kind === 'folder') fact('u_folder', value);
-  }
-}
-lost('after');
-`;
-const NEW = { user: false, home: '', missing: 'git', node: '', claude: false, linger: false, signedin: false, signin: false, installed: false, bound: [], email: 'me@example.com', org: ORG, state: 'All is well.' };
-const FULL = { ...NEW, user: true, home: '700', missing: '', node: 'v24.24.0', claude: true, linger: true, signedin: true, signin: true, installed: true, clone: true, bound: ['/home/agents/code/app'] };
-
-/** One PC with its own Foreman home, and one fake server. @param {(w:any)=>any} body @param {any} [state] */
-async function world(body, state = NEW) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-server-')));
-  const [home, bin] = ['home', 'bin'].map((n) => path.join(root, n));
-  for (const d of [home, bin]) fs.mkdirSync(d);
-  fs.writeFileSync(path.join(root, 'names.json'), JSON.stringify(Object.fromEntries(Object.entries(SCRIPTS).map(([k, v]) => [pack(v), k]))));
-  fs.writeFileSync(path.join(root, 'state.json'), JSON.stringify(state));
-  if (WIN) {
-    fs.writeFileSync(path.join(bin, 'fake-ssh.cjs'), FAKE);
-    fs.writeFileSync(path.join(bin, 'ssh.cmd'), '@ECHO off\r\nSET dp0=%~dp0\r\n"%dp0%\\fake-ssh.cjs" %*\r\n');
-  } else fs.writeFileSync(path.join(bin, 'ssh'), `#!${process.execPath}\n${FAKE}`, { mode: 0o755 });
-  const { PATH: _a, Path: _b, CLAUDECODE: _c, CODEX_SANDBOX: _d, CODEX_THREAD_ID: _e, GEMINI_CLI: _f, ...rest } = process.env;
-  const env = { ...rest, PATH: bin, FAKE_SSH: root, FOREMAN_HOME: home, FOREMAN_TEST: '1' };
-  const before = process.env.FOREMAN_HOME;
-  process.env.FOREMAN_HOME = home;
-  const w = {
-    root, home, bin, env, shown: '', asked: /** @type {string[]} */ ([]),
-    state: () => JSON.parse(fs.readFileSync(path.join(root, 'state.json'), 'utf8')),
-    set: (/** @type {any} */ o) => fs.writeFileSync(path.join(root, 'state.json'), JSON.stringify({ ...w.state(), ...o })),
-    calls: () => { try { return fs.readFileSync(path.join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } },
-    names: () => w.calls().map((c) => c.name),
-    /** One command. `answers` holds the text for each question that has one of these words. */
-    async run(/** @type {string[]} */ rest, /** @type {any} */ values = {}, /** @type {any} */ { answers = {}, ...o } = {}) {
-      let data = null;
-      let text = '';
-      const code = await serverCommand(rest, values, (d, t) => { data = d; text = t; }, {
-        env, tty: true, waitS: 0, say: (t) => { w.shown += `${t}\n`; }, write: (t) => { w.shown += t; },
-        line: async (q) => { w.asked.push(q); const k = Object.keys(answers).find((x) => q.includes(x)); const a = k ? answers[k] : ''; if (a instanceof Error) throw a; return a; }, ...o,
-      });
-      return { code, data, text };
-    },
-    add: (/** @type {any} */ values = { repo: REPO }, /** @type {any} */ o = {}) => w.run(['add', 'root@vps'], values, { answers: YES, ...o }),
-  };
-  try { return await body(w); } finally {
-    if (before === undefined) delete process.env.FOREMAN_HOME; else process.env.FOREMAN_HOME = before;
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-}
-const YES = { 'agree to all': 'y', 'other devices': 'y', 'run commands': 'y' };
-const each = (/** @type {string} */ name, /** @type {(w:any)=>any} */ body, /** @type {any} */ state) => test(name, { timeout: 120000 }, () => world(body, state));
-const cli = (/** @type {any} */ w, /** @type {string[]} */ args, /** @type {any} */ env = {}) => spawnSync(process.execPath, [FOREMAN, 'server', ...args], { env: { ...w.env, ...PERSON, ...env }, encoding: 'utf8', timeout: 60000, windowsHide: true, input: '' });
 
 // ---- The target and the words ----
 
@@ -141,16 +38,17 @@ each('a bad target, name, user or option never reaches ssh', async (w) => {
   await assert.rejects(w.add({ port: '22' }), /does not take --port\. Foreman changed nothing/);
   await assert.rejects(w.add({ repo: true }), /Give a value after --repo/);
   await assert.rejects(w.add({ repo: REPO, folder: '/srv/a' }), /not both/);
-  for (const r of [[], ['add'], ['add', 'a', 'b'], ['status'], ['remove', 'a'], ['toString']]) await assert.rejects(w.run(r), /Run: foreman server add/);
+  for (const r of [[], ['add'], ['add', 'a', 'b'], ['status'], ['remove', 'a'], ['toString'], ['allow', 'a'], ['set', 'a', 'b'], ['set', 'a', 'b', 'c', 'd']]) await assert.rejects(w.run(r), /Run: foreman server add/);
   assert.deepEqual(w.calls(), []);
   assert.ok(!fs.existsSync(path.join(w.home, 'servers.json')));
 });
 
-test('a repository is https with no user, and a folder is a full path', () => {
+test('a public repository is https with no user, a private one is ssh with the user git, and a folder is a full path', () => {
   assert.deepEqual(projectOf(' https://example.com/team/app.git '), { kind: 'repo', value: REPO, name: 'app' });
   assert.deepEqual(projectOf('/srv/my app'), { kind: 'folder', value: '/srv/my app', name: 'none' });
   assert.equal(projectOf('~/app').kind, 'folder');
-  for (const t of ['http://example.com/a.git', 'https://me:pw@example.com/a.git', 'https://me@example.com/a.git', 'git@example.com:a/b.git', 'ssh://example.com/a', 'file:///etc', 'ext::sh -c x', 'https://example.com', 'https://example.com/a b', 'https://example.com/$(ls)', 'https://example.com/a?token=1', 'https://example.com/..', 'https://example.com/-x']) assert.throws(() => projectOf(t), /https address of a public repository/, t);
+  for (const t of ['git@example.com:team/app.git', 'git@example.com:app.git', 'git@example.com:/srv/app.git', 'ssh://git@example.com/team/app.git', 'ssh://git@example.com:7999/~me/app.git']) assert.deepEqual(projectOf(` ${t} `), { kind: 'private', value: t, name: 'app' });
+  for (const t of ['http://example.com/a.git', 'https://me:pw@example.com/a.git', 'https://me@example.com/a.git', 'me@example.com:a/b.git', 'git:pw@example.com:a/b.git', 'ssh://git:pw@example.com/a/b.git', 'ssh://me@example.com/a', 'ssh://example.com/a', 'example.com:a/b', 'git@-oProxyCommand=x:a', 'ssh://git@-oProxyCommand=x/a', 'git@example.com:-x/a', 'git@example.com:a/-x', 'ssh://git@example.com/-x', 'ssh://git@example.com:22x/a', 'git@example.com:a;ls', 'git@example.com:$(ls)', 'git@example.com:`ls`', "git@example.com:a'b", 'git@example.com:a b', 'git@example.com:a|b', 'git@example.com:a&b', 'git@example.com:../a', 'git@example.com:a/../b', 'git@example.com:', 'git@host;ls:a', 'git@example.com:a\\b', 'git@example.com:a\nb', 'git@example.com:a%2d', 'file:///etc', 'ext::sh -c x', 'https://example.com', 'https://example.com/a b', 'https://example.com/$(ls)', 'https://example.com/a?token=1', 'https://example.com/..', 'https://example.com/-x']) assert.throws(() => projectOf(t), /https address of a public repository/, t);
   for (const t of ['app', '../a', '/', '~', '/a\u0007b', '/a\u202eb', '']) assert.throws(() => projectOf(t), /full path of a folder/, JSON.stringify(t));
   assert.throws(() => projectOf(CODE), /Revoke that machine/);
 });
@@ -201,8 +99,8 @@ each('the code goes from the terminal to ssh alone', async (w) => {
 test('this program waits while a person types on the server', () => {
   const s = fs.readFileSync(path.join(SRC, 'server.mjs'), 'utf8');
   assert.match(s, /spawnSync\(program, \[[^\]]*\], \{ env: withoutTokens\(c\.env\), shell: false, stdio: 'inherit' \}\)/);
-  assert.deepEqual([...s.matchAll(/hand\(c, target, scripts\(\)\.(\w+)/g)].map((m) => m[1]), ['claude', 'install']);
-  assert.ok(!/scripts\(\)\.(claude|install)\b/.test(s.replace(/hand\(c, target, scripts\(\)\.\w+/g, '')), 'no other way to these two');
+  assert.deepEqual([...s.matchAll(/hand\(c, (?:s\.)?target, scripts\(\)\.(\w+)/g)].map((m) => m[1]), ['contact', 'claude', 'install', 'claude']);
+  assert.ok(!/scripts\(\)\.(claude|install|contact)\b/.test(s.replace(/hand\(c, (?:s\.)?target, scripts\(\)\.\w+/g, '')), 'no other way to these three');
 });
 
 each('a code at a wrong place is refused and never repeated', async (w) => {
@@ -235,7 +133,7 @@ each('remoteControl and the command right are their own questions, and Enter is 
 });
 each('a yes to each one gives each one', async (w) => {
   await w.add();
-  assert.deepEqual([w.state().commands, w.state().remote], ['yes', true]);
+  assert.deepEqual([w.state().commands, w.state().remote], [['/home/agents/code/app'], true]);
 });
 
 each('a no after a yes that was saved turns the links off, and with no question the setting stays', async (w) => {
@@ -264,6 +162,10 @@ each('the plan warns of a user that exists, of a closed home and of a folder of 
   assert.match(fresh, /WARNING: The user "agents" is new, so it has no right to \/srv\/app yet\./);
   assert.ok(!/there already|web server/.test(fresh));
   assert.ok(!/WARNING/.test(await no({ repo: REPO }, {})));
+  // A stop before `useradd`, and then another person makes that user.
+  w.set({ ...NEW, lose: 'before setup' });
+  await assert.rejects(w.add(), /Run the same command again/i);
+  assert.match(await no({ repo: REPO }, { user: true, home: '700' }), /WARNING: The user "agents" is there already/);
   // After a stop, the next run does not warn of the user that Foreman made.
   w.set({ ...NEW, lose: 'after setup' });
   await assert.rejects(w.add(), /Run the same command again/i);
@@ -284,10 +186,10 @@ for (const when of ['before', 'after']) for (const step of STEPS) {
   each(`a lost connection ${when} the step "${step}", then a second run, ends right`, async (w) => {
     w.set({ lose: `${when} ${step}` });
     await assert.rejects(w.add(), /Run the same command again|run the same command again/);
-    assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false, made: true }]);
+    assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false, ...(`${when} ${step}` === 'before setup' ? {} : { made: true }) }], 'only the word of the server says who made the user');
     const r = await w.add();
     assert.deepEqual([r.code, r.data.complete, r.data.left], [0, true, null]);
-    assert.deepEqual(w.state(), { ...FULL, starts: 1, commands: 'yes', remote: true }, 'the same end as with no stop, and one installer');
+    assert.deepEqual(w.state(), { ...FULL, starts: 1, made: true, commands: FULL.bound, remote: true }, 'the same end as with no stop, and one installer');
     assert.equal(servers()[0].complete, true);
   });
 }
@@ -487,28 +389,6 @@ each('a noise before the facts changes nothing, and a server that answers with n
 
 // ---- The scripts, with a real bash ----
 
-const BASH = WIN ? ['C:\\Program Files\\Git\\usr\\bin\\bash.exe'].find((p) => fs.existsSync(p)) : 'bash';
-const noBash = BASH ? false : 'Git Bash is not on this PC';
-/** Run a text with bash, and fake tools first on its PATH. @param {string} text @param {{dir?:string,home?:string}} [o] */
-function bash(text, { dir, home } = {}) {
-  const front = dir ? `export PATH="$(${WIN ? `cygpath '${dir}'` : `echo '${dir}'`}):$PATH"; ` : '';
-  const { BASH_ENV: _x, ...env } = process.env;
-  return spawnSync(/** @type {string} */ (BASH), ['-c', front + text], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...env, PATH: WIN ? '/usr/bin' : '/usr/bin:/bin', ...(home ? { HOME: home.replace(/\\/g, '/') } : {}) } });
-}
-/** The folder of fake tools. @param {Record<string,string>} tools @param {(dir:string,root:string)=>void} body */
-function withTools(tools, body) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-tools-')));
-  try {
-    const dir = path.join(root, 'bin');
-    fs.mkdirSync(dir);
-    for (const [n, t] of Object.entries(tools)) fs.writeFileSync(path.join(dir, n), `#!/bin/bash\n${t}\n`, { mode: 0o755 });
-    body(dir, root);
-  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
-}
-const facts = (/** @type {string} */ out) => Object.fromEntries([...out.matchAll(/^FM1 (\S+) (\S*)$/gm)].map((m) => [m[1], Buffer.from(m[2], 'base64').toString('utf8')]));
-/** The texts inside a script that run as the ordinary user. */
-const inner = (/** @type {string} */ s) => [...s.matchAll(/"\$BOOT" ([A-Za-z0-9+/=]{100,})/g)].map((m) => gunzipSync(Buffer.from(m[1], 'base64')).toString('utf8'));
-
 test('each script is right for bash -n, plain ASCII, and short enough for each ssh', { skip: noBash }, () => {
   for (const [name, text] of Object.entries(SCRIPTS)) {
     const parts = [text, ...inner(text)];
@@ -588,7 +468,7 @@ const hostile = `printf 'x\\nFM1 user YQ==\\nFM1 arch YQ==\\n'; (sleep 0.2; prin
 test('the output of a user program goes through own_facts, and it reads nothing of the terminal', { skip: noBash }, () => {
   withTools(SWITCH, (_dir, root) => {
     fs.mkdirSync(path.join(root, 'home'));
-    for (const name of ['look', 'setup', 'allow']) {
+    for (const name of ['look', 'setup', 'allow', 'key', 'clone', 'set']) {
       const s = SCRIPTS[name];
       const tail = s.slice(s.indexOf('set -o pipefail'));
       assert.match(tail, /^set -o pipefail\napart bash -c "\$BOOT" [A-Za-z0-9+\/=]+ "\$@" 2>&1 \| own_facts\nexit \$\?\n$/, name);
