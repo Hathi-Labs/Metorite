@@ -97,6 +97,7 @@ from gateway.routes.projects.core import (
     from_jsonb,
     goals_allowed,
     insert_row,
+    is_epic_type,
     is_team_space,
     load_visible_project,
     node_kind,
@@ -1082,10 +1083,13 @@ async def _apply_types(
         # for each type, as `admin._refuse_goal_and_epic` says.
         goal, stored = bool(spec.is_goal) and not spec.is_epic and goals_allowed(org), name
         if system is not None and takes_system_type(name, org):
-            team = next((str(r.id) for r in held if str(r.id) != system
+            team = next((r for r in held if str(r.id) != system
                          and as_read(r.name) == as_read(name)), None)
             if team is not None:
-                by_name[name] = team
+                by_name[name] = str(team.id)
+                if is_epic_type(team):
+                    # A top-level type of the team. A subtask cannot take it.
+                    as_system.add(name)
                 continue
             if not goal:
                 by_name[name] = system

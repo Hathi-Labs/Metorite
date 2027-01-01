@@ -1305,6 +1305,31 @@ class TestTheOtherReads:
                 assert _type_names(w, at.space) == sorted(
                     ["Bug", "Epic", "Milestone", "Task", *(() if flag else kinds)])
 
+    async def test_a_team_type_of_the_top_level_leaves_the_subtask_untyped(
+        self, w, monkeypatch,
+    ):
+        """Without the rule the apply answers 422, because an epic has no parent."""
+        monkeypatch.setattr(get_settings(), "projects_templates_orgs", "*")
+        monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", w.org_a)
+        async with _session(w) as call:
+            for name, kind in (("Milestone", "MILESTONE"), ("EPIC", "epic")):
+                tid = _store(
+                    SimpleNamespace(admin_engine=w.eng), w.org_a, w.alice.email,
+                    f"T {uuid.uuid4().hex[:8]}",
+                    _payload(tasks=[_task("Top", [_task("Below", type=kind)], type=kind)],
+                             types=[{"name": kind, "icon": None, "color": None,
+                                     "is_epic": False, "is_goal": False}]))
+                at = await _place(call, w)
+                _exec(w, "INSERT INTO pm_task_types (project_id, organization_id, name, is_epic)"
+                         " VALUES (CAST(:s AS uuid), :o, :n, true)",
+                      s=at.space, o=w.org_a, n=name)
+                made = await call(w.alice, "POST", f"/templates/{tid}/apply", {
+                    "idempotency_key": uuid.uuid4().hex, "parent_project_id": at.space})
+                assert made.status_code == 201, made.text
+                made = made.json()
+                assert _typed(w, made["project"]["id"]) == {"Top": name, "Below": None}
+                assert (made["created"]["types"], made["types_left_out"]) == (0, 1)
+
     async def test_an_export_that_comes_back_keeps_its_types(self, w, monkeypatch, tmp_path):
         """The cells of ``Type`` go in again as the source types of an import."""
         monkeypatch.setenv(imports.IMPORT_DIR_ENV, str(tmp_path))
