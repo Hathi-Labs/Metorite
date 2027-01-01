@@ -33,7 +33,7 @@ function background(prompt) {
   fs.mkdirSync(dir, { recursive: true });
   const transcript = path.join(dir, 'transcript.jsonl');
   fs.writeFileSync(transcript, JSON.stringify({ type: 'permission-mode', permissionMode: set.mode || 'acceptEdits' }) + '\n');
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ state: set.state || 'done', sessionId: id + '-0000-4000-8000-000000000000', bridgeSessionId: 'cse_01Abcdefgh' + id, linkScanPath: transcript, output: { result: 'reply of the session' } }));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ state: set.state || 'done', sessionId: id + '-0000-4000-8000-000000000000', bridgeSessionId: 'cse_01Abcdefgh' + id, linkScanPath: transcript, output: { result: set.result || 'reply of the session' } }));
   console.log('backgrounded \u00b7 ' + id + ' \u00b7 fake');
   process.exit(0);
 }

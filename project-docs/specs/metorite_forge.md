@@ -2324,8 +2324,10 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
 ### 20.8 Needs an update (CLI-4, task 6655)
 
-**Status (2026-12-28): CLI-4a is MERGED as `c55b694532` (pull request 5246), dark behind
-`FORGE_CLI_ORGS`. CLI-4b is not built, so no Foreman sends the value yet.**
+**Status (2027-01-01): CLI-4a is MERGED as `c55b694532` (pull request 5246), dark behind
+`FORGE_CLI_ORGS`. Production serves it. CLI-4b is built (task 6655).** A machine sends the
+value after its Foreman takes the new files. Only a screen of an organization in
+`FORGE_CLI_ORGS` shows it.
 
 **Decision (owner, 2026-12-27, answer `7b2fa491-594f-47cd-9920-5a3835b70db4`): "report".**
 After a start fails because the coding CLI is too old, Metorite shows "needs an update".
@@ -2347,8 +2349,9 @@ refused start. The result of the job stays `failed`.
 - Foreman tests the error of the result line and the whole kept stderr. It never tests
   the text of the agent.
 - Y must be `N.N.N`. With no Y, the value is `unknown`. A Y that is not higher than the
-  installed version gives no mark.
-- A usage limit wins over this rule.
+  version that failed gives no mark.
+- A usage limit wins over this rule. Foreman takes the four texts out before it looks for a
+  limit, so a version such as `2.1.429` is no limit.
 - **Proof: `program text`.** The texts come from Claude Code 2.1.354 and 2.1.358. A run
   of the real 2.1.358 against a fake API gave text 1. It stood in the `result` of a line
   with `is_error: true`, after `API Error: 400 `. Nobody saw a real refusal. When the
@@ -2356,17 +2359,26 @@ refused start. The result of the job stays `failed`.
 
 **The wire.** A row of `agents` may hold `needs_update`: `N.N.N` or `unknown`. Each
 number has at most 6 digits. Foreman sends the key only when it has a value. An old
-server answers 422 to it, so CLI-4a is on production before CLI-4b merges.
+server answers 422 to it, so production serves the commit of CLI-4a before CLI-4b merges.
+When a server still refuses the report, Foreman sends the same report again with no such key.
+It then leaves the key out for one hour. So a start and a stop still arrive.
 
-**When it goes.** Foreman keeps one note for each CLI: the version that failed and the
-value. The mark goes when the installed version changes and is not below Y. It also goes
-when a later job of that CLI ends `done`.
+**When it goes.** The record of the failed job holds the version that failed, the value and
+the time. Each report reads these records, so a restart changes nothing. The newest record
+decides.
+
+- The mark goes when the installed version is not below Y.
+- With `unknown`, it goes when the installed version is another one.
+- A version that does not read is no change.
+- It also goes when a later job of that CLI ends `done`.
 
 **The words.** "Claude Code 2.1.300. Needs an update: 2.1.326 or newer." With `unknown`:
 "Claude Code 2.1.300. Needs an update."
 
 **Known limit.** A background session (§11.9) keeps its error in a file of the vendor.
 Foreman tests its text only when that session reads `failed`. We did not see that case.
+Claude Code has one more text, for the setting `requiredMinimumVersion` of an organization.
+Foreman does not test it.
 
 | # | Slice | Criterion | Fence |
 |---|---|---|---|
@@ -2376,19 +2388,19 @@ Foreman tests its text only when that session reads `failed`. We did not see tha
 | N4 | 4a | With `FORGE_CLI_ORGS` off, no key shows. A bad stored value reads as none | `tests/unit/test_forge_cli_versions.py` |
 | N5 | 4a | The line shows the two sentences, and the line of today with no value | `agentMachines.test.ts`, `MachinesPanel.test.ts` |
 | N6 | 4a | `list_agent_machines` still gives only `agent` and `version` | `tests/unit/test_forge_cli_versions.py` |
-| N7 | 4b | Each of the four texts gives the right value, from the result line and from stderr with later lines | A Foreman test |
-| N8 | 4b | The same words in the text of the agent give no mark | A Foreman test |
-| N9 | 4b | A usage limit, a lower Y and a Y that is not `N.N.N` give no mark | A Foreman test |
-| N10 | 4b | The next report after the failed job holds the value, and does not wait for the 5-minute read. The result stays `failed` | A Foreman test |
-| N11 | 4b | An update to Y or higher clears the mark, also after a restart. A later `done` job clears it | A Foreman test |
-| N12 | 4b | With no mark, the report has no key. No error text reaches the report | A Foreman test |
-| N13 | 4b | The pattern of the value is equal on both sides | A test that reads both files |
+| N7 | 4b | Each of the four texts gives the right value, from the result line and from stderr with later lines | `needs-update.test.mjs` |
+| N8 | 4b | The same words in the text of the agent give no mark | `needs-update.test.mjs` |
+| N9 | 4b | A usage limit, a lower Y and a Y that is not `N.N.N` give no mark | `needs-update.test.mjs` |
+| N10 | 4b | The next report after the failed job holds the value, and does not wait for the 5-minute read. The result stays `failed` | `needs-update.test.mjs` |
+| N11 | 4b | An update to Y or higher clears the mark, also after a restart. A later `done` job clears it | `needs-update.test.mjs` |
+| N12 | 4b | With no mark, the report has no key. No error text reaches the report | `needs-update.test.mjs` |
+| N13 | 4b | The pattern of the value is equal on both sides | `tests/unit/test_foreman_wire.py` |
 
 Verify:
 
 - CLI-4a: `uv run pytest tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_cli_versions.py tests/unit/test_forge_cli_update.py tests/unit/test_agent_box_health_r8.py tests/unit/test_foreman_door.py tests/unit/test_mcp_edge_coverage.py -q`
 - CLI-4a, in `workbench/control_plane`: `npx tsc --noEmit && npx vitest run src/app/projects`
-- CLI-4b: `node --test apps/connectors/foreman/test/*.test.mjs`
+- CLI-4b: `node --test apps/connectors/foreman/test/*.test.mjs` and `uv run pytest tests/unit/test_foreman_wire.py -q`
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
@@ -2425,7 +2437,7 @@ A place is **ready** for a project only when all five conditions hold. A place i
 
 - **One CLI must pass conditions 2 and 4 together.** A machine with Claude Code at its limit and with another ready CLI is ready.
 - **An order that names a CLI** is ready only when that CLI passes.
-- **A CLI that no person named can change (tasks 7346 and 7487).** The take writes its CLI into the order, and `agent_picked` (migration 930) says that no person named it. An order that goes on with the work of another one copies both. This is an answer, a restart or a Resume. The next take keeps that CLI while it is ready. Else it picks another ready one. A CLI that a person named stays, and the order waits for it. With the flag off, the order waits for the CLI in it, as before.
+- **A CLI that no person named can change (tasks 7346 and 7487).** The take writes its CLI into the order, and `agent_picked` (migration 930) says that no person named it. An order that goes on with the work of another one copies both. This is an answer, a restart or a Resume. The next take keeps that CLI while it is ready. Else it picks another ready one. A CLI that a person named stays, and the order waits for it. But a Resume and the restart of a silent machine do not keep a named CLI that is not ready at that moment. With the flag off, the order waits for the CLI in it, as before.
 - **The order of the codes.** When more than one condition fails, the answer names one code. The order is: condition 5, 1, 3, 2, 4. So the next step is always the first one to do. `foreman_old` comes before `no_folder`.
 - **More than one CLI fails.** The code is then the one of the CLI that is nearest to ready: a condition 4 code first, then `signed_out`, then `agent_missing`.
 - **The take needs no test of condition 1.** A take happens only in a sync, so the machine is there. No sync means no take.
