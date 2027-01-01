@@ -4266,17 +4266,17 @@ _EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
 #: Marks that draw nothing and that are not format characters (category Cf):
 #: the joiner and the blank letters, the variation selectors, the blank braille.
 _BLANK_MARKS = re.compile(
-    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\ufe00-\ufe0f"
-    "\U000e0100-\U000e01ef]")
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2065\u2800\ufe00-\ufe0f"
+    "\ufff0-\ufff8\U000e0000-\U000e0fff]")
 
 
 def as_read(name: str) -> str:
     """*name* as an eye reads it, to compare two names (EM-6b). NFKC makes a
-    fullwidth letter a plain one. A format character and a blank mark go away.
+    fullwidth letter a plain one. A format or control character and a blank mark go away.
     The case and the spaces do not count. It never goes to a store or a screen.
     """
     plain = "".join(c for c in unicodedata.normalize("NFKC", name)
-                    if unicodedata.category(c) != "Cf")
+                    if unicodedata.category(c) not in ("Cf", "Cc") or c.isspace())
     return " ".join(_BLANK_MARKS.sub("", plain).split()).casefold()
 
 

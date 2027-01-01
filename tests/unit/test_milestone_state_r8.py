@@ -268,7 +268,7 @@ def test_the_edge_reads_the_claim_warning_in_both_forms() -> None:
 #: byte order mark, a Hangul filler, a variation selector and fullwidth letters.
 LOOK_ALIKES = ("Mile\u200bstone", "Mile\u00adstone", "\ufeffMilestone", "Milestone\u3164",
                "Milestone\ufe0f", "\uff2d\uff49\uff4c\uff45\uff53\uff54\uff4f\uff4e\uff45",
-               "  MILESTONE\u200d ")
+               "  MILESTONE\u200d ", "Mile\x7fstone", "Mile\u2065stone", "Milestone\ufff0")
 
 
 def test_a_look_alike_name_is_the_word(monkeypatch) -> None:
@@ -282,7 +282,7 @@ def test_a_look_alike_name_is_the_word(monkeypatch) -> None:
         # The stored name is no word of its own. An import still maps it.
         assert not core.is_system_label(name, org)
         assert core.takes_system_type(name, org)
-    for name in ("Milestones", "Mile stone", "Milest\u00f6ne", "", "\u200b", "Initiative"):
+    for name in ("Milestones", "Mile stone", "Mile\tstone", "Milest\u00f6ne", "", "\u200b", "Initiative"):
         assert not core.takes_system_type(name, org), ascii(name)
     monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
     assert not [n for n in (*LOOK_ALIKES, "Milestone", "Epic") if core.takes_system_type(n, org)]
@@ -1276,6 +1276,34 @@ class TestTheOtherReads:
             await apply(both, off.space)
             await apply(goal, off.space)
             assert _type_names(w, off.space) == sorted(["Bug", "Epic", "Task", alike, "Milestone"])
+
+    async def test_a_template_takes_the_team_type_that_the_space_holds(self, w, monkeypatch):
+        """The same answer as an import. Mutation: ask the system type first."""
+        monkeypatch.setattr(get_settings(), "projects_templates_orgs", "*")
+        kinds = ("milestone", "MILESTONE")
+        tid = _store(
+            SimpleNamespace(admin_engine=w.eng), w.org_a, w.alice.email,
+            f"T {uuid.uuid4().hex[:8]}",
+            _payload(tasks=[_task(k, [_task(f"Below {k}", type=k)], type=k) for k in kinds],
+                     types=[{"name": k, "icon": None, "color": None, "is_epic": False,
+                             "is_goal": False} for k in kinds]))
+        async with _session(w) as call:
+            for flag in (w.org_a, ""):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                at = await _place(call, w)
+                _exec(w, "INSERT INTO pm_task_types (project_id, organization_id, name)"
+                         " VALUES (CAST(:s AS uuid), :o, 'Milestone')", s=at.space, o=w.org_a)
+                made = await call(w.alice, "POST", f"/templates/{tid}/apply", {
+                    "idempotency_key": uuid.uuid4().hex, "parent_project_id": at.space})
+                assert made.status_code == 201, made.text
+                made = made.json()
+                # A team type is no top level, so a subtask keeps it too. With the
+                # flag off, each spelling stays a type of its own, as before.
+                assert _typed(w, made["project"]["id"]) == {
+                    t: "Milestone" if flag else k for k in kinds for t in (k, f"Below {k}")}
+                assert (made["created"]["types"], made["types_left_out"]) == (0 if flag else 2, 0)
+                assert _type_names(w, at.space) == sorted(
+                    ["Bug", "Epic", "Milestone", "Task", *(() if flag else kinds)])
 
     async def test_an_export_that_comes_back_keeps_its_types(self, w, monkeypatch, tmp_path):
         """The cells of ``Type`` go in again as the source types of an import."""
