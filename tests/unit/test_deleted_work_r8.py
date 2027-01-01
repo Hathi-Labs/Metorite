@@ -115,6 +115,24 @@ async def test_2_and_4_who_may_open_the_lookup(who, rights, status) -> None:
     assert refused.value.status_code == status
 
 
+@pytest.mark.parametrize(("entity", "action", "after", "said"), [
+    ("guidance", "create", {"state": "active"}, "Saved a rule for agents"),
+    ("guidance", "create", {"state": "retired"}, "Retired a rule for agents"),
+    ("policy", "create", {"value": "ask"}, "Saved a policy for agents"),
+    ("policy", "create", {}, "Saved a policy for agents"),
+    ("authority", "create", {"state": "active"}, "Added a pinned Knowledge page"),
+    ("authority", "change", {"state": "removed"}, "Removed a pinned Knowledge page"),
+    ("tag", "delete", None, "Removed the tag Steel"),
+    ("status", "change", {"name": "x"}, "Changed the status Steel"),
+    ("grant", "delete", None, "Stopped sharing the project with ann"),
+])
+def test_1_the_words_of_a_part_say_what_happened(entity, action, after, said) -> None:
+    """The rows of LOG-5, as plain rows. Mutation: read `create` as "added"."""
+    row = SimpleNamespace(entity=entity, action=action, before=None, after=after,
+                          entity_key="ann@x.test", labels={"title": "Steel"})
+    assert _c()._sentence(row, "project", {}) == said
+
+
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_deleted_work_r8.py" in r8_lists.must_run()
 

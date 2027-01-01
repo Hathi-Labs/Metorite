@@ -763,6 +763,9 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - The answer holds the keys of a list row, then `fields` (`label`, `value`), `changes` and `next`. A change holds `at`, `by`, `on_behalf_of`, `channel`, `text` and `changes` (`label`, `old`, `new`).
 - An id goes out as the name that it had. If the log holds no name for it, the value reads "not known".
 - `q` is a part of the name, or the human id with or without its `#`. `until` is not in the range. A time with no zone is UTC.
+- `tasks` counts the tasks of the project itself. A subproject that went with it has its own row, with its own count.
+- A policy or a rule for agents gets a new row at each save, so the words say "saved" or "retired", and never "added".
+- ⚠️ Turn the flag on only after LOG-5 is live. Its index serves the link half of the story of a task. Without it, each open of a task can read the whole log of the organization.
 - The cursor holds a time and a count, and never `seq`, because `seq` counts the private rows too.
 
 All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).

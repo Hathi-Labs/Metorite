@@ -110,14 +110,18 @@ _NAMED_PARTS = {"status", "type", "field", "tag"}
 _DID = {"create": "added", "delete": "removed", "became_shared": "added",
         "became_private": "removed"}
 
+#: Kinds whose row never changes in place: each save, also a clear, is a new row
+#: (§3.8a.5 item 16). So a `create` row does not mean that the thing is new.
+_SAVED_PARTS = {"policy", "guidance"}
+
 _SHOWN = f"organization_id = {BOUND_ORG_SQL} AND NOT is_private"
 
 #: One deleted item. ``tasks`` counts the tasks that went with a project.
-#: ``with_project`` is the name of the project that went with a task.
+#: ``with_project`` is the name of the project that went with a task. ``before``
+#: is the whole row, so only the read of one item asks for it.
 _LIST_SQL = (
     "SELECT d.entity, d.entity_id, d.at, d.actor, d.on_behalf_of, d.channel, d.labels,"
-    " d.before,"
-    " CASE WHEN d.entity = 'project' THEN (SELECT count(*) FROM pm_change_log t"
+    "{before} CASE WHEN d.entity = 'project' THEN (SELECT count(*) FROM pm_change_log t"
     "   WHERE t.organization_id = d.organization_id AND NOT t.is_private"
     "     AND t.project_id = d.entity_id AND t.entity = 'task' AND t.action = 'delete'"
     "     AND t.tx_id = d.tx_id) END AS tasks,"
@@ -129,6 +133,12 @@ _LIST_SQL = (
     "   AND entity = ANY(:kinds){where} ORDER BY at DESC, seq DESC"
     "   LIMIT :lim OFFSET :skip) d ORDER BY d.at DESC, d.seq DESC"
 )
+
+#: One item, with the column that has an index. ``entity_id`` has none.
+_ONE = {
+    "task": " AND task_id = CAST(:id AS uuid) AND entity_id = CAST(:id AS uuid)",
+    "project": " AND project_id = CAST(:id AS uuid) AND entity_id = CAST(:id AS uuid)",
+}
 
 #: The rows of one item. A row of a part of a project holds the id of the project.
 _STORY = {
@@ -269,7 +279,7 @@ def _sentence(row: Any, kind: str, names: dict[str, str]) -> str:
                 else f"shared the project with {who}")
     elif row.entity in PARTS:
         title = f" {labels.get('title')}" if row.entity in _NAMED_PARTS else ""
-        said = f"{_DID.get(row.action, 'changed')} {PARTS[row.entity]}{title}"
+        said = f"{_did(row)} {PARTS[row.entity]}{title}"
     elif row.action == "change":
         fields = {*_side(row.before), *_side(row.after)}
         words = [w for f, (_, w) in _fields(kind).items() if f in fields]
@@ -282,6 +292,19 @@ def _sentence(row: Any, kind: str, names: dict[str, str]) -> str:
             "became_private": f"moved the {kind} from the team to private work",
         }.get(row.action, f"changed the {kind}")
     return said[0].upper() + said[1:]
+
+
+def _did(row: Any) -> str:
+    """What happened to a part of a project. An end of a policy, of a rule or of a
+    pin is a saved row, and not a delete."""
+    new = _side(row.after)
+    if row.entity in _SAVED_PARTS and row.action == "create":
+        # An empty `value` is a cleared policy or the value "none". The log does
+        # not tell which, so the word is "saved".
+        return "retired" if new.get("state") == "retired" else "saved"
+    if row.entity == "authority" and new.get("state") == "removed":
+        return "removed"
+    return _DID.get(row.action, "changed")
 
 
 def _changes(row: Any, kind: str, names: dict[str, str],
@@ -369,7 +392,7 @@ async def list_deleted_work(
         where += " AND at < :until"
         params["until"] = _moment(until)
     async with _tenant_session() as db:
-        rows = (await db.execute(text(_LIST_SQL.format(where=where)), params)).fetchall()
+        rows = (await db.execute(text(_LIST_SQL.format(where=where, before="")), params)).fetchall()
         page = rows[:limit]
         names = await _names(db, user.organization_id,
                              [w for r in page for w in (r.actor, r.on_behalf_of) if w])
@@ -398,7 +421,7 @@ async def get_deleted_work(
         raise HTTPException(status_code=404, detail=NOT_FOUND) from None
     async with _tenant_session() as db:
         item = (await db.execute(
-            text(_LIST_SQL.format(where=" AND entity_id = CAST(:id AS uuid)")),
+            text(_LIST_SQL.format(where=_ONE[kind], before=" d.before,")),
             {"id": params["id"], "kinds": [kind], "lim": 1, "skip": 0})).fetchone()
         if item is None:
             raise HTTPException(status_code=404, detail=NOT_FOUND)
