@@ -463,6 +463,9 @@ async def test_r8_an_archived_task_takes_no_new_work(world) -> None:
         ("PUT", people, {"json": {"assignees": []}}),
     ])
     assert [r.status_code for r in after] == [200, 201, 200], [r.text for r in after]
+    made = _rows(w, "SELECT l.link_type, t.task_number FROM pm_task_links l JOIN pm_tasks t"
+                    " ON t.id = l.target_task_id WHERE l.source_task_id = CAST(:t AS uuid)", t=old)
+    assert [tuple(r) for r in made] == [("relates_to", NUMBER_L2)]
     assert holders() == []
     back = await _calls(w, [
         ("POST", f"/projects/tasks/{old}/unarchive", {}),
