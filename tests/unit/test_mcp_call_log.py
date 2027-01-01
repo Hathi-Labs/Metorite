@@ -169,19 +169,24 @@ async def test_a_cancel_from_inside_the_server_logs_error() -> None:
     assert [c["outcome"] for c in _calls(logs)] == ["error"]
 
 
+async def _ignores_cancels(tool: Any, release: asyncio.Event) -> str:
+    """An open call of *tool* that ignores each cancel until *release*. It ends by
+    itself after 3 s, so a test that fails goes red and never hangs the run."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + 3
+    with _maf_mcp._open_call(tool, {}):
+        while not release.is_set() and loop.time() < end:
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(release.wait(), timeout=0.5)
+    return "ended"
+
+
 async def test_the_close_of_the_tools_ends_an_open_call_and_not_its_own_task(monkeypatch) -> None:
     """Task 7411: a call that ignores the cancel cannot hold the close, and a close
     that runs inside a call does not cancel itself."""
     monkeypatch.setattr(_maf_mcp, "STOP_WAIT_S", 0.05)
     tool, other = SimpleNamespace(), SimpleNamespace()
     release = asyncio.Event()
-
-    async def _stubborn() -> str:
-        with _maf_mcp._open_call(tool, {}):
-            while not release.is_set():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await release.wait()
-            return "ended"
 
     async def _closes_from_a_call() -> str:
         with _maf_mcp._open_call(tool, {}), _maf_mcp._open_call(None, {}):
@@ -193,7 +198,7 @@ async def test_the_close_of_the_tools_ends_an_open_call_and_not_its_own_task(mon
             await asyncio.sleep(0.2)
             return "untouched"
 
-    stubborn, untouched = asyncio.create_task(_stubborn()), asyncio.create_task(_other())
+    stubborn, untouched = asyncio.create_task(_ignores_cancels(tool, release)), asyncio.create_task(_other())
     await asyncio.sleep(0)
     assert await asyncio.wait_for(_closes_from_a_call(), timeout=2) == "not cancelled"
     assert not stubborn.done() and stubborn.cancelling() == 1
@@ -240,25 +245,19 @@ async def test_a_second_cancel_in_the_wait_still_closes_each_session(monkeypatch
     open call. The session close must still go out, and the cancel must go up."""
     monkeypatch.setattr(_maf_mcp, "STOP_WAIT_S", 5)
     closed: list[str] = []
-    release, entered = asyncio.Event(), asyncio.Event()
+    release = asyncio.Event()
 
     async def _close() -> None:
         closed.append("tool")
 
     tool = SimpleNamespace(close=_close)
 
-    async def _slow_to_end() -> None:
-        with _maf_mcp._open_call(tool, {}):
-            entered.set()
-            while not release.is_set():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await release.wait()
-
-    call = asyncio.create_task(_slow_to_end())
-    await entered.wait()
+    call = asyncio.create_task(_ignores_cancels(tool, release))
+    await asyncio.sleep(0)
     closing = asyncio.create_task(_maf_mcp.close_mcp_tools([(tool, None)]))
-    while not call.cancelling():
-        await asyncio.sleep(0)
+    async with asyncio.timeout(2):
+        while not call.cancelling():
+            await asyncio.sleep(0)
     closing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(closing, timeout=3)
