@@ -289,6 +289,10 @@ it("shows each tax and the total, and the tick takes the sum away", async () => 
   await openQuote(quote({ tax: TAXED }));
   expect(text()).toMatch(/CGST 9% on .*3,470\.14.*312\.31.*SGST 9%.*Total.*4,094\.76/);
   expect(text()).not.toContain("Tax as applicable");
+  const sum = (label: string) => miniDocument.querySelectorAll("span").find((s) => s.textContent === label)!.parentNode!.textContent;
+  expect(sum("Total")).toMatch(/4,094\.76/);
+  const look = (amount: RegExp) => miniDocument.querySelectorAll("span").find((s) => amount.test(s.textContent))!.getAttribute("class");
+  expect([look(/^₹\s?4,094\.76$/), look(/^₹\s?3,470\.14$/)].map((c) => c!.includes("font-semibold"))).toEqual([true, false]);
   const tick = () => miniDocument.querySelectorAll("input").find((i) => i.getAttribute("type") === "checkbox")!;
   expect(tick().closest("label")!.textContent).toContain(TAX_ON);
   await act(async () => tick().press());
@@ -1432,6 +1436,25 @@ describe("the next version", () => {
     expect([modal(), text().includes("Quote, version 2"), / · Old price(?! of)/.test(text())]).toEqual([null, true, true]);
     expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
   });
+
+  /** Mutations: no row with the totals; the subtotal in place of the total. */
+  it("compares the two totals with tax", async () => {
+    await openQuote(quote({ tax: TAXED }));
+    const draft = next();
+    script.push(looks({ ...draft, old: { ...draft.old, tax: TAXED }, new: { ...draft.new, tax: { ...TAXED, total: "4584.30" } } }));
+    await press("Make the next version");
+    expect(modal()!.textContent).toMatch(/Total with tax, old₹\s?4,094\.76Total with tax, today₹\s?4,584\.30/);
+    expect(modal()!.textContent).toContain("Both totals use the GST of today.");
+  });
+
+  it.each([[TAXED, "The total with tax is ₹4,094.76."], [{ ...NO_TAX, reason: "no_seller" as const }, "The new one has no GST sum today."]])(
+    "says the total of a version with the same prices", async (tax, words) => {
+      await openQuote(quote({ tax: TAXED }));
+      const draft = next({ asks: false, notes: [{ changed: [], gone: false }, { changed: [], gone: false }] });
+      script.push(looks({ ...draft, new: { ...draft.new, tax } }));
+      await press("Make the next version");
+      expect(modal()!.textContent).toContain(words);
+    });
 
   it("asks for a save first, and sends nothing", async () => {
     await openQuote();

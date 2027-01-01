@@ -229,6 +229,7 @@ def test_the_pack_holds_the_four_tools_and_the_manifest_names_them() -> None:
     assert got == {
         ("GET", "/crm/products"): ("crm_list_products", "A"),
         ("POST", "/crm/products"): ("", "X"),
+        ("PATCH", "/crm/products/{product_id}"): ("", "X"),
         ("GET", "/crm/prices"): ("crm_list_prices", "A"),
         ("POST", "/crm/prices"): ("crm_add_price", "B"),
         ("PATCH", "/crm/prices/{price_id}"): ("crm_change_price", "B"),

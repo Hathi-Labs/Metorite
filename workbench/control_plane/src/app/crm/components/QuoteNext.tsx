@@ -218,7 +218,12 @@ function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxe
             old={sumText(draft.old.subtotal, draft.old.currency) || NO_PRICE}
             now={sumText(draft.new.subtotal, draft.new.currency) || "Waits for a price"}
           />
-          {draft.old.tax?.total || draft.new.tax?.total ? <Sides label="Total with the GST of today" old={withTax(draft.old)} now={withTax(draft.new)} /> : null}
+          {draft.old.tax?.total || draft.new.tax?.total ? (
+            <>
+              <Sides label="Total with tax" old={withTax(draft.old)} now={withTax(draft.new)} />
+              <p className="text-[11px] text-muted-foreground">Both totals use the GST of today.</p>
+            </>
+          ) : null}
           {rows.some((r) => r.changed.includes("price")) ? (
             <p className="text-[11px] text-muted-foreground">An old price stays marked as old in the new quote. The customer does not see the mark.</p>
           ) : null}
