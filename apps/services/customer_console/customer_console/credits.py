@@ -915,22 +915,16 @@ def sandbox_hold_credits(card: TierRate, budget_s: int) -> Decimal:
 
 # ── The warning before zero (task 7139) ─────────────────────────────────────
 
-#: A balance under this is low. It is one tenth of the free starter credits.
-LOW_BALANCE_CREDITS = Decimal(500)
-
-#: A balance that lasts fewer days than this is low, however large it is.
-LOW_BALANCE_DAYS = 3
-
-#: The days of use that the rate comes from.
-NOTICE_BURN_DAYS = 7
+#: A company is low when 80% is used (Ishaan, 2026-12-29).
+LOW_SHARE_LEFT = Decimal("0.2")
 
 
-def credit_notice(balance: Decimal, recent_burn: Decimal) -> str | None:
+def credit_notice(balance: Decimal, topped_up_to: Decimal) -> str | None:
     """``out``, ``low`` or None. The ONE rule for the customer and for staff.
 
-    *recent_burn* is the credits billed in the last :data:`NOTICE_BURN_DAYS`.
+    *topped_up_to* is the balance just after the last time that credits were
+    added. A one-time grant has no month, so the 80% is of that number.
     """
     if balance <= 0:
         return "out"
-    needed = recent_burn / NOTICE_BURN_DAYS * LOW_BALANCE_DAYS
-    return "low" if balance < max(LOW_BALANCE_CREDITS, needed) else None
+    return "low" if balance <= topped_up_to * LOW_SHARE_LEFT else None

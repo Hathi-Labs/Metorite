@@ -362,6 +362,12 @@ async def test_3_a_row_of_the_organization_is_shared(live) -> None:
                            ("type", "create", False), ("tag", "delete", False),
                            ("policy", "create", False), ("guidance", "create", False)]
     assert all(r.project_id is None and "project" not in r.labels for r in rows)
+    seq = _last(live)
+    _id(live, "INSERT INTO pm_agent_policies (organization_id, scope_kind, scope_ref, key, value,"
+              " written_by) VALUES (CAST(:o AS uuid), 'lane', 'forge', 'log5_lane', '1', 'x')"
+              " RETURNING id")
+    [lane] = _rows(live, seq)
+    assert (lane.after["scope_kind"], lane.after["scope_ref"]) == ("lane", "forge")
 
 
 async def test_4_the_row_of_a_private_project_is_private(live, member_db) -> None:

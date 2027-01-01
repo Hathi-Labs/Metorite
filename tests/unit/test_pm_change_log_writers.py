@@ -209,3 +209,15 @@ def test_4_no_code_goes_round_the_log() -> None:
 ])
 def test_the_scan_sees_each_shape(source, writes, words) -> None:
     assert (_writes("pm_projects", source), _words(source)) == (writes, words)
+
+
+def test_5_each_part_of_the_log_sorts_after_the_part_that_it_replaces() -> None:
+    """Each file puts functions of the file before it again. In another order, the
+    short versions win, and the log loses rows with no error (the verifier of LOG-5
+    measured it). A renumber at a merge can change the order."""
+    def number(name: str) -> int:
+        [found] = (_ROOT / "infra/postgres").glob(f"*_{name}.sql")
+        return int(found.name.split("_")[0])
+
+    order = [number(n) for n in ("pm_change_log", "pm_change_log_tasks", "pm_change_log_parts")]
+    assert order == sorted(order)

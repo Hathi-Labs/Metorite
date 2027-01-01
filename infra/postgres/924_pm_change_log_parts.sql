@@ -1,5 +1,5 @@
 -- ============================================================================
--- 922_pm_change_log_parts.sql -- WS-39 LOG-5, task 7217
+-- 924_pm_change_log_parts.sql -- WS-39 LOG-5, task 7217
 --
 -- project-docs/specs/project_management_app.md §3.8a.5 to §3.8a.7 (D288).
 -- pm_change_log (915) now also holds each change of a status, a type, a custom
@@ -7,7 +7,7 @@
 -- 2026-12-31 (task 7217) it also holds the pins of a project (pm_project_authorities), the
 -- answer stand-ins, and the policies and the written rules for agents.
 --
--- 1. pm_change_log_project_parts and pm_change_log_task_parts (919) again. The
+-- 1. pm_change_log_project_parts and pm_change_log_task_parts (923) again. The
 --    `delete` row of a project also carries its fields, tags, repeat rules, pins,
 --    policies and rules. The row of a task also carries its repeat rule and its epic
 --    contract.

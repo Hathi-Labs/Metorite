@@ -25,14 +25,14 @@ r8 = pytest.mark.skipif(
 OP = {"Authorization": "Bearer test-operator-token"}
 
 
-@pytest.mark.parametrize(("balance", "burn", "word"), [
-    ("-1", "0", "out"), ("0", "0", "out"), ("0.01", "0", "low"),
-    ("499.99", "0", "low"), ("500", "0", None),
-    # 7,000 in 7 days is 1,000 a day, so 2,999 lasts less than 3 days.
-    ("2999", "7000", "low"), ("3000", "7000", None),
+@pytest.mark.parametrize(("balance", "topped_up_to", "word"), [
+    ("-1", "5000", "out"), ("0", "5000", "out"), ("0.01", "5000", "low"),
+    # 80% of 5,000 is used at 1,000 left.
+    ("1000", "5000", "low"), ("1000.01", "5000", None),
+    ("20", "100", "low"), ("21", "100", None), ("5", "0", None),
 ])
-def test_the_rule(balance, burn, word):
-    assert credit_notice(Decimal(balance), Decimal(burn)) == word
+def test_the_rule(balance, topped_up_to, word):
+    assert credit_notice(Decimal(balance), Decimal(topped_up_to)) == word
 
 
 @pytest.fixture
@@ -91,19 +91,26 @@ def test_with_the_limit_on_both_sides_read_the_same_word(client, monkeypatch):
         return body["creditNotice"], _row(client, slug)["credit_notice"]
 
     assert words() == (None, None)
-    with client.eng.begin() as conn:  # 2,800 left after 1,200: 5.4 days, not low
-        store.record_usage(conn, org_id=org_id, request_id="a", billed_credits=Decimal(1200))
+    with client.eng.begin() as conn:  # 801 of 4,000 left
+        store.record_usage(conn, org_id=org_id, request_id="a", billed_credits=Decimal(3199))
     assert words() == (None, None)
-    with client.eng.begin() as conn:  # 1,000 left at 428 a day
-        store.record_usage(conn, org_id=org_id, request_id="b", billed_credits=Decimal(1800))
+    with client.eng.begin() as conn:  # 800 of 4,000 left, so 80% is used
+        store.record_usage(conn, org_id=org_id, request_id="b", billed_credits=Decimal(1))
     assert words() == ("low", "low")
     with client.eng.begin() as conn:  # a call reserves all of it, for a moment
-        store.place_hold(conn, org_id=org_id, request_id="h", credits=Decimal(1000))
+        store.place_hold(conn, org_id=org_id, request_id="h", credits=Decimal(800))
     assert words() == ("low", "low")
     with client.eng.begin() as conn:
         store.release_hold(conn, org_id=org_id, request_id="h")
-        store.record_usage(conn, org_id=org_id, request_id="c", billed_credits=Decimal(1000))
+        store.record_usage(conn, org_id=org_id, request_id="c", billed_credits=Decimal(850))
     assert words() == ("out", "out")
+    # A top-up of 1,000 pays the 50 back. The next 80% is of the 950.
+    with client.eng.begin() as conn:
+        store.add_credit(conn, org_id=org_id, delta=Decimal(1000), reason="manual", ref="t")
+    assert words() == (None, None)
+    with client.eng.begin() as conn:
+        store.record_usage(conn, org_id=org_id, request_id="d", billed_credits=Decimal(760))
+    assert words() == ("low", "low")
 
 
 @r8

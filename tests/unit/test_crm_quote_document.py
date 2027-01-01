@@ -1,0 +1,309 @@
+"""The page of a quote (CRX 10g-3, task 7296). Hermetic: no database.
+
+Spec: ``project-docs/specs/crm_complete.md`` §16 10g. Code: ``quote_document.py`` and the
+format ``quote`` of ``gateway/pdf_render.py``. The route is ``test_crm_quote_pdf_r8.py``.
+
+What this proves: each page says DRAFT and has its number, each page with lines has their head, no
+text meets another one or leaves the page, the letters of Devanagari, Tamil and Arabic
+join, no markup of a member works, and the format ``record`` draws as before.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+import pytest
+from gateway import pdf_render
+from gateway.document_details import empty_doc
+from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
+from gateway.routes.crm import quote_document
+
+HINDI = "क्षत्रिय प्रिंटर की स्थापना"
+TAMIL = "அச்சுப்பொறி நிறுவல்"
+ARABIC = "تركيب الطابعة"
+SCRIPTS = {"hindi": HINDI, "tamil": TAMIL, "arabic": ARABIC}
+_MONEY = Path(__file__).resolve().parents[1] / "fixtures" / "crm_quote_money_cases.json"
+BLANK = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
+
+
+def _item(name: str = "Printer", **more: Any) -> dict[str, Any]:
+    return {"kind": "item", "name": name, "hsn_sac": "8485", "unit": "NOS", "qty": "3",
+            "price": "1250.50", "discount_bp": 750, "amount": "3470.14", **more}
+
+
+def _note(text: str, kind: str = "note") -> dict[str, Any]:
+    return {"kind": kind, "text": text}
+
+
+def _quote(*lines: Any, **more: Any) -> dict[str, Any]:
+    return {"version": 2, "currency": "INR", "quote_date": "2027-03-10",
+            "valid_until": "2027-04-09", "subtotal": "103592531.25", "bill_to": BLANK,
+            "ship_to": BLANK, "lines": list(lines) or [_item()], **more}
+
+
+def _details(**company: str) -> dict[str, Any]:
+    doc = empty_doc()
+    doc["company"].update(legal_name="Kite Private Limited", registered_address="1 Mill Road\nPune",
+                          gstin="27AAPFU0939F1ZV", **company)
+    doc["payment"].update(bank_name="Kite Bank", account_number="0011223344",
+                          payment_terms="Half now.\nHalf later.")
+    doc["defaults"].update(warranty="One year.", delivery_terms="Ex works.")
+    return doc
+
+
+def _pdf(quote: Any, details: Any = None, logo: bytes | None = None) -> pymupdf.Document:
+    layout = quote_document.quote_layout(quote, details or _details(), logo)
+    return pymupdf.open("pdf", document_to_pdf(quote_source(layout)))
+
+
+def _words(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, str]]:
+    """Each word of *page* but the DRAFT marks."""
+    return [(pymupdf.Rect(w[:4]), w[4]) for w in page.get_text("words") if w[4] != "DRAFT"]
+
+
+def _is_clean(doc: pymupdf.Document) -> None:
+    """Each word is inside the margins, and no two words meet."""
+    for page in doc:
+        words = _words(page)
+        for box, word in words:
+            assert box.x0 >= 41 and box.x1 <= page.rect.width - 41, (page.number, word, box)
+            assert box.y0 >= 10 and box.y1 <= page.rect.height - 20, (page.number, word, box)
+        words.sort(key=lambda w: w[0].y0)
+        for n, (a, one) in enumerate(words):
+            for b, two in words[n + 1:]:
+                if b.y0 > a.y1:
+                    break
+                wide = min(a.x1, b.x1) - max(a.x0, b.x0)
+                high = min(a.y1, b.y1) - max(a.y0, b.y0)
+                assert wide < 1.5 or high < 0.5 * min(a.height, b.height), (
+                    page.number, one, two, a, b)
+
+
+# ── The words of the page ───────────────────────────────────────────────────
+
+
+def test_a_page_has_each_part_of_a_quote() -> None:
+    buyer = {"name": "Asha Traders", "address": "12 Mill Road\nCamp", "state_code": "MH",
+             "pin": "411001", "gstin": "29AAGCB7383J1Z4"}
+    doc = _pdf(_quote(_note("Machines", "section"), _item(), _note("Ships in two boxes."),
+                      bill_to=buyer, ship_to={**buyer, "address": "7 Yard"}),
+               _details(phone="020 5550", website="kite.example"))
+    text = doc[0].get_text()
+    for word in ("Quotation", "Kite Private Limited", "1 Mill Road", "GSTIN 27AAPFU0939F1ZV",
+                 "Phone 020 5550", "kite.example", "10 Mar 2027", "Valid until", "9 Apr 2027",
+                 "Invoice address", "Delivery address", "Asha Traders", "12 Mill Road", "7 Yard",
+                 "Maharashtra 411001", "GSTIN 29AAGCB7383J1Z4", "Machines", "Printer", "8485",
+                 "NOS", "1,250.50", "7.5%", "3,470.14", "Ships in two boxes.", "Subtotal (INR)",
+                 "10,35,92,531.25", "Tax as applicable", "Payment terms", "Half later.",
+                 "Delivery terms", "Warranty", "Account number: 0011223344", "Page 1 of 1"):
+        assert word in text, word
+    assert "UPI" not in text and "IFSC" not in text, "an empty detail prints no label"
+    _is_clean(doc)
+
+
+@pytest.mark.parametrize(("amount", "said"), [
+    ("0.01", "0.01"), ("999.00", "999.00"), ("1000.00", "1,000.00"),
+    ("99999999999.90", "99,99,99,99,999.90"), ("100000.5", "1,00,000.5"),
+    ("2.335", "2.335"), ("12", "12"),
+])
+def test_the_commas_change_no_digit(amount: str, said: str) -> None:
+    assert quote_document._grouped(amount) == said
+    assert said.replace(",", "") == amount
+
+
+def test_an_amount_has_the_figures_of_the_screen() -> None:
+    """``lib/quoteMoney.test.ts`` reads the same file. Mutation: groups of three."""
+    held = json.loads(_MONEY.read_text(encoding="utf-8"))
+    for currency in held["currencies"]:
+        for amount, figures in held["cases"]:
+            layout = quote_document.quote_layout(
+                _quote(_item(price=amount, amount=amount), currency=currency, subtotal=amount),
+                _details(), None)
+            line = layout["lines"][0]
+            assert [line["price"], line["amount"], layout["totals"][0]["value"]] == [figures] * 3
+
+
+def test_a_discount_keeps_its_digits() -> None:
+    assert [quote_document._percent(n) for n in (0, 1, 50, 750, 1000, 1005, 10000)] == [
+        "-", "0.01%", "0.5%", "7.5%", "10%", "10.05%", "100%"]
+
+
+def test_the_layout_never_reads_the_tax_rate_of_a_product() -> None:
+    layout = quote_document.quote_layout(_quote(_item(gst_rate="18")), _details(), None)
+    assert "18" not in json.dumps(layout)
+    assert layout["totals"][-1] == {"label": "Tax as applicable", "value": ""}
+
+
+# ── The place of each text ──────────────────────────────────────────────────
+
+
+def test_each_page_has_the_mark_the_head_and_its_number() -> None:
+    """Mutations: the mark on page 1 only; a head that does not come back."""
+    doc = _pdf(_quote(*[_item(f"Part {n}") for n in range(90)], _note("End")))
+    assert doc.page_count >= 3
+    for n, page in enumerate(doc, start=1):
+        text = page.get_text()
+        assert text.count("DRAFT") == 2 and f"Page {n} of {doc.page_count}" in text
+        if "Part " in text:
+            assert "HSN/SAC" in text and "Amount (INR)" in text
+    said = "".join(p.get_text() for p in doc)
+    assert [f"Part {n}\n" in said for n in range(90)] == [True] * 90
+    _is_clean(doc)
+
+
+def test_each_number_ends_at_the_right_of_its_column() -> None:
+    lines = [_item(qty="1", price="5.00", discount_bp=0, amount="5.00"),
+             _item(qty="999999999.999", price="100.00", amount="99999999999.90"),
+             _item(qty="12.5", price="999999999999.99", amount="999999999999.99")]
+    doc = _pdf(_quote(*lines))
+    ends: dict[str, set[int]] = {}
+    for box, word in _words(doc[0]):
+        for column, values in (("qty", {"1", "99,99,99,999.999", "12.5"}),
+                               ("price", {"100.00"}),
+                               ("amount", {"99,99,99,99,999.90"})):
+            if word in values and box.x0 > 200 and box.y0 < 700:
+                ends.setdefault(column, set()).add(round(box.x1))
+    assert len(ends["qty"]) == 1 and len(ends["amount"]) == 1
+    assert max(ends["qty"]) < max(ends["price"]) < max(ends["amount"]) == 553
+    _is_clean(doc)
+
+
+def test_a_section_never_ends_a_page() -> None:
+    """Mutation: a section with no room for the line under it."""
+    for before in range(12, 24):
+        doc = _pdf(_quote(*[_item() for _ in range(before)], _note("Parts", "section"),
+                          _item("Under it")))
+        page = next(p for p in doc if "Parts" in p.get_text())
+        assert "Under it" in page.get_text(), before
+
+
+@pytest.mark.parametrize("text", ["Long name of a machine ", "W", *SCRIPTS.values()])
+def test_a_hundred_of_the_longest_lines_fit_and_nothing_meets(text: str) -> None:
+    """A name of 2,000 characters, a note of 1,000, and a name with no space. The limit of
+    the layout is 13 s in the route. Mutation: the wrap that measures the line again."""
+    name, note = (text * 2000)[:2000], ((text + " ") * 1000)[:1000]
+    start = time.process_time()
+    doc = _pdf(_quote(*[_item(name) if n % 2 else _note(note) for n in range(100)]),
+               _details())
+    assert time.process_time() - start < 10
+    assert doc.page_count <= pdf_render.MAX_QUOTE_PAGES
+    if text.isascii():
+        said = "".join(p.get_text() for p in doc).replace("\n", "").replace(" ", "")
+        plain = text.replace(" ", "")
+        assert said.count(plain) >= 50 * (2000 // len(text)) * 0.95
+    for page in list(doc)[:6]:
+        one = pymupdf.open()
+        one.insert_pdf(doc, from_page=page.number, to_page=page.number)
+        _is_clean(one)
+
+
+@pytest.mark.parametrize("before", [12, 16, 19])
+def test_a_text_over_a_page_break_loses_no_word(before: int) -> None:
+    """Mutation: ``at + len(part) + 1`` in ``_QuoteCanvas._written``, which drops a line at
+    each break."""
+    words = [f"w{n:04}" for n in range(660)]
+    doc = _pdf(_quote(*[_item() for _ in range(before)], _note(" ".join(words))))
+    found = Counter(w for page in doc for _, w in _words(page) if w[0] == "w" and w[1:].isdigit())
+    assert sum(any(w in p.get_text() for w in words) for p in doc) >= 2, "it breaks"
+    assert found == Counter(words)
+
+
+def test_a_quote_of_too_many_pages_is_a_refusal() -> None:
+    with pytest.raises(PdfRenderError) as err:
+        _pdf(_quote(*[_note("\n".join("a" * 500)) for _ in range(60)]))
+    assert err.value.status == 413
+
+
+# ── The letters ─────────────────────────────────────────────────────────────
+
+
+def _glyphs(doc: pymupdf.Document) -> bytes:
+    """The ink of the first page, small enough to compare."""
+    return bytes(doc[0].get_pixmap(dpi=100, colorspace=pymupdf.csGRAY).samples)
+
+
+@pytest.mark.parametrize("name", list(SCRIPTS))
+def test_the_letters_of_a_script_join(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The text writer draws each code point alone. The page must not look like that.
+    Mutation: ``plain`` says yes to each text."""
+    quote = _quote(_item(SCRIPTS[name]), _note(SCRIPTS[name]))
+    details = _details(trade_name=SCRIPTS[name])
+    joined = _pdf(quote, details)
+    fonts = {f[3] for f in joined[0].get_fonts()} | {
+        f[3] for f in joined.get_page_fonts(0, full=True)}
+    assert any("Noto" in f for f in fonts), fonts
+    with monkeypatch.context() as alone:
+        alone.setattr(pdf_render._QuoteCanvas, "plain", lambda self, text, bold: True)
+        apart = _pdf(quote, details)
+    assert _glyphs(joined) != _glyphs(apart)
+    _is_clean(joined)
+
+
+def test_no_markup_link_or_image_of_a_member_works() -> None:
+    """In the text writer and in the shaper. Mutation: no escape in the shaper."""
+    bad = ('<a href="https://evil.example">x</a> <img src="file:///etc/passwd"> **b** {{x}} '
+           "<script>alert(1)</script> &lt;b&gt; R&D &amp;")
+    for text in (bad, f"{HINDI} {bad}"):
+        doc = _pdf(_quote(_item(text), _note(text), _note(text, "section"),
+                          bill_to={**BLANK, "name": text, "address": text}),
+                   _details(trade_name=text))
+        said = "".join(p.get_text() for p in doc).replace("\n", "").replace(" ", "")
+        for word in ("<ahref=", "<imgsrc=", "**b**", "{{x}}", "<script>", "&lt;b&gt;", "R&D&amp;"):
+            assert said.count(word) >= 6, (word, said)
+        assert all(not p.get_links() and not p.get_images() for p in doc)
+
+
+def test_the_layout_takes_its_own_shape_only() -> None:
+    good = json.loads(quote_source(quote_document.quote_layout(_quote(), _details(), None)))
+
+    def refused(**more: Any) -> int:
+        with pytest.raises(PdfRenderError) as err:
+            document_to_pdf(json.dumps({**good, **more}))
+        return err.value.status
+
+    assert refused(image="file:///etc/passwd") == 422
+    assert refused(lines=[{"kind": "item", "name": "x"}]) == 422
+    assert refused(lines=[{"kind": "total", "text": "x"}]) == 422
+    assert refused(lines=[_note("x")] * 101) == 413
+    assert refused(seller={"name": "x", "text": "y", "logo": "z"}) == 422
+    assert refused(logo="not base64") == 422
+    assert refused(totals=None) == 422
+
+
+# ── The record, and the name of the file ────────────────────────────────────
+
+
+def test_the_format_record_draws_as_before() -> None:
+    """The words of a record of four pages, and the place of each. Taken from the code before 10g-3."""
+    pdf = document_to_pdf(record_source({
+        "title": "Invoice INV-0042", "logo": None,
+        "fields": [{"label": "Customer", "value": "Acme Works " * 30}],
+        "columns": ["Item", "Qty", "Amount"],
+        "rows": [[f"Bracket {n}", "4", "120.00"] for n in range(120)]}))
+    with pymupdf.open("pdf", pdf) as doc:
+        words = [[(round(v, 1) if isinstance(v, float) else v) for v in w[:5]]
+                 for page in doc for w in page.get_text("words")]
+        assert doc.page_count == RECORD_PAGES
+    assert hashlib.sha256(json.dumps(words).encode()).hexdigest() == RECORD_WORDS
+
+
+RECORD_PAGES = 4
+RECORD_WORDS = "c32556913ee92bf2e902936dc1e8aa4d36cff67c656774e95734ffbf659addc2"
+
+
+@pytest.mark.parametrize(("buyer", "deal", "said"), [
+    ("Asha Traders", "Deal", "Quote Asha Traders version 2 DRAFT.pdf"),
+    ("", "Mill: 3 printers?", "Quote Mill 3 printers version 2 DRAFT.pdf"),
+    ("", None, "Quote version 2 DRAFT.pdf"),
+    ("x" * 400, None, f"Quote {'x' * 60} version 2 DRAFT.pdf"),
+    ("a.b\u202epdf.exe", None, "Quote a.bpdf.exe version 2 DRAFT.pdf"),
+])
+def test_the_name_of_the_file(buyer: str, deal: str | None, said: str) -> None:
+    quote = _quote(bill_to={**BLANK, "name": buyer})
+    assert quote_document.file_name(quote, deal) == said
