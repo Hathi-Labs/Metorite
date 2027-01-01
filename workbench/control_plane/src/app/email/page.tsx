@@ -1654,6 +1654,7 @@ export default function EmailPage() {
         unsavedEdit={composeDefaults?.unsavedEdit}
         aiFilled={composeDefaults?.aiFilled}
         handOver={composeDefaults?.handOver}
+        storedFiles={composeDefaults?.storedFiles}
         quote={composeDefaults?.quote}
         replyToMessageId={composeDefaults?.replyToMessageId}
         messageId={composeDefaults?.messageId}

@@ -14,7 +14,7 @@ import {
 } from "./searchFilters";
 import { QUICK_ACTIONS, MOCK_ACCOUNTS, MOCK_EMAILS, MOCK_FOLDERS } from "./mockData";
 import { splitTrailingQuote } from "./quoting";
-import type { DraftHandOver } from "./draftAutosave";
+import type { DraftHandOver, StoredFiles } from "./draftAutosave";
 import { disconnectFailureText, type DisconnectOutcome, type ProviderAvailability } from "./connect";
 import { nextDefaultAfter } from "./mailboxSettings";
 import { isHtmlUnavailable } from "./draftSave";
@@ -573,6 +573,8 @@ interface EmailState {
      *  promise settles after the drain of the reply, so the composer opens
      *  at once (EM-G3c-3 item 6). */
     handOver?: Promise<DraftHandOver>;
+    /** The files that the draft of the pop-out holds (task 7413). */
+    storedFiles?: StoredFiles;
     quote?: string;
     replyToMessageId?: string;
     // The LOCAL message id being replied to, so the popped-out composer's
@@ -676,7 +678,7 @@ interface EmailState {
   setSearchFilters: (filters: SearchFilter[]) => void;
   /** Drop the text AND the pills, returning to the plain folder list. */
   clearSearch: () => void;
-  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; kind?: MailKind; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
+  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; kind?: MailKind; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; storedFiles?: StoredFiles; quote?: string; replyToMessageId?: string; messageId?: string; attachments?: api.SendAttachment[]; artifacts?: api.ArtifactAttachmentRef[]; sendError?: string }) => void;
   closeCompose: () => void;
   hydrateEmail: (email: Email) => void;
   /** "Captured to Tasks" toast state (email → My Tasks inbox). */

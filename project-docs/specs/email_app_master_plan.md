@@ -12270,6 +12270,36 @@ found a P0 or a P1. This round closes the four items below.
 - **Fences:** `tests/unit/test_email_18mb_mail.py`, `draftAutosave.test.ts` (`email-pick-limit` and
   `email-autosave-no-files`) and `postTimeout.test.ts`.
 
+**As built, task 7413: each composer keeps a record of the files of a draft.**
+It extends the record of task 4965. `draftAutosave.ts` holds each rule, and the three composers call it.
+
+- **The record.** Each composer calls `filesTried` before it awaits the save of a send. It calls
+  `filesSaved` after a good answer, and `filesAfterFailure` after a failure.
+- **The life of a record.** `draftAutosave.ts` keeps one entry for each draft in the memory of the
+  page. The key is the mailbox and the draft. An entry holds file keys only, with no file content and
+  no mail text. Each composer calls `withUnsure` before the save of a send.
+- **The end of an entry.** A good save, a delete of the draft, or a send ends it. `onAccountLeave` ends
+  all entries when the page leaves its account.
+- **The send.** `filesForSave` gives the plan. ComposePanel and EmailDetail can write a new draft, and
+  they delete the old one after the send. The DraftCard keeps its one draft.
+- **The stop that asks for the file again** (`DRAFT_HOLDS_REMOVED_FILE`). It comes when the plan is
+  `refuse`, or when the DraftCard has a plan that is not `no`. `api.sendDraft` asks the record too.
+- **The stop before a replace** (`DRAFT_MAY_HOLD_FILES`). A Send stops once for each continued draft
+  that gives way, and the next Send goes (`replaceNeedsWord`). A press in the 1.5 seconds after a stop
+  stops again (`STOP_READ_MS`). The check runs at the press, and again after the send waited for a
+  running save. When the composer is not on screen after that wait, the page shows the words.
+- **A change of From.** A continued draft stays until the mail went out, or until a Discard
+  (`takeStale`). When the member closes the composer first, each mailbox keeps its draft.
+- **The line about stored files.** The DraftCard, the inline reply and the full composer show it above
+  Send, with the names that the page holds (`DraftFilesNote`, `storedFilesToTell`). It is no stop. An
+  IMAP mailbox shows no line.
+- **A refusal that wrote nothing.** After a 422, and after a 413 of Gmail, the record of before comes
+  back (`nothingLanded`).
+- **The pop-out.** The full composer gets the files of the reply and their record. When the plan is
+  `refuse`, the reply stays open and says why.
+- **Further cases:** task 7464.
+- **Fences:** `draftFilesOnce.test.ts`.
+
 **As built, EM-G3c-2 (2026-10-05, branch `email-g3c2-composer`).** The build follows items 10 to
 14. It changes the UI only: no gateway file, no migration, no flag and no SQL text. The build found
 each anchor again in the code, a few lines below the lines of the audit.
