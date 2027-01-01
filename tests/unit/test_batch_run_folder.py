@@ -140,7 +140,7 @@ def test_a_workflow_step_keeps_the_folder_of_the_organization(batch, monkeypatch
 def test_a_workflow_that_a_chat_started_is_a_delegation_of_the_chat(
     batch, monkeypatch, member,  # noqa: F811
 ) -> None:
-    """The task of the run copies the context of the chat, so the step works for the
+    """Before the first pause, the run copies the context of the chat. So the step works for the
     member of the chat, and keeps ``no_egress``. Mutation: clear the context of the chat
     in the step, or key the folder by the payer -> red."""
     from acb_skills.egress import NO_EGRESS_KEY
@@ -258,7 +258,7 @@ CALLERS = {
     "apps/services/gateway/gateway/routes/projects/agent_dispatch.py": "the assigner",
     "apps/services/gateway/gateway/routes/team_chats/tag_run.py": "delegated: `worker` is shared",
     "apps/services/gateway/gateway/routes/whatsapp_channel/bot_run.py": "the linked member",
-    "apps/services/gateway/gateway/routes/workflows/service.py": "organization, or delegated by a chat",
+    "apps/services/gateway/gateway/routes/workflows/service.py": "organization, or the chat until a pause",
     "apps/services/orchestrator/orchestrator/agents.py": "delegated: member of the parent",
     "apps/services/orchestrator/orchestrator/consult.py": "delegated: the named member",
     "packages/acb_skills/acb_skills/agent_tools.py": "delegated: member of the parent",

@@ -5266,7 +5266,9 @@ def _own_instance(
     organization's dir there, by decision. No such run may be silent, so this
     writes one warning. It never refuses, and it never takes the member who
     pays for the run (:func:`_run_member`). A workflow that a chat started has
-    that chat as its parent, so :func:`_delegated_instance` keys it.
+    that chat as its parent until its first pause, so
+    :func:`_delegated_instance` keys those steps. A step after a resume has no
+    parent, and comes here.
     Fence: ``tests/unit/test_batch_run_folder.py``.
     """
     instance = _resolve_agent_instance(agent_config, agent_name, actor)
@@ -7333,7 +7335,8 @@ async def run_agent(
                        holds the read tools of these packs and nothing else.
         folder_member: Task 6895. The member that the SESSION of an API run
                        route proves. It chooses the working dir of a personal
-                       agent when the payload names nobody, and nothing else.
+                       agent when the payload names nobody, and so the blob
+                       key and the repair dir that follow from that dir.
                        It is not the run's member, so it opens no approval and
                        no tool. A delegated run ignores it. Never pass the
                        member who pays for a workflow.

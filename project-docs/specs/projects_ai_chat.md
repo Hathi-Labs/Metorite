@@ -4882,8 +4882,10 @@ run routes pass the session's member as `folder_member`, so the agent works in
 It is not the member of the run. A signed webhook, and a step of a workflow
 that no chat started, belong to the organization, so they keep `o:<org>`. Each
 such run writes the warning `executor.personal_agent_without_member`. A
-workflow that a chat started is a delegation of that chat, so the rule of P2-c
-binds its steps. It also keeps the limits of the chat, such as `no_egress`. Fence:
+workflow that a chat started is a delegation of that chat until its first
+pause, so the rule of P2-c binds those steps. A step after a resume has no
+parent run, so it follows the rule of this paragraph. Files that an API run
+left in `o:<org>` before this change stay there. Fence:
 `tests/unit/test_batch_run_folder.py`. It also lists each batch caller.
 
 **Also closed.** §21.15 recorded that the Copilot sub-agent path mirrored
