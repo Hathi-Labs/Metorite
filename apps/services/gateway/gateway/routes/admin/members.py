@@ -107,6 +107,16 @@ from sqlalchemy import text
 VALID_STATUSES = ("invited", "active", "suspended", "removed")
 
 
+async def _lock_settings_rows(db: Any, email: str) -> None:
+    """Lock the settings rows of every spelling of *email* in ONE order (task 7541).
+
+    It comes before a write that touches more than one of them. A save of the
+    member at that moment then waits, and Postgres stops neither of the two."""
+    from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
+
+    await db.execute(text(_LOCK_SPELLINGS_SQL.replace("{org}", _BOUND_ORG)), {"uid": email})
+
+
 async def forget_member_profile(db: Any, email: str) -> None:
     """Forget the member's assistant profile in the bound org (WS-63 PZ-9).
 
@@ -121,13 +131,8 @@ async def forget_member_profile(db: Any, email: str) -> None:
     It then moves the member's change count, so the executor reads the
     block again. A read before the commit can cache the old block until
     its TTL. The member has no access by then, so no turn of theirs runs.
-
-    The clear changes each spelling of the address, so the ordered lock comes
-    first. A save of the member at that moment then waits (task 7541).
     """
-    from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
-
-    await db.execute(text(_LOCK_SPELLINGS_SQL.replace("{org}", _BOUND_ORG)), {"uid": email})
+    await _lock_settings_rows(db, email)
     await db.execute(
         text(CLEAR_FOR_MEMBER_SQL_TEMPLATE.replace("{org}", _BOUND_ORG)),
         {"email": email},
@@ -1778,6 +1783,8 @@ async def purge_member_rows(
     # Task 7246: the links go in the deletes below. This ends what they outvote,
     # and it takes the lock of a code that a member asks for at the same moment.
     await unlink_whatsapp(db, org_id, addr)
+    # Task 7541: the deletes below take each spelling of the settings row.
+    await _lock_settings_rows(db, addr)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row
