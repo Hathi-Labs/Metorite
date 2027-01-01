@@ -58,3 +58,22 @@ export function shouldIntercept(event: ClickModifiers): boolean {
   if ((event.button ?? 0) !== 0) return false;
   return !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
 }
+
+const PLAIN_TASK_LINK = /^\/projects\?task=([^&#]+)$/;
+
+/**
+ * The task a plain in-app task link opens, or null (task 7023).
+ *
+ * Only `/projects?task=<id>` with nothing after it: a link to one comment or
+ * to another organization carries more, and the page must read all of it. A
+ * full address (`https://…`) is null too, because it opens as an outside link.
+ */
+export function taskOfPlainLink(href: string | null | undefined): string | null {
+  const found = PLAIN_TASK_LINK.exec(href ?? "");
+  if (!found) return null;
+  try {
+    return decodeURIComponent(found[1]) || null;
+  } catch {
+    return null;
+  }
+}

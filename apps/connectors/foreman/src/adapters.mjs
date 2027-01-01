@@ -16,19 +16,20 @@
  *   help      the installed `--help` lists the flag. We did not run it.
  *   untested  we could not confirm it. Treat it as a guess.
  *
- * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,limitReset?:number,question?:string}} Event
+ * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,limitReset?:number,question?:string,tooOld?:import('./needsupdate.mjs').TooOld}} Event
  * @typedef {string|{if?:string,args:string[]}} Item
  * @typedef {{args:Item[],stdin:boolean}} Launch
  * @typedef {{id:string,label:string,programs:string[],versionArgs:string[],
  *   status:null|{args:string[],loggedIn:(out:string,code:number)=>boolean|null},
  *   start:Launch|null,resume:Launch|null,bg?:Launch,newSessionId:boolean,
- *   parse:(line:string)=>Event|null,
+ *   parse:(line:string)=>Event|null,tooOld?:(text:string)=>import('./needsupdate.mjs').TooOld|null,
  *   proof:{start:string,resume:string,parse:string},
  *   source:{url:string,date:string},notes:string,custom?:boolean,allowUnsafe?:boolean,mcp?:boolean,
  *   commandsMode?:string,account?:{folder:(env?:NodeJS.ProcessEnv)=>string,id:(out:string)=>string|null}}} Adapter
  */
 import path from 'node:path';
 import { claudeHome } from './bg.mjs';
+import { readTooOld } from './needsupdate.mjs';
 import { homeDir, readJson } from './store.mjs';
 import { findUnsafeArg, validSessionId } from './safety.mjs';
 
@@ -46,6 +47,23 @@ function fail(msg, ev = {}) {
   const e = { ...ev, error: msg };
   if (LIMIT.test(msg)) e.limit = msg.slice(0, 300);
   return e;
+}
+
+/**
+ * Claude Code says that it is too old (§20.8). Its text goes out before the test of the
+ * limit, because a version such as `2.1.429` is no limit. A real limit beside it wins.
+ * @param {string} text
+ */
+function claudeTooOld(text) {
+  const old = readTooOld(text);
+  return old && !LIMIT.test(old.rest) ? old.mark : null;
+}
+
+/** @param {string} msg @param {Event} ev @returns {Event} */
+function failClaude(msg, ev) {
+  const old = readTooOld(msg);
+  if (!old || LIMIT.test(old.rest)) return fail(msg, ev);
+  return { ...ev, error: msg, ...(old.mark ? { tooOld: old.mark } : {}) };
 }
 
 /**
@@ -83,7 +101,7 @@ function parseClaude(line) {
   }
   if (o.type === 'result') {
     const ev = { done: true, sessionId: o.session_id, text: typeof o.result === 'string' ? o.result : undefined };
-    if (o.is_error) return fail(String(o.result || o.subtype || 'The agent reported an error.'), ev);
+    if (o.is_error) return failClaude(String(o.result || o.subtype || 'The agent reported an error.'), ev);
     return ev;
   }
   return null;
@@ -197,7 +215,7 @@ export const ADAPTERS = [
     status: { args: ['auth', 'status'], loggedIn: (out) => { try { return JSON.parse(out).loggedIn === true; } catch { return null; } } },
     start: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', { if: 'session', args: ['--session-id', '{session}'] }, claudeMcp, model('--model')] },
     resume: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', '--resume', '{session}', claudeMcp, model('--model')] },
-    newSessionId: true, parse: parseClaude, mcp: true, commandsMode: 'auto',
+    newSessionId: true, parse: parseClaude, tooOld: claudeTooOld, mcp: true, commandsMode: 'auto',
     // What identifies the account: the folder of its settings, and a digest from the status command (login.mjs).
     account: { folder: claudeHome, id: claudeAccountId },
     // FORGE-STEER: the start of a session that a person can open. `-p` has no Remote Control.

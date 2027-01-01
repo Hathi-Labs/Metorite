@@ -18,5 +18,20 @@
     "title": "Stop sharing the app «Site visits» with 3 people?",
     "detail": "Only your share goes. Each other way to the app stays.",
     "context": "Approve to take these shares back. Reject to change nothing.\nApp: «Site visits»\nPerson 1: «Ana», «ana@acme.test». Loses the app. Loses the role «clerk». A new share gives the role «clerk» again, because the app gives it to everyone or to a team of this person.\nPerson 2: «Ben», «ben@acme.test». Keeps the app through the team «Sales», at version 2. Your entry for this person in the role list of your share goes. Keeps the role app editor, but this app lets them add, edit or delete no records.\nPerson 3: «sue@acme.test». This account is not active now. Your share goes. Your entry for this person in the role list of your share goes.\nLater: A new share does not bring back an entry in the role list of your share.\nMessage: Metorite sends them no message."
+  },
+  "give_role": {
+    "title": "Give the role «rep» in the app «Site visits» to 2 people?",
+    "detail": "They can do what this role opens, if they have the app and AI Studio.",
+    "context": "Approve to give this role. Reject to change nothing.\nApp: «Site visits»\nVersion: 2\nList: The roles of the people you share this app with\nRole: «rep»\nOpens 1: «site visit»: can see, add and delete, with this role alone only where «done by» is that person. This role alone does not show «cost».\nSensitive fields: The role also shows «home address» in «site visit».\nPerson 1: «Ana», «ana@acme.test». Gets this role. Keeps the role «site lead».\nPerson 2: «Ben», «ben@acme.test». Is a guest. Gets this role. You have not shared the app with this person, so no role here counts until you do.\nMessage: Metorite sends them no message."
+  },
+  "give_role_team": {
+    "title": "Give the role «rep» in the app «Site visits» to 2 teams and everyone who has this app?",
+    "detail": "They can do what this role opens, if they have the app and AI Studio.",
+    "context": "Approve to give this role. Reject to change nothing.\nApp: «Site visits»\nVersion: 2\nList: The roles of the people you share this app with\nRole: «rep»\nOpens 1: «site visit»: can see, add and delete, with this role alone only where «done by» is that person. This role alone does not show «cost».\nOpens 2: «cost line»: can see. Can add and change these records inside «site visit».\nRecords: Some members can still be refused when they change a record, because this app reads the records of another app.\nTeam 1: «Sales», «sales». Gets this role. Each member who has the app here gets the role, also one who joins later. 3 of 5 people get it now.\nTeam 2: «Support», «support». Gets this role. Each member who has the app here gets the role, also one who joins later. 0 of 4 people get it now. You have not shared the app with most of them, and a role counts only after that.\nEveryone: Gets this role. Each person who has the app here gets the role, also one who joins later. 7 of 9 people get it now.\nMessage: Metorite sends them no message."
+  },
+  "take_role": {
+    "title": "Take the role «rep» in the app «Site visits» from 2 people?",
+    "detail": "Only this role goes. The app and each other role stay.",
+    "context": "Approve to take this role away. Reject to change nothing.\nApp: «Site visits»\nVersion: 2\nList: The roles of the people you share this app with\nRole: «rep»\nOpens 1: «site visit»: can see, add and delete, with this role alone only where «done by» is that person. This role alone does not show «cost».\nPerson 1: «Ana», «ana@acme.test». Loses this role. Has no role here then.\nPerson 2: «Cat», «cat@acme.test». Loses this role by name, and keeps it through a team or everyone.\nMessage: Metorite sends them no message."
   }
 }

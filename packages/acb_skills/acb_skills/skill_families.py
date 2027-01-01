@@ -1499,12 +1499,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-people": {
         "label": "AI Studio app sharing",
         "summary": (
-            "List who can use a Studio app of the member, or share or unshare it with people."
+            "List who can use a Studio app of the member, share or unshare it with people, or "
+            "give or take a role in it."
         ),
         "description": (
             "A tool pack: the one tool that reads who can use an app of the member, and shares "
-            "or unshares it with named people of the organization. Each share and each unshare "
-            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "or unshares it with named people of the organization. It also gives or takes a role "
+            "in the app, where roles are open. Each change shows one card first, and no message goes out. A run loads a pack only where tool "
             "packs are on, so until then this switch has no effect."
         ),
         "tools": (

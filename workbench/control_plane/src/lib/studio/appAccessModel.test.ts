@@ -30,6 +30,20 @@ const reach = (over: Partial<Reach>): Reach => ({ name: null, opens: false, reas
 const K = "@kiteandco.example";
 
 describe("what a role opens", () => {
+  // Mutation: drop `within` -> "Cannot add, change or delete" of records that the role writes -> red.
+  it("says that a role writes the lines of a record, and not that it cannot", () => {
+    const raw = JSON.parse(JSON.stringify(real.save.body));
+    const words = (verbs: string[], unread: string[], inside?: unknown) => {
+      raw.can.manager = { visit: { verbs, closed: [], unread, no_new: [], where: null, ...(inside ? { inside } : {}) } };
+      return roleWords("manager", parseRoles(raw)!, LABELS);
+    };
+    const job = { object: "job", verbs: ["create", "update"] };
+    expect(words(["list"], [], job)!.rows[0].words).toBe("Can see. Can add and change these records inside Job.");
+    expect(words(["list"], [])!.rows[0].words).toBe("Can see. Cannot add, change or delete.");
+    expect(words(["list", "create", "update"], [], job)!.rows[0].words).toBe("Can see, add and change.");
+    expect(words(["list"], [], { object: "job", verbs: ["create"] })!.rows[0].words).toBe("Can see. Can add these records inside Job.");
+  });
+
   it("says what a role opens, with labels and never a key", () => {
     expect(say("manager")).toEqual(["Job: Can see, add, change and delete."]);
     expect(say("site_crew")).toEqual([

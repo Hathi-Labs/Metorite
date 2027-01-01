@@ -236,10 +236,11 @@ describe("the pane sends the forward through the route", () => {
     expect(finish).toMatch(
       /const ids = draftsToDiscard\([\s\S]*?\);\s*for \(const id of ids\) void deleteEmail\(id\);/,
     );
-    // While it is in flight, its fields are read-only and no save starts.
-    expect(pane).toContain('const forwarding = sending && replyMode === "forward";');
-    expect(pane.match(/readOnly=\{forwarding\}/g)?.length).toBe(4);
-    expect(pane).toMatch(/if \(replyMode === "forward" && sendingRef\.current\) \{\s*autosave\.cancel\(\);\s*return;/);
+    // While it is in flight, its fields are read-only and no save starts. The
+    // rule holds for a reply too (task 7503).
+    expect(pane.match(/readOnly=\{frozen\}/g)?.length).toBe(4);
+    expect(pane).toMatch(
+      /if \(pressRef\.current\?\.session === replySessionRef\.current\) \{\s*changedRef\.current = true;\s*autosave\.cancel\(\);\s*return;/);
   });
 
   // Review round 1, P2: an unsure answer offers Sent, never a send.
@@ -255,7 +256,7 @@ describe("the pane sends the forward through the route", () => {
   // Review round 1: the full composer drops the files of the email.
   it("Pop out is off while the forward keeps a file", () => {
     expect(pane).toContain('const popOutLosesFiles = replyMode === "forward" && forwardFiles.some((f) => f.checked);');
-    expect(pane).toContain("disabled={popOutLosesFiles || forwarding}");
+    expect(pane).toContain("disabled={popOutLosesFiles || frozen}");
     expect(pane).toContain("setForwardFiles(mode === \"forward\" ? forwardFilesOf(src.attachments) : []);");
   });
 });

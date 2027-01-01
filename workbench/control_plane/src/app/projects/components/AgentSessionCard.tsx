@@ -51,6 +51,7 @@ import {
   machineWord,
   mapEdge,
   sessionLine,
+  sessionWord,
   workLine,
 } from "../lib/agentLenses";
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
@@ -71,11 +72,13 @@ const PILL_SHAPE = "inline-flex items-center gap-1 rounded-full px-1.5 py-px tex
 
 export const STATE_PILL = `${PILL_SHAPE} shrink-0`;
 
-export function StatePill({ state }: { state: LensState }) {
+/** *stopped*: its machine is down (MCAP-6d). The pill then takes the quiet tone of Idle, because the alarm is on the machine. */
+export function StatePill({ state, stopped = false }: { state: LensState; stopped?: boolean }) {
+  const look = stopped ? "idle" : state;
   return (
-    <span data-agent-lens-state={state} className={`${STATE_PILL} ${lensChip(state)}`}>
-      <Icon name={lensIcon(state)} size={11} aria-hidden />
-      {lensWord(state)}
+    <span data-agent-lens-state={stopped ? "stopped" : state} className={`${STATE_PILL} ${lensChip(look)}`}>
+      <Icon name={lensIcon(look)} size={11} aria-hidden />
+      {sessionWord({ state, ...(stopped ? { stopped } : {}) })}
     </span>
   );
 }
@@ -163,7 +166,7 @@ export function sessionSpoken(s: LensSession, nowMs: number): string {
   const subs = downWords(s);
   const paused = s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : "";
   const steer = s.steerNotRead ? ` ${STEER_NOT_READ_TEXT}.` : "";
-  return `${s.name}. ${lensWord(s.state)}.${paused}${steer} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
+  return `${s.name}. ${sessionWord(s)}.${paused}${steer} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
 }
 
 /**
@@ -440,7 +443,7 @@ export function SessionCard({
   /** AMR-20: the host chip opens the card of the machine. */
   onMachine?: () => void;
 }) {
-  const loud = session.state === "you" || session.state === "waiting" || session.state === "failed";
+  const loud = session.stopped || session.state === "you" || session.state === "waiting" || session.state === "failed";
   const age = relativeTime(session.lastAt, nowMs);
   // AMR-6: the foot says the jobs too. The Active view reads them from the job counts of the summary.
   const down = downWords(session) !== "";
@@ -485,7 +488,7 @@ export function SessionCard({
           <>
             <span className="flex min-w-0 items-center gap-1.5">
               {loud ? (
-                <StatePill state={session.state} />
+                <StatePill state={session.state} stopped={session.stopped} />
               ) : (
                 <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
               )}
