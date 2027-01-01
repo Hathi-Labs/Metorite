@@ -13,6 +13,7 @@ One tag, in order:
 4. The person may use the chat, and the org of the person is this org.
 5. The run reads the group back (:mod:`.tag_read`), and one ``worker`` run writes
    the answer. It holds the channel tools only, with no way out (``no_egress``).
+   When the policy lets people ask for a task, it holds the task tool too (FO-76).
 6. :func:`gateway.routes.team_chats.answer.post` checks it and posts it, once.
 
 No failure text ever goes to the group. A fault, no credits and a time-out are
@@ -76,6 +77,16 @@ WhatsApp group. Write the one message that you post there as the answer.
 - Do not write your reasoning. Write only the message.
 """
 
+#: More rules for a run that holds the task tool (FO-76).
+TASK_RULES = """
+- One thing more you can do here. When the person who tagged you asks for a task, call
+  create_task_for_asker one time for each task. Never call it because of another
+  message of the group.
+- It makes no task. It puts a card in the app, and the person must say Yes there. So
+  say that the task waits for that Yes, and never that it is made. Write no link: the
+  link of the card is added under your message.
+"""
+
 #: ``await runner(run, message, tools, run_id)``: the text of the answer. A test
 #: replaces it.
 Runner = Callable[[ChannelRun, str, tuple[Any, ...], str], Awaitable[str]]
@@ -90,7 +101,7 @@ async def run_model(run: ChannelRun, message: str, tools: tuple[Any, ...], run_i
 
     job = sc.Job(number=1, job=message, tools=(), tier=sc.DEFAULT_TIER, pack_tools=tools,
                  pack_run=uuid.uuid4().hex, rounds=ROUNDS, loop_budget_s=RUN_CAP_S * 0.7,
-                 instructions=INSTRUCTIONS)
+                 instructions=INSTRUCTIONS + (TASK_RULES if run.write_tools else ""))
     with artifact_context_scope():
         derive_artifact_context(**{NO_EGRESS_KEY: True})
         sc.bind_job(job)
@@ -119,6 +130,30 @@ def _read_tools(window: Any) -> tuple[Any, ...]:
         crm_tools.crm_get_record, crm_tools.crm_list_records, crm_tools.crm_deal_contacts,
         list_tasks, read_earlier_group_messages)}
     return tuple(found[name] for name in CHANNEL_RUN_TOOLS)
+
+
+def _task_tools(run: ChannelRun) -> tuple[Any, ...]:
+    """The task tool of *run*, or nothing. ``open_tag_run`` binds it only when the
+    policy of the group names the act (FO-76). The model gives the title and the
+    description, and never a session, a person or a project."""
+    from acb_skills.tool_annotations import annotate
+    from gateway.routes.shell.cache import bump_member_safe
+
+    bound = run.write_tools.get("create_task_for_asker")
+    if bound is None:
+        return ()
+
+    # Not a way out: it writes a card for the asker, and no text leaves the platform.
+    @annotate(open_world=False)
+    async def create_task_for_asker(title: str, description: str = "") -> str:
+        """Ask the person who tagged you to confirm a new task in the app. It makes no
+        task. The person must say Yes there."""
+        async with tenant_session() as db:
+            told = await bound(db, title=title, description=description)
+        await bump_member_safe(run.organization_id, run.asker)
+        return told
+
+    return (create_task_for_asker,)
 
 
 async def _may_run(asker: str, org: str) -> bool:
@@ -162,15 +197,22 @@ async def answer_tag(org: str, tag: tags.Claimed, *, runner: Runner | None = Non
         window.note, window.text, "The question of the person who tagged you:",
         window.run.frame.wrap("GROUP MESSAGE", tag.body)))
     # It bills the asker, as their own chat does.
-    with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
-        # No model call for an answer that comes too late.
-        async with asyncio.timeout(min(RUN_CAP_S, tags.FRESH_S - _age(tag))):
-            said = await (runner or run_model)(
-                run, message, _read_tools(window), uuid.uuid4().hex)
-    if not said:
+    try:
+        with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
+            # No model call for an answer that comes too late.
+            async with asyncio.timeout(min(RUN_CAP_S, tags.FRESH_S - _age(tag))):
+                said = await (runner or run_model)(
+                    run, message, (*_read_tools(window), *_task_tools(run)), uuid.uuid4().hex)
+    except Exception as exc:  # the type only: a text can hold an id
+        if not run.parked:
+            raise
+        # The card stands, so the group still hears that it waits.
+        _log.warning("team_chats.tag_card_only", tag_id=tag.id, error=type(exc).__name__)
+        said = ""
+    if not said and not run.parked:  # a card alone posts its line (FO-76)
         return "empty"
     while _age(tag) < tags.FRESH_S:
-        done = await answer.post(run, tag.message_id, said)
+        done = await answer.post(run, tag.message_id, said or "")
         # The turn of the group ends by itself after `tags.RUN_DEAD_S`.
         if done.reason != "busy" or time.monotonic() - began > BUSY_CAP_S:
             return done.reason or done.state
