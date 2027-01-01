@@ -142,6 +142,15 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_MACHINE_STATE_ORGS` says which machine is down, resting or not in use
+(`agent_coordination.md` §3.12.19, MCAP-6a). For a listed org, the map read
+gets `machines` and `GET /agent-machines` gets `states`. A person there may set
+a machine to "Not in use". `*` lists every org, and the default is empty. Empty
+means that both reads are as before. The machines routes still need
+`AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
 (`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
 lead and an owner or admin may post a steer or a pause through

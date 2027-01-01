@@ -3287,7 +3287,10 @@ yourself. No registry agent exists to hand a task to.
 - agent_registry_office reads the office roster, the AI cost, the recent activity or the
   avatars. agent_registry_runs reads the run history.
 - agent_registry_machines reads the agent machines, and the room of each for more agents
-  with the limit that binds. It starts nothing.
+  with the limit that binds. Its states say which machines are down. It starts nothing.
+  These are the computers of the AI agents, never a machine of the factory or the shop.
+- agent_registry_set_machine_in_use sets one machine to "Not in use", or takes it back.
+  It always shows one card first.
 - agent_registry_set_avatar gives one agent a character of the avatar library. Each member
   of the organization sees the change.
 - agent_registry_set_skills turns skill families of one agent off or back on.
@@ -3330,6 +3333,7 @@ _AGENT_REGISTRY_WORDS = (
     "pending commit", "agent office", "office view", "agent roster", "ai cost",
     "llm cost", "agent runs", "agent run history", "avatar of the agent", "agent avatar",
     "agent activity", "agent config.json", "agent machines", "room for more agents",
+    "agent machine", "machines are down", "machine is down",
 )
 
 #: The answer to a hand-off to the owner of the ``agent-registry`` pack. It is

@@ -16,6 +16,7 @@
  * Collapsed is the default, and the view keeps the open sessions in local state.
  */
 import { agentStateChip, agentStateVisual } from "@/lib/statusAccent";
+import { type MachineState, parseMachineStates } from "./machineStateRows";
 import { relativeTime } from "@/lib/taskCard";
 
 import {
@@ -316,6 +317,12 @@ export interface AgentMap {
    * `WAIT_SHARE_ORGS` holds the org and the floor is met. Absent or null: no fact.
    */
   waitShare?: MapWaitShare | null;
+  /**
+   * MCAP-6 (task 7131): the machines of the listed sessions, and each machine
+   * that went down with work that the viewer sees here. Absent while
+   * `AGENT_MACHINE_STATE_ORGS` leaves the organization out.
+   */
+  machines?: MachineState[];
 }
 
 /** AMR-16. The window of the wait share, as `agent_summary.WAIT_SHARE_WINDOW` names it. */
@@ -878,6 +885,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     if (from && to) lines.push(kind ? { from, to, kind } : { from, to });
   }
 
+  const machines = parseMachineStates(body.machines);
   const people: MapPerson[] = [];
   const counts = new Map<string, number>();
   for (const s of sessions) counts.set(s.person, (counts.get(s.person) ?? 0) + 1);
@@ -901,6 +909,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       : {}),
     ...("advice" in body ? { advice: adviceOf(body.advice) } : {}),
     ...("wait_share" in body ? { waitShare: waitShareOf(body.wait_share) } : {}),
+    ...(machines ? { machines } : {}),
   };
 }
 
@@ -1003,6 +1012,9 @@ export const CHILD_TOGGLE_H = 32;
 export const MACHINE_LIMIT_H = 36;
 /** LIMIT-1c. A badge with a reset time wraps to a second line on the narrow node card. */
 export const MACHINE_RESET_H = 16;
+
+/** MCAP-6b. A machine node grows by this for "Down since 11:30. 13 agents stopped.", on two lines. */
+export const MACHINE_DOWN_H = 36;
 
 /** LIMIT-1c. The height that the limits of a machine add to its node. */
 export function machineLimitsHeight(limits: readonly MachineLimit[]): number {
