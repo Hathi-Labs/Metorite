@@ -265,9 +265,12 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
       }
       // The first try can be in, with its answer lost.
       if (unsure && target !== (left.parent_task_id ?? null) && (now.parent_task_id ?? null) === target) {
-        const title = `“${plan.task.title}” is ${plan.to ? `in “${plan.to.title}”` : "with no milestone"} `
-          + "already. This step has no more Undo.";
-        return { moved: true, message: { variant: "success", title }, undo: null };
+        const at = `“${plan.task.title}” is ${plan.to ? `in “${plan.to.title}”` : "with no milestone"} already`;
+        // The other field is written after the milestone, so it can be missing.
+        const whole = holdsValues(now, plan.patch ?? {});
+        const rest = "status_id" in (plan.patch ?? {}) ? "status" : "other change";
+        const title = `${at}${whole ? "" : `, but the ${rest} was not done again`}. This step has no more Undo.`;
+        return { moved: true, message: { variant: whole ? "success" : "error", title }, undo: null };
       }
       // A later step of our own can have written since: its version is ours.
       const version = now.updated_at ?? null;

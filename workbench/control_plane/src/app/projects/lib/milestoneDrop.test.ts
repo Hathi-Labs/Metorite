@@ -487,19 +487,21 @@ describe("a network fault does not use up the Undo", () => {
     await expect(second?.redo?.()).resolves.toMatchObject({ moved: false, undo: null });
   });
 
-  it("says that a Redo is in already when its first answer was lost", async () => {
-    const { io, result } = await dropped();
+  it.each([
+    [null, "success", "“Paint” is in “Handover” already. This step has no more Undo."],
+    [
+      { status_id: "s1" }, "error",
+      "“Paint” is in “Handover” already, but the status was not done again. This step has no more Undo.",
+    ],
+  ] as const)("says that a Redo is in when its first answer was lost (patch %j)", async (patch, variant, title) => {
+    const { io } = world();
+    const result = await dropIntoMilestone(plan({ patch }), io);
     const answer = await result.undo?.();
     const put = io.put;
     io.put = async () => { await put(); throw offline(); };
     await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
     await expect(answer?.redo?.()).resolves.toEqual({
-      moved: true,
-      message: {
-        variant: "success",
-        title: "“Paint” is in “Handover” already. This step has no more Undo.",
-      },
-      undo: null,
+      moved: true, message: { variant, title }, undo: null,
     });
   });
 

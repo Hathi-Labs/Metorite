@@ -156,6 +156,25 @@ describe("the Undo of a drag, through the hook", () => {
     expect(step().spent()).toBe(true);
   });
 
+  it("reads the board again after a Redo with no sure answer, and keeps the step", async () => {
+    const changed = vi.fn();
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), changed)).now();
+    await move(card, "m1");
+    const step = fake.entries[0] as { undo: () => Promise<void>; redo: () => Promise<void>; spent: () => boolean };
+    fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m1", updated_at: "u1" });
+    // The Undo reads the task again after its move, for the Redo.
+    fake.move.mockImplementation(async () => {
+      fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m9", updated_at: "u2" });
+      return { updated_at: "u2" };
+    });
+    await step.undo();
+    fake.apply.mockRejectedValue(new TypeError("Failed to fetch"));
+    changed.mockClear();
+    await expect(step.redo()).rejects.toThrow("The answer did not arrive");
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(step.spent()).toBe(false);
+  });
+
   it("says a fault, offers Undo again and keeps the step, on Ctrl+Z too", async () => {
     const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
     await move(card, "m1", { status_id: "s1" });
