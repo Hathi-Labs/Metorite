@@ -7,7 +7,8 @@ page itself is the format ``quote`` of ``gateway/pdf_render.py``.
 of ``quote_money.py``. :func:`_grouped` only puts the commas in that text.
 
 **The tax.** The page says :data:`TAX_LINE` and shows no tax sum (10g-6). With GST on
-(OI-6b-4), it prints the address and the GSTIN that sell, and the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
+(OI-6b-4), it prints the address and the GSTIN that sell, and the place of supply.
+⚠️ Never read the ``gst_rate`` of a product here.
 
 **The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
