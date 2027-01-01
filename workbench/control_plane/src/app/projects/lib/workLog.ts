@@ -12,6 +12,8 @@
  * it as plain text: no markdown, no link, no HTML.
  */
 
+import { productName } from "@/lib/brand";
+
 export type WorkLogLine =
   | { at: string; said: string }
   | { at: string; k: string; n: number; failed?: number };
@@ -62,7 +64,7 @@ const STEP_WORDS: Readonly<Record<string, readonly [string, (n: number) => strin
   git: ["Used git 1 time", (n) => `Used git ${n} times`],
   command: ["Ran 1 command", (n) => `Ran ${n} commands`],
   web: ["Read 1 web page", (n) => `Read ${n} web pages`],
-  metorite: ["Used Metorite 1 time", (n) => `Used Metorite ${n} times`],
+  metorite: [`Used ${productName()} 1 time`, (n) => `Used ${productName()} ${n} times`],
   agent: ["Started 1 sub-agent", (n) => `Started ${n} sub-agents`],
   other: ["Used 1 other tool", (n) => `Used ${n} other tools`],
 };
