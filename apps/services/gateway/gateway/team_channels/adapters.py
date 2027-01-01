@@ -19,6 +19,9 @@ Rules that must stay true:
   the keyword ``db``. An adapter that refuses before its send
   starts raises :class:`ChannelSendRefused`, and :func:`send_to_channel`
   gives ``SendResult(False, code)``. Any other raise goes up as it is.
+* An adapter whose send is slow makes each check on ``db`` and returns a
+  :class:`ReadySend`. :func:`send_to_channel` then sends nothing. The caller
+  closes its session and calls :func:`finish_send` (EM-T4a-4 slice 4d).
 * A paused channel, a channel of another org and a text that is empty after
   the check send nothing.
 * The path is dark: while ``flags.channel_open`` does not open the channel for
@@ -33,8 +36,11 @@ Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` (done-when 6) and
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+from acb_common.db import current_tenant
 
 from gateway.team_channels import wa_link
 from gateway.team_channels.flags import channel_open
@@ -46,6 +52,10 @@ from gateway.team_channels.send_check import (
     send_check,
 )
 from gateway.team_channels.store import CHANNEL_KINDS, TeamChannel, resolve_channel
+
+
+#: The code of a :class:`ReadySend` that runs outside the org of its channel.
+WRONG_TENANT = "wrong_tenant"
 
 
 class ChannelSendRefused(Exception):
@@ -63,6 +73,28 @@ class ChannelSendRefused(Exception):
         super().__init__(code)
 
 
+class ReadySend:
+    """A send that passed each check of its adapter, and did not start yet.
+
+    :func:`finish_send` runs it, with no database session open. It runs only
+    while *organization_id*, the org of the channel, is the bound tenant. It
+    runs one time only: a second run raises and sends nothing (B8). It is
+    spent before its first wait, so a cancel or two runs at one time never
+    send two times."""
+
+    def __init__(self, organization_id: str, send: Callable[[], Awaitable[None]]) -> None:
+        self._org = str(organization_id or "").lower()
+        self._send: Callable[[], Awaitable[None]] | None = send
+
+    async def run(self) -> None:
+        if not self._org or str(current_tenant() or "").lower() != self._org:
+            raise ChannelSendRefused(WRONG_TENANT)
+        send, self._send = self._send, None
+        if send is None:
+            raise RuntimeError("this send already ran")
+        await send()
+
+
 class ChannelAdapter(Protocol):
     """One way out to one kind of channel."""
 
@@ -71,11 +103,13 @@ class ChannelAdapter(Protocol):
 
     async def deliver_checked(
         self, channel: TeamChannel, message: CheckedMessage, sender: str, *, db: Any,
-    ) -> None:
+    ) -> ReadySend | None:
         """Send *message* to *channel* as *sender*. It gets only a checked
         message. *sender* is the bound reader of the run, never a value of a
-        model or a request (R5). *db* is the tenant session of the caller, so
-        the adapter opens no session of its own."""
+        model or a request (R5). *db* is the tenant session of the caller, and
+        each check uses it. None means that the message went. An adapter that
+        calls an outside system returns a :class:`ReadySend` and sends nothing
+        here, because *db* is still open."""
 
 
 _ADAPTERS: dict[str, ChannelAdapter] = {}
@@ -101,10 +135,16 @@ def registered_kinds() -> tuple[str, ...]:
     return tuple(sorted(_ADAPTERS))
 
 
+#: The reason of a result whose send waits for :func:`finish_send`. No message
+#: went, so a caller that forgets that call reads a send that failed.
+NOT_DELIVERED = "not_delivered"
+
+
 @dataclass(frozen=True)
 class SendResult:
     """What :func:`send_to_channel` did. ``sent`` is True only when the
-    adapter took the checked message."""
+    adapter took the checked message. With ``ready`` set, nothing went yet:
+    the caller closes its session and calls :func:`finish_send`."""
 
     sent: bool
     reason: str | None
@@ -112,13 +152,16 @@ class SendResult:
     #: What the link service said of an answer in a linked WhatsApp group
     #: (``wa_answer.Posted``). None for each other channel.
     posted: Any = None
+    #: The send that waits, or None.
+    ready: ReadySend | None = field(default=None, repr=False, compare=False)
 
 
 async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
     """Send *text* of the channel run *run*, through the send check.
 
     *run* is a ``run_tools.ChannelRun``. It runs in the caller's tenant
-    session.
+    session. When the result has ``ready``, no message went yet, and the
+    caller calls :func:`finish_send` after that session closes.
     """
     channel = await resolve_channel(db, run.channel_id)
     if channel is None:
@@ -137,6 +180,7 @@ async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
     if not is_checked(verdict.message):
         raise SendRefused("A send needs the message of the send check.")
     posted = None
+    ready = None
     try:
         if linked:
             # Inside the function: `wa_answer` imports this module.
@@ -144,7 +188,26 @@ async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
 
             posted = await wa_answer.deliver_checked(channel, verdict.message, run.answer, db=db)
         elif adapter is not None:
-            await adapter.deliver_checked(channel, verdict.message, run.reader, db=db)
+            ready = await adapter.deliver_checked(channel, verdict.message, run.reader, db=db)
     except ChannelSendRefused as refused:
         return SendResult(False, refused.code, verdict)
+    if ready is not None:
+        return SendResult(False, NOT_DELIVERED, verdict, ready=ready)
     return SendResult(True, None, verdict, posted)
+
+
+async def finish_send(result: SendResult) -> SendResult:
+    """Run the send that *result* holds, and return the final result.
+
+    Call it with NO database session open, and with the org of the run bound
+    as the tenant. ``channel_post._deliver`` is the one caller. A result with no ``ready`` comes
+    back as it is. A :class:`ChannelSendRefused` gives its code, as in
+    :func:`send_to_channel`. Any other raise goes up as it is, because the
+    message may have gone (B8)."""
+    if result.ready is None:
+        return result
+    try:
+        await result.ready.run()
+    except ChannelSendRefused as refused:
+        return SendResult(False, refused.code, result.verdict)
+    return SendResult(True, None, result.verdict)

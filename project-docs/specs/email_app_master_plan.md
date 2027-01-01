@@ -3699,7 +3699,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). 🔨 Slice 4e (an unsubscribe and the filters of a sender) is BUILT on branch `em-t4a4-4e` (task 599, 2027-01-01). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). ✅ Slice 4e (an unsubscribe and the filters of a sender) is MERGED (#5596, `5b00de8ab4`, 2027-01-01). 🔨 Slice 4d (one mail to many, the post of a team channel) is BUILT on branch `em-t4a4-4d` (task 599, 2027-01-01). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
@@ -3711,8 +3711,8 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | ✅ Merged |
 | 4c-2 | The reply draft of the chat: `_upsert_reply_draft`, and the SAVE step of its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft` | ✅ Merged |
 | 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | ✅ Merged |
-| 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
-| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | 🔨 Built |
+| 4d | `send_plain_to_many_as_owner`, with the seam of `channel_post`: `adapters.ReadySend` and `adapters.finish_send` | 🔨 Built |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | ✅ Merged |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -4017,6 +4017,46 @@ uv run pytest -q -rs tests/unit/test_email_sender_filter_no_session_r8.py \
   tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
 uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
   tests/unit/test_email_draft_reply_no_session_r8.py
+```
+
+**Slice 4d, as built (2027-01-01).** The post of a workflow to an email channel holds no session while the mailbox signs in and sends. It has no migration and no new flag. The step runs only for an organization in `TEAM_CHANNELS_ORGS`.
+
+- **Two steps.** `adapters.send_to_channel` makes each check on the session of its caller. The email adapter loads the mailbox there too, and it returns a `ReadySend`. `channel_post._deliver` closes the session, and then it calls `adapters.finish_send`.
+- **One choice of the mailbox.** No read after the checks chooses a mailbox. So the mail goes from the one that passed the check of a private mailbox, also when it becomes shared a moment later.
+- **Three guards at the send.** A `ReadySend` runs only while the org of its channel is the bound tenant. It runs one time only. The adapter reads the flag again before the sign-in.
+- **The first step alone is no send.** Its result has `sent=False` and the reason `not_delivered`. So a caller that forgets the second step never reports a mail.
+- An adapter that sends at once still returns None, and nothing changes for it. The linked WhatsApp group does that.
+
+**The crash rule of a post.** The ledger row `sending` commits before the checks, as before. A raise or a cancel after it gives `unsure`, and nothing sends again.
+
+- A stop between the two steps gives `unsure` too, and no mail went. So does a failed commit of the checks. The row then counts toward the cap of the day.
+- A token store that fails after the send leaves the row `sent`. Before, the row was `unsure`, although the mail went.
+- A token store can wait for 35 seconds, and the step has 90 seconds. A slow send and a slow store together can pass that limit. The row is then `unsure`, although the mail went.
+
+**Slice 4d accepts when.** The tests are in `test_team_channel_email_adapter_r8.py`, `test_workflow_channel_post_r8.py` and `test_team_channel_structure.py`.
+
+1. R8, through the whole run: the sign-in and the send see zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good send, after a failed one and after a refused sign-in. A failed store changes no answer.
+3. R8: a failed sign-in gives `send_not_started:sign_in_failed`, and nothing goes.
+4. R8: a drop or a cancel during the send gives `unsure`, with one send.
+5. R8: a second run of one send, and two runs at one time, send one mail. The first step alone sends nothing.
+6. R8: with no bound tenant, or with another org bound, nothing signs in and nothing goes. A mailbox that changes between the steps never sends as another one.
+7. R8: `partial_refused:<n>` stays `sent`, and the result keeps the references that the check removed.
+8. Structure: one function calls `finish_send`, after the session block. One adapter makes a `ReadySend`, and it has no other return.
+
+**Slice 4d does not do this.** The answer in a linked WhatsApp group (`wa_answer.deliver_checked`) still holds its session while the link service answers. That service is on the same box. A pause of the channel after the checks does not stop a send that started, as before.
+
+**Verify with** (slice 4d, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_team_channel_email_adapter_r8.py \
+  tests/unit/test_team_channel_structure.py tests/unit/test_team_channel_read_scope_r8.py \
+  tests/unit/test_team_channel_outsider_pause_r8.py \
+  tests/unit/test_workflow_channel_post*.py tests/unit/test_wa_trial_transport.py \
+  tests/unit/test_email_sent_mark.py tests/unit/test_crm_thank_you_send.py \
+  tests/unit/test_crm_thank_you_send_r8.py tests/unit/test_email_provider_401_retry.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
 ```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.

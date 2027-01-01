@@ -596,7 +596,8 @@ def test_only_the_step_registers_the_email_adapter() -> None:
     assert callers == {"routes/workflows/channel_post.py"}
     code = (_GATEWAY / "routes" / "workflows" / "channel_post.py").read_text(encoding="utf-8")
     body = code.split("async def _send(", 1)[1]
-    assert body.index("ensure_email_adapter()") < body.index("send_to_channel(db")
+    assert (body.index("ensure_email_adapter()") < body.index("send_to_channel(db")
+            < body.index("finish_send(checked)"))
 
 
 def test_the_cap_counts_each_state_where_mail_may_have_gone() -> None:
@@ -612,6 +613,8 @@ def test_the_cap_counts_each_state_where_mail_may_have_gone() -> None:
     (False, "send_error:RuntimeError", "unsure"),
     (False, "cancelled", "unsure"),
     (False, "send_not_started:no_token", "failed"),
+    (False, "not_delivered", "failed"),
+    (False, "wrong_tenant", "failed"),
     (False, "no_mailbox", "failed"),
     (False, "no_channel", "failed"),
     (False, "no_allowed_recipient", "failed"),

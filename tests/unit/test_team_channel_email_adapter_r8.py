@@ -12,8 +12,8 @@ Two halves.
   so this R8 file is no scanner (CIV-3d).
 * **R8** (a REAL Postgres): the phase-4 catalog of
   ``test_h3_rls_promotion_rehearsal``, as its NOSUPERUSER NOBYPASSRLS role,
-  through ``tenant_session`` under FORCE RLS. The real ``provider_session``
-  runs with its owner predicate. Only the decrypt and the provider are fakes,
+  through ``tenant_session`` under FORCE RLS. The real
+  ``_provider_for_account`` runs with its owner predicate. Only the decrypt and the provider are fakes,
   on the pattern of ``test_crm_thank_you_send_r8.py``, so no mail leaves the
   test. Each mailbox has its own ``credentials_encrypted``, so the fake knows
   which mailbox sent.
@@ -37,6 +37,7 @@ Done-when → test:
 | 7 | ``test_dw7_an_outsider_between_the_check_and_the_send_pauses_the_post``, ``test_dw7_a_new_member_between_the_check_and_the_send_refuses`` |
 | 8 | ``test_dw8_a_raise_after_the_send_starts_goes_up_once``, ``test_dw8_a_sign_in_failure_refuses_before_the_send`` |
 | — | ``test_fix_f1_the_mailbox_read_names_the_bound_org_without_rls``, ``test_fix_f2_a_refused_address_is_no_plain_success``, ``test_fix_n3_a_reader_suspended_before_the_adapter_sends_nothing``, ``test_fix_a_the_reader_check_names_both_orgs_without_rls``, ``test_fix_a_a_reader_moved_to_org_b_before_the_adapter_sends_nothing`` (the fix rounds) |
+| — | ``test_4d_*``: no session is open at the sign-in and at the send, and the send runs one time (EM-T4a-4 slice 4d) |
 | — | ``test_a_channel_with_no_member_sends_nothing``, ``test_the_adapter_refuses_a_wrong_channel_or_no_sender`` (the other refusals of the adapter) |
 
 Run (real Postgres)::
@@ -115,12 +116,15 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
     return out
 
 
-def test_the_sibling_opens_the_session_with_the_owner_and_sends_plain_text() -> None:
-    """B1: the session opens with the owner, never with None. One send, all
+def test_the_sibling_loads_the_mailbox_with_the_owner_and_sends_plain_text() -> None:
+    """B1: the mailbox loads with the owner, never with None. One send, all
     addresses in ``to``, no HTML, and no Cc, Bcc or file."""
     fn = _func(_SEND, "send_plain_to_many_as_owner")
-    [call] = _calls(fn, "provider_session")
-    user = call.args[1]
+    assert "db" not in {a.arg for a in fn.args.args}, "the send takes no session"
+    assert not _calls(fn, "provider_session") and not _calls(fn, "_provider_for_account")
+    assert len(_calls(fn, "signed_in_provider")) == 1
+    [call] = _calls(_func(_SEND, "load_plain_mailbox"), "_provider_for_account")
+    user = call.args[2]
     assert isinstance(user, ast.Name) and user.id == "owner", ast.dump(user)
     assert not any(isinstance(a, ast.Constant) and a.value is None for a in call.args)
     [send] = _calls(fn, "send_message")
@@ -279,19 +283,38 @@ class _Provider:
         self.state = state
         self.blob = blob
 
+    def _look(self) -> None:
+        """Keep the count of the connections that are out of the pool now."""
+        from acb_common.db import get_engine
+
+        self.state["open"].append(get_engine().sync_engine.pool.checkedout())
+
     async def authenticate(self) -> bool:
+        self._look()
         return bool(self.state["auth"])
 
     def credentials_dirty(self) -> bool:
-        return False
+        return bool(self.state["dirty"])
+
+    def export_credentials(self) -> dict[str, str]:
+        self.state["dirty"] = False
+        return {"refresh_token": "rotated"}
 
     async def send_message(self, **kw: Any) -> str:
+        self._look()
         self.state["sends"].append((self.blob, kw))
         # The SMTP provider names the addresses that the server refused.
         self.last_refused = list(self.state["refused"])
         if self.state["raise"] is not None:
             raise self.state["raise"]
         return f"provider-{len(self.state['sends'])}"
+
+
+class _Store:
+    """The credential store of the fake. The tag keeps the clean-up of ``world``."""
+
+    def encrypt(self, value: str) -> str:
+        return f"{json.loads(value)['refresh_token']}-{TAG}"
 
 
 @pytest.fixture
@@ -306,10 +329,11 @@ def ns(world, monkeypatch):
         unregister_email_adapter,
     )
 
-    state: dict[str, Any] = {"auth": True, "raise": None, "sends": [], "refused": []}
+    state: dict[str, Any] = {"auth": True, "raise": None, "sends": [], "refused": [],
+                             "open": [], "dirty": False}
     monkeypatch.setattr(get_settings(), "team_channels_orgs", world.a, raising=False)
     monkeypatch.setattr(get_settings(), "email_shared_mailbox", True, raising=False)
-    monkeypatch.setattr(core, "_decrypt_credentials", lambda blob: ({"blob": blob}, None))
+    monkeypatch.setattr(core, "_decrypt_credentials", lambda blob: ({"blob": blob}, _Store()))
     monkeypatch.setattr(core, "_instantiate_provider",
                         lambda name, creds: _Provider(state, creds["blob"]))
     register_email_adapter()
@@ -337,8 +361,20 @@ async def _run(w: Any, who: str, channel: str | None = None,
                      lambda db: open_channel_run(db, channel or w.ch, _email(who)))
 
 
-async def _send(w: Any, run: ChannelRun, body: str, org: str | None = None) -> Any:
-    return await _in(w, org or w.a, lambda db: adapters.send_to_channel(db, run, body))
+async def _send(w: Any, run: ChannelRun, body: str, *, bound: str | None = "a") -> Any:
+    """The two steps of ``channel_post._deliver``: the checks in one session
+    of org A, then the send after that session closes. *bound* names the org
+    that the caller bound, as ``run_post`` does, or None."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant, tenant_session
+
+    token = bind_tenant(getattr(w, bound)) if bound else clear_tenant()
+    try:
+        async with tenant_engine_scope(w.dsn):
+            async with tenant_session(w.a) as db:
+                checked = await adapters.send_to_channel(db, run, body)
+            return await adapters.finish_send(checked)
+    finally:
+        release_tenant(token)
 
 
 def _between(monkeypatch: Any, act: Any) -> None:
@@ -737,3 +773,205 @@ async def test_fix_a_a_reader_moved_to_org_b_before_the_adapter_sends_nothing(
                    "WHERE email = :e", e=_email("carl"))
     assert not result.sent and result.reason == NO_READER
     assert ns.state["sends"] == []
+
+
+# ── EM-T4a-4 slice 4d: no session is open while the mailbox sends ───────────
+
+def _stored(w: Any) -> str:
+    return _admin_sql(w.p, w.a, "SELECT credentials_encrypted FROM email_accounts "
+                                "WHERE id = CAST(:i AS uuid)", i=w.box_asha)[0]
+
+
+@_DB_GATE
+async def test_4d_no_session_is_open_at_the_sign_in_and_at_the_send(ns) -> None:
+    """The pool has zero connections out at each call of the provider."""
+    result = await _send(ns, await _run(ns, "asha"), "Hello team")
+    assert result.sent and result.ready is None, result
+    assert result.verdict is not None and result.verdict.message is not None
+    assert ns.state["open"] == [0, 0]
+
+
+@_DB_GATE
+async def test_4d_the_fence_can_fail(ns) -> None:
+    """The companion: a send inside the session of the checks is seen."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    run = await _run(ns, "asha")
+
+    async def _inside(db: Any) -> Any:
+        return await adapters.finish_send(await adapters.send_to_channel(db, run, "Hello"))
+
+    token = bind_tenant(ns.a)
+    try:
+        result = await _in(ns, ns.a, _inside)
+    finally:
+        release_tenant(token)
+    assert result.sent and ns.state["open"] == [1, 1]
+
+
+@_DB_GATE
+async def test_4d_a_caller_that_forgets_the_second_step_reports_no_send(ns) -> None:
+    """The checks alone sign in nowhere, send nothing and never read as sent.
+    The ledger reads the reason as a post that did not go."""
+    from gateway.team_channels import posts
+
+    run = await _run(ns, "asha")
+    result = await _in(ns, ns.a, lambda db: adapters.send_to_channel(db, run, "Hello team"))
+    assert not result.sent and result.reason == adapters.NOT_DELIVERED
+    assert result.ready is not None
+    assert ns.state["open"] == [] and ns.state["sends"] == []
+    assert posts.settle_state(result.sent, result.reason) == posts.FAILED
+
+
+@_DB_GATE
+@pytest.mark.parametrize("first", ["good", "raised"])
+async def test_4d_a_second_run_of_one_send_sends_nothing(ns, first) -> None:
+    """B8: one checked send runs one time, also when the first run raised."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    run = await _run(ns, "asha")
+    checked = await _in(ns, ns.a, lambda db: adapters.send_to_channel(db, run, "Hello team"))
+    if first == "raised":
+        ns.state["raise"] = ConnectionError("the line dropped")
+    token = bind_tenant(ns.a)
+    try:
+        async with tenant_engine_scope(ns.dsn):
+            if first == "raised":
+                with pytest.raises(ConnectionError):
+                    await adapters.finish_send(checked)
+            else:
+                assert (await adapters.finish_send(checked)).sent
+            with pytest.raises(RuntimeError, match="already ran"):
+                await adapters.finish_send(checked)
+    finally:
+        release_tenant(token)
+    assert len(ns.state["sends"]) == 1
+
+
+@_DB_GATE
+@pytest.mark.parametrize("case", ["good", "raised", "refused_sign_in"])
+async def test_4d_a_rotated_token_is_stored(ns, case) -> None:
+    """The token store has its own session of the run's org, and it runs
+    after a good send, after a failed one and after a refused sign-in."""
+    ns.state["dirty"] = True
+    run = await _run(ns, "asha")
+    try:
+        if case == "raised":
+            ns.state["raise"] = ConnectionError("the line dropped")
+            with pytest.raises(ConnectionError):
+                await _send(ns, run, "Hello team")
+        else:
+            ns.state["auth"] = case == "good"
+            result = await _send(ns, run, "Hello team")
+            assert result.sent is (case == "good"), result
+        assert _stored(ns) == f"rotated-{TAG}"
+        assert set(ns.state["open"]) == {0}
+    finally:
+        _admin_sql(ns.p, ns.a, "UPDATE email_accounts SET credentials_encrypted = :b "
+                               "WHERE id = CAST(:i AS uuid)", b=_blob("asha-a"), i=ns.box_asha)
+
+
+@_DB_GATE
+async def test_4d_a_failed_token_store_changes_no_answer(ns, monkeypatch) -> None:
+    """The mail went. A store that fails after it does not say otherwise."""
+    from gateway.routes.email import core
+
+    async def _broken(*_a: Any) -> None:
+        raise ConnectionError("no connection")
+
+    monkeypatch.setattr(core, "_persist_rotated_creds", _broken)
+    ns.state["dirty"] = True
+    result = await _send(ns, await _run(ns, "asha"), "Hello team")
+    assert result.sent and len(ns.state["sends"]) == 1
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("bound", "code"), [
+    (None, adapters.WRONG_TENANT), ("b", adapters.WRONG_TENANT),
+])
+async def test_4d_the_send_needs_the_tenant_of_the_run(ns, bound, code) -> None:
+    """R5: with no bound org, or with org B bound, nothing signs in and
+    nothing goes."""
+    result = await _send(ns, await _run(ns, "asha"), "Hello team", bound=bound)
+    assert not result.sent and result.reason == code
+    assert ns.state["open"] == [] and ns.state["sends"] == []
+
+
+async def _between_steps(w: Any, act: Any) -> Any:
+    """The checks, then *act* while no session is open, then the send."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    run = await _run(w, "asha")
+    checked = await _in(w, w.a, lambda db: adapters.send_to_channel(db, run, "Hello team"))
+    assert checked.ready is not None, checked
+    act()
+    token = bind_tenant(w.a)
+    try:
+        async with tenant_engine_scope(w.dsn):
+            return await adapters.finish_send(checked)
+    finally:
+        release_tenant(token)
+
+
+@_DB_GATE
+async def test_4d_the_flag_goes_off_between_the_two_steps(ns, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    result = await _between_steps(ns, lambda: monkeypatch.setattr(
+        get_settings(), "team_channels_orgs", "", raising=False))
+    assert not result.sent and result.reason == "flag_off"
+    assert result.verdict is not None
+    assert ns.state["open"] == [] and ns.state["sends"] == []
+
+
+@_DB_GATE
+async def test_4d_no_later_read_chooses_the_mailbox(ns) -> None:
+    """Asha's two mailboxes of org A swap between the steps: the private one
+    becomes shared, and the shared one private. The mail goes from the one
+    that was private at the check. No read after it takes another mailbox."""
+
+    def _swap() -> None:
+        _admin_sql(ns.p, ns.a, "UPDATE email_accounts SET shared_since = CASE WHEN "
+                   "shared_since IS NULL THEN now() ELSE NULL END WHERE user_id = :u "
+                   "AND organization_id = CAST(:o AS uuid)", u=_email("asha"))
+
+    try:
+        result = await _between_steps(ns, _swap)
+    finally:
+        _swap()
+    assert result.sent, result
+    assert [blob for blob, _kw in ns.state["sends"]] == [_blob("asha-a")]
+
+
+@_DB_GATE
+async def test_4d_two_runs_at_one_time_send_once(ns) -> None:
+    """The send is spent before its first wait."""
+    import asyncio
+
+    from acb_common.db import bind_tenant, release_tenant
+
+    run = await _run(ns, "asha")
+    checked = await _in(ns, ns.a, lambda db: adapters.send_to_channel(db, run, "Hello team"))
+    token = bind_tenant(ns.a)
+    try:
+        async with tenant_engine_scope(ns.dsn):
+            got = await asyncio.gather(adapters.finish_send(checked),
+                                       adapters.finish_send(checked), return_exceptions=True)
+    finally:
+        release_tenant(token)
+    assert sorted(type(g).__name__ for g in got) == ["RuntimeError", "SendResult"]
+    assert len(ns.state["sends"]) == 1
+
+
+@_DB_GATE
+async def test_4d_the_verdict_survives_the_second_step(ns) -> None:
+    """``run_post`` counts the removed references from the final result."""
+    body = f"{_TASK_LINE.format(t=ns.t1)}\nOld: /projects?task={ns.t2}\nDone."
+    result = await _send(ns, await _run(ns, "asha"), body)
+    assert result.sent and result.verdict.removed == (TypedRef("task", ns.t2),)
+
+
+async def test_4d_a_result_with_no_waiting_send_comes_back_as_it_is() -> None:
+    """An adapter that sent at once, and a refusal, need no second step."""
+    for result in (adapters.SendResult(True, None), adapters.SendResult(False, "paused")):
+        assert await adapters.finish_send(result) is result
