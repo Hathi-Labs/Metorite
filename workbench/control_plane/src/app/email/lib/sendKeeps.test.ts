@@ -1,12 +1,12 @@
 // Task 7503: a send keeps the draft of its session. Each test runs the real
-// component (`composerRunner.ts`) and the real store against a false gateway.
+// component (`composerRunner.test.helper.ts`) and the real store against a false gateway.
 // All names are synthetic.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposePanel } from "../components/ComposePanel";
 import { DraftCard } from "../components/ConversationView";
 import { EmailDetail } from "../components/EmailDetail";
 import { mapEmail } from "./api";
-import { mailServer, mount, stubBrowser, type Mounted, type StoredDraft } from "./composerRunner";
+import { mailServer, mount, stubBrowser, type Mounted, type StoredDraft } from "./composerRunner.test.helper";
 import { useEmailStore } from "./emailStore";
 import type { Email, EmailAccount } from "./types";
 

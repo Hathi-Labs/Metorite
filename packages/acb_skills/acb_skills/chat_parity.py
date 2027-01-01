@@ -1239,29 +1239,6 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "A chat reply card polls whether its own draft is still in Drafts, to refresh its view "
         "(task 1526). No member click sends it. compose_reply reads the same state.",
     ),
-    # Task 7503: the false gateway of the composer tests (app/email/lib/composerRunner.ts) answers
-    # these four paths. The reader takes each compared path as a GET. The app sends PUT to
-    # `drafts` and POST to the other three, and COVERED holds those.
-    "GET /api/email/drafts": (
-        "webhook",
-        "The fence reads this path in composerRunner.ts, where the false gateway of a test "
-        "answers a save of a draft. No part of the app sends this GET.",
-    ),
-    "GET /api/email/drafts/send": (
-        "webhook",
-        "The fence reads this path in composerRunner.ts, where the false gateway of a test "
-        "answers a send of a draft. No part of the app sends this GET.",
-    ),
-    "GET /api/email/send": (
-        "webhook",
-        "The fence reads this path in composerRunner.ts, where the false gateway of a test "
-        "answers a new mail. No part of the app sends this GET.",
-    ),
-    "GET /api/email/forward": (
-        "webhook",
-        "The fence reads this path in composerRunner.ts, where the false gateway of a test "
-        "answers a forward. No part of the app sends this GET.",
-    ),
     "GET /api/email/oauth/providers": (
         "oauth",
         "The providers that the Connect step offers before it hands the browser to Google or Microsoft.",
