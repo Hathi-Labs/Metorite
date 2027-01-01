@@ -81,6 +81,7 @@ import {
 } from "../lib/agentMachines";
 import { machineTone } from "../lib/agentTree";
 import {
+  COMES_BACK,
   type MachineState,
   type PanelRow,
   NOT_IN_USE,
@@ -394,7 +395,7 @@ function MachineRow({
 }
 
 /** MCAP-6b: a machine with no health record in use, or one in the group "Not in use". It has no figure to show. */
-function StateRow({
+export function StateRow({
   state,
   nowMs,
   ownerName,
@@ -408,15 +409,18 @@ function StateRow({
   onChanged: () => void;
 }) {
   const down = state.state === "down";
+  const button = mayChange && state.state !== "active" && (state.state !== "not_in_use" || state.marked);
   return (
     <li data-machine-state={state.state} className="flex flex-col gap-2 rounded-lg p-2">
       <span className={`flex min-w-0 flex-col gap-0.5 ${down || state.state === "active" ? "" : "opacity-60"}`}>
         <span className="truncate text-sm font-semibold text-foreground">{machineStateName(state)}</span>
         <span className="truncate text-xs text-muted-foreground">{ownerName}</span>
         {down ? null : <span className="text-xs text-muted-foreground">{stateWords(state, nowMs)}</span>}
+        {/* MCAP-6d: a row with no button says why there is nothing to press. */}
+        {state.state === "not_in_use" && !button ? <span className="text-xs text-muted-foreground">{COMES_BACK}</span> : null}
       </span>
       {down ? <MachineDownWords down={state} nowMs={nowMs} /> : null}
-      {mayChange && state.state !== "active" && (state.state !== "not_in_use" || state.marked) ? (
+      {button ? (
         <MachineUseButton machine={state} onChanged={onChanged} />
       ) : null}
     </li>

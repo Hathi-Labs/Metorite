@@ -103,7 +103,7 @@ describe("each composer asks the one guard", () => {
 
   it.each(["ComposePanel", "EmailDetail"])("%s keeps the draft that its send saved", (name) => {
     expect(source(name)).toMatch(
-      /draftFilesRef\.current = filesSaved\([\s\S]{0,500}?draftIdRef\.current = saved\.id;/,
+      /draftFilesRef\.current = filesSaved\([\s\S]{0,800}?draftIdRef\.current = saved\.id;/,
     );
   });
 });

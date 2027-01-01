@@ -60,6 +60,7 @@ import {
   type ItemLine,
   type PartyKey,
   type Quote,
+  gstText,
 } from "../lib/quotes";
 import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, partOf, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
 import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/quoteStore";
@@ -591,13 +592,14 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
   }
 
   const item = stored?.kind === "item" ? stored : null;
+  const gst = gstText(item?.gst_bp);
   return (
     <li data-line={line.key} data-line-id={line.id ?? undefined} className="space-y-2 rounded-lg border border-border p-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 pt-0.5">
           <p className="break-words text-xs font-medium text-foreground">{line.name || line.sku}</p>
           <p className="break-words text-[11px] text-muted-foreground">
-            {[line.sku, item?.hsn_sac ? `HSN ${item.hsn_sac}` : ""].filter(Boolean).join(" · ")}
+            {[line.sku, item?.hsn_sac ? `HSN ${item.hsn_sac}` : "", gst ? `GST ${gst}` : ""].filter(Boolean).join(" · ")}
           </p>
         </div>
         {acts}

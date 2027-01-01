@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { shouldIntercept } from "./controlLink";
+import { shouldIntercept, taskOfPlainLink } from "./controlLink";
 
 describe("shouldIntercept", () => {
   it("takes a plain left-click", () => {
@@ -114,5 +114,32 @@ describe("ControlLink is wired, not merely imported", () => {
   it("the component itself defers to the tested decision", () => {
     // Otherwise the modifier rules above fence a function nothing calls.
     expect(/shouldIntercept\(/.test(code("components/ControlLink.tsx"))).toBe(true);
+  });
+});
+
+describe("taskOfPlainLink (task 7023)", () => {
+  it("reads the task of a plain in-app task link", () => {
+    expect(taskOfPlainLink("/projects?task=abc-1")).toBe("abc-1");
+    expect(taskOfPlainLink("/projects?task=a%20b")).toBe("a b");
+  });
+
+  it("leaves each other link to the page or the browser", () => {
+    for (const href of [
+      null,
+      undefined,
+      "",
+      "/projects",
+      "/projects?task=",
+      "/projects?project=p1",
+      "/projects?task=abc&comment=c1",
+      "/projects?task=abc&org=o1",
+      "/projects?task=abc#part",
+      "/projects/other?task=abc",
+      "//evil.example/projects?task=abc",
+      "https://evil.example/projects?task=abc",
+      "/projects?task=%E0%A4%A",
+    ]) {
+      expect(taskOfPlainLink(href), String(href)).toBeNull();
+    }
   });
 });

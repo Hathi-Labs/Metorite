@@ -721,7 +721,7 @@ class TestProfiles:
         gw, web = env["gateway"], env["web"]
         assert gw["STUDIO_ORGS"] == "*"
         assert gw["STUDIO_CODE_OPEN_ORGS"] == "*"
-        assert gw["TOOL_PACKS"] == "studio" and gw["TOOL_PACKS_ORGS"] == "*"
+        assert gw["TOOL_PACKS"] == "studio,studio-people" and gw["TOOL_PACKS_ORGS"] == "*"
         assert web["NEXT_PUBLIC_STUDIO_ONE_IDE"] == "1"
         # Every line of the file reached its process.
         for scope, key, value in _profile_lines("studio"):

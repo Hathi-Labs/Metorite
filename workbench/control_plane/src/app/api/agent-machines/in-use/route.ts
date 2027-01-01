@@ -25,7 +25,10 @@ export async function POST(req: Request) {
       body: await req.text(),
       signal: AbortSignal.timeout(15_000),
     });
-    return new NextResponse(await res.arrayBuffer(), {
+    const body = await res.arrayBuffer();
+    // A 204 takes no body, and the constructor refuses one.
+    if (body.byteLength === 0) return new NextResponse(null, { status: res.status });
+    return new NextResponse(body, {
       status: res.status,
       headers: fileHeaders({ "Content-Type": res.headers.get("content-type") ?? "application/json" }),
     });

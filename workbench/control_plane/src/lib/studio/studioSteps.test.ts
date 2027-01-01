@@ -271,6 +271,16 @@ describe("who can use an app (SHARE-3a-3b)", () => {
     expect(say("unshare", "done", refused)).toBe("Could not take back a share of the app");
     expect(say(undefined, "running")).toBe("Listing who can use the app");
     expect(say("list", "done", '{"ok": true}')).toBe("Listed who can use the app");
+    // SHARE-1c-3b: the roles.
+    expect(say("give_role", "running")).toBe("Giving a role in the app");
+    expect(say("give_role", "done", yes)).toBe("Gave a role in the app");
+    expect(say("give_role", "done", no)).toBe("Did not give a role in the app");
+    expect(say("give_role", "done", refused)).toBe("Could not give a role in the app");
+    expect(say("take_role", "running")).toBe("Taking away a role in the app");
+    expect(say("take_role", "done", yes)).toBe("Took away a role in the app");
+    expect(say("take_role", "done", no)).toBe("Did not take away a role in the app");
+    expect(say("roles", "running")).toBe("Reading the roles in the app");
+    expect(say("roles", "done", '{"ok": true}')).toBe("Read the roles in the app");
   });
 });
 

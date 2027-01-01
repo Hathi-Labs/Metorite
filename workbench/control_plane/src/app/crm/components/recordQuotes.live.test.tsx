@@ -67,7 +67,7 @@ import RecordTags from "./RecordTags";
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
 const LINE = {
   id: "a", kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS",
-  qty: "3", price: "1250.50", price_day: "2027-03-10", old_price: false, discount_bp: 750, amount: "3470.14", needs_price: false,
+  gst_bp: 1800, qty: "3", price: "1250.50", price_day: "2027-03-10", old_price: false, discount_bp: 750, amount: "3470.14", needs_price: false,
 };
 const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
 const quote = (more: Partial<Quote> = {}): Quote => ({
@@ -333,7 +333,7 @@ it("says Needs a price, waits with the subtotal, and never shows 0", async () =>
   const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Products")!;
   expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
   await press("Use today's price for Kite printer");
-  expect(text()).toContain("Today's price, name, SKU, HSN and unit come in when you save.");
+  expect(text()).toContain("Today's price, name, SKU, HSN, GST rate and unit come in when you save.");
   expect(text()).toContain("SubtotalAfter you save");
   script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
   await press("Save quote");
@@ -388,7 +388,7 @@ it("takes today's price back with Cancel", async () => {
   await press("Use today's price for Kite printer");
   expect(text()).toContain("Unsaved");
   await press("Do not use today's price for Kite printer");
-  expect(text()).not.toContain("Today's price, name, SKU, HSN and unit come in when you save.");
+  expect(text()).not.toContain("Today's price, name, SKU, HSN, GST rate and unit come in when you save.");
   expect(text()).not.toContain("Unsaved");
 });
 
@@ -664,6 +664,15 @@ it("removes a line with an Undo", async () => {
   await settle();
   expect(text()).toContain("Kite printer");
   expect(text()).not.toContain(SAVE_FOR_SUMS);
+});
+
+/** Mutations: no rate that reads as 0%; an answer of an older gateway, with no such key, that breaks the line. */
+describe.each([["a draft", null], ["a downloaded quote", "2027-03-11T09:00:00+00:00"]])("the GST rate of a line in %s", (_what, issued_at) => {
+  it.each([[1800, " · GST 18%"], [0, " · GST 0%"], [null, ""], [undefined, ""]])("%s", async (gst_bp, words) => {
+    await openQuote(quote({ issued_at, lines: [{ ...LINE, gst_bp: gst_bp as number | null }, NOTE] }));
+    const line = miniDocument.querySelectorAll("p").map((p) => p.textContent).find((t) => t.includes("HSN 8485"))!;
+    expect(line.endsWith(words || "HSN 8485")).toBe(true);
+  });
 });
 
 it("adds a product by search, and asks no price of the browser", async () => {
@@ -1376,6 +1385,17 @@ describe("the next version", () => {
       expect(modal()!.textContent.includes("An old price stays marked")).toBe(marked);
       expect(modal()!.textContent).toContain("Nobody can change it while the new version is there.");
     });
+
+  /** Mutations: the basis points as they are; a rate of 0 that reads as none; none that reads as 0. */
+  it.each([[500, 1800, "5%", "18%"], [0, null, "0%", "None"], [25, 0, "0.25%", "0%"], [null, 1800, "None", "18%"]])("shows the GST rate %s beside %s", async (was, is, old, now) => {
+    await openQuote();
+    const both = (bp: number | null) => ({ ...side("1250.50", "3470.14"), lines: [{ ...ITEM, gst_bp: bp }, { kind: "note", text: "x" }] });
+    script.push(looks(next({ notes: [{ changed: ["gst_bp"], gone: false }, { changed: [], gone: false }], old: both(was), new: both(is) })));
+    await press("Make the next version");
+    const words = miniDocument.querySelector("[data-quote-differs]")!.textContent;
+    expect(words).toContain(`GST rate, old${old}GST rate, today${now}`);
+    expect(Boolean(button("Use the new prices and details"))).toBe(true);
+  });
 
   /** Mutation: a name in the same line as the quantity, with no `bdi`. A capture shows the real drawing. */
   it("keeps the marks of a name away from the numbers", async () => {

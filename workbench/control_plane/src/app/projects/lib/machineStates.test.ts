@@ -100,7 +100,7 @@ describe("the words", () => {
     expect(downLine([{ ...DOWN, host_kind: "computer" }, { ...bo, host_kind: "computer" }], NOW)).toBe("2 machines are down. 15 agents stopped.");
   });
   it("says a rest with no alarm", () => {
-    expect(stateWords(st("pc", { state: "resting", silent_since: new Date(NOW - 3 * 86_400_000).toISOString() }), NOW)).toBe("Offline since 3 days. No work.");
+    expect(stateWords(st("pc", { state: "resting", silent_since: new Date(NOW - 3 * 86_400_000).toISOString() }), NOW)).toBe("Offline for 3 days. No work.");
     expect(stateWords(st("pc", { state: "resting" }), NOW)).toBe("Offline. No work.");
     expect([longAge(5), longAge(3600), longAge(50 * 3600)]).toEqual(["1 minute", "1 hour", "2 days"]);
   });
@@ -137,6 +137,13 @@ describe("what the reads and the cards do with a state", () => {
     const ready = (states?: MachineState[]) => ({ kind: "ready", data: { machines: [], states } }) as never;
     expect(readsAgain(ready([]))).toBe(true);
     expect(readsAgain(ready())).toBe(false);
+  });
+  it("tells a failed read of the states from the flag off, and reads again after it", () => {
+    const answer = (over: object) => parseAgentMachines({ machines: [], ...over })!;
+    expect(answer({ states: null }).states).toBeNull();
+    expect(answer({})).not.toHaveProperty("states");
+    expect(readsAgain({ kind: "ready", data: answer({ states: null }) })).toBe(true);
+    expect(readsAgain({ kind: "ready", data: answer({}) })).toBe(false);
   });
   it("counts no agent that a Claude limit paused before the outage", () => {
     const paused = { ...(s("a", "home") as object), pausedLimit: "usage_limit" } as never;

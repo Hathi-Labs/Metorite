@@ -52,7 +52,7 @@ import { Input } from "@/components/ui/Input";
 import { Switch } from "@/components/ui/Switch";
 
 import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
-import { type LensSession, lensWord } from "../lib/agentLenses";
+import { type LensSession, lensWord, sessionWord } from "../lib/agentLenses";
 import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
 import {
@@ -280,7 +280,7 @@ function RowBody({ row, nameOf, held = 0, down = null, nowMs = 0 }: { row: Outli
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
         <StateCell session={s} folded={row.folded} lead={lead}>
-          {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
+          {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : sessionWord(s)}
         </StateCell>
       </>
     );
@@ -299,7 +299,7 @@ function RowBody({ row, nameOf, held = 0, down = null, nowMs = 0 }: { row: Outli
         ) : null}
         {row.team ? <TeamChip team={row.team} /> : null}
         <StateCell session={s} folded={Boolean(row.folded)} lead={lead}>
-          {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
+          {row.folded ? [sessionWord(s), ...agentRollupParts(s)].join(" · ") : sessionWord(s)}
         </StateCell>
       </>
     );

@@ -243,7 +243,7 @@ const BASE_VERB: Record<string, string> = {
   Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
   Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
   Deleted: "delete", Paused: "pause", Turned: "turn", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
-  Restored: "restore", Shared: "share", Took: "take", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
+  Restored: "restore", Shared: "share", Took: "take", Gave: "give", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
 };
 
 /** The words that a step reads with after "Could not" and "Did not", for a tool whose done label reads wrong. */
@@ -601,6 +601,14 @@ function describeOne(
       if (act === "unshare") {
         return { kind: "edit", label: running ? "Taking back a share of the app" : "Took back a share of the app" };
       }
+      // SHARE-1c-3b: the roles of the people in the app.
+      if (act === "give_role") {
+        return { kind: "edit", label: running ? "Giving a role in the app" : "Gave a role in the app" };
+      }
+      if (act === "take_role") {
+        return { kind: "edit", label: running ? "Taking away a role in the app" : "Took away a role in the app" };
+      }
+      if (act === "roles") return { kind: "read", label: `${running ? "Reading" : "Read"} the roles in the app` };
       return { kind: "read", label: `${running ? "Listing" : "Listed"} who can use the app` };
     }
     case "studio_code_writers": {

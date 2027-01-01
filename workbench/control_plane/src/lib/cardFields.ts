@@ -256,6 +256,9 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "Person N": { label: "Person", plural: "People" },
   // J7-CHAT: one row for each group of a change of who can write code.
   "Group N": { label: "Group", plural: "Groups" },
+  // SHARE-1c-3b: the card of a role in a Studio app, with what the role opens.
+  "Team N": { label: "Team", plural: "Teams" },
+  "Opens N": { label: "Opens", plural: "Opens" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
   // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,

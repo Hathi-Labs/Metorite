@@ -1577,6 +1577,8 @@ MAX_QUOTE_LINES = 100
 MAX_QUOTE_PAGES = 300
 #: The columns of the table, in their order. Each number is on the right.
 QUOTE_COLUMNS = ("no", "name", "hsn_sac", "qty", "unit", "price", "discount", "amount")
+#: The columns that a quote can leave out. Its heads say which columns it has.
+_QUOTE_OPTIONAL = frozenset({"hsn_sac", "unit", "discount"})
 _QUOTE_RIGHT = frozenset({"qty", "price", "discount", "amount"})
 #: The widest column of a code or a unit, in points. A longer one wraps.
 _QUOTE_CODE_WIDTH = 62.0
@@ -1612,6 +1614,12 @@ def _quote_list(raw: Any, keys: tuple[str, ...], what: str, most: int) -> list[d
     return [_quote_words(x, keys, what) for x in raw]
 
 
+def _quote_keys(heads: Any) -> tuple[str, ...]:
+    """The columns of this quote, in the order of :data:`QUOTE_COLUMNS`."""
+    have = set(heads) if isinstance(heads, dict) else set()
+    return tuple(k for k in QUOTE_COLUMNS if k in have or k not in _QUOTE_OPTIONAL)
+
+
 def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
     """Check the shape and the caps of a quote, and return clean text."""
     if set(layout) - {"logo"} != _QUOTE_KEYS - {"logo"}:
@@ -1619,20 +1627,21 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
     raw = layout["lines"]
     if not isinstance(raw, list) or len(raw) > MAX_QUOTE_LINES:
         raise PdfRenderError(f"A quote has at most {MAX_QUOTE_LINES} lines.", status=413)
+    columns = _quote_keys(layout["heads"])
     lines = []
     for one in raw:
         kind = one.get("kind") if isinstance(one, dict) else None
         if kind not in ("item", "section", "note"):
             raise PdfRenderError("A line of the quote has no kind.")
         lines.append(_quote_words(
-            one, ("kind", *QUOTE_COLUMNS) if kind == "item" else ("kind", "text"), "A line"))
+            one, ("kind", *columns) if kind == "item" else ("kind", "text"), "A line"))
     return {
         "title": _record_text(layout["title"], "The title", MAX_RECORD_LABEL_CHARS),
         "running": _record_text(layout["running"], "The title", MAX_RECORD_LABEL_CHARS),
         "seller": _quote_words(layout["seller"], ("name", "text"), "The seller"),
         "facts": _quote_list(layout["facts"], ("label", "value"), "A fact", 8),
         "parties": _quote_list(layout["parties"], ("title", "name", "text"), "A party", 2),
-        "heads": _quote_words(layout["heads"], QUOTE_COLUMNS, "The head"),
+        "heads": _quote_words(layout["heads"], columns, "The head"),
         "lines": lines,
         "totals": _quote_list(layout["totals"], ("label", "value"), "A total", 8),
         "blocks": _quote_list(layout["blocks"], ("title", "text"), "A block", 8),
@@ -1829,7 +1838,7 @@ def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str
     items = [x for x in q["lines"] if x["kind"] == "item"]
     for size in _QUOTE_SIZES:
         wide: dict[str, float] = {}
-        for key in QUOTE_COLUMNS:
+        for key in q["heads"]:
             if key == "name":
                 continue
             wide[key] = max([cv.fonts[True].text_length(q["heads"][key], fontsize=size),
@@ -1837,14 +1846,14 @@ def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str
                                for x in items)]) + 1
             if key in ("hsn_sac", "unit"):
                 wide[key] = min(wide[key], _QUOTE_CODE_WIDTH)
-        gaps = 9.0 * (len(QUOTE_COLUMNS) - 1)
+        gaps = 9.0 * (len(q["heads"]) - 1)
         wide["name"] = cv.inner - gaps - sum(wide.values())
         if wide["name"] >= _QUOTE_NAME_WIDTH:
             break
     if wide["name"] < _QUOTE_NAME_WIDTH / 2:
         raise PdfRenderError("The numbers of the quote are too wide for a page.")
     x, places = cv.MARGIN, {}
-    for key in QUOTE_COLUMNS:
+    for key in q["heads"]:
         places[key] = (x, wide[key])
         x += wide[key] + 9.0
     return size, places
@@ -1855,7 +1864,7 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
 
     def cells(row: dict[str, str], *, bold: bool = False) -> list[_Words]:
         return [_Words(*places[k], row[k], c["fg"], size=size if k != "name" or bold else 8.5,
-                       bold=bold, right=k in _QUOTE_RIGHT) for k in QUOTE_COLUMNS]
+                       bold=bold, right=k in _QUOTE_RIGHT) for k in q["heads"]]
 
     def head() -> None:
         # Drawn by hand: a head never asks for a new page.
