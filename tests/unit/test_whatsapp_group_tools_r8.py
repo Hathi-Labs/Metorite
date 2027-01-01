@@ -58,6 +58,7 @@ from tests.unit.test_wa_connect_routes_r8 import (  # noqa: F401 (a fixture)
     TITLE,
     _link_body,
     _post,
+    seed_files,
     wa,
 )
 
@@ -142,10 +143,16 @@ async def test_both_cards_name_the_files_on_the_flag(
     out, sid = await _ask(wa, "admin", "link_whatsapp_group", group=TITLE,
                           readers=[_email("asha")])
     assert out["ok"] is True, out
+    assert "We keep the messages, the photos and the files." in cards[0]
+    # The card of an unlink reads the files that exist, also after the org left the flag.
+    [(chat,)] = _rows(wa.p, wa.a, "SELECT id::text FROM team_channels "
+                                  "WHERE organization_id = CAST(:o AS uuid)")
+    seed_files(wa, wa.a, chat, 3)
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", "", raising=False)
     out, _ = await _ask(wa, "admin", "unlink_whatsapp_group", sid, group=TITLE)
     assert out["ok"] is True, out
-    assert "We keep the messages, the photos and the files." in cards[0]
-    assert "The photos and files that the number brought to the group are deleted." in cards[1]
+    assert "The 3 photos and files that the number brought to the group are deleted." in cards[1]
+    assert _count(wa, "team_channel_files") == 0
 
 
 @_DB_GATE
