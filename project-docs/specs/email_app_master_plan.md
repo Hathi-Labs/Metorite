@@ -3973,12 +3973,12 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
 - The web request of a one-click link held the session too. The plan did not name it. It goes to a site that the sender chose, so a slow site kept one connection of the pool.
 - **`_create_block_filter` and `_remove_block_filter`.** One block loads the mailbox. The sign-in and the filter call come after it. A last block writes the filter id, or clears it.
 - **`rule_policies`.** One block reads the settings and the senders of Metorite. A second block loads the mailbox. The list of the provider comes with no session open.
-- A rotated token is stored in each case, also after a failed call. Before, a failed call lost it.
+- A rotated token is stored in each case, also after a failed call. Before, a failed filter call or a failed list lost it. An unsubscribe lost it only when its record failed.
 
 **The crash rule of an unsubscribe and of a filter.** The act comes first and its record after it. A record that gets no connection runs once more (`label_settle.once_more`), and the act does not.
 
-- **An unsubscribe.** When the record fails again, the answer is an error, as before. The sender still has the request, and a second click sends it again. That does no harm.
-- **A new filter.** A filter that no row names hides the mail of the sender for ever, because no code can find it to remove it. So the filter goes again when its id finds no place. That is so when the write failed, when the row is gone, or when the member approved the sender during the call.
+- **An unsubscribe.** When the record fails again, the answer is an error, as before. The sender still has the request. On the web page, a second click sends it again, and that does no harm. In a held chat the member needs a new card.
+- **A new filter.** A filter that no row names hides the mail of the sender for ever, because no code can find it to remove it. So the filter goes again when its id finds no place. The delete is one try, and the log names the filter id when it fails. An id finds no place when the write failed, when the row is gone, or when the member approved the sender during the call.
 - **A removed filter.** The clear names the id that went. A newer filter of the same sender keeps its id. Before, the clear removed it.
 
 **Slice 4e accepts when.** The tests are in `tests/unit/test_email_sender_filter_no_session_r8.py`.
@@ -3991,19 +3991,30 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
 6. R8: one busy moment after the act loses no record, and the act runs once. The background jobs of the unsubscribe are queued once.
 7. R8: a mailbox of another member or of another organization gives 404, with no sign-in and no web request.
 
-**Slice 4e does not do this.** A process that stops between a new filter and its record leaves the filter with no id, as before. Two clicks at one time still send two unsubscribe mails, as before.
+**Slice 4e does not do this.** Each point is as before the slice.
+
+- A process that stops between an act and its record loses the record. A new filter then stays with no id.
+- Two clicks at one time send two unsubscribe mails.
+- A removal with no sign-in clears the id, and the filter stays at the provider. Task 7467 owns this.
+- On Outlook, a second block of one sender makes a second filter. The new id replaces the old one, and the old filter stays. Task 7467 owns this too.
+- Both routes ask for the level `send`, and the mailbox of a provider call asks for `manage`. So a member with `send` on a shared mailbox gets 404 for a `mailto:` link. On the Rules screen that member sees no rule of the provider. Shared mailboxes are off.
+
+The slice also adds three tests to slice 4c-3: what the member asks of the drafter, who gets the draft, and the log of a failed store.
 
 **Verify with** (slice 4e, on a scratch database).
 
 ```bash
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest -q -rs tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_email_unsubscribe.py tests/unit/test_email_request_jobs_tenancy.py \
   tests/unit/test_held_unsubscribe.py tests/unit/test_held_card_writes.py \
   tests/unit/test_email_agent_write_cards.py tests/unit/test_email_send_cards.py \
   tests/unit/test_email_disconnect_order.py tests/unit/test_gmail_move_and_filters.py \
   tests/unit/test_email_chat_parity.py tests/unit/test_email_notify_flag_r8.py \
   tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
+  tests/unit/test_email_draft_reply_no_session_r8.py
 ```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.

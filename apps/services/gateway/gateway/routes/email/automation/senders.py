@@ -992,7 +992,12 @@ async def _create_block_filter(
                         lambda: _record_block_filter(account_id, email, filter_id))
                 finally:
                     if not recorded:
-                        await provider.delete_filter(filter_id)
+                        try:
+                            await provider.delete_filter(filter_id)
+                        except Exception as exc:  # the id is in no row, so log it
+                            _log.warning(
+                                "email.block_filter_left", account_id=account_id,
+                                filter_id=filter_id, error=type(exc).__name__)
         _log.info("email.block_filter", account_id=account_id, email=email,
                   filter_id=(filter_id if recorded else None) or "none")
     except (SignInRefused, ProviderSignInUnchecked):
@@ -1036,7 +1041,7 @@ async def _remove_block_filter(account_id: str, email: str) -> None:
             async with signed_in_provider(provider, store, account_id):
                 await provider.delete_filter(row.fid)
         except (SignInRefused, ProviderSignInUnchecked):
-            pass  # The id is stale either way, once the member approved the sender.
+            pass  # As before: the id goes, and the filter can stay (task 7467).
 
         async def _clear() -> None:
             async with _tenant_session() as db:

@@ -32,6 +32,7 @@ from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.email.automation import rules, senders
 from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeout
+from structlog.testing import capture_logs
 
 from tests.unit import _miq_mail_files as h
 from tests.unit.test_email_attachment_no_session_r8 import (  # noqa: F401
@@ -320,6 +321,17 @@ async def test_r8_a_filter_with_no_place_goes_again(sender, why) -> None:
     assert sender.sender.steps == ["sign-in", "create", "delete f-1"]
     assert _news(sender) == {"approved": ("APPROVED", None), "gone": None}.get(
         why, ("AUTO_ARCHIVED", None))
+
+
+async def test_r8_a_filter_that_does_not_go_again_is_in_the_log(sender) -> None:
+    """No row names it, so the log is the one place with its id."""
+    sender.sender.during["create"] = lambda: _set(sender, status="APPROVED")
+    sender.sender.errors["delete f-1"], sender.mail.dirty = DOWN, True
+    with capture_logs() as logs:
+        await _run(sender, "create")
+    [left] = [e for e in logs if e["event"] == "email.block_filter_left"]
+    assert (left["filter_id"], left["error"]) == ("f-1", "ConnectError")
+    assert "rotated" in _token(sender)
 
 
 async def test_r8_a_newer_filter_of_the_sender_stays(sender) -> None:
