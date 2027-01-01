@@ -54,8 +54,11 @@ foreman watch [--once] [--agent <id>] [--folder <path>]
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
 foreman service install | uninstall | status
                                         Start foreman watch when you sign in, and again after a crash. With no window.
-foreman server add <user@host> [--name n] [--user u] [--repo https://... | --folder <path>]
+foreman server add <user@host> [--name n] [--user u] [--repo <address> | --folder <path>]
                                         Set up Foreman on a server with no screen, over ssh. It shows each change and asks first. Run it again to go on.
+                                        A public repository has an https address. A private one has git@host:path, and it gets a deploy key of its own.
+foreman server allow <name> <folder>    Let agents work in one more folder of a server, or change their right to run commands there.
+foreman server set <name> <key> <value> Change one setting of "foreman config" on a server.
 foreman server list | status <name>     List the servers that this PC knows, or look at one of them.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
 foreman help | --help | -h              Show this help.

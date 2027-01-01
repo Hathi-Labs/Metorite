@@ -2999,7 +2999,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-1a, SRV-1b and SRV-5a are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -3077,6 +3077,15 @@ Three limits that we accept. In the first two, the person runs the install comma
 - **A stop in the middle.** Before the rename, there is no key. After it, the same key shows again. During the clone there is only `.part-<name>`, which the next run deletes.
 - **The mark of the user.** Root sends a fact right after `useradd`. The PC saves from it that Foreman made the user, also when a later step stops.
 - **A sign-out with no program.** When the server has no Foreman program, the PC names the two token files to delete.
+
+**What the build of SRV-1b settled.**
+- **No ssh settings of the user.** `ssh` gets `-F /dev/null` with the deploy key. So no setting there can offer another key or turn the check of the host key off. A short host name of `~/.ssh/config` does not work in an address.
+- **The first contact** is `git ls-remote` on the terminal, after the person added the key. It offers the deploy key only, and it asks for no password.
+- **The proof of the push** runs on each run until the folder is allowed. So a stop after the clone does not lose the warning. The warning shows the public line again.
+- **A clone that is there already**, with the same address, stays as it is. It gets no key from Foreman.
+- **A repository with no commit** gets one loose commit in the clone for the proof. No branch names it, and nothing goes to the git host.
+- **`allow` and `set`** need a terminal, and they compare the person and the organization as `server add` does.
+- **A complete server** clones no other repository. Foreman says so, and it names `foreman server allow`.
 
 **Known limits.** An agent with the command right on the PC can run `ssh` itself with the keys of the person. Two servers from one disk image can have the same machine number, and Metorite then reads them as one machine.
 
@@ -3234,6 +3243,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. SRV-1b (task 7392) is built and not merged. §23.2 holds what the build settled.
 - 2027-01-01. SRV-1b (task 7392): §23.2 holds texts 1 to 10 for a private repository, `allow` and `set`. §23.6 holds the done-when, the files and the verify command. A real update of SRV-1c also needs APP-5 and the flip.
 - 2027-01-01. Three gaps near a stop of the screen are closed (task 7433, §22.4). A press on Open during a stop opens the window. A stop also ends a screen that still starts. Open starts a screen that is gone, also with an open window.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
