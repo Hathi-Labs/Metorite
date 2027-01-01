@@ -4,7 +4,7 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. After CONN-2 and API-8b. Part of O12. Dark behind `STUDIO_CONNECTION_READS_ORGS`. A flip is the `enforcement-flip` act. No migration.
 
-🔨 **IN BUILD, dark (2027-01-01, task 7440).** Demo: an installed app shows the rows of one read operation of an "Add API" connection.
+🔨 **BUILT, dark (2027-01-01, task 7440).** Demo: an installed app shows the rows of one read operation of an "Add API" connection.
 
 The name CONN-3 in this file means task 7440. `integrations_console.md` §3.8.16 uses the same CONN names for other work.
 
@@ -25,7 +25,7 @@ The auditor asked for six decisions. Each one takes the strict default.
 2. **B2, the pin.** The admin approved one connection and one consent (I9b-2). The door passes `connection_id` and `consent_id` to `read_for`. The read compares both in the row, and again under the lock of the credential. `connect.ops_approved` runs at each read too. The pin needs no migration.
    **The limit, D-API-10.** A template with scopes, such as Zoho Books, closes only when a write operation changes. A release that changes the path of a class A operation does not close the read.
 3. **B3, the limits.** The counters are those of the API seam: 60 calls a minute for a member, and 300 for an org. The daily budget of the connection counts each read too. The chat and the apps share these counters. The door keeps no answer, so each read is one call.
-4. **B4, the answer.** The answer is `{result: <data>, truncated: false}`. An answer over the cap is a 422 `api_too_large`, and never a part. An operation with kept fields answers a table, `{<items>: {columns, rows}}`.
+4. **B4, the answer.** The answer is `{result: <data>, truncated: false}`. An answer over the cap is a 502 `api_too_large`, and never a part. An operation with kept fields answers a table, `{<items>: {columns, rows}}`.
 5. **B5, the flags.** `STUDIO_CONNECTION_READS_ORGS` and `API_CONNECTIONS_ORGS` must both hold the org. An org template also needs `API_DISCOVERY_ORGS`. The door checks `API_CONNECTIONS_ORGS` itself, because `read_for` does not.
 6. **B6, the non-goals.** See below.
 
@@ -37,7 +37,7 @@ The auditor asked for six decisions. Each one takes the strict default.
 4. **One egress seam.** The door calls `read_for`, and it copies no step of it. Fence: `tests/unit/test_api_call_egress.py`.
 5. **No text of the API in a refusal.** `upstream_error` holds words of the API. The door drops them, and it answers a fixed sentence. Each code of a failed API read starts with `api_`.
 6. **The no-save rule** of CONN-1 counts an API read too.
-7. **The read mark.** With `connection=1`, the door runs an `mcp:` action or an `integration:<name>.<op>` action of an API. It runs nothing else.
+7. **The read mark.** With `connection=1`, the door runs an `mcp:` action or an `integration:<name>.<op>` action of an API. It runs nothing else. The page sends that read with `connection_reads` of CONN-1. With `API_CONNECTIONS_ORGS` off, the gateway refuses it.
 8. **A clash of names closes the read.** A workflow tool and an API operation can have one id. Then the catalog holds the tool only, and the door refuses the read.
 
 ## Non-goals
@@ -46,15 +46,16 @@ A write. A `total` or a `summary` of an operation. A live read in a draft previe
 
 ## Known limits
 
-- The MCP edge reads its own env file, as in CONN-1. So the guide needs both flags there too.
+- The MCP edge reads its own env file, as in CONN-1. The guide needs both flags there too. `API_CONNECTIONS_ORGS` is not in `EDGE_FLAGS` of `scripts/flag_flip.py` yet, so the edge shows no part on an API.
+- A viewer with no grant and a connection that is gone give one sentence, because the seam gives one answer for both.
 - The queue of approvals says "account" or "key" from the template. It does not name the person who signed in.
 
 ## FILES
 
-- `packages/acb_common/acb_common/studio_manifest.py`, `studio_connection_rules.py`
-- `apps/services/gateway/gateway/routes/api_connections.py`, `connections/api_egress.py`, `connections/shared_token.py`, `connections/labels.py`
+- `packages/acb_common/acb_common/studio_manifest.py`, `studio_flags.py`, `studio_connection_rules.py`
+- `apps/services/gateway/gateway/routes/api_connections.py`, `connections/api_egress.py`, `connections/shared_token.py`, `connections/store.py`, `connections/labels.py`
 - `apps/services/gateway/gateway/routes/studio/actions.py`, `invoke.py`, `connection_read.py`
-- `apps/services/gateway/gateway/studio/account_queue.py`, `studio_flags.py`
+- `apps/services/gateway/gateway/studio/account_queue.py`, `routes/agent_kit.py`, and `agent_edge/playbook_gate.py`
 - `workbench/control_plane/src/lib/studio/doorVet.ts`, `realDoor.ts`
 - `workbench/control_plane/src/app/build/apps/lib/ccBridge.ts`
 
