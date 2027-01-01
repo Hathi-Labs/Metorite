@@ -88,6 +88,11 @@ minutes, on a run that still takes a notice
 (``agent_notices.unread_bell_sql``). The marker is a ``system`` row on the
 task timeline with the notice in meta, under a ``pg_try_advisory_xact_lock``
 of the notice. It writes no run activity, so no clock of the run moves.
+
+**A machine that went down (MCAP-6c, task 7143).** While
+``AGENT_MACHINE_STATE_ORGS`` holds the org, step 7 of a tick sends ONE bell to
+the member whose machine went down with work on it, and ONE when it is back.
+``routes/projects/machine_outages.py`` owns the rule and its table.
 """
 
 from __future__ import annotations
@@ -103,7 +108,7 @@ from acb_common import get_logger, get_settings
 from sqlalchemy import text
 
 from gateway.db import get_db, tenant_session
-from gateway.routes.projects import agent_notices, agent_runs
+from gateway.routes.projects import agent_notices, agent_runs, machine_outages
 from gateway.routes.projects.core import record_activity
 from gateway.routes.projects.filters import (
     CLOSED_CATEGORIES,
@@ -178,6 +183,9 @@ class TickResult:
     digested: int = 0
     rolled_up: int = 0
     digests_closed: int = 0
+    #: MCAP-6c. The bells for a machine that went down, and for one that is back.
+    machines_down: int = 0
+    machines_back: int = 0
 
 
 async def _organization_ids() -> list[str]:
@@ -720,6 +728,9 @@ async def run_org(org: str, result: TickResult) -> None:
        gets none.
     6. SW-64b, only while ``AGENT_NOTICES_ORGS`` holds the org: one bell to
        the sender of each steer or pause that no agent read in 10 minutes.
+    7. MCAP-6c, only while ``AGENT_MACHINE_STATE_ORGS`` holds the org: one
+       bell for each machine that went down, and one when it is back. It is
+       last, so it reads the runs after the closes of steps 1 and 2.
     """
     async with tenant_session(org) as db:
 
@@ -777,6 +788,15 @@ async def run_org(org: str, result: TickResult) -> None:
                 {"n": agent_notices.UNREAD_BELL_MAX},
             )).fetchall()
             await _each(db, list(unread), unread_one, result)
+        if agent_oauth.machine_state_allowed(org):
+
+            async def machines(_: Any) -> None:
+                down, back, failed = await machine_outages.tell(db, org=org, actor=SWEEP_ACTOR)
+                result.machines_down += down
+                result.machines_back += back
+                result.failed += failed
+
+            await _each(db, [None], machines, result)
 
 
 async def run_tick() -> TickResult:
@@ -798,12 +818,14 @@ async def run_tick() -> TickResult:
             _log.warning("projects.agent_run_sweep.org_failed", error=type(exc).__name__)
     if (result.closed or result.cleared or result.nudged or result.recovered
             or result.failed or result.early or result.steer_unread
-            or result.digested or result.rolled_up or result.digests_closed):
+            or result.digested or result.rolled_up or result.digests_closed
+            or result.machines_down or result.machines_back):
         _log.info("projects.agent_run_sweep.tick", orgs=result.orgs, closed=result.closed,
                   cleared=result.cleared, nudged=result.nudged,
                   recovered=result.recovered, failed=result.failed, early=result.early,
                   steer_unread=result.steer_unread, digested=result.digested,
-                  rolled_up=result.rolled_up, digests_closed=result.digests_closed)
+                  rolled_up=result.rolled_up, digests_closed=result.digests_closed,
+                  machines_down=result.machines_down, machines_back=result.machines_back)
     return result
 
 

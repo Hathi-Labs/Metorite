@@ -155,6 +155,16 @@ export async function fetchLinkState(): Promise<{
   }
 }
 
+/**
+ * The fetcher of the read cache. A lost request and a 5xx throw, so the cache keeps
+ * the last answer, and a member who comes back from WhatsApp keeps the code on screen.
+ */
+export async function readLinkState(): Promise<{ status: number; body: unknown }> {
+  const res = await fetchLinkState();
+  if (!res || res.status >= 500) throw new Error("links unavailable");
+  return res;
+}
+
 /** `POST /api/me/whatsapp-link/code`. Throws a plain sentence on a refusal. */
 export async function issueCode(): Promise<IssuedCode> {
   const res = await fetch("/api/me/whatsapp-link/code", { method: "POST" });

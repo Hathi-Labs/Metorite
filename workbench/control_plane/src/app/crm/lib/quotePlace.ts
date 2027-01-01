@@ -17,6 +17,8 @@ import { RECORD_PAGE_ATTR } from "./recordNav";
 
 /** The row of Save and its mark. A focus in it waits for the answer. */
 const HOME = "[data-quote-home]";
+/** The mark beside Save. After a press of Save, the focus waits there. */
+const MARK = "[data-save-mark]";
 /** A control that the member works in. */
 const FIELD = 'input, textarea, select, [role="combobox"], [aria-haspopup]';
 
@@ -24,6 +26,13 @@ const FIELD = 'input, textarea, select, [role="combobox"], [aria-haspopup]';
 export function mayMove(target: Element, from: Element | null = null): boolean {
   const on = document.activeElement;
   return on === null || on === from || on === target || on.contains(target) || on.closest(HOME) !== null;
+}
+
+/** The late refusal of a save: it moves the member only from the mark or from the page itself. A member
+ * on Download, or on any other control of that row, went on to something else. */
+function waits(target: Element, from: Element | null = null): boolean {
+  const on = document.activeElement;
+  return on === null || on === document.body || on === from || on === target || on.closest(MARK) !== null;
 }
 
 /** An open edit of the card. Its text goes away when a quote takes the place of the Overview. */
@@ -48,16 +57,16 @@ export function openGate(list: Element | null): Gate {
   };
 }
 
-/** Move the focus after an answer, by the rule. `stay` keeps the view. False: nothing moved. */
-export function moveFocus(target: HTMLElement | null | undefined, how: { from?: Element | null; stay?: boolean } = {}): boolean {
-  if (!target || !mayMove(target, how.from)) return false;
+/** Move the focus after an answer, by the rule. `stay` keeps the view. `late`: the refusal of a save. False: nothing moved. */
+export function moveFocus(target: HTMLElement | null | undefined, how: { from?: Element | null; stay?: boolean; late?: boolean } = {}): boolean {
+  if (!target || !(how.late ? waits : mayMove)(target, how.from)) return false;
   target.focus({ preventScroll: how.stay ?? false });
   return true;
 }
 
-/** Bring *target* into view after an answer, by the rule. False: nothing moved. */
+/** Bring *target* into view after the refusal of a save, by the same rule. False: nothing moved. */
 export function moveView(target: HTMLElement | null | undefined): boolean {
-  if (!target || !mayMove(target)) return false;
+  if (!target || !waits(target)) return false;
   target.scrollIntoView({ block: "nearest" });
   return true;
 }

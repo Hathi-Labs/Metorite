@@ -34,7 +34,7 @@ from acb_auth.permissions import EffectiveAccess
 from acb_common.settings import get_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from gateway.reach import consent, loop, outbox, plan, requests
+from gateway.reach import consent, loop, outbox, plan, requests, settings
 from gateway.reach import whatsapp as channel
 from gateway.routes.shell import state
 
@@ -177,7 +177,7 @@ def world(monkeypatch):
     monkeypatch.setattr(s, "reach_template_language", "en")
     w = SimpleNamespace(outbox=fake, sent=sent, cards=[], now=NOW, working=True,
                         complete=True, wa_id="919800000001", open=True, asks=[], yes=True,
-                        stopped=None)
+                        stopped=None, mine=settings.DEFAULT)
 
     async def undelivered(org, member):
         # The real read: the member's requests that no log row closed (RE-5).
@@ -200,6 +200,10 @@ def world(monkeypatch):
     async def stopped_at(org, member, wa_id):
         return w.stopped
 
+    async def settings_of(org, member):
+        return w.mine
+
+    monkeypatch.setattr(settings, "of", settings_of)
     monkeypatch.setattr(consent, "consented", consented)
     monkeypatch.setattr(consent, "stopped_at", stopped_at)
     monkeypatch.setattr(channel, "reach_state", reach_state)
@@ -881,6 +885,34 @@ class TestTheRoutes:
 class TestAnIncompleteRead:
     """Review of RE-1a, P2: a read with a failed provider or a failed state
     join neither plans nor logs, and the first run writes no baseline."""
+
+    async def test_the_log_names_each_source_that_failed(self, monkeypatch):
+        """WAIT-2: with no name, a long fault of one source stays unfound."""
+        from gateway.routes.shell import feed
+
+        run = SimpleNamespace(
+            cards=[], now=NOW, capped=[], partial=True,
+            joined=SimpleNamespace(ok=False, day=DAY, lowered=()),
+            sources={"tasks": "ok", "email": "failed", "crm": "absent", "chat": "ok"},
+            found={"chat": SimpleNamespace(partial=True, total=0, rows=[]),
+                   "tasks": SimpleNamespace(partial=False, total=0, rows=[])})
+
+        async def feed_cards(user, now=None):
+            return run
+
+        async def working_day(user, day):
+            return True
+
+        async def resolve(org, member):
+            return SimpleNamespace(email=member, organization_id=org)
+
+        said: list[dict] = []
+        monkeypatch.setattr(feed, "feed_cards", feed_cards)
+        monkeypatch.setattr(feed, "_working_day", working_day)
+        monkeypatch.setattr(loop, "resolve", resolve)
+        monkeypatch.setattr(loop, "_log", SimpleNamespace(info=lambda e, **kw: said.append({"event": e, **kw})))
+        assert await loop.member_pass(ORG, ME) == "incomplete"
+        assert said == [{"event": "reach.read_incomplete", "sources": ["chat", "email", "state"]}]
 
     async def test_no_baseline_from_an_incomplete_read(self, world):
         world.cards = [card("email:a:t1")]

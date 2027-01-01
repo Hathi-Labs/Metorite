@@ -393,6 +393,12 @@ SIGN_IN_REFUSED = "Email account authentication failed"
 TOKEN_STORE_LIMIT_S = 35.0
 
 
+class SignInRefused(HTTPException):
+    """The 401 of :func:`signed_in_provider`: the mailbox refused the sign-in.
+
+    A best-effort caller tells it from another 401 by its class."""
+
+
 @asynccontextmanager
 async def signed_in_provider(
     provider: Any, store: Any, account_id: str, *,
@@ -407,7 +413,7 @@ async def signed_in_provider(
     """
     try:
         if not await provider.authenticate():
-            raise HTTPException(status_code=401, detail=refused)
+            raise SignInRefused(status_code=401, detail=refused)
         yield provider
     finally:
         try:

@@ -89,6 +89,10 @@ const PURGE_LABELS: Record<string, string> = {
   focus_sessions: "focus session",
   // SW-77a: the last health report of a box that the member connected.
   box_health: "machine health report",
+  // MCAP-6a: a machine that the member set to "Not in use".
+  machine_marks: "machine set to Not in use",
+  // MCAP-6c: the last outage of a machine, for its one notice.
+  machine_outages: "machine outage",
   // CLD-3a: a cloud place that the member added, such as Claude cloud.
   cloud_places: "cloud place",
   member_actions: "act record",
@@ -137,8 +141,8 @@ const PURGE_LABELS: Record<string, string> = {
   studio_shared_views: "shared AI Studio saved view",
   studio_shared_skills: "shared AI Studio skill",
   crm_member_targets: "CRM target",
-  // WS-39 LOG-3: a change of a shared project, in the change log. Private ones are not counted.
-  project_changes: "shared project change",
+  // WS-39 LOG-3 and LOG-4: a change of a shared project or task, in the change log. Private ones are not counted.
+  project_changes: "shared project and task change",
   // SBX-1a, SBX-4b1 and SBX-2: the member's tool gaps, tool runs and sandbox tokens.
   tool_gaps: "tool gap",
   user_tool_runs: "tool run",

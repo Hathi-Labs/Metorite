@@ -728,6 +728,45 @@ def _home_tools_enabled(org: str | None = None) -> bool:
         return False
 
 
+def _reach_enabled(rule: str, org: str | None, module: str = "reach_tools") -> bool:
+    """The answer of *rule*, a gate of a module of ``acb_skills``, for this
+    assistant's org. The org is found as :func:`_home_tools_enabled` finds it, and
+    none fails closed. Never raises."""
+    try:
+        from importlib import import_module
+
+        gates = import_module(f"acb_skills.{module}")
+        if not org:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        if not org:
+            from orchestrator.executor import _current_run_org
+
+            org = _current_run_org()
+        return bool(getattr(gates, rule)(org))
+    except Exception:
+        return False
+
+
+def _reach_pause_enabled(org: str | None = None) -> bool:
+    """True when ``REACH_PAUSE_ORGS`` names this assistant's org (NDG-6, task
+    7008, ``proactive_reach.md`` §19.4)."""
+    return _reach_enabled("pause_tool_on", org)
+
+
+def _reach_settings_enabled(org: str | None = None) -> bool:
+    """True when ``REACH_SETTINGS_ORGS`` names this assistant's org (WN-3, task
+    7154, ``proactive_reach.md`` §20.4)."""
+    return _reach_enabled("settings_tools_on", org)
+
+
+def _whatsapp_team_enabled(org: str | None = None) -> bool:
+    """True when ``WHATSAPP_TEAM_INVITE_ORGS`` names this assistant's org (WN-6,
+    task 7157, ``proactive_reach.md`` §20.7)."""
+    return _reach_enabled("team_tools_on", org, "whatsapp_team_tools")
+
+
 def _find_enabled(org: str | None = None) -> bool:
     """True when ``FIND_ORGS`` names this assistant's organization (WS-FIND
     FIND-5). The rule is ``acb_skills.company_search_tools.find_on`` (FIND-6),
@@ -1546,6 +1585,26 @@ def build_orchestrator_agent(
         from acb_skills.home_tools import HOME_TOOLS as _HOME_TOOLS
 
         home_tools = list(_HOME_TOOLS)
+    # WS-59 NDG-6 (proactive_reach.md §19.4, task 7008): the pause of the nudges,
+    # the orchestrator's own. Dark until REACH_PAUSE_ORGS names the org. Fence:
+    # tests/unit/test_reach_tools.py.
+    reach_tools: list[Any] = []
+    if _reach_pause_enabled(organization_id):
+        from acb_skills.reach_tools import REACH_TOOLS as _REACH_TOOLS
+
+        reach_tools = list(_REACH_TOOLS)
+    # WS-59 WN-3 (§20.4, task 7154): the settings of the member. Dark until
+    # REACH_SETTINGS_ORGS names the org. Fence: tests/unit/test_reach_settings_tools.py.
+    if _reach_settings_enabled(organization_id):
+        from acb_skills.reach_tools import SETTINGS_TOOLS as _REACH_SETTINGS_TOOLS
+
+        reach_tools += _REACH_SETTINGS_TOOLS
+    # WS-59 WN-6 (§20.7, task 7157): an admin invites the team to WhatsApp. Dark until
+    # WHATSAPP_TEAM_INVITE_ORGS names the org. Fence: tests/unit/test_whatsapp_team_tools.py.
+    if _whatsapp_team_enabled(organization_id):
+        from acb_skills.whatsapp_team_tools import WHATSAPP_TEAM_TOOLS as _WA_TEAM_TOOLS
+
+        reach_tools += _WA_TEAM_TOOLS
     core_tools: list[Any] = [
         *retrieval_tools,
         *profile_tools,
@@ -1557,6 +1616,7 @@ def build_orchestrator_agent(
         *spawn_tools,
         *pin_tools,
         *home_tools,
+        *reach_tools,
         spawn_copilot_agent,
         delegate_to_agent,
         *_memory_tools,

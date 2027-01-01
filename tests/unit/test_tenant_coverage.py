@@ -1456,6 +1456,34 @@ def test_the_box_health_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE agent_box_health FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_machine_marks_table_is_tenant_scoped() -> None:
+    """MCAP-6a (``agent_coordination.md`` §3.12.19). A row names a member and
+    a machine of one org. The table may not be exempt, and the committed policy
+    phase must carry it (R5). Mutation: take it out of ``generated/04``."""
+    gen = _generator()
+    assert "agent_machine_marks" in gen.discover_tables()
+    assert "agent_machine_marks" not in gen.EXEMPT
+    assert "agent_machine_marks" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_machine_marks FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_machine_outages_table_is_tenant_scoped() -> None:
+    """MCAP-6c (``agent_coordination.md`` §3.12.19). A row names a member and
+    a machine of one org. The table may not be exempt, and the committed policy
+    phase must carry it (R5). Mutation: take it out of ``generated/04``."""
+    gen = _generator()
+    assert "agent_machine_outages" in gen.discover_tables()
+    assert "agent_machine_outages" not in gen.EXEMPT
+    assert "agent_machine_outages" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_machine_outages FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_cloud_places_table_is_tenant_scoped() -> None:
     """CLD-3a (``metorite_forge.md`` §19.5). A row names a member of one org.
     The table may not be exempt, and the committed policy phase must carry it

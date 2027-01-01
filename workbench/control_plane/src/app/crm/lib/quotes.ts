@@ -34,6 +34,8 @@ export type QuoteRow = {
   valid_until: string | null;
   /** The first download. From then on the quote does not change. Null: a draft. */
   issued_at: string | null;
+  /** The version that takes the place of this one. Then this one does not change (10g-5). */
+  replaced_by: { id: string; version: number } | null;
   state: QuoteState;
   subtotal: string | null;
   item_count: number;
@@ -56,6 +58,8 @@ export type ItemLine = {
   qty: string;
   price: string | null;
   price_day: string | null;
+  /** The price is of an older quote, and the member kept it. */
+  old_price: boolean;
   discount_bp: number;
   amount: string | null;
   needs_price: boolean;
@@ -99,6 +103,27 @@ export function quoteCurrency(deal: Record<string, unknown> | null | undefined):
 
 // ── The calls ──────────────────────────────────────────────────────────────
 
+/** What of a line the catalog has with another value now. */
+export type Changed = "price" | "name" | "sku" | "unit" | "hsn_sac";
+/** A line of a quote that does not exist yet. */
+export type DraftLine = Omit<ItemLine, "id" | "price_day" | "old_price"> | Omit<TextLine, "id">;
+export type DraftSide = { quote_date: string; valid_until: string | null; state: QuoteState; subtotal: string | null; currency: string; lines: DraftLine[] };
+/**
+ * The next version, or a copy, as the gateway would make it now: with the `old` prices and with the
+ * `new` ones. `asks`: a line differs, so the member picks. `ended`: the last day of the old quote, when it is past.
+ */
+export type NextDraft = {
+  version: number;
+  ended: string | null;
+  asks: boolean;
+  notes: { changed: Changed[]; gone: boolean }[];
+  old: DraftSide;
+  new: DraftSide;
+  seen: string;
+};
+/** One press. ⚠️ A retry sends the same key. No key is a price: the gateway reads both sides. */
+export type NextPress = { idem_key: string; today: string; deal_id?: string };
+
 /** An answer with another shape is no answer: the caller then says that it does not know. */
 function checked(answer: Quote): Quote {
   if (!answer || typeof answer.id !== "string" || typeof answer.updated_at !== "string" || !Array.isArray(answer.lines)) {
@@ -121,6 +146,22 @@ export async function readQuote(id: string): Promise<Quote> {
 
 export async function saveQuote(id: string, body: QuoteBody): Promise<Quote> {
   return checked(await call<Quote>(`/quotes/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }));
+}
+
+const nextPath = (id: string, press: NextPress) => `/quotes/${encodeURIComponent(id)}/${press.deal_id === undefined ? "next" : "copy"}`;
+
+/** Read both drafts. Nothing is written. `made`: the quote that this press made already. */
+export async function lookNext(id: string, press: NextPress): Promise<{ made: Quote | null; draft: NextDraft | null }> {
+  const got = await call<{ made: Quote | null; draft: NextDraft | null }>(nextPath(id, press), { method: "POST", body: JSON.stringify({ ...press, dry_run: true }) });
+  if (got?.made) return { made: checked(got.made), draft: null };
+  if (typeof got?.draft?.seen !== "string" || !Array.isArray(got.draft.notes)) throw new TypeError("the answer is no draft");
+  return got;
+}
+
+/** Make the next version, or the copy, as *draft* shows it. */
+export async function makeNext(id: string, press: NextPress, draft: NextDraft, prices: "old" | "new"): Promise<Quote> {
+  const body = { ...press, seen: draft.seen, ...(draft.asks ? { prices } : {}) };
+  return checked(await call<Quote>(nextPath(id, press), { method: "POST", body: JSON.stringify(body) }));
 }
 
 export function deleteQuote(id: string): Promise<void> {
@@ -188,7 +229,13 @@ export function momentDay(moment: string): string {
 export const DOWNLOADED = "Downloaded";
 /** The words of a downloaded quote. */
 export const issuedText = (moment: string) =>
-  `Downloaded on ${momentDay(moment)}. This version does not change now. Make a new quote for a change.`;
+  `Downloaded on ${momentDay(moment)}. This version does not change now. Make the next version for a change.`;
+export const REPLACED = "Replaced";
+export const replacedText = (version: number) => `Version ${version} takes the place of this one, so this one does not change now.`;
+export const NO_PRICE = "No price";
+/** With no day beside it: the gateway knows that the price is not of today, and not when it ended. */
+export const OLD_PRICE = "Old price";
+export const TODAY_COMES = "Today's price, name, SKU, HSN and unit come in when you save.";
 export const goneText = (version: number | null) => `${version === null ? "That quote" : `Version ${version}`} is not there any more.`;
 
 /** The muted line of a quote in the list: "10 Mar 2027 · Valid until 9 Apr 2027". */

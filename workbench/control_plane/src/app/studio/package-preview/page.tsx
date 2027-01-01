@@ -143,9 +143,9 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // SHARE-2c-2: the objects say which sensitive fields this member reads. With no level it is `detail.data`.
   const d = useMemo(() => (detail.data ? readableDetail(detail.data) : undefined), [detail.data]);
   const door = useMemo(
-    () => (d ? (look && d.access === "owner" ? draftDoorFor(pkg, d, codeFirst) : codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
+    () => (d ? (look && d.access === "owner" ? draftDoorFor(pkg, d, codeFirst) : codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true, d.connectionReads)) : keeper(pkg, controls.actions, false, d.connectionReads)) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [look, codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
+    [look, codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, d?.connectionReads, keeper, controls.actions],
   );
   const draftLine = codeFirst && d?.draft && !look ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
   // SHARE-1g-2: with no object in the address, a member starts on the first object that the roles let them see.
