@@ -527,6 +527,7 @@ Task 6856. Design of 2027-01-01, with the corrections of its audit. `routes/work
 | The run is `paused` with no pause row for 2 minutes | `record_queue.scan`. It writes the time itself in each pass (`no_card_since`) | Back in the line. It counts as one cut |
 
    - **The startup sweep cannot hang the gateway.** Each run comes again in a transaction of its own, with a `lock_timeout` of 2 seconds. The old step comes after that, in one transaction as before. All runs of one organization have 10 seconds together. A run that a fault, a lock or the deadline stops is failed by the old UPDATE, and the owner is told.
+   - Both sweeps look at runs of the last 30 days, as 5f-3a does.
    - A run with no stored version, a broken version or a deleted workflow behaves as today.
    - A change that came back for a pause is asked again after 10 minutes.
 7. **Three cuts.** The third cut does not come again. The run keeps the state of 5f-3a, and the owner is told.

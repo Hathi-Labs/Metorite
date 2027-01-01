@@ -546,13 +546,15 @@ class TestAStartThatWasCutOffOnARealDatabase:
 
     def test_a_pass_locks_no_workflow_that_may_not_wait(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
-        _add_step(v, wid, "http")
         _cut(v, monkeypatch, "_hold_at_gate")
+        _add_step(v, wid, "http")  # after the run, because the engine refuses a loose step
         _on_app_role(v, lambda: record_again.stuck(v.org_a))
         self._old(v, wid)
+        assert queue._states(v, wid) == {"paused": 1}
         with cond._statements() as seen:
             assert _on_app_role(v, lambda: record_again.stuck(v.org_a)) == 0
-        assert seen and not [s for s in seen if "FOR NO KEY UPDATE" in s]
+        assert [s for s in seen if "FROM workflow_versions" in s], "the run was asked"
+        assert not [s for s in seen if "FOR NO KEY UPDATE" in s]
 
     def test_a_workflow_with_another_step_counts_open_cards_only(self, v, monkeypatch):  # noqa: F811
         monkeypatch.setattr(record_write, "OPEN_CARDS_MAX", 1)

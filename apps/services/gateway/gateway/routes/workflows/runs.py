@@ -374,8 +374,8 @@ async def input_for(row: Any, user: UserContext) -> dict[str, Any]:
         return _short(stored)
     if not isinstance(stored, dict):
         return {}
-    # A mark of `record_loss` says something of the old run, and never of the new one. Only a
-    # run with a record link has one. The payload of each other run belongs to its sender.
+    # A mark of `record_loss` says something of the old run, and never of the new one. The
+    # marks of a run are on a run with a record link. The payload of each other run belongs to its sender.
     return _event_of(stored) if getattr(row, "package_id", None) else stored
 
 
