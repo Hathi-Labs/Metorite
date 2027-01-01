@@ -2380,6 +2380,7 @@ decides.
 
 **Known limit.** A background session (§11.9) keeps its error in a file of the vendor.
 Foreman tests its text only when that session reads `failed`. We did not see that case.
+
 That file can hold the last answer of the agent. So an answer that quotes one of the four
 texts can give a false mark. It goes at the next good job.
 Claude Code has one more text, for the setting `requiredMinimumVersion` of an organization.

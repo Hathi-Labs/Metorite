@@ -193,6 +193,7 @@ world('each text on stderr counts, also with many later lines, and the words of 
   assert.ok(!('needs_update' in (await w.report()).agents[0]), 'also a limit that stands far before the text');
   await w.job({ stderr: `${'a long line of no use\n'.repeat(4000)}${ONE}\n` });
   assert.equal((await w.report()).agents[0].needs_update, '2.1.326', 'the end of a stderr over 64 KB');
+  fs.rmSync(path.join(w.f.home, 'jobs'), { recursive: true });
   await w.job({ limit: true, stderr: ONE });
   const body = await w.report();
   assert.ok(!('needs_update' in body.agents[0]), 'a usage limit wins');
