@@ -57,6 +57,8 @@ import {
   needsKey,
   readFeed,
 } from "./needs";
+import { readChatAsk } from "./chatAsk";
+import { shellChatOn } from "./chatFlag";
 import { ACT_HOLD_MS } from "./needsActs";
 import { productName } from "@/lib/brand";
 
@@ -160,6 +162,12 @@ export interface FeedCard {
    * `DraftPreview`, and its one act opens the draft. Absent: no draft.
    */
   draft?: string;
+  /**
+   * WAIT-2 (`chatAsk.ts`): the question of a waiting chat, which a model wrote,
+   * and the name of the chat. Draw the question with `cardTitle` only.
+   */
+  ask?: string;
+  chat?: string;
 }
 
 /**
@@ -177,6 +185,22 @@ export const isOfferCard = (card: Pick<FeedCard, "kind">): boolean => card.kind 
 /** True for the tap of the offer: it names its mailbox in `act_ref`. */
 export const isOfferAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boolean =>
   act.way === "tap" && act.act === FOLLOW_UP_OFFER_ACT && !!act.act_ref;
+
+/**
+ * NDG-2 (`proactive_reach.md` §19.2, Metorite task 7004). The kind of a chat
+ * question that got too old to answer, and the act of its tap. The tap opens
+ * the chat and sends one fixed message (`feedAskAgain.ts`). It is no needs act,
+ * and no route runs it. The gateway sends the same two names (`feed.py`).
+ */
+export const ASK_EXPIRED_KIND = "agent_ask_expired";
+export const ASK_AGAIN_ACT = "ask_again";
+
+/** True for the card of a question that got too old. No run waits on it. */
+export const isAskExpiredCard = (card: Pick<FeedCard, "kind">): boolean => card.kind === ASK_EXPIRED_KIND;
+
+/** True for the tap "Ask again": it names its chat in `act_ref`. */
+export const isAskAgainAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boolean =>
+  act.way === "tap" && act.act === ASK_AGAIN_ACT && !!act.act_ref;
 
 /**
  * The card of the agent questions that wait on the member (WS-55 EA-18c,
@@ -400,6 +424,7 @@ function readCard(raw: unknown): FeedCard | null {
     ...readState(c),
     ...readWhy(c.why_seen),
     ...readDraft(c),
+    ...readChatAsk(c),
   };
 }
 
@@ -923,12 +948,13 @@ const TAP_ACTS = new Set(["done", "read"]);
 /**
  * The acts a card draws, in the server's order. A `tap` act needs its needs
  * act and its ref, and an `open` act needs its link. An `expand` act waits
- * for MD-8, and an act this client does not know draws nothing.
+ * for MD-8, and an act this client does not know draws nothing. "Ask again"
+ * needs the one assistant, because the shell's chat sends its message.
  */
 export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
   return card.acts.filter((a) =>
     a.way === "tap"
-      ? isOfferAct(a) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
+      ? isOfferAct(a) || (isAskAgainAct(a) && shellChatOn()) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
       : a.way === "open"
         ? !!a.href
         : false,
@@ -939,6 +965,7 @@ export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
 export function tapIcon(act: Pick<FeedAct, "act">): string {
   if (act.act === "done") return "Check";
   if (act.act === FOLLOW_UP_OFFER_ACT) return "Sparkles";
+  if (act.act === ASK_AGAIN_ACT) return "RefreshCw";
   return "CheckCheck";
 }
 
@@ -1259,6 +1286,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   deal_close_passed: "Close date passed",
   colleague_out: "Colleague away",
   agent_asks: "Waiting for your answer",
+  // NDG-2: a chat question that got no answer in time. Its title says the rest.
+  agent_ask_expired: "No answer in time",
   // WS-ALN ALN-2b: a question that waits on me by name.
   decision: "Waiting for your decision",
   // WS-55 EA-18c: the agent questions that wait on me (the "For me" list).
@@ -1288,6 +1317,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
+  // WN-6: an admin invited me to link WhatsApp.
+  whatsapp_invite: "Invited to WhatsApp",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
   // BRAIN-11: a Studio record that is past its due time and waits on me.
@@ -1337,8 +1368,11 @@ export function stateMark(card: Pick<FeedCard, "updated" | "still_open">): strin
  * why line of a task due today says "Due today.", so the state stays out, and
  * the row does not say it twice (RX-5).
  */
-export function sourceLine(card: Pick<FeedCard, "app" | "kind">): string {
+export function sourceLine(card: Pick<FeedCard, "app" | "kind" | "chat">): string {
   const app = FEED_APP_NAMES[card.app as FeedApp] ?? card.app;
+  // WAIT-2: the name of the chat says more than the fixed state, and the line
+  // of a phone has room for one of them.
+  if (card.chat) return `${app} · ${card.chat}`;
   const state = card.kind === "due_today" ? null : FEED_KIND_LABELS[card.kind];
   return state ? `${app} · ${state}` : app;
 }

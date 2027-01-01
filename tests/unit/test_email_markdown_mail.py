@@ -960,25 +960,11 @@ async def test_the_reply_card_draft_and_its_record_get_the_same_text(monkeypatch
     ``_write_draft`` (the bidi control stays) → red."""
     wrote: dict[str, str] = {}
 
-    @contextlib.asynccontextmanager
-    async def session():
-        yield types.SimpleNamespace()
-
-    @contextlib.asynccontextmanager
-    async def provider_session(*_a: Any, **_k: Any):
-        yield types.SimpleNamespace(provider=object())
-
-    async def upsert(_db: Any, _p: Any, _aid: str, **kw: Any) -> Any:
-        wrote["draft"] = kw["body"]
+    async def upsert(_owner: str, _aid: str, **kw: Any) -> Any:
+        wrote.update(draft=kw["body"], record=kw["record"])
         return types.SimpleNamespace(local_id="d1", kept_draft=False)
 
-    async def store(_db: Any, _aid: str, _tid: str, body: str, **_kw: Any) -> None:
-        wrote["record"] = body
-
-    monkeypatch.setattr(rc, "_tenant_session", session)
-    monkeypatch.setattr(rc, "provider_session", provider_session)
     monkeypatch.setattr(rc, "_upsert_reply_draft", upsert)
-    monkeypatch.setattr(rc, "_store_ai_draft", store)
     mail = types.SimpleNamespace(account_id="acc-1", thread_id="t1",
                                  provider_message_id="p1", address=MEMBER)
     await rc._write_draft(mail, MEMBER, ["kim@contoso.test"], [], "Re: Quote",

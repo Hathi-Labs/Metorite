@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
+import { PERSON } from './forge-helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
 import { launchCode, startScreen } from '../src/screen/server.mjs';
@@ -107,7 +108,7 @@ test('G2 the state holds the list, the program and its commands, and the icon ha
 test('G2 the page: a press on a tab reads the newest state, and a part that failed to draw is drawn again', () => {
   const js = fs.readFileSync(fileURLToPath(new URL('../src/screen/web/screen.js', import.meta.url)), 'utf8');
   assert.match(js, /b\.onclick = \(\) => show\(id\);/, 'the state of the first draw is old');
-  assert.match(js, /\{ draw\(\); drawn\[name\] = sig; \}/);
+  assert.match(js, /\{ keep\(draw\); drawn\[name\] = sig; \}/);
 });
 
 test('G2 the entry: a name outside ASCII, a desktop in OneDrive, and the PATH of a start with no terminal', () => {
@@ -172,7 +173,7 @@ test('the seam: an add-on gives a tab, routes and account fields, and each route
 });
 
 test('an add-on of the list loads from its folder, and a broken one is named', { timeout: 60000 }, async () => {
-  const sb = sandbox();
+  const sb = sandbox({ extraEnv: PERSON }); // an agent may not add one
   const dir = path.join(sb.root, 'addon');
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'index.mjs'), "export default { id: 'demo', title: 'Demo', tab: '/tab', routes: { 'GET /tab': () => ({ body: 'x' }) } };\n");

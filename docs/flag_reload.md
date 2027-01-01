@@ -142,6 +142,15 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_MACHINE_STATE_ORGS` says which machine is down, resting or not in use
+(`agent_coordination.md` §3.12.19, MCAP-6a). For a listed org, the map read
+gets `machines` and `GET /agent-machines` gets `states`. A person there may set
+a machine to "Not in use". `*` lists every org, and the default is empty. Empty
+means that both reads are as before. The machines routes still need
+`AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
 (`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
 lead and an owner or admin may post a steer or a pause through
@@ -1220,7 +1229,8 @@ Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a re
 of an app record that names the record that goes then names the one that stays. `*`
 lists every org, and the default is empty. Empty reads and writes no table of an app. An
 org needs a place on `CRM_MERGE_ORGS` too. A save of an app record that still names the
-merged record then saves the one that stayed (slice 12d). A flip back changes no record,
+merged record then saves the one that stayed (slice 12d). A link that no merge can
+move shows the name of the one that stayed (slice 12b, with `STUDIO_CORE_NAMES_ORGS`). A flip back changes no record,
 and an Undo still gives the links back.
 
 Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
@@ -1345,6 +1355,9 @@ slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
 Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
+The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
+has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.
 
 Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks it,
 so a reload applies a change. A name in the list spends nothing, so the flip is
@@ -2389,6 +2402,16 @@ owner preview (D218).
 (`proactive_reach.md` §19.2, NDG-1). For each listed org, a new chat shows the
 count and at most 3 items of the "Needs you" group of My Day. It calls no model.
 
+The same list shows a chat question that got too old to answer, with "Ask again"
+(NDG-2). That part also needs `CHAT_DURABLE_ASKS`, `MY_DAY_CHAT_ORGS`, and `chat`
+in `MY_DAY_PROVIDERS`. Each feed read asks it, and the read cache keys on it.
+
+⚠️ Read the limits of "Ask again" before a flip (`proactive_reach.md` §19.2). An
+open question can leave My Day with no word, when the member settles another
+card in the same chat. In a rare case, the item offers an act that already ran.
+A second run always needs a new yes. WAIT-2 (task 7254) names the chat on the
+card, and it comes first.
+
 `*` lists every org, and the default is empty. Its one reader is
 `acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
 `GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
@@ -2566,6 +2589,32 @@ binds no org.
 Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
 message, so a reload applies at once. The flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`REACH_PAUSE_ORGS` lets a member of each listed org pause the nudges
+(`proactive_reach.md` §19.4, NDG-6, task 7008). The pause holds each push and
+each WhatsApp message that Reach decides to send, for 24 hours at most. The
+member's own reminders still come. `*` lists every org, and the default is
+empty. Empty answers 404 on `PUT /reach/pause`, and the chat has no
+`pause_nudges`. After a flip back, the held
+items go as one batch at the end of each stored pause.
+
+Its one reader is `gateway.reach.flags.pause_allowed`, and a reload applies at
+the next call. After a pause, one push reaches a real person. So the owner
+approves the flip, `enforcement-flip`.
+
+`REACH_SETTINGS_ORGS` lets a member of each listed org change the Reach settings
+(`proactive_reach.md` §20.4, WN-2, task 7153). They are the channel of each
+group, the daily limit, quiet hours, the brief and "hide details". It also turns
+on the rule that a card seen in My Day sends no WhatsApp interrupt. `*` lists
+every org, and the default is empty. Empty answers 404 on `PUT /reach/settings`.
+A stored setting still binds after a flip back, so a hidden subject stays hidden.
+
+The flag also shows the page Settings, Notifications, and it gives the
+orchestrator the chat tools `reach_get_preferences` and `reach_set_preferences`
+(WN-3, task 7154). So set it on the gateway and on the orchestrator.
+
+Its one reader is `gateway.reach.flags.settings_allowed`, and a reload applies at
+the next call. The owner approves the flip, `enforcement-flip`.
 
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
@@ -2941,6 +2990,23 @@ An `org` need fails in an org with no approved org install. It fails in a privat
 Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
+
+`STUDIO_CONNECTION_READS_ORGS` lets an installed Studio app read a class A MCP
+action live (`ai_studio_rows/CONN-1.md`, task 7421). The app must have an
+approved org install. The read uses the org account that an admin approved for
+that version. The credential stays in the gateway. `*` lists every org, and the
+default is empty. Empty means each MCP action of a published app stays
+`source_not_open`.
+
+Its one reader is `acb_common.studio_flags.connection_reads_on`, and each call
+asks it. The same flag opens the account part of `/studio/approvals` (CONN-2).
+With it on, a member who does not own the app saves nothing in an app that
+reads a connection. The door also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The MCP edge asks the same reader for the topic `studio-app`. The part on a
+connected server is absent for an org off the list. `scripts/flag_flip.py`
+writes the edge env too, and it restarts the edge.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
@@ -3669,6 +3735,19 @@ Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
 gateway reads it, so the env file of the edge does not need it. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
 preview of WA-C4b.
+
+`WHATSAPP_TEAM_INVITE_ORGS` lets an admin of each listed org invite the team to link
+WhatsApp (`proactive_reach.md` §20.7, WN-6, task 7157). It shows the section
+"WhatsApp for the team" on the Members tab, and it gives the orchestrator the chat tools
+`whatsapp_team` and `invite_to_whatsapp`. An invite is one bell row of the member for 7
+days, and it sends no message. `*` lists every org, and the default is empty. Empty
+answers 404 on `/admin/whatsapp-team`, and it hides each open invite. Set it on the
+gateway and on the orchestrator. Also set `REACH_SETTINGS_ORGS`,
+`WHATSAPP_ASSISTANT_ORGS` and the number of the WhatsApp chat first, or an invite
+answers 409.
+
+Its one reader is `gateway.routes.whatsapp_channel.flags.team_invite_on`, and a reload
+applies at the next call. The owner approves the flip, `enforcement-flip`.
 
 `WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
 allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each

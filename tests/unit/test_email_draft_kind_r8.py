@@ -187,7 +187,6 @@ def m(promoted, app_engine, monkeypatch) -> Iterator[SimpleNamespace]:
     m = _box(promoted, monkeypatch, "outlook", lambda: box.provider())
     m.box = box
     m.mail = _seed_mail(m.admin, org=m.org, account_id=m.aid, pmid="i-1")
-    monkeypatch.setattr(reply_card, "provider_session", drafting.provider_session)
     put_saver(monkeypatch)
     try:
         yield m
