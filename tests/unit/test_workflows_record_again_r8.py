@@ -600,13 +600,12 @@ class TestAStartThatWasCutOffOnARealDatabase:
     def test_run_again_keeps_the_payload_of_a_sender(self, v):  # noqa: F811
         """An event with no record link can hold any key."""
         sent = {"source": "erp", record_loss.FIRST: "x", record_loss.TOLD: "y"}
-        row = SimpleNamespace(trigger_payload=sent, trigger_kind="event", package_id=None,
-                              started_by="event:erp")
-
-        async def read() -> Any:
-            return await runs.input_for(row, cond._user(OWNER_A, v.org_a))
-
-        assert _on_app_role(v, read) == sent
+        wid = self._wf(v)
+        loss._match(v)
+        _sql(v, "UPDATE workflow_runs SET trigger_payload = CAST(:p AS jsonb), package_id = NULL, "
+                "record_id = NULL, started_by = 'event:erp'", p=json.dumps(sent))
+        [row] = loss._rows(v, wid)
+        assert _on_app_role(v, lambda: runs.input_for(row, cond._user(OWNER_A, v.org_a))) == sent
 
     def test_run_again_takes_the_marks_out_of_a_record_event(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
