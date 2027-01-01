@@ -34,6 +34,7 @@
  * - POST   /api/team-chats/people/match             match a person to a member (JSON)
  * - POST   /api/team-chats/people/unmatch           take that match away (JSON)
  * - POST   /api/team-chats/people/guest             approve a guest, or end that (JSON)
+ * - POST   /api/team-chats/whatsapp/team            let the number write to the team, or stop it (JSON)
  *
  * The gateway decides every rule: the flag, the right, who reads and the size.
  * A refusal is `{ detail: { code, message } }`, and this route passes it on.

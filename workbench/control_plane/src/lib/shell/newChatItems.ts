@@ -30,6 +30,8 @@ export interface NewChatItem {
   sessionId: string | null;
   /** NDG-2: the act "Ask again" of a question that got too old, with its card. */
   askAgain?: { card: FeedCard; act: FeedAct };
+  /** NDG-4: the server can open the one chat of this item. */
+  openChat?: true;
 }
 
 export interface NewChatItems {
@@ -79,19 +81,22 @@ function itemOf(card: FeedCard): NewChatItem {
   return {
     signalId: card.signal_id, app: card.app, title: cardTitle(card), why: cardReason(card), href, sessionId: chatOf(card, href),
     ...(act ? { askAgain: { card, act } } : {}),
+    ...(card.openChat ? { openChat: true as const } : {}),
   };
 }
 
 /** What a tap on a row does: open a chat in place, follow a link, or nothing. */
-export type NewChatRowAct = { open: string } | { href: string } | null;
+export type NewChatRowAct = { open: string } | { item: string } | { href: string } | null;
 
 /**
  * With the one assistant, a chat question opens where the member is, as the
- * "Open" of a finished run does (`RunSignals.tsx`). Else a row is the card's
+ * "Open" of a finished run does (`RunSignals.tsx`). With the item chat on
+ * (NDG-4), each other item opens its own chat there. Else a row is the card's
  * own link, which opens the chat or the source.
  */
-export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId">, oneAssistant: boolean): NewChatRowAct {
+export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId" | "signalId" | "openChat">, oneAssistant: boolean): NewChatRowAct {
   if (item.sessionId && oneAssistant) return { open: item.sessionId };
+  if (item.openChat && oneAssistant) return { item: item.signalId };
   return item.href ? { href: item.href } : null;
 }
 
