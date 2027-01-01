@@ -227,9 +227,9 @@ FAULTS = {
 
 
 def _idle(w: Any, step: str) -> None:
-    """Fail when this task holds a session open. The count of the modules names
-    the block, and the pool finds a connection that no counted module opened.
-    The pool knows no task, so two writers ``together`` have the count only."""
+    """Fail when a session is open. The count of the modules names the block,
+    and the pool finds a connection that no counted module opened. The pool knows
+    no task, so two writers ``together`` have the count of their own task only."""
     assert w.mail.open_sessions == 0, f"a session is open across the {step}"
     if w.mail.together:
         return

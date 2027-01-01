@@ -261,8 +261,8 @@ async def test_r8_the_pool_half_of_the_draft_fence_can_fail(w) -> None:
 
 
 async def test_r8_the_count_is_the_one_of_the_task(w) -> None:
-    """A session of a writer beside this one does not count here. A session of
-    the caller counts in the task that it starts."""
+    """With two writers, a session of the writer beside this one does not count
+    here. A session of the caller counts in the task that it starts."""
     w.mail.together = True
     opened, done = asyncio.Event(), asyncio.Event()
 
@@ -278,6 +278,9 @@ async def test_r8_the_count_is_the_one_of_the_task(w) -> None:
         other = asyncio.create_task(_beside())
         await asyncio.wait_for(opened.wait(), 10)
         _idle(w, "sign-in")
+        w.mail.together = False
+        assert w.mail.open_sessions == 1  # one writer: a session of any task counts
+        w.mail.together = True
         done.set()
         await other
         async with drafting._tenant_session():

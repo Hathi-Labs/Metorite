@@ -128,22 +128,25 @@ class Mailbox:
     calls: list[str] = field(default_factory=list)
     signed_in: bool = True
     dirty: bool = False
-    #: True in a test that runs two writers at one time. The pool counts the
-    #: connections of both, so ``_idle`` then reads the count of the writer only.
+    #: True in a test that runs two writers at one time. Each check then reads the
+    #: sessions of its own task, because a session of the other writer is no fault.
     together: bool = False
-    _open: ContextVar[int] = field(
-        default_factory=lambda: ContextVar("open_sessions", default=0))
+    _all: int = 0
+    _own: ContextVar[int] = field(
+        default_factory=lambda: ContextVar("own_sessions", default=0))
 
     @property
     def open_sessions(self) -> int:
-        """The sessions of the counted modules that THIS task holds open. A task
-        takes the count of the task that started it, and a task beside it has
-        its own."""
-        return self._open.get()
+        """The sessions of the counted modules that are open now, in all tasks.
+        With ``together``, only the ones of THIS task and of the task that
+        started it."""
+        return self._own.get() if self.together else self._all
 
     @open_sessions.setter
     def open_sessions(self, count: int) -> None:
-        self._open.set(count)
+        step = count - self.open_sessions
+        self._all += step
+        self._own.set(self._own.get() + step)
 
     async def authenticate(self) -> bool:
         assert self.open_sessions == 0, "a session is open across the sign-in"
