@@ -60,13 +60,13 @@ export function command(script, words = []) {
 
 // ---- The parts ----
 
-/** `mark` is `u_` in a script of the ordinary user, so that user cannot answer for root. @param {string} mark */
-const head = (mark) => String.raw`set +f
+/** `mark` is `u_` in a script of the ordinary user, so that user cannot answer for root. @param {string} mark @param {{fact?:string}} [o] */
+const head = (mark, { fact = `fact() { printf '\\nFM1 ${mark}%s %s\\n' "$1" "$(printf %s "$2" | base64 | tr -d '\\n')"; }
+die() { fact stop "$1"; exit 3; }` } = {}) => String.raw`set +f
 unset IFS
 umask 077
 BOOT='${BOOT}'
-fact() { printf '\nFM1 ${mark}%s %s\n' "$1" "$(printf %s "$2" | base64 | tr -d '\n')"; }
-die() { fact stop "$1"; exit 3; }
+${fact}
 dec() {
   case "$1" in '' | *[!A-Za-z0-9_-]*) die word ;; esac
   D=$(printf %s "$1" | tr -- '-_' '+/')
@@ -75,6 +75,12 @@ dec() {
   case "$D" in '' | *[[:cntrl:]]*) die word ;; esac
 }
 `;
+
+/** For a step of a person. The terminal shows each line, so the script prints no fact. The exit code 3 says that it stopped. */
+const QUIETLY = { fact: 'die() { exit 3; }' };
+
+/** Seconds. The longest script of the ordinary user takes less: 3000 for the clone and 2400 for the downloads. The PC waits 120 minutes for the setup. */
+const LONGEST = 7200;
 
 const PLAIN = String.raw`export LC_ALL=C
 exec 2>&1
@@ -129,9 +135,9 @@ as_user() {
   [ -n "$TERM" ] || TERM=dumb
   runuser -u "$U" -- env -i HOME="$H" USER="$U" LOGNAME="$U" SHELL=/bin/bash LANG=C.UTF-8 TERM="$TERM" \
     PATH="$H/.local/bin:/usr/local/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$N" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$N/bus" "$@"
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$N/bus" "$@" 9>&-
 }
-apart() { setsid -w runuser -u "$U" -- env -i HOME="$H" USER="$U" LOGNAME="$U" SHELL=/bin/bash LANG=C.UTF-8 TERM=dumb \
+apart() { timeout -k 5 ${LONGEST} setsid -w runuser -u "$U" -- env -i HOME="$H" USER="$U" LOGNAME="$U" SHELL=/bin/bash LANG=C.UTF-8 TERM=dumb \
     PATH="$H/.local/bin:/usr/local/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$N" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$N/bus" "$@" </dev/null 9>&-; }
 manager() { apart /usr/bin/timeout 5 /usr/bin/systemctl --user show --property=Version >/dev/null 2>&1; }
@@ -142,10 +148,12 @@ missing() {
   [ -s /etc/ssl/certs/ca-certificates.crt ] || M="$M ca-certificates"
 }
 proxied() { { env; cat /etc/environment /etc/profile.d/*.sh; apt-config dump; } 2>/dev/null | grep -Eiq '^[^#]*(https?|all)_proxy=.|^Acquire::https?::Proxy "[^"]'; }
-own_facts() { sed -u -e 's/\r/ /g' -e '/^FM1 /{/^FM1 u_/!d}'; }
+own_facts() { timeout -k 5 ${LONGEST + 30} sed -u -e 's/\r/ /g' -e '/^FM1 /{/^FM1 u_/!d}'; }
 `;
 // `own_facts`: the PC also ends a line at a carriage return, so one of that user could else begin a fact of root.
 // The output of `apart` must go through `own_facts` or to /dev/null: each program on the PATH of that user can be one of that user.
+// Both have an end, because root can hold the lock while it waits, and a program of that user can hold the output open.
+// No program of that user gets the lock itself (9>&-). Else one that stays would keep it for each user of the server.
 // `apart` has its own session and no input. So a program of that user cannot read what a person types for `sudo`.
 
 /** The state of the ordinary user, as that user. The words are: the kind of the project, its value, its name, and how long to wait for a sync. */
@@ -316,7 +324,7 @@ if [ ! -e "$F" ] && [ ! -L "$F" ]; then
 fi
 place
 V=$(git -C "$F" rev-parse --quiet --verify HEAD 2>/dev/null) || V=$(git -C "$F" -c user.name=Foreman -c user.email=foreman@localhost commit-tree -m check "$(git -C "$F" hash-object -w -t tree /dev/null)" </dev/null)
-if GIT_TERMINAL_PROMPT=0 timeout 300 git -C "$F" -c core.hooksPath=/dev/null push --dry-run --quiet origin "$V:refs/heads/foreman-check-$(date +%s)-$$" </dev/null; then fact push yes; else fact push no; ! has_key || show_key; fi
+if GIT_TERMINAL_PROMPT=0 timeout 300 git -C "$F" -c core.hooksPath=/dev/null push --dry-run --quiet --recurse-submodules=no --no-signed origin "$V:refs/heads/foreman-check-$(date +%s)-$$" </dev/null; then fact push yes; else fact push no; ! has_key || show_key; fi
 `;
 
 /** After a lost connection, the old script can still run for a moment. So a new one waits for it. */
@@ -399,14 +407,15 @@ const userLook = `${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}look\n`;
  * stop between the two never leaves it on against the last answer.
  * The words of `claude` are: user, folder. The one word of `install` is the user.
  * The words of `key` and `contact` are: user, address. Those of `clone` are the ones of `look`, with the kind `repo`.
- * `contact` has the terminal: ssh shows the key of the git host there and asks. It is no proof, and the clone is.
+ * `contact` has the terminal: ssh shows the key of the git host there and asks. It is no proof, and the clone is. It takes
+ * no lock, because a person can think for a long time. ssh alone writes there, and only its list of known hosts.
  * The words of `set` are: user, setting, value.
  */
 export function scripts() {
   const src = sources();
   const look = (/** @type {string} */ quiet) => `${head('')}${PLAIN}${SYSTEM}${quiet}${BECOME}${USER}${LOOK_ROOT}${beside(userLook)}`;
   const own = (/** @type {string} */ text) => `${head('')}${PLAIN}${BECOME}${USER}${LOCK}find_user || die useradd\ncheck_user\n${beside(`${head('u_')}${PLAIN}${text}`)}`;
-  const typed = (/** @type {string} */ text, first = '') => `${head('')}${BECOME}${USER}${first}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${pack(`${head('u_')}${text}`)} "$@"\n`;
+  const typed = (/** @type {string} */ text) => `${head('', QUIETLY)}${BECOME}${USER}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${pack(`${head('u_', QUIETLY)}${text}`)} "$@"\n`;
   return Object.freeze({
     look: look(QUIET),
     /** The same look on a terminal, for a `sudo` that asks for a password. */
@@ -416,7 +425,7 @@ export function scripts() {
     contact: typed(`cd "$HOME" || exit 1\nexport LC_ALL=C\ndec "$1"; X=$D\n${KEY_USER}${String.raw`has_key || exit 0
 GIT_SSH_COMMAND="$S -o ConnectTimeout=30 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no" repo_git ls-remote -- "$X" HEAD >/dev/null 2>&1
 exit 0
-`}`, LOCK),
+`}`),
     clone: `${head('')}${PLAIN}${BECOME}${USER}${LOCK}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${KEY_USER}${KEY_CLONE}look\n`)}`,
     set: own(String.raw`cd "$HOME" || die userhome
 dec "$1"; K=$D
@@ -424,8 +433,8 @@ dec "$2"; V=$D
 case "$K" in *[!A-Za-z]*) die word ;; esac
 A=$HOME/.local/share/metorite-foreman/app/foreman.mjs
 [ -f "$A" ] || die noprogram
-timeout 60 node "$A" config -- "$K" "$V" </dev/null >/dev/null || die set
-E=$(timeout 60 node "$A" config </dev/null) || die set
+timeout 60 node "$A" config -- "$K" "$V" </dev/null >/dev/null || { [ "$?" != 124 ] || die setread; die set; }
+E=$(timeout 60 node "$A" config </dev/null) || die setread
 fact setting "$(printf '%s\n' "$E" | sed -n "s/^$K //p" | head -n 1)"
 `),
     allow: `${head('')}${PLAIN}${BECOME}${USER}${LOCK}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${String.raw`dec "$5"; Q=$D

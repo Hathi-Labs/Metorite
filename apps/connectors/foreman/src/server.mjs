@@ -214,6 +214,7 @@ function hand(c, target, script, words) {
   const { command: program, prefix } = sshProgram(c);
   const r = spawnSync(program, [...prefix, ...sshArgs(target, command(script, words), true)], { env: withoutTokens(c.env), shell: false, stdio: 'inherit' });
   if (r.error || r.status === null || r.status === 255) throw new Error('The connection to the server ended. Run the same command again, and Foreman goes on where it stopped.');
+  if (r.status === 3) throw new Error('The server stopped before that step. Run the same command again, and Foreman says why.');
 }
 
 // ---- What the server says ----
@@ -252,6 +253,7 @@ const STOPS = {
   hostkey: 'The server does not trust the key of the git host. You did not type yes, or that key changed. Ask the git host for the right fingerprint. Then run the same command again.',
   keydenied: 'The git host did not take the deploy key. Add the key to that one repository, with write access. Then run the same command again, and Foreman shows the same key.',
   noprogram: 'Foreman is not installed on that server. To go on with the set-up, run foreman server add again.',
+  setread: 'Foreman could not read the setting again, so it does not know the value now. Run the same command again.',
   set: 'Foreman on the server did not take that value, and the setting is as before. Read the lines above.',
   repotaken: 'A folder with the name of the repository is there already, and it holds something else. Give that folder with --folder, or move it.',
   folder: 'That folder is not on the server, or the user of the agents may not write there.',
@@ -540,6 +542,7 @@ async function known(c, name, project) {
   const memo = { ask: false };
   const p = await look(c, s.target, s.user, project, memo);
   await samePerson(c, p, s);
+  c.say(seatLine(p)); // a PC with no sign-in compares nothing, so the person must see whose server it is
   return { s, memo, p };
 }
 

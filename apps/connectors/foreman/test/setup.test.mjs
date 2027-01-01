@@ -532,9 +532,13 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   assert.equal(fs.readFileSync(path.join(copy, 'mine.txt'), 'utf8'), 'work');
   assert.ok(said.includes(copy) && said.includes(state), 'it names what stays');
   assert.doesNotMatch(said, /npm uninstall/);
+  assert.doesNotMatch(said, /deploy keys/);
   assert.ok(m.sys.includes('screen'), 'the screen stops');
   assert.doesNotMatch(said, /could not stop/);
+  fs.mkdirSync(path.join(state, 'keys'));
   await uninstallCommand((d, t) => { said = t; }, { ...o, stopScreen: async () => null, program: path.join(base, 'app') });
+  assert.match(said, /Delete that folder if you do not need them\. It also holds the deploy keys of your private repositories\.$/);
+  assert.ok(fs.existsSync(path.join(state, 'keys')));
   assert.match(said, /The Foreman screen gives no answer/);
 });
 

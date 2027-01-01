@@ -41,6 +41,7 @@ const say = (t) => fs.writeSync(1, t);
 const fact = (k, v) => say('\nFM1 ' + k + ' ' + Buffer.from(String(v)).toString('base64') + '\r\n');
 const lost = (when) => { if (s.lose === when + ' ' + name) { delete s.lose; save(); process.exit(255); } };
 lost('before');
+if (s.exit === name) { delete s.exit; save(); process.exit(3); }
 if (s.noise) say(s.noise);
 if (s.die && s.die[name]) { fact('os', 'ubuntu 24.04'); if (s.proxy) fact('proxy', 'yes'); fact(s.die[name].startsWith('u_') ? 'u_stop' : 'stop', s.die[name].replace(/^u_/, '')); process.exit(3); }
 const [user, kind, value, repo] = words;

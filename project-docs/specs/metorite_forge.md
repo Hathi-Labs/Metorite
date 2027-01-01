@@ -3073,7 +3073,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 9. **`set`.** The key must be in the list of `foreman config`, and the server checks the value. `remoteControl on` asks its own question. For each other key, the typed command is the yes.
 10. **Agents.** `add`, `allow`, `set`, `update` and `remove` refuse an agent before `ssh` starts.
 
-- **The scripts.** The key and the clone have scripts of their own. For a private repository, `setup` runs with the kind `none`. Each script that changes something takes the lock of `setup`. The limit of 8,000 characters for each command stays.
+- **The scripts.** The key and the clone have scripts of their own. For a private repository, `setup` runs with the kind `none`. The scripts `setup`, `key`, `clone`, `allow` and `set` take one lock. The three scripts where a person types take none: `contact`, `claude` and `install`. A person can think for a long time, and `contact` writes only the known hosts of that user. No program of the ordinary user gets the open lock, and each wait under the lock has an end. The limit of 8,000 characters for each command stays.
 - **A stop in the middle.** Before the rename, there is no key. After it, the same key shows again. During the clone there is only `.part-<name>`, which the next run deletes.
 - **The mark of the user.** Root sends a fact right after `useradd`. The PC saves from it that Foreman made the user, also when a later step stops.
 - **A sign-out with no program.** When the server has no Foreman program, the PC names the two token files to delete.
@@ -3084,7 +3084,8 @@ Three limits that we accept. In the first two, the person runs the install comma
 - **The proof of the push** runs on each run until the folder is allowed. So a stop after the clone does not lose the warning. The warning shows the public line again.
 - **A clone that is there already**, with the same address, stays as it is. It gets no key from Foreman.
 - **A repository with no commit** gets one loose commit in the clone for the proof. No branch names it, and nothing goes to the git host.
-- **`allow` and `set`** need a terminal, and they compare the person and the organization as `server add` does.
+- **`allow` and `set`** need a terminal, and they compare the person and the organization as `server add` does. They show whose server it is before they ask or change.
+- **A key that leaked** gets a new one by hand, because `server add` replaces none. The README holds the steps.
 - **A complete server** clones no other repository. Foreman says so, and it names `foreman server allow`.
 
 **Known limits.** An agent with the command right on the PC can run `ssh` itself with the keys of the person. Two servers from one disk image can have the same machine number, and Metorite then reads them as one machine.

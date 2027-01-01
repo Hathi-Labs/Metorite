@@ -366,7 +366,7 @@ export async function uninstallCommand(out, o = {}) {
     ...r.tokensLeftIn.map((d) => `A token stays in another Foreman home: ${d}. Delete connection.json and connection-runner.json there if you do not need it.`),
     ...(r.program ? [`This Foreman did not come from the install command, so its own program stays in ${r.program}. If npm installed it, run: npm uninstall -g metorite-foreman`] : []),
     ...(r.copies.length ? [`These copies of projects stay:\n${r.copies.join('\n')}`] : []),
-    `Your settings and the records of old jobs stay in ${r.state}. Delete that folder if you do not need them.`,
+    `Your settings and the records of old jobs stay in ${r.state}. Delete that folder if you do not need them.${fs.existsSync(path.join(r.state, 'keys')) ? ' It also holds the deploy keys of your private repositories.' : ''}`,
   ].join('\n'));
   return 0;
 }

@@ -95,6 +95,23 @@ foreman server add root@203.0.113.7 --repo git@example.com:team/app.git
 - `ssh` uses this key with no settings of `~/.ssh/config`. So give the real name of the git host, and not a short name of your own.
 - To end a key, delete it at the git host.
 
+**To make a new key after one leaked,** do these steps in this order. `foreman server add` replaces no key, and the clone stays as it is.
+
+1. At the git host, delete the old deploy key. From then on, it opens nothing.
+2. Sign in to the server as the Linux user of the agents. Run these commands in the folder of the repository, such as `~/code/app`:
+
+```
+KEY=$(git config core.sshCommand | sed 's/.* -i \([^ ]*\) .*/\1/')
+rm -f "$KEY" "$KEY.pub"
+ssh-keygen -q -t ed25519 -N '' -C metorite-foreman -f "$KEY"
+cat "$KEY.pub"
+```
+
+3. At the git host, add the line that shows as a deploy key of that one repository, with write access.
+4. On the server, run `git push --dry-run origin HEAD:refs/heads/foreman-check`. It pushes nothing. With no error, the new key works.
+
+If the set-up of the server was not complete yet, run `foreman server add` again after that.
+
 #### One more folder, and one setting
 
 - `foreman server allow <name> <folder>` lets agents work in one more folder of a complete server. Claude Code opens there for the question about trust. For a folder that is there already, Foreman shows the right to run commands, and Enter changes nothing.

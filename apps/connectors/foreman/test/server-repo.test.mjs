@@ -212,10 +212,33 @@ withServer('a value that the server refuses, or does not show after it, is an er
   await assert.rejects(w.run(['set', 'vps', 'maxRunning', 'many']), /did not take that value, and the setting is as before/);
   w.set({ later: { set: 'u_noprogram' } });
   await assert.rejects(w.run(['set', 'vps', 'maxRunning', '2']), /Foreman is not installed/);
+  w.set({ later: { set: 'u_setread' } });
+  await assert.rejects(w.run(['set', 'vps', 'maxRunning', '2']), (/** @type {any} */ e) => /could not read the setting again.*Run the same command again/.test(e.message) && !/as before/.test(e.message));
   w.set({ later: null });
   await assert.rejects(w.run(['set', 'vps', 'maxRunning', 'many']), /does not show that value now/);
   w.set({ installed: false });
   await assert.rejects(w.run(['set', 'vps', 'maxRunning', '2']), /Foreman is not installed/);
+});
+
+withServer('allow and set say whose server it is, before a question and before a change', async (w) => {
+  const line = `Signed in to Metorite as you@example.com, organization ${ORG}.`;
+  w.set({ email: 'you@example.com' }); // this PC has no sign-in, so it compares nothing
+  for (const rest of [['allow', 'vps', '/srv/two'], ['allow', 'vps', complete.bound[0]], ['set', 'vps', 'remoteControl', 'on'], ['set', 'vps', 'maxRunning', '2']]) {
+    let before = null;
+    const asked = async () => { before ??= w.shown; return ''; };
+    w.shown = '';
+    w.set({ die: { set: 'busy' } });
+    await w.run(rest, {}, { line: asked }).catch(() => {});
+    assert.ok((before ?? w.shown).includes(line), rest.join(' '));
+  }
+});
+
+each('a step of a person that the server stopped is an end, and not a step that is done', async (w) => {
+  for (const step of ['contact', 'claude', 'install']) {
+    w.set({ ...NEW, clone: false, exit: step });
+    await assert.rejects(addPrivate(w), /The server stopped before that step\. Run the same command again, and Foreman says why/, step);
+    assert.equal(w.names().at(-1), step);
+  }
 });
 
 // ---- An agent ----
@@ -234,10 +257,10 @@ test('an agent is refused through the command line too', { skip: noLinux, timeou
 
 // ---- The texts for the server ----
 
-test('each script that changes something takes the lock of the setup first', () => {
+test('each script that changes something takes the lock of the setup first, but not the three where a person types', () => {
   for (const [name, text] of Object.entries(SCRIPTS)) {
     const at = text.indexOf('exec 9>/run/metorite-foreman-setup.lock || die disk\nflock -w 900 9 || die busy\n');
-    if (['setup', 'key', 'contact', 'clone', 'set', 'allow'].includes(name)) assert.ok(at > 0 && at < text.search(/\n(if ! )?find_user( \|\||;)/) && at < text.search(/"\$BOOT" [A-Za-z0-9+/=]{100}/), name);
+    if (['setup', 'key', 'clone', 'set', 'allow'].includes(name)) assert.ok(at > 0 && at < text.search(/\n(if ! )?find_user( \|\||;)/) && at < text.search(/"\$BOOT" [A-Za-z0-9+/=]{100}/), name);
     else assert.equal(at, -1, name);
   }
   assert.match(SCRIPTS.setup, /useradd [^\n]*\n  fact made yes\n/);
@@ -261,6 +284,45 @@ M=$(grep -F "$P $R " "$H/keys" | cut -d' ' -f3)
 case "$M $1" in ro*receive-pack*) echo 'ERROR: The key has been marked as read only.' >&2; exit 1 ;; esac
 cd "$H" && exec bash -c "$*"
 `;
+/** The functions of root of one script, with fake `setsid` and `runuser`, and a lock in `root`. @param {string} body @param {(r:any,root:string,ms:number)=>void} then */
+function asRoot(body, then) {
+  withTools({ setsid: 'shift; exec "$@"', runuser: 'shift 3; exec "$@"' }, (dir, root) => {
+    fs.mkdirSync(path.join(root, 'home'));
+    const s = SCRIPTS.key;
+    const from = Date.now();
+    const r = bash(`${s.slice(0, s.indexOf('export LC_ALL=C'))}${s.slice(s.indexOf('find_user() {'), s.indexOf('exec 9>'))}U=agents; N=1001; H='${root}/home'; TERM=dumb\nexec 9>'${root}/lock'; flock 9\n${body}`.replace(/\b72[03]0\b/g, '2'), { dir });
+    then(r, root, Date.now() - from);
+  });
+}
+
+test('no program of the ordinary user gets the lock', { skip: noLinux, timeout: 60000 }, () => {
+  const look = `bash -c 'if [ -e /proc/self/fd/9 ]; then echo open; else echo closed; fi'`;
+  asRoot(`[ -e /proc/self/fd/9 ] && echo root\nas_user ${look}\napart ${look}\n`, (r) => assert.equal(r.stdout, 'root\nclosed\nclosed\n', r.stderr));
+  for (const [name, text] of Object.entries(SCRIPTS)) for (const call of text.split(/(?=runuser -u)/).slice(1)) assert.match(call.split(/\n(?!    )/)[0], /9>&-/, name);
+});
+
+test('a program that keeps the output open, or that never ends, does not keep the lock', { skip: noLinux, timeout: 60000 }, () => {
+  const tail = SCRIPTS.key.slice(SCRIPTS.key.indexOf('set -o pipefail'));
+  for (const [text, out] of [['sleep 25 & echo done', /done/], ['echo start; exec sleep 25', /start/]]) {
+    asRoot(tail.replace(/"\$BOOT" \S+/, `'${text}'`), (r, root, ms) => {
+      assert.match(r.stdout, out);
+      assert.ok(ms < 15000, `root waited ${ms} ms`);
+      assert.equal(bash(`flock -n '${root}/lock' true`).status, 0, 'the lock is free');
+    });
+  }
+});
+
+test('set tells a value that was not taken from one that it could not read again', { skip: noLinux, timeout: 60000 }, () => {
+  for (const [node, stop] of [['[ "$3" != -- ]', 'set'], ['[ "$3" = -- ]', 'setread'], ['exit 124', 'setread']]) {
+    withTools({ node, timeout: 'shift; exec "$@"' }, (dir, root) => {
+      const app = path.join(root, '.local', 'share', 'metorite-foreman', 'app');
+      fs.mkdirSync(app, { recursive: true });
+      fs.writeFileSync(path.join(app, 'foreman.mjs'), '');
+      assert.equal(facts(bash(command(inner(SCRIPTS.set)[0], ['maxRunning', '2']), { dir, home: root }).stdout).u_stop, stop, node);
+    });
+  }
+});
+
 const MARK = 'MARKER-of-the-private-half';
 /** One home on the server, one git host, and a real bash, git and ssh-keygen. Each private half holds MARK. @param {string} name @param {(h:any)=>any} body @param {string} [homeName] */
 const host = (name, body, homeName = 'agents') => test(name, { skip: noLinux, timeout: 120000 }, async () => {
@@ -389,9 +451,57 @@ host('a repository with no commit can prove the right to push too', (h) => {
   assert.equal(h.git(path.join(h.root, 'host', 'team/app.git'), 'for-each-ref'), '');
 });
 
+host('the proof of the push touches no submodule and signs nothing', (h) => {
+  h.repo('team/app.git');
+  h.repo('team/sub.git');
+  const line = h.key().u_key;
+  h.add(line);
+  h.add(line, 'team/sub.git');
+  h.run('contact', ADDRESS);
+  assert.equal(h.fetch().u_push, 'yes');
+  const S = h.git(h.clone, 'config', 'core.sshCommand');
+  h.git(h.clone, '-c', `core.sshCommand=${S}`, '-c', 'protocol.ssh.allow=always', 'submodule', '--quiet', 'add', 'git@git.example.com:team/sub.git', 'sub');
+  const sub = path.join(h.clone, 'sub');
+  h.git(sub, 'config', 'core.sshCommand', S);
+  h.git(sub, 'commit', '-q', '--allow-empty', '-m', 'two'); // the git host does not have this one
+  h.git(h.clone, 'add', '.');
+  h.git(h.clone, 'commit', '-q', '-m', 'sub');
+  const mark = path.join(h.root, 'hook-ran');
+  const hooks = h.git(sub, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, 'pre-push'), `#!/bin/bash\n: >'${mark}'\n`, { mode: 0o755 });
+  h.git(h.clone, 'config', 'push.recurseSubmodules', 'on-demand');
+  h.git(h.clone, 'config', 'push.gpgSign', 'true');
+  fs.writeFileSync(path.join(h.root, 'host', 'ssh.log'), '');
+  const r = h.fetch();
+  assert.equal(r.u_push, 'yes', r.out);
+  assert.ok(!fs.existsSync(mark), 'the hook of the submodule ran');
+  assert.doesNotMatch(h.log(), /sub\.git/);
+});
+
+host('the steps of the README for a key that leaked make a new key that works', (h) => {
+  h.repo('team/app.git');
+  const old = h.key().u_key;
+  h.add(old);
+  h.run('contact', ADDRESS);
+  h.fetch();
+  const steps = /KEY=\$\(git config[\s\S]*?(?=\n```)/.exec(fs.readFileSync(path.join(path.dirname(FOREMAN), 'README.md'), 'utf8'))?.[0];
+  assert.ok(steps);
+  const r = bash(`cd '${h.clone}' && ${steps.replaceAll('\r', '')}`, { dir: h.bin, home: h.home });
+  const fresh = h.key().u_key;
+  assert.ok(fresh && fresh !== old && r.stdout.startsWith(fresh), r.stdout + r.stderr);
+  fs.writeFileSync(path.join(h.root, 'host', 'keys'), '');
+  assert.throws(() => h.git(h.clone, 'push', '--dry-run', 'origin', 'HEAD:refs/heads/foreman-check'));
+  h.add(fresh);
+  h.git(h.clone, 'push', '--dry-run', 'origin', 'HEAD:refs/heads/foreman-check');
+  assert.equal(h.fetch().u_push, 'yes');
+});
+
 for (const bad of ['a b', 'a$(touch x)', "a'b", 'a;b']) {
   host(`a home "${bad}" gets no key and no clone, because git gives the path to a shell`, (h) => {
-    for (const r of [h.key(), h.fetch(), h.run('contact', ADDRESS)]) assert.equal(r.u_stop, 'homechars');
+    for (const r of [h.key(), h.fetch()]) assert.equal(r.u_stop, 'homechars');
+    const c = h.run('contact', ADDRESS);
+    assert.deepEqual([c.status, c.out], [3, ''], 'a terminal shows no fact');
     assert.deepEqual(fs.readdirSync(h.home), []);
   }, bad);
 }
