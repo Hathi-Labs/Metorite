@@ -279,7 +279,7 @@ unit('a key that lies over the 4,000 cut arrives masked, and an answer over 64 K
   const [{ said }] = b.done();
   assert.match(said, /^The key is <secret removed> and it works\. word/);
   Object.assign(b, { raw: [], answer: 'word '.repeat(14000) }); b.open(); b.done();
-  assert.equal(b.lines().length, 1);
+  assert.deepEqual([b.raw.length, b.lines().map((l) => l.said)], [1, [said]], 'the log tried it, and the mask dropped it');
 });
 
 unit('an error of the log stays in the log', (b) => {
