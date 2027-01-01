@@ -2719,6 +2719,10 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     if joined.ok and taught is not None and taught.ok:
         cards = [{**c, "why_seen": feed_why.explain(c, taught, joined.acted, now)}
                  for c in cards]
+    # NDG-4: the marks of the item chat. Off for the org, the bytes stay.
+    from gateway.routes.shell import item_chat  # it reads this module
+
+    cards = item_chat.with_doors(user, cards)
     counts = {g: sum(1 for c in cards if c["group"] == g) for g in feed_rank.GROUPS}
     body = {
         "cards": cards,

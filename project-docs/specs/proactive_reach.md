@@ -1170,8 +1170,31 @@ chat are two doors to it. One store holds the state: the My Day feed and
 **As built (NDG-3, task 7005, dark).** `POST /shell/feed/open-chat` is in
 `routes/shell/item_chat.py`, and `ITEM_CHAT_ORGS` opens it. Migration 881 adds
 the link. The route finds the item with the providers of the feed. Each source
-gives 15 rows, so a read that finds no item runs again with a cap of 500. No
-screen calls the route yet. NDG-4 and NDG-5 do.
+gives 15 rows, so a read that finds no item runs again with a cap of 500.
+NDG-4 calls the route from the screen, and NDG-5 will.
+
+**As built (NDG-4, task 7006, dark).** `ITEM_CHAT_ORGS` opens it too, so it has
+no flag of its own.
+
+- **The marks.** `item_chat.with_doors` adds two fields to the cards of the
+  feed answer. `open_chat` says that a "Needs you" card has the act. `chat_row`
+  is the id of the first message of its chat, a hash of the item. A batch and a
+  reminder get neither. A chat question gets no `chat_row`. With the flag off,
+  the answer keeps its bytes. The key of the read cache holds the flag.
+- **The act.** On a computer, "Open chat" is an icon beside the acts of the row,
+  and the assistant opens beside My Day. On a phone it is in the "···" menu, and
+  the chat covers the page. The "Open chat" link of a chat question opens in
+  place too. The control turns while the chat opens. A late answer opens
+  nothing when the member went to another page or chat.
+- **The item in its chat.** Under the first message, the chat draws the My Day
+  card of the item, from the same feed read and with the same acts
+  (`ItemChatCard.tsx`). So one act closes the item on both. The card has no
+  snooze menu there. The title opens the source. A chat that is not in view
+  reads no feed.
+- **An item that closes** leaves the line "This item is closed." An item that is
+  not in the feed answer draws nothing, because a lost grant looks the same.
+- **The list of a new chat** (§19.2) opens the chat of the item, and not its
+  source.
 
 **Effects of the hold.** An email, a CRM or a Studio item chat starts held. So it
 never gives its summary to the next chat, and the limits of a held chat apply from
@@ -1345,7 +1368,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 | **NDG-2** | "Ask again" on a question that passed 7 days. **BUILT, dark** (2026-12-29) | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
-| **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |
+| **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006. Built, dark |
 | **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
 | **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008. Built, dark |
 | **NDG step 2 demo** | A push opens the chat of its item, and the same chat opens the next day | NDG-4, NDG-5, NDG-6 | — | Metorite 7010 |
@@ -1356,7 +1379,8 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 BUD-4, BUD-6, BUD-8 and BUD-9 wait, and each needs a new task before it starts.
 Where §19.5 or another spec names BUD-2, read NDG-3 and NDG-5.
 
-**Fences.** `test_item_chat_r8.py` (NDG-3, new), `test_reach_card_push_r8.py`
+**Fences.** `test_item_chat_r8.py` (NDG-3, NDG-4), `itemChat.test.tsx` and
+`e2e/item-chat.spec.ts` (NDG-4), `test_reach_card_push_r8.py`
 (NDG-5, new) and `test_reach_pause_r8.py` (NDG-6, new). They are advisory until
 each slice builds them.
 
