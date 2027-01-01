@@ -4,7 +4,7 @@
 
 **5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. **5f-2, the editor of the condition, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6847).**
 
-**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. **5f-3b is 🔨 BUILT, dark behind the same flag (2026-12-28, task 6848).** It has no migration. 5f-3c is 📋 SPEC'D.
+**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. **5f-3b is 🔨 BUILT, dark behind the same flag (2026-12-28, task 6848).** It has no migration. **5f-3c is 🔨 BUILT, dark behind the same flag (2027-01-01, task 6856).** It has no migration.
 
 **5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. **5g-2, the picker of a link, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6883).** **5g-3, the link in the workflow helper, is 🔨 BUILT, dark behind the same flag (2026-12-27, task 6884).**
 
@@ -44,7 +44,7 @@ Task: 6538
 | **5f-2** | 6847 | STANDARD, UI | 🔨 BUILT, dark. The owner sets the condition in the trigger form, and the helper names it |
 | **5f-3a** | 6855 | HIGH | 🔨 BUILT, dark. The owner is told of each match that ends with no card. Server only |
 | **5f-3b** | 6848 | HIGH | 🔨 BUILT, dark. A match that finds no free place, comes in a rush or meets a paused workflow waits, and it starts later. Server only |
-| **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
+| **5f-3c** | 6856 | HIGH | 🔨 BUILT, dark. A start that a restart or a full gate cut off comes again, at most three times. One change gives at most one card. Server only |
 | **5g-1** | 6882 | HIGH | 🔨 BUILT, dark. The step copies a link to a CRM record. The card names the record, and the yes writes exactly that one. Server only |
 | **5g-2** | 6883 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a field that links to a CRM record |
 | **5g-3** | 6884 | HIGH | 🔨 BUILT, dark. The workflow helper copies a link to a CRM record. Server only |
@@ -349,7 +349,7 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - An owner with a row rule reads the history from the last change of a field of that rule. When such a field changes while a card waits, the run ends as `condition_gone`.
 - More than one page of later history rows (`PAGE_MAX`) reads as "a later change". The door then starts nothing, and an earlier write of the run does not count.
 - A trigger on `studio.record.created` only can lose a match. The record is created as approved, goes to pending, and comes back before the door reads the first event. The later change is an update, and this trigger does not hear it.
-- A match that finds no free place at the door waits since 5f-3b. One that meets the cap at the gate waits for 5f-3c.
+- A match that finds no free place at the door waits since 5f-3b. One that meets the cap at the gate waits since 5f-3c.
 - A match of a paused workflow waits since 5f-3b, when its workflow may wait. Else it is lost, and the owner hears of it (5f-3a).
 - A fault or a timeout can lose a match. Since 5f-3a, the row names the record, and the owner hears of it.
 - The change that brings a record into the rows of an owner with a row rule shows no old value. So it starts nothing.
@@ -490,7 +490,7 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 
 **The limits that stay.**
 
-- Two events at the same instant can both find the last place. So can an event or a pass that comes after a yes and before the run goes on, for a workflow with two approvals. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
+- Two events at the same instant can both find the last place. So can an event or a pass that comes after a yes and before the run goes on, for a workflow with two approvals. The gate counts again under its lock, and since 5f-3c the second run goes back into the line.
 - `start_run` allows two live runs of a workflow. So 5 free places can take three passes.
 - A row whose app is closed to the owner for 30 days becomes a loss. 5f-3a asks for the app again before it tells anybody.
 - The time of the next question is in the memory of one process. A second process can ask sooner.
@@ -526,13 +526,13 @@ Task 6856. Design of 2027-01-01, with the corrections of its audit. `routes/work
 | The run is `running` when the gateway starts | `service.reconcile_orphaned_runs`, before it fails such runs | Back in the line. It counts as one cut |
 | The run is `paused` with no pause row for 2 minutes | `record_queue.scan`. It writes the time itself in each pass (`no_card_since`) | Back in the line. It counts as one cut |
 
-   - **The startup sweep cannot hang the gateway.** It commits `repark_unwritten` first. Then each run comes again in a transaction of its own, with a `lock_timeout` of 2 seconds. All runs of one organization have 10 seconds together. A run that a fault, a lock or the deadline stops is failed by the old UPDATE, and the owner is told.
+   - **The startup sweep cannot hang the gateway.** The sweep commits `repark_unwritten` first. Then each run comes again in a transaction of its own, with a `lock_timeout` of 2 seconds. All runs of one organization have 10 seconds together. A run that a fault, a lock or the deadline stops is failed by the old UPDATE, and the owner is told.
    - A run with no stored version, a broken version or a deleted workflow behaves as today.
    - A change that came back for a pause is asked again after 10 minutes.
 7. **Three cuts.** The third cut does not come again. The run keeps the state of 5f-3a, and the owner is told.
 8. **The 100 waiting changes.** A change that comes back was accepted before. So it goes into the line also when 100 changes wait. It is then among the oldest ones, because the line has the order of the changes.
 9. **The 30 days.** The take of a waiting row writes `first_at` from the old `started_at`, when the row has no `first_at`. A run that came from the door uses its own `started_at`. A row that comes back takes `first_at` as `started_at`. So the age does not start again.
-10. **A place for a run after a yes.** Such a run has an answered decision on its pending pause, or it is live with a resolved approval pause. It holds its place for at most 1 hour after the answer. One SQL fragment defines it for the door, the sweep and the gate. Each run that the gate counts is a run that the sweep counts, so the two cannot send a change to and fro. The gate counts the cards and these runs in ONE statement, after its lock. Only the first card of a run that may wait uses the new count. Each other card counts open cards only, as today.
+10. **A place for a run after a yes.** Such a run has an answered decision on its pending pause, or it is live with a resolved approval pause. It holds its place for at most 1 hour after the answer. Each run that the gate counts is a run that the door and the sweep count. So the two cannot send a change to and fro. The gate counts the cards and these runs in ONE statement, after its lock. Only the first card of a run that may wait uses the new count. Each other card counts open cards only, as today.
     - Today, the door and the sweep count such a run only after its resume, and the gate never counts it.
 11. **A new version that may not wait.** The sweep asks the trigger first, as today. Then it loads the live version. A version that is missing leaves the row. If the version may wait, the rights and the condition follow as today. If it may not wait, the sweep asks only the condition, for the present owner. "No" ends the row with no task. "Yes", or a trigger with no condition, ends it with "new steps". A fault, or a field or an app that is closed to the owner, leaves the row. Today, a version with a task step gives "ask later" for 30 days, and then the wrong reason.
 12. **The stop limit of 5a** counts each start, also the second one. The sweep waits at the limit, as in 5f-3b.

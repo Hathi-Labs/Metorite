@@ -783,7 +783,8 @@ async def scan_due_waits(now: float | None = None) -> int:
 
     BRAIN-5f-3b: before that, the loop starts the record changes that waited for a
     free place (``record_queue.scan``). It never raises, and the answer does not
-    count its runs. It comes after the answered cards, because an answer frees a place.
+    count its runs. It comes after the answered cards, because an answer frees a place. Since
+    BRAIN-5f-3c it also finds the runs that stopped before their card.
     """
     now = now if now is not None else time.time()
     resumed = 0

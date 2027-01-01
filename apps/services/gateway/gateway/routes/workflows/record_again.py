@@ -61,7 +61,8 @@ _OPEN = (
     "AND r.delivery_key = 'record:' || CAST(r.record_id AS text) || ':' || CAST(r.change_id AS text) "
     f"AND r.trigger_payload ->> '{record_loss.TOLD}' IS NULL "
     f"AND r.trigger_payload ->> '{record_loss.WHY}' IS NULL "
-    "AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses p WHERE p.run_id = r.id)"
+    # A list and no join, because no index finds the pauses of one run.
+    "AND r.id NOT IN (SELECT p.run_id FROM workflow_run_pauses p)"
 )
 _ONCE_MORE = f"{_CUT_COUNT} < {CUTS_MAX - 1}"
 _LINK_SQL = (
