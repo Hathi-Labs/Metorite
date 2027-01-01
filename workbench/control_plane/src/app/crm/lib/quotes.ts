@@ -42,6 +42,8 @@ export type QuoteTax = {
 export type QuoteRow = {
   id: string;
   deal_id: string;
+  /** The number of the quotes of this deal (OI-6b-3), or null before the first download. */
+  number: string | null;
   version: number;
   currency: string;
   quote_date: string;
@@ -250,6 +252,11 @@ export const STATE_TONES = { empty: "neutral", needs_price: "warning", priced: "
 export function momentDay(moment: string): string {
   return new Date(moment).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
+
+/** "KM-0142, version 2", or "Version 2" for a quote with no number. */
+export const quoteName = (quote: Pick<Quote, "number" | "version">) => (quote.number ? `${quote.number}, version ${quote.version}` : `Version ${quote.version}`);
+/** The title of a quote on the screen. */
+export const quoteTitle = (quote: Pick<Quote, "number" | "version">) => `Quote${quote.number ? ` ${quote.number}` : ""}, version ${quote.version}`;
 
 export const DOWNLOADED = "Downloaded";
 /** The words of a downloaded quote. */

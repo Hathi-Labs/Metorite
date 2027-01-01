@@ -21,7 +21,7 @@ const item = (id: string, more: Partial<ItemLine> = {}): ItemLine => ({
   qty: "1", price: "100.00", price_day: "2027-03-10", old_price: false, discount_bp: 0, amount: "100.00", needs_price: false, ...more,
 });
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
+  id: "q1", deal_id: "d1", number: null, version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
   subtotal: "200.00", item_count: 2, updated_by: "asha@example.com", updated_at: "T1", bill_to: NONE, ship_to: NONE,
   lines: [item("a"), item("b")], ...more,
 });

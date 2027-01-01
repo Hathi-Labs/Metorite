@@ -353,7 +353,7 @@ async def test_r8_each_answer_has_one_total(tx, app_engine) -> None:
     rows = {q["id"]: q for q in (await _files(tx, _admin(tx.org_a)))["quotes.csv"]}
     assert (rows[made["id"]]["tax"], rows[made["id"]]["total"]) == ("849.72", "5570.36")
     assert (rows[bare["id"]]["tax"], rows[bare["id"]]["total"]) == ("", "")
-    assert [*rows[bare["id"]]][-2:] == ["tax", "total"], "a new column comes last"
+    assert [*rows[bare["id"]]][-3:] == ["tax", "total", "number"], "a new column comes last"
     page = _text((await _pdf(tx, member, made)).content)
     for word in ("CGST 9% on 4,720.64", "SGST 9% on 4,720.64", "424.86", "Total (INR)", "5,570.36",
                  "Place of supply", "Maharashtra"):

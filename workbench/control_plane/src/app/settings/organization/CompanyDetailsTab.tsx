@@ -268,7 +268,7 @@ function GroupCard({
                     {...props}
                     inputSize="lg"
                     type={f.type ?? "text"}
-                    inputMode={f.name === "validity_days" ? "numeric" : undefined}
+                    inputMode={f.name === "validity_days" || f.name === "start" ? "numeric" : undefined}
                     autoComplete="off"
                     spellCheck={f.code ? false : undefined}
                     value={value}
@@ -646,6 +646,13 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
       />
       <TaxCard state={state} store={store} />
       <FormatCard state={state} store={store} />
+      <GroupCard
+        title="Number of a quote"
+        help="A quote gets its number at the first download. All quotes of one deal share the number, and each has its version. A quote that has a number keeps it."
+        group="numbers"
+        state={state}
+        store={store}
+      />
 
       <div className={BAR}>
         {conflict ? (

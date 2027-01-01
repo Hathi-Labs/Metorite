@@ -37,6 +37,7 @@ import {
   REPLACED,
   rowLine,
   STATE_TONES,
+  quoteName,
   STATE_WORDS,
   sumText,
   WITH_TAX,
@@ -220,7 +221,7 @@ export function RecordQuotesView({
                 onClick={() => onOpen(row.id, openGate(box.current), row.version)}
               >
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="text-xs text-foreground">Version {row.version}</span>
+                  <span className="text-xs text-foreground">{quoteName(row)}</span>
                   <Badge tone={row.issued_at || row.replaced_by ? "neutral" : STATE_TONES[row.state]} size="xs">
                     {row.replaced_by ? REPLACED : row.issued_at ? DOWNLOADED : STATE_WORDS[row.state]}
                   </Badge>

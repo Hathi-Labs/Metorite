@@ -94,6 +94,23 @@ def test_a_code_with_spaces_hyphens_and_small_letters_is_cleaned() -> None:
     assert out["payment"]["ifsc"] == "SBIN0001234"
 
 
+@pytest.mark.parametrize(("prefix", "start", "bad"), [
+    ("KM-", "142", []), ("", "1", []), ("QTN/26-27/", "999999", []), ("a", "0007", []),
+    # A digit at the end makes "A1" + "0002" read as "A" + "10002".
+    ("A1", "1", ["numbers.prefix"]), ("KM 1-", "1", ["numbers.prefix"]),
+    ("K.M", "1", ["numbers.prefix"]), ("क-", "1", ["numbers.prefix"]),
+    ("K" * 11, "1", ["numbers.prefix"]), ("", "0", ["numbers.start"]),
+    ("", "1000000", ["numbers.start"]), ("", "-1", ["numbers.start"]),
+    ("", "1.5", ["numbers.start"]), ("", "१", ["numbers.start"]),
+])
+def test_the_number_series_takes_only_a_safe_start(prefix: str, start: str, bad: list[str]) -> None:
+    doc = _doc(numbers={"prefix": prefix, "start": start})
+    if bad:
+        assert list(_problems(doc)) == bad
+    else:
+        assert store.clean_doc(doc)["numbers"] == {"prefix": prefix, "start": str(int(start))}
+
+
 #: The web form reads the same cases (``documentDetails.test.ts``), so that a 412
 #: on its own save is not "someone else changed these details".
 CLEAN_CASES = json.loads(
@@ -195,7 +212,8 @@ def test_a_blank_premises_goes_away() -> None:
 def test_each_text_field_has_a_length() -> None:
     for group, specs in store.GROUPS.items():
         for spec in specs:
-            if spec.picks or spec.name in {"gstin", "pan", "ifsc", "currency", "seller_gstin"}:
+            if spec.picks or spec.name in {"gstin", "pan", "ifsc", "currency", "seller_gstin",
+                                           "start"}:
                 continue  # the pattern, the list of words or the GSTINs of the form bound these
             ok = store.clean_doc(_doc(**{group: {spec.name: "a" * spec.max_chars}}))
             assert len(ok[group][spec.name]) == spec.max_chars
@@ -252,6 +270,7 @@ def _without(doc: dict[str, Any], group: str, key: str | None = None) -> dict[st
 
 @pytest.mark.parametrize("bad", [
     None, [], {}, _without(_doc(), "format"), _without(_doc(), "format", "unit"),
+    _without(_doc(), "numbers"), _without(_doc(), "numbers", "start"),
     _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
     {**_doc(), "organization_id": OTHER_ORG}, {**_doc(), "premises": {}},
     {**_doc(), "premises": [{"name": "x"}]}, _doc(company={"legal_name": 7}),

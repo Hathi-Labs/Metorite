@@ -102,11 +102,13 @@ class FieldSpec:
     lines: bool = False
     #: The one of these words that the field holds. The first is the default.
     picks: tuple[str, ...] = ()
+    #: What the field holds when nobody set it, for a field with no picks.
+    usual: str = ""
 
     @property
     def default(self) -> str:
         """What the field holds when nobody set it."""
-        return self.picks[0] if self.picks else ""
+        return self.picks[0] if self.picks else self.usual
 
 
 COMPANY_FIELDS = (
@@ -157,6 +159,12 @@ TAX_FIELDS = (
     FieldSpec("mode", "GST on quotes", 4, picks=(NO_GST, CHARGE_GST)),
     FieldSpec("seller_gstin", "GSTIN that sells", 15),
 )
+#: The number series of the quotes (OI-6b-3). ``start`` is text, as each field of a group is.
+#: ``routes/crm/quotes.py`` gives the numbers, and the details never hold the last one.
+NUMBER_FIELDS = (
+    FieldSpec("prefix", "Start of the number", 10),
+    FieldSpec("start", "First number", 6, usual="1"),
+)
 #: The one number field. It sits in ``defaults`` and it is an int or null.
 VALIDITY = FieldSpec("validity_days", "Validity", 3)
 
@@ -166,15 +174,20 @@ GROUPS: dict[str, tuple[FieldSpec, ...]] = {
     "defaults": DEFAULTS_FIELDS,
     "format": FORMAT_FIELDS,
     "tax": TAX_FIELDS,
+    "numbers": NUMBER_FIELDS,
 }
 #: The groups that came after OI-6a. ⚠️ An older process raises :class:`DetailsCorrupt`
 #: for a group that it does not know, so :func:`_stored` leaves a usual one out.
-_LATER = ("format", "tax")
+_LATER = ("format", "tax", "numbers")
 
 #: A code that a person can type with spaces, hyphens or small letters.
 _CODES = frozenset({"gstin", "pan", "ifsc", "seller_gstin"})
 _PAN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
 _IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
+#: ⚠️ A prefix never ends with a digit. So two different numbers of a company never read the
+#: same after a change of the prefix: "A1" + "0002" and "A" + "10002".
+_PREFIX = re.compile(r"[A-Za-z0-9/-]*[A-Za-z/-]")
+_START = re.compile(r"[1-9][0-9]{0,5}")
 
 GSTIN_WORDS = ("This is not a valid GSTIN. A GSTIN has 15 letters and digits, "
                "such as 27AAPFU0939F1ZV. Copy it from your GST certificate.")
@@ -182,6 +195,10 @@ PAN_WORDS = ("This is not a valid PAN. A PAN has 5 letters, 4 digits and 1 lette
              "such as AAPFU0939F.")
 IFSC_WORDS = ("This is not a valid IFSC. An IFSC has 4 letters, a zero and 6 letters "
               "or digits, such as SBIN0001234.")
+
+PREFIX_WORDS = ("Use letters, digits, - and / only, and do not end with a digit. "
+                "Such as KM- or QTN/26-27/.")
+START_WORDS = "Enter a whole number from 1 to 999999."
 
 #: Marks that change how a printed line reads and that a person cannot see: the
 #: direction overrides, the zero-width space, the word joiner and the BOM. The
@@ -295,6 +312,8 @@ def _clean(spec: FieldSpec, raw: str) -> str:
     if spec.name in _CODES:
         value = value.replace(" ", "").replace("-", "")
         value = value.upper() if value.isascii() else value
+    if spec.name == "start" and value.isascii() and value.isdigit():
+        value = value.lstrip("0") or "0"
     return value
 
 
@@ -312,6 +331,10 @@ def _code_problem(spec: FieldSpec, value: str) -> str | None:
         return GSTIN_WORDS
     if spec.name == "pan" and not _PAN.fullmatch(value):
         return PAN_WORDS
+    if spec.name == "prefix" and not _PREFIX.fullmatch(value):
+        return PREFIX_WORDS
+    if spec.name == "start" and not _START.fullmatch(value):
+        return START_WORDS
     if spec.name == "ifsc" and not _IFSC.fullmatch(value):
         return IFSC_WORDS
     if spec.picks and value not in spec.picks:

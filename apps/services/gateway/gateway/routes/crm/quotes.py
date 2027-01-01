@@ -452,6 +452,8 @@ def _select(fields: str, keys: str, only: str = "") -> str:
         "(SELECT jsonb_build_object('id', n.id, 'version', n.version) FROM crm_quotes n "
         "WHERE n.organization_id = q.organization_id AND n.replaces_id = q.id "
         "ORDER BY n.version DESC LIMIT 1) AS replaced_by, "
+        "(SELECT s.number FROM crm_quote_numbers s WHERE s.organization_id = q.organization_id "
+        "AND s.deal_id = q.deal_id) AS number, "
         "q.tax_seller_state, q.tax_place_state, q.tax_off, "
         "COALESCE(q.tax_at = q.updated_at, false) AS tax_fits, "
         f"q.valid_until, q.issued_at, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
@@ -489,6 +491,14 @@ _UPDATE_SQL = (
     "crm_quotes.updated_at + interval '1 microsecond') AS at) t) "
     f"WHERE {_MINE} AND id = CAST(:id AS uuid)"
 )
+#: The number of a deal, and the next place in the series. ⚠️ No code deletes a row of
+#: ``crm_quote_numbers``, because the highest one is the counter.
+_NUMBER_SQL = (f"SELECT number FROM crm_quote_numbers WHERE {_MINE} "
+               "AND deal_id = CAST(:deal AS uuid)")
+_NEXT_SEQ_SQL = ("SELECT GREATEST(COALESCE(max(seq), 0) + 1, CAST(:start AS int)) "
+                 f"FROM crm_quote_numbers WHERE {_MINE}")
+_TAKE_SQL = ("INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
+             "(CAST(:org AS uuid), CAST(:deal AS uuid), CAST(:seq AS int), :number)")
 #: The first download only. A later one keeps the time.
 _ISSUE_SQL = (f"UPDATE crm_quotes SET issued_at = clock_timestamp() WHERE {_MINE} "
               "AND id = CAST(:id AS uuid) AND issued_at IS NULL")
@@ -749,6 +759,7 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
     sums = quote_money.add_up([x.item() for x in items])
     out: dict[str, Any] = {
         "id": str(row.id), "deal_id": str(row.deal_id), "version": row.version,
+        "number": row.number,
         "replaces_id": wire(row.replaces_id), "currency": row.currency,
         "quote_date": wire(row.quote_date), "valid_until": wire(row.valid_until),
         "issued_at": wire(row.issued_at), "replaced_by": from_jsonb(row.replaced_by),
@@ -809,7 +820,7 @@ _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_dat
 _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
                    "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp")
 COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY),
-               "tax", "total")
+               "tax", "total", "number")
 COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
 #: Quotes read at a time. 25 quotes hold at most 2,500 lines.
 COPY_PAGE = 25
@@ -842,7 +853,8 @@ async def copy_pages(
             parties = [from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)]
             page.append([*(out[k] for k in _QUOTE_KEYS),
                          *(p.get(k, "") for p in parties for k in _PARTY),
-                         *((out.get("tax") or {}).get(k) for k in ("amount", "total"))])
+                         *((out.get("tax") or {}).get(k) for k in ("amount", "total")),
+                         out["number"]])
         yield page
         if len(rows) < COPY_PAGE:
             return
@@ -1208,6 +1220,25 @@ async def _company(db: Any) -> dict[str, Any]:
     return details
 
 
+async def _number(db: Any, deal_id: str, series: Mapping[str, str]) -> str:
+    """The number of the quotes of a deal (OI-6b-3). The first call for the deal takes the
+    next one of the company, and each later call gives the same one.
+
+    ⚠️ The caller commits it before the layout of the page. So a failed page and a second
+    try use one number, and no number is on two pages. The lock is for the numbers of one
+    company alone. It touches no quote, so ``updated_at`` stays and a save never waits."""
+    args = {"org": _org(), "deal": deal_id}
+    await db.execute(text(_LOCK_SQL), {"key": f"crm_quote_numbers:{_org()}"})
+    held = (await db.execute(text(_NUMBER_SQL), args)).scalar()
+    if held is not None:
+        return str(held)
+    seq = (await db.execute(text(_NEXT_SEQ_SQL),
+                            {"org": _org(), "start": int(series["start"])})).scalar()
+    number = f"{series['prefix']}{seq:04d}"
+    await db.execute(text(_TAKE_SQL), {**args, "seq": seq, "number": number})
+    return number
+
+
 async def _issue(db: Any, quote_id: str, seen: Any) -> None:
     """Set ``issued_at`` on the quote that the page *seen* was laid out from. It locks the
     deal and the quote as a save does. A quote that changed since then is 409, and its page
@@ -1259,6 +1290,9 @@ async def quote_pdf(
                     raise _refused(409, "quote_tax_changed",
                                    TAX_FIXED_TEXT if out["issued_at"] else TAX_MOVED_TEXT)
                 deal = await load_row(db, DEALS.table, out["deal_id"])
+            if out["number"] is None and out["issued_at"] is None:
+                async with _tenant_session() as db:
+                    out["number"] = await _number(db, out["deal_id"], details["numbers"])
             pdf = await lay_out("document", pdf_render.quote_source(
                 quote_document.quote_layout(out, details, await org_logo())))
         if row.issued_at is None:

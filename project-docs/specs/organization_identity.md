@@ -253,7 +253,7 @@ logo contains that logo and not the fallback caption.
 
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 
-### OI-6b: the format (the columns, the layouts and the seller are built, dark)
+### OI-6b: the format (all but the picture column is built, dark)
 
 | Group | Fields |
 |---|---|
@@ -267,7 +267,7 @@ logo contains that logo and not the fallback caption.
 |---|---|---|---|
 | OI-6b-1 | 7492 | The columns HSN, unit and discount, on or off | ◐ built 2027-01-01 on branch `quote-format-424d7fbf`, dark |
 | OI-6b-2 | 7494 | One of three fixed layouts | ◐ built 2027-01-01 on branch `quote-layouts-b2af370c`, dark |
-| OI-6b-3 | 7495 | The number series (migration) | 🔴 |
+| OI-6b-3 | 7495 | The number series (migration 936) | ◐ built 2027-01-01 on branch `quote-number-e7d667a7`, dark |
 | OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6b | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
 | OI-6b-5 | 7496 | The picture column. A product holds no picture today | 🔴 |
 
@@ -298,6 +298,21 @@ logo contains that logo and not the fallback caption.
 **Default that the owner can change.** The names and the sizes of the three layouts. The owner sees captures of all three before the flip.
 
 **Fences of OI-6b-2:** the same files as OI-6b-1.
+
+**OI-6b-3, as built.** The group `numbers` holds `prefix` and `start`, both text. The card "Number of a quote" has a field for each.
+1. All quotes of one deal share one number, and each has its version: "KM-0142, version 2". The number has four digits or more.
+2. The number comes at the first download, in a short transaction before the page is laid out. So a failed page and a second try use one number. A refused download takes none. A number with no page can stay as a gap.
+3. `crm_quote_numbers` has one row for each numbered deal, and the highest `seq` is the counter. ⚠️ No code deletes a row. So a start over, a deal that goes for good and a lower first number never give a number again. Only the purge of the organization removes them.
+4. The row holds the number with the prefix of its day. A new prefix changes no old quote.
+5. A prefix has at most 10 letters, digits, "-" and "/", and it never ends with a digit. Else "A1" with "0002" reads as "A" with "10002".
+6. The page prints the number in its facts and in the head of each later page. The file name, the deal screen, the chat list and `quotes.csv` show it too. In the file name, a "/" is a "-".
+7. Takers of one organization wait in turn for one lock. That lock is on no quote, so a save never waits for it and `updated_at` stays.
+8. The stored row holds `numbers` only when it is not the usual one. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `numbers` is 422.
+9. Limit: a first number that is too high cannot go back after a download used it.
+
+**Defaults that the owner can change.** One number for each deal. No prefix, start at 1, four digits, and no new start in April.
+
+**Fences of OI-6b-3:** `test_crm_quote_numbers_r8.py` (R8), `test_org_document_details.py`, `test_crm_quote_document.py`, `recordQuotes.live.test.tsx` and `companyDetailsTab.live.test.tsx`.
 
 **OI-6b-4, as built.** The group `tax` holds `mode` (`none` or `gst`) and `seller_gstin`. The card "Tax" has a switch, and then the pick of the GSTIN that sells.
 1. With GST on, the GSTIN that sells must be the one of the company or of one premises, and that place must have an address. Else the save is 422 at that field. So nobody removes the premises that sells by mistake. A stored row that breaks this rule gives no PDF (503), and the form still opens.

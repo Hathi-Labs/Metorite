@@ -32,6 +32,7 @@ import {
   NO_PRICE,
   OLD_PRICE,
   REPLACED,
+  quoteTitle,
   replacedText,
   SAVE_AGAIN,
   SAVE_FIRST,
@@ -107,7 +108,7 @@ export default function QuoteIssued({ store, state, quote, back }: {
           <div className="-ml-2">{back}</div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 tabIndex={-1} data-quote-title="" className="cc-link rounded text-sm font-semibold text-foreground outline-none">
-              Quote, version {quote.version}
+              {quoteTitle(quote)}
             </h3>
             <Badge tone="neutral" size="sm">
               {newer ? REPLACED : DOWNLOADED}

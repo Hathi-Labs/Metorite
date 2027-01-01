@@ -71,7 +71,7 @@ const LINE = {
 };
 const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
+  id: "q1", deal_id: "d1", number: null, version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
   subtotal: "3470.14", item_count: 1, updated_by: "asha@example.com", updated_at: "2027-03-10T10:00:00+00:00",
   bill_to: NONE, ship_to: NONE, lines: [LINE, NOTE], ...more,
 });
@@ -802,6 +802,18 @@ it("asks before the record closes, a reload and a change of account, and not wit
   await press("Save quote");
   expect(sent).toHaveLength(before);
   expect(text()).toContain("This browser moved to another account.");
+});
+
+/** Mutations: the title or the row with no number; the word "null" before the first download. */
+it("shows the number of a quote in its title and in the list", async () => {
+  await openQuote(quote({ number: "KM-0142", version: 2 }));
+  expect(text()).toContain("Quote KM-0142, version 2");
+  list = [quote({ number: "KM-0142", version: 2, issued_at: WHEN }), quote({ id: "q0" })];
+  await press("All quotes");
+  await settle();
+  expect(text()).toContain("KM-0142, version 2");
+  expect(text()).toContain("Version 1");
+  expect(text()).not.toContain("null");
 });
 
 it("goes back to the list, and lists each quote with its version, date, state and subtotal", async () => {

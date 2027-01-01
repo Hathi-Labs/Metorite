@@ -171,26 +171,27 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         return {key: text for key, text in row.items() if key not in off}
 
     lines: list[dict[str, str]] = []
-    number = 0
+    count = 0
     for x in quote["lines"]:
         if x["kind"] != "item":
             lines.append({"kind": x["kind"], "text": x["text"]})
             continue
-        number += 1
+        count += 1
         lines.append(shown({
-            "kind": "item", "no": str(number), "name": x["name"] or "",
+            "kind": "item", "no": str(count), "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
             "unit": x["unit"] or "", "price": _grouped(x["price"]),
             "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])}))
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
-    facts = (("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
+    number = f" {quote['number']}" if quote["number"] else ""
+    facts = (("Quote number", quote["number"] or ""), ("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
              ("Version", str(quote["version"])),
              ("Place of supply", _supply(quote, details)))
     return {
         "look": details["format"]["layout"],
         "title": "Quotation",
-        "running": f"Quotation, version {quote['version']}",
+        "running": f"Quotation{number}, version {quote['version']}",
         "logo": logo,
         "seller": _seller(details),
         "facts": [{"label": k, "value": v} for k, v in facts if v],
@@ -205,10 +206,11 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
 
 
 def file_name(quote: Mapping[str, Any], deal_name: str | None) -> str:
-    """``Quote Asha Traders version 2 DRAFT.pdf``: the buyer, or the deal with no buyer."""
+    """``Quote KM-0142 Asha Traders version 2 DRAFT.pdf``: the number, and the buyer or the
+    deal with no buyer. A "/" of the number is a "-", because no file name holds one."""
     who = strip_hidden(str(quote["bill_to"]["name"] or deal_name or ""))
     who = _NAME_BAD.sub(" ", who).strip()[:_NAME_CHARS].strip()
-    said = " ".join(x for x in ("Quote", who, f"version {quote['version']} DRAFT") if x)
+    said = " ".join(x for x in ("Quote", (quote["number"] or "").replace("/", "-"), who, f"version {quote['version']} DRAFT") if x)
     return pdf_render.pdf_filename(f"{said}.pdf")
 
 

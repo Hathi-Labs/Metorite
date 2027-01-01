@@ -52,6 +52,7 @@ import {
   PRODUCTS_LINK,
   STATE_OPTIONS,
   STATE_TONES,
+  quoteTitle,
   STATE_WORDS,
   sumText,
   TODAY_COMES,
@@ -318,7 +319,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
           <div className="-ml-2">{back}</div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 tabIndex={-1} data-quote-title="" className="cc-link rounded text-sm font-semibold text-foreground outline-none">
-              Quote, version {saved.version}
+              {quoteTitle(saved)}
             </h3>
             {/* The state is of the saved quote, so it hides with the old sums. */}
             {dirty ? null : (

@@ -58,6 +58,8 @@ export interface DetailsDoc {
   format: Record<string, string>;
   /** The mode, "none" or "gst", and the GSTIN that sells (OI-6b-4). */
   tax: Record<string, string>;
+  /** The number series of the quotes (OI-6b-3): the prefix and the first number, both text. */
+  numbers: Record<string, string>;
 }
 
 /** The form holds each value as text. A premises has a key for React. */
@@ -73,6 +75,7 @@ export interface Draft {
   defaults: Record<string, string>;
   format: Record<string, string>;
   tax: Record<string, string>;
+  numbers: Record<string, string>;
 }
 
 export interface StateChoice {
@@ -93,7 +96,7 @@ export interface Saved {
   updatedBy: string | null;
 }
 
-export type Group = "company" | "payment" | "defaults" | "format" | "tax";
+export type Group = "company" | "payment" | "defaults" | "format" | "tax" | "numbers";
 
 /** The layouts of a quote. ⚠️ The gateway owns the names (`LAYOUTS` of `document_details.py`). */
 export const LAYOUTS = [
@@ -103,7 +106,7 @@ export const LAYOUTS = [
 ];
 
 /** Each group but the premises. Each loop over the groups reads it, so none forgets one. */
-const GROUPS: Group[] = ["company", "payment", "defaults", "format", "tax"];
+const GROUPS: Group[] = ["company", "payment", "defaults", "format", "tax", "numbers"];
 
 export const SHOW = "show";
 export const HIDE = "hide";
@@ -182,6 +185,15 @@ export const FIELDS: Record<Group, FieldText[]> = {
       help: "Each quote then prints the GSTIN that sells. It prints the place of supply when each product has an HSN code of goods and the addresses settle the place. A quote in INR works out the GST when it has all that the tax needs. Else it says \"Tax as applicable\". A quote that has a GST sum keeps it. After GST goes off or the selling state changes, its next download asks for a save or for the next version.",
     },
     { name: "seller_gstin", label: "GSTIN that sells", help: "The address of this GSTIN prints at the top of a quote." },
+  ],
+  numbers: [
+    { name: "prefix", label: "Start of the number", help: "Such as KM- for KM-0001. Leave it empty for 0001.", code: true },
+    {
+      name: "start",
+      label: "First number",
+      help: "For a new series, or to go on from your old quotes. A lower number than the last one changes nothing.",
+      code: true,
+    },
   ],
 };
 
@@ -322,6 +334,7 @@ export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDr
     payment: { ...doc.payment },
     format: { ...doc.format },
     tax: { ...doc.tax },
+    numbers: { ...doc.numbers },
     defaults: Object.fromEntries(Object.entries(doc.defaults).map(([k, v]) => [k, v === null ? "" : String(v)])),
     premises: doc.premises.map((p, i) => ({
       ...p,
@@ -357,6 +370,7 @@ const oneLine = (raw: string) => raw.replace(HIDDEN, "").replace(/\p{Cc}/gu, " "
 function cleanText(name: string, raw: string, lines = false): string {
   if (lines) return raw.split(LINE_BREAK).map(oneLine).join("\n").replace(/^\n+|\n+$/g, "");
   const value = oneLine(raw);
+  if (name === "start" && /^[0-9]+$/.test(value)) return value.replace(/^0+(?=[0-9])/, "");
   return CODES.has(name) ? value.replace(/[ -]/g, "").toUpperCase() : value;
 }
 
@@ -386,6 +400,7 @@ export function cleanDoc(doc: DetailsDoc): DetailsDoc {
   const defaults = group("defaults");
   const format = group("format") as Record<string, string>;
   const tax = group("tax") as Record<string, string>;
+  const numbers = group("numbers") as Record<string, string>;
   const mode = tax.mode || NO_GST;
   return {
     company: group("company") as Record<string, string>,
@@ -394,6 +409,7 @@ export function cleanDoc(doc: DetailsDoc): DetailsDoc {
     format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || (k === "layout" ? LAYOUTS[0].value : SHOW)])),
     // With no GST, nobody sells with it, so no old pick stays.
     tax: { mode, seller_gstin: mode === NO_GST ? "" : tax.seller_gstin },
+    numbers: { prefix: numbers.prefix, start: numbers.start || "1" },
     premises: doc.premises.map(cleanPremises).filter(hasText),
   };
 }
@@ -407,6 +423,7 @@ export function toDoc(draft: Draft): DetailsDoc | null {
     payment: draft.payment,
     format: draft.format,
     tax: draft.tax,
+    numbers: draft.numbers,
     defaults: { ...draft.defaults, validity_days: days === "" ? null : Number(days) },
     premises: draft.premises.map(({ name, address, state, gstin }) => ({ name, address, state, gstin })),
   };
@@ -484,7 +501,7 @@ export const FIRST_STATE: DetailsState = {
   phase: "checking",
   choices: NO_CHOICES,
   saved: null,
-  draft: { company: {}, payment: {}, defaults: { validity_days: "" }, format: {}, tax: {}, premises: [] },
+  draft: { company: {}, payment: {}, defaults: { validity_days: "" }, format: {}, tax: {}, numbers: {}, premises: [] },
   errors: {},
   refusal: null,
   refusalText: "",

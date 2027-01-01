@@ -14181,7 +14181,8 @@ def _quote_row(row: dict[str, Any]) -> str:
     fixed = _quote_fixed(row)
     what = f"{fixed}, so it does not change now" if fixed else "a draft"
     until = f", valid until {_quote_day(row['valid_until'])}" if row.get("valid_until") else ""
-    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, {what}{until}: "
+    number = f"{_quote_seen(row['number'])}, version " if row.get("number") else ""
+    return (f"quote {number}{row.get('version')} of {_quote_day(row.get('quote_date'))}, {what}{until}: "
             f"{_quote_state(row)}")
 
 
@@ -14207,7 +14208,7 @@ async def _deal_quotes(record: str) -> list[dict[str, Any]]:
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def crm_deal_quotes(deal: str) -> str:
-    """Read the quotes of one deal: if it has one, and the version, the day,
+    """Read the quotes of one deal: if it has one, and the number, the version, the day,
     the state, the subtotal and the tax of each.
 
     ``deal`` is the whole name of the deal, or its id."""

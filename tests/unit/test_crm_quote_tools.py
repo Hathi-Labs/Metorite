@@ -210,6 +210,15 @@ async def test_the_read_and_the_card_give_the_tax_and_the_total_of_the_crm(monke
     assert "as applicable" not in card.split("quotes on this deal")[0]
 
 
+async def test_each_quote_says_its_number(monkeypatch) -> None:
+    """OI-6b-3. Mutation: the chat reads the version alone, so two deals look the same."""
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": [
+        quote_row(2, number="KM-0142"), quote_row(1)]}))
+    out = await _M.crm_deal_quotes(DEAL_ID)
+    assert "- quote «KM-0142», version 2 of 10 Mar 2027" in out
+    assert "- quote 1 of 10 Mar 2027" in out and "None" not in out
+
+
 async def test_a_no_makes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = _gateway(monkeypatch)

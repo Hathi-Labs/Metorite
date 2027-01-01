@@ -48,6 +48,7 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
   format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
   tax: { mode: "none", seller_gstin: "" },
+  numbers: { prefix: "", start: "1" },
   ...over,
 });
 
@@ -441,6 +442,7 @@ describe("a 412 on the own save of this page", () => {
       defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
       format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
       tax: { mode: "none", seller_gstin: "" },
+  numbers: { prefix: "", start: "1" },
       ...over,
     });
     expect(cases.fields.length).toBeGreaterThan(10);

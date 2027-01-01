@@ -45,7 +45,7 @@ def _note(text: str, kind: str = "note") -> dict[str, Any]:
 
 
 def _quote(*lines: Any, **more: Any) -> dict[str, Any]:
-    return {"version": 2, "currency": "INR", "quote_date": "2027-03-10",
+    return {"number": None, "version": 2, "currency": "INR", "quote_date": "2027-03-10",
             "valid_until": "2027-04-09", "subtotal": "103592531.25", "bill_to": BLANK,
             "ship_to": BLANK, "lines": list(lines) or [_item()], **more}
 
@@ -618,3 +618,16 @@ RECORD_WORDS = "c32556913ee92bf2e902936dc1e8aa4d36cff67c656774e95734ffbf659addc2
 def test_the_name_of_the_file(buyer: str, deal: str | None, said: str) -> None:
     quote = _quote(bill_to={**BLANK, "name": buyer})
     assert quote_document.file_name(quote, deal) == said
+
+
+def test_the_number_is_on_each_page_and_in_the_name() -> None:
+    """Mutations: no number in the head of the later pages; a "/" in the name of the file."""
+    with _pdf(_quote(*[_item(f"Printer {n}") for n in range(60)], number="KM-0142")) as doc:
+        assert len(doc) > 1
+        assert "Quote number" in doc[0].get_text() and "KM-0142" in doc[0].get_text()
+        assert all("Quotation KM-0142, version 2" in page.get_text() for page in list(doc)[1:])
+    with _pdf(_quote()) as doc:
+        assert "Quote number" not in doc[0].get_text() and "None" not in doc[0].get_text()
+    assert quote_document.file_name(_quote(number="QTN/26-27/0142"), "Deal") == (
+        "Quote QTN-26-27-0142 Deal version 2 DRAFT.pdf")
+    assert quote_document.file_name(_quote(), "Deal") == "Quote Deal version 2 DRAFT.pdf"

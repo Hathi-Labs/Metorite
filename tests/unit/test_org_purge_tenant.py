@@ -718,7 +718,9 @@ _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  # CRX 10b (task 6195): an owner rule of a lead list.
                  "crm_lead_assign_rules",
                  # CRX 10g-1 (task 7089): a quote and one line of it.
-                 "crm_quotes", "crm_quote_lines")
+                 "crm_quotes", "crm_quote_lines",
+                 # OI-6b-3 (task 7495): the number of a quote.
+                 "crm_quote_numbers")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -762,6 +764,9 @@ def _seed_value_group(conn, org: str) -> None:
         "'a@x.test') RETURNING id) INSERT INTO crm_quote_lines (organization_id, quote_id, "
         "position, kind, text) SELECT CAST(:o AS uuid), id, 0, 'note', 'Hello' FROM q"),
         {"o": org})
+    conn.execute(text(
+        "INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
+        "(CAST(:o AS uuid), gen_random_uuid(), 1, '0001')"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -894,7 +899,7 @@ class TestTheExclusionCannotGoStale:
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
             # CRX 10g-1 (task 7089): the quotes of the deals.
-            "crm_quote_lines", "crm_quotes",
+            "crm_quote_lines", "crm_quotes", "crm_quote_numbers",
             # CRX 6e (task 6132): the tags of the records.
             "crm_record_tags", "crm_tags",
             "crm_settings", "crm_source_profiles", "crm_status_changes",

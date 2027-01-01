@@ -4276,6 +4276,9 @@ RESET_KEEPS: tuple[str, ...] = (
     "crm_form_pictures",
     # CRM-FORMS WF-3c (task 6092): the old versions of those forms.
     "crm_form_versions",
+    # OI-6b-3 (task 7495): the numbers of the quotes. ⚠️ The highest one is the counter, and
+    # a customer holds the old pages. So no number of a quote ever comes twice.
+    "crm_quote_numbers",
 )
 
 
