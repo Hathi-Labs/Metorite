@@ -850,6 +850,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ready, for each member of an org. A tenant must not change it for another
     # org, so only the owner writes it.
     "FORGE_READY_ORGS",
+    # SRV-5a: FORGE_LOG_ORGS lets the text of an agent session leave its
+    # machine, for each org whose admin agrees. A tenant must not open it for
+    # another org, so only the owner writes it.
+    "FORGE_LOG_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.
@@ -956,6 +960,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # NDG-4 (task 7006): the capture rig of e2e/item-chat.spec.ts. Only a local
+    # capture run sets it. It names the folder for the captures.
+    "ITEM_CHAT_SHOTS",
     # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "PUBLISH_CARD_SHOTS",

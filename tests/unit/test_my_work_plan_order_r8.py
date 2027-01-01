@@ -600,6 +600,20 @@ class TestAClaimOutOfPlanOrder:
         result = await self._claim(live, y)
         assert "warning" not in result["structuredContent"], result
 
+    async def test_one_warning_says_one_word(self, live, monkeypatch):
+        """EM-6b (task 7347). The gateway and the edge write parts of one warning."""
+        from acb_common import get_settings
+
+        for flag, word, other in (("", "epic", "milestone"), ("*", "milestone", "epic")):
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+            _, y = self._diamond(live, "em6b word")
+            first = (await self._claim(live, y))["structuredContent"]["warning"]
+            assert f"ready slice in this {word}:" in first and other not in first, first
+            _, y = self._diamond(live, "em6b both")
+            _under(live, y, live.team, live.s.todo, "em6b below", None)
+            both = (await self._claim(live, y))["structuredContent"]["warning"]
+            assert f"not the {word}." in both and other not in both, both
+
     async def test_a_second_claim_can_say_why(self, live):
         """The warning asks for a second claim with the reason."""
         from tests.unit.test_mcp_edge_claim import _activities

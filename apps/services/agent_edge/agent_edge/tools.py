@@ -12159,13 +12159,17 @@ def outside_apps_note(written: Any) -> str | None:
 
 def skipped_slice_note(written: Any) -> str | None:
     """EOS-7. The edge's warning for a claim that skipped a higher ready slice
-    of its epic, or ``None``. It names the slice by its number only."""
+    of its epic, or ``None``. It names the slice by its number only. EM-6b: it
+    says "milestone" where the gateway does, so one warning holds one word."""
     skipped = written.get("skipped_slice") if isinstance(written, dict) else None
     number = skipped.get("number") if isinstance(skipped, dict) else None
     if isinstance(number, bool) or not isinstance(number, int) or number < 1:
         return None
-    return (f"The plan has a higher ready slice in this epic: task {number}."
+    note = (f"The plan has a higher ready slice in this epic: task {number}."
             " This claim skips it. Claim again with skip_reason to say why.")
+    said = written.get("warning")
+    spoken = _CLAIM_WORD_RE.search(said) if isinstance(said, str) else None
+    return milestone_words(note) if spoken and spoken.group(1) == "milestone" else note
 
 
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
@@ -12174,6 +12178,12 @@ def skipped_slice_note(written: Any) -> str | None:
 _SUBTASKS_WARNING_RE = re.compile(
     r"This task has [0-9]{1,9} open subtasks\. Claim the slice, not"
     r" the (?:epic|milestone)\.(?= |$)")
+
+#: The word of the two fixed sentences of the gateway in a claim ``warning``:
+#: ``tasks._warn_open_subtasks`` and ``tasks._skip_line``. Only the word is read,
+#: and the text never goes on.
+_CLAIM_WORD_RE = re.compile(
+    r"(?:Claim the slice, not the|a higher ready slice in this) (epic|milestone)\b")
 
 _CLAIM_INPUT: dict[str, Any] = {
     "type": "object",

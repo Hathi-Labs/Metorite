@@ -83,6 +83,9 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - ⚠️ The door masks each address in each string of the answer (`foreman_map_door.masked`, as `a...@example.com`). The two MCP tools stay as they are.
 - A value that is the address of the member of the box alone becomes the word `you`. The gateway sends that address as `me`, and the door never sends it on. An address inside a longer text stays masked, the own one too.
 - Fences: `tests/unit/test_foreman_map_door.py` and `tests/unit/test_foreman_map_door_r8.py`.
+- SRV-5a: `foreman_log_door.py` holds `POST /foreman/log`, the work log of the sessions of a machine (`metorite_forge.md` §23.5). It takes the checks of `foreman_door`, the two flags `AGENT_BOX_HEALTH_ORGS` and `FORGE_LOG_ORGS`, and a body of 96 KB at most. The answer holds `on`, `wait_s` and `gone` only.
+- ⚠️ The body is the text of an agent. No answer and no log line of the door holds a part of it, and no tool of the edge reads the log back.
+- Fences: `tests/unit/test_foreman_log_wire.py` and `tests/unit/test_forge_log_r8.py`.
 
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 
