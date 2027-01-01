@@ -136,7 +136,7 @@ from acb_common.brand import branded
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway import agent_places
-from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, task_takers, words
+from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, setup_step, words
 from gateway.routes.projects import agent_runs
 from gateway.routes.projects.agent_runs import (
     _HOLDER_SQL,
@@ -413,11 +413,12 @@ def seat_uses(seen: Mapping[str, Any],
     :func:`seat_agents`. ``agent_left`` is the word of :func:`pick_agent`, the
     rule that gives a start order its CLI. A report with no list of CLIs says
     nothing, so nothing is left. With *ready* (``FORGE_READY_ORGS``, task 7041),
-    only a CLI that can take a task counts, as in the take of an order."""
+    it is the word of :func:`setup_step`, which counts only a CLI that can take a
+    task."""
     def left(clis: Sequence[Mapping[str, Any]] | None) -> str | None:
         if clis is None:
             return None
-        return pick_agent(None, task_takers(clis) if ready else clis)[1] or None
+        return setup_step(clis) if ready else pick_agent(None, clis)[1] or None
 
     return {cid: agent_places.SeatUse(
                 s.seen, agents.get(cid, frozenset()), s.projects,

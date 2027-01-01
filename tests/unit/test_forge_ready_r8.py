@@ -439,6 +439,10 @@ class TestTheScopeOfTheList:
             ([cli(signed_in="no"), other], "signed_out", "signed_out"),
             ([other], "agent_missing", "agent_missing"),
             ([cli(), other], None, None),
+            # The status command gave no answer, so "Ready" would be false.
+            ([cli(signed_in="unknown", blocked="sign_in"), other], "signed_out", "sign_in"),
+            # A full machine has no step for a person.
+            ([cli(blocked="room"), other], None, "room"),
             # An older Foreman does not say which CLI takes a task.
             ([cli(signed_in="no", takes_tasks=None), cli("codex", takes_tasks=None)],
              None, "foreman_old"),

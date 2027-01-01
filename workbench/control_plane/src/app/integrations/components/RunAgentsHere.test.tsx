@@ -231,10 +231,11 @@ describe("the steps (FORGE-8f-2)", () => {
     const forge = src("../../../../../../apps/connectors/foreman/src/forge.mjs");
     expect(forge).toContain(`AGENTS_EVERY_MS = ${rules.SIGN_IN_READ_MINUTES} * 60 * 1000;`);
     for (const left of ["signed_out", "agent_missing"] as const) {
-      expect(rules.leftWords(left).waiting).toContain("it can take up to 5 minutes until this dialog shows it.");
+      expect(rules.leftWords(left).waiting).toContain("it can take about 5 minutes until this dialog shows it.");
+      expect(rules.leftWords(left).timeout).toContain("Agents can start about 5 minutes after you ");
     }
     // Each sync reads the folders, so that step has no wait.
-    expect(rules.leftWords("folder").waiting).not.toContain("minutes");
+    for (const text of Object.values(rules.leftWords("folder"))) expect(text).not.toContain("minutes");
   });
 
   it("names the sign-in or the install when only that is left, with no folder command", () => {

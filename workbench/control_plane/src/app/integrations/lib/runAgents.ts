@@ -489,12 +489,15 @@ export const SIGN_IN_READ_MINUTES = 5;
 
 /** The words while one step is left. The machine is there, so no text says that it did not connect. */
 export function leftWords(left: StepLeft): typeof MACHINE_SEEN_WORDS {
-  const ended = `This dialog does not check any more. Agents can start after ${STEP_WORDS[left].after}.`;
+  const slow = left !== "folder";
+  const ended =
+    `This dialog does not check any more. Agents can start ${slow ? `about ${SIGN_IN_READ_MINUTES} minutes ` : ""}` +
+    `after ${STEP_WORDS[left].after}.`;
   return {
     ...MACHINE_SEEN_WORDS,
     waiting:
       `The machine is connected. One step is left: ${STEP_WORDS[left].step}.` +
-      (left === "folder" ? "" : ` After that, it can take up to ${SIGN_IN_READ_MINUTES} minutes until this dialog shows it.`),
+      (slow ? ` After that, it can take about ${SIGN_IN_READ_MINUTES} minutes until this dialog shows it.` : ""),
     timeout: ended,
     stopped: ended,
   };

@@ -97,14 +97,6 @@ def pick_agent(wanted: str | None, agents: Sequence[Mapping[str, Any]]) -> tuple
     return (None, SIGNED_OUT) if state == "no" else (wanted, "")
 
 
-def task_takers(agents: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
-    """The CLIs of a report that can take a task (condition 2). A report of an
-    older Foreman names none, so it gives each CLI, as before (§21.4)."""
-    if not any("takes_tasks" in row for row in agents):
-        return agents
-    return [row for row in agents if row.get("takes_tasks") is True]
-
-
 @dataclass(frozen=True)
 class Machine:
     """The facts of one connection of the member. *starts* is false for an
@@ -181,6 +173,19 @@ def place_ready(
             row.get("takes_tasks") is True for row in clis):
         return Verdict(code, about=wanted, other=True)
     return Verdict(code, about=None if row is None else row["agent"])
+
+
+def setup_step(clis: Sequence[Mapping[str, Any]]) -> str | None:
+    """Task 7041. The step that a person still has on a machine with *clis*:
+    ``signed_out``, ``agent_missing``, or ``None``. It is the answer of
+    :func:`place_ready`, so the setup dialog and a press agree. A sign-in that
+    gave no answer needs a sign-in. A full account and no room pass with no
+    step. A report of an older Foreman gives the word of :func:`pick_agent`."""
+    code = place_ready(Machine(clis=clis)).code
+    if code == FOREMAN_OLD:
+        return pick_agent(None, clis)[1] or None
+    return {AGENT_MISSING: AGENT_MISSING, SIGNED_OUT: SIGNED_OUT,
+            "sign_in": SIGNED_OUT}.get(code or "")
 
 
 def words(code: str, machine: str, *, cli: str | None = None,
