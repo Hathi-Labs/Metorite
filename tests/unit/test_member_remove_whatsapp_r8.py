@@ -171,7 +171,7 @@ async def test_a_person_whom_an_older_version_removed_comes_back_with_no_phone(
         try:
             async with tenant_session(world.a) as db:
                 yes = (await db.execute(text(consent._CONSENTED_SQL), {
-                    "org": world.a, "m": LEAVER, "wa": world.phone})).first()
+                    "org": world.a, "m": LEAVER, "wa": world.phone, "team": True})).first()
         finally:
             release_tenant(token)
     assert yes is None, "a nudge could go out before a new yes"

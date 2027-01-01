@@ -854,10 +854,16 @@ async def test_whose_no_holds_and_from_when(wa: Any) -> None:
     _seed_member(wa.p.admin_engine, org=wa.a, email=colleague)
 
     def gone(org: str, email: str) -> None:
+        # Asha once had the bot on that phone, said STOP there and removed it.
+        phone = _phone()
+        _run_admin(wa.p, "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
+                         "status, is_current, linked_at, stopped_at) VALUES "
+                         "(CAST(:o AS uuid), :e, :w, 'revoked', false, now(), now())",
+                   o=wa.a, e=wa.asha, w=phone)
         _run_admin(wa.p, "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
                          "status, is_current, linked_at, device_jid, stopped_at) VALUES "
                          "(CAST(:o AS uuid), :e, :w, 'active', true, now(), 'gone:1@s', now())",
-                   o=org, e=email, w=_phone())
+                   o=org, e=email, w=phone)
 
     def says(phone: str) -> tuple[Any, Any]:
         at = {"org": wa.a, "m": wa.asha, "wa": phone, "team": True}
