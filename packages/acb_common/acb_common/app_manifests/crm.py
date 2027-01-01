@@ -178,12 +178,13 @@ _PACKAGE_FIELDS = (
     "tool with the record sheet, and moves this row."
 )
 
-#: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
+#: CRX 10f-3 (task 7511): the tax fields of a product, dark behind CRM_QUOTES_ORGS.
 _PRODUCT_TAX = (
     "CRX 10f-3: the GST rate and the HSN or SAC code of a product, dark behind "
     "CRM_QUOTES_ORGS. The Products tab is its screen. Task 7511 names the chat tool as "
     "a later slice, and the tool moves this row."
 )
+#: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
     "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
     "gives the list a screen (the Products tab) and the chat tool crm_list_products. "

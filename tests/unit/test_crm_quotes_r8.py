@@ -188,6 +188,7 @@ async def test_r8_the_gst_fields_of_a_product_change_and_an_old_quote_keeps_its_
     # The old version is refused, and nothing changes.
     r = await patch({"hsn_sac": None})
     assert (r.status_code, r.json()["detail"]["code"]) == (409, "product_changed")
+    assert r.json()["detail"]["product"] == new, "the values of now"
     # The quote of before keeps its rate. A new quote, and today's price, take the new one.
     old = await _ok(qs, member, "GET", f"/crm/quotes/{made['id']}")
     assert old["lines"][0]["gst_bp"] == 1800 and old["updated_at"] == made["updated_at"]

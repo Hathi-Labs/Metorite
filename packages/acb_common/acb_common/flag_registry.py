@@ -1847,7 +1847,8 @@ class FlagRegistry(BaseSettings):
     # `crm_prices_orgs` and `crm_products_orgs` too. Default empty means NO
     # organization (fail closed): each quote path answers 404, and
     # `GET /crm/mode` leaves out `quotes`. CRX 10g-4 (task 7297): the chat pack
-    # `crm-quotes` needs it too. The one reader is
+    # `crm-quotes` needs it too. CRX 10f-3 (task 7511): it also opens the GST rate and
+    # the HSN code of a product to each CRM member. The one reader is
     # `gateway.routes.crm.flags.quotes_allowed`. A `*_ORGS` key, so a SIGHUP
     # reload applies it (`docs/flag_reload.md`). A name in the list spends
     # nothing, so a flip on a box is gate `enforcement-flip`. Fence:

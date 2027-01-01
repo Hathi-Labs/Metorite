@@ -19,7 +19,7 @@ run first: the kill switch (404), ``feature:crm`` (403) and the access rule
 of ``access.py`` (403). Then the route dependency ``flags.require_crm_products``
 runs, and an org outside ``CRM_PRODUCTS_ORGS`` gets 404. It runs before
 FastAPI checks a query value, and the POST reads its body only in the handler,
-so a dark org gets 404 also for a bad request. No UI calls the routes yet.
+so a dark org gets 404 also for a bad request. The Products tab calls the GET and the PATCH.
 
 **Mirror mode.** Zoho owns the products of a Mirror org: the sync mirrors its
 ``Products`` module. So the POST calls ``core.assert_writable`` with
@@ -31,7 +31,7 @@ a product.
 ``hsn_sac`` only, because a quote needs both. It is dark behind ``CRM_QUOTES_ORGS``
 (``flags.require_crm_quotes``). A quote that exists keeps its own rate and code. The
 body names the ``updated_at`` that the member read, so a change in between is 409
-``product_changed``. A Mirror org gets 409, as for the POST.
+``product_changed``, and it holds the product of now. A Mirror org gets 409, as for the POST.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -64,6 +64,7 @@ from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError, RecordError
 from acb_common.studio_rules import ConstraintViolation, RuleViolation
 from fastapi import Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from gateway.routes.crm import flags
 from gateway.routes.crm.core import (
@@ -167,8 +168,6 @@ def _store_error(exc: Exception) -> HTTPException:
     if isinstance(exc, studio_query.QueryError):
         status = 503 if exc.code == studio_query.TIMEOUT else 422
         return _refused(status, exc.code, exc.message, exc.field)
-    if isinstance(exc, objects_store.RecordChanged):
-        return _refused(409, "product_changed", CHANGED_TEXT)
     if isinstance(exc, objects_store.OrgCapReached):
         return _refused(422, "org_cap_reached", str(exc))
     if isinstance(exc, objects_store.AccessDenied):
@@ -325,9 +324,19 @@ async def change_product_tax(
             # The mode first, FOR SHARE, so a switch to Native waits for this write.
             await assert_writable(db, current_tenant(), CATALOG_PRODUCT, changes, creating=True)
             pid, obj = await _product_object(db)
-            if await objects_store.lock_record(
-                    db, obj.id, rid, package_id=pid, viewer=viewer,
-                    updated_at=body.updated_at) is None:
+            try:
+                found = await objects_store.lock_record(
+                    db, obj.id, rid, package_id=pid, viewer=viewer, updated_at=body.updated_at)
+            except objects_store.RecordChanged:
+                # The values of now go along, so the form shows what it would replace.
+                now = await objects_store.get_record(
+                    db, obj.id, rid, package_id=pid, viewer=viewer)
+                if now is None:
+                    raise missing from None
+                raise HTTPException(status_code=409, detail=jsonable_encoder({
+                    "code": "product_changed", "message": CHANGED_TEXT,
+                    "product": product_out(now)})) from None
+            if found is None:
                 raise missing
             done = await objects_store.update_record(
                 db, viewer.email, obj.id, rid, changes, package_id=pid, viewer=viewer)

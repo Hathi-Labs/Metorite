@@ -444,17 +444,21 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
   };
 
   const saveTax = async () => {
-    if (!tax || !product) return;
+    if (!tax) return;
     setBusy(true);
     setTaxError(null);
     try {
-      keepProduct(await pr.changeTax(product, pr.taxChanges(tax)));
+      keepProduct(await pr.changeTax(tax));
       setTax(null);
     } catch (exc) {
       setTaxError(failureWords(exc, TRY_AGAIN));
-      // A refusal can mean that somebody else changed it. The values of now then show above the form.
-      const now = await pr.readAgain(product).catch(() => null);
-      if (now) keepProduct(now);
+      // ⚠️ Only this 409 renews the version. After each other fault the next save sends the old
+      // one, so a change of somebody else is never replaced with no word.
+      const now = pr.productOfNow(exc);
+      if (now) {
+        keepProduct(now);
+        setTax(pr.rebaseTax(tax, now));
+      }
     } finally {
       setBusy(false);
     }

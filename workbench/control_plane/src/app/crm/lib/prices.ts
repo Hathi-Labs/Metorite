@@ -8,7 +8,7 @@
  * (`CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
  */
 
-import { call } from "./api";
+import { call, CrmError } from "./api";
 
 /** One catalog product, as `GET /crm/products` gives it. */
 export type CatalogProduct = {
@@ -159,17 +159,28 @@ export function taxChanges(draft: TaxDraft): { hsn_sac?: string | null; gst_rate
   };
 }
 
-export function changeTax(product: CatalogProduct, changes: ReturnType<typeof taxChanges>): Promise<CatalogProduct> {
-  return call<CatalogProduct>(`/products/${encodeURIComponent(product.id)}`, {
+export function changeTax(draft: TaxDraft): Promise<CatalogProduct> {
+  return call<CatalogProduct>(`/products/${encodeURIComponent(draft.base.id)}`, {
     method: "PATCH",
-    body: JSON.stringify({ updated_at: product.updated_at, ...changes }),
+    body: JSON.stringify({ updated_at: draft.base.updated_at, ...taxChanges(draft) }),
   });
 }
 
-/** *product* as the gateway has it now, or null. The list has no read of one id, so the SKU finds it. */
-export async function readAgain(product: CatalogProduct): Promise<CatalogProduct | null> {
-  const page = await listCatalog(product.sku);
-  return page.products.find((p) => p.id === product.id) ?? null;
+/** The product of now in a 409 `product_changed`, or null for each other refusal. */
+export function productOfNow(exc: unknown): CatalogProduct | null {
+  const now = exc instanceof CrmError && exc.code === "product_changed" ? exc.detail?.product : null;
+  return typeof now === "object" && now !== null ? (now as CatalogProduct) : null;
+}
+
+/** The form after a change of somebody else: what the member typed stays, and each other field takes the value of now. */
+export function rebaseTax(draft: TaxDraft, now: CatalogProduct): TaxDraft {
+  const typed = taxChanges(draft);
+  const fresh = taxDraft(now);
+  return {
+    hsn_sac: "hsn_sac" in typed ? draft.hsn_sac : fresh.hsn_sac,
+    gst_rate: "gst_rate" in typed ? draft.gst_rate : fresh.gst_rate,
+    base: now,
+  };
 }
 
 /** The problems of a refused price list, from the `detail` of the refusal. */

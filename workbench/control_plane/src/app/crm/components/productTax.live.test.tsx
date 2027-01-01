@@ -10,7 +10,7 @@ import { act as reactAct, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GST_OPTIONS, hsnOk, taxChanges, taxDraft, type CatalogProduct } from "../lib/prices";
+import { GST_OPTIONS, hsnOk, rebaseTax, taxChanges, taxDraft, type CatalogProduct } from "../lib/prices";
 import ProductsScreen from "./ProductsScreen";
 
 const PRODUCT: CatalogProduct = {
@@ -111,8 +111,9 @@ describe("CRX 10f-3: the GST fields of a product", () => {
     await draw(true);
     await press("Change");
     await act(() => code()!.enter("998713"));
-    rows = [{ ...PRODUCT, gst_rate: "18", updated_at: "2027-03-10T10:30:00Z" }, OTHER];
-    refuse = { status: 409, body: { detail: { code: "product_changed", message: "Somebody changed this product a moment ago." } } };
+    const now = { ...PRODUCT, gst_rate: "18", updated_at: "2027-03-10T10:30:00Z" };
+    rows = [now, OTHER];
+    refuse = { status: 409, body: { detail: { code: "product_changed", message: "Somebody changed this product a moment ago.", product: now } } };
     await save();
     expect(text()).toContain("Somebody changed this product");
     expect(text()).toContain("GST rate18%");
@@ -122,6 +123,18 @@ describe("CRX 10f-3: the GST fields of a product", () => {
     expect(sent.at(-1)!.body).toEqual({ updated_at: "2027-03-10T10:30:00Z", hsn_sac: "998713" });
     expect(text()).toContain("GST rate18%");
     expect(text()).not.toContain("Somebody changed");
+  });
+
+  it("after a busy answer, the next save still sends the version that the member read", async () => {
+    await draw(true);
+    await press("Change");
+    await act(() => code()!.enter("998713"));
+    rows = [{ ...PRODUCT, hsn_sac: "84778010", updated_at: "2027-03-10T10:30:00Z" }, OTHER];
+    refuse = { status: 503, body: { detail: { code: "store_busy", message: "The catalog is busy. Try again in a moment." } } };
+    await save();
+    expect(text()).toContain("The catalog is busy");
+    await save();
+    expect(sent.map((s) => s.body.updated_at)).toEqual([PRODUCT.updated_at, PRODUCT.updated_at]);
   });
 
   it("closes the form for another product", async () => {
@@ -143,6 +156,10 @@ describe("the rules of the form", () => {
     expect(taxChanges(open)).toEqual({});
     expect(taxChanges({ ...open, gst_rate: "" })).toEqual({ gst_rate: null });
     expect(taxChanges({ ...open, gst_rate: "0", hsn_sac: " 3916 " })).toEqual({ gst_rate: "0", hsn_sac: "3916" });
+    // Somebody set the code: the typed rate stays, and the code takes the value of now.
+    const now = { ...OTHER, hsn_sac: "3916", gst_rate: "18" };
+    expect(rebaseTax({ ...open, gst_rate: "40" }, now)).toEqual({ hsn_sac: "3916", gst_rate: "40", base: now });
+    expect(taxChanges({ ...rebaseTax(open, now), gst_rate: "5" })).toEqual({ gst_rate: "5" });
     expect(GST_OPTIONS.find((o) => o.value === "")!.label).toBe("No rate");
     expect(GST_OPTIONS.find((o) => o.value === "28")!.label).toBe("28% (old rate)");
   });
