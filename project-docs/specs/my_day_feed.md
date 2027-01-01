@@ -69,6 +69,8 @@ production. So the answer is the same as before, byte for byte.
 
 **MD-3f is BUILT, 2026-10-15** (people and chat, no migration).
 WAIT-1a, 2026-12-29: `MY_DAY_CHAT_ORGS` gates `chat` for each org, dark.
+NDG-2, 2026-12-29: the same source gives `agent_ask_expired`, dark behind
+`NEW_CHAT_ITEMS_ORGS` (`proactive_reach.md` §19.2).
 `MY_DAY_PROVIDERS` gates the sources `people` and `chat`, and the list is
 empty in production. So the answer is the same as before, byte for byte.
 
@@ -315,7 +317,8 @@ seconds after an act.
 ### 4.1 A signal
 
 A signal is one fact about one entity that a provider found with a bounded
-query. It holds no prose that a model wrote.
+query. It holds no prose that a model wrote. The one exception is `facts.ask` of
+`agent_asks` (§5.9 item 14, WAIT-2). The title and the why line never hold it.
 
 | Field | Meaning |
 |---|---|
@@ -415,6 +418,7 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `deal_close_passed` | Needs you |
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
+| `agent_ask_expired` | Needs you |
 | `agent_questions` | Needs you |
 | `idle_work` | Needs you |
 | `record_late` | Needs you |
@@ -607,6 +611,7 @@ nothing (`navigation_shell.md` §4.5, "No second arithmetic").
 | `colleague_out` | A person I have a block with today is absent | Template | Open the day | None | MD-3, **only for a member who passes `can_read_hr_fields`** (`routes/tasks/core.py:75`). The provider calls the People app's own gated read. A plain member gets no row, and a negative test proves it. BUILT in MD-3f, source `people` (§5.9 item 14) |
 | `agent_done` | A chat run that I started finished while I was away | Template from the run | Open chat | None | MD-3. It reads WS-51's run state |
 | `agent_asks` | A run waits for my answer (`chat_pending_ask`) | Template | Open chat | None | MD-3. Feed only, until a §7.2 amendment. BUILT in MD-3f, source `chat` (§5.9 item 14) |
+| `agent_ask_expired` | A question to me in a chat got no answer in 7 days, I wrote nothing there since, and no other card to me there was settled since the question came (`pending_ask.expired_asks`) | Template | Ask again: one message into the same chat | None | NDG-2. Feed only, dark. `proactive_reach.md` §19.2 owns it |
 | `agent_questions` | An agent question waits on me: I created the task, I am an assignee, or my agent asked (`GET /projects/agent-questions?scope=mine`) | Template: the project path, the oldest question, its options and how many more wait | Answer (opens the list in Projects) | None | WS-55 EA-18c. One card, source `agent_questions`, dark behind `AGENT_QUESTIONS_ORGS`. BUILT 2026-11-11, not merged (task 1808). Dark behind `AGENT_QUESTIONS_ORGS` and `MY_DAY_PROVIDERS`. A member with no open question sees no card |
 | `idle_work` | The machines that I may see hold idle work: M, the sum of `would` over S1 to S7 and UNKNOWN in the rows that are not offline (`GET /agent-machines`, `agent_coordination.md` §3.12.21) | Template: how many machines hold how many items | Open the Agents map | None. The card shows no text of a box | IDLE-6d (task 4498). One card, source `idle_work`. BUILT 2026-12-02. Dark behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. With no count, no card |
 | `record_late` | A Studio record that names me is past the due time of its timer. The timer has `person`, `warn_before` and `pause`, and the record is in no pause value. I may read the due, person and pause fields | Template: "5 days late. For Acme Ltd. Due on 20 Dec." The name shows only when I may open the linked customer or task. On the due day: "Late since 14:00 today." | Open the record | None. The linked name is no state fact of `decide` | BRAIN-11 (task 6597). Source `studio_late`, at most 15 cards, the oldest first. It is gated by `MY_DAY_PROVIDERS`, and `STUDIO_ORGS` gates it too. BUILT 2026-12-25.
@@ -790,6 +795,7 @@ needs kind still starts above it.
 | `notification` | 48 |
 | `needs_reply` | 44 |
 | `agent_asks` | 43 |
+| `agent_ask_expired` | 41 (NDG-2, below each live question) |
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
 | `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
 | `record_late` | 42 (the row BRAIN-11 of `ai_studio_rows/`, ties with `promise_due`) |
@@ -834,6 +840,7 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `deal_close_passed` | Needs you |
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
+| `agent_ask_expired` | Needs you |
 | `agent_questions` | Needs you |
 | `idle_work` | Needs you |
 | `record_late` | Needs you |
@@ -863,6 +870,7 @@ note is a change of the task. The fence covers every kind of `BASE`
 | `deal_quiet` | `waiting_since`, set to `status_changed_at` |
 | `deal_close_passed` | `due_at`, the close date at 00:00 in the zone of the member |
 | `agent_asks` | `waiting_since`, the newest `asked_at` on the thread |
+| `agent_ask_expired` | `waiting_since`, the same value. So the expiry brings no dismissed card back (NDG-2) |
 | `agent_questions` | `waiting_since`, the NEWEST `asked_at` of the whole "mine" list, so a new question brings a dismissed card back |
 | `idle_work` | None. The id is the UTC date of the newest report, so a dismiss holds for that day (IDLE-6d) |
 | `record_late` | `due_at`. A new due time brings a dismissed card back (BRAIN-11) |
@@ -904,6 +912,7 @@ Two names are not allowed:
 | `deal_close_passed` | Close date passed |
 | `colleague_out` | Colleague away |
 | `agent_asks` | Waiting for your answer |
+| `agent_ask_expired` | No answer in time |
 | `agent_questions` | Waiting for your answer |
 | `idle_work` | Idle work |
 | `record_late` | Late |
@@ -1065,6 +1074,7 @@ slice gives these facts and no others:
 | `deal_close_passed` | `due_at` |
 | `colleague_out` | `out`, a list of names, and `task`, a title |
 | `agent_asks` | `waiting_since` |
+| `agent_ask_expired` | `waiting_since` |
 | `agent_questions` | `waiting_since` |
 | `idle_work` | `total` (M) and `machines` |
 | `record_late` | `due_at` and `linked`, the name of the linked record, or None |
@@ -1194,13 +1204,23 @@ The carry: none, because the source id is the app id.
   product name of the brand, and never the name of an agent.
 - Since WAIT-1a, `MY_DAY_CHAT_ORGS` must hold the org too
   (`chat_run_continuity.md` §8). Without it, the source reads `absent`.
+- NDG-2: with `NEW_CHAT_ITEMS_ORGS`, the source also gives `agent_ask_expired`.
+  Its `why_key` is `ask_expired`: "Asked {when} at {clock}." Its act is "Ask
+  again", or "Open chat" in a room and in an archived chat. `hidden_chats` never
+  names it, because no run waits there.
 - The answer has the field `hidden_chats` when the snooze or the dismiss of the
   member hides a chat that still waits (WAIT-1a). It is a list of signal ids.
   The state join makes it with the same fingerprint, so a new question ends it.
 - A room lookup that failed is not a refusal (WAIT-1a). The source is then
   `partial`, and the read cache does not keep the answer.
-- The card shows no question text. A model wrote that text, and §4.1 allows
-  no such text in a signal.
+- The title and the why line hold no question text. A model wrote that text,
+  and WhatsApp, the brief, the ranking and the chat tools read those two.
+- WAIT-2 (task 7254): `facts.ask` is the question and `facts.chat` is the name of
+  the chat. This is the one exception to §4.1. Each is one line with a cap, and
+  it holds no double quote. My Day and the new-chat list draw the question
+  in quotes, as text (`lib/shell/chatAsk.ts`). The payload of the card never
+  leaves the server. No state fingerprint reads the two facts. The read cache
+  keeps them for 600 seconds at most, under the key of the member.
 - `signal_id` is `chat:<thread id>`. The provider skips a thread whose id
   fails `SIGNAL_ID_PATTERN`. `expires_at` is the `expires_at` of the row.
 - The rows come from `_my_waiting_asks(org, me)` (`chat.py:1217`), one for
@@ -3726,11 +3746,11 @@ Done when:
 8. A question with another `actor_email` gives no `agent_asks` row.
 9. A question in a room where the member cannot send gives no row.
 10. With `CHAT_DURABLE_ASKS` off, the source `chat` reads `absent`.
-11. The card of `agent_asks` holds no question text.
+11. The title and the why line of `agent_asks` hold no question text (WAIT-2).
 12. An insert and a settle of a question bump the version of the member,
     while `MY_DAY_CACHE` is on.
 13. The provider `people` opens 3 sessions at most. The provider `chat` opens
-    1 session, plus 1 for each thread, at most.
+    1 session, plus 1 for each thread, plus 1 for the chat names, at most.
 
 Fences: `tests/unit/test_feed_people_chat_kinds.py`,
 `tests/unit/test_feed_people_chat_kinds_r8.py` (R8, with

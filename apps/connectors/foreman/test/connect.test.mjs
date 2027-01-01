@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { filesWith, forge, MACHINE, ME, newToken } from './forge-helpers.mjs';
 import { FOREMAN, WIN } from './helpers.mjs';
 import { connect, connectCode, readCode, readHidden, readLine, Stopped } from '../src/connect.mjs';
+import { askAtTerminal } from '../src/screen/offer.mjs';
 import { connectionFile, connectionInfo, forgetConnection, hasRunner, loadRunner, loadToken, mcpConfig, metoriteUrl, redact, runnerFile, saveConnection, savePair, saveRunner } from '../src/connection.mjs';
 
 const HEADERS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'headers.mjs');
@@ -187,7 +189,7 @@ test('an Enter from before a visible question does not answer it', async () => {
   const asked = readLine('Which? ', input, output).then((x) => { done = true; return x; });
   await new Promise((r) => { setTimeout(r, 300); });
   assert.equal(done, false);
-  assert.ok(seen.join().indexOf('raw false') < seen.join().indexOf('Which? '), 'the question shows after the drop');
+  assert.ok(seen.join().includes('Which? '));
   input.write('~/app\r');
   assert.equal(await asked, '~/app');
 });
@@ -202,6 +204,7 @@ test('Ctrl+C stops at a visible question, also just before it shows', async () =
   setTimeout(() => late.write('\u0003'), 300);
   await assert.rejects(asked, Stopped);
   assert.equal(late.raw, false);
+  assert.equal(await askAtTerminal('Which? ', tty('\u0003'), new PassThrough()), '', 'the offer of the desktop entry reads it as a no');
 });
 
 world('the code prompt takes the two tokens of an older dialog too', async (f) => {
@@ -258,7 +261,138 @@ test('the prompt hides the text before it asks, shows nothing, and gives the ter
   const p = readHidden('Token: ', t.input, t.output);
   for (const part of ['\u001b[200~sec', 'rex', '\u007f', 't\u001b[D', '\u001b[201~', '\r']) t.input.emit('data', Buffer.from(part));
   assert.equal(await p, 'secret');
-  assert.deepEqual(t.seen, ['raw true', 'show "Token: "', 'resume', 'raw false', 'pause', 'show "\\n"']);
+  assert.deepEqual(t.seen, ['raw true', 'show "Token: "', 'resume', 'show "\\n"', 'resume', 'pause', 'raw false']);
+});
+
+// On Windows, a terminal that leaves the raw mode while a read runs keeps a read of one line, and that read eats an
+// answer (P2-1 of SRV-1a). This fake knows when a read runs, as Node does: it ends one turn after `pause`.
+test('no question leaves the raw mode while a read runs, so each of seven answers in a row arrives', async () => {
+  const input = /** @type {any} */ (new PassThrough());
+  let reading = false; let raw = false; let bad = 0;
+  const [resume, pause] = [input.resume.bind(input), input.pause.bind(input)];
+  Object.assign(input, {
+    isTTY: true,
+    resume: () => { reading = true; return resume(); },
+    pause: () => { pause(); process.nextTick(() => { if (!input.readableFlowing) reading = false; }); return input; },
+    setRawMode: (/** @type {boolean} */ on) => { if (!on && raw && reading) bad += 1; raw = on; },
+  });
+  const got = [];
+  for (const [i, ask] of [readHidden, readLine, readLine, readHidden, readLine, askAtTerminal, askAtTerminal].entries()) {
+    let text = '';
+    const output = new PassThrough().on('data', (d) => { if (!text && String(d).includes('Which? ')) { text = `answer ${i}`; setImmediate(() => input.write(`${text}\rrest of a paste\r`)); } });
+    got.push(await ask('Which? ', input, output));
+    assert.deepEqual([raw, reading], [false, false], 'the next program gets a normal terminal, and no read is left');
+  }
+  assert.deepEqual(got, ['answer 0', 'answer 1', 'answer 2', 'answer 3', 'answer 4', 'answer 5', 'answer 6']);
+  assert.equal(bad, 0);
+});
+
+/** A terminal that types `keys` when it sees the question. @param {(input: any) => void} keys */
+const typed = (keys) => {
+  const input = Object.assign(/** @type {any} */ (new PassThrough()), { isTTY: true, raw: false, setRawMode: (/** @type {boolean} */ on) => { input.raw = on; } });
+  let seen = false;
+  const output = new PassThrough().on('data', (d) => { if (!seen && String(d).includes('Which? ')) { seen = true; setImmediate(() => keys(input)); } });
+  return { input, output };
+};
+
+test('Ctrl+Z at a question does nothing, so no shell gets a raw terminal', async (t) => {
+  const kill = t.mock.method(process, 'kill', () => true);
+  const real = /** @type {any} */ (Object.getOwnPropertyDescriptor(process, 'platform'));
+  Object.defineProperty(process, 'platform', { ...real, value: 'linux' });
+  try {
+    for (const ask of [readHidden, readLine]) {
+      const { input, output } = typed((i) => i.write('a\u001ab\r'));
+      assert.equal(await ask('Which? ', input, output), 'ab');
+      assert.equal(input.raw, false);
+    }
+    assert.equal(kill.mock.callCount(), 0, 'the process does not sleep');
+  } finally { Object.defineProperty(process, 'platform', real); }
+});
+
+test('the rest of a slow paste is dropped too, and never without an end', async (t) => {
+  let day = Date.now();
+  t.mock.method(Date, 'now', () => { day -= 60000; return day; }); // the clock of the day goes back
+  const slow = typed((i) => { i.write('answer\r'); let n = 0; const go = setInterval(() => { i.write('rest'); if ((n += 1) === 6) clearInterval(go); }, 40); });
+  assert.equal(await readLine('Which? ', slow.input, slow.output), 'answer');
+  await new Promise((r) => { setTimeout(r, 300); }); // the paste ends after 240 ms
+  assert.equal(slow.input.read(), null, 'the shell gets nothing');
+  /** @type {any} */ let held;
+  const stuck = typed((i) => { i.write('answer\r'); held = setInterval(() => i.write('x'), 20); });
+  try { assert.equal(await readLine('Which? ', stuck.input, stuck.output), 'answer', 'a key that is held down ends too'); } finally { clearInterval(held); }
+});
+
+test('a terminal that is closed before the question gives no answer, and nobody waits', async () => {
+  const { input, output } = typed(() => {});
+  input.end();
+  input.resume();
+  await new Promise((r) => { input.once('end', r); });
+  assert.equal(await readLine('Which? ', input, output), null);
+  await assert.rejects(readHidden('Which? ', input, output), /You stopped the command/);
+  const gone = typed(() => {});
+  gone.input.destroy();
+  assert.equal(await readLine('Which? ', gone.input, gone.output), null, 'a terminal with a read error');
+});
+
+/** Type into a REAL console window of Windows. The window is hidden, and it belongs to the test. */
+const CONSOLE = String.raw`
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading; using System.Diagnostics;
+public static class C {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct SI { public int cb; public IntPtr a, b, c; public int x, y, w, h, cx, cy, fill, flags; public short show, r2; public IntPtr r3, i, o, e; }
+  [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr p, t; public int pid, tid; }
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct REC { public short type, pad; public int down; public short rep, vk, scan; public char ch; public int ctl; }
+  [DllImport("kernel32", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CreateProcessW(string a, string cmd, IntPtr p, IntPtr t, bool inh, int fl, IntPtr env, string dir, ref SI si, out PI pi);
+  [DllImport("kernel32")] static extern bool FreeConsole();
+  [DllImport("kernel32", SetLastError=true)] static extern bool AttachConsole(int pid);
+  [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern IntPtr CreateFileW(string n, uint a, int s, IntPtr p, int d, int f, IntPtr t);
+  [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern bool WriteConsoleInputW(IntPtr h, REC[] r, int n, out int w);
+  static string Log(string f) { try { using (var s = new StreamReader(new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) return s.ReadToEnd(); } catch (IOException) { return ""; } }
+  public static void Run(string cmd, string log, string[] keys) {
+    var si = new SI(); si.cb = Marshal.SizeOf(typeof(SI)); si.flags = 1; PI pi;
+    if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x10, IntPtr.Zero, null, ref si, out pi)) throw new Exception("start " + Marshal.GetLastWin32Error());
+    var p = Process.GetProcessById(pi.pid); var t = Stopwatch.StartNew(); var h = IntPtr.Zero;
+    try {
+      for (int i = 0; i < keys.Length; i++) {
+        while (!Log(log).Contains("ask " + i + "\n") && !p.HasExited && t.ElapsedMilliseconds < 40000) Thread.Sleep(20);
+        if (p.HasExited) break;
+        Thread.Sleep(300);
+        if (h == IntPtr.Zero) { FreeConsole(); if (!AttachConsole(pi.pid)) throw new Exception("attach " + Marshal.GetLastWin32Error()); h = CreateFileW("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); }
+        var s = keys[i].Replace("<enter>", "\r").Replace("<stop>", "\u0003"); var r = new REC[s.Length * 2];
+        for (int k = 0; k < r.Length; k++) { var c = s[k / 2]; r[k].type = 1; r[k].down = 1 - k % 2; r[k].rep = 1; r[k].ch = c; r[k].vk = (short)(c == '\r' ? 13 : c == '\u0003' ? 67 : 0); r[k].ctl = c == '\u0003' ? 8 : 0; }
+        int n; WriteConsoleInputW(h, r, r.Length, out n);
+      }
+      p.WaitForExit(8000);
+    } finally { if (!p.HasExited) p.Kill(); }
+  }
+}
+'@
+[C]::Run($env:T_CMD, $env:T_LOG, $env:T_KEYS.Split('|'))
+`;
+test('in a real console of Windows, each of four answers arrives, also after a paste, and Ctrl+C stops', { timeout: 180000, skip: !WIN }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-console-'));
+  try {
+    const [log, main] = ['log.txt', 'main.mjs'].map((n) => path.join(root, n));
+    // `main` asks one question for each letter: h is hidden, v is visible.
+    fs.writeFileSync(main, `import fs from 'node:fs';
+      const { readHidden, readLine } = await import(${JSON.stringify(new URL('../src/connect.mjs', import.meta.url).href)});
+      const say = (t) => fs.appendFileSync(${JSON.stringify(log)}, t + '\\n');
+      const show = process.stderr.write.bind(process.stderr);
+      let n = 0;
+      process.stderr.write = (t, ...a) => { const r = show(t, ...a); if (String(t).includes('Which ' + n + '?')) say('ask ' + n); return r; };
+      for (const k of process.argv[2]) {
+        try { say('got ' + await (k === 'h' ? readHidden : readLine)('Which ' + n + '? ')); } catch (e) { say('stopped'); break; }
+        n += 1;
+      }`);
+    const run = (/** @type {string} */ kinds, /** @type {string[]} */ keys) => {
+      fs.rmSync(log, { force: true });
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: `${CONSOLE}\n`, encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, T_CMD: `"${process.execPath}" "${main}" ${kinds}`, T_LOG: log, T_KEYS: keys.join('|') } });
+      assert.equal(r.stderr, '');
+      return fs.readFileSync(log, 'utf8').split('\n').filter((l) => /^(got|stopped)/.test(l)).join();
+    };
+    assert.equal(run('vvvv', ['a<enter>', 'b<enter>', 'c<enter>', 'd<enter>']), 'got a,got b,got c,got d');
+    assert.equal(run('hvvv', ['a<enter>x<enter>y<enter>', 'b<enter>', 'c<enter>x<enter>', 'd<enter>']), 'got a,got b,got c,got d', 'the rest of a paste answers nothing');
+    assert.equal(run('vvv', ['a<enter>', '<stop>', 'c<enter>']), 'got a,stopped');
+  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test('the prompt ends with Ctrl+C, and it refuses what is not a terminal', async () => {

@@ -4,6 +4,7 @@
  * Metorite Foreman: start, read, message, wait for and stop coding agents.
  * Run `foreman help` for the commands. Every command takes --json.
  */
+import './src/selfupdate/first.mjs'; // first: it can bring the version before back when a module below fails (§22.5 U21)
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -13,13 +14,13 @@ import { updateCli, updateText } from './src/cliupdate.mjs';
 import { ORDER_ENV, saveOutcome } from './src/cliorder.mjs';
 import { ATTEMPT_ENV, saveResult } from './src/dailyupdate.mjs';
 import { loadToken, redact } from './src/connection.mjs';
-import { bindFolder, checkBinding } from './src/bindings.mjs';
+import { bindFolder, checkBinding, folderToShow, freeLabel, oneProject, projectName } from './src/bindings.mjs';
 import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { inAgent } from './src/safety.mjs';
 import { noteService, serviceCommand } from './src/service.mjs';
 import { uninstallCommand } from './src/setup.mjs';
-import { allowFolder, allowedFolders, bindings, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { allowFolder, allowedAround, allowedFolders, bindings, commandFolders, commandsAllowed, disallowFolder, installedBase, settings, setSetting } from './src/store.mjs';
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
 import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
@@ -30,18 +31,20 @@ const HELP = `foreman agents                          Show each known coding age
 foreman agents update claude            Update a native Claude Code with its own updater, check it, and go back when a check fails.
 foreman allow <folder> [--commands] | --list
                                         Allow agents to work in a folder, or list the folders. --commands lets them run commands too.
-foreman allow <folder> --project <id> --label <name>
-                                        Bind the folder to one project of Metorite, with a short name that Metorite shows.
-foreman disallow <folder>               Remove a folder and its project from the list.
+foreman allow <folder> --project <id> --label <name> [--files-only]
+                                        Bind the folder to one project of Metorite, with a short name that Metorite shows. The project
+                                        "saved" is the one of the setup code, and then the label is free. --files-only takes the right to run commands away.
+foreman disallow <folder>               Remove a folder and its project from the list. A folder above it can still let agents in, and Foreman then says so.
 foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] (--job "text" | text on stdin)
 foreman jobs [--all]                    List running jobs, or all jobs.
 foreman read <id> [--tail N]            Show the last lines and the result of a job.
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off).
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off), autoUpdate (on or off).
                                         With dailyCliUpdate on, foreman watch updates a native Claude Code once a day.
                                         With cliUpdates on, an admin can ask for that update in Metorite.
+                                        With autoUpdate on, the service looks for a signed update of Foreman itself.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman connect --code                  Save both tokens of the setup code from Metorite, at one hidden prompt.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
@@ -55,6 +58,7 @@ foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
 foreman app install | uninstall | status
                                         Set up (or remove) the Start menu or desktop entry and the start at sign-in.
+foreman follow                          The Foreman app runs this. It tells the tray icon what happens here.
 foreman addon add <folder> | remove <id> | list
                                         Load a tab and its routes into the screen.
 foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
@@ -76,7 +80,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, exact: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, now: { type: 'boolean' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -94,6 +98,7 @@ export async function main(argv) {
       if (values.stop) { const s = await stopScreen(); if (s === null) throw new Error('The Foreman screen gives no answer, so Foreman could not stop it. Wait a moment, then run the command again.'); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
       return runScreen({ log: (t) => { if (!values.json) console.log(t); } });
     }
+    case 'follow': if (rest.length || process.stdin.isTTY) throw new Error('The Foreman app runs this command. To open the screen, run: foreman open'); return (await import('./src/screen/follow.mjs')).follow();
     case 'app': {
       const sub = rest[0];
       if (sub === 'install') { const r = installApp(); out(r, `Set up: ${r.files.join('\n')}\nForeman now starts at sign-in, and a Start menu or desktop entry opens the screen.`); return 0; }
@@ -103,12 +108,13 @@ export async function main(argv) {
     }
     case 'addon': {
       const [sub, arg] = rest;
+      if (sub === 'add' && inAgent()) throw new Error('A person must add an add-on, because its code runs in the Foreman screen. Run this command yourself, in your own terminal.');
       if (sub === 'add' && arg) { const id = await addAddon(arg); out({ id }, `Added the add-on "${id}". It shows in the screen at the next start. Run: foreman screen --stop, then foreman open`); return 0; }
       if (sub === 'remove' && arg) { const had = removeAddon(arg); out({ removed: had }, had ? `Removed the add-on "${arg}".` : `No add-on "${arg}".`); return 0; }
       if (sub === 'list') { const l = addonList(); out({ addons: l }, l.length ? l.map((a) => `${a.id}  ${a.folder}`).join('\n') : 'No add-on.'); return 0; }
       throw new Error('Run: foreman addon add <folder>, remove <id> or list');
     }
-    case 'update': return updateCommand(values, out);
+    case 'update': return values.now === true ? (await import('./src/selfupdate/window.mjs')).updateNow(out, { base: installedBase() }) : updateCommand(values, out);
     case 'agents': {
       if (rest[0] === 'update') {
         if (rest.length > 2) throw new Error('Give one agent. Run: foreman agents update claude');
@@ -136,14 +142,27 @@ export async function main(argv) {
       if (bind && !rest[0]) throw new Error('Give the folder, the project and the label. Run: foreman allow <folder> --project <id> --label <name>');
       if (cmd === 'allow' && !bind && (values.list || !rest[0])) { const l = allowedFolders(); const c = commandFolders(); const b = bindings().filter((x) => l.includes(x.folder)); out({ allowed: l, commands: l.filter((f) => c.includes(f)), ...(b.length ? { bindings: b } : {}) }, l.length ? l.map((f) => `${f}${c.includes(f) ? '  (files and commands)' : '  (files only)'}${b.filter((x) => x.folder === f).map((x) => `  "${x.label}", project ${x.projectId}`).join('')}`).join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
       if (!rest[0]) throw new Error('Give the folder after the command.');
+      // A word that this call would not use must not read as if it did something.
+      if (!bind && (values['files-only'] || (cmd === 'allow' && (values.plan || values.exact)))) throw new Error('Use --files-only, --plan and --exact only with --project. Foreman changed nothing.');
       if (cmd === 'allow') {
         const commands = values.commands === true;
         if (commands && inAgent()) throw new Error('A person must allow commands. Run this command yourself, in your own terminal.');
         if (bind) {
-          const want = checkBinding(rest[0], values); // before the network
-          const { organizationId } = await whoIs(createReader(loadToken()));
+          const filesOnly = values['files-only'] === true;
+          if (commands && filesOnly) throw new Error('Give --commands or --files-only, and not both.');
+          // Each check comes before the network. With the saved project, the folder keeps its label, or gets a free one.
+          const saved = values.project === 'saved';
+          const want = checkBinding(rest[0], { project: saved ? oneProject(rest[0]) : values.project, label: values.label ?? (saved ? freeLabel(rest[0]) : undefined) });
+          const reader = createReader(loadToken());
+          if (values.plan) {
+            const folder = folderToShow(rest[0]);
+            const name = await projectName(reader, want.projectId);
+            out({ folder, label: want.label, project: { id: want.projectId, name }, commands: commandsAllowed(folder), inside: allowedAround(folder).inside }, `Foreman would allow ${folder} for the project "${name}". Nothing changed.`);
+            return 0;
+          }
+          const { organizationId } = await whoIs(reader);
           if (!organizationId) throw new Error('Metorite did not say which organization this machine is in, so Foreman saved nothing. Run the command again.');
-          const b = bindFolder(rest[0], { ...want, organizationId, commands });
+          const b = bindFolder(rest[0], { ...want, organizationId, commands: commands ? true : filesOnly ? false : undefined, exact: values.exact === true });
           out({ allowed: b.folder, commands: b.commands, label: b.label, project: b.projectId }, `Allowed: ${b.folder}\nIts name in Metorite is "${b.label}", for project ${b.projectId}. Foreman did not check that you can open that project.\n${b.commands ? 'Agents may edit files and run commands there.' : 'Agents may edit files there, and they may not run commands.'}`);
           return 0;
         }
@@ -152,7 +171,17 @@ export async function main(argv) {
           ? `Agents may edit files and run commands there, and the agent program checks each command. For files only, run: foreman allow "${f}"`
           : `Agents may edit files there, and they may not run commands. To let them, run: foreman allow "${f}" --commands`}`);
       }
-      else { const r = disallowFolder(rest[0]); out(r, r.removed ? `Removed: ${r.folder}` : `That folder was not in the list: ${r.folder}`); }
+      else {
+        const still = (r) => (r.above ? `\nAgents can still work there, because "${r.above.folder}" is in the list${r.above.commands ? ', and they may run commands' : ''}.` : '')
+          + r.inside.map((x) => `\nAgents can still work in "${x.folder}"${x.commands ? ', and they may run commands there' : ''}.`).join('');
+        if (values.plan) {
+          const folder = folderToShow(rest[0]); const listed = allowedFolders().includes(folder); const around = allowedAround(folder);
+          out({ folder, listed, ...around }, `${listed ? 'Foreman would remove' : 'That folder is not in the list'}: ${folder}. Nothing changed.${still(around)}`);
+          return 0;
+        }
+        const r = disallowFolder(rest[0], { exact: values.exact === true });
+        out(r, `${r.removed ? 'Removed' : 'That folder was not in the list'}: ${r.folder}${still(r)}`);
+      }
       return 0;
     }
     case 'start': {
@@ -192,6 +221,8 @@ export async function main(argv) {
     case 'config': {
       if (rest[0] === 'dailyCliUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the daily check. Run this command yourself, in your own terminal.');
       if (rest[0] === 'cliUpdates' && rest[1] === 'on' && inAgent()) throw new Error('A person must let Metorite update a CLI here. Run this command yourself, in your own terminal.');
+      if (rest[0] === 'autoUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the updates of Foreman. Run this command yourself, in your own terminal.');
+      if (rest[0] === 'remoteControl' && rest[1] === 'on' && inAgent()) throw new Error('A person must let sessions open from other devices. Run this command yourself, in your own terminal.');
       if (rest.length >= 2) setSetting(rest[0], rest[1]);
       const s = settings();
       out(s, Object.entries(s).map(([k, v]) => `${k} ${v}`).join('\n'));

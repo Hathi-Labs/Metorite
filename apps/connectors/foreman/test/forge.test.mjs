@@ -146,6 +146,37 @@ test('an order as root, or with no memory, or with no room, starts nothing', T, 
   assert.equal(w.forgeJobs().length, 0);
 }));
 
+test('a job that hits a limit blocks its CLI until the reset time, and an order in that time burns no try', T, () => world(async (w) => {
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  process.env.FAKE_RESET = String(reset);
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make();
+  await w.m.cycle(a);
+  assert.equal(w.syncs().at(-1).body.agents[0].takes_tasks, true);
+  assert.ok(!('blocked' in w.syncs().at(-1).body.agents[0]));
+  await until(() => w.forgeJobs()[0]?.status === 'failed', 30000);
+  // The report names the limit, and the block. The order of this answer waits.
+  const next = order();
+  w.answer({ start: [next] });
+  await w.m.cycle(a);
+  const { agents, jobs } = w.syncs().at(-1).body;
+  assert.deepEqual(jobs, [{ start_id: o.start_id, state: 'ended', result: 'limit' }]);
+  assert.deepEqual(agents, [{ ...AGENTS[0], takes_tasks: true, blocked: 'account' }]);
+  await w.m.cycle(w.make()); // a Foreman that restarted reads the same
+  assert.equal(w.syncs().at(-1).body.agents[0].blocked, 'account');
+  await w.m.cycle(w.make({ now: () => (reset - 60) * 1000 })); // long after the 15 minutes of a limit with no reset time
+  assert.equal(w.syncs().at(-1).body.agents[0].blocked, 'account');
+  assert.equal(w.forgeJobs().length, 1, 'nothing started');
+  assert.ok(!fs.existsSync(w.m.journalFile(next.start_id)), 'and nothing refused it');
+  // After the reset, the same order starts.
+  process.env.FAKE_FORGE_MODE = 'quick';
+  await w.m.cycle(w.make({ now: () => reset * 1000 + 1 }));
+  assert.ok(!('blocked' in w.syncs().at(-1).body.agents[0]));
+  await until(() => w.forgeJobs().some((j) => j.status === 'done'), 30000);
+  assert.equal(w.entry(next.start_id).state, 'running');
+}, { mode: 'limit' }));
+
 test('a stop asks politely, then ends the whole tree, inside 30 seconds', T, () => world(async (w) => {
   const o = order();
   w.answer({ start: [o] });
@@ -521,11 +552,12 @@ test('the wait of the loop touches the lock, so a long wait never makes it stale
   assert.ok(age !== null && age < 60000, String(age));
 }));
 
-test('the check for an administrator runs once in a sync, and the log names its cause once', T, () => world(async (w) => {
+test('the check for an administrator that could not run is done again after 5 minutes, and the log names its cause once', T, () => world(async (w) => {
   let runs = 0;
   const said = [];
   const sys = { platform: 'win32', env: {}, run: () => { runs += 1; return { status: null, stdout: '', error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }) }; } };
-  const a = w.make({ sys, say: (t) => said.push(t) });
+  let t = Date.now();
+  const a = w.make({ sys, now: () => t, say: (x) => said.push(x) });
   const orders = [order(), order(), order()];
   w.answer({ start: orders });
   await w.m.cycle(a);
@@ -534,7 +566,10 @@ test('the check for an administrator runs once in a sync, and the log names its 
   assert.equal(said.filter((t) => /did not answer in 15 seconds/.test(t)).length, 1);
   w.answer({ start: [order()] });
   await w.m.cycle(a);
-  assert.equal(runs, 2, 'the next sync checks again');
+  assert.equal(runs, 1, 'the unsure answer stays, so the next sync starts no PowerShell');
+  t += w.m.AGENTS_EVERY_MS;
+  await w.m.cycle(a);
+  assert.equal(runs, 2, 'after 5 minutes it checks again');
 }));
 
 test('the stub of a stop for an unknown id goes 1 hour after Metorite had it, and a real result stays', T, () => world(async (w) => {

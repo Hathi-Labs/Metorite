@@ -185,10 +185,23 @@ export interface AgentPlace {
   projects?: string[];
   /** FORGE-8f: on an own machine with a Foreman, why no agent can start there. Absent when one can. */
   agent_left?: string;
+  /** Task 7328: the computers that ran with this sign-in in the last 30 days. */
+  computers?: AgentComputer[];
+  /** Task 7328: the agent program of an editor sign-in. Absent for a box. */
+  program?: string;
   /** FORGE-READY (§21.6): can an agent start here now? Absent while `FORGE_READY_ORGS` is off. */
   ready?: boolean;
   /** Only when `ready` is false: why not. The words are the server's (§21.2). */
   left?: PlaceLeft;
+}
+
+/** One computer of a sign-in, from its runs. A name is a claim of the agent: display data only. */
+export interface AgentComputer {
+  /** `null` for runs that named no computer. */
+  name: string | null;
+  last_used_at: string;
+  /** The sessions that work there now. */
+  sessions: number;
 }
 
 /** Why no agent can start at a place now, and the next step (`agent_place_ready.words`). */
@@ -264,7 +277,8 @@ export function shownRows(
 export function revokeCopy(row: AgentConnection, admin: boolean): { title: string; body: string } {
   const who = admin ? `${row.member_email}'s agent` : "The agent";
   return {
-    title: "Revoke this agent?",
+    // Task 7328: the member disconnects their own sign-in. An admin revokes.
+    title: admin ? "Revoke this agent?" : "Disconnect this sign-in?",
     body:
       `${who} loses access at once. Its next call fails, and it cannot renew its sign-in. ` +
       "To use it again, connect it again.",
@@ -298,6 +312,8 @@ export interface MyAgents {
    * empty list never proves that the member has none.
    */
   cloudPlaces?: CloudPlaceRow[];
+  /** READY-4: `FORGE_READY_ORGS` holds the organization. Absent while it does not. */
+  readyMode?: true;
 }
 
 /** One cloud place, as the server names it (`metorite_forge.md` §19.1). It is no connection. */
@@ -327,6 +343,7 @@ async function readBody(res: Response): Promise<MyAgents | null> {
     change_access?: unknown;
     quick_start?: unknown;
     cloud_places?: unknown;
+    ready_mode?: unknown;
   };
   const cloudPlaces = cloudPlaceRows(body.cloud_places);
   return {
@@ -334,6 +351,7 @@ async function readBody(res: Response): Promise<MyAgents | null> {
     changeAccess: body.change_access === true,
     quickStart: body.quick_start === true,
     ...(cloudPlaces ? { cloudPlaces } : {}),
+    ...(body.ready_mode === true ? { readyMode: true as const } : {}),
   };
 }
 

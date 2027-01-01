@@ -255,9 +255,11 @@ async def _candidates(db: Any, member: str, org: str | None,
                           MAX_PACKAGES - len(named))
 
 
-async def _open_object(db: Any, package: Any, is_viewer: bool, name: str) -> Any | None:
+async def _open_object(db: Any, package: Any, is_viewer: bool, name: str, *,
+                       fault: Callable[[Exception], None] | None = None) -> Any | None:
     """The object *name* of one package, or None when the door gives the member no read
-    of it. A viewer of an install gets the fields of the installed version only."""
+    of it. A viewer of an install gets the fields of the installed version only.
+    BRAIN-10e: *fault* takes the error of a read that failed."""
     if is_viewer and (name not in package.object_names
                       or not _reads_declared(package.manifest, name)):
         return None
@@ -267,6 +269,8 @@ async def _open_object(db: Any, package: Any, is_viewer: bool, name: str) -> Any
     except Exception as exc:  # skip the object, keep the hits
         _stop_if_cancelled(exc)
         _log.warning("studio.search.object_failed", error=type(exc).__name__)
+        if fault is not None:
+            fault(exc)
         return None
     return package.project(obj) if is_viewer and obj is not None else obj
 

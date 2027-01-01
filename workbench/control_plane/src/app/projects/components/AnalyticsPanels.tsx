@@ -290,6 +290,56 @@ export interface PanelChrome {
 
 export const PanelChromeContext = createContext<PanelChrome | null>(null);
 
+/**
+ * The table of a section: its button, and the region that it opens. `Panel`
+ * draws both, and so does the plan of the milestones (EM-13a), which has no
+ * card of its own.
+ */
+export function usePanelTable(): { button: React.ReactNode; region: React.ReactNode } {
+  const chrome = useContext(PanelChromeContext);
+  const [tableOpen, setTableOpen] = useState(false);
+  // R5f round 2 (item 13). React 19 writes `hidden` as a boolean, so the
+  // value `until-found` is set on the element here. Find-in-page then reaches
+  // a closed table, and the browser opens it with `beforematch`.
+  const tableRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = tableRef.current;
+    if (!el) return;
+    if (tableOpen) {
+      el.removeAttribute("hidden");
+      return;
+    }
+    el.setAttribute("hidden", "until-found");
+    const found = () => setTableOpen(true);
+    el.addEventListener("beforematch", found);
+    return () => el.removeEventListener("beforematch", found);
+  }, [tableOpen]);
+  if (!chrome?.table) return { button: null, region: null };
+  return {
+    button: (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        icon="Table2"
+        aria-expanded={tableOpen}
+        aria-label={tableOpen ? "Hide the table" : "Show as a table"}
+        title={tableOpen ? "Hide the table" : "Show as a table"}
+        onClick={() => setTableOpen((o) => !o)}
+      />
+    ),
+    region: (
+      // The server render writes `hidden=""`. The effect above turns it
+      // into `until-found` in the browser. ⚠️ Keep this div BARE:
+      // `until-found` does not set `display: none` (Tailwind's preflight
+      // excludes it), so a border, margin or padding here still paints
+      // while the table is closed. The box lives on the child.
+      <div ref={tableRef} hidden={!tableOpen}>
+        <div className="mt-3 border-t border-border pt-3">{chrome.table}</div>
+      </div>
+    ),
+  };
+}
+
 function Panel({
   title,
   hint,
@@ -311,23 +361,7 @@ function Panel({
   // two panels of one kind on one page from sharing an id.
   const titleId = useId();
   const chrome = useContext(PanelChromeContext);
-  const [tableOpen, setTableOpen] = useState(false);
-  // R5f round 2 (item 13). React 19 writes `hidden` as a boolean, so the
-  // value `until-found` is set on the element here. Find-in-page then reaches
-  // a closed table, and the browser opens it with `beforematch`.
-  const tableRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = tableRef.current;
-    if (!el) return;
-    if (tableOpen) {
-      el.removeAttribute("hidden");
-      return;
-    }
-    el.setAttribute("hidden", "until-found");
-    const found = () => setTableOpen(true);
-    el.addEventListener("beforematch", found);
-    return () => el.removeEventListener("beforematch", found);
-  }, [tableOpen]);
+  const table = usePanelTable();
   return (
     <section
       className={`rounded-lg border border-border bg-card p-3 ${chrome?.fill ? "h-full" : ""}`}
@@ -348,29 +382,10 @@ function Panel({
             {hint}
           </p>
         </div>
-        {chrome?.table ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            icon="Table2"
-            aria-expanded={tableOpen}
-            aria-label={tableOpen ? "Hide the table" : "Show as a table"}
-            title={tableOpen ? "Hide the table" : "Show as a table"}
-            onClick={() => setTableOpen((o) => !o)}
-          />
-        ) : null}
+        {table.button}
       </header>
       {children}
-      {chrome?.table ? (
-        // The server render writes `hidden=""`. The effect above turns it
-        // into `until-found` in the browser. ⚠️ Keep this div BARE:
-        // `until-found` does not set `display: none` (Tailwind's preflight
-        // excludes it), so a border, margin or padding here still paints
-        // while the table is closed. The box lives on the child.
-        <div ref={tableRef} hidden={!tableOpen}>
-          <div className="mt-3 border-t border-border pt-3">{chrome.table}</div>
-        </div>
-      ) : null}
+      {table.region}
     </section>
   );
 }
@@ -465,7 +480,7 @@ export function Stat({
  * not only a picture. `emptyTitle` exists because "Nothing in this scope"
  * is wrong for a person with zero working hours and committed work.
  */
-function Bar({
+export function Bar({
   segments,
   total,
   emptyTitle = "Nothing in this scope yet",

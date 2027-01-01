@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FOREMAN, WIN } from './helpers.mjs';
+import { FOREMAN, WIN, filesBelow } from './helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { memory } from '../src/screen/offer.mjs';
@@ -56,8 +56,10 @@ async function world(platform, body) {
     run: (cmd, args, opt) => {
       const say = (status, stdout = '') => ({ status, stdout });
       if (cmd === '/opt/n ode/node') {
-        assert.equal(args[0], path.join(base, 'app', 'foreman.mjs'));
+        // The questions run from the folder of the download, before the lock. The service runs from its own place.
+        assert.equal(args[0], args[1] === 'service' ? path.join(base, 'app', 'foreman.mjs') : path.join(root, 'from', 'foreman.mjs'));
         assert.ok(fs.existsSync(args[0]), 'the program is there first');
+        if (args[1] !== 'service') assert.ok(!fs.existsSync(path.join(base, 'update', 'lock')), 'no lock waits for a person');
         assert.deepEqual([opt.shell, opt.stdio], [false, ['inherit', 'pipe', 'inherit']]);
         const line = args.slice(1).join(' ');
         m.kids.push({ line, args, env: opt.env });
@@ -95,7 +97,7 @@ async function world(platform, body) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-const files = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath ?? e.path, e.name))).sort();
+const files = filesBelow; // the paths of this file are POSIX paths
 const each = (name, body) => { for (const p of SYSTEMS) test(`${p}: ${name}`, { skip, timeout: 60000 }, () => world(p, (w) => body(p, w))); };
 /** A checked program, as the installer gives it. */
 function program(root) {
@@ -282,6 +284,16 @@ each('F2 the installer asks the folder and the command right, and binds the fold
   assert.doesNotMatch(m.said.at(-1), /One step is left/);
 });
 
+test('F2 at a first install, a folder that will hold the program of Foreman is refused, and the question comes again', { skip }, () => world('linux', async ({ root, home, m, o }) => {
+  const from = program(root);
+  const work = path.join(root, 'work'); fs.mkdirSync(work); fs.mkdirSync(path.join(home, '.local', 'share'), { recursive: true });
+  const link = path.join(root, 'link'); fs.symlinkSync(path.join(home, '.local'), link);
+  m.lines = [home, link, work, ''];
+  await install({ ...o, from });
+  assert.equal(m.said.filter((t) => t.includes(path.join(fs.realpathSync(home), '.local', 'share', 'metorite-foreman')) && /its updates will live there/.test(t)).length, 2, m.said.join('\n'));
+  assert.deepEqual(allows(m).map((a) => a[0]), [work]);
+}));
+
 test('F2 a service that fails keeps the folder and the project, and the next run ends ready', { skip }, () => world('linux', async ({ root, m, o }) => {
   const from = program(root);
   const work = path.join(root, 'work');
@@ -320,7 +332,9 @@ test('F2 a folder that is refused comes back as a question, three times at most'
   await install({ ...o, from });
   assert.equal(allows(m).length, 2);
   assert.match(m.said.at(-1), /agents can start on this machine/);
-  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; saveBindings([]); m.folderFails = 9; m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
+  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; m.folderFails = 9;
+  saveBindings([{ folder: path.join(home, 'x'), label: 'x', projectId: PROJECT, organizationId: '11111111-2222-4333-8444-555555555555' }]); // a folder of before
+  m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
   await install({ ...o, from });
   assert.equal(allows(m).length, 3);
   assert.match(m.said.at(-1), /One step is left/);
@@ -499,6 +513,7 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   fs.mkdirSync(copy, { recursive: true });
   fs.writeFileSync(path.join(copy, 'mine.txt'), 'work');
   saveCopy(copy, { repo: root, task: 't', branch: 'b', ready: true });
+  for (const n of ['app.new/foreman.mjs', 'update/state.json', 'update/update.json']) { fs.mkdirSync(path.dirname(path.join(base, n)), { recursive: true }); fs.writeFileSync(path.join(base, n), 'x'); } // §22.5 U17
   assert.ok(connectionInfo() && hasRunner() && m.known);
 
   let said = '';

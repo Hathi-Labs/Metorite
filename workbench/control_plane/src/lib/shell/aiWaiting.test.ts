@@ -45,6 +45,14 @@ describe("the three reasons that take a row away", () => {
     expect(left([row("1", LIVE)], beside([taskCard(1)]))).toEqual(["1"]);
   });
 
+  it("NDG-2: the card of a question that got too old takes no row, also after a press", () => {
+    const old = { ...chatCard("a"), kind: "agent_ask_expired" };
+    for (const r of BOTH) {
+      expect(left([r], beside([old]), at("chat:a", "needs_you"))).toEqual(["a"]);
+      expect(left([r], beside([old], {}, { hidden: new Set(["chat:a"]) }))).toEqual(["a"]);
+    }
+  });
+
   it("b. the member just hid the card, with the card in the answer or gone from it", () => {
     const hidden = new Set(["chat:a"]);
     for (const r of BOTH) {
@@ -121,6 +129,24 @@ describe("the page", () => {
       feed: { ...feedOf([]), answer: answerOf([], { sources: {} }) }, now: null, ai: [row("a")],
     }));
     expect(before).toContain('data-testid="ai-waiting"');
+  });
+
+  it("WAIT-2: a card that See all hides keeps the row of its chat, and a card in view takes it", () => {
+    const column = (cards: object[], refresh: boolean) =>
+      renderToStaticMarkup(createElement(FeedColumn, { feed: feedOf(cards), now: null, ai: [row("a")], refresh }));
+    const five = [1, 2, 3, 4, 5].map(taskCard);
+    const cut = column([...five, chatCard("a")], true);
+    expect(cut).toContain("See all 6");
+    expect(cut).toContain('data-testid="ai-waiting"');
+    // The same six cards with no cut, and the card in the first five.
+    expect(column([...five, chatCard("a")], false)).not.toContain('data-testid="ai-waiting"');
+    expect(column([chatCard("a"), taskCard(1)], true)).not.toContain('data-testid="ai-waiting"');
+    // Past the first 20 cards, in both layouts: "Show more" cuts the card too.
+    const many = Array.from({ length: 22 }, (_, n) => ({ ...taskCard(n + 1), kind: "due_today" }));
+    for (const refresh of [true, false]) {
+      expect(column([...many, chatCard("a")], refresh), String(refresh)).toContain('data-testid="ai-waiting"');
+      expect(column([chatCard("a"), ...many], refresh), String(refresh)).not.toContain('data-testid="ai-waiting"');
+    }
   });
 
   it("the count takes one question once", () => {

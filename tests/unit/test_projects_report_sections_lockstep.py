@@ -268,8 +268,9 @@ def test_the_builder_knows_which_sections_ignore_the_period() -> None:
     assert _ts_list("PERIOD_FREE_SECTIONS") == free
     # The sections that read the period, by name, so a change is seen.
     # WS-27bn RA-3: `waiting` reads it for the answer time.
+    # WS-39 EM-13a: `milestones` reads it for the changes and the effort.
     assert [s for s in reports.SECTIONS if s not in free] == [
-        "finished", "throughput", "waiting",
+        "milestones", "finished", "throughput", "waiting",
     ]
 
 

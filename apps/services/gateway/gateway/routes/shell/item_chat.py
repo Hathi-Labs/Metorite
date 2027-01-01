@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -148,6 +149,35 @@ def other_place(signal_id: str) -> str | None:
     if signal_id.startswith(REMINDER_PREFIX):
         return needs.reminder_href(signal_id[len(REMINDER_PREFIX):])
     return None
+
+
+def with_doors(user: UserContext, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cards of a feed answer, each with the two marks that the page needs
+    to open the chat of an item and to draw the item in it (NDG-4).
+
+    ``open_chat``: the card is in "Needs you", and this route can open it.
+    ``chat_row``: the id of the first row of its chat (:func:`first_message`),
+    so the open chat finds its own card in the member's own answer. It is a
+    hash of the item, so it needs no read. A chat question has no such row.
+
+    A batch card and a reminder get no mark. With ``ITEM_CHAT_ORGS`` off, or
+    with no Chat, the cards come back as they are."""
+    if not (item_chat_allowed(getattr(user, "organization_id", None))
+            and user.has_permission("feature:chat")):
+        return cards
+    out = []
+    for card in cards:
+        sid = card["signal_id"]
+        if other_place(sid) is not None or not re.search(state.SIGNAL_ID_PATTERN, sid):
+            out.append(card)
+            continue
+        marks: dict[str, Any] = {}
+        if card["group"] == "needs_you":
+            marks["open_chat"] = True
+        if not sid.startswith(CHAT_PREFIX):
+            marks["chat_row"] = item_message_id(sid)
+        out.append({**card, **marks})
+    return out
 
 
 # ── The linked chat ─────────────────────────────────────────────────────────

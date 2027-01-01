@@ -94,7 +94,7 @@ it:
 |---|---|---|---|
 | `invite_team` | Invite your team | Addresses on the card, then Send (OB-1c) | The org has a member other than the founder, invited or active |
 | `connect_email` | Connect your email | Opens the email connect flow (`email/components/ConnectChoices.tsx`) | The member has one row or more in `email_accounts` |
-| `first_project` | Start your first project | Opens the new project form. A second link opens the file import (`specs/project_import.md`) | The org has one `pm_projects` row or more with `personal_owner` null |
+| `first_project` | Make your first space (task 7399) | Opens the row for a new space. The step is open only while the org has no project, so the first row is a space. A second link opens the file import (`specs/project_import.md`) | The org has one `pm_projects` row or more with `personal_owner` null |
 | `ask_assistant` | Ask the assistant something | Opens the assistant with three example asks | The member asked one question in a chat: typed, edited, or a tapped example (task 7135) |
 
 Under "More steps", for an admin:
@@ -103,7 +103,7 @@ Under "More steps", for an admin:
 |---|---|---|
 | `org_profile` | Add your logo and company details | The org settings row has a logo (`234_org_settings_per_org.sql`) |
 | `phone_push` | Get notifications on your phone | The member has a `push_subscriptions` row. It shows only where web push is on |
-| `know_me` | Tell the assistant how you work (PZ-27) | `assistant_profile.interview.started_at` is set |
+| `know_me` | Tell the assistant how you work (PZ-27) | `assistant_profile.interview.started_at` is set. It shows only where the assistant profile is on for the org (task 7399) |
 | `connect_calendar` | Connect your calendar | Waits on CE-10 (`calendar_events_reminders.md`). Hidden until then |
 
 ## 5. The invited member's path
@@ -561,6 +561,8 @@ joiner gets no company interview, and never sees `company_context`,
 - **Join before create (OB-22).** A person who proved an address at a domain of
   an opted-in org sees "Ask to join" before the org form. The request goes to the
   queue of `colleague_onboarding.md` §6. The joiner gets the member role.
+  *Amended by the owner on 2026-12-27 (D-OB-7):* the person joins at once, and
+  the queue is only for a join past the limit of the day (WS-SGN).
   Its row joins the one signup screen of `seat_plans.md` §8a.2, below the orgs
   and the invites of the person's own address.
 - **Their other assistant (OB-23).** A pasted memory export arrives as proposals.
@@ -594,6 +596,11 @@ The owner accepted each default on 2026-11-02, recorded as **D153**.
    the first value. This is a commercial call.
 3. **D-OB-7. Join before create is OFF until an org admin turns it on.** *Why:*
    it reveals that an org exists, and only the org should choose that.
+   *Amended by the owner on 2026-12-27 (task 6610, answer 1A).* The join is ON
+   for a new company, and its founder can turn it off. It stays OFF for a company
+   that exists, until its owner turns it on. The person must first prove an
+   address at the domain. That person then joins at once, with the role `member`
+   and no approval. `signin_and_joining.md` §3.2 and §4.4 own the rule.
 4. **D-OB-8. The AI layer ships behind `SETUP_ASSISTANT_ORGS`, and we read the
    first 20 orgs by hand.** *Why:* it is a bet with no outside evidence.
 

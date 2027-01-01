@@ -179,6 +179,9 @@ EXPECTED_SCOPED = {
     # WS-39 EM-2 (2026-12-30, task 7174): migration 899, the calls of the plan
     # door, keyed at CREATE time, FORCE RLS.
     "pm_plan_applies",
+    # WS-39 LOG-3 (2026-12-31, task 7215): migration 915, the change log of the
+    # projects and their grants, keyed at CREATE time, FORCE RLS.
+    "pm_change_log",
     # WS-STU D13b (2026-11-14): migration 523 (442 at build), the bytes of a file of a
     # record of a Studio app, keyed at CREATE time, FORCE RLS.
     "studio_record_files",
@@ -232,6 +235,9 @@ EXPECTED_SCOPED = {
     # FORGE-3 (2026-12-10, task 5956): migration 705, the start orders of
     # Metorite Forge, keyed at CREATE time, FORCE RLS.
     "pm_agent_run_starts",
+    # SRV-5a (2026-12-31, task 7391): migration 926, the work log of an agent
+    # session, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_log",
     # FORGE-W8 (2026-12-12, task 6065): migration 763, the marks of a member
     # who saw an ended agent run, keyed at CREATE time, FORCE RLS.
     "pm_agent_run_seen",

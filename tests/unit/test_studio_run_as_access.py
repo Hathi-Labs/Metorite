@@ -190,7 +190,10 @@ def test_the_scan_finds_the_writers_that_call_it():
         "members.py::set_member_roles", "members.py::set_member_overrides",
         "members.py::_end_own_rights", "members.py::_return_as_member",
         "groups.py::add_group_member", "groups.py::remove_group_member",
-        "roles.py::update_role", "_common.py::provision_member"}
+        "roles.py::update_role", "_common.py::provision_member",
+        # A take-back asks for the lock here, before it reads the member row. The
+        # write itself is in ``remove_member_rows`` (SGN-4c).
+        GW + "routes/signin_join.py::_take_back"}
 
 
 def test_each_writer_of_a_removal_drops_the_app_roles():
@@ -210,9 +213,11 @@ def test_each_writer_of_a_removal_drops_the_app_roles():
 
 def test_a_save_of_a_map_checks_the_people_after_the_org_lock():
     source = (ROOT / GW / "package_host/store.py").read_text(encoding="utf-8")
-    save = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "set_role_map")
-    line = {_called(n): n.lineno for n in ast.walk(save) if _called(n)}
-    assert line["_lock_org"] < line["_check_map_people"]
+    calls = {getattr(n, "name", ""): {_called(c): c.lineno for c in ast.walk(n) if _called(c)}
+             for n in ast.parse(source).body}
+    # SHARE-1c-3a: the refusals of a save stand in one function, for the check too.
+    assert calls["set_role_map"]["_lock_org"] < calls["set_role_map"]["_passed_map"]
+    assert "_check_map_people" in calls["_passed_map"]
     # A role that bypasses RLS reads every org, so the statement names the org.
     from gateway.package_host import store
 

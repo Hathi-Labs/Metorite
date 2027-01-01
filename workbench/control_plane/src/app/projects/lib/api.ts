@@ -12,6 +12,7 @@ import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import { type FinishedAct, announceFinishedHome } from "@/lib/finishedProject";
+import type { MilestoneReportWords } from "@/lib/reportEmail";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
 import type { AgentReadyFacts } from "./agentReady";
@@ -48,6 +49,7 @@ import {
 } from "./agentQuestions";
 import type { TaskHeldBy } from "./agentHolder";
 import type { EpicRollup } from "./epicRollup";
+import type { ContractBody, ContractRead } from "./milestonePage";
 import {
   ATTENTION_LIMIT,
   type AttentionPage,
@@ -177,7 +179,7 @@ export interface MovePlan {
     string,
     { task_id: string; task_number?: number | null; value: unknown }[]
   >;
-  types: MoveMapRow<{ id: string; name?: string | null }>[];
+  types: MoveMapRow<{ id: string; name?: string | null; label?: string | null }>[];
   tags: { carried: string[]; unregistered: string[] };
   /**
    * D-PM-38 (S5) — the descendants a move WITH its subtasks would take, at
@@ -1714,6 +1716,36 @@ export type PreviewReportBody = Omit<RenderedReportBody, "report"> & {
 };
 
 /** What `GET /projects/reports/{id}/render` answers. */
+/**
+ * EM-13a. The report section `milestones` (`analytics_milestones.py`). The
+ * server makes every word, so the app, the email and the chat say one thing.
+ * `src/lib/reportEmail.ts` owns the part that a message prints.
+ */
+export interface MilestoneReport extends MilestoneReportWords {
+  /** Today in the zone of the project, as `YYYY-MM-DD`. Null with no plan. */
+  today: string | null;
+  milestones: (MilestoneReportWords["milestones"][number] & {
+    id: string;
+    due_on: string | null;
+    due_words: string;
+    /** The first date, when the date moved after it. */
+    first_on: string | null;
+    first_words: string | null;
+    done: number;
+    tasks: number;
+    progress: string;
+  })[];
+  holds_up: {
+    total: number;
+    hidden: number;
+    rows: (MilestoneReportWords["holds_up"]["rows"][number] & {
+      id: string;
+      tone: "late" | "after" | "none";
+    })[];
+    lines: string[];
+  };
+}
+
 export interface RenderedReportBody {
   report: ReportRow;
   /** ⚠️ From the SERVER. Never re-derived from the browser's clock. */
@@ -1721,6 +1753,8 @@ export interface RenderedReportBody {
   /** INCLUSIVE — the last day the window contains. */
   period_end: string;
   sections: {
+    /** EM-13a. Opt-in, for one project: the answer, then the plan. */
+    milestones?: MilestoneReport;
     finished?: {
       projects: {
         project_id: string;
@@ -1872,12 +1906,108 @@ export interface TaskTypeRow {
   /** See `TagRow.owner_hidden` (task 6484). */
   owner_hidden?: boolean;
   name: string;
+  /** EM-6: the word a person reads. `name` stays the stored one. */
+  label?: string | null;
   icon?: string | null;
   color?: string | null;
   is_default?: boolean | null;
   is_system?: boolean | null;
   /** A top-level type (migration 168). Epic carries it and keeps it. */
   is_epic?: boolean | null;
+}
+
+// ── WS-39 EM-2 and EM-6: the plan of a project (§13.10.5, §13.10.8) ─────────
+
+/** The state of a milestone, computed by the gateway. Show `word` and `line`. */
+export interface MilestoneState {
+  code: "met" | "no_tasks" | "ready_to_check" | "late" | "at_risk" | "on_track";
+  word: string;
+  line: string | null;
+}
+
+/** WS-39 EM-7. The nearest milestone above a task, as `milestone_rows.py` gives it. */
+export interface MilestoneFact {
+  id?: string;
+  title?: string;
+  /** A milestone that the reader cannot see. It has no id and no title. */
+  hidden?: boolean;
+  /** An archived milestone. No id and no title: it has no group and no chip. */
+  archived?: boolean;
+  /** True when the milestone is the parent of the task. */
+  direct: boolean;
+}
+
+export interface PlanTaskRef {
+  id: string;
+  task_number: number | null;
+  title: string;
+  project_id: string;
+  project_name: string | null;
+  due_at: string | null;
+  status: string | null;
+  category: string | null;
+  updated_at: string;
+}
+
+export interface PlanMilestone extends PlanTaskRef {
+  outcome: string | null;
+  slices: { done: number; total: number };
+  estimate_mins: { done: number; total: number };
+  /** Tasks below it that the reader cannot see. */
+  hidden: number;
+  state: MilestoneState | null;
+}
+
+export interface PlanRead {
+  project_id: string;
+  archived: boolean;
+  milestones: PlanMilestone[];
+  milestones_total: number;
+  milestones_hidden: number;
+  /** Top-level tasks in no milestone, 50 at a time. */
+  tasks: PlanTaskRef[];
+  tasks_total: number;
+  tasks_hidden: number;
+  next_cursor: string | null;
+}
+
+export interface PlanApplyBody {
+  project_id: string;
+  idempotency_key: string;
+  confirm_access?: string[];
+  milestones: {
+    milestone_id?: string;
+    name?: string;
+    date?: string;
+    outcome?: string;
+    checks?: string[];
+    tasks?: ({ task_id: string } | { key: string; title: string })[];
+  }[];
+}
+
+export interface PlanApplyResult {
+  plan_id: string;
+  project_id: string;
+  replayed: boolean;
+  milestones: { id: string; title: string; task_number: number | null; made: boolean }[];
+  tasks: { id: string; title: string }[];
+  moved: {
+    id: string;
+    title: string;
+    moved_from: { id: string; title: string } | null;
+    /** The `updated_at` that this plan left on the task (EM-7). */
+    version?: string | null;
+  }[];
+  unchanged: { id: string; title: string }[];
+  hidden: number;
+}
+
+export interface PlanUndoResult {
+  plan_id: string;
+  left: { id: string; title: string | null; reason: string; message: string }[];
+  restored: { id: string; title: string }[];
+  archived: { id: string; title: string }[];
+  hidden: number;
 }
 
 /** One row of `GET /projects/tasks/{id}/subtree` (D-OP-10). */
@@ -2000,6 +2130,8 @@ export interface TaskRow {
    * see it, or `null` for a top-level task. `ParentCrumb` draws it.
    */
   parent?: ParentFact | null;
+  /** WS-39 EM-7. Absent while `PROJECTS_PLAN_VIEW_ORGS` is off for the org. */
+  milestone?: MilestoneFact | null;
   /**
    * D77 — minutes every member has timed on this task (their overlay
    * actuals, summed). Only the single read (`GET /tasks/{id}`) carries it;
@@ -2487,6 +2619,26 @@ function scopeQuery(nodeId?: string, weeks?: number, subject?: AnalyticsSubject)
  */
 export type AnalyticsSubject = "me";
 
+// WS-39 SP-8b — a write that can move the state of a milestone: a status, a
+// date, a parent, a new subtask, an archive, a delete, a move or a merge. The
+// page tells the open card to read again (`useTaskWrites`).
+// The signal goes out after the server answered, so the read is not early.
+const taskWrites = new Set<() => void>();
+
+export function onTaskWrite(listen: () => void): () => void {
+  taskWrites.add(listen);
+  return () => void taskWrites.delete(listen);
+}
+
+function wrote<T>(answer: T, moves: boolean): T {
+  if (moves) taskWrites.forEach((listen) => listen());
+  return answer;
+}
+
+/** The fields of a patch that can move the state of a milestone. */
+const movesByPatch = (patch: Record<string, unknown>) =>
+  ["status", "status_id", "due_at", "parent_task_id"].some((field) => field in patch);
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/projects/${path}`, {
     ...init,
@@ -2711,6 +2863,8 @@ export const projectsApi = {
     project_id: string | null;
     name: string;
     config: ReportConfig;
+    /** EM-13a. The saved report of an edit, which may keep a hidden section. */
+    report_id?: string;
     /** WS-27bn RA-2. The Overview asks for its KPI strip. */
     kpis?: boolean;
   }) =>
@@ -2924,6 +3078,7 @@ export const projectsApi = {
       total: number;
       status_counts?: Record<string, number> | null;
       status_categories?: Record<string, string | null> | null;
+      milestone_status_counts?: Record<string, number> | null;
     }>(`tasks?${qs.toString()}`);
   },
 
@@ -3077,7 +3232,7 @@ export const projectsApi = {
     call<MoveResult>("tasks/move", {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then(announceFinishedHome),
+    }).then(announceFinishedHome).then((answer) => wrote(answer, true)),
 
   /**
    * H-8 — the unrecoverable cascade, given a control at last.
@@ -3146,10 +3301,30 @@ export const projectsApi = {
     due_at?: string;
   }) => call<TaskRow>("my/tasks", { method: "POST", body: JSON.stringify(payload) }),
 
+  // ── WS-39 EM-2: the plan door. 404 while PROJECTS_PLAN_VIEW_ORGS is off. ──
+  projectPlan: (projectId: string, cursor?: string | null) =>
+    call<PlanRead>(`nodes/${projectId}/plan${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+  applyPlan: (body: PlanApplyBody) =>
+    call<PlanApplyResult>("plan/apply", { method: "POST", body: JSON.stringify(body) }),
+  undoPlan: (planId: string) =>
+    call<PlanUndoResult>("plan/undo", { method: "POST", body: JSON.stringify({ plan_id: planId }) }),
+
+  /**
+   * WS-39 EM-7: a task goes under *parentId*, or to the top level with null. A
+   * drag to "No milestone" uses it, and so does the Undo of a milestone drag.
+   */
+  moveUnder: (taskId: string, parentId: string | null, ifMatch?: string | null) =>
+    call<TaskRow>(`tasks/${taskId}/move`, {
+      method: "POST",
+      body: JSON.stringify({ parent_task_id: parentId }),
+      ...(ifMatch ? { headers: { "If-Match": ifMatch } } : {}),
+    }),
+
   /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
     call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })
-      .then(announceFinishedHome),
+      .then(announceFinishedHome)
+      .then((row) => wrote(row, Boolean(payload.parent_task_id))),
 
   /**
    * Assignee addresses → the names people read. Unknown ones are absent.
@@ -3175,7 +3350,8 @@ export const projectsApi = {
   patchTask: (
     taskId: string,
     payload: Record<string, unknown>,
-    opts?: { includeSubtasks?: boolean; ifMatch?: string | null },
+    /** `ledger: false`: the caller decides what enters `taskVersions`. */
+    opts?: { includeSubtasks?: boolean; ifMatch?: string | null; ledger?: boolean },
   ) =>
     call<TaskRow & CascadeReport>(
       `tasks/${taskId}${opts?.includeSubtasks ? "?include_subtasks=true" : ""}`,
@@ -3185,8 +3361,8 @@ export const projectsApi = {
         ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
       },
     ).then((row) => {
-      taskVersions.note(taskId, row?.updated_at);
-      return row;
+      if (opts?.ledger !== false) taskVersions.note(taskId, row?.updated_at);
+      return wrote(row, movesByPatch(payload));
     }),
 
   /**
@@ -3205,11 +3381,11 @@ export const projectsApi = {
     call<TaskRow & CascadeReport>(
       `tasks/${taskId}/archive${opts?.includeSubtasks ? "?include_subtasks=true" : ""}`,
       { method: "POST" },
-    ),
+    ).then((row) => wrote(row, true)),
 
   /** Bring one back. No guard in this direction. */
   unarchiveTask: (taskId: string) =>
-    call<TaskRow>(`tasks/${taskId}/unarchive`, { method: "POST" }),
+    call<TaskRow>(`tasks/${taskId}/unarchive`, { method: "POST" }).then((row) => wrote(row, true)),
 
   /**
    * Delete a task for good, and say what went with it.
@@ -3244,7 +3420,7 @@ export const projectsApi = {
         subtasks_deleted?: number;
         subtasks_kept_hidden?: number;
       };
-    }>(`tasks/${taskId}${query}`, { method: "DELETE" });
+    }>(`tasks/${taskId}${query}`, { method: "DELETE" }).then((answer) => wrote(answer, true));
   },
 
   /** D-OP-10 — the subtasks a delete offers: every one the caller can see. */
@@ -3286,6 +3462,19 @@ export const projectsApi = {
     }),
 
   /**
+   * SP-8b — the outcome and the checks of a milestone. 404 while
+   * EPIC_CONTRACT_ORGS does not hold the org. The write replaces the whole
+   * contract, so `lib/milestonePage.ts` builds its body.
+   */
+  milestoneContract: (taskId: string) => call<ContractRead>(`tasks/${taskId}/epic-contract`),
+  saveMilestoneContract: (taskId: string, body: ContractBody, version: string) =>
+    call<ContractRead>(`tasks/${taskId}/epic-contract`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "If-Match": version },
+    }),
+
+  /**
    * Fold `sources` into `targetId`. The target is the task that SURVIVES.
    *
    * ⚠️ One way, and re-running it does not undo it. Every source's comments,
@@ -3302,7 +3491,7 @@ export const projectsApi = {
     call<TaskRow & { merged: string[] }>(`tasks/${targetId}/merge`, {
       method: "POST",
       body: JSON.stringify({ sources }),
-    }),
+    }).then((answer) => wrote(answer, true)),
 
   /**
    * WS-27p — subtasks and links in both directions, plus derived blocked-ness.
@@ -3364,7 +3553,11 @@ export const projectsApi = {
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
-    >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }),
+    >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }).then((answer) => {
+      const patch = (payload.patch ?? {}) as Record<string, unknown>;
+      const action = ["archive", "unarchive", "delete"].includes(String(payload.action));
+      return wrote(answer, action || movesByPatch(patch));
+    }),
 
   tags: (projectId: string) =>
     call<{ rows: TagRow[]; total: number }>(`nodes/${projectId}/tags`),

@@ -102,7 +102,7 @@ from gateway.routes.projects.relations import (
     insert_task_link_row,
     lock_block_graph,
 )
-from gateway.routes.projects.rollup import epic_progress
+from gateway.routes.projects.rollup import epic_progress, milestone_states
 from gateway.routes.projects.tasks import (
     AGENT_ASSIGNEE_REFUSED,
     MEMBER_KEY,
@@ -153,7 +153,7 @@ NO_TYPE_TEXT = "This project has no milestone type. Contact support to restore i
 
 #: Why the undo left a row. The answer carries the code and the sentence.
 LEFT_TEXT = {
-    "changed": "Somebody changed it after the plan.",
+    "changed": "It changed after the plan.",
     "commented": "Somebody commented on it after the plan.",
     "linked": "Somebody linked other work to it after the plan.",
     "file_added": "Somebody added a file to it after the plan.",
@@ -776,7 +776,10 @@ async def _answer(
     went = []
     for r in moved:
         source = seen.get(r["from"]) if r["from"] else None
-        went += shown(r["id"], milestone_id=r["milestone_id"], moved_from=(
+        # EM-7: ``version`` is the ``updated_at`` that THIS plan left on the
+        # task (:meth:`_Writer.settle`). The board drag chains its Undo on it,
+        # so it never takes a version from a later read.
+        went += shown(r["id"], milestone_id=r["milestone_id"], version=r.get("version"), moved_from=(
             {"id": r["from"], "title": source.row.title} if source is not None else None))
     unchanged = [x for tid in result["unchanged"] for x in shown(tid)]
     return {
@@ -1354,6 +1357,44 @@ _IS_MILESTONE = "t.type_id = ANY(CAST(:epics AS uuid[]))"
 _IS_OTHER = "(t.type_id IS NULL OR NOT t.type_id = ANY(CAST(:not_loose AS uuid[])))"
 
 
+async def plan_projects(db: Any, vis: Visibility, project: Any) -> dict[str, str | None]:
+    """The project and each one below it, by id. The name is ``None`` for one
+    that the reader cannot see."""
+    return {str(r.id): r.name for r in (await db.execute(
+        text(_PROJECTS_SQL.format(seen=vis.project_clause("p.id"))),
+        {"pid": str(project.id), "max_depth": MAX_DEPTH,
+         "archived": project.archived_at is not None, **vis.params},
+    )).fetchall()}
+
+
+async def report_milestones(
+    db: Any, vis: Visibility, project: Any, *, include_subtree: bool,
+) -> list[Any]:
+    """The milestones that the status report counts (EM-13a), in the order of
+    the plan. It is the list of the Plan tab, with two changes. A cancelled
+    milestone is out, because no plan waits for it. A milestone that the reader
+    cannot see is in, with ``seen`` false and no name or date, for the counts.
+    ``total`` is the count before :data:`MAX_READ_MILESTONES`."""
+    pids = list(await plan_projects(db, vis, project)) if include_subtree else [str(project.id)]
+    epics, _ = await _types(db, require_organization(vis))
+    seen = task_visibility_clause(vis)
+    return list((await db.execute(
+        text(
+            f"SELECT t.id, t.completed_at, s.category, ({seen}) AS seen,"
+            f" CASE WHEN {seen} THEN t.due_at END AS due_at,"
+            f" CASE WHEN {seen} THEN t.title END AS title,"
+            f" CASE WHEN {seen} THEN t.task_number END AS task_number,"
+            f" CASE WHEN {seen} THEN t.project_id END AS project_id,"
+            " (SELECT r.timezone FROM pm_projects r WHERE r.id = t.root_project_id) AS timezone,"
+            " count(*) OVER () AS total"
+            f"{_TOP.format(triage=triage_exclusion_clause('t'))} AND {_IS_MILESTONE}"
+            " AND s.category IS DISTINCT FROM 'cancelled'"
+            f"{_ORDER}"
+        ),
+        {"pids": sorted(pids), "epics": sorted(epics), "n": MAX_READ_MILESTONES, **vis.params},
+    )).fetchall())
+
+
 def _encode(row: Any) -> str:
     raw = json.dumps([row.due_at.isoformat() if row.due_at else None,
                       row.created_at.isoformat(), str(row.id)])
@@ -1383,17 +1424,13 @@ async def get_project_plan(
 
     ``milestones`` comes with each page. A Goal and a task that waits in
     triage are in neither list. The counts come from ``rollup.epic_progress``,
-    so no client counts again."""
+    so no client counts again. ``state`` comes from ``rollup.milestone_states``."""
     after = _decode(cursor) if cursor else None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         org = require_organization(vis)
         project = await load_visible_project(db, vis, project_id)
-        names = {str(r.id): r.name for r in (await db.execute(
-            text(_PROJECTS_SQL.format(seen=vis.project_clause("p.id"))),
-            {"pid": str(project.id), "max_depth": MAX_DEPTH,
-             "archived": project.archived_at is not None, **vis.params},
-        )).fetchall()}
+        names = await plan_projects(db, vis, project)
         epics, goals = await _types(db, org)
         binds = {"pids": sorted(names), "epics": sorted(epics),
                  "not_loose": sorted(epics | goals), **vis.params}
@@ -1410,6 +1447,7 @@ async def get_project_plan(
             {**binds, "n": MAX_READ_MILESTONES},
         )).fetchall()
         progress = await epic_progress(db, vis, [str(r.id) for r in found])
+        states = await milestone_states(db, vis, [str(r.id) for r in found])
         outcomes: dict[str, str] = {}
         if found and epic_contracts_allowed(org):
             outcomes = {str(r.task_id): r.outcome for r in (await db.execute(
@@ -1447,7 +1485,8 @@ async def get_project_plan(
         "project_id": str(project.id),
         "archived": project.archived_at is not None,
         "milestones": [
-            {**shown(r), "outcome": outcomes.get(str(r.id)), **progress[str(r.id)]}
+            {**shown(r), "outcome": outcomes.get(str(r.id)), **progress[str(r.id)],
+             "state": states[str(r.id)]}
             for r in found
         ],
         "milestones_total": counts.milestones,
@@ -1467,7 +1506,9 @@ __all__ = [
     "PlanApplyIn",
     "apply_plan",
     "get_project_plan",
+    "plan_projects",
     "read_plan",
+    "report_milestones",
     "require_plan_view",
     "undo_plan",
 ]

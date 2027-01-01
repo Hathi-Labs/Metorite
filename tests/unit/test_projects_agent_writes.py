@@ -1626,6 +1626,22 @@ async def test_every_class_b_route_of_a_built_tool_is_reached(monkeypatch) -> No
             row = m.route_for(call["method"], call["path"])
             assert row is not None
             reached.add((row.method, row.path))
+    # EM-5: an org on PROJECTS_PLAN_VIEW_ORGS holds the wide ``propose_plan``,
+    # and one press of its card saves the plan through the plan door.
+    from skill_projects import milestones
+
+    def door(call: dict) -> Any:
+        if call["path"] == "/projects/plan/apply":
+            return {"plan_id": UUID, "milestones": [], "tasks": []}
+        if call["path"] == f"/projects/nodes/{UUID}/plan":
+            return {"milestones": [], "tasks": []}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, door)
+    await milestones.propose_plan(
+        into_project_id=UUID, milestones='[{"name": "Launch", "tasks": [{"title": "Do it"}]}]')
+    reached |= {(row.method, row.path) for c in calls
+                if (row := m.route_for(c["method"], c["path"])) is not None}
     expected = {(r.method, r.path) for r in m.MANIFEST if r.tool in _class_b_built()}
     unreached = sorted(expected - reached)
     assert not unreached, "class B or C rows no invocation reaches:\n  " + "\n  ".join(
@@ -3460,7 +3476,7 @@ def _plan_gateway(*, hr: bool = True, marks: dict[str, list[str]] | None = None,
         ([{**PLAN_DEPS[0], "start": "2026-10-11"}], "after its due date"),
         ([{**PLAN_DEPS[0], "after": ["t9"]}], "no task has that key"),
         ([{**PLAN_DEPS[0], "after": ["t1"]}], "cannot block itself"),
-        ([{**PLAN_DEPS[0], "after": ["t3"]}, PLAN_DEPS[1], PLAN_DEPS[2]], "in a circle"),
+        ([{**PLAN_DEPS[0], "after": ["t3"]}, PLAN_DEPS[1], PLAN_DEPS[2]], "block each other"),
     ],
     ids=["start-after-due", "unknown-key", "self-block", "cycle"],
 )
@@ -3482,7 +3498,7 @@ async def test_propose_plan_refuses_each_rule_7_case_before_any_card(
     "edit, words",
     [
         ({"start": "2026-10-20"}, "after its due date"),
-        ({"after": ["t3"]}, "in a circle"),
+        ({"after": ["t3"]}, "block each other"),
     ],
 )
 async def test_an_edit_on_the_card_that_breaks_rule_7_is_refused_before_the_confirm(
@@ -3850,7 +3866,7 @@ async def test_an_after_edited_on_the_card_is_on_the_confirm_card_and_posted(
 @pytest.mark.parametrize(
     "edit, words",
     [
-        ({"after": ["t3"]}, "in a circle"),
+        ({"after": ["t3"]}, "block each other"),
         ({"after": ["t1"]}, "cannot block itself"),
     ],
     ids=["cycle", "self-block"],

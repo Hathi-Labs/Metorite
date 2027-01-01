@@ -164,7 +164,7 @@ zdr_cand_start() {
   cand_env "$d/workbench/operator_console/.env.local" "$CAND/op.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' || return 1
   CAND_PROPS=(-p "Environment=PATH=$d/.venv/bin:/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin VIRTUAL_ENV=$d/.venv PYTHONUTF8=1")
   cand_unit aroh-cand-cc "$d" "$CAND/cc.env" \
-    "$d/.venv/bin/uvicorn" customer_console.main:app --host 127.0.0.1 --port 18090 || return 1
+    "$d/.venv/bin/uvicorn" customer_console.main:app --host 127.0.0.1 --port 18090 --timeout-graceful-shutdown 80 || return 1
   cand_gw_props "$d"
   cand_unit aroh-cand-gw "$d" "$CAND/gw.env" \
     "$d/.venv/bin/uvicorn" gateway.main:app --host 127.0.0.1 --port 18080 --timeout-graceful-shutdown 5 || return 1
@@ -196,6 +196,9 @@ zdr_cand_health() {
 # The front ends stop first, then the gateway, which drains (its ExecStop).
 zdr_cand_stop() {
   local u
+  [ ! -f "$CAND/gw.env" ] || tell_stop "$CAND/gw.env" 18080
+  # In one call, so the two waits run together and stay inside the free time.
+  systemctl stop aroh-cand-op.service aroh-cand-wb.service 2>/dev/null || true
   for u in "${CAND_UNITS[@]}"; do
     systemctl stop "$u.service" 2>/dev/null || true
     systemctl reset-failed "$u.service" 2>/dev/null || true
@@ -216,6 +219,7 @@ zdr_cand_keep() {
 # candidate gateway. Then the gateway drains and stops (its ExecStop), and
 # Caddy sends api to the candidate gateway. The customer console stops last.
 zdr_live_stop() {
+  tell_stop "$APP_LINK/.env" 8080
   systemctl stop acb-workbench.service acb-operator-console.service || return 1
   systemctl stop acb-gateway.service || return 1
   systemctl stop acb-customer-console.service || return 1

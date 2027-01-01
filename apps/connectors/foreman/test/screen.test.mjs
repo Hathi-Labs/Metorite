@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
+import { PERSON } from './forge-helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
 import { launchCode, startScreen } from '../src/screen/server.mjs';
@@ -107,7 +108,7 @@ test('G2 the state holds the list, the program and its commands, and the icon ha
 test('G2 the page: a press on a tab reads the newest state, and a part that failed to draw is drawn again', () => {
   const js = fs.readFileSync(fileURLToPath(new URL('../src/screen/web/screen.js', import.meta.url)), 'utf8');
   assert.match(js, /b\.onclick = \(\) => show\(id\);/, 'the state of the first draw is old');
-  assert.match(js, /\{ draw\(\); drawn\[name\] = sig; \}/);
+  assert.match(js, /\{ keep\(draw\); drawn\[name\] = sig; \}/);
 });
 
 test('G2 the entry: a name outside ASCII, a desktop in OneDrive, and the PATH of a start with no terminal', () => {
@@ -172,7 +173,7 @@ test('the seam: an add-on gives a tab, routes and account fields, and each route
 });
 
 test('an add-on of the list loads from its folder, and a broken one is named', { timeout: 60000 }, async () => {
-  const sb = sandbox();
+  const sb = sandbox({ extraEnv: PERSON }); // an agent may not add one
   const dir = path.join(sb.root, 'addon');
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'index.mjs'), "export default { id: 'demo', title: 'Demo', tab: '/tab', routes: { 'GET /tab': () => ({ body: 'x' }) } };\n");
@@ -227,7 +228,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
 }
 
 test('the package: it holds the screen and no add-on, no login file, no switch', { timeout: 120000 }, () => {
-  const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const bin = path.dirname(process.execPath);
   const npm = [path.join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'), '/usr/share/nodejs/npm/bin/npm-cli.js'].find((p) => fs.existsSync(p));
   if (!npm) return;
@@ -254,7 +255,8 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
     assert.equal(a.code, 0, a.out + a.err);
     const pid = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8')).pid;
     assert.equal(sb.run(['open', '--json']).json.pid, pid, 'the second open uses the same screen');
-    assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
+    // Windows has no such mode. There the home folder of the person keeps others out.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
     assert.match(sb.run(['screen', '--stop']).out, /stopped/);
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
     assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);

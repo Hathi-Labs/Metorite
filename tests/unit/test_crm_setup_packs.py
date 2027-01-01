@@ -314,4 +314,5 @@ def test_the_flip_condition_names_each_pack_that_a_retired_owner_needs(monkeypat
     on = tp.packs_on(ORG)
     owners = {"email-assistant", "projects-assistant", CRM}
     off = {slug for slug, pack in tp.PACKS.items() if pack.owner in owners and slug not in on}
-    assert off == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.PRICES_PACK}
+    assert off == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.PRICES_PACK,
+                   tp.QUOTES_PACK}

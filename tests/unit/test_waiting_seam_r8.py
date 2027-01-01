@@ -407,7 +407,8 @@ class TestTheWaitingSeam:
         assert SECRET not in answer.text
         (row,) = [r for r in answer.json()["items"] if r["kind"] == "chat_ask"]
         assert row["title"] == "An agent asked you a question in a chat"
-        assert row["waiter"] == "mira"
+        # WAIT-2: the product name, never the slug of the agent that ran.
+        assert row["waiter"] == "Metorite" and "mira" not in answer.text
 
     async def test_v2_no_row_for_a_task_the_reader_cannot_open(self, w):
         p = w.p

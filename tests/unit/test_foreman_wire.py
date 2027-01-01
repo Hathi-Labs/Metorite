@@ -13,11 +13,20 @@ ids, numbers and closed words only". The R8 half is
 * W3. ``F`` :func:`_label` drops the backslash. ``test_each_cap_is_held``.
 * W4. ``routes/box_health.py`` ``CLI_UPDATE_WORDS`` gains a word that the
   migration does not hold. ``test_the_update_words_are_those_of_the_migration``.
+* W5. ``apps/connectors/foreman/src/forge.mjs`` ``agentsNow`` sends another
+  word, another key or no ``takes_tasks``.
+  ``test_the_real_report_of_the_foreman_fits_the_model_and_the_rule``.
+* W6. ``foremanInstallBuild.mjs`` names the files with another key than ``files``.
+  ``test_the_engine_of_an_update_is_the_bundle_of_the_installer``.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +39,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_auth import agent_oauth
 from acb_common import get_settings
+from gateway import agent_place_ready
 from gateway.routes import box_health, foreman_sync
 from gateway.routes.projects import agent_run_starts as starts
 from pydantic import ValidationError
@@ -118,6 +128,59 @@ def test_a_cli_says_if_it_takes_tasks_and_what_blocks_it(
     got = foreman_sync.ForemanSyncIn.model_validate(_with(agents=[{"agent": "claude", **sent}]))
     assert foreman_sync._agent(got.agents[0]) == {
         "agent": "claude", "version": None, "signed_in": "unknown", "proof": "untested", **stored}
+
+
+#: One report of the real Foreman for each state of the machine (READY-1b).
+_FOREMAN_REPORTS = """
+import fs from 'node:fs';
+import path from 'node:path';
+const { BLOCKED, bodyOf, newForeman } = await import('./src/forge.mjs');
+const cli = (agent, signed_in) => ({ agent, version: '1.2.3', signed_in, proof: 'live' });
+const rows = [cli('claude', 'yes'), cli('codex', 'yes'), cli('gemini', 'unknown')];
+const say = (agents = rows, uid = 1000) => bodyOf(newForeman({
+  machine: 'a'.repeat(32), folders: [], agents, accounts: null, say: () => {},
+  sys: { platform: 'linux', uid } }), []);
+const out = { ready: say(), sign_in: say([cli('claude', 'unknown'), ...rows.slice(1)]),
+  admin: say(rows, 0), many: say(Array.from({ length: 9 }, (_, i) => cli(`cli${i}`, 'yes'))) };
+process.env.FOREMAN_TEST_FREE_MB = '1';
+out.room = say();
+process.env.FOREMAN_TEST_FREE_MB = '999999';
+const dir = path.join(process.env.FOREMAN_HOME, 'jobs', '0a0a0a0a');
+fs.mkdirSync(dir, { recursive: true });
+const at = new Date().toISOString();
+fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(
+  { id: '0a0a0a0a', agent: 'claude', status: 'failed', startedAt: at, endedAt: at }));
+fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ limit: 'x' }));
+out.account = say();
+process.stdout.write(JSON.stringify({ words: BLOCKED, out }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_real_report_of_the_foreman_fits_the_model_and_the_rule(tmp_path: Path) -> None:
+    """READY-1b (§21.3, Y9). The body that the Foreman makes passes the closed
+    model, and the one rule of a ready place reads the state that it means."""
+    env = {**os.environ, "FOREMAN_HOME": str(tmp_path), "FOREMAN_TEST": "1",
+           "FOREMAN_TEST_FREE_MB": "999999",
+           # No real CLI of this machine runs: Foreman finds no program at all.
+           "PATH": str(tmp_path)}
+    done = subprocess.run(
+        [str(shutil.which("node")), "--input-type=module", "-e", _FOREMAN_REPORTS],
+        cwd=_REPO / "apps" / "connectors" / "foreman", env=env,
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+    said = json.loads(done.stdout)
+    assert tuple(said["words"]) == agent_place_ready.BLOCKED_WORDS
+    codes = {}
+    for state, body in said["out"].items():
+        report = foreman_sync.ForemanSyncIn.model_validate(body)
+        rows = [foreman_sync._agent(a) for a in report.agents]
+        assert rows == body["agents"], "the store loses no key"
+        assert all(isinstance(row["takes_tasks"], bool) for row in rows)
+        codes[state] = agent_place_ready.place_ready(agent_place_ready.Machine(clis=rows))
+    assert {state: verdict.code for state, verdict in codes.items()} == {
+        "ready": None, "sign_in": "sign_in", "room": "room", "account": "account",
+        "admin": "agent_missing", "many": "agent_missing"}
+    assert codes["ready"].cli == "claude" and codes["account"].about == "claude"
 
 
 @pytest.mark.parametrize("over", [
@@ -243,6 +306,42 @@ def test_an_unknown_count_stays_out_and_is_never_zero() -> None:
     job = foreman_sync.ForemanJobIn.model_validate(_job(subagents={"done": 1, "failed": None}))
     out = foreman_sync._job(job)
     assert out["subagents"] == '{"done": 1}' and out["commit_sha"] is None
+
+
+_ENGINE_JS = r'''
+const [build, get, check, root] = process.argv.slice(1);
+const { buildForemanInstall, readForemanSources } = await import(build);
+const { engineFiles } = await import(get);
+const { checkFiles } = await import(check);
+const { createHash } = await import("node:crypto");
+const source = readForemanSources(root);
+// A checkout on Windows can have other line ends, and the installers must be plain.
+for (const k of ["sh", "ps1", "boot"]) source[k] = source[k].replaceAll("\r\n", "\n");
+const files = Object.entries(source.files).map(([path, text]) => ({ platform: "any", path,
+  size: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") }));
+const offer = { why: null, version: JSON.parse(source.files["package.json"]).version, date: "", files };
+const bundle = buildForemanInstall({ ...source, appHost: "app.example.com" })["bundle.json"];
+const got = engineFiles(offer, Buffer.from(bundle));
+checkFiles(offer, got);
+console.log(JSON.stringify([...got.keys()]));
+'''
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_engine_of_an_update_is_the_bundle_of_the_installer() -> None:
+    """APP-4c-1 (§22.5 U16). ``/foreman/update/engine`` serves the file that the
+    install command gets, and the program that already runs must read it."""
+    foreman = _REPO / "apps/connectors/foreman"
+    update = foreman / "src/selfupdate"
+    build = _REPO / "workbench/control_plane/src/lib/foremanInstallBuild.mjs"
+    run = subprocess.run(
+        [shutil.which("node") or "node", "--input-type=module", "-e", _ENGINE_JS, build.as_uri(),
+         (update / "get.mjs").as_uri(), (update / "check.mjs").as_uri(), str(foreman)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    names = json.loads(run.stdout)
+    assert {"foreman.mjs", "package.json", "src/selfupdate/get.mjs",
+            "src/selfupdate/state.mjs"} <= set(names)
 
 
 class _Db:

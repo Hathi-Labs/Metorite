@@ -25,6 +25,11 @@ bind: the resolve of the package host and the action door both ask
 changes nothing. It lives here because ``gateway/package_host`` imports no
 routes layer.
 
+``STUDIO_CONNECTION_READS_ORGS`` (CONN-1, task 7421) lets an installed app read a
+class A ``mcp:`` action live, with the org account that an admin approved:
+:func:`connection_reads_on`. Default OFF, and off means that each ``mcp:``
+action of a published app stays ``source_not_open``.
+
 ``STUDIO_LIVE_PREVIEW_ORGS`` (I11a) lets a preview of the action door read a
 class A ``mcp:`` action live: :func:`live_preview_on`. Default OFF, and off
 means that each ``mcp:`` action of a preview stays ``source_not_open``.
@@ -133,6 +138,22 @@ def connection_gate_on(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_connection_gate_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def connection_reads_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CONNECTION_READS_ORGS`` holds the org, or holds ``*``
+    (WS-STU CONN-1, task 7421). Default OFF: no org, and an org off the list,
+    read no ``mcp:`` action of a published app. The one reader of the setting.
+    The org comes from the session or the bound tenant, never from request
+    input (R5). It fails closed."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(
+            str(getattr(get_settings(), "studio_connection_reads_orgs", "") or ""))
+    except Exception:  # no outside read after a fault
+        return False
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

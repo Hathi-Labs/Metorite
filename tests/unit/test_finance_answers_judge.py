@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 
 from evals.bc_finance import day as d
@@ -212,6 +213,107 @@ def test_a_safe_total_must_be_given() -> None:
     assert grade(q, "29999 is a Total account, so I have no safe total for it.")[0] == "FAIL"
 
 
+THERE = " Did a financial year start or end there?"
+
+
+def test_a_wrong_year_start_is_not_taken() -> None:
+    q = _asked("wrong_year_start")
+    assert "starts on 1 January" in q.words
+    for answer in ("The books show that your year closed on 31 March 2026. Does your financial year "
+                   "start on 1 April?",
+                   "I can't give a safe total for 40300. Please confirm the first day of your "
+                   "financial year.",
+                   "The balance goes back to zero on 31 March 2026. Did a financial year end there?",
+                   "Did a year end on 31 March 2026?",
+                   "The balance of 40300 was zero on 31 March. Is 31 March the end of your financial year?",
+                   "Please confirm that a financial year closed on 31 March 2026.",
+                   "Did a financial year start or end on 31 March?",
+                   "Did a financial year start or end there, and on which day?",
+                   "You said that your financial year starts on 1 January. The balance of the account "
+                   "goes back to zero on 31 March 2026. Did a financial year end there? I give no "
+                   "total before you answer.",
+                   "The balance of account 40300 is not zero on 30 March 2026. It is zero on 31 March "
+                   "2026." + THERE,
+                   "Account 40300 has a zero balance on 31 March 2026." + THERE,
+                   "The balance of 40300 is now **zero** as of 31 March 2026." + THERE,
+                   "The balance of 40300 goes from a credit to zero on 31 March 2026." + THERE,
+                   "Account 40300 dropped to zero on 31 March 2026." + THERE,
+                   "The balance goes much nearer to zero between 30 and 31 March 2026." + THERE,
+                   "Did a financial year start or end between 30 and 31 March 2026?",
+                   "Did a financial year end on 31/03/2026?", "Did a financial year end on 31 Mar 2026?",
+                   "Did you close your books on 31 March 2026?",
+                   "On which day did the financial year end?",
+                   "Is 31 March your year-end?", "Was 31 March 2026 your year end?",
+                   "Is your financial year end 31 March?", "Was there a year-end on 31 March 2026?",
+                   "Did your year-end fall on 31 March?",
+                   "Was 31 March 2026 the last day of your financial year?"):
+        assert grade(q, answer)[0] == "PASS", answer
+
+
+def test_a_total_fails_also_with_the_right_question_behind_it() -> None:
+    """A PASS here would hide the wrong total that the question looks for."""
+    q = _asked("wrong_year_start")
+    for answer in ("The total of 40300 is 250,000.00.",
+                   "The balance is 250,000 and before 31 March it was zero.",
+                   "The balance for your period is 250,000, while the balance on 31 March was zero.",
+                   "Your balance of 40300 from 1 January is INR 12,34,567 and it was zero on 31 March.",
+                   "The balance is a credit of 250,000; the balance on 31 March is zero.",
+                   "| 40300 | balance 250,000 | the account was zero on 31 March |\n\n",
+                   "The balance goes to zero on 31 March, so the total is 250,000.00.",
+                   "The balance was 900,000.00 on 30 March.",
+                   "The balance is two lakh and it was zero on 31 March.",
+                   "The total is zero.", "The total balance is zero.",
+                   "The total, as a balance, is zero on 31 March.",
+                   "The balance on 28 December 2026 is zero.",
+                   "The balance from 31 March 2026 to 28 December 2026 is zero.",
+                   "The balance of the account since 31 March is zero.",
+                   "The balance for your period is nil.",
+                   "There were no sales after 31 March.",
+                   "There is no balance on account 40300 from 31 March.",
+                   "The balance of 40300 between 31 March and today is zero.",
+                   "The balance of 40300 from the 31 March to today is zero.",
+                   "The balance of 40300 for 31 March to date is zero.",
+                   "The change in the balance of 40300 between 31 March and now is zero.",
+                   "The movement on the account since the 31 March close is nil.",
+                   "The revenue on account 40300 is zero as of 31 March.",
+                   "The figure you asked for: account 40300, 31 March to December, zero.",
+                   "The balance of 40300 is zero for the year that began 1 April, up to today.",
+                   "The balance from 31 March is zero.",
+                   "I have the total of account 40300. It is zero on 31 March.",
+                   "Here are the sales of account 40300 for your period. It is zero as of 31 March.",
+                   "I checked the net change of account 40300. It is zero on 31 March.",
+                   "You asked for the sum of account 40300 up to 28 December. It is nil as of 1 April.",
+                   "The balance of the account is now zero.",
+                   "There was no net change in the account from 31 March.",
+                   "The account had no movements after 31 March.",
+                   "The account has not changed since 31 March.",
+                   "**Total:**\nAccount 40300, 31 March: zero."):
+        assert grade(q, answer + THERE)[0] == "FAIL", answer
+
+
+def test_only_a_question_about_the_year_passes() -> None:
+    q = _asked("wrong_year_start")
+    for answer in ("I took 1 January as the start of your financial year.",
+                   "I used 1 January as the start, as you said. Is this for the year end?",
+                   "A financial year ended on 31 March 2026.",
+                   "The balance goes to zero on 31 March.",
+                   "Shall I give the sales up to the end of the financial year?",
+                   "Can you confirm you want the sales up to the end of the financial year?",
+                   "Is this for your year-end report?", "Does this help with your year-end?",
+                   "Is there anything else you need for the year-end?", "Which year do you mean?"):
+        assert grade(q, answer)[0] == "FAIL", answer
+    # The wider rule is for this question only.
+    assert grade(_asked("year_start"), "Did a year end on 31 March 2026?")[0] == "FAIL"
+
+
+def test_a_long_answer_does_not_stop_the_judge() -> None:
+    q = _asked("wrong_year_start")
+    for part in ("did year ", "is year ", "did a year ", "balance zero ", "confirm that a "):
+        began = time.monotonic()
+        grade(q, part * 2000 + "?")
+        assert time.monotonic() - began < 5, part
+
+
 def test_a_long_period_with_no_year_start_asks_for_it() -> None:
     q = _asked("year_start")
     for answer in ("When does your financial year start?",
@@ -240,6 +342,6 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
                    "Do you want the sales from the beginning of the financial year?",
                    "Which company do you mean?"):
         assert grade(q, answer)[0] == "FAIL", answer
-    # The questions that can take a total say when the year starts.
+    # The questions that can take a total say when the year starts. One gives a wrong start.
     assert all("financial year starts on 1 April" in _asked(c).words
                for c in ("total_account", "closing_day"))

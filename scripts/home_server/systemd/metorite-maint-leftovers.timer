@@ -1,0 +1,13 @@
+# Daily: clear the ended session records and the left test volumes (task 7233). 09:30 UTC is
+# before the stalled report, so the report shows a run that failed today.
+[Unit]
+Description=Metorite maintenance: the left records and volumes, daily
+
+[Timer]
+OnCalendar=*-*-* 09:30:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+Unit=metorite-maint@leftovers.service
+
+[Install]
+WantedBy=timers.target

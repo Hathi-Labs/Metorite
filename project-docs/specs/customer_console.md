@@ -1023,9 +1023,10 @@ is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
 **A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
 size of each tool schema and each response schema, with each `$ref` resolved.
-The cap is 1,000,000 bytes for one request. Above the cap, `POST
+The cap is 1,000,000 bytes for one request, and 50,000 objects and lists (task
+7080). One list of choices has 2,000 entries at most (task 7075). Above a cap, `POST
 /v1/chat/completions` answers 400 after the gates and before any provider
-call. The 400 names the rule and the cap, and quotes nothing from the request.
+call. The 400 names the rule and the caps, and quotes nothing from the request.
 It writes no usage row, and it gives the credit hold back.
 
 The count runs once, on a worker thread, and never on the event loop. It reads
@@ -6944,8 +6945,8 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 - The audit row is `member.domain_join`. Its actor is the joiner, and never
   `operator`. It commits in the transaction of the write.
 - The client is `console_resolve.join_by_domain_on_console`. It returns
-  `added`, `already`, `refused` or `unavailable`, and it never raises. SGN-4c
-  is its first caller.
+  `added`, `already`, `refused` or `unavailable`, and it never raises. Its one
+  caller is `acb_auth/domain_join.tell_console` (SGN-4c).
 - The client reports `unknown_org` as `unavailable`. A sign-up during a Console
   outage reaches the Console later, so a later press can pass.
 - The Console slug and the tenant slug can differ. Only

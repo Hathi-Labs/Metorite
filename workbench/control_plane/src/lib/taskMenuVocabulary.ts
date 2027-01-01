@@ -27,6 +27,9 @@ export const SHARED_TASK_ACTS = [
   "select",
   "moveToProject",
   "mergeInto",
+  // Only Projects offers it (WS-39 EM-3). It is a place, like Move and Merge,
+  // so it holds a place in the order. Else it draws below Delete.
+  "putInMilestone",
   "status",
   "archive",
   "delete",

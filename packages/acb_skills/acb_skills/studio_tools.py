@@ -1537,7 +1537,7 @@ async def studio_list_actions(
 
 
 #: The parts that :func:`studio_describe` serves, in the order it names them.
-DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces")
+DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces", "libraries")
 
 
 def _describe_fields() -> dict[str, Any]:
@@ -1975,9 +1975,23 @@ async def _describe_pieces(need: str) -> dict[str, Any]:
             "candidates": [r for _s, _i, r in rows[:MAX_PIECE_CANDIDATES]]}
 
 
+def _describe_libraries() -> dict[str, Any]:
+    """The libraries that a screen may import (STU-LIB-2, task 7367), from ``screen_imports.json`` of the
+    outside kit, which ``build-studio-kit.mjs`` makes from the compiler. Each row holds the import name and its
+    one line of use. An org off ``STUDIO_CODE_FIRST_ORGS`` gets none. The map imports are in the map rules."""
+    from acb_common.studio_flags import code_first_on
+
+    if not code_first_on(_run_org() or None):
+        return {"list": [], "note": "A screen of this organization imports only react and @cc/ui/blocks."}
+    from acb_playbook.kit_zip import screen_imports
+
+    return {"list": [{"import": v["spec"], "use": v.get("use", "")} for v in screen_imports()["vendors"]],
+            "note": "Import each one by its exact name. A subpath and a stylesheet are refused."}
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), or the ready-made pieces for one need (pieces, with need)."""
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), the libraries of a screen (libraries), or the ready-made pieces for one need (pieces, with need)."""
     body: dict[str, Any]
     if part == "pieces":
         if not isinstance(need, str) or not need.strip():
@@ -1993,6 +2007,8 @@ async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, A
         body = {"runtime": _describe_runtime()}
     elif part == "frame":
         body = {"frame": _describe_frame()}
+    elif part == "libraries":
+        body = {"libraries": _describe_libraries()}
     else:
         return _result(False, _sentence(
             "The part is not known. Use one of: " + ", ".join(DESCRIBE_PARTS) + "."), [])

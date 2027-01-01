@@ -891,6 +891,15 @@ async def approve_authorize(
 REVOKE_ACTION = "agent_connection.revoke"
 
 
+class AgentComputerOut(BaseModel):
+    """Task 7328. One computer of a sign-in. Made by
+    :func:`gateway.agent_places.computers_of`."""
+
+    name: str | None
+    last_used_at: str
+    sessions: int
+
+
 class AgentPlaceOut(BaseModel):
     """FORGE-W3 (spec §11.4). Made by :func:`gateway.agent_places.make_places`."""
 
@@ -915,6 +924,11 @@ class AgentPlaceOut(BaseModel):
     # FORGE-8f. On an own machine with a Foreman: why no agent can start there,
     # `signed_out` or `agent_missing`. Absent when one can.
     agent_left: str | None = None
+    # Task 7328. The computers that ran with this sign-in in the last 30 days.
+    # Absent when no run of it did. Display data only.
+    computers: list[AgentComputerOut] | None = None
+    # Task 7328. The agent program of an editor sign-in. Absent for a box.
+    program: str | None = None
     # FORGE-READY (§21.6). Sent only while ``FORGE_READY_ORGS`` holds the org.
     # ``left`` has ``code``, ``text`` and ``step``, and it is there only while
     # ``ready`` is false.
@@ -931,7 +945,7 @@ def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
     FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a
     value, and so are ``ready`` and ``left`` of FORGE-READY."""
     place = connection.get("place") or {}
-    for name in ("same_as", "projects", "agent_left", "ready", "left"):
+    for name in ("same_as", "projects", "agent_left", "computers", "program", "ready", "left"):
         if place.get(name) is None:
             place.pop(name, None)
     if not grouped:
@@ -1009,7 +1023,10 @@ class CloudPlaceOut(BaseModel):
 
 
 class MyAgentConnectionsOut(AgentConnectionsOut):
-    """The member's own list. The admin list has no ``cloud_places``."""
+    """The member's own list. The admin list has no ``cloud_places``.
+
+    READY-4 (``metorite_forge.md`` §21.12): the answer also has ``ready_mode``,
+    always true, but only while ``FORGE_READY_ORGS`` holds the organization."""
 
     #: CLD-3a. A cloud place has no connection, so it is never a row of
     #: ``connections``. The key is in the answer only while
@@ -1120,7 +1137,8 @@ async def _places_of(
     *, grouped: bool = False, forge: bool = False, ready: Target | None = None,
 ) -> dict[str, dict[str, Any]]:
     """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
-    the editor rows. The read lives in ``agent_runs.place_uses``, the module
+    the rows. Task 7328 reads the box rows too: one box token can run on
+    several computers. The read lives in ``agent_runs.place_uses``, the module
     that owns the ``pm_agent_runs`` reads and the tenant session. A read that
     fails leaves the rows with no run, so the list still answers with names
     from the rows alone. FORGE-8c: with *forge* (``FORGE_ORGS``), it reads the
@@ -1130,20 +1148,27 @@ async def _places_of(
     from gateway.routes.projects import agent_runs
 
     uses: dict[str, list[agent_places.RunUse]] = {}
-    editors = [r.id for r in rows if r.credential != "box"]
-    if editors:
+    ids = [r.id for r in rows]
+    if ids:
         try:
-            found = await agent_runs.place_uses(email, editors, now - agent_places.RUN_WINDOW)
+            found = await agent_runs.place_uses(
+                email, ids, now - agent_places.RUN_WINDOW, now - agent_places.LIVE_WINDOW)
         except Exception as exc:
             _log.warning("agent_access.places_read_failed", error=type(exc).__name__)
             found = []
         for r in found:
             uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
                 host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
-                newest=r.newest))
+                newest=r.newest, live=r.live))
     seats, checked = await _seats_of(rows, email, now) if forge else (None, True)
-    return agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats,
-                                    ready=ready, checked=checked)
+    places = agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats,
+                                      ready=ready, checked=checked)
+    for row in rows:
+        place = places[row.id]
+        place["computers"] = agent_places.computers_of(uses.get(row.id, ())) or None
+        if row.credential != "box":
+            place["program"] = agent_places.agent_name_of(row.client_name) or None
+    return places
 
 
 async def _seats_of(
@@ -1243,6 +1268,9 @@ async def list_my_connections(
         _as_before(connection, grouped)
     if grouped:
         out["cloud_places"] = await _cloud_places_of(email)
+    if ready is not None:
+        # READY-4 (§21.12). An empty list has no place that says it.
+        out["ready_mode"] = True
     return JSONResponse(out, headers=_NO_STORE)
 
 

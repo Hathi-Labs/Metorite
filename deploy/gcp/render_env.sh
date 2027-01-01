@@ -223,6 +223,30 @@ if [ "${wa_link:-off}" = on ]; then
     note "!! aroh-wa-link is on, but wa_link.sh gave no secret. The door of the gateway stays shut."
   fi
 fi
+# Web push (task 7123). The metadata key aroh-web-push is `on` or `off`, and a
+# missing key is OFF. `on` renders the key pair of the VM (web_push.sh), the
+# subject, WEB_PUSH_ENABLED and CALENDAR_REMINDERS. The one tick of the
+# reminders sends each push (gateway/reach/push_channel.py push_on), so one
+# key turns both switches. A failure there never stops the render: both stay
+# off, and a note says so.
+web_push_key="$(md_key instance/attributes/aroh-web-push)" || exit 1
+case "${web_push_key:-off}" in on|off) ;; *) fail "aroh-web-push must be on or off" ;; esac
+web_push=false
+vapid_private=""
+vapid_public=""
+vapid_subject=""
+if [ "${web_push_key:-off}" = on ]; then
+  if vapid_pair="$(bash "$GCP_DIR/web_push.sh" keys)" && [[ "$vapid_pair" =~ ^([A-Za-z0-9_-]{43})\ (B[A-Za-z0-9_-]{86})$ ]]; then
+    vapid_private="${BASH_REMATCH[1]}"
+    vapid_public="${BASH_REMATCH[2]}"
+    vapid_subject="https://app.$base"
+    web_push=true
+    note "aroh-web-push is on: the gateway gets the web push keys of this VM"
+  else
+    note "!! aroh-web-push is on, but web_push.sh gave no key pair. Web push and the calendar reminders stay off."
+  fi
+  unset vapid_pair
+fi
 # The deployment-key arm of the Router (task 5999). The metadata key
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
@@ -355,6 +379,43 @@ else
   else note "the GitHub App is off: $gh_bad"; fi
 fi
 
+# The map routes (task 7196, Ishaan 2026-12-29, D270). One OPTIONAL secret holds
+# the key of openrouteservice (HeiGIT), and no metadata key and no conf file has
+# a part in it. This render ties the flag to the key: MAPS_ROUTE_ORGS is `*`
+# only when the key is readable and good. In each other case both lines are
+# blank, so no member sees a route button that fails for want of a key.
+# The routes need the tiles too (maps_flag.route_on). Only the parity overlay
+# writes MAPS_ORGS and CRM_MAP_ORGS. So with parity off, or held back by the
+# guard below, `*` here opens no route.
+# It reads with fetch(), not load(): load() stops the deploy on a bad character,
+# and it refuses the `=`, `+` and `/` of a base64 key. Those three are safe here:
+# the value goes to one line of one env file, and to no URL.
+# Fence: tests/unit/test_aroh_map_routes.py.
+maps_route_orgs=""
+for _ in 1 2 3; do
+  # As for the GitHub App: only a blip of Secret Manager gets another try.
+  : > "$err_file"
+  maps_key="$(fetch maps-ors-api-key 2>/dev/null)" || maps_key=""
+  maps_code="$(cat "$err_file")"
+  [ -z "$maps_key" ] || break
+  case "$maps_code" in ""|400|403|404) break ;; esac
+  sleep 2
+done
+# LC_ALL=C: in another locale, a range such as a-z can take an accented letter.
+if ( LC_ALL=C; [[ "$maps_key" =~ ^[A-Za-z0-9._+/=-]+$ ]] ); then
+  maps_route_orgs="*"
+  note "the map routes are ready: the secret $prefix-maps-ors-api-key has a good value"
+elif [ "$maps_code" = 404 ]; then
+  maps_key=""
+  note "the map routes are off: no secret $prefix-maps-ors-api-key exists"
+else
+  maps_key=""
+  note "!! the map routes are off: the secret $prefix-maps-ors-api-key gave no good value (${maps_code:+HTTP }${maps_code:-empty, or a character that is not allowed})"
+fi
+# In the cache, so the template line renders it, and load() never reads it.
+cache[maps-ors-api-key]="$maps_key"
+maps_key=""
+
 # Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
 # in BOTH the workbench and the gateway env, so the two halves agree. A missing
 # key is off.
@@ -434,6 +495,15 @@ case "${start_credits:-none}" in none) start_credits="" ;; esac
 trial_ends_on="$(md_key instance/attributes/aroh-trial-ends-on)" || exit 1
 case "${trial_ends_on:-none}" in none) trial_ends_on="" ;; esac
 [[ "$trial_ends_on" =~ ^(20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "aroh-trial-ends-on must be a date such as 2027-03-31, or none"
+
+# The credit limit and the contact for more credits (task 7139). A missing key
+# is off, so a box with no key serves as before.
+credit_limit="$(md_key instance/attributes/aroh-credit-limit)" || exit 1
+case "${credit_limit:-off}" in on) credit_limit=1 ;; off) credit_limit="" ;; *) fail "aroh-credit-limit must be on or off" ;; esac
+credit_contact="$(md_key instance/attributes/aroh-credit-contact)" || exit 1
+case "${credit_contact:-none}" in none) credit_contact="" ;; esac
+[[ "$credit_contact" =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?$ ]] || fail "aroh-credit-contact must be one email address, or none"
+[ -z "$credit_limit" ] || [ -n "$credit_contact" ] || fail "aroh-credit-limit=on needs aroh-credit-contact"
 
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
 # metadata keys, always written by infra.sh, feed the env of the Customer
@@ -718,6 +788,8 @@ declare -A var=(
   [OPERATOR_CLEAN_START]="${operator_clean_start:-}"
   [CUSTOMER_CONSOLE_STARTER_CREDITS]="${start_credits:-}"
   [CUSTOMER_CONSOLE_TRIAL_ENDS_ON]="${trial_ends_on:-}"
+  [CREDIT_LIMIT]="${credit_limit:-}"
+  [CREDIT_CONTACT]="${credit_contact:-}"
   [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
   [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
   [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"
@@ -738,6 +810,11 @@ declare -A var=(
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"
+  [MAPS_ROUTE_ORGS]="${maps_route_orgs:-}"
+  [WEB_PUSH]="${web_push:-false}"
+  [VAPID_PRIVATE_KEY]="${vapid_private:-}"
+  [VAPID_PUBLIC_KEY]="${vapid_public:-}"
+  [VAPID_SUBJECT]="${vapid_subject:-}"
 )
 
 # render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each

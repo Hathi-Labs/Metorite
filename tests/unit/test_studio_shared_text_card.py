@@ -2049,7 +2049,7 @@ async def test_each_search_sends_the_owner_fact_of_its_reader(monkeypatch, by, v
     else:
         spot = search_meaning._Spot(package, viewer, thing, ("site",), None)
         near = [(spot, SimpleNamespace(record_id="r1", key="site"))]
-        found = await search_meaning._read(_Db(), near, until, None)
+        found = await search_meaning._read(_Db(), near, until, None, search_meaning._Reads())
     assert [f.other_member for f in found] == [viewer]
 
 
