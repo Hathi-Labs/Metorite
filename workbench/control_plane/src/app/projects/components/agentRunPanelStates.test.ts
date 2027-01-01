@@ -113,12 +113,15 @@ const world = {
   /** The session that a press makes, and the activities of each session. A number is a status. */
   next: {} as Row,
   acts: {} as Record<string, Row[] | number>,
+  /** The work log of each run (SRV-5d). A number is a status: 404 is off. */
+  log: 404 as Row | number,
 };
 const calls: string[] = [];
 const sent: { url: string; body: unknown }[] = [];
 
 function answerOf(url: string): Row | number {
   if (url.includes("agent-access/connections")) return { connections: world.connections, quick_start: world.forge };
+  if (/agent-runs\/[^/]+\/log/.test(url)) return world.log;
   if (url.includes("/silent-jobs")) return typeof world.silent === "number" ? world.silent : { jobs: world.silent };
   const acts = Object.entries(world.acts).find(([id]) => url.includes(`agent-runs/${id}`))?.[1] ?? [];
   if (typeof acts === "number") return acts;
@@ -158,7 +161,9 @@ const slots = () => hooks.slots;
 let onRunSilent: ((taskId: string, silent: boolean) => void) | undefined;
 /** The tree of the newest render, for a press. */
 let tree: ReactElement | null = null;
-async function openCard(): Promise<string> {
+async function openCard(
+  wait: () => Promise<unknown> = () => new Promise((done) => setTimeout(done, 0)),
+): Promise<string> {
   for (let turn = 0; turn < 12; turn += 1) {
     do {
       Object.assign(hooks, { on: true, at: 0, dirty: false, effects: [] });
@@ -169,7 +174,7 @@ async function openCard(): Promise<string> {
       }
       hooks.effects.forEach((effect) => effect());
     } while (hooks.dirty);
-    await new Promise((done) => setTimeout(done, 0));
+    await wait();
   }
   return tree === null ? "" : renderToStaticMarkup(tree);
 }
@@ -180,7 +185,7 @@ beforeEach(() => {
   hooks.slots = [];
   calls.length = 0;
   sent.length = 0;
-  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], held: false, press: { run_id: NEXT }, acts: {},
+  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], held: false, press: { run_id: NEXT }, acts: {}, log: 404,
     next: theRun({ id: NEXT, status: "created", connection_id: OTHER, created_at: new Date().toISOString() }) });
   vi.stubGlobal("window", globalThis);
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -783,5 +788,99 @@ describe("the time of the last call", () => {
     expect(silentSince(new Date(2026, 11, 28, 14, 5).toISOString(), now)).not.toContain("Dec");
     expect(silentSince(new Date(2026, 11, 27, 14, 5).toISOString(), now)).toMatch(/^27 Dec, /);
     expect(silentSince(null, now)).toBeNull();
+  });
+});
+
+/* ── The work log of the session (SRV-5d, task 7396) ────────────────────── */
+
+describe("the work log on the card (SRV-5d)", () => {
+  const line = (said: string) => ({ at: "2026-12-28T08:10:00Z", said });
+  const answer = (rows: Row[], over: Row = {}): Row => ({
+    on: true, rows, next: rows.length ? `o-1:${rows.at(-1)!.seq}` : null, more: false, ...over,
+  });
+  const batch = (seq: number, said: string): Row => ({ start_id: "o-1", seq, lines: [line(said)] });
+  const reads = () => calls.filter((u) => /agent-runs\/[^/]+\/log/.test(u));
+  /** Timers that a test moves by hand. `openCard` then waits on them too. */
+  const clock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const tick = (ms = 0) => () => vi.advanceTimersByTimeAsync(ms);
+
+  it("draws the lines of an open run", async () => {
+    world.log = answer([batch(0, "I read the runner first.")]);
+    const html = await openCard();
+    expect(html).toContain("Work log");
+    expect(html).toContain("I read the runner first.");
+  });
+
+  it.each([
+    ["the flag off", 404],
+    ["the log of the organization off", { on: false, rows: [{ start_id: "o-1", seq: 0, lines: [{ at: "2026-12-28T08:10:00Z", said: "held back" }] }], next: null, more: false }],
+    ["an empty log", { on: true, rows: [], next: null, more: false }],
+  ])("shows no block and no error with %s", async (_name, log) => {
+    world.log = log;
+    const html = await openCard();
+    expect(reads().length).toBeGreaterThan(0);
+    expect(html).toContain("Claude Code works on it");
+    expect(html).not.toContain("data-work-log");
+    expect(html).not.toContain("did not load");
+  });
+
+  it("stops the reads after a 404", async () => {
+    clock();
+    await openCard(tick());
+    await vi.advanceTimersByTimeAsync(AGENT_RUN_POLL_MS * 4);
+    expect(reads()).toHaveLength(1);
+  });
+
+  it("reads all pages, then polls after the last place, and stops when the card closes", async () => {
+    clock();
+    world.log = answer([batch(0, "one")], { more: true });
+    const ask = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/log?after=")) world.log = answer([batch(1, "two")]);
+      return ask(url, init);
+    });
+    const html = await openCard(tick());
+    expect(html).toContain("one");
+    expect(html).toContain("two");
+    expect(reads()).toEqual([`/api/projects/agent-runs/${RUN}/log`, `/api/projects/agent-runs/${RUN}/log?after=o-1%3A0`]);
+    await vi.advanceTimersByTimeAsync(AGENT_RUN_POLL_MS);
+    expect(reads().at(-1)).toBe(`/api/projects/agent-runs/${RUN}/log?after=o-1%3A1`);
+    const seen = reads().length;
+    slots().forEach((s) => s.cleanup?.());
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads()).toHaveLength(seen);
+  });
+
+  it("reads nothing on a poll while the page is hidden", async () => {
+    clock();
+    const page = { hidden: false, addEventListener: () => undefined, removeEventListener: () => undefined };
+    vi.stubGlobal("document", page);
+    world.log = answer([batch(0, "one")]);
+    await openCard(tick());
+    page.hidden = true;
+    const seen = reads().length;
+    await vi.advanceTimersByTimeAsync(AGENT_RUN_POLL_MS * 3);
+    expect(reads()).toHaveLength(seen);
+  });
+
+  // Mutations caught: no second read, or a second read that starts at `next`.
+  it("reads the whole log again 60 seconds after the end of the run", async () => {
+    clock();
+    world.run = theRun({ status: "completed", state: null, ended_at: "2026-12-28T08:40:00Z" });
+    world.log = answer([batch(0, "first part"), batch(2, "last part")]);
+    const early = await openCard(tick());
+    expect(early).toContain("Some lines are missing.");
+    await vi.advanceTimersByTimeAsync(59_000);
+    const seen = reads().length;
+    // The late batch sits below the place of `next`, so only a whole read gets it.
+    world.log = answer([batch(0, "first part"), batch(1, "late part"), batch(2, "last part")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toHaveLength(seen + 1);
+    expect(reads().at(-1)).toBe(`/api/projects/agent-runs/${RUN}/log`);
+    const html = await openCard(tick());
+    expect(html).toContain("late part");
+    expect(html).not.toContain("Some lines are missing.");
+    await vi.advanceTimersByTimeAsync(AGENT_RUN_POLL_MS * 4);
+    expect(reads()).toHaveLength(seen + 1);
   });
 });

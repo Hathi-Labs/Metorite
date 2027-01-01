@@ -37,6 +37,7 @@ import {
   normalizeRunDetail,
   stampStrands,
 } from "./agentRuns";
+import { readWorkLog, type WorkLogPage } from "./workLog";
 import { type AskBody } from "./askPerson";
 import { type TaskDecisions, answerBody, readTaskDecisions } from "./decisions";
 import {
@@ -3892,6 +3893,20 @@ export const agentRunsApi = {
     const query = parts.length ? `?${parts.join("&")}` : "";
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
+  },
+
+  /**
+   * SRV-5d. The work log of one run, oldest first, after the place `after`.
+   * `null` means off: the flag is off, or this member cannot open the run.
+   */
+  log: async (runId: string, after?: string): Promise<WorkLogPage | null> => {
+    const query = after ? `?after=${encodeURIComponent(after)}` : "";
+    try {
+      return readWorkLog(await call<unknown>(`agent-runs/${encodeURIComponent(runId)}/log${query}`));
+    } catch (err) {
+      if (err instanceof ProjectsApiError && err.status === 404) return null;
+      throw err;
+    }
   },
 
   /** FORGE-STEER: a member steers the running agent (SW-64b). */

@@ -1918,6 +1918,12 @@ UI_EXEMPT: dict[str, str] = {
     "agentRunsApi.takeQuestion": _x_reason(
         "POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take"),
     "agentRunsApi.markSeen": _x_reason("POST", "/projects/agent-runs/{run_id}/seen"),
+    # SRV-5d (task 7396). No path stands in the reason: the fence of the work
+    # log names each module that holds one.
+    "agentRunsApi.log": (
+        "The work log of a session is display data that an agent wrote. No chat "
+        "tool reads it (metorite_forge.md section 23.5 E). Its route is class X."
+    ),
     "agentRunsApi.steer": (
         "The member's own message to the live session of their own run, typed on "
         "the task card (FORGE-STEER). The chat has no tool that steers a session."

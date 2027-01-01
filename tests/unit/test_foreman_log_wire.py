@@ -287,6 +287,9 @@ NAMES_THE_LOG = {
     "packages/acb_auth/acb_auth/agent_oauth.py",
     "packages/acb_common/acb_common/app_manifests/projects.py",
     "packages/acb_common/acb_common/flag_registry.py",
+    # SRV-5d: the two parity rows of the admin switch name its BFF path. The
+    # rows hold no text of a log, and no tool stands behind them.
+    "packages/acb_skills/acb_skills/chat_parity.py",
 }
 _NAME = re.compile(r"pm_agent_run_log|foreman_log|foreman/log|agent[_-]work[_-]log"
                    r"|agent-runs/[^\s\"'`]+/log\b")

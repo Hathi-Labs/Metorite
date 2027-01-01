@@ -17,6 +17,9 @@
  * floor of a lead. A member who cannot write reads the rules and gets one
  * sentence in place of the box. The router is dark behind
  * `AGENT_GUIDANCE_ORGS`, and its 404 draws the "not turned on" state.
+ *
+ * The last card is the switch of the work log of agent sessions
+ * (`WorkLogCard`, SRV-5d). It has its own flag and its own right.
  */
 import Link from "next/link";
 import { useReducer, useState } from "react";
@@ -37,6 +40,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import { GuidanceHistory } from "./GuidanceHistory";
 import { RulesInForce } from "./RulesInForce";
+import WorkLogCard from "./WorkLogCard";
 import {
   EMPTY_EDITOR,
   GUIDANCE_MAX,
@@ -328,6 +332,8 @@ export default function AgentsSettingsPage() {
               )}
             </>
           )}
+
+          <WorkLogCard />
 
           <p className="text-xs text-muted-foreground">
             No AI agent connected yet?{" "}
