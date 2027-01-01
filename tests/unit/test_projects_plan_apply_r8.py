@@ -598,6 +598,8 @@ class TestTheApply:
                 ({"milestone_id": mid, "tasks": [{"task_id": away}]}, "another project"),
                 ({"milestone_id": mid, "tasks": [{"task_id": below}]}, "another project"),
                 ({"milestone_id": mid, "tasks": [{"task_id": shelf}]}, "archived"),
+                # Task 7325: nor does a new task wait on an archived one.
+                ({"name": "N", "tasks": [_t("a", shelf)]}, "Shelf is archived"),
                 ({"name": "N", "tasks": [{"task_id": mid}]}, "never sits in a milestone"),
             ):
                 no = await _apply(call, w.alice, at.id, milestones=[milestone])

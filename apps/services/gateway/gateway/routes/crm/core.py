@@ -4232,17 +4232,19 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
+    # ⚠️ Task 7428: before the tags and the quotes, as the cleanup and the erase of the
+    # bin lock them. In the other order, the two can stop each other (40P01).
+    "crm_deleted_records",
+    # BRAIN-12b (task 7256): the ids of its old merges. ⚠️ After the bin, as the cleanup
+    # locks them. In the other order, a cleanup leaves new pairs behind.
+    "crm_merged_ids",
     # CRX 6e (task 6132): the tags name the records above.
     "crm_record_tags", "crm_tags",
     # CRX 10g-1 (task 7089): a quote belongs to one of the deals above.
     "crm_quote_lines", "crm_quotes",
     # CRX 10b (task 6195): the owner rules name the lead pipelines above.
     "crm_lead_assign_rules",
-    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
-    "crm_deleted_records",
-    # BRAIN-12b (task 7256): the ids of its old merges. ⚠️ After the bin, as the cleanup
-    # locks them. In the other order, a cleanup leaves new pairs behind.
-    "crm_merged_ids",
     # CRX 9c (task 6151): a target names the pipelines and the owners of the old
     # setup. A start over starts a new plan too.
     "crm_targets",

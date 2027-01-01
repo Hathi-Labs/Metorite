@@ -20,7 +20,8 @@ message. It notes the time of the first tap for the operator report (WN-9). With
 as a tap on the card does.
 
 **Dark.** ``REACH_LINK_ORGS`` is empty, so no message holds such a link. The
-route answers 404 unless Reach is on for the org or the item chat is. So a link
+route answers 404 unless Reach, the card push (NDG-5) or the item chat is on for
+the org. So a link
 that was sent still opens after the flag goes off.
 The org and the member come from the session, never from the body (R5).
 
@@ -64,7 +65,8 @@ async def _require_on(user: UserContext = Depends(get_current_user)) -> None:
     agent has no messages of its own."""
     org = getattr(user, "organization_id", None)
     if (getattr(user, "agent", None) is not None or not user.email
-            or not (flags.org_allowed(org) or item_chat.item_chat_allowed(org))):
+            or not (flags.org_allowed(org) or flags.card_push_allowed(org)
+                    or item_chat.item_chat_allowed(org))):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

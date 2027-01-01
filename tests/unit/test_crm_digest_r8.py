@@ -554,6 +554,89 @@ async def test_a_second_try_that_passes_is_stored(dg8) -> None:
     assert row.tries == 2 and "98765" not in row.body
 
 
+# ── Task 7289: a refusal for credits uses up no try ─────────────────────────
+
+
+@pytest.fixture
+def no_pause():
+    """The end of the 15 minutes after a refusal: the table is empty again."""
+    from acb_llm import decide_policy
+
+    table = decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA]
+    table.clear()
+    yield table.clear
+    table.clear()
+
+
+def _refuse(status: int) -> Any:
+    from acb_llm.routed import RoutedRefusal
+
+    def reply(_messages: list[dict[str, str]]) -> str:
+        raise RoutedRefusal(status, "refused")
+
+    return reply
+
+
+async def test_five_refusals_for_credits_then_a_top_up_store_the_digest(dg8, no_pause) -> None:
+    a = dg8.org_a
+    await _native_org(dg8, a)
+    dg8.model.reply = _refuse(402)
+    for n in range(1, 6):
+        no_pause()
+        got = await _step(dg8, a, NOW + timedelta(hours=n))
+        assert (got.reason, got.requests, got.tries) == ("no_credits", 1, 0)
+        [row] = _row(dg8, a)
+        assert row.tries == 0 and row.body is None
+        # The next sync run, inside the 15 minutes, sends nothing.
+        again = await _step(dg8, a, NOW + timedelta(hours=n, minutes=10))
+        assert (again.reason, again.requests) == ("no_credits", 0)
+    assert len(dg8.model.calls) == 5
+    no_pause()
+    dg8.model.reply = quote_first_number
+    got = await _step(dg8, a, NOW + timedelta(hours=7))
+    assert got.reason == "stored" and got.tries == 1
+    [row] = _row(dg8, a)
+    assert row.tries == 1 and row.body
+
+
+async def test_three_other_refusals_still_stop_the_week(dg8, no_pause) -> None:
+    a = dg8.org_a
+    await _native_org(dg8, a)
+    dg8.model.reply = _refuse(503)
+    for n in range(1, 4):
+        got = await _step(dg8, a, NOW + timedelta(hours=n))
+        assert (got.reason, got.tries) == ("no_answer", n)
+    dg8.model.reply = quote_first_number
+    got = await _step(dg8, a, NOW + timedelta(hours=5))
+    assert (got.reason, got.requests) == ("tries_cap", 0)
+    [row] = _row(dg8, a)
+    assert row.tries == 3 and row.body is None
+
+
+async def test_a_refusal_for_credits_gives_back_its_own_try_only(dg8, no_pause) -> None:
+    a = dg8.org_a
+    await _native_org(dg8, a)
+    dg8.model.reply = _refuse(503)
+    assert (await _step(dg8, a)).tries == 1
+    dg8.model.reply = _refuse(402)
+    got = await _step(dg8, a, NOW + timedelta(hours=1))
+    assert (got.reason, got.tries) == ("no_credits", 1)
+    [row] = _row(dg8, a)
+    assert row.tries == 1
+
+
+async def test_a_returned_try_never_changes_a_stored_week_or_another_org(dg8, no_pause) -> None:
+    from gateway.crm_sync import digest
+
+    for org in (dg8.org_a, dg8.org_b):
+        await _native_org(dg8, org)
+        assert (await _step(dg8, org)).reason == "stored"
+    week = digest.week_due(NOW, "UTC")
+    async with tenant_engine_scope(dg8.app_url.render_as_string(hide_password=False)):
+        assert await digest.return_try(dg8.org_a, week) == 0
+    assert [_row(dg8, o)[0].tries for o in (dg8.org_a, dg8.org_b)] == [1, 1]
+
+
 # ── Item 7: the labels, in ``on`` only ──────────────────────────────────────
 
 

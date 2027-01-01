@@ -222,6 +222,12 @@ def clean_task_edit_form(form: Any) -> dict[str, Any]:
     values = form["values"]
     if not _values_ok(values):
         raise ValueError("an edit form holds each value of the card, in its limits")
+    from acb_skills.hidden_text import holds_hidden
+
+    if holds_hidden(values):
+        # Task 7477: the answer sends each value back, so the form can show no sign
+        # in its place. The plain card shows the sign, and it has no form.
+        raise ValueError("an edit form holds no hidden character")
     return {
         "kind": CREATE_TASK,
         "project_id": canonical,
