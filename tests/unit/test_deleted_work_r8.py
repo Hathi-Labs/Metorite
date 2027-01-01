@@ -133,6 +133,24 @@ def test_1_the_words_of_a_part_say_what_happened(entity, action, after, said) ->
     assert _c()._sentence(row, "project", {}) == said
 
 
+@pytest.mark.parametrize(("field", "value", "said"), [
+    ("importance", 3, "Yes"), ("importance", 0, "No"), ("importance", None, None),
+    ("leveraged", False, "No"), ("estimate_mins", 30, "30 minutes"), ("tags", ["a", "b"], "a, b"),
+    ("status_id", "x", "not known"),
+])
+def test_1_a_value_reads_as_a_person_reads_it(field, value, said) -> None:
+    """Mutation: send the stored number of `importance`."""
+    assert _c()._said("task", field, value, {}, {}) == said
+
+
+@pytest.mark.parametrize(("old", "new", "said"), [(3, 2, []), (2, 0, [("Yes", "No")])])
+def test_1_a_change_that_a_person_cannot_see_has_no_values(old, new, said) -> None:
+    """Mutation: show a change of the stored number as "Yes" to "Yes"."""
+    row = SimpleNamespace(entity="task", action="change",
+                          before={"importance": old}, after={"importance": new})
+    assert [(c["old"], c["new"]) for c in _c()._changes(row, "task", {}, {})] == said
+
+
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_deleted_work_r8.py" in r8_lists.must_run()
 
@@ -302,6 +320,29 @@ async def test_1_a_project_counts_its_tasks_and_a_task_names_its_project(admin) 
     assert said[0] == "Deleted the project" and "Renamed the project" in said
     assert "Shared the project with log6-bo" in said
     assert said.count("Deleted the project") == 1, "the rows of its tasks are not in its story"
+
+
+@_DB
+async def test_1_the_person_and_the_time_of_an_agent_delete(admin) -> None:
+    """A delete by an agent for a person shows for that person, in any case of the
+    letters. `since` is in the range, and `until` is not. Mutations: read the actor
+    only, compare the letters as stored, `>` for `>=`, `<=` for `<`."""
+    live, one = admin, str(uuid.uuid4())
+    sam, at = f"Log6-{uuid.uuid4().hex[:8]}@X.test", "2026-12-02T10:00:00+00:00"
+    _sql(live, "INSERT INTO pm_change_log (organization_id, entity, entity_id, task_id, action,"
+               " at, actor, on_behalf_of, channel, before, labels, is_private) VALUES"
+               " (CAST(:o AS uuid), 'task', CAST(:t AS uuid), CAST(:t AS uuid), 'delete',"
+               " CAST(:at AS timestamptz), 'agent:Coder', :sam, 'agent', '{}',"
+               " jsonb_build_object('title', 'By an agent'), false)",
+         o=live.org, t=one, at=datetime.fromisoformat(at), sam=sam)
+    for by in (sam.lower(), sam.upper()):
+        [row] = (await _list(live, by=by))["rows"]
+        assert row["id"] == one and row["on_behalf_of"]["address"].lower() == sam.lower()
+        assert row["deleted_by"]["address"].lower() == "agent:coder"
+    later = "2026-12-02T10:00:01+00:00"
+    assert [r["id"] for r in (await _list(live, by=sam, since=at, until=later))["rows"]] == [one]
+    assert (await _list(live, by=sam, since=later))["rows"] == []
+    assert (await _list(live, by=sam, until=at))["rows"] == []
 
 
 @_DB

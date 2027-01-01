@@ -39,6 +39,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
+from acb_common.priority import important_from_importance
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import _tenant_session, from_jsonb, router
 from gateway.routes.projects.filters import BOUND_ORG_SQL, like_escape
@@ -76,7 +77,7 @@ TASK_FIELDS: dict[str, tuple[str, str]] = {
     "project_id": ("Project", "moved the task"),
     "status_id": ("Status", "changed the status"),
     "type_id": ("Type", "changed the type"),
-    "importance": ("Importance", "changed the importance"),
+    "importance": ("Important", "changed whether the task is important"),
     "leveraged": ("High leverage", "changed the leverage"),
     "estimate_mins": ("Estimate", "changed the estimate"),
     "start_date": ("Start date", "changed the start date"),
@@ -249,6 +250,9 @@ def _said(kind: str, field: str, value: Any, names: dict[str, str],
         said = known.get((field, str(value)), UNKNOWN)
     elif field == "created_by":
         said = _label(str(value), names)
+    elif field == "importance" and isinstance(value, int):
+        # A person sees "important" and never the stored number (H-196).
+        said = "Yes" if important_from_importance(value) else "No"
     elif isinstance(value, bool):
         said = "Yes" if value else "No"
     elif field == "estimate_mins":
@@ -313,9 +317,11 @@ def _changes(row: Any, kind: str, names: dict[str, str],
     if row.entity != kind or row.action != "change":
         return []
     old, new = _side(row.before), _side(row.after)
-    return [{"label": label, "old": _said(kind, f, old.get(f), names, known),
-             "new": _said(kind, f, new.get(f), names, known)}
+    said = [(f, label, _said(kind, f, old.get(f), names, known), _said(kind, f, new.get(f), names, known))
             for f, (label, _) in _fields(kind).items() if f in old or f in new]
+    # A stored 3 and a stored 2 both read "Yes", so that is no change to a person.
+    return [{"label": label, "old": a, "new": b}
+            for f, label, a, b in said if f != "importance" or a != b]
 
 
 def _people(row: Any, kind: str) -> list[str]:
