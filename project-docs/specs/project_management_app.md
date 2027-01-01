@@ -4586,8 +4586,8 @@ reopened project gives each task back, with its star, its lane and its plan.
 > * `my_work` over the MCP offers no such task as new work (task 7243). It sends `on_lists` to
 >   `GET /projects/tasks`. The free tasks of an own app (`own_app_free`) compose the clause too.
 > * Work that the session has in flight stays in `my_work`: a run that waits, a task that it holds,
->   and its own open pull request (`land_your_pr`). The claim gate counts that pull request, so a
->   hidden row would leave a refusal with no reason.
+>   and its own open pull request (`land_your_pr`). The claim gate counts that pull request, and
+>   its refusal sends the session to `my_work`. So the list must show the row.
 
 **These readers do not compose the clause, each for a reason.**
 
