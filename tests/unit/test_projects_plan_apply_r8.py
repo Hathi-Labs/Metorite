@@ -1000,14 +1000,16 @@ class TestTheUndo:
                     {"o": w.org_a, "t": a, "by": w.bob.email})
                 pid = held.execute(text("SELECT pg_backend_pid()")).scalar_one()
                 undo = asyncio.create_task(_undo(call, w.alice, made["plan_id"]))
+                waits: list[Any] = []
                 try:
-                    for _ in range(200):
+                    for _ in range(600):
                         await asyncio.sleep(0.05)
-                        if undo.done() or _all(
-                                w, "SELECT 1 FROM pg_stat_activity"
-                                   " WHERE :p = ANY(pg_blocking_pids(pid))", p=pid):
+                        waits = _all(w, "SELECT query FROM pg_stat_activity"
+                                        " WHERE :p = ANY(pg_blocking_pids(pid))", p=pid)
+                        if waits or undo.done():
                             break
-                    assert not undo.done(), "the undo did not wait for the row"
+                    assert [("FROM pm_tasks" in r.query, "FOR UPDATE" in r.query)
+                            for r in waits] == [(True, True)], "the undo waits for the row"
                     held.commit()
                 finally:
                     held.rollback()
