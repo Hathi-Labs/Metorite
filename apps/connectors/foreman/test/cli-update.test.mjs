@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FOREMAN, WIN, alive, noneLeft, sandbox, until } from './helpers.mjs';
+import { FOREMAN, WIN, alive, filesBelow, noneLeft, sandbox, until } from './helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = `#!${process.execPath}\n${fs.readFileSync(path.join(here, 'fixtures', 'fake-native-claude.cjs'), 'utf8')}`;
@@ -220,7 +220,7 @@ test('a live process holds the lock, also one of another user, and a dead proces
 
 test('only the command line imports the update module', () => {
   const src = path.join(here, '..', 'src');
-  const files = fs.readdirSync(src, { recursive: true }).map(String).filter((f) => /\.(mjs|js|cjs|html)$/.test(f) && f !== 'cliupdate.mjs');
+  const files = filesBelow(src).filter((f) => /\.(mjs|js|cjs|html)$/.test(f) && f !== 'cliupdate.mjs');
   assert.ok(files.length > 20);
   for (const f of files) assert.doesNotMatch(fs.readFileSync(path.join(src, f), 'utf8'), /cliupdate|updateCli\b/, f);
   assert.match(fs.readFileSync(FOREMAN, 'utf8'), /\.\/src\/cliupdate\.mjs/);

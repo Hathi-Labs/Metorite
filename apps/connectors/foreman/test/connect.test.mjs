@@ -27,6 +27,24 @@ const noFile = () => assert.ok(!fs.existsSync(connectionFile()), 'nothing is sav
 
 // ---- The sign-in ----
 
+test('the search for a token finds a planted one, at the top and deep below', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-search-'));
+  try {
+    const token = newToken();
+    const deep = path.join('a', 'b', 'deep.json');
+    fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+    assert.throws(() => filesWith(root, token), /found no file/, 'a search of nothing is no proof');
+    fs.writeFileSync(path.join(root, 'a', 'clean.txt'), 'nothing');
+    assert.deepEqual(filesWith(root, token), []);
+    fs.writeFileSync(path.join(root, 'top.log'), `x ${token} y`);
+    fs.writeFileSync(path.join(root, deep), token);
+    assert.deepEqual(filesWith(root, token).sort(), [deep, 'top.log']);
+    const real = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (/** @type {any} */ f, /** @type {any[]} */ ...a) => { if (String(f).endsWith('clean.txt')) throw Object.assign(new Error('closed'), { code: 'EACCES' }); return real(f, ...a); });
+    assert.throws(() => filesWith(root, token), /closed/, 'a file that does not open is no clean file');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 world('connect asks Metorite once who the token is, and saves it', async (f) => {
   assert.deepEqual(await connect(give(`  ${f.token}\n`)), { email: ME, machine: MACHINE });
   assert.equal(loadToken(), f.token);

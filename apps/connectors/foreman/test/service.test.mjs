@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { FOREMAN, sleep, until, WIN } from './helpers.mjs';
+import { FOREMAN, plainFiles, sleep, until, WIN } from './helpers.mjs';
 import { saveConnection, saveRunner } from '../src/connection.mjs';
 import { installService, LABEL, noteService, serviceCommand, serviceHome, serviceStatus, uninstallService, UNIT } from '../src/service.mjs';
 import { allowFolder, saveCopy, serviceFile } from '../src/store.mjs';
@@ -90,7 +90,7 @@ async function world(platform, body, { first = true, runner = true } = {}) {
 }
 /** Each file below a folder, with its text. */
 function tree(dir) {
-  return Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const f = path.join(e.parentPath ?? e.path, e.name); return [path.relative(dir, f), fs.readFileSync(f, 'base64')]; }).sort());
+  return Object.fromEntries(plainFiles(dir).map((n) => [n, fs.readFileSync(path.join(dir, n), 'base64')]).sort());
 }
 const unitText = (platform, files) => files.map((f) => fs.readFileSync(f, platform === 'win32' ? 'utf16le' : 'utf8')).join('\n');
 const act = (m) => m.calls.filter((c) => !/powershell/.test(c.cmd)).map((c) => c.args.filter((a) => a !== '--user' && !a.includes('/ho me/')).join(' '));
