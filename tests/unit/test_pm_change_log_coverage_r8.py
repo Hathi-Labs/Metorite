@@ -74,6 +74,7 @@ EXEMPT: dict[str, str] = {
     "pm_cycle_committed": _CYCLE,
     "pm_agent_runs": _RUNS, "pm_agent_run_activities": _RUNS, "pm_agent_run_notices": _RUNS,
     "pm_agent_run_seen": _RUNS, "pm_agent_run_starts": _RUNS, "pm_agent_run_strands": _RUNS,
+    "pm_agent_run_log": _RUNS,
     "pm_agent_dispatches": _RUNS, "pm_agent_dispatch_runs": _RUNS,
     "pm_github_issues": _GITHUB, "pm_github_repos": _GITHUB, "pm_github_writeback": _GITHUB,
     "pm_release_events": _GITHUB,
