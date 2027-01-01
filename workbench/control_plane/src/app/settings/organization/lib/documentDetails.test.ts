@@ -147,12 +147,17 @@ describe("the GSTIN that sells", () => {
 
   it("an edit of a GSTIN clears the message of the one that sells", async () => {
     const bad = refusal(422, "bad_fields", { errors: [{ field: "tax.seller_gstin", message: "gone" }] });
-    const { store } = make(ok(), bad, bad, bad);
+    const { store } = make(ok(), bad, bad, bad, bad, bad, bad);
     await store.load();
+    store.setField("tax", "mode", "gst");
     const key = store.get().draft.premises[0].key;
+    const gone = store.removePremises(store.get().draft.premises[1].key);
     for (const repair of [
       () => store.setPremises(key, "gstin", KA),
       () => store.setField("company", "gstin", KA),
+      () => store.setPremises(key, "address", "9 New Road"),
+      () => store.setField("company", "registered_address", "9 New Road"),
+      () => gone.undo(),
       () => store.setField("tax", "mode", "none"),
     ]) {
       await expect(store.save()).rejects.toThrow(FIX_FIELDS);
@@ -161,6 +166,18 @@ describe("the GSTIN that sells", () => {
       expect(store.get().errors).toEqual({});
       expect(store.get().refusal).toBeNull();
     }
+  });
+});
+
+describe("GST on and off again", () => {
+  it("is no change, and the old pick is not saved", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("tax", "mode", "gst");
+    store.setField("tax", "seller_gstin", "27AAPFU0939F1ZV");
+    expect(isDirty(store.get())).toBe(true);
+    store.setField("tax", "mode", "none");
+    expect(isDirty(store.get())).toBe(false);
   });
 });
 

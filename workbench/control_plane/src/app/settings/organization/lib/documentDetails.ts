@@ -165,7 +165,7 @@ export const FIELDS: Record<Group, FieldText[]> = {
     {
       name: "mode",
       label: "GST on quotes",
-      help: "Each quote then prints the GSTIN that sells and the place of supply. It does not work out the tax yet.",
+      help: "Each quote then prints the GSTIN that sells. It prints the place of supply when its addresses name one. It does not work out the tax yet. A new download of an old quote also follows this choice.",
     },
     { name: "seller_gstin", label: "GSTIN that sells", help: "The address of this GSTIN prints at the top of a quote." },
   ],
@@ -245,8 +245,9 @@ export const FIX_FIELDS = "Not saved. Correct the marked fields, then save again
 export const CHANGED_BY_OTHER = "Not saved. Someone else changed these details.";
 export const NOT_A_NUMBER = "Enter a whole number of days, such as 30.";
 
-/** The message of the GSTIN that sells. An edit of any GSTIN can repair it, so each one clears it. */
+/** The message of the GSTIN that sells. An edit of a GSTIN or of an address can repair it, so each one clears it. */
 const SELLER = "tax.seller_gstin";
+const REPAIRS = new Set(["gstin", "address", "registered_address"]);
 
 const NO_CHOICES: Choices = { states: [], currencies: [], maxPremises: 0 };
 
@@ -317,10 +318,13 @@ export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDr
   };
 }
 
+/** With no GST, nobody sells with it. So a pick that stays in the form is no change. */
+const taxOf = (tax: Record<string, string>) => (tax.mode === CHARGE_GST ? tax : { ...tax, seller_gstin: "" });
+
 /** The values alone, to compare two forms or two documents. */
 const plain = (from: Draft | DetailsDoc) =>
   JSON.stringify([
-    ...GROUPS.map((g) => FIELDS[g].map((f) => String(from[g][f.name] ?? ""))),
+    ...GROUPS.map((g) => FIELDS[g].map((f) => String((g === "tax" ? taxOf(from.tax) : from[g])[f.name] ?? ""))),
     from.premises.map((p) => PREMISES_FIELDS.map((k) => p[k])),
   ]);
 
@@ -768,7 +772,7 @@ export function createDetailsStore(
     setField: (group, name, value) =>
       edit(
         { ...state.draft, [group]: { ...state.draft[group], [name]: value } },
-        (path) => path === `${group}.${name}` || (path === SELLER && (group === "tax" || name === "gstin")),
+        (path) => path === `${group}.${name}` || (path === SELLER && (group === "tax" || REPAIRS.has(name))),
       ),
     setPremises: (key, name, value) => {
       const premises = state.draft.premises.map((p) => {
@@ -782,11 +786,12 @@ export function createDetailsStore(
       });
       // The state and the GSTIN agree or not together, so an edit of one clears both.
       const both = name === "gstin" || name === "state";
-      edit({ ...state.draft, premises }, (path) =>
-        both
-          ? path === `premises.${key}.gstin` || path === `premises.${key}.state` || (path === SELLER && name === "gstin")
-          : path === `premises.${key}.${name}`,
-      );
+      edit({ ...state.draft, premises }, (path) => {
+        if (path === SELLER) return REPAIRS.has(name);
+        return both
+          ? path === `premises.${key}.gstin` || path === `premises.${key}.state`
+          : path === `premises.${key}.${name}`;
+      });
     },
     addPremises: () => {
       const key = newKey();

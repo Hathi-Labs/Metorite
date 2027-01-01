@@ -318,6 +318,31 @@ def test_the_premises_that_sells_cannot_go_while_gst_is_on() -> None:
     assert store.clean_doc(doc)["tax"] == {"mode": "none", "seller_gstin": ""}
 
 
+def test_the_place_that_sells_has_an_address() -> None:
+    doc = _sells(GSTIN_KA)
+    doc["premises"][1]["address"] = " "
+    assert [(p.field, p.message) for p in _problems(doc).values()] == [
+        ("tax.seller_gstin", store.SELLER_NO_ADDRESS)]
+    # Two places share the GSTIN, and one has an address.
+    doc["premises"].append({**doc["premises"][1], "name": "Depot", "address": "3 Depot Road"})
+    assert store.clean_doc(doc)["tax"]["seller_gstin"] == GSTIN_KA
+
+
+def test_a_pick_that_the_form_does_not_draw_gets_no_message() -> None:
+    """GST on with a GSTIN that is too long, then off again. Mutation: the length rule."""
+    out = store.clean_doc(_doc(tax={"mode": "none", "seller_gstin": GSTIN_MH + "2"}))
+    assert out["tax"] == {"mode": "none", "seller_gstin": ""}
+    assert [p.message for p in _problems(_sells(GSTIN_MH + "2")).values()] == [store.SELLER_GONE]
+
+
+def test_a_document_never_names_another_seller() -> None:
+    """A row that somebody changed by hand. The form still opens, so an admin repairs it."""
+    row = _sells(GSTIN_28)
+    assert asyncio.run(store.read_details(FakeDB(row))).doc["tax"]["seller_gstin"] == GSTIN_28
+    with pytest.raises(store.DetailsCorrupt):
+        asyncio.run(store.printable_details(FakeDB(row)))
+
+
 def test_the_row_holds_the_tax_only_while_gst_is_on(api: Any) -> None:
     first = _put(api, _doc())
     assert "tax" not in api.db.row.value

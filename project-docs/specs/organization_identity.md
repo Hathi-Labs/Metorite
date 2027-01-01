@@ -281,11 +281,11 @@ logo contains that logo and not the fallback caption.
 **Fences of OI-6b-1:** `test_org_document_details.py`, `test_crm_quote_document.py`, `test_crm_quote_pdf_r8.py`, `documentDetails.test.ts` and `companyDetailsTab.live.test.tsx`.
 
 **OI-6b-4, as built.** The group `tax` holds `mode` (`none` or `gst`) and `seller_gstin`. The card "Tax" has a switch, and then the pick of the GSTIN that sells.
-1. With GST on, the GSTIN that sells must be the one of the company or of one premises. Else the save is 422 at that field. So nobody removes the premises that sells by mistake.
-2. The page prints the address and the GSTIN that sell. Two places of one state share a GSTIN. Then the first place with an address prints: the company, or the premises in the order of the form. The form names that place.
-3. The page prints the place of supply: the state of the delivery address. With no delivery address, it is the state of the invoice address. With no state, the page prints no line.
+1. With GST on, the GSTIN that sells must be the one of the company or of one premises, and that place must have an address. Else the save is 422 at that field. So nobody removes the premises that sells by mistake. A stored row that breaks this rule gives no PDF (503), and the form still opens.
+2. The page prints the address and the GSTIN that sell. Two places of one state share a GSTIN. Then the first place with an address prints: the company, or the premises in the order of the form. The form names that place. The state of a premises prints too.
+3. The page prints the place of supply (IGST Act, section 10(1)). Goods that go to the buyer are supplied at the delivery state. Goods that go to another person for the buyer are supplied at the invoice state, and two different GSTINs show two persons. With one address, it is the state of that address. In each other case the page prints no line: no state, or two names with no two GSTINs in two states. An accountant can check this rule.
 4. No tax sum and no product rate is on the page. The tax line still says "Tax as applicable".
-5. With GST off, the page is as before, and the store keeps no seller.
+5. With GST off, the page is as before, and the store keeps no seller. Limit: a second download of an old quote has the seller of today. So 10g-6 keeps the seller, the place of supply and the rates on the quote.
 6. The row holds `tax` only while GST is on. A rollback has the effect and the repair of OI-6b-1, point 3.
 
 **Defaults that the owner can change.** The prices are before tax. One GSTIN sells for all quotes. A seller with no GST leaves the switch off.

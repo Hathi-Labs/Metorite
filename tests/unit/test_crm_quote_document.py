@@ -226,17 +226,40 @@ def test_with_gst_off_the_page_is_as_before() -> None:
     assert _said(_quote(bill_to=buyer), off) == _said(_quote(bill_to=buyer), _details())
 
 
+_MH, _KA = "27AAPFU0939F1ZV", "29AAGCB7383J1Z4"
+
+
 @pytest.mark.parametrize(("bill", "ship", "said"), [
-    ({"state_code": "MH"}, {"state_code": "KA"}, "Karnataka"),
+    # One address, or two in one state.
     ({"state_code": "MH"}, {}, "Maharashtra"),
-    ({"state_code": "MH"}, {"address": "1 Dock Road, Dubai"}, None),  # no guess
+    ({}, {"state_code": "KA"}, "Karnataka"),
+    ({"name": "Asha", "state_code": "KA"}, {"name": "Meena", "state_code": "KA"}, "Karnataka"),
+    # The goods go to the buyer in another state.
+    ({"state_code": "MH"}, {"state_code": "KA"}, "Karnataka"),
+    ({"name": "Asha  Traders", "state_code": "MH", "gstin": _MH},
+     {"name": "asha traders", "state_code": "KA"}, "Karnataka"),
+    # They go to another person for the buyer: two GSTINs.
+    ({"name": "Asha", "state_code": "MH", "gstin": _MH},
+     {"name": "Meena", "state_code": "KA", "gstin": _KA}, "Maharashtra"),
+    # No guess: two names and no two GSTINs, a GSTIN on one side, or no state.
+    ({"name": "Asha", "state_code": "MH", "gstin": _MH}, {"name": "Meena", "state_code": "KA"}, None),
+    ({"name": "Asha", "state_code": "MH"}, {"state_code": "KA", "gstin": _KA}, None),
+    ({"state_code": "MH"}, {"address": "1 Dock Road, Dubai"}, None),
     ({"name": "Asha"}, {}, None),
+    ({"gstin": _MH}, {"state_code": "KA", "gstin": _KA}, None),
     ({}, {}, None),
 ])
 def test_the_place_of_supply_is_never_a_guess(bill: Any, ship: Any, said: str | None) -> None:
     quote = _quote(bill_to={**BLANK, **bill}, ship_to={**BLANK, **ship})
     facts = quote_document.quote_layout(quote, _with_gst("27AAPFU0939F1ZV"), None)["facts"]
     assert {f["label"]: f["value"] for f in facts}.get("Place of supply") == said
+
+
+def test_the_state_of_the_premises_prints_once() -> None:
+    details = _with_gst("29AAPFU0939F1ZR")
+    assert "9 Works Road\nKarnataka\nGSTIN" in _said(_quote(), details)
+    details["premises"][1]["address"] = "9 Works Road\nBengaluru, karnataka 560001"
+    assert _said(_quote(), details).casefold().count("karnataka") == 1
 
 
 def test_the_longest_state_fits_beside_the_dates() -> None:

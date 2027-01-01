@@ -358,15 +358,23 @@ SELLER_GONE = ("No address of this form has this GSTIN now. Choose another one, 
                "the address back.")
 
 
+SELLER_NO_ADDRESS = "The place with this GSTIN has no address. Type its address first."
+_SELLER = "tax.seller_gstin"
+
+
 def _tax_problem(doc: Mapping[str, Any]) -> FieldProblem | None:
-    """With GST on, the GSTIN that sells is one of this form. So nobody removes the
-    premises that sells by mistake."""
+    """With GST on, the GSTIN that sells is one of this form, and its place has an
+    address to print. So nobody removes the premises that sells by mistake."""
     seller = doc["tax"]["seller_gstin"]
-    if doc["tax"]["mode"] != CHARGE_GST or seller in {
-            one["gstin"] for one in (doc["company"], *doc["premises"]) if one["gstin"]}:
+    if doc["tax"]["mode"] != CHARGE_GST:
         return None
-    return FieldProblem("tax.seller_gstin", "GSTIN that sells",
-                        SELLER_GONE if seller else PICK_SELLER)
+    sells = [address for address, gstin in (
+        (doc["company"]["registered_address"], doc["company"]["gstin"]),
+        *((one["address"], one["gstin"]) for one in doc["premises"])) if gstin == seller]
+    if seller and any(sells):
+        return None
+    words = PICK_SELLER if not seller else SELLER_NO_ADDRESS if sells else SELLER_GONE
+    return FieldProblem(_SELLER, "GSTIN that sells", words)
 
 
 def clean_doc(raw: Any) -> dict[str, Any]:
@@ -412,6 +420,8 @@ def clean_doc(raw: Any) -> dict[str, Any]:
     out["premises"] = premises
     if out["tax"]["mode"] == NO_GST:
         out["tax"]["seller_gstin"] = ""  # nobody sells with GST, so no old pick stays
+    # The form draws the pick only with GST on, and :func:`_tax_problem` is its whole rule.
+    problems = [p for p in problems if p.field != _SELLER]
     wrong = _tax_problem(out)
     if wrong is not None:
         problems.append(wrong)
@@ -539,11 +549,14 @@ def _saved(doc: dict[str, Any], row: Any) -> Details:
 async def printable_details(db: Any) -> dict[str, Any]:
     """The details that a document prints, for a route that makes a PDF. It adds
     ``state_name`` to each premises, and it leaves out who saved them. It raises
-    on a fault, so a document never prints with an empty bank by mistake.
+    on a fault, so a document never prints with an empty bank by mistake. It raises too
+    when the GSTIN that sells has no place, so a document never names another seller.
 
     ⚠️ In-process only. Never return this answer from an HTTP route: a member
     may make a quote, and only an admin reads the bank details on their own."""
     doc = (await read_details(db)).doc
+    if _tax_problem(doc) is not None:
+        raise DetailsCorrupt("the GSTIN that sells has no place in the stored details")
     premises = [{**one, "state_name": STATE_NAME.get(one["state"], "")}
                 for one in doc["premises"]]
     return {**doc, "premises": premises}

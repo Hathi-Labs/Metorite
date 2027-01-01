@@ -191,6 +191,14 @@ it("turns GST on, picks who sells, and shows a refusal beside the pick", async (
   expect(field("details-tax-seller_gstin").getAttribute("aria-invalid")).toBe("true");
 });
 
+it("shows a pick that is not in the form any more", async () => {
+  const on = { ...DOC, tax: { mode: "gst", seller_gstin: "29AAPFU0939F1ZR" } };
+  await open({ status: 200, body: reply(on) });
+  expect(text()).toContain("29AAPFU0939F1ZR - Bengaluru office");
+  await press("Remove Premises 2");
+  expect(text()).toContain("29AAPFU0939F1ZR - not in this form now");
+});
+
 it("one GSTIN needs no pick", async () => {
   await open({ status: 200, body: reply({ ...DOC, premises: [DOC.premises[1]] }) }, { status: 503, body: {} });
   await act(async () => named("GST on quotes").press());

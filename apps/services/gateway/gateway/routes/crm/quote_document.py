@@ -82,23 +82,40 @@ def _party(title: str, party: Mapping[str, str]) -> dict[str, str] | None:
 def _selling(details: Mapping[str, Any]) -> tuple[str, str]:
     """The address and the GSTIN that sell. Two places of one state share a GSTIN. Then it
     is the first one with an address: the company, or the premises in the order of the
-    form. ⚠️ ``sellersOf`` of ``documentDetails.ts`` names the same place to the admin."""
+    form. ⚠️ ``sellersOf`` of ``documentDetails.ts`` names the same place to the admin.
+    ``printable_details`` refuses a seller with no such place."""
     company, tax = details["company"], details["tax"]
-    usual = (company["registered_address"], company["gstin"])
+    places = [(company["registered_address"], company["gstin"])]
     if tax["mode"] != CHARGE_GST:
-        return usual
-    sells = [x for x in (usual, *((p["address"], p["gstin"]) for p in details["premises"]))
-             if x[1] == tax["seller_gstin"]]
-    return next((x for x in sells if x[0]), sells[0] if sells else usual)
+        return places[0]
+    for one in details["premises"]:
+        state = STATE_NAME.get(one["state"], "")
+        said = state.casefold() in one["address"].casefold()
+        places.append((one["address"] if said or not one["address"]
+                       else f"{one['address']}\n{state}", one["gstin"]))
+    return next(x for x in places if x[0] and x[1] == tax["seller_gstin"])
 
 
 def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
-    """The state that the goods go to, or "". ⚠️ Never a guess: a delivery address with no
-    state names no place, and the invoice address does not stand in for it."""
+    """The state of the place of supply, or "" when the two addresses do not settle it.
+
+    Goods that go to the buyer are supplied where they arrive (IGST Act, section
+    10(1)(a)). Goods that go to another person for the buyer are supplied at the place of
+    the buyer (section 10(1)(b)). Two GSTINs show two persons. ⚠️ Two names alone can be
+    two offices of one buyer, so then the page names no place."""
     if details["tax"]["mode"] != CHARGE_GST:
         return ""
-    to = quote["ship_to"] if any(quote["ship_to"].values()) else quote["bill_to"]
-    return STATE_NAME.get(to["state_code"], "")
+    bill, ship = quote["bill_to"], quote["ship_to"]
+    if not any(ship.values()):
+        return STATE_NAME.get(bill["state_code"], "")
+    to = STATE_NAME.get(ship["state_code"], "")
+    if not to or not any(bill.values()) or ship["state_code"] == bill["state_code"]:
+        return to
+    if ship["gstin"] and bill["gstin"] and ship["gstin"] != bill["gstin"]:
+        return STATE_NAME.get(bill["state_code"], "")
+    names = {" ".join(x["name"].split()).casefold() for x in (bill, ship)} - {""}
+    same = len(names) < 2 and (ship["gstin"] in ("", bill["gstin"]))
+    return to if same else ""
 
 
 def _seller(details: Mapping[str, Any]) -> dict[str, str]:
