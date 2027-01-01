@@ -197,11 +197,43 @@ export function stepBackTo(
   return { stack, entry };
 }
 
+/**
+ * The stack after a step FAILED. The step did not happen, so it goes back to
+ * its place.
+ *
+ * *now* can hold steps that came in while the failed one ran. Each one is
+ * applied, so it stays:
+ * - A failed Undo goes back UNDER them, because its change is still applied.
+ * - A failed Redo leaves, because a new step discards the future (`record`).
+ */
+export function putBack(
+  now: UndoStack,
+  before: UndoStack,
+  step: { stack: UndoStack; entry: UndoEntry },
+  direction: "back" | "forward",
+  depth = UNDO_DEPTH,
+): UndoStack {
+  if (now === step.stack) return before;
+  if (direction === "forward") return without(now, step.entry);
+  // The toast of an older entry ran in place, so the entry never left.
+  if (step.stack === before) return now;
+  const known = new Set(step.stack.past);
+  const at = now.past.findIndex((e) => !known.has(e));
+  const place = at < 0 ? now.past.length : at;
+  const past = [...now.past.slice(0, place), step.entry, ...now.past.slice(place)];
+  return { past: past.slice(-depth), future: now.future };
+}
+
 /** Where a runner keeps the stack, and how it says that a step runs. */
 export interface UndoHost {
   read: () => UndoStack;
   write: (stack: UndoStack) => void;
   busy: (on: boolean) => void;
+  /**
+   * A number that changes each time the host empties the history, such as at a
+   * change of the scope. A step that fails after that never comes back.
+   */
+  epoch?: () => number;
 }
 
 export interface UndoRunner {
@@ -221,8 +253,8 @@ export interface UndoRunner {
  * so a toast click and Ctrl+Z in one round trip sent two writes.
  *
  * The stack moves first, so the buttons update at once. A step that throws
- * puts the stack back, so the failed step is still the next one, and the
- * error goes to the caller.
+ * goes back to its place (`putBack`), so the failed step is still the next one
+ * when nothing else came in. The error goes to the caller.
  */
 export function createUndoRunner(host: UndoHost): UndoRunner {
   let running = false;
@@ -234,6 +266,7 @@ export function createUndoRunner(host: UndoHost): UndoRunner {
     const before = host.read();
     const step = pick(before);
     if (!step) return;
+    const epoch = host.epoch?.();
     running = true;
     host.busy(true);
     host.write(step.stack);
@@ -242,7 +275,7 @@ export function createUndoRunner(host: UndoHost): UndoRunner {
       // The stack of NOW: a new step can have come in while this one ran.
       if (step.entry.spent?.()) host.write(without(host.read(), step.entry));
     } catch (err) {
-      host.write(before);
+      if (host.epoch?.() === epoch) host.write(putBack(host.read(), before, step, direction));
       throw err;
     } finally {
       running = false;
