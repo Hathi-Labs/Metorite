@@ -219,6 +219,18 @@ export const AGENTS_LINK: AccountLink = {
 };
 
 /**
+ * "Notifications" opens `/settings/notifications`: what may reach the member,
+ * where and when (WS-59 WN-3, `proactive_reach.md` §20.4). It is a static link
+ * and NOT a pane in `PANES`. It shows only when
+ * `useNotificationSettingsEnabled` says yes for the member's organization.
+ */
+export const NOTIFICATIONS_LINK: AccountLink = {
+  href: "/settings/notifications",
+  label: "Notifications",
+  icon: "Bell",
+};
+
+/**
  * "Your usage" opens `/settings/usage`: the member's own usage counts and the
  * notice line (ORG-USAGE-3a, `launch_surface.md` §12). It is a page about the
  * member, so the account menu draws it in You, after My access. It is a
@@ -244,7 +256,7 @@ export const USAGE_LINK: AccountLink = {
  */
 export function accountLinks(
   sections: readonly NavSection[],
-  opts: { assistant?: boolean; agents?: boolean; usage?: boolean } = {},
+  opts: { assistant?: boolean; agents?: boolean; usage?: boolean; notifications?: boolean } = {},
 ): AccountLink[] {
   // No sections is an unresolved viewer (`visibleSections(null)`). A member
   // who holds nothing still gets My Profile and Appearance, which no grant
@@ -258,9 +270,10 @@ export function accountLinks(
   const at = mine.findIndex((l) => l.href === "/people/me") + 1;
   const assistant = opts.assistant === true ? [ASSISTANT_LINK] : [];
   const agents = opts.agents === true ? [AGENTS_LINK] : [];
+  const notifications = opts.notifications === true ? [NOTIFICATIONS_LINK] : [];
   // Right after My access: both tell the member about their own account.
   const usage = opts.usage === true ? [USAGE_LINK] : [];
-  return [...mine.slice(0, at), MY_ACCESS, ...usage, ...mine.slice(at), APPEARANCE_LINK, ...assistant, ...agents, ...org];
+  return [...mine.slice(0, at), MY_ACCESS, ...usage, ...mine.slice(at), APPEARANCE_LINK, ...notifications, ...assistant, ...agents, ...org];
 }
 
 /**
@@ -303,7 +316,7 @@ export interface AccountMenuGroup {
 const APP_MENU_ONLY: ReadonlySet<AccountMenuGroup["id"]> = new Set(["you", "settings", "help", "brand"]);
 
 /** The account pages that are settings, not facts about the member. */
-const SETTINGS_PAGES: ReadonlySet<string> = new Set(["/settings/appearance", "/settings/assistant", "/settings/agents"]);
+const SETTINGS_PAGES: ReadonlySet<string> = new Set(["/settings/appearance", "/settings/notifications", "/settings/assistant", "/settings/agents"]);
 
 /** NS-7: ask the first sign-in question again (§8.4 rule 3). */
 export const CHANGE_LAYOUT_ITEM: AccountMenuItem = {
@@ -376,13 +389,14 @@ export function accountMenu(
     assistant?: boolean;
     agents?: boolean;
     usage?: boolean;
+    notifications?: boolean;
     tour?: boolean;
     getStarted?: boolean;
     /** The support address of the brand (`supportMail()`). "" draws no row. */
     contact?: string;
   },
 ): AccountMenuGroup[] {
-  const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents, usage: opts.usage });
+  const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents, usage: opts.usage, notifications: opts.notifications });
   const link = (l: AccountLink): AccountMenuItem => ({ kind: "link", ...l });
   const others = opts.switcher ? opts.others : 0;
   const help = Boolean(opts.getStarted || opts.contact);
