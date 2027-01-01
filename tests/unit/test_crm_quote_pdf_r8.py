@@ -248,7 +248,7 @@ async def test_r8_each_org_prints_its_own_seller(pq, app_engine) -> None:
     for org in (pq.org_a, pq.org_b):
         quote = await _quote(pq, org, _make(pq, org, "crm_deals"),
                              _item(await _product(pq, org, "1250.50")),
-                             ship_to={**blank, "name": "Asha", "state_code": "MH"})
+                             bill_to={**blank, "name": "Asha", "state_code": "MH"})
         said[org] = _text((await _pdf(pq, _member(org), quote)).content)
     a, b = said[pq.org_a], said[pq.org_b]
     for word in ("9 Works Road", "GSTIN 29AAPFU0939F1ZR", "Place of supply", "Tax as applicable"):
@@ -343,8 +343,9 @@ async def test_r8_a_write_during_the_layout_drops_the_page(
     admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
     quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a, "100.00")))
     path, real, layout = f"/crm/quotes/{quote['id']}", pdf_render._run_child, asyncio.Event()
-    # The download opens the first session of ``quotes``, and the write opens the second one.
-    held, waits = _hold(pq, monkeypatch, *((records, 1) if act == "bin" else (quotes, 2)))
+    # The download opens the first session of ``quotes`` and the one of its number (OI-6b-3).
+    # The write opens the third one.
+    held, waits = _hold(pq, monkeypatch, *((records, 1) if act == "bin" else (quotes, 3)))
 
     async def slow(*args: Any) -> bytes:
         layout.set()
@@ -398,7 +399,7 @@ async def test_r8_a_write_that_waits_for_the_download(pq, app_engine, monkeypatc
     admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
     quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a)))
     path = f"/crm/quotes/{quote['id']}"
-    held, waits = _hold(pq, monkeypatch, quotes, 2)
+    held, waits = _hold(pq, monkeypatch, quotes, 3)
     write = {"save": ("PUT", path, _save(quote)), "delete": ("DELETE", path, None),
              "bin": ("DELETE", f"/crm/deals/{deal}", None)}[act]
     pdf, late = await _together(pq, admin, [("POST", f"{path}/pdf", _seen(quote)), write],
@@ -426,7 +427,7 @@ async def test_r8_two_first_downloads_give_one_time(pq, app_engine, monkeypatch)
     call = ("POST", f"/crm/quotes/{quote['id']}/pdf", _seen(quote))
     names, real = iter(range(9)), quotes._issue
     monkeypatch.setattr(quotes, "actor", lambda user: f"rep{next(names)}@opm1b-r8.test")
-    held, waits = _hold(pq, monkeypatch, quotes, 2)
+    held, waits = _hold(pq, monkeypatch, quotes, 3)
     times: list[Any] = []
 
     async def last(db: Any, *args: Any) -> None:
@@ -580,11 +581,18 @@ async def test_r8_each_refusal_says_what_to_do_and_sets_nothing(
         await refused(good, 409, "company_details_missing")
     _details(pq, o, {"company": "KiteACCOUNT"})
     await refused(good, 503, "company_details_unread")
+    assert "Contact support" in answers[-1] and "Try again" not in answers[-1]
+    gone = _company("Kite", "27AAPFU0939F1ZV")
+    gone["tax"].update(mode="gst", seller_gstin="29AAGCB7383J1Z4")
+    _details(pq, o, gone)
+    await refused(good, 503, "company_details_unread")
+    assert "An admin corrects it" in answers[-1] and "29AAGCB" not in answers[-1]
     _details(pq, o, _company("Kite", "27AAPFU0939F1ZV"))
     with monkeypatch.context() as broken:
         broken.setattr(document_details, "_READ_SQL",
                        "SELECT 'KiteACCOUNT' FROM no_such_table WHERE :key = ''")
         await refused(good, 503, "company_details_unread")
+        assert "Try again" in answers[-1]
     with monkeypatch.context() as off:
         off.setattr(get_settings(), "org_document_details_orgs", pq.org_b, raising=False)
         await refused(good, 409, "company_details_off")
@@ -604,14 +612,16 @@ async def test_r8_the_name_of_the_file_is_the_buyer_and_the_version(pq, app_engi
     deal = _make(pq, pq.org_a, "crm_deals", name='Deal "A"/B\r\nX-Bad: 1')
     product = await _product(pq, pq.org_a)
     for buyer, name in (
-            ("आशा ट्रेडर्स", "Quote आशा ट्रेडर्स version 1 DRAFT.pdf"),
-            ('A"b\\c/d:e', "Quote A_b_c_d e version 2 DRAFT.pdf"),
-            ("", "Quote Deal _A__B X-Bad 1 version 3 DRAFT.pdf")):
+            ("आशा ट्रेडर्स", "Quote {} आशा ट्रेडर्स version 1 DRAFT.pdf"),
+            ('A"b\\c/d:e', "Quote {} A_b_c_d e version 2 DRAFT.pdf"),
+            ("", "Quote {} Deal _A__B X-Bad 1 version 3 DRAFT.pdf")):
         quote = await _quote(pq, pq.org_a, deal, _item(product), bill_to={"name": buyer})
         r = await _pdf(pq, _member(pq.org_a), quote)
+        number = _run(pq, "SELECT number FROM crm_quote_numbers WHERE deal_id = "
+                          "CAST(:d AS uuid)", d=deal)[0][0]
         said = r.headers["content-disposition"]
         assert said.startswith("attachment; ") and "\r" not in said and "x-bad" not in r.headers
-        assert unquote(said.split("filename*=UTF-8''")[1]) == name
+        assert unquote(said.split("filename*=UTF-8''")[1]) == name.format(number)
         assert (r.headers["x-content-type-options"], r.headers["cache-control"]) == (
             "nosniff", "no-store")
 

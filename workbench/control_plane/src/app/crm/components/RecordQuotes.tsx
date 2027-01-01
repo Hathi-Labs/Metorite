@@ -37,8 +37,10 @@ import {
   REPLACED,
   rowLine,
   STATE_TONES,
+  quoteName,
   STATE_WORDS,
   sumText,
+  WITH_TAX,
   type QuoteRow,
 } from "../lib/quotes";
 import { moveFocus, openGate, type Gate } from "../lib/quotePlace";
@@ -219,7 +221,7 @@ export function RecordQuotesView({
                 onClick={() => onOpen(row.id, openGate(box.current), row.version)}
               >
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="text-xs text-foreground">Version {row.version}</span>
+                  <span className="text-xs text-foreground">{quoteName(row)}</span>
                   <Badge tone={row.issued_at || row.replaced_by ? "neutral" : STATE_TONES[row.state]} size="xs">
                     {row.replaced_by ? REPLACED : row.issued_at ? DOWNLOADED : STATE_WORDS[row.state]}
                   </Badge>
@@ -229,7 +231,10 @@ export function RecordQuotesView({
                     </Badge>
                   ) : null}
                   {row.subtotal !== null ? (
-                    <span className="ml-auto text-xs tabular-nums text-foreground">{sumText(row.subtotal, row.currency)}</span>
+                    <span className="ml-auto text-xs tabular-nums text-foreground">
+                      {sumText(row.tax?.total ?? row.subtotal, row.currency)}
+                      {row.tax?.total ? <span className="text-muted-foreground"> {WITH_TAX}</span> : null}
+                    </span>
                   ) : null}
                 </span>
                 <span className="block text-[11px] text-muted-foreground">{opening === row.id ? "Opening…" : rowLine(row)}</span>

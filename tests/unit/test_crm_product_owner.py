@@ -561,3 +561,17 @@ def test_a_price_list_names_each_bad_row_and_each_missing_column() -> None:
     assert [n for n, _ in rows] == [7]
     _, _, missing = prices.plan_prices(_table(("Name", "Price"), ("x", "1")), skus, DAY)
     assert missing == ["sku"]
+
+
+def test_the_screen_offers_the_rates_that_the_product_takes() -> None:
+    """CRX 10f-3: ``GST_RATES`` of ``prices.ts`` and of ``crm_objects.py`` are one list."""
+    import re
+    from pathlib import Path
+
+    from acb_common.app_manifests import crm_objects
+
+    source = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src" / "app"
+              / "crm" / "lib" / "prices.ts").read_text(encoding="utf-8")
+    found = re.search(r"GST_RATES = \[([^\]]+)\]", source)
+    assert found is not None
+    assert tuple(re.findall(r'"([^"]+)"', found.group(1))) == crm_objects.GST_RATES

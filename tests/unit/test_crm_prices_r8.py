@@ -430,6 +430,55 @@ async def test_r8_the_chat_tools_send_the_routes_of_the_screen(
     assert "Added" not in blocked and _prices(ns, ns.org_a) == before
 
 
+async def test_r8_the_chat_sets_the_gst_rate_with_the_route_of_the_screen(
+        ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    """Company B changes no product of company A, and a product that somebody changed
+    while the card waits stays as it is. Mutation: the tool reads the product again just
+    before the write -> the value of somebody else is lost -> red."""
+    from acb_skills import ask_tools
+
+    from tests.unit._crm_agent_fakes import approve, load_agent_module
+    from tests.unit.test_crm_answer_first_r8 import _through_the_crm
+
+    agent = load_agent_module("crm_assistant_product_tax_r8")
+    monkeypatch.setattr(get_settings(), "crm_quotes_orgs", "*", raising=False)
+    member, other = _member(ns.org_a), _member(ns.org_b)
+
+    async def tool(fn: Any, who: Any = member) -> Any:
+        monkeypatch.setattr(agent, "_current_user_email", lambda: who.email)
+        monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "t7538-test-internal-token-0123456789")
+        return await _through_the_crm(ns, who, monkeypatch, fn)
+
+    def stored() -> dict[str, Any]:
+        [(data,)] = _rows(ns, "SELECT data::text FROM studio_records "
+                              "WHERE id = CAST(:i AS uuid)", i=product)
+        return json.loads(data)
+
+    cards = approve(monkeypatch)
+    product = await _product(ns, ns.org_a)
+    sku = f"PRN-{TAG}"
+    out = await tool(lambda: agent.crm_set_product_tax(sku, "5", "8485"))
+    assert out.startswith("Changed") and len(cards) == 1, out
+    assert stored()["gst_rate"] == "5" and stored()["hsn_sac"]["code"] == "8485"
+    listed = await tool(lambda: agent.crm_list_products(sku))
+    assert "GST «5»%, HSN/SAC «8485»" in listed
+    before = stored()
+    assert "No product has this id" in await tool(lambda: agent.crm_set_product_tax(product, "12"), other)
+    assert "No product has" in await tool(lambda: agent.crm_set_product_tax(sku, "12"), other)
+    assert stored() == before and len(cards) == 1
+
+    async def late(**_kw: Any) -> bool:
+        with ns.admin_engine.begin() as c:
+            c.execute(text("UPDATE studio_records SET updated_at = now() + interval '1 second', "
+                           "data = jsonb_set(data, '{gst_rate}', '\"28\"') "
+                           "WHERE id = CAST(:i AS uuid)"), {"i": product})
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", late)
+    out = await tool(lambda: agent.crm_set_product_tax(product, "12"))
+    assert "Somebody changed this product" in out and stored()["gst_rate"] == "28"
+
+
 # ── 5. The Excel price list ─────────────────────────────────────────────────
 
 

@@ -190,6 +190,8 @@ EXPECTED_OPEN_WORLD = frozenset({
     "crm_add_price", "crm_change_price",
     # crm-assistant, CRX 10g-4 (task 7297): so does the make of a draft quote.
     "crm_make_quote",
+    # CRX 10g-7 (task 7538): no owner decision keeps the GST rate of a product.
+    "crm_set_product_tax",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
     # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of

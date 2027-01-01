@@ -536,6 +536,8 @@ const WRITE: readonly string[] = [
   "crm_change_price",
   // CRX 10g-4 (task 7297): a draft quote of a deal.
   "crm_make_quote",
+  // CRX 10g-7 (task 7538): the GST rate and the code of a product.
+  "crm_set_product_tax",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
