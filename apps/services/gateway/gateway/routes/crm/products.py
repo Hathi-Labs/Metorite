@@ -64,7 +64,6 @@ from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError, RecordError
 from acb_common.studio_rules import ConstraintViolation, RuleViolation
 from fastapi import Depends, HTTPException, Query, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from gateway.routes.crm import flags
 from gateway.routes.crm.core import (
@@ -76,6 +75,7 @@ from gateway.routes.crm.core import (
 )
 from gateway.studio import objects_store, packages_store
 from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic_core import to_jsonable_python
 
 _log = get_logger("gateway.crm.products")
 
@@ -333,7 +333,7 @@ async def change_product_tax(
                     db, obj.id, rid, package_id=pid, viewer=viewer)
                 if now is None:
                     raise missing from None
-                raise HTTPException(status_code=409, detail=jsonable_encoder({
+                raise HTTPException(status_code=409, detail=to_jsonable_python({
                     "code": "product_changed", "message": CHANGED_TEXT,
                     "product": product_out(now)})) from None
             if found is None:
