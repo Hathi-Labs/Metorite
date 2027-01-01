@@ -46,20 +46,28 @@ describe("/api/settings/document-details", () => {
     expect(body.detail.code).toBe("gateway_unreachable");
   });
 
-  it.each([200, 412, 422])("sends the body and If-Match, and relays a PUT %i", async (status) => {
+  it.each([200, 409, 412, 422])("sends the body, If-Match and the organization of the form, and relays a PUT %i", async (status) => {
     proxy.mockResolvedValue(new Response(JSON.stringify({ x: 1 }), { status }));
     const { PUT } = await import("./route");
-    const res = await PUT(put('{"company":{}}', { "If-Match": "2026-12-01T00:00:00+00:00", "X-Org": "evil" }));
+    const res = await PUT(put('{"company":{}}', {
+      "If-Match": "2026-12-01T00:00:00+00:00",
+      "X-Expected-Organization": "org-a",
+      "X-Org": "evil",
+    }));
     expect(res.status).toBe(status);
     expect(await res.json()).toEqual({ x: 1 });
     const [path, init] = proxy.mock.calls[0];
     expect(path).toBe("/settings/document-details");
     expect(init.method).toBe("PUT");
     expect(init.body).toBe('{"company":{}}');
-    expect(init.headers).toEqual({ "If-Match": "2026-12-01T00:00:00+00:00" });
+    expect(init.headers).toEqual({
+      "If-Match": "2026-12-01T00:00:00+00:00",
+      "X-Expected-Organization": "org-a",
+    });
   });
 
-  it("sends no If-Match when the page read no saved details", async () => {
+  // Mutation: fill the organization from the session when the page sends none -> red.
+  it("adds no header that the page did not send", async () => {
     proxy.mockResolvedValue(new Response("{}", { status: 200 }));
     const { PUT } = await import("./route");
     await PUT(put("{}"));

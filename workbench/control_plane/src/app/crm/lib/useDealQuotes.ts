@@ -17,8 +17,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
-import { onAccountAsk, onAccountStay } from "@/lib/accountLeave";
-import { mayLeave, useLeaveGuard } from "@/lib/studio/useLeaveGuard";
+import { accountHasLeft } from "@/lib/accountLeave";
+import { takeBackLeave } from "@/lib/accountQuestion";
+import { useLeaveGuard } from "@/lib/studio/useLeaveGuard";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { holdQuote, releaseQuote } from "./quoteGuard";
@@ -56,26 +57,22 @@ export function useDealQuotes(recordId: string, on: boolean): DealQuotes | null 
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const dirty = isDirty(state);
 
-  /** The member said yes to a change of account, so the page that then goes away asks nothing. */
-  const skip = useRef(false);
-  useLeaveGuard(dirty, skip);
-  // The act can fail, and the page then stays. The next change of the form brings the question back.
+  // It asks for a change of account too, through the one dialog (`lib/accountQuestion.ts`). After
+  // "Leave" the browser asks nothing for `LEAVE_MS`, or until the page is gone once the account left.
+  const neverSkip = useRef(false);
+  useLeaveGuard(dirty, neverSkip);
+  // What the member types after a "Leave" is new, so the question comes back before that time ends,
+  // but not once the account left. The answer of a save changes `saved` too, and it brings nothing back.
+  const before = useRef(state);
   useEffect(() => {
-    skip.current = false;
-  }, [state]);
+    const was = before.current;
+    before.current = state;
+    if (dirty && state.draft !== was.draft && state.saved === was.saved && !accountHasLeft()) takeBackLeave();
+  }, [state, dirty]);
   useEffect(() => {
     if (!dirty || !dealId) return;
     holdQuote(dealId);
-    const stopAsk = onAccountAsk(() => (skip.current = mayLeave(true)));
-    // The act failed and the page stays, so the next way out asks again.
-    const stopStay = onAccountStay(() => {
-      skip.current = false;
-    });
-    return () => {
-      releaseQuote(dealId);
-      stopAsk();
-      stopStay();
-    };
+    return () => releaseQuote(dealId);
   }, [dirty, dealId]);
 
   if (!dealId) return null;

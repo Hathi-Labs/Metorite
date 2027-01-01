@@ -146,6 +146,8 @@ function OrgLinkGateInner({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (kind !== "switch" || slot === null || param === null) return;
+    // No question about unsaved text (`lib/accountQuestion.ts`): the cover and the
+    // notice draw in place of the page, so no form is on it.
     // One POST per link, also under React's double effect in development.
     if (started.current === param) return;
     started.current = param;

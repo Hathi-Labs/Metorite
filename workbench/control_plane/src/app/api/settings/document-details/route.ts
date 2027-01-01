@@ -4,10 +4,13 @@
  *
  * Spec: `project-docs/specs/organization_identity.md` §4a (OI-6a, task 7092).
  *
- * The gateway decides everything: the flag (404), the right (403), each field
- * (422), the version (412) and a fault (503). This route relays the status and
+ * The gateway decides everything: the flag (404), the right (403), the organization
+ * of the form (409), each field (422), the version (412) and a fault (503). This route relays the status and
  * the body as they are. ⚠️ Do not add a default for a failed GET, as the
  * branding route has: an empty form that an admin saves wipes the details.
+ *
+ * `X-Expected-Organization` is what the PAGE says about its form. ⚠️ The relay never
+ * fills it: a save that names no organization is refused by the gateway.
  *
  * The body and the answer hold a bank account. So nothing here logs them, and
  * the answer carries `no-store`.
@@ -24,6 +27,9 @@ const GATEWAY_PATH = "/settings/document-details";
 
 /** The cap of the gateway (`routes/document_details.py`, `MAX_BODY_BYTES`). */
 const MAX_BODY_BYTES = 128 * 1024;
+
+/** The headers of a save that the gateway reads. */
+const PASSED = ["If-Match", "X-Expected-Organization"];
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -54,11 +60,15 @@ export async function PUT(req: NextRequest): Promise<Response> {
   if (body === null) {
     return refuse(413, "body_too_large", "The details are too long. Make the texts shorter, then save again.");
   }
-  const token = req.headers.get("if-match");
+  const headers: Record<string, string> = {};
+  for (const name of PASSED) {
+    const value = req.headers.get(name);
+    if (value) headers[name] = value;
+  }
   return relay({
     method: "PUT",
     body,
-    headers: token ? { "If-Match": token } : {},
+    headers,
     signal: AbortSignal.timeout(20_000),
   });
 }

@@ -18,9 +18,11 @@ import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
  * ⚠️ **While a switching cover is up, nothing dismisses** (review of
  * 2026-10-12). The cover (`SwitchingCover`, `data-switching-cover`) may be a
  * child of the menu, and a menu that closed on Escape took the cover with it,
- * mid-switch. So a key or a press during a cover leaves every menu open.
+ * mid-switch. So a key or a press during a cover leaves every menu open. The
+ * question before a switch (`AccountLeaveQuestion`) counts as a cover too, so "Stay"
+ * brings the member back to the open menu.
  */
-export const COVER_SELECTOR = "[data-switching-cover]";
+export const COVER_SELECTOR = "[data-switching-cover], [data-leave-question]";
 
 function coverUp(): boolean {
   return typeof document !== "undefined" && document.querySelector(COVER_SELECTOR) !== null;

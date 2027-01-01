@@ -48,7 +48,8 @@ vi.mock("./RecordPlaceMap", () => ({ default: () => null }));
 const files = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: (_: Blob, name: string) => files.push(name) }));
 import { UndoProvider } from "@/components/UndoProvider";
-import { leaveAccount, mayLeaveAccount, onAccountAsk, resetAccountLeft, stayInAccount } from "@/lib/accountLeave";
+import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
+import { answerLeave, askToLeave, mountQuestion, onUnsaved, questionOpen, takeBackLeave } from "@/lib/accountQuestion";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
 import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
@@ -190,6 +191,14 @@ async function openQuote(q = quote(), what?: typeof FlagHost) {
   await settle();
   sent = [];
 }
+/** A button that ends the account asks. The dialog gets the same answer as `confirm`. True when the act may run. */
+async function accountGoes(): Promise<boolean> {
+  const asked = askToLeave();
+  if (questionOpen()) answerLeave(confirm());
+  return asked;
+}
+/** The dialog of the shell is on the page. */
+let offQuestion = () => {};
 /** The card closes, and the member opens a quote of the deal *of* in a new one. */
 async function reopen(of: string) {
   await act(async () => root!.unmount());
@@ -216,6 +225,7 @@ beforeEach(() => {
   held = null;
   confirm = vi.fn(() => answer);
   (window as unknown as { confirm: unknown }).confirm = confirm;
+  offQuestion = mountQuestion();
   const Watch = class { observe() {} disconnect() {} };
   vi.stubGlobal("ResizeObserver", Watch);
   vi.stubGlobal("MutationObserver", Watch);
@@ -249,6 +259,8 @@ afterEach(async () => {
   await step(() => { while (miniDocument.body.firstChild) miniDocument.body.removeChild(miniDocument.body.firstChild); });
   await step(releaseQuote);
   await step(resetAccountLeft);
+  await step(() => offQuestion());
+  await step(takeBackLeave);
   await step(() => invalidate("crm:"));
   await step(() => vi.unstubAllGlobals());
   await step(() => vi.restoreAllMocks());
@@ -677,16 +689,16 @@ it("takes no more lines at the cap", async () => {
 
 it("asks before the record closes, a reload and a change of account, and not without a change", async () => {
   await openQuote();
-  expect([mayLeaveQuote("/crm"), reloadAsks(), mayLeaveAccount()]).toEqual([true, false, true]);
+  expect([mayLeaveQuote("/crm"), reloadAsks(), await accountGoes()]).toEqual([true, false, true]);
   expect(confirm).not.toHaveBeenCalled();
   await type("Quantity of Kite printer, in NOS", "4");
   answer = false;
-  expect([mayLeaveQuote("/crm?tab=deals"), mayLeaveAccount(), reloadAsks()]).toEqual([false, false, true]);
+  expect([mayLeaveQuote("/crm?tab=deals"), await accountGoes(), reloadAsks()]).toEqual([false, false, true]);
   await press("All quotes");
   expect(text()).toContain("Quote, version 1");
   // A yes to the change of account asks no second time at the reload.
   answer = true;
-  expect(mayLeaveAccount()).toBe(true);
+  expect(await accountGoes()).toBe(true);
   expect(reloadAsks()).toBe(false);
   // The act failed and the page stayed: the next change brings the question back.
   await type("Quantity of Kite printer, in NOS", "5");
@@ -723,7 +735,7 @@ it.each<[string, Reply]>([
   await readModeAgain();
   expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
   answer = false;
-  expect([mayLeaveQuote("/crm"), mayLeaveAccount(), reloadAsks()]).toEqual([false, false, true]);
+  expect([mayLeaveQuote("/crm"), await accountGoes(), reloadAsks()]).toEqual([false, false, true]);
   script.push({ status: 200, body: quote({ lines: [{ ...LINE, qty: "4" }, NOTE] }) });
   await press("Save quote");
   expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
@@ -759,13 +771,21 @@ it("moves the focus once on the way back, and never on another deal", async () =
 it("asks again after a change of account that failed, with no other edit", async () => {
   await openQuote();
   await type("Quantity of Kite printer, in NOS", "4");
-  expect([mayLeaveAccount(), reloadAsks()]).toEqual([true, false]);
-  await act(async () => stayInAccount());
+  expect([await accountGoes(), reloadAsks()]).toEqual([true, false]);
+  await act(async () => takeBackLeave());
   expect(reloadAsks()).toBe(true);
-  // Another form says no after this one said yes: the act does not run, so this one asks again.
-  const stop = onAccountAsk(() => false);
-  expect([mayLeaveAccount(), reloadAsks()]).toEqual([false, true]);
+  // Another form holds text too, and the one answer is no: the act does not run, so this one asks again.
+  const stop = onUnsaved(() => true);
+  answer = false;
+  expect([await accountGoes(), reloadAsks()]).toEqual([false, true]);
+  // The quote holds nothing now. The other form alone brings the question, and a no keeps the page.
+  await type("Quantity of Kite printer, in NOS", "3");
+  confirm.mockClear();
+  expect([await accountGoes(), reloadAsks()]).toEqual([false, false]);
+  expect(confirm).toHaveBeenCalledTimes(1);
   stop();
+  expect(await accountGoes()).toBe(true);
+  expect(confirm).toHaveBeenCalledTimes(1);
 });
 
 it("writes nothing on the next deal after another tab changed the account", async () => {
@@ -807,9 +827,9 @@ it("each act that ends the account asks first", () => {
   const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
   const acts = [...src.matchAll(/^.*\b(?:signOutAll|addAccount)\(\).*$/gm)].map((m) => m[0]).filter((l) => !/^\s*(?:\/\/|\*)/.test(l));
   // `signOut` asks at its start, so its own call has the ask above it.
-  expect(acts.filter((l) => !l.includes("if (mayLeaveAccount())")).map((l) => l.trim())).toEqual(["if (others.length === 0) await signOutAll();"]);
-  expect(src).toMatch(/const signOut = async \(\) => \{\s*if \(!mayLeaveAccount\(\)\) return;/);
-  expect(src).toMatch(/const pick = async [^]{0,200}if \(!mayLeaveAccount\(\)\) return;/);
+  expect(acts.filter((l) => !l.includes("void leaveFirst(() => ")).map((l) => l.trim())).toEqual(["if (others.length === 0) await signOutAll();"]);
+  expect(src).toMatch(/const signOut = async \(\) => \{\s*if \(!\(await askToLeave\(\)\)\) return;/);
+  expect(src).toMatch(/const pick = async [^]{0,200}if \(!asked && !\(await askToLeave\(\)\)\) return;/);
 });
 
 });
@@ -1151,14 +1171,14 @@ it("each caller of a sign-out or an account change asks first, or has no app pag
   // The old foot of the sidebar: the question comes before the device is forgotten.
   const foot = readFileSync(join(src, "components/Sidebar.tsx"), "utf-8");
   expect([...foot.matchAll(/\bsignOut\(/g)]).toHaveLength(1);
-  expect(foot).toMatch(/if \(!mayLeaveAccount\(\)\) return;\s*clearOutbox\(\);[^\n]*\s*void forgetThisDevice\(\)\.then\(\(\) => signOut\(\{ callbackUrl: "\/signin" \}\)\)\.catch\(stayInAccount\);/);
+  expect(foot).toMatch(/void leaveFirst\(\(\) => \{\s*clearOutbox\(\);[^\n]*\s*return forgetThisDevice\(\)\.then\(\(\) => signOut\(\{ callbackUrl: "\/signin" \}\)\);\s*\}\);/);
 });
 
 it("each account act that fails brings the question back", () => {
   const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
-  expect(src).toContain("void addAccount().then((ok) => ok || stayInAccount(), stayInAccount)");
-  expect(src).toMatch(/if \(failed\.gone\) onChanged\(\);\s*stayInAccount\(\);/);
-  expect(src).toMatch(/\} catch \{\s*stayInAccount\(\);\s*setLeaving\(false\);/);
+  expect(src).toContain("void leaveFirst(() => addAccount())");
+  expect(src).toMatch(/if \(failed\.gone\) onChanged\(\);\s*takeBackLeave\(\);/);
+  expect(src).toMatch(/\} catch \{\s*takeBackLeave\(\);\s*setLeaving\(false\);/);
 });
 
 it("the page asks before it changes the list behind the card", () => {

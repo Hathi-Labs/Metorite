@@ -2982,9 +2982,10 @@ the account-switch change of round 1. This round fixed both:
   each read went out under the new cookie. It also closed open panes, for
   every member and with the flag off. That call is gone.
 - **One narrow signal takes its place.** `src/lib/accountLeave.ts` holds
-  `onAccountLeave` and `leaveAccount`. The 4 exits call `leaveAccount` just
+  `onAccountLeave` and `leaveAccount`. The 4 exits call `leaveAccount`
   before they navigate: `switchTo`, both exits of `signOutThis`, and the tab
-  that hears another account. The signal touches no cache, wakes no reader
+  that hears another account. The first 3 call it as soon as the cookie names
+  the next account (task 7249). The signal touches no cache, wakes no reader
   and closes no pane. A listener that throws never blocks the navigation.
 - **The state queue seals itself on the signal.** It drops its items, takes
   no new item, and sends nothing on `pagehide` or at the unmount until the

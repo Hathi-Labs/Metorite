@@ -6,7 +6,7 @@
  *
  * Owning spec: `project-docs/specs/organization_identity.md` §4a.
  *
- * It draws the store of `lib/documentDetails.ts`, whose six rules apply here.
+ * It draws the store of `lib/documentDetails.ts`, whose seven rules apply here.
  * The page holds the store (`useDocumentDetails`), so a look at another tab
  * keeps what the admin typed, and why a save did not land. The gateway checks
  * each field, and each message draws beside its own field.
@@ -66,28 +66,34 @@ export const MOVED_ON = "Nothing was put back, because the form changed after th
 export const NOT_AGAIN = "Nothing was dropped again, because the form changed after that.";
 export const TYPED_ON = "Nothing was discarded, because you changed the form in the meantime.";
 
+/** The offers of the tab that is on the screen now, by toast key. Null while no such tab is. */
+let onScreen: Set<string> | null = null;
+
 /**
  * One offer of Undo for each act that dropped text. The toast and Ctrl+Z run the
  * same entry of the one undo stack. An offer goes away with the tab, because
- * Undo never changes a form that the admin cannot see (`UndoProvider`, SCOPE).
+ * Undo never changes a form that the admin cannot see (`UndoProvider`, SCOPE). So an
+ * act that ends while the tab is away makes no offer. When the admin is back on the
+ * tab, it does (task 7249).
  */
 function useOfferUndo(): (name: string, title: string, label: string, step: Step) => void {
   const { record, undoEntry, setScope } = useUndo();
   const toast = useToast();
-  const offered = useRef(new Set<string>());
   useEffect(() => {
-    const keys = offered.current;
+    const keys = new Set<string>();
+    onScreen = keys;
     setScope("organization:company-details");
     return () => {
+      if (onScreen === keys) onScreen = null;
       setScope("organization");
       for (const key of keys) toast.dismiss(key);
-      keys.clear();
     };
   }, [setScope, toast]);
   return useCallback(
     (name, title, label, step) => {
+      if (onScreen === null) return;
       const key = `company-details:${name}`;
-      offered.current.add(key);
+      onScreen.add(key);
       const run = (go: () => boolean, late: string) => () => {
         if (go()) toast.dismiss(key);
         else toast.show({ key, variant: "error", title: late });

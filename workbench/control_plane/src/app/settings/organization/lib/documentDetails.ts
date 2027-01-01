@@ -30,9 +30,17 @@
  *    typing or puts old text on a newer save.
  * 6. **A save with no clear answer may have landed** (`unsure`). Until the page
  *    knows, the form counts as not saved, and a discard reads the details again.
+ * 7. **The form stays in the organization of the read that filled it** (task 7249).
+ *    A save names that organization, and the gateway refuses it when the session is
+ *    in another one. The first read must be of the organization that the page shows. An
+ *    answer of another organization never draws and never changes that name. After the
+ *    page left its account, the store sends nothing. The typed text stays each time, and
+ *    the store never tries again by itself.
  *
  * Fence: `documentDetails.test.ts`.
  */
+
+import { accountHasLeft } from "@/lib/accountLeave";
 
 export interface Premises {
   name: string;
@@ -155,9 +163,10 @@ export interface DetailsState {
   /**
    * Why the last save did not land, until the admin acts on it. `blocked` is a
    * refusal that the same save would get again, so it offers no Try again.
-   * `unread` is a discard that could not read what is saved.
+   * `unread` is a discard that could not read what is saved. `account` means that the
+   * browser is in another account now, so nothing of this form can go out.
    */
-  refusal: "invalid" | "conflict" | "fault" | "blocked" | "unread" | null;
+  refusal: "invalid" | "conflict" | "fault" | "blocked" | "unread" | "account" | null;
   /** The words of the refusal, or "". */
   refusalText: string;
   /** It goes up at each 422, so the form moves the focus to the first bad field. */
@@ -197,6 +206,12 @@ export const NO_RIGHT = `${NOT_SAVED} ${GATES[403].words}`;
 export const FORM_CLOSED = `${NOT_SAVED} ${GATES[404].words}`;
 export const DISCARD_UNREAD =
   `${NOT_DISCARDED} Your last save may have landed, and we cannot read what is saved now. Try again in a few seconds.`;
+const OTHER_ACCOUNT =
+  "The account changed in this browser, so this page cannot save. What you typed is still here. Copy it, then load the page again.";
+export const ACCOUNT_CHANGED = `${NOT_SAVED} ${OTHER_ACCOUNT}`;
+export const DISCARD_ACCOUNT_CHANGED = `${NOT_DISCARDED} ${OTHER_ACCOUNT}`;
+/** The organization of the form, for the gateway to compare (`routes/document_details.py`). */
+export const EXPECTED_ORG = "X-Expected-Organization";
 export const FIX_FIELDS = "Not saved. Correct the marked fields, then save again.";
 export const CHANGED_BY_OTHER = "Not saved. Someone else changed these details.";
 export const NOT_A_NUMBER = "Enter a whole number of days, such as 30.";
@@ -225,6 +240,12 @@ export function readSaved(body: unknown): Saved | null {
     updatedAt: typeof body.updated_at === "string" ? body.updated_at : null,
     updatedBy: typeof body.updated_by === "string" ? body.updated_by : null,
   };
+}
+
+/** The organization that an answer belongs to, or null when it names none. */
+export function readOrg(body: unknown): string | null {
+  const id = isRecord(body) ? body.organization_id : null;
+  return typeof id === "string" && id !== "" ? id : null;
 }
 
 export function readChoices(body: unknown): Choices | null {
@@ -429,10 +450,15 @@ export interface DetailsStore {
 
 /** The form, apart from React, so a test drives it with an injected fetch. */
 export function createDetailsStore(
+  /** The organization that the page shows, or null while the page does not know it. */
+  page: () => string | null,
   // Resolved at each call, so a fetch that a test stubs on the global still reaches it.
   fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
+  left: () => boolean = accountHasLeft,
 ): DetailsStore {
   let state = FIRST_STATE;
+  /** The organization of the read that filled the form. Nothing changes it after that. */
+  let org: string | null = null;
   /**
    * The form that is on the screen, by number. A load, a discard and "their
    * version" each put a new one there. A row goes back only into its own form.
@@ -486,14 +512,22 @@ export function createDetailsStore(
     return { undo: go(after, before), redo: go(before, after) };
   };
 
-  /** One read, or null when no answer came. One runs at a time: see `reading`. */
+  /**
+   * One read, or null when no answer came. One runs at a time: see `reading`.
+   * "other" means that the answer is not for the account of this form.
+   */
   const read = async () => {
+    if (left()) return "other" as const;
     set({ reading: true });
     try {
       const res = await fetch("/api/settings/document-details", { cache: "no-store" });
       const body = await res.json().catch(() => null);
-      const saved = res.status === 200 ? readSaved(body) : null;
-      return { status: res.status, body, saved, choices: res.status === 200 ? readChoices(body) : null };
+      const from = res.status === 200 ? readOrg(body) : null;
+      // The account can change while the read runs.
+      if (left() || (from !== null && from !== (org ?? page()))) return "other" as const;
+      // An answer that names no organization cannot fill a form that must name one.
+      const saved = from !== null ? readSaved(body) : null;
+      return { status: res.status, body, from, saved, choices: res.status === 200 ? readChoices(body) : null };
     } catch {
       return null;
     } finally {
@@ -510,8 +544,14 @@ export function createDetailsStore(
       if (state.phase === "checking") set({ phase: "hidden" });
       return;
     }
-    const { status, body, saved, choices } = got;
+    if (got === "other") {
+      if (state.saved === null) set({ ...FIRST_STATE, phase: "hidden" });
+      else refuse("account", ACCOUNT_CHANGED);
+      return;
+    }
+    const { status, body, from, saved, choices } = got;
     if (saved && choices) {
+      org = from;
       newForm();
       unanswered = [];
       set({ ...FIRST_STATE, phase: "ready", choices, saved, draft: toDraft(saved.doc, choices.states) });
@@ -549,6 +589,7 @@ export function createDetailsStore(
       return { step: replace({ ...clean, draft: toDraft(saved.doc, states) }), reread: false };
     }
     const got = await read();
+    if (got === "other") throw refuse("account", DISCARD_ACCOUNT_CHANGED);
     const current = got?.saved;
     if (!current) {
       const gate = got && GATES[got.status];
@@ -595,11 +636,17 @@ export function createDetailsStore(
 
     let base = saved;
     for (;;) {
+      // In the loop, because the account can change between two sends of one save.
+      if (left()) throw refuse("account", ACCOUNT_CHANGED);
       let res: Response;
       try {
         res = await fetch("/api/settings/document-details", {
           method: "PUT",
-          headers: { "Content-Type": "application/json", ...(base.updatedAt ? { "If-Match": base.updatedAt } : {}) },
+          headers: {
+            "Content-Type": "application/json",
+            ...(org ? { [EXPECTED_ORG]: org } : {}),
+            ...(base.updatedAt ? { "If-Match": base.updatedAt } : {}),
+          },
           body: JSON.stringify(doc),
         });
       } catch {
@@ -624,6 +671,7 @@ export function createDetailsStore(
         unanswered = [];
         throw refuse("conflict", CHANGED_BY_OTHER, { ...question(current, base), unsure: false });
       }
+      if (res.status === 409 && codeOf(body) === "other_organization") throw refuse("account", ACCOUNT_CHANGED);
       if (res.status === 422) {
         const errors = errorsOf(body, draft.premises);
         if (Object.keys(errors).length > 0) {
