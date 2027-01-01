@@ -2,7 +2,7 @@
 
 **Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is merged
 (PR 5401, `655e992724`). It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`.
-OI-6b is not built. The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
+Of OI-6b, two slices are built, dark (§4a). The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
 
 > **This spec was written AFTER OI-1 was built, which is backwards and is
 > recorded as such.** The owner asked for the logo upload mid-session; it was
