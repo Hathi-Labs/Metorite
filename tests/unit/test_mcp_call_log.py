@@ -177,19 +177,19 @@ async def test_the_close_of_the_tools_ends_an_open_call_and_not_its_own_task(mon
     release = asyncio.Event()
 
     async def _stubborn() -> str:
-        with _maf_mcp._open_call(tool):
+        with _maf_mcp._open_call(tool, {}):
             while not release.is_set():
                 with contextlib.suppress(asyncio.CancelledError):
                     await release.wait()
             return "ended"
 
     async def _closes_from_a_call() -> str:
-        with _maf_mcp._open_call(tool), _maf_mcp._open_call(None):
+        with _maf_mcp._open_call(tool, {}), _maf_mcp._open_call(None, {}):
             await _maf_mcp._stop_open_calls([tool])
             return "not cancelled"
 
     async def _other() -> str:
-        with _maf_mcp._open_call(other):
+        with _maf_mcp._open_call(other, {}):
             await asyncio.sleep(0.2)
             return "untouched"
 
@@ -200,7 +200,71 @@ async def test_the_close_of_the_tools_ends_an_open_call_and_not_its_own_task(mon
     release.set()
     assert await asyncio.wait_for(stubborn, timeout=2) == "ended"
     assert await untouched == "untouched"
-    assert tool.__dict__[_maf_mcp._OPEN_CALLS_KEY] == set()
+    assert tool.__dict__[_maf_mcp._OPEN_CALLS_KEY] == {}
+
+
+@pytest.mark.parametrize("stop_too", [False, True], ids=["close_only", "close_and_a_stop"])
+async def test_the_close_ends_the_call_and_lets_its_sibling_finish(stop_too: bool) -> None:
+    """Task 7411, review round 2: MAF runs the tools of one step in a ``gather``, and
+    a call that raises cancels its siblings. So the close alone must not raise. A
+    real cancel of the same task still goes up."""
+    fn = _function()
+    gate = _gate(fn, {"readOnlyHint": True})
+    [server] = gate.tools
+    ctx, hangs, steps = _ctx(fn), _Hangs(), []
+
+    async def _sibling() -> None:
+        for step in ("one", "two"):
+            await asyncio.sleep(0.05)
+            steps.append(step)
+
+    with structlog.testing.capture_logs() as logs:
+        call = asyncio.create_task(gate.process(ctx, hangs))
+        batch = asyncio.gather(call, _sibling())
+        await asyncio.wait_for(hangs.started.wait(), timeout=5)
+        if stop_too:
+            call.cancel()
+        await _maf_mcp._stop_open_calls([server])
+        if stop_too:
+            with pytest.raises(asyncio.CancelledError):
+                await batch
+        else:
+            await asyncio.wait_for(batch, timeout=5)
+            assert steps == ["one", "two"] and call.cancelling() == 0
+            assert ctx.result == _maf_mcp.STOPPED_TEXT
+    assert [c["outcome"] for c in _calls(logs)] == ["stopped"]
+
+
+async def test_a_second_cancel_in_the_wait_still_closes_each_session(monkeypatch) -> None:
+    """Task 7411, review round 2: a second Stop reaches the run while it waits for an
+    open call. The session close must still go out, and the cancel must go up."""
+    monkeypatch.setattr(_maf_mcp, "STOP_WAIT_S", 5)
+    closed: list[str] = []
+    release, entered = asyncio.Event(), asyncio.Event()
+
+    async def _close() -> None:
+        closed.append("tool")
+
+    tool = SimpleNamespace(close=_close)
+
+    async def _slow_to_end() -> None:
+        with _maf_mcp._open_call(tool, {}):
+            entered.set()
+            while not release.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await release.wait()
+
+    call = asyncio.create_task(_slow_to_end())
+    await entered.wait()
+    closing = asyncio.create_task(_maf_mcp.close_mcp_tools([(tool, None)]))
+    while not call.cancelling():
+        await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(closing, timeout=3)
+    assert closed == ["tool"]
+    release.set()
+    await call
 
 
 async def test_a_stop_before_the_answer_to_the_card_logs_no_line() -> None:

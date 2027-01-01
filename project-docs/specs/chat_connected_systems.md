@@ -343,7 +343,8 @@ path: the read-only pass, the card, and a refusal.
   call (CSY-8). It never says that the server answers (CSY-12), and the
   connector counts leave it out. A cancel that comes from inside the server logs
   `error`. The end of a run cancels each open call of a server before it closes
-  the session (`_maf_mcp._stop_open_calls`). A call of `kind=api` has no session,
+  the session (`_maf_mcp._stop_open_calls`). The other tools of the same step go
+  on. A call of `kind=api` has no session,
   so a Stop of a streamed chat does not cancel it directly. When nothing else
   cancels it, it ends by itself and logs its true outcome. Fences:
   `tests/unit/test_mcp_call_log.py` and `tests/unit/test_maf_mcp_confirm.py`.

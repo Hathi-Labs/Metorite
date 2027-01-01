@@ -804,12 +804,13 @@ async def _close_one(tool: Any, client: Any, *, client_first: bool = False) -> N
     await _aclose_client(client)
 
 
-#: The name on a tool that holds the tasks of its calls that run now (task 7411).
+#: The name on a tool that holds its calls that run now (task 7411): the task of
+#: each call, and its ``rec``.
 _OPEN_CALLS_KEY = "_t7411_open_calls"
 
 
 @contextlib.contextmanager
-def _open_call(owner: Any) -> Iterator[None]:
+def _open_call(owner: Any, rec: dict[str, Any]) -> Iterator[None]:
     """Keep the task of this remote call on *owner* while the call runs, so
     :func:`_stop_open_calls` finds it. An owner with no ``__dict__``, such as
     the None of an API connection, keeps nothing."""
@@ -818,12 +819,12 @@ def _open_call(owner: Any) -> Iterator[None]:
     if task is None or facts is None:
         yield
         return
-    calls: set[asyncio.Task[Any]] = facts.setdefault(_OPEN_CALLS_KEY, set())
-    calls.add(task)
+    calls: dict[asyncio.Task[Any], dict[str, Any]] = facts.setdefault(_OPEN_CALLS_KEY, {})
+    calls[task] = rec
     try:
         yield
     finally:
-        calls.discard(task)
+        calls.pop(task, None)
 
 
 async def _stop_open_calls(tools: Iterable[Any]) -> None:
@@ -835,15 +836,22 @@ async def _stop_open_calls(tools: Iterable[Any]) -> None:
     for its 30 s limit and logged ``error``. The session closes now, so no
     answer can come. The cancel gives the line ``stopped`` at once.
 
+    ``rec["closed"]`` tells the gate that this cancel is ours. The gate then
+    answers with :data:`STOPPED_TEXT` and does not raise, because MAF cancels
+    every other tool of the same step when one call raises. A write of another
+    tool could then stop half-way.
+
     The task that closes the tools is never cancelled. The wait is short: a call
     that does not end in :data:`STOP_WAIT_S` is left alone."""
     current = asyncio.current_task()
-    calls = {task for tool in tools
-             for task in (getattr(tool, "__dict__", None) or {}).get(_OPEN_CALLS_KEY, ())
+    calls = {task: rec for tool in tools
+             for task, rec in (getattr(tool, "__dict__", None) or {}).get(
+                 _OPEN_CALLS_KEY, {}).items()
              if task is not current and not task.done()}
     if not calls:
         return
-    for task in calls:
+    for task, rec in calls.items():
+        rec["closed"] = True
         task.cancel()
     await asyncio.wait(calls, timeout=STOP_WAIT_S)
 
@@ -862,11 +870,13 @@ async def close_mcp_tools(opened: Opened) -> None:
         return
     try:
         async with asyncio.timeout(CLOSE_TOTAL_S):
-            await _stop_open_calls(tool for tool, _client in pairs)
-            await asyncio.gather(
-                *(_close_one(tool, client) for tool, client in pairs),
-                return_exceptions=True,
-            )
+            try:
+                await _stop_open_calls(tool for tool, _client in pairs)
+            finally:  # a second cancel in that wait still closes each session
+                await asyncio.gather(
+                    *(_close_one(tool, client) for tool, client in pairs),
+                    return_exceptions=True,
+                )
     except TimeoutError:
         _log.warning("mcp.close_timeout", servers=len(pairs))
     finally:
@@ -3954,7 +3964,7 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     faults_seen = len(faults)
     pace = _pace_of(owner)
     try:
-        with _open_call(owner):
+        with _open_call(owner, rec):
             async with pace.slot() if pace is not None else contextlib.nullcontext():
                 await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
                                       tool=shown, link=link)
@@ -4613,6 +4623,12 @@ async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
                      error=type(exc).__name__)
 
 
+#: Task 7411: the answer of a call that the end of the run cut off. The run is
+#: over, so normally no model reads it.
+STOPPED_TEXT = ("The run ended before this call answered. The system can have done the work. "
+                "Read its current state before you call the tool again.")
+
+
 #: API-4: the kinds of a call that the gate logs. ``api`` is a call of an API
 #: connection through ``api_read`` (``api_connections.md`` §2.4).
 MCP_CALL_KINDS = ("mcp", "api")
@@ -4705,7 +4721,9 @@ def _make_gate_class() -> type:
             Task 7411: :meth:`_gate` sets ``ok`` or ``card_approved`` BEFORE the
             remote call. So a cancel replaces that word: ``stopped`` for a Stop
             of the run, and ``error`` for a cancel from inside the server
-            (:func:`_is_stop`). Any other outcome stays."""
+            (:func:`_is_stop`). Any other outcome stays. A cancel that came ONLY
+            from the close of the tools answers with text and does not go up
+            (:func:`_stop_open_calls`). Every other cancel goes up."""
             rec: dict[str, Any] = {}
             started = time.monotonic()
             before = _cancel_count()
@@ -4717,7 +4735,10 @@ def _make_gate_class() -> type:
                         rec["outcome"] = "stopped"
                     else:
                         rec["outcome"] = "error"
-                raise
+                current = asyncio.current_task()
+                if not rec.get("closed") or current is None or current.uncancel() > before:
+                    raise
+                context.result = STOPPED_TEXT
             except TimeoutError:
                 rec["outcome"] = "timeout"
                 raise
