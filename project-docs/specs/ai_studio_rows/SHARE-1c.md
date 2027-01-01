@@ -15,6 +15,8 @@ Gate: AGENT-SAFE. Each part names its own gate
   - [SHARE-1c-3b](SHARE-1c-3b.md): the acts of the chat tool, and the card.
 - [SHARE-1c-4](SHARE-1c-4.md): the ask judges an update with an empty field as the store writes it.
 
+A later slice, [SHARE-1c-5](SHARE-1c-5.md), adds a card before a Studio write in a run that holds text of an app of another member.
+
 Two facts bind all four. Create and update are class B, and delete is class C. Only an approved org install loads a skill pack. A team install uses the general Studio tools.
 
 ## Done when

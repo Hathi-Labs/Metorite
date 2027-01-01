@@ -133,6 +133,9 @@ class Found:
     updated_at: datetime | None
     #: The rules of the app for the chat, or "" (task 6984). See :func:`chat_rules`.
     rules: str = ""
+    #: True when the member does not own the app (SHARE-1c-5). It comes from the
+    #: check of the reader (``is_viewer``), never from a record. True when not known.
+    other_member: bool = True
 
 
 def chat_rules(org: str | None, manifest: Any) -> str:
@@ -277,16 +280,17 @@ def _text_fields(obj: Any) -> list[Any]:
     return [f for f in obj.fields if f.type in TEXT_TYPES and not f.many][:MAX_FIELDS]
 
 
-def _found(package: Any, obj: Any, rec: Any, keys: list[str], *, org: str | None) -> Found:
+def _found(package: Any, obj: Any, rec: Any, keys: list[str], *, org: str | None,
+           is_viewer: bool) -> Found:
     """The hit of *rec*: the first text of the fields *keys* is the title, and the others
     are the snippet. Each search builds its hits here, so each hit carries the rules of its app
-    (task 6984). *org* has no default, so a new search cannot leave them out."""
+    (task 6984). *org* and *is_viewer* have no default, so a new search cannot leave them out."""
     parts = [p for p in (_flat(rec.data.get(k)) for k in keys) if p]
     return Found(
         package_id=str(package.id), package_name=str(getattr(package, "name", "") or ""),
         object_name=obj.name, record_id=str(rec.id), title=parts[0] if parts else "",
         snippet=" · ".join(parts[1:]) if len(parts) > 1 else "", updated_at=rec.updated_at,
-        rules=chat_rules(org, package.manifest))
+        rules=chat_rules(org, package.manifest), other_member=is_viewer)
 
 
 async def _read_package(db: Any, package: Any, is_viewer: bool, who: Viewer,
@@ -331,7 +335,8 @@ async def _read_package(db: Any, package: Any, is_viewer: bool, who: Viewer,
                 key = (obj.name, rec.id)
                 if key in found or len(found) >= room:
                     continue
-                found[key] = _found(package, obj, rec, [f.key for f in fields], org=org)
+                found[key] = _found(package, obj, rec, [f.key for f in fields], org=org,
+                                    is_viewer=is_viewer)
     return list(found.values())
 
 

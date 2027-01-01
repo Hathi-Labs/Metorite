@@ -494,7 +494,7 @@ async def test_studio_plan_shows_the_held_line_in_a_held_chat(catalog, card, mon
     async def held() -> bool:
         return True
 
-    monkeypatch.setattr(st, "_must_ask", held)
+    monkeypatch.setattr(st, "_chat_must_ask", held)
     await st.studio_plan(await _valid())
     assert calls[0][2].splitlines()[-1] == st.PLAN_APPROVE_HELD
 

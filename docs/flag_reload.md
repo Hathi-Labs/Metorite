@@ -3458,6 +3458,15 @@ Its one reader is `gateway.routes.studio.flags.self_install_allowed`. The route
 also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_SHARED_TEXT_ASK_ORGS` adds a card before a Studio write of the chat
+(`ai_studio_rows/SHARE-1c-5.md`, task 7316). For each listed org, a run that holds
+text of an app or a skill of another member shows the card first. `*` lists every
+org, and the default is empty. Empty means that each tool acts as before. Its one
+reader is `acb_common.studio_flags.shared_text_ask_on`, and each decision asks it.
+A reload applies a change, and a flip is complete for each run that starts after
+it. The flip stays OWNER-GATE (`enforcement-flip`). Vijay decides it for Metorite,
+and Ishaan decides it for Aroh. Each sees pictures of the cards first.
+
 `STUDIO_SKILL_OFFER_ORGS` opens the card "Save this as a skill?" in the chat
 (`ai_studio.md` §14 TOF-1d). For each listed org, a finished turn that passes
 the rule of the offer draws the card, and Save makes a private draft skill. `*`

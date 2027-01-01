@@ -113,7 +113,8 @@ SITES: dict[str, str] = {
     _EGRESS + "ChatHoldProvider._off": "write: the card writes of a held chat",
     _PACKS + "chat_pin_tools.py::_must_ask": "write: a write shows its card",
     _PACKS + "home_tools.py::_must_ask": "write: a write shows its card",
-    _PACKS + "studio_tools.py::_must_ask": "write: a write shows its card",
+    _PACKS + "studio_tools.py::_chat_must_ask": "write: a write shows its card",
+    _PACKS + "studio_tools.py::_ask_first": "write: a write shows its card",
     "apps/agents/agent-crm/agents.py::_draft_form_acts_at_once": "write: a write shows its card",
     "apps/skills/skill-projects/skill_projects/writes.py::_reminder_acts_at_once":
         "write: a write shows its card",
