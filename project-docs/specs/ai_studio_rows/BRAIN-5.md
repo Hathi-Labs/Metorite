@@ -504,6 +504,64 @@ uv run mypy apps/services/gateway/gateway/routes/workflows/record_queue.py
 
 **Fences**: `test_workflows_record_queue.py` and `test_workflows_record_queue_r8.py` (R8).
 
+## 5f-3c, a start that was cut off comes again
+
+Task 6856. Design of 2027-01-01. `routes/workflows/record_again.py` holds it.
+
+**What a person gets.** A claim becomes approved, and the platform restarts in the same second. The owner still gets the card, one or two minutes later. Without this slice, the owner gets a task about a lost change and does the work by hand.
+
+1. **Which runs come again.** A run of a record change that met a condition, and that got no card yet. `record_queue.can_wait` must say yes for its version: data steps and approved writes only. So nothing outside the run happened, and a second start repeats nothing. A run with any row in `workflow_run_pauses` never comes again, because a person may have seen its card.
+2. **How it comes again.** One transaction does two things. The old run ends as `cancelled`, with plain words. It loses its `delivery_key` and gets the mark `again`. A new row of the same change goes into the line of 5f-3b, with the key, the three ids and the payload. The sweep of 5f-3b then asks each question again and starts it. So the history shows one row for each start.
+3. **A new row, not the old one.** A second gateway can still run the old start. Its run id then names an ended run. It can write no card and no status there, and it cannot touch the new start.
+4. **The fence at the card.** `record_write.hold` locks the row of the workflow, and then it locks the row of its run. The run must be `paused`. If not, the transaction makes nothing, and the process stops with no fault. Point 2 takes the same lock of the workflow first. So either the card exists and no new row comes, or the new row exists and no old card comes.
+5. **The fence at the end of a start.** `service._finish_run` writes nothing to a run with the mark `again`. Each other run behaves as today.
+6. **Three causes.**
+
+| The cause | Who sees it | Result |
+|---|---|---|
+| 5 places are taken at the card, or the workflow is paused there | `record_write.hold`, in its own transaction | Back in the line. It counts as no cut |
+| The run is `running` when the gateway starts | `service.reconcile_orphaned_runs`, before it fails such runs | Back in the line. It counts as one cut |
+| The run is `paused` with no pause row for 2 minutes | `record_queue.scan`, with the time that `record_loss` writes (`no_card_since`) | Back in the line. It counts as one cut |
+
+7. **Three cuts.** The new row holds the number of its cuts. The third cut does not come again. The run keeps the state of 5f-3a, and the owner is told.
+8. **The 100 waiting changes.** A change that comes back was accepted before. So it goes into the line also when 100 changes wait. It is then among the oldest ones, because the line has the order of the changes.
+9. **The 30 days.** The mark `first_at` holds the first time of the change. The new waiting row takes it as `started_at`, so the age does not start again.
+10. **A place for a run after a yes.** A run with two approvals keeps its place between its first yes and its second card. The door, the sweep and the first card of another run count it. Today, nobody counts a run from the answer to its next step. The second card of such a run counts as today, and it finds its place. A run that wrote once never comes again, because its first write would happen two times.
+11. **A new version that may not wait.** The sweep asks `can_wait` for the live version before it asks the rights. Today, a version with a task step gives "ask later" for 30 days, and then the wrong reason. Now the owner is told of the new steps.
+12. **The stop limit of 5a** counts each start, also the second one. The sweep waits at the limit, as in 5f-3b.
+13. **The health of the workflow.** A cut that comes again is `cancelled`. So it does not count as a failed run for the auto-disable.
+14. **The flag.** An organization off `WORKFLOW_STUDIO_WRITE_ORGS` gets no new statement, and each run behaves as on `main`. No migration.
+
+**Done when**
+
+1. Five cards are open, and a run reaches its card. It ends, its change waits, and no task is filed. After one answer, the change gets its card.
+2. A run is `running` at the start of the gateway. Its change waits again, and then it gets one card. A run that is `paused` with no pause row does the same.
+3. The third cut gives the owner one task, and no new start.
+4. The old process goes on after the sweep took its run. It makes no card, writes no status, and ends no other run. This holds in both orders of the two transactions, on a real database. A cut in the other order leaves the card, and the change does not come again.
+5. A run with two approvals gets its second card. This holds with four other cards, and with a new match between the yes and the second step. A cut after its first write does not come again.
+6. A workflow with another step, such as a mail, behaves as today. The run fails, and the owner is told.
+7. A timer run, a schedule run, a webhook run and a run with no condition behave as today.
+8. The new waiting row has the time of the first start, and its key is unique. A second event of the same change makes no row.
+9. Off the flag, no statement of this slice goes out.
+10. A live version with a task step ends the waiting change with the reason "new steps", and the owner is told at once.
+11. Two sweeps and one free place start one change. The count in `record_queue.keep` comes after its lock.
+
+**The limits that stay.**
+
+- A run that a second gateway started stays `running` when that gateway stops. The next start of the main gateway finds it.
+- A cut between the yes and the write goes back on its card, as in 5b. This slice does not change it.
+- A cut between the first write and the second card is no loss of 5f-3a. The run history shows it.
+
+**Verify with**
+
+```bash
+uv run pytest tests/unit/test_workflows_record_again_r8.py tests/unit/test_workflows_record_queue_r8.py tests/unit/test_workflows_record_loss_r8.py -q
+uv run pytest tests/unit/test_workflows_record_queue.py tests/unit/test_workflows_record_loss.py tests/unit/test_workflows_engine.py tests/unit/test_deploy_pipeline.py -q
+uv run mypy apps/services/gateway/gateway/routes/workflows/record_again.py
+```
+
+**Files**: `record_again.py` (new), `record_write.py` (`hold`, the counts), `record_queue.py`, `record_loss.py` (the marks), `service.py` (`reconcile_orphaned_runs`, `_finish_run`, the take of a waiting row), `tests/fences.json`. **Fence**: `test_workflows_record_again_r8.py` (R8).
+
 ## 5g-1, a link to a CRM record
 
 Verified against code on 2026-12-26. This section is slice 5g-1, task 6882. `routes/workflows/record_links.py` holds the rule of the kinds and the read of the CRM. `record_values.py` reads the record, as in 5d.
