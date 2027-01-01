@@ -125,6 +125,8 @@ const io: MoveIo = {
 
 export interface BacklogCanvasProps {
   node: ProjectRow;
+  /** `PROJECTS_PLAN_VIEW_ORGS`: the backlog keeps the tasks of a milestone. */
+  planOn: boolean;
   /** True on a phone: no drag, and "Move to sprint" opens a sheet. */
   phone: boolean;
   /** The lanes of the node, for the name and the hue of each status. */
@@ -132,7 +134,7 @@ export interface BacklogCanvasProps {
   onOpenTask: (taskId: string) => void;
 }
 
-export function BacklogCanvas({ node, phone, statuses, onOpenTask }: BacklogCanvasProps) {
+export function BacklogCanvas({ node, planOn, phone, statuses, onOpenTask }: BacklogCanvasProps) {
   const toast = useToast();
   const undoApi = useUndo();
   const { flash, attach } = useFlash();
@@ -171,7 +173,7 @@ export function BacklogCanvas({ node, phone, statuses, onOpenTask }: BacklogCanv
         const [details, backlogPages] = await Promise.all([
           Promise.all(planned.map((c) => projectsApi.cycle(c.id))),
           Promise.all(
-            Array.from({ length: pageCount }, (_, i) => projectsApi.tasks(backlogQuery(node.id, i + 1))),
+            Array.from({ length: pageCount }, (_, i) => projectsApi.tasks(backlogQuery(node.id, i + 1, planOn))),
           ),
         ]);
         if (!isNewest()) return;
@@ -199,7 +201,7 @@ export function BacklogCanvas({ node, phone, statuses, onOpenTask }: BacklogCanv
         setError((err as Error).message || "Could not read the backlog. Try again.");
       }
     },
-    [node.id, startRead],
+    [node.id, planOn, startRead],
   );
 
   useEffect(() => {

@@ -120,7 +120,7 @@ describe("the cycles at the top", () => {
 
 describe("the backlog read", () => {
   it("asks the one task list for the open tasks in no open cycle, most pressing first", () => {
-    const q = backlogQuery("node-1");
+    const q = backlogQuery("node-1", 1, false);
     expect(q).toMatchObject({
       project_id: "node-1",
       include_subtree: true,
@@ -134,7 +134,39 @@ describe("the backlog read", () => {
     expect(String(q.status_category).split(",")).toEqual([...OPEN_CATEGORIES]);
     expect(OPEN_CATEGORIES).not.toContain("done");
     expect(OPEN_CATEGORIES).not.toContain("cancelled");
-    expect(backlogQuery("node-1", 3).page).toBe(3);
+    expect(backlogQuery("node-1", 3, false).page).toBe(3);
+  });
+
+  it("keeps the tasks of a milestone while the plan view is on (task 7373)", () => {
+    expect(backlogQuery("node-1", 1, true)).toMatchObject({
+      top_level: true,
+      milestone_children: true,
+    });
+  });
+
+  it("sends the same query as before while the plan view is off", () => {
+    const q = backlogQuery("node-1", 1, false);
+    expect(q).toEqual({
+      project_id: "node-1",
+      include_subtree: true,
+      cycle: "none",
+      status_category: OPEN_CATEGORIES.join(","),
+      top_level: true,
+      sort: "importance",
+      direction: "desc",
+      page: 1,
+      page_size: 100,
+    });
+    expect(q).not.toHaveProperty("milestone_children");
+  });
+
+  // The vitest runner collects no `.tsx`, so the wiring is read as text.
+  it("gives the flag to the read, and reads again when it changes", () => {
+    const code = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+    const canvas = code("../components/BacklogCanvas.tsx");
+    expect(canvas).toContain("backlogQuery(node.id, i + 1, planOn)");
+    expect(canvas).toContain("[node.id, planOn, startRead]");
+    expect(code("../page.tsx")).toMatch(/<BacklogCanvas\s+node=\{selected\}\s+planOn=\{planOn\}/);
   });
 });
 
