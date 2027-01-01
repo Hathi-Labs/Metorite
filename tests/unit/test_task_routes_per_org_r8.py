@@ -15,16 +15,13 @@ of production does, so only the statement keeps the other org out. The RLS half
 runs as the non-privileged ``acb_app_h3rls`` role. A hermetic fake would agree
 with any SQL it is handed.
 
-⚠️ The key of ``calendar_day_state`` is still ``(user_id, day)``. One address
-holds one row for each day across its orgs. So the seeds put org A and org B on
-different days, and ``test_a_save_of_a_day_that_another_org_holds_*`` pins what
-a save in the second org does today: it changes nothing. The re-key is a later
-contract step (task 3915). ``rekeyed`` puts the key of that step on the table,
-and proves that the code of today is right on it.
+The key of ``calendar_day_state`` is ``(organization_id, user_id, day)`` (task
+3915, migration 932). Before it, one address held one row for each day across
+its orgs, and a save in the second org was lost.
 
-The replay half runs the body of 515 in a scratch schema, in a transaction that
-rolls back, on a fresh connection with no tenant bound. A bound tenant would
-fill the old rows through the column default and hide the backfill.
+The replay half runs the body of 515 and of 932 in a scratch schema, in a
+transaction that rolls back, on a fresh connection with no tenant bound. A bound
+tenant would fill the old rows through the column default and hide the backfill.
 """
 from __future__ import annotations
 
@@ -41,6 +38,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
 # The two-org phase-4 fixture and its DB gate. Used by name for injection.
@@ -55,10 +53,12 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 # ERRORS where no ladder URL is set (the deploy run), and the deploy stops.
 pytestmark = _DB_GATE
 
+psycopg = pytest.importorskip("psycopg")
+
 _ROOT = Path(__file__).resolve().parents[2]
 
-#: The day of org A, and the next day for org B. The old key allows one row
-#: for each address and day, so the two orgs cannot share a day.
+#: The day of org A, and the next day for org B. A read of the other org's day
+#: then answers nothing, and not the row of the reader.
 DAY_A = date(2031, 3, 10)
 DAY_B = DAY_A + timedelta(days=1)
 DAY_NEW = DAY_A + timedelta(days=2)
@@ -215,31 +215,32 @@ async def test_a_pending_plan_is_taken_only_in_its_own_org_under_the_owner_role(
 # ── The day state: the writes ───────────────────────────────────────────────
 
 
-async def test_a_save_of_a_day_that_another_org_holds_changes_nothing(db) -> None:
-    """⚠️ Pinned on purpose. Org A holds DAY_A on the old key `(user_id, day)`.
-    A save of DAY_A in org B must not touch that row. Before H-312b the two
-    UPDATEs named the member only, so under the owner role they overwrote it.
-    The save in org B is lost, and the route answers the empty day. The
-    re-key of the contract step changes this test."""
+async def test_a_save_of_a_day_that_another_org_holds_makes_its_own_row(db) -> None:
+    """Org A holds DAY_A. A save of DAY_A in org B makes the row of org B, and
+    the row of org A stays as it was. Before H-312b the two UPDATEs named the
+    member only, so under the owner role they overwrote it. Before the key of
+    task 3915 the save of org B was lost, and the route answered the empty day."""
     from gateway.routes.tasks.calendar import DayStatePatch, put_day_state
 
     email = _address()
     db.made.append(email)
     one_a, seed_a = str(uuid.uuid4()), str(uuid.uuid4())
+    one_b, seed_b = str(uuid.uuid4()), str(uuid.uuid4())
     with db.admin_engine.begin() as c:
         _seed_day(c, email=email, org=db.org_a, day=DAY_A, one=one_a, seed=seed_a,
                   tag="plan-orga")
-    before = _day_rows(db, email)
 
     async with _as_owner(db, db.org_b):
         echoed = await put_day_state(
-            DayStatePatch(day=DAY_A.isoformat(), one_thing_id=str(uuid.uuid4()),
-                          seed_ids=[str(uuid.uuid4())]),
+            DayStatePatch(day=DAY_A.isoformat(), one_thing_id=one_b, seed_ids=[seed_b]),
             _user(email))
 
-    assert _day_rows(db, email) == before
-    assert before == [(DAY_A, db.org_a, one_a, [seed_a], "plan-orga")]
-    assert (echoed.one_thing_id, echoed.seed_ids) == (None, [])
+    assert (echoed.one_thing_id, echoed.seed_ids) == (one_b, [seed_b])
+    rows = _day_rows(db, email)
+    assert len(rows) == 2
+    assert {r[1]: r for r in rows} == {
+        db.org_a: (DAY_A, db.org_a, one_a, [seed_a], "plan-orga"),
+        db.org_b: (DAY_A, db.org_b, one_b, [seed_b], None)}
 
 
 async def test_a_save_of_a_free_day_writes_a_row_of_the_bound_org(db) -> None:
@@ -263,8 +264,9 @@ async def test_a_save_of_a_free_day_writes_a_row_of_the_bound_org(db) -> None:
 async def test_a_pending_plan_store_never_writes_the_row_of_another_org(db) -> None:
     """``_store_pending_plan`` inserts the bare row with DO NOTHING, and then
     updates the row of the bound org. Org A holds DAY_A, and org B holds DAY_B.
-    The store of org B leaves DAY_A as it was. It rewrites the plan of its own
-    DAY_B and keeps the rest of that row. It makes its own row on DAY_NEW.
+    The store of org B leaves the row of org A as it was, and it makes its own
+    row on DAY_A and on DAY_NEW. It rewrites the plan of its own DAY_B and keeps
+    the rest of that row.
     Under the owner role only the org filter of the UPDATE keeps org B off the
     row of org A."""
     from gateway.routes.tasks.calendar import DayPlan, _store_pending_plan
@@ -286,56 +288,35 @@ async def test_a_pending_plan_store_never_writes_the_row_of_another_org(db) -> N
             await _store_pending_plan(s, email, day, "plan", plan, now)
 
     rows = _day_rows(db, email)
-    assert rows[0] == before[0]
-    assert rows[1][:4] == before[1][:4]
-    assert [(r[0], r[1], r[4]) for r in rows[1:]] == [
-        (DAY_B, db.org_b, "plan-orgb"), (DAY_NEW, db.org_b, "plan-orgb")]
-
-
-@pytest.fixture
-def rekeyed(db):
-    """The key of the next release, ``(organization_id, user_id, day)``, on the
-    table. That migration runs while the code of this release still serves."""
-    key = (
-        "SELECT conname FROM pg_constraint WHERE contype = 'p' "
-        "AND conrelid = 'calendar_day_state'::regclass"
-    )
-
-    def _swap(columns: str) -> None:
-        with db.admin_engine.begin() as c:
-            for email in db.made:
-                c.execute(text("DELETE FROM calendar_day_state WHERE user_id = :u"),
-                          {"u": email})
-            name = c.execute(text(key)).scalar_one()
-            c.execute(text(f'ALTER TABLE calendar_day_state DROP CONSTRAINT "{name}", '
-                           f'ADD CONSTRAINT "{name}" PRIMARY KEY ({columns})'))
-
-    _swap("organization_id, user_id, day")
-    yield db
-    _swap("user_id, day")
+    assert [r for r in rows if r[1] == db.org_a] == [before[0]]
+    of_b = [r for r in rows if r[1] == db.org_b]
+    assert of_b[1][:4] == before[1][:4]
+    assert [(r[0], r[4]) for r in of_b] == [
+        (DAY_A, "plan-orgb"), (DAY_B, "plan-orgb"), (DAY_NEW, "plan-orgb")]
 
 
 @pytest.mark.parametrize("role", [_as_owner, _as_member], ids=["owner role", "app role"])
-async def test_each_org_saves_the_same_day_on_the_key_of_the_next_release(
-        rekeyed, role) -> None:
-    """Task 3915, R6. Org A holds DAY_A. On the new key, a save and a plan store
-    of DAY_A in org B make org B's own row, and the row of org A stays."""
+async def test_each_org_saves_and_reads_its_own_row_of_the_same_day(db, role) -> None:
+    """Task 3915. Org A holds DAY_A. A save and a plan store of DAY_A in org B
+    make org B's own row, and the row of org A stays. Then each org reads its
+    own row back."""
     from gateway.routes.tasks.calendar import (
         DayPlan,
         DayStatePatch,
         _store_pending_plan,
+        get_day_state,
         put_day_state,
     )
 
     email = _address()
-    rekeyed.made.append(email)
+    db.made.append(email)
     saved = {}
-    for org, tag in ((rekeyed.org_a, "plan-orga"), (rekeyed.org_b, "plan-orgb")):
+    for org, tag in ((db.org_a, "plan-orga"), (db.org_b, "plan-orgb")):
         one, seed = str(uuid.uuid4()), str(uuid.uuid4())
         plan = DayPlan(blocks=[], unplaced=[], used_mins=0, capacity_mins=60, notes=tag)
-        async with role(rekeyed, org):
+        async with role(db, org):
             # The store comes first in org B, so each INSERT makes a row once.
-            if org == rekeyed.org_b:
+            if org == db.org_b:
                 async with tenant_session() as s:
                     await _store_pending_plan(s, email, DAY_A, "plan", plan, datetime.now(UTC))
             for _ in range(2):  # the second save meets the row of its own org
@@ -347,21 +328,20 @@ async def test_each_org_saves_the_same_day_on_the_key_of_the_next_release(
         assert (echoed.one_thing_id, echoed.seed_ids) == (one, [seed])
         saved[org] = (DAY_A, org, one, [seed], tag)
 
-    rows = _day_rows(rekeyed, email)
+    rows = _day_rows(db, email)
     assert len(rows) == 2
     assert {r[1]: r for r in rows} == saved
+    for org, (_day, _org, one, seeds, _tag) in saved.items():
+        async with role(db, org):
+            state = await get_day_state(DAY_A.isoformat(), _user(email))
+        assert (state.one_thing_id, state.seed_ids) == (one, seeds)
 
 
 async def test_the_writes_hold_under_force_rls_as_the_app_role(db) -> None:
     """The same writes as the non-privileged role. Each save stamps its own
     org. Org A holds DAY_A. In org B, a save of DAY_A and a plan store on DAY_A
-    change nothing and raise no error. The store also rewrites the plan of
-    org B's own DAY_B and makes org B's row on DAY_NEW.
-
-    ⚠️ This test caught a fault that a local run missed. The old store was one
-    ON CONFLICT DO UPDATE with a WHERE that named the org. Postgres 16.15 read
-    that WHERE first and skipped the row of org A. Postgres 16.16 checks the
-    RLS USING of the conflict row first, and it raised an error."""
+    make org B's own row. The store also rewrites the plan of org B's own DAY_B
+    and makes org B's row on DAY_NEW. The row of org A stays as it was."""
     from gateway.routes.tasks.calendar import (
         DayPlan,
         DayStatePatch,
@@ -371,7 +351,7 @@ async def test_the_writes_hold_under_force_rls_as_the_app_role(db) -> None:
 
     email = _address()
     db.made.append(email)
-    one_a, one_b = str(uuid.uuid4()), str(uuid.uuid4())
+    one_a, one_b, one_c = (str(uuid.uuid4()) for _ in range(3))
     async with _as_member(db, db.org_a):
         await put_day_state(DayStatePatch(day=DAY_A.isoformat(), one_thing_id=one_a),
                             _user(email))
@@ -381,7 +361,7 @@ async def test_the_writes_hold_under_force_rls_as_the_app_role(db) -> None:
     before = _day_rows(db, email)
     async with _as_member(db, db.org_b):
         echoed = await put_day_state(
-            DayStatePatch(day=DAY_A.isoformat(), one_thing_id=str(uuid.uuid4())),
+            DayStatePatch(day=DAY_A.isoformat(), one_thing_id=one_c),
             _user(email))
     plan = DayPlan(blocks=[], unplaced=[], used_mins=0, capacity_mins=60,
                    notes="plan-orgb")
@@ -391,9 +371,11 @@ async def test_the_writes_hold_under_force_rls_as_the_app_role(db) -> None:
 
     assert before == [(DAY_A, db.org_a, one_a, [], None),
                       (DAY_B, db.org_b, one_b, [], None)]
-    assert (echoed.one_thing_id, echoed.seed_ids) == (None, [])
-    assert _day_rows(db, email) == [
-        before[0],
+    assert (echoed.one_thing_id, echoed.seed_ids) == (one_c, [])
+    rows = _day_rows(db, email)
+    assert [r for r in rows if r[1] == db.org_a] == [before[0]]
+    assert [r for r in rows if r[1] == db.org_b] == [
+        (DAY_A, db.org_b, one_c, [], "plan-orgb"),
         (DAY_B, db.org_b, one_b, [], "plan-orgb"),
         (DAY_NEW, db.org_b, None, [], "plan-orgb"),
     ]
@@ -479,22 +461,25 @@ async def test_the_three_account_reads_return_only_the_bound_orgs_rows_under_the
         [(acct_a, "label-orga")], ["Person orga"], acct_a, None)
 
 
-# ── Migration 515, replayed in a scratch schema ─────────────────────────────
+# ── The two migrations, replayed in a scratch schema ────────────────────────
+
+_BACKFILL = "$h312b_backfill$"  # migration 515
+_REKEY = "$h312c_rekey$"        # migration 932
 
 
-def _migration() -> Path:
-    """515, found by content, never by number (R1)."""
+def _migration(marker: str) -> Path:
+    """One migration, found by content, never by number (R1)."""
     hits = [p for p in sorted((_ROOT / "infra" / "postgres").glob("[0-9]*_*.sql"))
-            if "$h312b_backfill$" in p.read_text(encoding="utf-8")]
+            if marker in p.read_text(encoding="utf-8")]
     assert len(hits) == 1, hits
     return hits[0]
 
 
-def _body() -> str:
-    """515 without its own BEGIN and COMMIT, so a test can roll it back."""
-    lines = _migration().read_text(encoding="utf-8").splitlines()
+def _body(marker: str = _BACKFILL) -> str:
+    """The file without its own BEGIN and COMMIT, so a test can roll it back."""
+    lines = _migration(marker).read_text(encoding="utf-8").splitlines()
     kept = [ln for ln in lines if ln.strip() not in ("BEGIN;", "COMMIT;")]
-    assert len(kept) == len(lines) - 2, "515 lost its one transaction"
+    assert len(kept) == len(lines) - 2, f"{marker} lost its one transaction"
     return "\n".join(kept)
 
 
@@ -730,6 +715,94 @@ def test_515_on_the_production_shape_changes_nothing(db) -> None:
         assert all(fk_count == 1 for _rows, fk_count in before.values())
         assert all(len(rows) == 2 for rows, _fk in before.values())
         assert _warnings(notices) == []
+
+
+# ── Migration 932, the key of each organization (task 3915) ─────────────────
+
+_NEW_KEY = ("calendar_day_state_org_user_day_pkey",
+            "PRIMARY KEY (organization_id, user_id, day)")
+#: Migration 92 renamed the table, and a rename keeps the name of the key.
+_OLD_KEY = ("gtd_day_state_pkey", "PRIMARY KEY (user_id, day)")
+
+_OLD_DAY_STATE = """
+CREATE TABLE calendar_day_state (
+    user_id TEXT NOT NULL, day DATE NOT NULL, one_thing_id UUID,
+    organization_id UUID DEFAULT current_setting('app.tenant_id', true)::uuid,
+    CONSTRAINT gtd_day_state_pkey PRIMARY KEY (user_id, day));
+"""
+
+
+def _key_of(conn) -> tuple[str, str]:
+    return tuple(conn.execute(text(
+        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid = 'calendar_day_state'::regclass AND contype = 'p'")).one())
+
+
+def _add_day(conn, user: str, org: str | None) -> None:
+    conn.execute(text(
+        "INSERT INTO calendar_day_state (user_id, day, organization_id) "
+        "VALUES (:u, :d, CAST(:o AS uuid))"), {"u": user, "d": DAY_A, "o": org})
+
+
+def _all_days(conn) -> list[tuple]:
+    return [tuple(r) for r in conn.execute(text(
+        "SELECT user_id, day, organization_id::text FROM calendar_day_state "
+        "ORDER BY user_id, organization_id"))]
+
+
+def test_the_ladder_keys_the_day_state_by_organization(db) -> None:
+    """The real catalog, after each numbered file and the generated phases."""
+    with db.admin_engine.connect() as conn:
+        assert _key_of(conn) == _NEW_KEY
+
+
+def test_932_moves_the_key_keeps_each_row_and_runs_twice(db) -> None:
+    o1, o2 = sorted((str(uuid.uuid4()), str(uuid.uuid4())))
+    with _scratch(db) as (conn, _notices, _schema):
+        _run(conn, _OLD_DAY_STATE)
+        _add_day(conn, "a@h312c.test", o1)
+        _add_day(conn, "b@h312c.test", o2)
+        before = _all_days(conn)
+        assert _key_of(conn) == _OLD_KEY
+
+        for _ in range(2):
+            _run(conn, _body(_REKEY))
+            assert _key_of(conn) == _NEW_KEY
+            assert _all_days(conn) == before
+
+        # The second organization of one member now holds the same day.
+        _add_day(conn, "a@h312c.test", o2)
+        assert len(_all_days(conn)) == 3
+        with pytest.raises(IntegrityError), conn.begin_nested():
+            _add_day(conn, "a@h312c.test", o2)
+
+
+@pytest.mark.parametrize("forced_rls", [False, True], ids=["no RLS", "forced RLS"])
+def test_932_refuses_a_row_with_no_organization(db, forced_rls: bool) -> None:
+    """The file stops, and the old key and the row stay. Under FORCE RLS with no
+    tenant the count of the file sees no row, and the ALTER TABLE refuses."""
+    role = f"h312c_owner_{uuid.uuid4().hex[:8]}"
+    with _scratch(db) as (conn, _notices, schema):
+        _run(conn, _OLD_DAY_STATE)
+        _add_day(conn, "ghost@h312c.test", None)
+        if forced_rls:
+            conn.execute(text(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
+            member_in_tx(conn, role)  # Cloud SQL: alter the table after OWNER TO
+            conn.execute(text(f"GRANT USAGE, CREATE ON SCHEMA {schema} TO {role}"))
+            conn.execute(text(f"ALTER TABLE calendar_day_state OWNER TO {role}"))
+            _run(conn, "ALTER TABLE calendar_day_state ENABLE ROW LEVEL SECURITY;"
+                       "ALTER TABLE calendar_day_state FORCE ROW LEVEL SECURITY;"
+                       "CREATE POLICY p ON calendar_day_state USING (organization_id = "
+                       "current_setting('app.tenant_id', true)::uuid);")
+        wanted = "contains null values" if forced_rls else "rows with no organization"
+        with pytest.raises(psycopg.Error, match=wanted), conn.begin_nested():
+            if forced_rls:
+                conn.execute(text(f"SET LOCAL ROLE {role}"))
+            _run(conn, _body(_REKEY))
+
+        assert _key_of(conn) == _OLD_KEY
+        if not forced_rls:
+            assert _all_days(conn) == [("ghost@h312c.test", DAY_A, None)]
 
 
 # ── The member purge (task 3916) ────────────────────────────────────────────

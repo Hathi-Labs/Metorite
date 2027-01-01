@@ -69,9 +69,9 @@ from tests.unit.test_tenant_coverage import LIVE_CATALOG_SQL, _generator, missin
 
 _BASELINE = Path(__file__).with_name("tenancy_ladder_gap.json")
 
-#: The aspects in the baseline on 2026-12-31. Lower it when you repair a table.
+#: The aspects in the baseline on 2027-01-01. Lower it when you repair a table.
 #: Never raise it: a migration of an older branch must bring its own tenancy.
-_MOST = 862
+_MOST = 860
 #: The newest migration when the baseline was made. No later table may enter it.
 _LAST_OLD = 899
 

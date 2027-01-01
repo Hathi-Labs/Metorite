@@ -84,14 +84,12 @@ async def sync_calendars(user: UserContext = Depends(get_current_user)):
 # ⚠️ H-312b (migration 515): each statement on `calendar_day_state` names the
 # member AND the bound organization (`_BOUND_ORG`). Under the owner role RLS
 # does not apply, so the member filter alone reached the row of another org.
-# The key is still `(user_id, day)`. So in a second org, a save of a day that
-# the first org holds changes nothing, and the read answers the empty day.
+# The key is `(organization_id, user_id, day)` since migration 932 (task 3915),
+# so each org of a member keeps its own row for one day.
 #
-# ⚠️ Both INSERTs say ON CONFLICT DO NOTHING with NO target (task 3915). The
-# next release moves the key to `(organization_id, user_id, day)`, and the
-# migration runs before the restart (R6). A target on the old key would then
-# fail on each save. A target on the new key fails today. No target is right
-# on both keys.
+# ⚠️ Both INSERTs say ON CONFLICT DO NOTHING with NO target. That is right on
+# the old key `(user_id, day)` and on the new one, so this code runs before and
+# after the migration (R6).
 
 
 class DayStateModel(BaseModel):
@@ -172,9 +170,9 @@ async def put_day_state(
     uid = _uid(user)
     provided = patch.__pydantic_fields_set__
     async with _tenant_session() as db:
-        # Ensure a row exists, then update only the provided columns. The row
-        # of another org on this day keeps the key, so the INSERT does nothing
-        # there, and the UPDATEs below match no row (H-312b).
+        # Ensure a row of the bound org exists, then update only the provided
+        # columns. The UPDATEs name the org, because under the owner role RLS
+        # does not keep them off the row of another org (H-312b).
         await db.execute(
             text("INSERT INTO calendar_day_state (organization_id, user_id, day) "
                  f"VALUES ({_BOUND_ORG}, :uid, :day) "
@@ -1383,12 +1381,10 @@ async def _store_pending_plan(
     payload = json.dumps(
         {"kind": kind, "at": now.isoformat(), "plan": plan.model_dump()})
     # ⚠️ Two statements, the shape of `put_day_state` (H-312b). Do not fold
-    # them into one upsert. The key is still `(user_id, day)`, so another org
-    # can hold this day. Under RLS, ON CONFLICT DO UPDATE on that row fails,
-    # even with a WHERE that names the org. Postgres 16.16 checks the RLS
-    # USING of the conflict row before it reads that WHERE. 16.15 read the
-    # WHERE first and skipped. DO NOTHING, and an UPDATE that names the org,
-    # skip the row of the other org on both versions.
+    # them into one upsert. An upsert must name its conflict target, and a
+    # target is right on one key only. On a database without migration 932
+    # another org can also hold this day, and under RLS an ON CONFLICT DO
+    # UPDATE on that row raises an error (Postgres 16.16).
     await db.execute(
         text("INSERT INTO calendar_day_state (organization_id, user_id, day) "
              f"VALUES ({_BOUND_ORG}, :uid, :day) "
