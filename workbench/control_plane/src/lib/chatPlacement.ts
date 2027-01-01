@@ -120,6 +120,8 @@ const EVIDENCE: readonly string[] = [
   "list_project_updates",
   // WS-39 LOG-1: who changed a project.
   "project_history",
+  // WS-39 LOG-6: an admin finds deleted work.
+  "find_deleted_work",
   // WS-39 SP-5a: the cycles of a project, and the status of one cycle.
   "list_cycles",
   "cycle_detail",

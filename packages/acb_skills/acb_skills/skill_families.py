@@ -1050,6 +1050,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "close_cycle",
             "create_cycle",
             "cycle_detail",
+            # LOG-6: the same reason as project_history.
+            "find_deleted_work",
             "list_cycles",
             "plan_cycle",
             # LOG-1: the other Projects packs are full. One tool more in them

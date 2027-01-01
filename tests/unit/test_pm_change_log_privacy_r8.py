@@ -431,7 +431,7 @@ async def test_8_a_tag_delete_over_500_tasks_is_one_act(live) -> None:
          p=pid, r=live.seeder.root(pid), s=lane, o=live.org)
     seq = _last(live)
     await _request(live, "DELETE", f"/projects/tags/{tag}")
-    rows = _rows(live, seq)
+    rows = _rows(live, seq, "task")
     assert len(rows) == len({r.task_id for r in rows}) == 500
     assert len({r.tx_id for r in rows}) == 1
     assert {(r.action, str(r.after), r.actor) for r in rows} == {
