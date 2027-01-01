@@ -300,12 +300,43 @@ _OPEN_CARDS_SQL = (
     "   AND EXISTS (SELECT 1 FROM pm_tasks t WHERE t.id = d.subject_id) "
     f"   AND (d.payload ->> '{park.WRITE_DIGEST}') IS NOT NULL"
 )
+#: BRAIN-5f-3c. A run *r* of a record change that has its yes, before a pass goes on with it. It
+#: holds its place for one hour, so an answer that no pass can settle frees it again.
+_ANSWERED = (
+    "(r.started_by = 'event:studio' AND r.status = 'paused' AND r.id IN ("
+    "SELECT p.run_id FROM workflow_run_pauses p "
+    "JOIN pm_decisions d ON d.id = CAST(p.snapshot ->> 'decision_id' AS uuid) "
+    f"WHERE p.status = 'pending' AND p.reason = 'approval' AND d.answer_key = '{park.YES}' "
+    "AND d.answered_at > now() - interval '1 hour'))"
+)
+#: The same run after that pass, until its next card or its end. ``record_queue._LIVE`` counts
+#: each of these too. So the sweep never starts a change that the gate sends back at once.
+_GOES_ON = (
+    "(r.started_by = 'event:studio' AND (r.status = 'running' OR (r.status = 'paused' "
+    "AND r.id NOT IN (SELECT p.run_id FROM workflow_run_pauses p WHERE p.status = 'pending'))) "
+    "AND r.id IN (SELECT p.run_id FROM workflow_run_pauses p WHERE p.reason = 'approval' "
+    "AND p.resolved_at > now() - interval '1 hour'))"
+)
+#: The places that the first card of the match *:run* finds taken. One statement, because an
+#: answer between two would take its run out of both counts. Each other card counts open cards.
+_PLACES_AT_GATE_SQL = (
+    f"SELECT ({_OPEN_CARDS_SQL}) + CASE WHEN EXISTS (SELECT 1 FROM workflow_runs o "
+    "WHERE o.id = CAST(:run AS uuid) AND o.delivery_key LIKE 'record:%' AND NOT EXISTS ("
+    "SELECT 1 FROM workflow_run_pauses p WHERE p.run_id = o.id)) "
+    "THEN (SELECT count(*) FROM workflow_runs r WHERE r.workflow_id = CAST(:wid AS uuid) "
+    f"AND ({_ANSWERED} OR {_GOES_ON})) ELSE 0 END AS n"
+)
 
 
-async def _open_cards(db: Any, workflow_id: str) -> int:
+async def _open_cards(db: Any, workflow_id: str, first_of: str | None = None) -> int:
     """The write cards of the workflow that wait for an answer, from the stored
-    rows. A card of a schedule run counts too."""
-    row = (await db.execute(text(_OPEN_CARDS_SQL), {"wid": workflow_id})).fetchone()
+    rows. A card of a schedule run counts too. With *first_of*, the id of a run that may
+    wait, its first card also counts the runs that go on after a yes (BRAIN-5f-3c)."""
+    if first_of is None:
+        row = (await db.execute(text(_OPEN_CARDS_SQL), {"wid": workflow_id})).fetchone()
+    else:
+        row = (await db.execute(text(_PLACES_AT_GATE_SQL), {
+            "wid": workflow_id, "run": first_of})).fetchone()
     return int(row.n)
 
 
@@ -634,8 +665,28 @@ def schedule_refusal(serialized: Any, gate: str) -> tuple[str, str] | None:
     return None
 
 
-class _Full(Exception):
-    """The workflow holds :data:`OPEN_CARDS_MAX` open cards."""
+class _NoCard(Exception):
+    """This run gets no card now. The text is the error of the run."""
+
+
+#: BRAIN-5f-3c. The run ended while its step ran, and its change may have a new start.
+RUN_ENDED = "The run ended before its approval card. This step made no card and wrote nothing."
+#: The same, when the pause of the run was never stored.
+STILL_RUNNING = (
+    "The pause of the run could not be stored. This step made no card and wrote nothing."
+)
+_LOCK_RUN = "SELECT status FROM workflow_runs WHERE id = CAST(:run AS uuid) FOR NO KEY UPDATE"
+
+
+async def _take_place(db: Any, *, workflow_id: str, run_id: str, waits: bool) -> None:
+    """Raise :class:`_NoCard` unless the run may make its card now. The caller holds the lock on
+    the workflow, and both locks hold to the commit of the card. Another process can have ended
+    this run, and its change can have a new start. *waits* is ``record_queue.can_wait``."""
+    status = (await db.execute(text(_LOCK_RUN), {"run": run_id})).scalar()
+    if status != "paused":
+        raise _NoCard(STILL_RUNNING if status == "running" else RUN_ENDED)
+    if await _open_cards(db, workflow_id, run_id if waits else None) >= OPEN_CARDS_MAX:
+        raise _NoCard(CAP_REASON)
 
 
 async def hold(
@@ -660,14 +711,20 @@ async def hold(
 
     *owner_of* and *session* are ``service._workflow_owner`` and
     ``service._run_session``."""
+    from gateway.routes.workflows import record_queue  # late: it imports this module
+
     org = str(organization_id or "").strip().lower()
     code: str | None = None
+    waits = False
     try:
         code = NOT_A_CHANGE
         if org:
             async with _tenant_session(org) as db:
-                if await _from_record_change(db, run_id) is not None:
+                run = await _from_record_change(db, run_id)
+                if run is not None:
                     code = flag_refusal(org)
+                    waits = record_queue.can_wait(
+                        org, serialized, (str(run.package_id), str(run.record_id), run.change_id))
         if code is not None:
             return _ended(code)
         write = next((n for n in _below(serialized, node_id)
@@ -695,8 +752,7 @@ async def hold(
                     serialized=serialized, owner=owner)
                 if refused is not None:
                     raise park.ParkRefused(refused)
-                if await _open_cards(db, workflow_id) >= OPEN_CARDS_MAX:
-                    raise _Full
+                await _take_place(db, workflow_id=workflow_id, run_id=run_id, waits=waits)
                 await park.park_with_decision(
                     db, organization_id=org, owner=owner, workflow_id=workflow_id,
                     workflow_name=workflow_name, run_id=run_id, node_id=node_id,
@@ -705,8 +761,8 @@ async def hold(
             release_tenant(token)
     except asyncio.CancelledError:
         raise
-    except _Full:
-        return "cancelled", CAP_REASON
+    except _NoCard as exc:
+        return "cancelled", str(exc)
     except Exception as exc:
         reason = str(getattr(exc, "reason", "") or "")
         _log.warning("workflows.record_write_card_refused", run_id=run_id,

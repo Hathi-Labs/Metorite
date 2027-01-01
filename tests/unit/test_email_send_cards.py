@@ -596,17 +596,20 @@ async def test_the_post_reads_the_link_through_the_one_helper() -> None:
     """The target route and the POST read one stored link, so the card shows
     the link that a POST with no link uses."""
     stored = AsyncMock(return_value="mailto:unsub@list.example")
+    refused = AsyncMock(authenticate=AsyncMock(return_value=False),
+                        credentials_dirty=lambda: False)
     req = s.UnsubscribeRequest(account_id=BOX, email=SENDER)
     with patch.object(s, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(s, "_assert_account_owner", AsyncMock()), \
             patch.object(s, "_stored_unsubscribe_link", stored), \
-            patch.object(s, "provider_session") as sess, \
+            patch.object(s, "_provider_for_account",
+                         AsyncMock(return_value=(refused, None, USER.email))), \
             patch.object(s, "_apply_newsletter_status", AsyncMock(return_value=0)):
-        sess.return_value.__aenter__.return_value = SimpleNamespace(authed=False)
         res = await s.unsubscribe_sender(
             req, SimpleNamespace(add_task=lambda *a: None), user=USER)
     stored.assert_awaited_once()
     assert res["unsubscribe_link"] == "mailto:unsub@list.example"
+    assert res["detail"] == "auth-failed"
 
 
 async def test_the_post_keeps_a_link_that_the_ui_passes() -> None:

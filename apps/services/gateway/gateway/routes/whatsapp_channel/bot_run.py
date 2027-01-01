@@ -797,6 +797,20 @@ async def _insert(
     return str(row["id"]) if row else None
 
 
+#: The one test of a message that this org recorded before.
+_KNOWN_SQL = """
+SELECT 1 FROM whatsapp_bot_messages
+ WHERE organization_id = CAST(:org AS uuid) AND wamid = :wamid
+"""
+
+
+async def is_known(org: str, wamid: str) -> bool:
+    """True when *org* recorded the message *wamid*."""
+    async with tenant_session() as db:
+        return (await db.execute(text(_KNOWN_SQL),
+                                 {"org": org, "wamid": wamid})).first() is not None
+
+
 async def _find_thread(email: str) -> str | None:
     async with tenant_session() as db:
         row = (await db.execute(

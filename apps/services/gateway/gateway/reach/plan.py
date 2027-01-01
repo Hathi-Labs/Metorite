@@ -102,6 +102,26 @@ def entry(card: dict[str, Any]) -> tuple[str, str, str | None]:
     return (*pair(card), rule if isinstance(rule, str) and rule else None)
 
 
+def stored_cards(cards: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """What a LATER needs of each card that a message shows (WN-4 part B): the
+    signal, the kind and the state fingerprint. No title and no text. A request of
+    "Tell me on WhatsApp" is no card of My Day, so it is not in the list."""
+    return [{"id": str(c["signal_id"]), "kind": str(c["kind"]), "fp": str(c["state_fp"])}
+            for c in cards if c.get("state_fp") and c.get("kind") in feed_rank.BASE]
+
+
+#: The last line of a message with a card of My Day (WN-4 part B).
+WORDS_HINT = ("Swipe this message to reply LATER to see it again today, or FEWER for fewer "
+              "like it.")
+
+
+def with_hint(body: str, cards: list[dict[str, Any]], org: str) -> str:
+    """*body* with the line about LATER and FEWER. It comes after the count of the
+    characters, so it takes no card out of a message. With no *org* the text stays
+    the one of before WN-4, as for the links."""
+    return f"{body}\n\n{WORDS_HINT}" if org and stored_cards(cards) else body
+
+
 def on_whatsapp(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The cards that may go on WhatsApp: each card whose main kind and
     folded kinds are all outside ``classes.OFF_WHATSAPP`` (D114.7). Each

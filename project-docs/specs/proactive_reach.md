@@ -384,7 +384,9 @@ with FORCE ROW LEVEL SECURITY at the `get_db()` seam (R5).
 | `attempts`, `last_error` | Retry state |
 | `cost_class` | `free`, `utility` or `push`. Feeds the cost report (§13.5) |
 | `created_at`, `sent_at`, `outcome_at` | Times |
-| `feedback` | `useful`, `not_here`, `muted` or null (§10) |
+| `feedback`, `feedback_at` | `useful`, `not_here`, `muted` or null, and the first time of that answer (§10, §20.9) |
+| `cards` | The items that an interrupt shows: signal, kind and state fingerprint. No title (§20.9) |
+| `remind_at` | When the message may go one more time after a LATER (§20.9) |
 
 **Amended 2026-11-06 (BR-5 slice 2b-1, owner).** `reach_outbox.feedback` rates a whole message. The rating of one card for one exception rule lives on `reach_signal_log` (`rule_id`, `feedback`, `feedback_at`, migration 350). `core_brief.md` §6 owns it. RE-6 reads it and adds no second table.
 
@@ -649,7 +651,7 @@ the link of its item, below the line: `<app>/open?item=<key>&org=<organization i
   message. A line and its link leave together.
 
 `REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
-message carries no link of an item. "Remind me later" and "Fewer like this" are part B.
+message carries no link of an item. §20.9 owns the words LATER and FEWER (part B).
 **The home screen (WN-9).** A tab that a link opened shows the install offer at
 the third such visit, one time in 30 days. A normal tab offers as before.
 Inside the browser of WhatsApp nothing can install. So the page says how to open
@@ -667,7 +669,8 @@ Android phone stays open for a person.
 
 ### 10.1 Buttons
 
-⚠️ WN-4 builds the buttons. §20.8 says which of these stay.
+⚠️ WN-4 builds the words LATER and FEWER (§20.9), and no button. §20.8 says which
+buttons stay for a later slice.
 
 Each interactive message carries up to three reply buttons. The button id
 holds the outbox row id and an act key. The bot's inbound path routes it.
@@ -676,14 +679,15 @@ holds the outbox row id and an act key. The bot's inbound path routes it.
 |---|---|
 | A card act, for example "Reply", "Approve", "Block 11:00" | Runs the card act of `my_day_feed.md` §11. A write still asks for the WAC-4 confirmation |
 | Useful | `feedback = useful` on the row. A positive correction for that kind |
-| Not for WhatsApp | `feedback = not_here`. A correction: this kind or sender is `brief` from now on |
+| Not for WhatsApp | `feedback = not_here`. A correction: three in 30 days lower that kind to `brief` (§10.3) |
 | Mute | Opens a list: mute this sender, this project or this kind. Writes the mute to `my_day_prefs` |
 
 ### 10.2 Free replies
 
 A free reply to a reach message runs the normal bot turn of WAC. The bot gets
 the cards of that message in its context, so "draft a reply to the second
-one" works. The channel changes the delivery, never the function.
+one" works. The channel changes the delivery, never the function. One exception: code
+reads the words LATER and FEWER in a reply to a nudge, with no bot turn (§20.9).
 
 ### 10.3 Corrections
 
@@ -1013,7 +1017,7 @@ Fence: `test_reach_report_r8.py`.
 | `REACH_MEMBERS` | empty | The members that may get a WhatsApp message. Empty allows nobody, and `*` is not a wildcard. It stays until the owner removes it |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
-| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) |
+| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) and name the words LATER and FEWER (§20.9) |
 | `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
 | `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
 | `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |
@@ -1038,7 +1042,7 @@ is an owner gate (MD-10, CLAUDE.md §3a rule 3).
 | **RE-3** | The daily brief: the morning plan, the lines from card templates, one composition, the skip rule, the MD-7 card from the same brief | RE-2, MD-7 | AGENT-SAFE |
 | **RE-4** | The interrupt: `my_day.nudge` in the member pass, the gate of §5.1, `shadow` mode, and the cost report of §13.5 | RE-1, MD-6b | AGENT-SAFE. 🔴 Mode `on` is an owner flip |
 | **RE-5** | "Tell me on WhatsApp" for every app (§11): `reach_requests`, `tell_me()`, the email rule action, the assistant tool and the workflow step | RE-2a | AGENT-SAFE |
-| **RE-6** | ⚠️ WN-4 builds the buttons of this row (§20.8). The reply loop: buttons, card acts from WhatsApp, the feedback and the corrections | RE-2 | AGENT-SAFE |
+| **RE-6** | ⚠️ WN-4 built the words LATER and FEWER (§20.9), and no button (§20.8). The reply loop: buttons, card acts from WhatsApp, the feedback and the corrections | RE-2 | AGENT-SAFE |
 | **RE-7** | ⚠️ WN-3 builds the pane of this row (§20.8). Settings → Notifications, and the "Sent to WhatsApp" mark on a feed card | RE-1 | AGENT-SAFE |
 | **RE-8** | Scale out: the `acb-reach` unit, the spread morning, the lease shards, the bus on Redis, the tier alert, and a load test of 5,000 members | RE-4 | AGENT-SAFE to build. 🔴 A new unit on the box is a deploy act |
 | **RE-9** | Web push as a second channel. Split on 2026-10-30 into **RE-9a** (the push message and the hide setting, STANDARD) and **RE-9b** (the migration, the classes, the plan and send steps, HIGH). The rows are in `calendar_events_reminders.md` §10.1 | RE-1, PN-1 (built) | AGENT-SAFE |
@@ -1599,13 +1603,14 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 | **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py`, `test_reach_consent.py` | 7152 |
 | **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | `test_reach_settings_r8.py`, `test_reach_settings_wa_r8.py`. Built, dark | 7153 |
 | **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane. Each one but the phone link works in the chat too (§20.4). The owner approves the preview | `test_chat_parity.py`, `test_reach_settings_tools.py`, `notificationsPane.live.test.tsx`. Built, dark behind `REACH_SETTINGS_ORGS`. The owner approved the page on 2026-12-29 | 7154 |
-| **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | New, with the slice | 7155 |
+| **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | `test_reach_open_link_r8.py`, `test_reach_reply_words_r8.py`. Built, dark | 7155 |
 | **WN-5** | The email question of §20.5 | `decide_features.py`, the email triage, `reach/classes.py` | HIGH | The seven points of its task. No flip | New, with the slice | 7156 |
 | **WN-6** | An admin invites the team, and sees who is linked | The member admin, `routes/whatsapp_channel/` | HIGH | A number that an admin typed never identifies a person. The admin sees no message and no choice | `test_whatsapp_team_r8.py`, `test_whatsapp_team_tools.py`, `whatsappTeam.test.tsx`. Built, dark | 7157 |
 | **WN-7** | A real number, a payment method and the templates at Meta | None | OWNER-GATE | The owner gets their own brief from the real number, with the window closed | None | 7158 |
 | **WN-8** | Nudges from the own number of a company | `reach/whatsapp.py`, the org number send function (WB-1c) | HIGH | Reach never sends twice. A sender who is not a linked member never sees company data | New, with the slice | 7159 |
 | **WN-9** | The home screen offer after visits from links, and the count of who comes back | `InstallNudge.tsx`, `installPrompt.ts` | STANDARD | One offer after three visits. The operator report shows counts only (D273) | Vitest | 7160 |
 | **WN-10** | The QR-linked number of a company sends the nudges to its own team, and reads what a linked member writes to it (D286) | `wa_group_trial/`, `reach/`, `routes/whatsapp_channel/`, `routes/team_chats/`, the WhatsApp dialog of Team chats | HIGH | The table "Done when" of `team_chats.md` §7.12.8 | `test_wa_direct_r8.py` | 7171 |
+| **WN-11** | The offer to keep WhatsApp for urgent items only: approvals, decisions and questions from an assistant (owner, 2026-12-31). The other groups go to the app | `NotificationsPane.tsx`, the reach settings | STANDARD | It waits for NDG-5, because approvals, calendar and CRM items have no app notification yet. No item goes silent | New, with the slice | 7398 |
 
 WN-2 waits on WN-1, WN-3 waits on WN-2, and WN-8 waits on WB-3 (task 2654). A
 fence with the word "new" is advisory until its slice builds it.
@@ -1634,15 +1639,75 @@ One slice builds each thing, so nobody dispatches the RE row for it.
 | Old row | What WN takes over | What stays with the RE row |
 |---|---|---|
 | RE-2 | The opt-in, STOP and START: WN-1 | The status webhook and the token bucket |
-| RE-6 | The three buttons below: WN-4 | A card act that runs inside WhatsApp, such as Approve, and the words of §10.3 that a reply teaches |
+| RE-6 | The words LATER and FEWER (§20.9): WN-4. The three buttons below have no slice yet | A card act that runs inside WhatsApp, such as Approve, and the words of §10.3 that a reply teaches |
 | RE-7 | Settings → Notifications: WN-3 | The "Sent to WhatsApp" mark on a feed card |
 
-**The buttons of WN-4.** A message holds three at most.
+**The buttons.** A message holds three at most. WN-4 did not build them, because the
+linked number of a company sends plain text. Only the bot of Metorite can send one.
 
 1. **Open** opens the item. RE-6 can later put a card act in its place.
 2. **Remind me later** is new.
 3. **Fewer like this** takes the place of "Not for WhatsApp". It writes
-   `feedback = not_here`, so that kind or sender goes to the brief (§10.1).
+   `feedback = not_here`. Three of them in 30 days lower the kind (§10.3).
 
 "Useful" and "Mute" leave the message. A mute stays in the app. So the report of
 §13.5 counts `not_here`, and no longer `useful`.
+
+### 20.9 The words LATER and FEWER (WN-4 part B)
+
+**Built, dark (task 7155).** No flag of its own. Reach sends a nudge only to a member
+of `REACH_MEMBERS` in `REACH_ORGS`, and the words work for that member only. The
+message names the words only for an org in `REACH_LINK_ORGS`.
+
+**The rule of the reply.** The whole text is the word, in any case. The message
+quotes a nudge of the last 30 days that went to that member. A forward never counts.
+Each other message goes to the assistant as before. Code reads the word, and no
+model does. Both numbers do the same: the bot of Metorite and the linked number of
+a company.
+
+**Two companies.** The nudge decides the company, and not the current link of the
+phone. The word acts in the company that sent the nudge, and nowhere else.
+
+| Word | What it does |
+|---|---|
+| LATER | Each open item that the message shows moves to later today in My Day, as the act "Later today" does. It comes back after 3 hours, or at the end of the day when that is sooner |
+| FEWER | It stores `feedback = not_here` on the message. It hides no item, and it is no "Not useful" of My Day. The count of §10.3 is RE-6 |
+
+**One more message** *(owner, 2026-12-30)*. After a LATER, Reach sends the items one
+more time on the same day, at the time that the items come back.
+
+- **One only.** A second LATER before that message moves its time. A later one moves
+  the items only.
+- **Open items only.** It holds the items that are still open, in one message (§20.1
+  rule 3 counts a batch as one message). With none open, nothing goes.
+- **It counts in the limit of the day.** It needs the yes and the settings of the
+  member. A full limit, quiet hours or the end of the day end it. A pause, the
+  batch window, a closed 24-hour window and a number that is down hold it.
+- **Late in the day** it does not go, because quiet hours start at the end of the
+  day. The items move, and the answer says so. A member with own quiet hours
+  gets it, when those hours start later.
+
+**A brief and a message that the member asked for** change nothing, and the answer
+points to My Day. A brief names more items than it shows, so LATER would hide items
+that the member did not see. An item that the member dismissed, or moved further
+away, stays where it is. With no open item left, the answer points to My Day too.
+
+**A template message** shows one item and a count, so LATER moves that one item. With
+the details hidden it shows only the count, so LATER moves all of them.
+
+| Case | The answer |
+|---|---|
+| LATER, one more message follows | OK. It is back in My Day at 15:10. I also send it here one more time then, if it is still open and your limit for the day allows it. |
+| LATER, no more message | OK. It is back in My Day at 09:00 on Friday. I do not send it here again. |
+| FEWER | Noted. You want fewer messages like this one here. |
+| A brief, a request, or LATER on a message of before migration 928 | Open My Day to move or change these items: the address |
+
+The first answer needs the yes of the member for that phone. After a STOP, the items
+still move, and the second answer goes.
+
+**Once.** The act comes first, and then the record of the message with its answer. So
+a fault makes the sender try again, and a repeat of one message acts once. The answer
+is kept in memory for 30 minutes. So a restart can lose an answer, and never the act.
+
+Fence: `test_reach_reply_words_r8.py`, on both numbers with two organizations. No
+person tested the words on a real phone yet.

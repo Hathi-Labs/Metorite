@@ -372,7 +372,11 @@ async def input_for(row: Any, user: UserContext) -> dict[str, Any]:
     stored = parse_jsonb(row.trigger_payload, {})
     if await _cut_for(row, _reader(user)) is not None:
         return _short(stored)
-    return stored if isinstance(stored, dict) else {}
+    if not isinstance(stored, dict):
+        return {}
+    # A mark of `record_loss` says something of the old run, and never of the new one. The
+    # marks of a run are on a run with a record link. The payload of each other run belongs to its sender.
+    return _event_of(stored) if getattr(row, "package_id", None) else stored
 
 
 def _cut_run(cut: _RunCut, payload: Any, results: Any, output: Any) -> tuple[Any, Any, Any]:

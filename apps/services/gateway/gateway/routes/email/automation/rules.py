@@ -11,20 +11,23 @@ from uuid import uuid4
 from acb_auth import UserContext, get_current_user
 from acb_common.brand import branded
 from acb_llm.voice import voice_prompt
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException, Query, status
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation import rule_once
 from gateway.routes.email.automation.identity import resolve_self
 from gateway.routes.email.automation.senders import DISPOSED_FOLDERS
 from gateway.routes.email.core import (
+    SignInRefused,
     _assert_account_owner,
     _assert_mail_in_mailbox,
     _assert_thread_in_mailbox,
     _llm_json,
     _log,
+    _provider_for_account,
     _tenant_session,
-    provider_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from pydantic import BaseModel, ConfigDict, Field
@@ -1170,7 +1173,8 @@ async def rule_policies(
 
     Read-only. The provider listing is best-effort: no scope / consumer MSA /
     auth failure degrade to ``provider_rules_supported: false`` rather than
-    failing the screen — the local policies still render.
+    failing the screen — the local policies still render. No session is open at
+    the provider (EM-T4a-4 slice 4e).
     """
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
@@ -1196,35 +1200,31 @@ async def rule_policies(
         ), {"aid": account_id})).fetchall()
         managed_ids = {r.fid for r in managed_rows}
 
-        provider_rules: list[dict[str, Any]] = []
-        supported = False
-        try:
-            async with provider_session(
-                db, user.email or "anonymous", account_id=account_id,
-                require_auth=False,
-            ) as sess:
-                if sess.authed:
-                    provider_rules = [
-                        {**r, "managed": r.get("id") in managed_ids}
-                        for r in await sess.provider.list_filters()
-                    ]
-                    supported = True
-        except Exception as exc:  # noqa: BLE001
-            # Display-only extra — never fail the screen over it, but the
-            # session may be mid-transaction after a provider error. The
-            # rollback ends this transaction (and with it the tenant GUC);
-            # nothing below touches the DB again, and the wrapper's exit
-            # commit closes out an empty transaction.
-            await db.rollback()
-            _log.warning("email.rule_policies_provider_failed",
-                         account_id=account_id, error=str(exc)[:200])
-        return {
-            "cold_email_blocker": cold,
-            "dispositions": dispositions,
-            "filters_active": filters_active,
-            "provider_rules": provider_rules,
-            "provider_rules_supported": supported,
-        }
+    provider_rules: list[dict[str, Any]] = []
+    supported = False
+    try:
+        async with _tenant_session() as db:
+            provider, store, _address = await _provider_for_account(
+                db, account_id, user.email or "anonymous")
+        async with signed_in_provider(provider, store, account_id):
+            provider_rules = [
+                {**r, "managed": r.get("id") in managed_ids}
+                for r in await provider.list_filters()
+            ]
+            supported = True
+    except (SignInRefused, ProviderSignInUnchecked):
+        pass
+    except Exception as exc:  # noqa: BLE001
+        # Display-only extra — never fail the screen over it.
+        _log.warning("email.rule_policies_provider_failed",
+                     account_id=account_id, error=str(exc)[:200])
+    return {
+        "cold_email_blocker": cold,
+        "dispositions": dispositions,
+        "filters_active": filters_active,
+        "provider_rules": provider_rules,
+        "provider_rules_supported": supported,
+    }
 
 
 class RuleGenerateRequest(BaseModel):

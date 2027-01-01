@@ -63,7 +63,7 @@ B = f"rate-b-{TAG}@br5.test"
 NOW = datetime(2099, 3, 10, 12, 0, tzinfo=UTC)
 
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
-_MARK = "ADD COLUMN IF NOT EXISTS feedback_at"
+_MARK = "ALTER TABLE reach_signal_log\n    ADD COLUMN IF NOT EXISTS rule_id"
 _NEW = ("rule_id", "feedback", "feedback_at")
 
 
