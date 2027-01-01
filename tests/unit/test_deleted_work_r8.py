@@ -133,6 +133,16 @@ def test_1_the_words_of_a_part_say_what_happened(entity, action, after, said) ->
     assert _c()._sentence(row, "project", {}) == said
 
 
+@pytest.mark.parametrize(("field", "value", "said"), [
+    ("importance", 3, "Yes"), ("importance", 0, "No"), ("importance", None, None),
+    ("leveraged", False, "No"), ("estimate_mins", 30, "30 minutes"), ("tags", ["a", "b"], "a, b"),
+    ("status_id", "x", "not known"),
+])
+def test_1_a_value_reads_as_a_person_reads_it(field, value, said) -> None:
+    """Mutation: send the stored number of `importance`."""
+    assert _c()._said("task", field, value, {}, {}) == said
+
+
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_deleted_work_r8.py" in r8_lists.must_run()
 

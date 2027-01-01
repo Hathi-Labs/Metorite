@@ -39,6 +39,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
+from acb_common.priority import important_from_importance
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import _tenant_session, from_jsonb, router
 from gateway.routes.projects.filters import BOUND_ORG_SQL, like_escape
@@ -76,7 +77,7 @@ TASK_FIELDS: dict[str, tuple[str, str]] = {
     "project_id": ("Project", "moved the task"),
     "status_id": ("Status", "changed the status"),
     "type_id": ("Type", "changed the type"),
-    "importance": ("Importance", "changed the importance"),
+    "importance": ("Important", "changed if the task is important"),
     "leveraged": ("High leverage", "changed the leverage"),
     "estimate_mins": ("Estimate", "changed the estimate"),
     "start_date": ("Start date", "changed the start date"),
@@ -249,6 +250,9 @@ def _said(kind: str, field: str, value: Any, names: dict[str, str],
         said = known.get((field, str(value)), UNKNOWN)
     elif field == "created_by":
         said = _label(str(value), names)
+    elif field == "importance" and isinstance(value, int):
+        # A person sees "important" and never the stored number (H-196).
+        said = "Yes" if important_from_importance(value) else "No"
     elif isinstance(value, bool):
         said = "Yes" if value else "No"
     elif field == "estimate_mins":
