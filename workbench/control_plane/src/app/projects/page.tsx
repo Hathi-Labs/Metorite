@@ -6709,6 +6709,12 @@ function ProjectsWorkspace() {
     }
   };
   const lastStep = trail[trail.length - 1];
+  /** A jump from inside the panel: the task the reader leaves is one step back. */
+  const jump = (id: string) => {
+    if (!openTask) return;
+    const from = { id: openTask.id, ref: taskRef(openTask), title: openTask.title };
+    void openTaskById(id, isMyWorkId(app), pushStep(trail, from));
+  };
   const taskPanel = openTask ? (
     <LayoutBoundary key={`panel-${openTask.id}`} layout="task panel">
     <TaskPanel
@@ -6753,13 +6759,9 @@ function ProjectsWorkspace() {
       onMode={isMobile ? undefined : setPanelMode}
       // WS-27p — opening a subtask or a linked task resolves ITS project's
       // statuses, which the panel has no tree to do.
-      onOpenTask={(id) =>
-        void openTaskById(
-          id,
-          isMyWorkId(app),
-          pushStep(trail, { id: openTask.id, ref: taskRef(openTask), title: openTask.title }),
-        )
-      }
+      onOpenTask={jump}
+      // Task 7023: a `#123` pill is the same jump, so Back returns here.
+      onTaskLink={jump}
       back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
