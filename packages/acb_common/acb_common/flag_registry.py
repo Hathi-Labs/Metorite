@@ -4557,6 +4557,20 @@ class FlagRegistry(BaseSettings):
     # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
     whatsapp_team_invite_orgs: str = ""
 
+    # ── The company number writes to its own team (WN-10, task 7171, D286) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, an admin may turn "Send to the team" on for the linked WhatsApp
+    # number of the org. A member who links the phone to that number then gets
+    # the nudges there, and can ask the assistant. Off, the gateway sends
+    # nothing through the number, and its door answers a signed 404. The one
+    # reader is `gateway.team_channels.flags.team_number_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4), because WhatsApp can block the number. Fences:
+    # tests/unit/test_wa_direct.py, tests/unit/test_flag_reload.py.
+    whatsapp_team_number_orgs: str = ""
+
     # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
     # step `http.request` calls only a host on the list of the org. An empty
     # list refuses each host, so an admin fills the list before the flip. `*`
@@ -4751,6 +4765,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
     whatsapp_team_invite_orgs
+    whatsapp_team_number_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
 
