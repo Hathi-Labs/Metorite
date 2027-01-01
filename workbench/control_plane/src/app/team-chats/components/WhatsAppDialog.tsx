@@ -33,6 +33,7 @@ import {
   linkWhatsAppGroup,
   readWhatsApp,
   readWhatsAppGroups,
+  setWhatsAppTeam,
   unlinkWhatsAppGroup,
   type TeamChat,
   type WaGroup,
@@ -41,9 +42,9 @@ import {
 import {
   NO_READER_LINE,
   POLL_MS,
-  RISK_WORDS,
   SCAN_STEPS,
   UNLINK_LINE,
+  TEAM_WORDS,
   allReaders,
   askDisconnect,
   countsAgain,
@@ -54,6 +55,7 @@ import {
   mayStart,
   pickNotice,
   polls,
+  riskWords,
   screenOf,
   stateLine,
   stateTitle,
@@ -61,6 +63,7 @@ import {
   stayingReaders,
   unlinkLineShows,
   unlinkQuestion,
+  teamLine,
   type Screen,
 } from "../lib/connect";
 import { errorWords, keepDays, type Keep, type Person } from "../lib/words";
@@ -220,7 +223,6 @@ export default function WhatsAppDialog({
       title="WhatsApp"
       description={picked ? undefined : stateTitle(screen)}
       size="md"
-      className="max-h-[calc(100dvh-2rem)]"
     >
       <div className="flex min-h-0 flex-1 flex-col">
         {picked && status ? (
@@ -243,7 +245,7 @@ export default function WhatsAppDialog({
                   error ? null : <SkeletonRows count={3} label="Loading WhatsApp" />
                 ) : null}
                 {screen === "risk" ? (
-                  <RiskStep read={riskRead} onRead={setRiskRead} />
+                  <RiskStep read={riskRead} onRead={setRiskRead} words={riskWords(status)} />
                 ) : null}
                 {screen === "qr" && status?.qr ? <QrStep qr={status.qr} /> : null}
                 {screen === "starting" ? (
@@ -255,7 +257,14 @@ export default function WhatsAppDialog({
                 {screen !== "loading" && screen !== "risk" && screen !== "qr" && screen !== "starting" ? (
                   <StateBlock screen={screen} status={status} />
                 ) : null}
-                {screen === "banned" ? <RiskList /> : null}
+                {screen === "banned" ? <WordList words={riskWords(status)} /> : null}
+                {screen === "connected" && status?.team !== undefined ? (
+                  <TeamMessages
+                    on={status.team}
+                    busy={busy}
+                    onSet={(on) => void act(() => setWhatsAppTeam(on))}
+                  />
+                ) : null}
                 {screen === "connected" ? (
                   <>
                     <Groups one={one} onPick={setPicked} />
@@ -348,10 +357,10 @@ export default function WhatsAppDialog({
 
 // ── The parts ───────────────────────────────────────────────────────────────
 
-function RiskList() {
+function WordList({ words }: { words: readonly string[] }) {
   return (
     <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-foreground marker:text-muted-foreground">
-      {RISK_WORDS.map((line) => (
+      {words.map((line) => (
         <li key={line}>{line}</li>
       ))}
     </ul>
@@ -359,14 +368,22 @@ function RiskList() {
 }
 
 /** Step 1: the words of the risk, before any QR code. */
-export function RiskStep({ read, onRead }: { read: boolean; onRead: (read: boolean) => void }) {
+export function RiskStep({
+  read,
+  onRead,
+  words = riskWords(null),
+}: {
+  read: boolean;
+  onRead: (read: boolean) => void;
+  words?: readonly string[];
+}) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-start gap-2.5 rounded-lg bg-warning/10 px-3 py-3">
         <Icon name="AlertTriangle" size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden />
         <div className="flex flex-col gap-2">
           <p className="text-sm font-medium text-foreground">Read this before you connect</p>
-          <RiskList />
+          <WordList words={words} />
         </div>
       </div>
       <label className="flex items-center gap-2 text-sm text-foreground">
@@ -439,6 +456,53 @@ export function StateBlock({ screen, status }: { screen: Screen; status: WaStatu
         </p>
       ))}
     </div>
+  );
+}
+
+/**
+ * WN-10: let the number write to the team. The words and the tick come first, and
+ * a number that was linked for the groups only starts with it off.
+ */
+export function TeamMessages({ on, busy, onSet }: { on: boolean; busy: boolean; onSet: (on: boolean) => void }) {
+  const [read, setRead] = useState(false);
+  return (
+    <section className="flex flex-col gap-2" aria-label="Messages to your team">
+      <h3 className="text-xs font-medium text-foreground">Messages to your team</h3>
+      <div className="flex flex-col gap-3 rounded-lg border border-border px-3 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 basis-48 text-sm text-foreground" role="status">
+            {teamLine(on)}
+          </p>
+          {on ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={busy}
+              onClick={() => {
+                setRead(false); // a new "on" needs a new tick
+                onSet(false);
+              }}
+            >
+              Turn off
+            </Button>
+          ) : null}
+        </div>
+        {on ? null : (
+          <>
+            <WordList words={TEAM_WORDS} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-sm text-foreground">
+                <Checkbox checked={read} onChange={(e) => setRead(e.target.checked)} />I read this
+              </label>
+              <Button type="button" variant="secondary" size="sm" disabled={!read} loading={busy} onClick={() => onSet(true)}>
+                Turn on
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 

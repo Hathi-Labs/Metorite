@@ -4411,7 +4411,7 @@ public routes, the API document and the paths of `EXCLUDED`, and its report name
 **What it does not prove:**
 
 - the catalog of production,
-- a route with a path parameter, an optional query value, a write, a stream or a background job,
+- a route with an id that MT-1j-v1 does not cover, an optional query value, a write, a stream or a background job,
 - a count or a total, a changed value, or a foreign row of a table with no marker,
 - what a member who is not the owner sees.
 
@@ -4420,6 +4420,36 @@ Many routes also name the organization in their SQL, so ISOLATED does not test R
 
 **Left:** more seeded tables, so that more routes get a proof. The run against a real second organization on
 production is an owner act (work_plan §6).
+
+#### MT-1j-v1 · The same smoke for routes that take an id (task 7443) · AGENT-SAFE
+
+**Intent:** a member who has an id of another organization gets the same answer as for an id that exists nowhere.
+
+It is in the same test file and the same sweep. The table `IDS` gives each organization a project, a task, an app, a
+run, an agent, a person, a member and a mailbox. A GET route whose only input is one of these ids gets three requests
+in each direction: the own id, an id of the other organization, and an id that exists nowhere.
+
+**Done when:**
+
+1. Each GET route has one place: called, excluded with a reason, no seeded id, or needs another input. The counts add
+   up, and a stale entry of `IDS` or `EXCLUDED` fails.
+2. A route reads **LEAK**, at any status, in two cases. A marker of the other organization is in one of the three
+   answers. The own answer counts too, because it can hold a list from a wider query. Or the answer for the foreign id
+   differs from the answer for the unknown id, in status or text, after the sent id is taken out. LEAK fails the test
+   on each route. A request with no answer at all reads ERROR.
+3. A route reads **ISOLATED** only when the own id gives a 200 that differs from the answer for the unknown id. All
+   other results are in the report, and they are no proof.
+4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.
+5. A sweep that the time limit cuts fails.
+6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
+7. With RLS off on `agent_run` or `email_accounts`, a route that names no organization in its SQL reads LEAK. With RLS
+   on again it reads ISOLATED.
+
+**Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
+`scripts/dev_db.sh`. A skip is not a pass.
+
+**What it does not prove:** a route that is behind a flag that is off, a chat session or a thread, a route that
+streams or calls the outside, and a member who is not the owner.
 
 ### MT-2 … MT-5 — scoped, not yet dispatchable
 

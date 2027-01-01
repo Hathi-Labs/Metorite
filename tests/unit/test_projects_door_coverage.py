@@ -73,6 +73,8 @@ from acb_common.app_manifests import base
 from acb_common.app_manifests import projects as p
 from skill_projects import manifest as chat
 
+from tests.unit._projects_agent_fakes import served_project_routes
+
 DOOR = p.PROJECTS_DOOR
 ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
@@ -107,10 +109,8 @@ IDENTITY_HEADERS = ("x-user-email", "x-user-role", "x-actor-via", "authorization
 
 
 def _router_routes() -> set[tuple[str, str]]:
-    from gateway.routes.projects import router
-
     out: set[tuple[str, str]] = set()
-    for route in router.routes:
+    for route in served_project_routes():
         for method in getattr(route, "methods", None) or ():
             if method not in ("HEAD", "OPTIONS"):
                 out.add((method, getattr(route, "path", "")))
@@ -122,9 +122,7 @@ def _table() -> dict[tuple[str, str], base.Route]:
 
 
 def _live_route(method: str, path: str):
-    from gateway.routes.projects import router
-
-    for route in router.routes:
+    for route in served_project_routes():
         if getattr(route, "path", None) == path and method in (route.methods or ()):
             return route
     raise AssertionError(f"{method} {path} is not a route of {DOOR.router}")

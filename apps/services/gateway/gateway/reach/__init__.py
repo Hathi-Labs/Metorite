@@ -12,6 +12,8 @@
   makes, and the one writer of ``reach_requests`` (RE-5).
 * ``whatsapp`` — the channel adapter, the only module that sends. No module
   outside this package imports it (``test_reach_requests.py``).
+* ``team_number`` — one text through the linked number of the company to one of
+  its own members, with the check of the person (WN-10).
 * ``loop`` — the 60-second loop. ``routes`` — ``/reach/pause``, ``/reach/settings``, ``/reach/preview``,
   ``/reach/brief`` and ``/reach/tell-me``.
 * ``push_message`` and ``push_channel`` — the web push of a reminder (WS-66

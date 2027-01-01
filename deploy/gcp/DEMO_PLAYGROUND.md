@@ -340,7 +340,7 @@ Each write of the seed, and what it can send for the Kaveri org:
 | email | SQL, into the mailbox `ishaan@kaveri.example` | a draft send, a sync | No route runs. The mailbox has no OAuth token, so a send fails. The seed connects no Gmail or Outlook. |
 | whatsapp | SQL, into `wa_accounts` | a WhatsApp send | No route runs. The rows hold no credentials. `WHATSAPP_ASSISTANT_ENABLED=false`, `REACH_ENABLED=false`. |
 | team_chats | SQL | none | No route runs. The groups are imports. |
-| work: tasks, assignees, comments | gateway `/projects/*` | the bell, web push, workflows on `pm.task.comment_added` | `notify()` writes a `pm_notifications` row only. Web push needs `WEB_PUSH_ENABLED` and `PUSH_INTERRUPTS_ORGS`, and production sets neither. The Kaveri org has no workflow, and `WORKFLOW_SCHEDULER_ENABLED=false`. |
+| work: tasks, assignees, comments | gateway `/projects/*` | the bell, web push, workflows on `pm.task.comment_added` | `notify()` writes a `pm_notifications` row only. This push needs `WEB_PUSH_ENABLED` and `PUSH_INTERRUPTS_ORGS`. Production does not set the second one. The Kaveri org has no workflow, and `WORKFLOW_SCHEDULER_ENABLED=false`. |
 | work: calendar events | gateway `/tasks/calendar/entries` | an invite | The body names no guests and no connection. No `CALENDAR_SYNC_*` line is set. |
 | crm | gateway `/crm/*` | CRM events, form retries | `CORE_EVENTS_ORGS` is empty, so no event goes out. `JOB_QUEUE` is false on production. |
 | knowledge | gateway `/knowledge/*` | an embed call | `KNOWLEDGE_EMBED` is empty. |
