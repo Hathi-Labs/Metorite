@@ -195,8 +195,8 @@ describe("the run of the panel after a fresh detail (LIMIT-1c)", () => {
     expect(next.agent_label).toBe("a");
   });
   it("drops the two answers of a start when the detail has none", () => {
-    const next = mergeRun(run({ may_end: true, agent_has_it: true }), run({}));
-    expect("may_end" in next || "agent_has_it" in next).toBe(false);
+    const next = mergeRun(run({ may_end: true, agent_has_it: true, start_refused: true }), run({}));
+    expect("may_end" in next || "agent_has_it" in next || "start_refused" in next).toBe(false);
   });
   it("takes the word of the detail, and its null", () => {
     expect(mergeRun(run({}), run({ paused_limit: "credits_out" })).paused_limit).toBe("credits_out");

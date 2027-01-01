@@ -206,6 +206,8 @@ interface Props {
   onRunStopped?: (taskId: string, stopped: boolean) => void;
   /** FORGE-4c-2. The machine of the agent is silent, and the answer waits. */
   onRunSilent?: (taskId: string, silent: boolean) => void;
+  /** Task 7417. An agent took the start, and it wrote nothing yet. It reports as `onRunGone` does. */
+  onRunTaken?: (taskId: string, taken: boolean) => void;
   /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
@@ -232,7 +234,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onCloseTask = null, taskDone = false, onSettled }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onRunTaken, onCloseTask = null, taskDone = false, onSettled }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -498,6 +500,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // The pill of the task panel reads these same two facts.
   useRunReport(task.id, lost, onRunStopped);
   useRunReport(task.id, silent !== null, onRunSilent);
+  useRunReport(task.id, run?.status === "created" && run.agent_has_it === true, onRunTaken);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
   /** A session that the block draws: an open one, or one that ended and waits to be read. */
@@ -1216,7 +1219,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </Button>
   ) : null;
 
-  const errorLine = error ? (
+  // The refusal of Cancel has the words of the "taken" state, which shows them already.
+  const saidAbove = blk === "starting" && !lost && !silent && live.status === "created" && live.agent_has_it === true && error?.startsWith(BLOCK_COPY.taken.split(".")[0]);
+  const errorLine = error && !saidAbove ? (
     <p role="alert" className="text-xs text-destructive">
       {error}
     </p>
@@ -1232,7 +1237,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           canChange={ready ? ready.places.some((p) => p.id !== live.connection_id) : (placesState.places?.length ?? 0) > 1}
           away={away}
           moving={moving !== null}
-          canReturn={away !== null && canStillStart(away.left, live.created_at, startingNow)}
+          canReturn={away !== null && canStillStart(away.left, live.created_at, startingNow, live.start_refused)}
           onStartOn={() => away?.other && void startElsewhere(away.other)}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
