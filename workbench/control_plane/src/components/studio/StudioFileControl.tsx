@@ -77,7 +77,8 @@ export default function StudioFileControl({ field, draft, id, errorId, files, st
   const arrived = (file: { id: string; name: string }, picture: Blob | null) => {
     if (!mounted.current) return;
     setNames((n) => ({ ...n, [file.id]: file.name }));
-    if (picture && picture.type.startsWith("image/") && typeof URL.createObjectURL === "function") {
+    // PNG and JPEG only: an SVG that a member opens from a blob address runs its script (task 7268).
+    if (picture && /^image\/(?:png|jpeg)$/.test(picture.type) && typeof URL.createObjectURL === "function") {
       const url = URL.createObjectURL(picture);
       made.current.push(url);
       setThumbs((t) => ({ ...t, [file.id]: url }));

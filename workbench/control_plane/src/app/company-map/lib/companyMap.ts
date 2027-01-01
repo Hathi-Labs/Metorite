@@ -409,7 +409,7 @@ export function mapNotes(report: CompanyMapReport): string[] {
     report.scope === "owner"
       ? "Only the enquiries you own, with each of their deals."
       : "Every enquiry and deal of the CRM that you can open.",
-    "A quote is worth the amount of its deal: the CRM keeps no quote record. A lead with two deals is one enquiry and two quotes.",
+    "A quote is worth the amount of its deal. This map does not read the quotes of a deal. A lead with two deals is one enquiry and two quotes.",
     `An enquiry is not answered when it waits in its first stage for more than ${report.answer_days} days, with no move and no activity that a person logged.`,
     "Two cases can read wrong. A reply by mail or a call that nobody logged in the CRM counts as no answer. A task that an import or a workflow made counts as an answer.",
   ];

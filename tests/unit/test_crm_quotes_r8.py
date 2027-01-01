@@ -163,7 +163,14 @@ def _calls(deal: str, quote: str, body: Any = None) -> tuple[tuple[str, str, Any
             ("GET", f"/crm/quotes/{quote}", None),
             ("PUT", f"/crm/quotes/{quote}", _put_any() if body is None else body),
             ("DELETE", f"/crm/quotes/{quote}", None),
-            ("POST", f"/crm/quotes/{quote}/pdf", {"updated_at": "2027-01-01T00:00:00Z"}))
+            ("POST", f"/crm/quotes/{quote}/pdf", {"updated_at": "2027-01-01T00:00:00Z"}),
+            ("POST", f"/crm/quotes/{quote}/next", _next_any() if body is None else body),
+            ("POST", f"/crm/quotes/{quote}/copy",
+             {**_next_any(), "deal_id": deal} if body is None else body))
+
+
+def _next_any() -> dict[str, Any]:
+    return {"idem_key": str(uuid.uuid4()), "today": "2027-03-10"}
 
 
 def _put_any() -> dict[str, Any]:

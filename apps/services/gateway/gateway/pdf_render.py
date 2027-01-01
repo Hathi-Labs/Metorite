@@ -1569,7 +1569,8 @@ def _record_to_pdf(layout: dict[str, Any]) -> bytes:
 # image of a member gets into the file.
 #
 # A text flows over pages. Nothing is cut, so a quote past MAX_QUOTE_PAGES is a
-# refusal. The head of the table and the DRAFT mark are on each page.
+# refusal. The DRAFT mark is on each page, and the head of the table is on each
+# page that has a line of the quote.
 
 #: The most lines and the most pages of one quote.
 MAX_QUOTE_LINES = 100

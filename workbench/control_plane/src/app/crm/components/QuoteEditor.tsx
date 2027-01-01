@@ -45,6 +45,7 @@ import {
   FULL,
   MAX_LINES,
   NEEDS_PRICE,
+  OLD_PRICE,
   PARTY_KEYS,
   PARTY_LABELS,
   productHit,
@@ -55,6 +56,7 @@ import {
   STATE_WORDS,
   sumText,
   TAX_LINE,
+  TODAY_COMES,
   type ItemLine,
   type PartyKey,
   type Quote,
@@ -62,6 +64,7 @@ import {
 import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, partOf, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
 import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
+import QuoteNext from "./QuoteNext";
 import QuoteIssued, { DownloadButton, DownloadWords } from "./QuoteIssued";
 
 /** How long the Undo of a dropped line or form stays on the screen. */
@@ -96,8 +99,8 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
   const { store, state, dirty } = quotes;
   const box = useRef<HTMLDivElement>(null);
   const loaded = state.saved !== null && state.draft !== null;
-  // What the member typed stays on the screen, also when somebody else downloaded the quote.
-  const issued = state.saved !== null && state.saved.issued_at !== null && !dirty;
+  // What the member typed stays on the screen, also when somebody else downloaded the quote or made its next version.
+  const issued = state.saved !== null && Boolean(state.saved.issued_at || state.saved.replaced_by) && !dirty;
   // The button that opened the quote, or downloaded it, is gone. So the title takes the focus.
   useEffect(() => {
     moveFocus(box.current?.querySelector<HTMLElement>("[data-quote-title]"));
@@ -222,7 +225,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     // Another tab of the deal, and back: the words are old, so nothing moves.
     if (was.conflict === conflict && was.refusalText === refusalText && was.invalidCount === invalidCount) return;
     if (!conflict && !refusalText) return;
-    const moved = conflict || refusal === "invalid" ? moveFocus(problem(), { from }) : moveView(bar.current);
+    const moved = conflict || refusal === "invalid" ? moveFocus(problem(), { from, late: true }) : moveView(bar.current);
     const later = conflict
       ? // The room above the Ask bar comes a moment after a new scroller (`askBarClearance.ts`).
         setTimeout(() => {
@@ -320,6 +323,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             )}
             <span className="ml-auto text-xs text-muted-foreground">Prices in {saved.currency}</span>
           </div>
+          <QuoteNext store={store} quote={saved} dirty={dirty} off={state.saving || state.download.running} />
         </div>
 
         {/* A download prints the saved quote, so nobody types while it runs. */}
@@ -671,12 +675,13 @@ function PriceLine({ line, item, currency, name, onToday }: {
         </p>
       ) : (
         <p className="min-w-0 break-words tabular-nums">
-          {sumText(item.price, currency)} for one · Price of {dayText(item.price_day)}
+          {sumText(item.price, currency)} for one ·{" "}
+          {item.old_price ? <span className="font-medium text-warning">{OLD_PRICE}</span> : `Price of ${dayText(item.price_day)}`}
         </p>
       )}
       {line.today ? (
         <span className="flex flex-wrap items-center gap-x-2">
-          <span className="text-foreground">Today&apos;s price comes in when you save.</span>
+          <span className="text-foreground">{TODAY_COMES}</span>
           <Button variant="text" size="none" className={ACT} aria-label={`Do not use today's price for ${name}`} onClick={() => onToday(false)}>
             Cancel
           </Button>
