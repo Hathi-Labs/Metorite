@@ -86,3 +86,12 @@ export function failedWords(tone: FailedTone | undefined): string {
 export function undoneWords(n: number): string {
   return `${n} ${n === 1 ? "step" : "steps"} didn't work`;
 }
+
+/**
+ * The calls whose receipts a message draws. The receipt of a try that a later call replaced goes:
+ * the later receipt shows the result, and the trail still lists the first try.
+ */
+export function withoutRetried<T extends Call>(calls: T[]): T[] {
+  const tones = failedTones(calls, false);
+  return tones.size === 0 ? calls : calls.filter((c) => !tones.has(c.id));
+}

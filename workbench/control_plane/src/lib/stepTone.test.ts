@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import ThinkingContainer, { TrailStartsOpen } from "@/components/ThinkingContainer";
-import { failedTones, undoneSteps, undoneWords } from "@/lib/stepTone";
+import { failedTones, undoneSteps, undoneWords, withoutRetried } from "@/lib/stepTone";
 
 let n = 0;
 function call(name: string, status: ToolEvent["status"], args: Record<string, unknown> = {}, more: Partial<ToolEvent> = {}): ToolEvent {
@@ -71,6 +71,18 @@ describe("failedTones", () => {
   it("a script that failed is replaced by a later script that worked", () => {
     const bad = call("compute_run", "error", { code: "1/0" });
     expect(tone([bad, call("compute_run", "done", { code: "print(1)" })])).toBe("retried");
+  });
+});
+
+describe("withoutRetried", () => {
+  it("drops the receipt of a try that a later call replaced, and keeps each other one", () => {
+    const args = { title: "Call Lutz" };
+    const first = call("create_task", "error", args);
+    const again = call("create_task", "done", args);
+    const other = call("create_task", "error", { title: "Send the offer" });
+    expect(withoutRetried([first, again, other])).toEqual([again, other]);
+    const same = [again, other];
+    expect(withoutRetried(same)).toBe(same);
   });
 });
 

@@ -14,6 +14,7 @@ import GenerativeUIPanel from "@/components/GenerativeUIPanel";
 import ArtifactCard, { type ArtifactMeta, artifactEntry, isPictureArtifact } from "@/components/ArtifactCard";
 import { fileCardsOf } from "@/lib/artifactCards";
 import { ArtifactOpenContext, type ArtifactOpeners } from "@/components/ArtifactLink";
+import { withoutRetried } from "@/lib/stepTone";
 import EmailToolCards, { emailEvidence } from "@/components/email/EmailToolCards";
 import { EMAIL_AGENT, delegatedSteps, withEmailSteps } from "@/lib/delegatedSteps";
 import TaskToolCards, { taskEvidence } from "@/components/tasks/TaskToolCards";
@@ -454,7 +455,9 @@ function MessageBubble({
   );
   // The steps of a delegated email run, after the turn's own events, so the
   // draft, thread and rule cards draw in the one assistant (§7.1.1 rule 5).
-  const emailCardEvents = useMemo(() => withEmailSteps(dedupedToolEvents), [dedupedToolEvents]);
+  const emailCardEvents = useMemo(() => withoutRetried(withEmailSteps(dedupedToolEvents)), [dedupedToolEvents]);
+  // A try that a later call replaced draws no receipt (task 6982).
+  const receiptEvents = useMemo(() => withoutRetried(dedupedToolEvents), [dedupedToolEvents]);
 
   // Dismissed tool/artifact cards (persisted) — filter them out of every card
   // surface so closing a card sticks across reloads.
@@ -934,12 +937,12 @@ function MessageBubble({
           />
           {/* Inline task-manager cards. Inert unless the message holds
               my_tasks_* tool calls. */}
-          <TaskToolCards toolEvents={dedupedToolEvents} />
+          <TaskToolCards toolEvents={receiptEvents} />
           {/* Inline projects-assistant cards (WS-27bm). */}
-          <ProjectToolCards toolEvents={dedupedToolEvents} mine={ranByViewer(message, viewerEmail)} />
+          <ProjectToolCards toolEvents={receiptEvents} mine={ranByViewer(message, viewerEmail)} />
           {/* The receipts of the assistant profile writes, each with Undo
               (WS-63 PZ-6a). */}
-          <ProfileToolCards toolEvents={dedupedToolEvents} />
+          <ProfileToolCards toolEvents={receiptEvents} />
         </div>
       </EntityIndexContext.Provider>
     );
