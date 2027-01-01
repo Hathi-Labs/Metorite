@@ -3186,9 +3186,15 @@ def _conflict(code: str, message: str, **extra: Any) -> HTTPException:
     )
 
 
-async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
-    """409 ``code`` when the organization is in Mirror mode. For whole routes."""
-    if await is_mirror_mode(db, current_tenant()):
+async def refuse_in_mirror_mode(
+    db: Any, code: str, message: str, *, lock: bool = False,
+) -> None:
+    """409 ``code`` when the organization is in Mirror mode. For whole routes.
+
+    ⚠️ ``lock=True`` is for a route that locks a CRM row and then writes another one (task
+    7491). It holds the settings row first, as the start over does. Without it, each can hold
+    what the other wants (40P01). Fence: ``test_crm_reset_locks_r8.py``."""
+    if await is_mirror_mode(db, current_tenant(), lock=lock):
         raise _conflict(code, message)
 
 
