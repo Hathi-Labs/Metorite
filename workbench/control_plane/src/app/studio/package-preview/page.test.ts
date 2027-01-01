@@ -208,7 +208,7 @@ describe("J2a: a viewer gets the reads only", () => {
     expect(previewControls("viewer", undefined).actions).toEqual([]);
   });
   it("the door of the page holds the actions of previewControls", () => {
-    expect(page).toContain("keeper(pkg, controls.actions)");
+    expect(page).toContain("keeper(pkg, controls.actions, false, d.connectionReads)");
     expect(page).not.toContain("keeper(pkg, detail.data.actions)");
     expect(page).toContain("verbMap(controls.actions)[`object:${object.name}.update`]");
     expect(page).not.toContain("verbMap(detail.data?.actions)");
@@ -256,7 +256,7 @@ describe("the app page and the IDE off the code-first fact", () => {
   it("reads the real door for a draft, as on main, and shows no sample line", () => {
     // Mutation: read the sample door or draw the draft line with the fact off -> red.
     expect(page).toContain("const codeFirst = useStudioCodeFirstOn();");
-    expect(page).toContain(": codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions))");
+    expect(page).toContain(": codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true, d.connectionReads)) : keeper(pkg, controls.actions, false, d.connectionReads))");
     expect(page).toContain("const draftLine = codeFirst && d?.draft && !look ?");
   });
   // STU-RUN-2 (task 6019). Mutation: read `getPackage` with no check of the probe. The page then draws the draft

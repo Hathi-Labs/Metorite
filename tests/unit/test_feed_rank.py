@@ -68,7 +68,10 @@ class TestTheTable:
             # CRM-FORMS S8: a form record, between `notification` and
             # `needs_reply` as in KIND_ORDER.
             "form_record": 49,
-            "needs_reply": 47, "agent_asks": 43, "decision": 43,
+            # WN-6: an invite to link WhatsApp, between `form_record` and
+            # `needs_reply` as in KIND_ORDER.
+            "whatsapp_invite": 48,
+            "needs_reply": 47, "agent_asks": 43, "agent_ask_expired": 41, "decision": 43,
             "agent_questions": 43, "promise_due": 42,
             # IDLE-6d: the idle work of the machines, below `agent_questions`.
             "idle_work": 42,
@@ -409,6 +412,7 @@ class TestTheGroupTable:
         ("deal_close_passed", {}, "needs_you"),
         ("colleague_out", {}, "fyi"),
         ("agent_asks", {}, "needs_you"),
+        ("agent_ask_expired", {}, "needs_you"),
         ("decision", {}, "needs_you"),
         ("agent_questions", {}, "needs_you"),
         ("digest_ready", {}, "fyi"),

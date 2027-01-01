@@ -269,6 +269,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const [earlier, setEarlier] = useState(0);
   /** FORGE-W5. After Try again or Change: the Ask state opens with this. */
   const [seed, setSeed] = useState<{ text: string; picking: boolean; n: number; refused?: RefusedStart } | null>(null);
+  /** READY-4: the box of "Ask for a change" under the finished card, with the session that it is of. */
+  const [changeBox, setChangeBox] = useState<{ runId: string; text: string; open: boolean } | null>(null);
   /** Failed sends of the question card's own answer. A bump gives the card a new exit gate. */
   const [retryToken, setRetryToken] = useState(0);
   /** FORGE-READY (§21.7): the place of a running "Start on <machine>", or null. */
@@ -512,7 +514,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const wentAway = run?.status === "created" && !run.agent_has_it ? awayStart(run.connection_id, placesState.leftOf(run.connection_id), ready) : null;
   // With another open session of the member here, the server refuses a new start.
   const away = wentAway && otherOpenMine ? { ...wentAway, other: null } : wentAway;
-  const asksHere = enabled === true && shownRun === null;
+  /** The Ask line is the box of a change, unless the list says that the ready mode is off (§21.12). */
+  const changeNow =
+    changeBox?.open && shownRun?.status === "completed" && changeBox.runId === shownRun.id && !placesState.readyOff
+      ? changeBox
+      : null;
+  const asksHere = enabled === true && (shownRun === null || changeNow !== null);
   useReread(
     ready !== null &&
       (run?.status === "created" || (asksHere && (ready.notReady.length > 0 || placesState.picker?.length === 0))),
@@ -560,6 +567,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const canAsk = !otherOpenMine && !(run && isOpenRun(run) && hasOpenRunOf([run], me));
   function started(result: AgentStartResult) {
     setSeed(null);
+    setChangeBox(null);
     setMoving(null);
     setDismissed(null);
     setActivities([]);
@@ -592,6 +600,56 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </p>
     ) : null;
 
+  /** The Ask line, or why it cannot show. *change* is the box of "Ask for a change" (READY-4). */
+  function askLine(change: { runId: string; text: string } | null = null) {
+    if (placesState.failed) {
+      return (
+        <AgentBlockFrame state="places-failed" label={BLOCK_COPY.askLabel}>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
+            <span className="min-w-0 flex-1">{BLOCK_COPY.listFailed}</span>
+            <Button size="sm" variant="secondary" onClick={placesState.reload}>
+              {BLOCK_COPY.tryAgain}
+            </Button>
+          </div>
+        </AgentBlockFrame>
+      );
+    }
+    if (placesState.picker === null) return placeholder;
+    return (
+      <AgentAskLine
+        key={change ? `change:${change.runId}` : `${task.id}:${seed?.n ?? 0}`}
+        taskId={task.id}
+        projectId={task.project_id}
+        email={me}
+        places={placesState.picker}
+        onStarted={started}
+        taskNumber={task.task_number}
+        org={access.organization?.id}
+        addPlace={placesState.cloudOn}
+        onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
+        initialText={change ? change.text : seed?.text}
+        startOpen={change !== null || Boolean(seed)}
+        change={
+          change && {
+            onText: (text) => setChangeBox((box) => box && { ...box, text }),
+            onClose: () => toggleChange(change.runId, false),
+          }
+        }
+        startPicking={change ? false : seed?.picking}
+        ready={ready}
+        onRefused={placesState.reload}
+        refused={change ? null : seed?.refused}
+      />
+    );
+  }
+  /** Open or close the box of "Ask for a change". It keeps the words of its session. */
+  function toggleChange(runId: string, open: boolean) {
+    setChangeBox((box) => ({ runId, text: box?.runId === runId ? box.text : "", open }));
+    if (!open) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-agent-ask-change]")?.focus());
+    }
+  }
+
   if (!shownRun && moving) {
     // The start before this one ended, and the new one did not answer yet.
     return (
@@ -607,40 +665,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     );
   }
   if (!shownRun) {
-    const askUi =
-      canAsk && !placesState.none && !placesState.failed ? (
-        placesState.picker === null ? (
-          placeholder
-        ) : (
-          <AgentAskLine
-            key={`${task.id}:${seed?.n ?? 0}`}
-            taskId={task.id}
-            projectId={task.project_id}
-            email={me}
-            places={placesState.picker}
-            onStarted={started}
-            taskNumber={task.task_number}
-            org={access.organization?.id}
-            addPlace={placesState.cloudOn}
-            onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
-            initialText={seed?.text}
-            startOpen={Boolean(seed)}
-            startPicking={seed?.picking}
-            ready={ready}
-            onRefused={placesState.reload}
-            refused={seed?.refused}
-          />
-        )
-      ) : canAsk && placesState.failed ? (
-        <AgentBlockFrame state="places-failed" label={BLOCK_COPY.askLabel}>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
-            <span className="min-w-0 flex-1">{BLOCK_COPY.listFailed}</span>
-            <Button size="sm" variant="secondary" onClick={placesState.reload}>
-              {BLOCK_COPY.tryAgain}
-            </Button>
-          </div>
-        </AgentBlockFrame>
-      ) : null;
+    const askUi = canAsk && !placesState.none ? askLine() : null;
     const rare = noteCard || verifiedLine;
     if (!askUi && !rare) return null;
     return (
@@ -1264,6 +1289,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
               "Could not send the request.",
             )
           }
+          change={
+            failed || placesState.readyOff
+              ? null
+              : { open: changeNow !== null, onToggle: (open) => toggleChange(shownRunId, open) }
+          }
           onAskAgain={() => {
             setDismissed(shownRunId);
             setSeed({ text: "", picking: false, n: (seed?.n ?? 0) + 1 });
@@ -1272,6 +1302,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           error={error}
           status={live.status}
         />
+        {changeNow ? askLine(changeNow) : null}
         {confirms}
       </>
     );

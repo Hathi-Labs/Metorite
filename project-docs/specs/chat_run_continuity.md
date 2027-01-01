@@ -1814,8 +1814,10 @@ The fourth is a member who left. Now these rules hold:
 - **An expired row loses its stored call** at the next prune, in each state.
   The arguments of a call never outlive the card.
 - **A row 7 days past `expires_at` goes** (`PENDING_ASK_KEEP_DAYS`), with its
-  payload and its answer, in each state. No reader takes an expired row, so
-  the 7 days only let a person who looks into a fault read the card.
+  payload and its answer, in each state. One reader takes an expired row in
+  those 7 days: `pending_ask.expired_asks` (NDG-2, `proactive_reach.md` §19.2,
+  dark). It gives the ids and the times to the asked member only, so My Day can
+  offer "Ask again". It never reads the payload or the stored call.
 - **A row that has not expired never changes**, in each state. So a card that
   waits, and a call that a claim can still take, stay as they are. A move to
   `answered` or `closed` already sets the stored call to NULL.
@@ -3013,7 +3015,7 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 
 ## 8. Waiting cards reach My Day (D171, 2026-11-03)
 
-**Status:** WAIT-1a is BUILT and dark, 2026-12-29 (task 1550). WAIT-2 and WAIT-3 are not built. Metorite: task 1523.
+**Status:** WAIT-1a is BUILT and dark, 2026-12-29 (task 1550). WAIT-2 is BUILT and dark, 2026-12-31 (task 7254). WAIT-3 is not built. Metorite: task 1523.
 
 **The ask.** A chat card that the member did not answer must not be lost. Today a card waits in memory for one hour (`ASK_USER_TIMEOUT`), and then it closes as TIMEOUT. Outside its chat, nothing shows it.
 
@@ -3029,8 +3031,10 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 |---|---|---|---|---|
 | WAIT-1 | 1550 | Turn on durable asks: `CHAT_DURABLE_ASKS` and the `agent_asks` provider. First on this PC, then in production for one org, then for all | An unanswered approval in a chat that the member closed shows in My Day after the park. A tap opens that chat at the card. The answer reaches the run, or a new run asks again on a new card | MEDIUM. The production flag flip is named in the PR, with the box and the evidence |
 | WAIT-1a | 1550 | The code that WAIT-1 needs before its flip. **BUILT, dark** | The list "WAIT-1a, as built" below | STANDARD |
-| WAIT-2 | 7254 | The My Day card names the ask: the approval title or the question, the chat, and the age | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
+| WAIT-2 | 7254 | The My Day card names the ask: the approval title or the question, the chat, and the age. **BUILT, dark** | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
 | WAIT-3 | — | The proactive agent (WS-AUTO) and decisions (ALN-2a) use the same group | A proposal of the proactive agent shows in "Needs you" beside the chat cards. WS-AUTO and WS-ALN build it on their own boards | — |
+
+**NDG-2 (task 7004, BUILT, dark, 2026-12-29)** keeps an expired question in My Day for 7 more days (`proactive_reach.md` §19.2). `NEW_CHAT_ITEMS_ORGS` gates it beside the three gates above. `hidden_chats` never names such a chat, because no run waits there.
 
 **WAIT-1a, as built (2026-12-29).** No migration. With `MY_DAY_CHAT_ORGS` empty, production does not change.
 
@@ -3049,5 +3053,15 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 
 **Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. WAIT-1a: `tests/unit/test_feed_people_chat_kinds.py` holds the switch and the name. `tests/unit/test_feed_people_chat_kinds_r8.py` (R8) shows that the feed lists a parked card for its member only. They also hold the failed lookup and `hidden_chats`. `lib/shell/aiWaiting.test.ts` and `aiWaiting.live.test.tsx` hold the one place and the one count.
 
-WAIT-2: a test that the card text is fenced and names the chat. Advisory until each slice builds.
+**WAIT-2, as built (2026-12-31, task 7254).** No migration and no new flag.
+
+- **The card.** It shows the question in quotes, the name of the chat and the ask time. The gateway sends the first two as `facts.ask` and `facts.chat` (`feed.py`, `_ask_facts`). The title and the why line stay fixed words, so WhatsApp, the brief and the AI reads never get the text of a model.
+- **What it never shows.** The payload of the card stays on the server. A chat where the member may not send gives no card and no name.
+- **An old question** (NDG-2) names its chat too. Its read holds no question text, so its card shows none.
+- **A cut list.** The new My Day look shows five cards before "See all", and each look shows 20 before "Show more". When the card of a waiting chat is past the cut, its row in "AI waiting on you" stays (`FeedCard.tsx`).
+- **The other lists.** The new-chat list and the "Do first" band show the question and the chat name too.
+- **One name.** The activity list, the phone pill, the toast of a finished run and the page "Waiting on me" say the product name. No flag gates these words. `agentLabel` of `runActivity.ts` is gone.
+- **Reach.** The log line `reach.read_incomplete` names each source that failed.
+
+**Fences of WAIT-2.** `tests/unit/test_feed_people_chat_kinds.py` and its `_r8` twin hold the facts, the fixed title and the names. `lib/shell/chatAsk.test.tsx` holds the quotes. `lib/shell/aiWaiting.test.ts` holds the row past the cut. `tests/unit/test_waiting_seam_r8.py` holds the one name. `tests/unit/test_reach_loop.py` holds the log line.
 

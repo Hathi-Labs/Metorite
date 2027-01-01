@@ -4499,8 +4499,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 # --- the links of a CRM merge (BRAIN-12a) ----------------------------------------
 #
 # A merge of two CRM records moves each relation value that names the record that
-# goes. ``routes/crm/merge.py`` is the one caller, in the transaction of the merge. The
-# spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
+# goes. The callers are ``routes/crm/merge.py``, in the transaction of the merge, and
+# ``routes/crm/merge_links_repair.py``, the owner's repair of older merges (12c). The spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
 # access rule runs, and no event starts, as for each other row that a merge moves.
 
 #: The time of the count, and of the move, over all apps of the org. The Undo has twice
@@ -6577,6 +6577,17 @@ def set_core_follow(follow: CoreFollow | None) -> None:
     """Register the read of the CRM. ``routes/crm/merge.py`` is the one caller."""
     global _CORE_FOLLOW
     _CORE_FOLLOW = follow
+
+
+async def kept_core_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                            ) -> dict[tuple[str, str], str]:
+    """BRAIN-12b. The live CRM record that stayed, for each ``(target, id)`` of *asked* that a
+    merge took away. For the names of the action door, which holds no lock of the store."""
+    follow = _CORE_FOLLOW
+    if follow is None:
+        return {}
+    pairs = sorted({(t, i) for t, i in asked if t in follow.targets and _plain_id(i)})
+    return dict(await follow.read(db, org, pairs)) if pairs else {}
 
 
 def _core_fields(held: _Held, targets: Collection[str]) -> list[tuple[FieldSpec, str]]:

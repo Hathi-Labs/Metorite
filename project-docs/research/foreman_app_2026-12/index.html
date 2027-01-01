@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock · Foreman as a desktop app</title>
+<style>
+/* Tokens copied from workbench/control_plane/src/app/globals.css, html[data-look="glass"] (light and dark). */
+:root {
+  --frame:#f2f2f7; --card:#fff; --fg:#1d1d1f; --muted:#6e6e73; --border:rgb(60 60 67/.13); --edge:rgb(60 60 67/.3);
+  --fill:rgb(120 120 128/.12); --primary:#0068d6; --primary-fill:#0068d6; --primary-text:#0056b2; --tint:rgb(0 104 214/.1);
+  --ok:#146c2b; --warn:#b02e00; --bad:#c0001a; --ring:#007aff; --wall:linear-gradient(160deg,#c9d6e8,#e9ecf3 55%,#d3dbe6);
+  --bar:rgb(243 243 247/.92); --lift:0 0 0 .5px rgb(0 0 0/.12),0 24px 60px rgb(0 0 0/.22);
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --display:-apple-system,BlinkMacSystemFont,"SF Pro Display",Inter,"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+}
+html.dark {
+  --frame:#000; --card:#1c1c1e; --fg:#f5f5f7; --muted:#98989d; --border:rgb(84 84 88/.5); --edge:rgb(130 130 136/.55);
+  --fill:rgb(118 118 128/.24); --primary:#0a84ff; --primary-fill:#0975e3; --primary-text:#4fa6ff; --tint:rgb(10 132 255/.16);
+  --ok:#30d158; --warn:#ffb340; --bad:#ff7b72; --ring:#0a84ff; --wall:linear-gradient(160deg,#1b2430,#0d1118 55%,#18202b);
+  --bar:rgb(28 28 30/.94); --lift:0 0 0 .5px rgb(255 255 255/.16),0 24px 60px rgb(0 0 0/.6);
+}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;background:var(--wall);background-attachment:fixed;color:var(--fg);font:14px/1.45 var(--font);min-height:100vh}
+button,input{font:inherit;color:inherit} button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+h1,h2,p{margin:0} h1{font:600 24px/1.2 var(--display);letter-spacing:-.02em} h2{font-size:17px;font-weight:600;margin-bottom:12px} .dlg h2{margin:0}
+.q{color:var(--muted)} .s{font-size:13px} .t{font-variant-numeric:tabular-nums}
+.btn{background:var(--fill);border-radius:999px;padding:6px 14px;font-weight:500;white-space:nowrap}
+.btn.go{background:var(--primary-fill);color:#fff} .btn.bad{color:var(--bad)}
+.lnk{color:var(--primary-text);padding:0;font-weight:500}
+/* the bar of the mock itself */
+.mock{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 16px;background:var(--bar);font-size:13px}
+.seg{display:inline-flex;background:var(--fill);border-radius:9px;padding:2px} .seg button{padding:4px 11px;border-radius:7px;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--fg);box-shadow:0 1px 3px rgb(0 0 0/.18)}
+/* the desktop */
+.desk{position:relative;height:calc(100vh - 49px);min-height:760px;overflow:hidden}
+.win{position:absolute;left:50%;top:22px;transform:translateX(-50%);width:min(1040px,calc(100vw - 32px));height:min(690px,calc(100% - 92px));background:var(--frame);border-radius:12px;box-shadow:var(--lift);display:grid;grid-template:36px 1fr/208px 1fr;overflow:hidden;transition:transform .22s cubic-bezier(.32,.72,0,1),opacity .18s}
+.win.away{transform:translate(-10%,72%) scale(.35);opacity:0;pointer-events:none}
+.cap{grid-column:1/-1;display:flex;align-items:center;justify-content:flex-end} .cap button{width:46px;height:36px;color:var(--muted)} .cap button:hover{background:var(--fill)} .cap .x:hover{background:#c42b1c;color:#fff}
+.cap b{margin-right:auto;padding-left:16px;font-weight:600;display:flex;gap:8px;align-items:center}
+.mark{width:16px;height:16px;fill:var(--fg)}
+.side{padding:8px 10px 12px;display:flex;flex-direction:column;gap:2px}
+.side .nav{text-align:left;padding:8px 12px;border-radius:10px;color:var(--muted);display:flex;justify-content:space-between} .side .nav:hover{background:var(--fill)} .side .nav[aria-current=page]{background:var(--fill);color:var(--fg);font-weight:600}
+.side .n{background:var(--primary-fill);color:#fff;border-radius:99px;font-size:12px;padding:0 7px;font-weight:600}
+.take{margin-top:auto;padding:12px;border-top:1px solid var(--border);display:flex;gap:10px;align-items:center;justify-content:space-between}
+.sw{flex:none;width:40px;height:24px;border-radius:99px;background:var(--fill);position:relative;box-shadow:inset 0 0 0 1px var(--edge)} .sw::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgb(0 0 0/.4);transition:transform .18s} .sw[aria-checked=true]{background:var(--ok);box-shadow:none} .sw[aria-checked=true]::after{transform:translateX(16px)}
+.page{background:var(--card);border-radius:12px 0 0 0;padding:26px 30px 30px;overflow:auto;display:flex;flex-direction:column;gap:24px;min-width:0}
+/* the bays: one for each agent that this machine can run. This is the one bold element. */
+.bays{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.bay{min-height:158px;border-radius:10px;padding:14px;text-align:left;display:flex;flex-direction:column;gap:6px;background:var(--fill);border-top:3px solid var(--ok);min-width:0}
+.bay strong{font-weight:600;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.bay .ft{margin-top:auto;display:flex;justify-content:space-between;gap:8px} .bay.ask{border-color:var(--primary);background:var(--tint)} .bay.ask .st{color:var(--primary-text);font-weight:600} .bay.bad{border-color:var(--bad)} .bay.bad .st{color:var(--bad)}
+.bay.free{background:none;border:1.5px dashed var(--edge);color:var(--muted);justify-content:center;align-items:center;text-align:center}
+.bay[aria-expanded=true]{box-shadow:0 0 0 2px var(--ring)}
+.detail{background:var(--fill);border-radius:10px;padding:16px;display:grid;gap:10px;margin-top:-14px}
+.ask-row{display:flex;gap:16px;align-items:center;justify-content:space-between;background:var(--tint);border-radius:10px;padding:14px 16px}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+.mini{display:inline-flex;gap:3px;vertical-align:middle} .mini i{width:16px;height:9px;border-radius:2px;background:var(--ok)} .mini i.ask{background:var(--primary)} .mini i.bad{background:var(--bad)} .mini i.free{background:none;box-shadow:inset 0 0 0 1px var(--edge)}
+.rows>*{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;padding:13px 0;border-top:1px solid var(--border);align-items:center} .rows>*:first-child{border-top:0;padding-top:4px}
+.meter{height:6px;border-radius:9px;background:var(--fill);overflow:hidden;width:150px;display:inline-block;vertical-align:middle;margin-right:8px} .meter i{display:block;height:100%;background:var(--primary)} .meter i.hot{background:var(--bad)}
+.sess{grid-column:1/-1;padding:2px 0 4px 14px;border-left:2px solid var(--border);display:grid;gap:7px}
+.path{font:13px var(--mono);overflow-wrap:anywhere}
+.steps{list-style:none;margin:0;padding:0;counter-reset:s;max-width:600px} .steps li{counter-increment:s;display:grid;grid-template-columns:28px 1fr;gap:12px;padding:15px 0;border-top:1px solid var(--border)} .steps li:first-child{border:0}
+.steps li::before{content:counter(s);width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--fill);font-weight:600;font-size:13px} .steps li.now::before{background:var(--primary-fill);color:#fff} .steps li.done::before{content:"✓";color:var(--ok)} .steps li:not(.now) b{font-weight:500;color:var(--muted)} .steps .acts{margin-top:10px}
+/* taskbar, tray, flyout */
+.task{position:absolute;inset:auto 0 0;height:48px;background:var(--bar);display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:0 14px}
+.task .mid{position:absolute;left:50%;transform:translateX(-50%);display:flex;gap:6px} .task .mid i{width:30px;height:30px;border-radius:7px;background:var(--fill)}
+.app{width:38px;height:38px;border-radius:7px;display:grid;place-items:center;position:relative} .app:hover,.tray:hover{background:var(--fill)} .app svg{width:22px;height:22px} .app.open::after{content:"";position:absolute;bottom:1px;width:14px;height:3px;border-radius:3px;background:var(--primary)}
+.tray{width:36px;height:36px;border-radius:7px;display:grid;place-items:center;position:relative} .tray em{position:absolute;right:4px;bottom:4px;width:11px;height:11px;border-radius:50%;border:2px solid var(--frame);background:var(--ok)} .tray.ask em{background:var(--primary)} .tray.bad em{background:var(--bad)} .tray.off em{background:var(--muted)}
+.fly,.menu,.note{position:absolute;right:14px;bottom:58px;background:var(--card);border-radius:12px;box-shadow:var(--lift);z-index:3}
+.fly{width:360px;max-width:calc(100vw - 28px);padding:18px;display:grid;gap:14px} .fly h1{font-size:18px}
+.fly .ln{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;padding:5px 0} .fly .ln span:nth-child(2){white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .fly .ln i{height:9px;border-radius:2px;background:var(--ok)} .fly .ln i.ask{background:var(--primary)} .fly .ln i.bad{background:var(--bad)}
+.fly .foot{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding-top:12px}
+.menu{width:250px;padding:6px} .menu button{display:block;width:100%;text-align:left;padding:8px 12px;border-radius:8px} .menu button:hover{background:var(--fill)} .menu hr{border:0;border-top:1px solid var(--border);margin:5px 0}
+.note{width:350px;padding:16px;display:grid;gap:10px;z-index:4}
+.dim{position:absolute;inset:0;background:rgb(0 0 0/.45);display:grid;place-items:center;z-index:5} .dlg{background:var(--card);border-radius:14px;box-shadow:var(--lift);padding:22px;width:min(440px,calc(100vw - 40px));display:grid;gap:14px} .dlg .acts{justify-content:flex-end} .dlg label{display:flex;gap:10px}
+.term{max-width:860px;margin:36px auto;background:#101214;color:#d8dbe0;border-radius:12px;box-shadow:var(--lift);padding:22px 26px;font:13.5px/1.65 var(--mono);white-space:pre-wrap;overflow-x:auto} .term b{color:#fff} .term .g{color:#30d158} .term .b{color:#4fa6ff} .term .d{color:#98989d}
+.under{max-width:860px;margin:0 auto;padding:0 10px;color:var(--fg)}
+@media (max-width:760px){.win{grid-template:36px auto 1fr/1fr;top:8px;height:calc(100% - 66px);width:calc(100vw - 16px)}.side{flex-direction:row;overflow:auto;padding:4px 8px}.side .nav{white-space:nowrap;gap:6px}.take{margin:0 0 0 auto;border:0;padding:4px 8px}.take .s{display:none}.side .nav{padding:8px 9px}.rows>div:has(.meter){grid-template-columns:1fr}.page{border-radius:0;padding:18px 16px}.bays{grid-template-columns:1fr 1fr}.task .mid i{display:none}.ask-row{flex-direction:column;align-items:flex-start}.meter{width:100px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="mock" aria-label="Controls of this mock">
+  <b>Mock: Foreman</b>
+  <span class="seg" id="m-state"></span><span class="seg" id="m-sys"></span><span class="seg" id="m-theme"></span>
+  <span class="q">Try the X of the window, and the icon at the bottom right (left and right click).</span>
+</div>
+<div id="root"></div>
+<script>
+const MARK='<svg class="mark" viewBox="-8 0 933 933" aria-hidden="true"><path fill-rule="evenodd" d="M304 902L199 906 128 886 95 862 33 774 26 734 36 638 102 529 218 433 475 231 499 239 372 387 379 398 731 93 747 109 493 388 502 397 626 283 643 301 517 430 264 622 259 514 167 531 73 737 83 758 184 629 199 745 349 626 283 841 343 808 533 451 796 198 808 219 533 580 673 465 684 486 427 844Z"/><path d="M690 247L676 237 879 25 891 35Z"/></svg>';
+const Q=new URLSearchParams(location.search);
+const S={state:Q.get('state')||'ask',sys:Q.get('sys')||'pc',theme:Q.get('theme')||'dark',page:Q.get('page')||'now',win:Q.get('win')!=='0',pop:Q.get('pop')||'',bay:Q.has('bay')?+Q.get('bay'):null,mach:0,on:true,step:1,first:true,set:{login:1,close:1,ask:1,done:0},folders:[['Website','C:\\Work\\website',1],['Mobile app','C:\\Work\\mobile-app',0]]};
+const AG=[{n:'Claude Code',t:'Fix the date in the invoice PDF',f:'Website',a:'12 min',s:'ok',l:'Runs the tests of the invoice module.'},{n:'Claude Code',t:'Add a search box to the customer list',f:'Mobile app',a:'41 min',s:'ask',l:'Asks: should the search also find closed customers?'},{n:'Codex',t:'Write tests for the sign-in page',f:'Website',a:'3 min',s:'ok',l:'Reads the sign-in page.'}];
+const agents=()=>S.state==='setup'?[]:AG.map(a=>({...a,s:a.s==='ask'?(S.state==='ask'?'ask':S.state==='bad'?'bad':'ok'):a.s,l:a.s==='ask'&&S.state!=='ask'?(S.state==='bad'?'Stopped: Claude Code is signed out.':'Edits the customer list.'):a.l}));
+const W={ok:'Working',ask:'Needs you',bad:'Stopped'};
+const paused=()=>!S.on;
+const esc=s=>s.replace(/</g,'&lt;');
+const mini=(l,max)=>`<span class="mini" role="img" aria-label="${l.length} of ${max} places in use">${Array.from({length:max},(_,i)=>`<i class="${l[i]||'free'}"></i>`).join('')}</span>`;
+const sw=(on,act,label)=>`<button class="sw" role="switch" aria-checked="${!!on}" aria-label="${label}" data-a="${act}"></button>`;
+const meter=p=>`<span class="meter" role="img" aria-label="${p} percent"><i class="${p>=80?'hot':''}" style="width:${p}%"></i></span>`;
+function head(){if(S.state==='setup')return['Set up this PC','Two steps are left. Then agents can work here.'];
+  const free=paused()?'New agents are paused. The ones that work now go on.':'There is room for 1 more.';
+  if(S.state==='ask')return['One agent needs you',`Two more work on this PC. ${free}`];
+  if(S.state==='bad')return['Claude Code is signed out','One agent stopped, and no new one can start. Sign in to go on.'];
+  return['Three agents work on this PC',free];}
+function now(){const [h,p]=head();const A=agents();if(S.state==='setup')return setup();
+  const d=S.bay!=null&&A[S.bay];
+  return `<div><h1>${h}</h1><p class="q">${p}</p></div>`+
+  (S.state==='ask'?`<div class="ask-row"><div><p class="q s">Add a search box to the customer list</p><b>Should the search also find closed customers?</b></div><button class="btn go" data-a="answer">Answer</button></div>`:'')+
+  (S.state==='bad'?`<div class="ask-row"><div><b>Sign in to Claude Code</b><p class="q">Foreman opens the sign-in page. The stopped agent then goes on by itself.</p></div><button class="btn go" data-a="fix">Sign in</button></div>`:'')+
+  `<section class="bays" aria-label="Places for agents on this PC">${A.map((a,i)=>`<button class="bay ${a.s}" data-a="bay:${i}" aria-expanded="${S.bay===i}"><span class="st s">${W[a.s]}</span><strong>${a.t}</strong><span class="ft s q"><span>${a.f}</span><span class="t">${a.a}</span></span></button>`).join('')}<div class="bay free">${paused()?'Paused':'Free'}<span class="s">${paused()?'Turn new agents on to use it':'Start one from a task in Metorite'}</span></div></section>`+
+  (d?`<section class="detail"><div><b>${d.t}</b><p class="q">${d.n} in ${d.f}, for ${d.a}</p></div><p>${d.l}</p><div class="acts"><button class="btn" data-a="none">Open the task</button><button class="btn" data-a="none">Open the session</button><button class="btn bad" data-a="stop">Stop this agent</button></div></section>`:'')+
+  `<section class="rows"><div><div><b>Claude account</b><p class="q s">work@example.com, Max plan</p></div><div class="s t">${meter(35)} 35% of the week used</div></div>
+  <div><div><b>office-server</b><p class="q s">4 agents, room for 2 more</p></div>${mini(['ok','ok','ok','ok'],6)}</div><div><div><b>home-pc</b><p class="q s">Not on since 09:12</p></div>${mini([],4)}</div></section>`;}
+function setup(){const st=[['Claude Code is signed in','',''],['Connect this PC to Metorite','Your browser opens Metorite. Press Allow there, and come back.','<button class="btn go" data-a="step">Connect</button>'],['Choose a folder for agents','Agents work in this folder and in no other place. You can add more later.','<button class="btn go" data-a="step">Choose a folder</button>']];
+  return `<div><h1>${S.step>2?'This PC is ready':'Set up this PC'}</h1><p class="q">${S.step>2?'Open a task in Metorite and press "Ask an agent".':3-S.step===1?'One step is left.':'Two steps are left. Then agents can work here.'}</p></div><ol class="steps">${st.map((x,i)=>`<li class="${i<S.step?'done':i===S.step?'now':''}"><div><b>${x[0]}</b>${i===S.step?`<p class="q">${x[1]}</p><div class="acts">${x[2]}</div>`:''}</div></li>`).join('')}</ol>${S.step>2?'<div class="acts"><button class="btn go" data-a="ready">Show my PC</button></div>':''}`;}
+function machines(){const M=[['This PC','Windows',agents().map(a=>a.s),4,35,agents().map(a=>[a.t,W[a.s],a.s])],['office-server','Server, no screen',['ok','ok','ok','ok'],6,62,[['Move the price list to the new layout','Working','ok'],['Check the backup of last night','Working','ok'],['Update the help pages','Working','ok'],['Read the open pull requests','Working','ok']]],['home-pc','Windows, not on since 09:12',[],4,84,[]]];
+  return `<div><h1>Machines</h1><p class="q">Seven agents work on two machines.</p></div><section class="rows">${M.map((m,i)=>`<div><div><button class="lnk" data-a="mach:${i}" aria-expanded="${S.mach===i}">${m[0]}</button><p class="q s">${m[1]}</p></div><div class="s t">${mini(m[2],m[3])}&ensp;${m[2].length} of ${m[3]}</div>${S.mach===i&&m[5].length?`<div class="sess">${m[5].map(x=>`<div style="display:flex;justify-content:space-between;gap:12px"><span>${x[0]}</span><span class="s ${x[2]==='ok'?'q':''}" style="${x[2]==='ask'?'color:var(--primary-text);font-weight:600':x[2]==='bad'?'color:var(--bad)':''}">${x[1]}</span></div>`).join('')}</div>`:''}</div>`).join('')}</section><div class="acts"><button class="btn" data-a="none">Add a machine</button></div>`;}
+function accounts(){const A=[['work@example.com','Max plan','This PC, office-server',35,'Resets Fri 02:30'],['second@example.com','Max plan','home-pc',84,'Resets Sun 11:00'],['spare@example.com','Pro plan','no machine',6,'Resets Mon 08:00']];
+  return `<div><h1>Claude accounts</h1><p class="q">Change the account of this PC, and your open sessions go on under the new one.</p></div><section class="rows">${A.map((a,i)=>`<div><div><b>${a[0]}</b><p class="q s">${a[1]}, used by: ${a[2]}</p><p class="s t" style="margin-top:6px">${meter(a[3])} ${a[3]}% of the week. ${a[4]}</p></div>${i?`<button class="btn" data-a="use:${i}">Use on this PC</button>`:'<span class="q s">On this PC now</span>'}</div>`).join('')}</section><div class="acts"><button class="btn" data-a="none">Add an account</button></div>`;}
+function settings(){const r=(k,t,d)=>`<div><div><b>${t}</b><p class="q s">${d}</p></div>${sw(S.set[k],'set:'+k,t)}</div>`;
+  return `<h1>Settings</h1><section><h2>Folders for agents</h2><div class="rows">${S.folders.map((f,i)=>`<div><div><b>${f[0]}</b><p class="path q">${esc(f[1])}</p></div><label class="s q" style="display:flex;gap:10px;align-items:center">May run commands ${sw(f[2],'fold:'+i,'Agents may run commands in '+f[0])}</label></div>`).join('')}</div><button class="btn" data-a="none">Add a folder</button></section>
+  <section><h2>This app</h2><div class="rows">${r('login','Start when I sign in','Foreman starts in the tray, with no window.')}${r('close','Keep running when I close the window','Close hides the window. To end Foreman, use Quit in the tray menu.')}${r('ask','Tell me when an agent needs me','A Windows notification with the question.')}${r('done','Tell me when an agent finishes','Off by default.')}<div><div><b>Agents at one time</b><p class="q s">This PC has memory for about 4.</p></div><input type="number" min="1" max="12" value="4" aria-label="Agents at one time" style="width:64px;padding:5px 8px;border-radius:8px;border:1px solid var(--edge);background:none"></div><div><div><b>Version 1.0</b><p class="q s">Up to date. Foreman updates itself when no agent works.</p></div><button class="btn" data-a="none">Check now</button></div><div><div><b>Remove Foreman from this PC</b><p class="q s">Your folders stay. The sign-in to Metorite goes away.</p></div><button class="btn bad" data-a="none">Remove</button></div></div></section>`;}
+const tone=()=>paused()||S.state==='setup'?'off':S.state==='ask'?'ask':S.state==='bad'?'bad':'';
+function pop(){const [h,p]=head();
+  if(S.pop==='fly')return `<div class="fly" role="dialog" aria-label="Foreman"><div><h1>${h}</h1><p class="q s">${p}</p></div>${S.state==='setup'?'<div class="acts"><button class="btn go" data-a="open">Go on with the setup</button></div>':`<div>${agents().map((a,i)=>`<button class="ln" data-a="openbay:${i}"><i class="${a.s}"></i><span>${a.t}</span><span class="s q t">${a.s==='ok'?a.a:W[a.s]}</span></button>`).join('')}</div>${S.state==='ask'?'<div class="acts"><button class="btn go" data-a="answer">Answer the question</button></div>':S.state==='bad'?'<div class="acts"><button class="btn go" data-a="fix">Sign in</button></div>':''}`}<div class="foot">${S.state==='setup'?'<span></span>':`<span style="display:flex;gap:10px;align-items:center">${sw(S.on,'on','Take new agents')}<span class="s">Take new agents</span></span>`}<button class="lnk s" data-a="open">Open Foreman</button></div></div>`;
+  if(S.pop==='menu')return `<div class="menu" role="menu">${[['open','Open Foreman'],['on',S.on?'Pause new agents':'Take new agents'],['none','Open Metorite']].map(x=>`<button role="menuitem" data-a="${x[0]}">${x[1]}</button>`).join('')}<hr><button role="menuitem" data-a="quitask">Quit Foreman</button></div>`;
+  if(S.pop==='closed')return `<div class="note" role="status"><b>Foreman still runs</b><p class="q">Your agents go on. To open Foreman again, press its icon here.</p></div>`;
+  if(S.pop==='ask')return `<div class="note" role="status"><div><p class="q s">Foreman: add a search box to the customer list</p><b>Should the search also find closed customers?</b></div><div class="acts"><button class="btn go" data-a="answer">Answer</button><button class="btn" data-a="nopop">Later</button></div></div>`;
+  if(S.pop==='quit')return `<div class="dim"><div class="dlg" role="dialog" aria-label="Quit Foreman"><h2>Quit Foreman?</h2><p class="q">The three agents that work now go on to their end. No new agent starts on this PC until you open Foreman again.</p><div class="acts"><button class="btn" data-a="nopop">Cancel</button><button class="btn go" data-a="quit">Quit Foreman</button></div></div></div>`;
+  if(S.pop==='use')return `<div class="dim"><div class="dlg" role="dialog" aria-label="Change the account"><h2>Use second@example.com on this PC?</h2><label><input type="checkbox" checked> <span>Continue my open sessions under the new account<br><span class="q s">Each one goes on as a copy with the same name. Its history then goes to the new account.</span></span></label><div class="acts"><button class="btn" data-a="nopop">Cancel</button><button class="btn go" data-a="nopop">Use this account</button></div></div></div>`;
+  return'';}
+function server(){return `<div class="term"><span class="d">you@office-server:~$</span> <b>foreman status</b>
+
+<b>Foreman works on office-server</b>, with no screen, since 27 Dec 08:02
+It starts by itself when the machine starts.
+
+  Metorite   <span class="g">connected</span>
+  Claude     <span class="g">signed in</span>, 62% of the week used
+  Agents     4 of 6
+
+  <span class="g">■</span> Move the price list to the new layout      Website    18 min
+  <span class="g">■</span> Check the backup of last night             Server      6 min
+  <span class="g">■</span> Update the help pages                      Website    52 min
+  <span class="b">■</span> Read the open pull requests                Website     2 min   <span class="b">needs you</span>
+  <span class="d">□ free</span>
+  <span class="d">□ free</span>
+
+Pause new agents:  foreman pause
+Follow the log:    foreman log
+<span class="d">you@office-server:~$</span> ▌</div><div class="under"><p>One install command for each machine. With a display, it adds the window and the tray icon. With no display, it adds the service only, and nothing for a screen.</p><p style="margin-top:8px">You still see this server in the Foreman window of your PC, under Machines, and in Metorite.</p></div>`;}
+function draw(){document.documentElement.className=S.theme;const f=document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.a;
+  const seg=(id,k,l)=>{document.getElementById(id).innerHTML=l.map(([v,t])=>`<button data-a="m:${k}:${v}" aria-pressed="${S[k]===v}">${t}</button>`).join('');};
+  seg('m-state','state',[['ask','Needs you'],['ok','Working'],['bad','Problem'],['setup','First start']]);seg('m-sys','sys',[['pc','PC'],['server','Server, no screen']]);seg('m-theme','theme',[['dark','Dark'],['light','Light']]);
+  const y=document.querySelector('.page')?.scrollTop||0;
+  if(S.sys==='server'){root.innerHTML=server();return;}
+  const nav=[['now','This PC'],['machines','Machines'],['accounts','Accounts'],['settings','Settings']];
+  root.innerHTML=`<div class="desk"><div class="win ${S.win?'':'away'}" ${S.win?'':'inert'}><div class="cap"><b>${MARK}Foreman</b><button aria-label="Minimize" data-a="min">–</button><button aria-label="Maximize" data-a="none">▢</button><button class="x" aria-label="Close" data-a="close">✕</button></div><nav class="side" aria-label="Foreman">${nav.map(n=>`<button class="nav" data-a="go:${n[0]}" ${S.page===n[0]?'aria-current="page"':''}>${n[1]}${n[0]==='now'&&S.state==='ask'?'<span class="n" aria-label="1 question">1</span>':''}</button>`).join('')}${S.state==='setup'?'':`<div class="take"><span class="s">Take new agents</span>${sw(S.on,'on','Take new agents')}</div>`}</nav><main class="page">${{now,machines,accounts,settings}[S.page]()}</main></div>${pop()}<div class="task"><div class="mid"><i></i><i></i><i></i>${S.quit?'':`<button class="app ${S.win?'open':''}" aria-label="Foreman" data-a="toggle">${MARK}</button>`}</div>${S.quit?'<button class="lnk s" data-a="open">Start Foreman again</button>':`<button class="tray ${tone()}" aria-label="Foreman in the tray" data-a="fly">${MARK}<em></em></button>`}<span class="s t" style="margin-left:8px">19:07</span></div></div>`;
+  document.querySelector('.page').scrollTop=y;if(f)document.querySelector(`[data-a="${CSS.escape(f)}"]`)?.focus();}
+let timer;
+function act(a){const [k,v,w]=a.split(':');clearTimeout(timer);
+  if(k==='m'){S[v]=w;if(v==='state'){S.bay=null;S.page='now';S.step=1;S.pop='';S.on=true;}}
+  else if(k==='go'){S.page=v;S.pop='';}
+  else if(k==='bay')S.bay=S.bay===+v?null:+v;
+  else if(k==='openbay'){S.win=true;S.page='now';S.bay=+v;S.pop='';}
+  else if(k==='mach')S.mach=S.mach===+v?null:+v;
+  else if(k==='on'){S.on=!S.on;if(S.pop==='menu')S.pop='';}
+  else if(k==='set')S.set[v]=!S.set[v]; else if(k==='fold')S.folders[v][2]=!S.folders[v][2];
+  else if(k==='close'){S.win=false;S.pop=S.first?'closed':'';S.first=false;timer=setTimeout(()=>{S.pop='';draw();if(S.state==='ask')timer=setTimeout(()=>{if(!S.win){S.pop='ask';draw();}},1500);},4500);}
+  else if(k==='min')S.win=false; else if(k==='toggle'){S.win=!S.win;S.pop='';}
+  else if(k==='open'){S.win=true;S.pop='';S.quit=false;}
+  else if(k==='fly')S.pop=S.pop==='fly'?'':'fly';
+  else if(k==='quitask')S.pop='quit'; else if(k==='quit'){S.pop='';S.win=false;S.quit=true;}
+  else if(k==='use')S.pop='use'; else if(k==='nopop')S.pop='';
+  else if(k==='answer'||k==='fix'){S.state='ok';S.pop='';S.bay=null;}
+  else if(k==='step')S.step++; else if(k==='ready'){S.state='ok';S.page='now';}
+  else if(k==='stop')S.bay=null;
+  draw();}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)return act(b.dataset.a);if(['fly','menu'].includes(S.pop)&&!e.target.closest('.fly,.menu')){S.pop='';draw();}});
+document.addEventListener('contextmenu',e=>{if(e.target.closest('.tray')){e.preventDefault();S.pop='menu';draw();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.pop){S.pop='';draw();}});
+const root=document.getElementById('root');draw();
+</script>
+</body>
+</html>

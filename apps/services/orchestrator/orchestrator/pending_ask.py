@@ -80,7 +80,9 @@ flags name the org. A card that opens after the call does not park. Fences:
 and ``tests/unit/test_resume_continuation.py``.
 
 **Retention** (task 3435, ``chat_run_continuity.md`` §4.12.4 item 1). No
-reader takes a row past ``expires_at``, and no move changes one. So
+answer reaches a row past ``expires_at``, and no move changes one. One read
+takes such a row: :func:`expired_asks` (NDG-2), for the "Ask again" item of
+My Day. It never reads the stored call, the payload or the question. So
 :func:`prune` is the one end of an old row. It runs as a hook of the daily
 prune of the job worker (:func:`prune_hook`, ``gateway.jobs.worker
 .prune_hooks``), once for each org, in the org's own session. An expired row
@@ -97,7 +99,8 @@ row level security, as the NOBYPASSRLS app role) and
 ``tests/unit/test_resume_stored_call.py`` and
 ``tests/unit/test_resume_stored_call_r8.py`` (R8). The retention:
 ``tests/unit/test_pending_ask_prune.py`` and
-``tests/unit/test_pending_ask_prune_r8.py`` (R8).
+``tests/unit/test_pending_ask_prune_r8.py`` (R8). The expired read:
+``tests/unit/test_feed_ask_again_r8.py`` (R8).
 """
 from __future__ import annotations
 
@@ -621,6 +624,83 @@ def waiting_asks(
     return [_row(r) for r in rows]
 
 
+#: NDG-2 (``proactive_reach.md`` §19.2): the columns of :func:`expired_asks`,
+#: and no more. ⚠️ No ``stored_call``, no payload and no question: an expired
+#: call never runs, and My Day shows no text of a model.
+_EXPIRED_COLUMNS = "p.request_id, p.thread_id, p.actor_email, p.asked_at, p.expires_at"
+
+#: The questions of one member that got no answer before ``expires_at``. A row
+#: is out when:
+#:
+#: * :func:`prune` would delete it (:data:`PENDING_ASK_KEEP_DAYS`), also when
+#:   the prune is late;
+#: * its chat has no row, as in ``GET /chat/active-sessions``;
+#: * the member came back to the chat after the expiry. That is a message of
+#:   the member, or a newer question of the member's own run. The run of that
+#:   act has the conversation, so the item ends for good, as a message closes a
+#:   parked question (ASK-1);
+#: * another card that asked the same member in this chat was settled AFTER
+#:   this question came, before or after the expiry. ⚠️ Either card can hold the same act, changed by the
+#:   member's words. After the yes to one the act is done, so "Ask again" on
+#:   the other could run it twice.
+#:
+#: Settled is :data:`SETTLED`. ``answered`` is always the member. ``closed`` is
+#: a decline, an edit or a typed message of the member. It is ALSO a Stop, a
+#: timeout, the end of a run, and a card that a newer one spent, and the row
+#: does not say which. So each settled card counts, also one about something
+#: else: the item can go too soon. A message before the expiry, with no card
+#: settled since the question, keeps the item.
+#:
+#: ⚠️ Known limit: :func:`prune` deletes an older card up to 7 days before the
+#: newer one. So where the member said yes to the older card only, the item of
+#: the newer card can come back for those days (``proactive_reach.md`` §19.2).
+#: The same act on a card in another chat does not end the item either.
+#:
+#: The org and the member predicates stand beside RLS, as in ``move_ask``.
+_EXPIRED_SQL = (
+    f"SELECT {_EXPIRED_COLUMNS}, (s.archived_at IS NOT NULL) AS archived "
+    "FROM chat_pending_ask p JOIN chat_session s ON s.id = p.thread_id "
+    "WHERE p.organization_id = CAST(:org AS uuid) AND p.actor_email = :actor "
+    "  AND p.state = ANY(:waiting) AND p.expires_at <= now() "
+    "  AND p.expires_at > now() - make_interval(days => :keep) "
+    "  AND NOT EXISTS (SELECT 1 FROM chat_message m "
+    "    WHERE m.session_id = p.thread_id AND m.role = 'user' "
+    "      AND lower(m.author_email) = :actor AND m.created_at > p.expires_at) "
+    "  AND NOT EXISTS (SELECT 1 FROM chat_pending_ask n "
+    "    WHERE n.organization_id = p.organization_id AND n.thread_id = p.thread_id "
+    "      AND n.actor_email = p.actor_email "
+    "      AND (n.asked_at > p.expires_at "
+    "           OR (n.state = ANY(:settled) AND n.answered_at > p.asked_at))) "
+    "ORDER BY p.asked_at DESC LIMIT 200"
+)
+
+
+def expired_asks(organization_id: str, *, actor_email: str) -> list[dict[str, Any]]:
+    """The questions of *actor_email* that are too old to answer (NDG-2), the
+    newest first (:data:`_EXPIRED_SQL`). ``gone_at`` is the time when the row
+    goes. ``archived`` says that the member put the chat away. It reads, and it
+    writes nothing. Sync: callers run it in a thread. R8 fence:
+    ``tests/unit/test_feed_ask_again_r8.py``."""
+    from datetime import timedelta
+
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    who = (actor_email or "").strip().lower()
+    if not organization_id or not who:
+        return []
+    with tenant_session(organization_id) as s:
+        rows = s.execute(text(_EXPIRED_SQL), {
+            "org": organization_id, "actor": who, "waiting": list(WAITING),
+            "settled": list(SETTLED), "keep": PENDING_ASK_KEEP_DAYS,
+        }).fetchall()
+    out = []
+    for r in rows:
+        gone = r.expires_at + timedelta(days=PENDING_ASK_KEEP_DAYS)
+        out.append({**_row(r), "gone_at": gone.isoformat()})
+    return out
+
+
 #: A row in one of these states waits no more.
 SETTLED = ("answered", "closed")
 
@@ -919,8 +999,8 @@ def restore_stored_call(
 
 #: The days that a row stays after ``expires_at``. In that time the row keeps
 #: its question, its payload and its answer, but no stored call. Then
-#: :func:`prune` deletes it. No reader takes an expired row, so the days only
-#: let a person who looks into a fault read the card.
+#: :func:`prune` deletes it. In that time My Day offers "Ask again"
+#: (:func:`expired_asks`, NDG-2), and no other reader takes an expired row.
 PENDING_ASK_KEEP_DAYS = 7
 #: The most rows that one prune of one org deletes, and the most rows that it
 #: clears. One run never holds a long transaction. The daily run keeps up only while an

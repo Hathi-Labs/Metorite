@@ -39,7 +39,8 @@ export type NeedsKind =
   | "reminder_due"
   | "reminder_check"
   | "reminder_unconfirmed"
-  | "provider_alert";
+  | "provider_alert"
+  | "whatsapp_invite";
 export type NeedsAct = "done" | "read";
 export type SourceState = "ok" | "failed" | "absent";
 
@@ -298,6 +299,9 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // the member. The bell drops an unknown kind while the badge counts it, so this line ships with the
   // server kind, before CRM_FORMS_ORGS goes on for a real org.
   "form_record",
+  // WN-6 (`needs.py` `KIND_ORDER`): an admin invited me to link WhatsApp. The bell drops an unknown kind while the badge counts it, so this line ships with the server
+  // kind. Its source `whatsapp_invite` stays out of `NEEDS_SOURCE_APP`, for the reason of `mcp_health`.
+  "whatsapp_invite",
   "needs_reply",
   // WS-66 RM-2b: a reminder that Metorite stopped checking is the last kind.
   "reminder_unconfirmed",

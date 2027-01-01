@@ -44,9 +44,9 @@ export function afterRead(prev: MachinesRead, next: MachinesRead): MachinesRead 
   return { kind: "ready", data: { ...prev.data, machines } };
 }
 
-/** True when the server speaks of limits: a good read with a `limits` key on a row. */
+/** True when the server speaks of limits (a `limits` key on a row) or of machine states (MCAP-6). */
 export function readsAgain(read: MachinesRead): boolean {
-  return read.kind === "ready" && read.data.machines.some((m) => "limits" in m);
+  return read.kind === "ready" && (read.data.states !== undefined || read.data.machines.some((m) => "limits" in m));
 }
 
 /** Reads once. A 404 is "off". A failure, an odd answer or a thrown fetch is "error". */

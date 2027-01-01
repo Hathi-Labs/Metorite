@@ -128,11 +128,12 @@ describe("readFeed", () => {
   });
 
   it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 14)).toEqual([
+    expect(KIND_ORDER.slice(3, 15)).toEqual([
       "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "connection_attention",
-      "server_down", "due_today", "notification", "form_record", "needs_reply",
+      "server_down", "due_today", "notification", "form_record", "whatsapp_invite",
+      "needs_reply",
     ]);
-    expect(KIND_ORDER[13]).toBe("needs_reply");
+    expect(KIND_ORDER[14]).toBe("needs_reply");
   });
 
   // CRM-FORMS S8. Mutation: take `form_record` out of KIND_ORDER, and `isItem` drops the row while the bell

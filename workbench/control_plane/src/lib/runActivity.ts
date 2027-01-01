@@ -247,14 +247,6 @@ export function activityRows(
   return rows.map((r) => r.row);
 }
 
-/** The agent's name for a person: "task-manager" → "Task manager". */
-export function agentLabel(agentName: string | null | undefined): string {
-  const raw = (agentName ?? "").trim();
-  if (!raw || raw === "unknown" || raw === "orchestrator") return "Assistant";
-  const words = raw.replace(/[-_]+/g, " ").trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 /** How long a run has run: "under 1 min", "2 min", "1 h 5 min", "3 d". */
 export function elapsedLabel(startedAt: string | null | undefined, now: number): string | null {
   if (!startedAt) return null;
