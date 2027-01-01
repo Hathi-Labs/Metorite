@@ -23,7 +23,8 @@ Gate: AGENT-SAFE to build dark. The `TOOL_PACKS` line with `studio-people` and t
 - A person with `core` true gets a line that no role changes records for them. For a team and everyone, the check does not know this fact. So the card says that some members can still be refused, and only when `reads_apps` is true.
 - In a pause, and for an account that is not active, `core` of a person is null too. The card then says the same of that person.
 - **A line of another record.** A role can write a line object only through a save of its parent. `can` then holds `inside`: the parent, and `create` and `update` as they are open. The card says "Can add and change these records inside «job»", and the window says the same.
-- "Cannot change records" is true for an object that a logic module writes. The door refuses each logic action of a member who does not own the app (`read_only`).
+- **Two roles of one person.** A person with two roles has the rights of both, and can write a line that neither role writes alone. So each limit on the card says "this role alone".
+- "This role alone cannot change records" is true for an object that a logic module writes. The door refuses each logic action of a member who does not own the app (`read_only`).
 - The title has at most 120 characters, because the card cuts the rest with no mark. The name of the app takes the room that is left.
 - A search for a person in `roles` always keeps each team and everyone, because a person can have a role through them.
 - The answer after a save counts only real changes. It says how many keep the role through a team or everyone.

@@ -17778,7 +17778,11 @@ def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
     editor`` reads it. An object of *changed* opens for nobody.
 
     A line object can have no act of its own, and a save of the record that holds it still
-    writes it (``inside``). So the line says both."""
+    writes it (``inside``). So the line says both.
+
+    A person with two roles has the rights of both, and can have more than the two alone: one role
+    writes the line, and the other one writes the record that holds it. So each limit says "this
+    role alone", and no line says what a person cannot do."""
     from acb_common.studio_access import EDITOR
 
     def reads(one: dict[str, Any] | None) -> bool:
@@ -17801,13 +17805,13 @@ def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
         first, *rest = [*([f"can {_and_list(own)}"] if own else []), *more]
         words = first
         if one["where"] is not None:
-            words += f", only where {_rol_words(one['where'])} is that person"
+            words += f", with this role alone only where {_rol_words(one['where'])} is that person"
         words += "".join(f". {w[0].upper()}{w[1:]}" for w in rest)
         if not acts and not more:
             words += (". A newer version of the app stops the changes now" if one.get("changed") == "write"
-                      else ". Cannot change records")
+                      else ". This role alone cannot change records")
         if reads(one) and one["unread"]:
-            words += f". Does not see {_and_list([_rol_words(k) for k in one['unread']])}"
+            words += f". This role alone does not show {_and_list([_rol_words(k) for k in one['unread']])}"
         same.setdefault(words, []).append(_rol_words(name))
     return [f"{_and_list(names)}: {words}." for words, names in same.items()]
 
@@ -18003,9 +18007,15 @@ async def _rol_scope(pid: str) -> tuple[str, dict[str, Any] | None]:
                        lists_not_shown=more + cut, note=f"{_ROL_WHICH} {frame.note(_ROL_PLACES)}")
 
 
+def _rol_kind(subject: str) -> str:
+    """The kind of a subject that the store folded, by the one grammar of
+    ``acb_auth.permissions.normalize_grant_subject``: ``org``, ``group:<slug>``, else a person."""
+    return "everyone" if subject == "org" else "team" if subject.startswith("group:") else "person"
+
+
 def _rol_holder(subject: str, found: Any) -> dict[str, Any]:
     """One person, team or everyone that has a role, for the list."""
-    kind = "person" if "@" in subject else "everyone" if subject == "org" else "team"
+    kind = _rol_kind(subject)
     reach: dict[str, Any] = found if _rol_reach_ok(found, kind == "person") else {"reason": None}
     out = _rol_choice({"kind": kind, "name": reach.get("name"), "subject": subject})
     if reach["reason"] is not None:
@@ -18048,7 +18058,7 @@ async def _rol_list(pid: str, scope: str, names: list[str], holders: bool = True
         if holders:
             row["who"] = []
             # Teams and everyone first, so a long list never cuts them.
-            for subject in sorted(who, key=lambda s: "@" in s):
+            for subject in sorted(who, key=lambda s: _rol_kind(s) == "person"):
                 one = _rol_holder(subject, reach.get(subject))
                 if names and one["kind"] == "person" and not _ppl_wanted(
                         {"name": one["name"], "email": subject}, names):

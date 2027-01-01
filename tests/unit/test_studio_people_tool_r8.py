@@ -1,6 +1,8 @@
-"""WS-STU SHARE-3a-3b (task 6701): ``studio_app_people`` over the real routes, on a real database (R8).
+"""WS-STU: ``studio_app_people`` over the real routes, on a real database (R8).
 
-Spec: ``project-docs/specs/ai_studio_rows/SHARE-3a-3.md``. The hermetic twin is
+Two slices. SHARE-3a-3b (task 6701) shares an app and takes a share back, by
+``project-docs/specs/ai_studio_rows/SHARE-3a-3.md``. SHARE-1c-3b (task 6698) reads, gives and takes
+the roles of an app, by ``project-docs/specs/ai_studio_rows/SHARE-1c-3b.md``. The hermetic twin is
 ``test_studio_people_tool.py``. The world is that of ``test_studio_package_audience_r8.py``: two orgs
 on a phase-4 promoted scratch database, and the app role, so FORCE RLS binds each statement. The
 REAL tool calls the REAL router over ``httpx.ASGITransport``. Only the card is a stand-in, and it
@@ -18,6 +20,7 @@ records what a person sees. Without the database each test SKIPS, and a skip is 
   ``test_r8_case_9``.
 * SHARE-1c-3b, ``_rol_change``: no second check. ``test_r8_a_change_behind_a_role_card_saves_nothing``.
 * ``_rol_save``: no ``based_on``. ``test_r8_two_approved_cards_of_one_map_write_once``.
+* SHARE-1c-3b: each other test of a role names its own mutation in its docstring.
 * ``share_check._roles``: ``can_delete`` as ``can_save``. ``test_r8_the_card_names_the_roles``.
 """
 from __future__ import annotations
@@ -777,7 +780,8 @@ def test_r8_a_give_opens_the_save_and_a_take_closes_it(roles) -> None:
         "They can do what this role opens, if they have the app and AI Studio.\n"
         "Approve to give this role. Reject to change nothing.\n"
         "App: «Site visits»\nVersion: 1\nList: The roles of the people you share this app with\nRole: «rep»\n"
-        "Opens 1: «visit»: can see, add and delete, only where «who» is that person. Does not see «cost».\n"
+        "Opens 1: «visit»: can see, add and delete, with this role alone only where «who» is that person. "
+        "This role alone does not show «cost».\n"
         f"Person 1: «Ana Diaz», «{ANA_LOW}». Gets this role.\n"
         "Message: Metorite sends them no message.")]
     assert _held(w) == {"rep": [ANA_LOW]} and _door(w, ANA_LOW) == 200
@@ -826,7 +830,7 @@ def _new_app(t: Any, doc: dict[str, Any]) -> None:
 def test_r8_the_card_names_the_lines_that_a_role_writes_with_a_job(roles) -> None:
     """``part`` and ``kid`` declare a list only, so ``can`` gives them no write verb. The real door
     saves their lines with a job, and the card says so. Mutation: no ``inside`` in ``can_do`` ->
-    "Cannot change records" of records that the door saves -> red."""
+    "This role alone cannot change records" of records that the door saves -> red."""
     w = roles.w
     doc = vr._lines_manifest(vr._mid())
     # Two more kinds of line: one that nobody changes, and one with no key that the clerk writes.
@@ -858,7 +862,7 @@ def test_r8_the_card_names_the_lines_that_a_role_writes_with_a_job(roles) -> Non
 
     words = {(True, False): "Can add these records inside «job».",
              (True, True): "Can add and change these records inside «job».",
-             (False, True): "Can change these records inside «job».", (False, False): "Cannot change records."}
+             (False, True): "Can change these records inside «job».", (False, False): "This role alone cannot change records."}
     seen = {}
     for role in ("clerk", "chief", "mate", "eye"):
         assert _role(roles, "give_role", ANA, role=role)["ok"] is True
@@ -879,9 +883,42 @@ def test_r8_the_card_names_the_lines_that_a_role_writes_with_a_job(roles) -> Non
     assert seen["mate", "part"] == (False, False) and seen["mate", "kid"] == (True, True)
 
 
+def test_r8_two_roles_of_one_person_write_a_line_that_neither_writes(roles) -> None:
+    """The role hand writes ``kid``. The clerk writes ``job`` and only reads ``kid``. The real door
+    refuses the line of each role alone, and it saves the line of a person with both. So the card of
+    the clerk speaks of this role alone. Mutation: "Cannot change records" -> red."""
+    w = roles.w
+    doc = vr._lines_manifest(vr._mid())
+    doc["roles"].append("hand")
+    kid = next(o for o in doc["objects"] if o["name"] == "kid")
+    kid["access"] = [vr._all("hand"), {"role": "clerk", "read": "all"}]
+    _new_app(roles, doc)
+
+    async def own() -> str:
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, "job", package_id=w.pid)
+            return (await objects_store.create_record(
+                db, OWEN, obj.id, {"title": "Roof", "memo": "m"}, package_id=w.pid, viewer=Viewer(OWEN))).id
+
+    job = _run(w, own)
+
+    def save() -> tuple[int, Any]:
+        status, said = _run(w, lambda: vr._write_door(w.a, ANA_LOW, w.pid, "job_update", {
+            "id": job, "data": {"kids": [{"data": {"text": "x"}}]}}))
+        return status, said.get("code")
+
+    assert _role(roles, "give_role", ANA, role="hand")["ok"] is True and save() == (403, "read_only")
+    assert _role(roles, "take_role", ANA, role="hand")["ok"] is True
+    assert _role(roles, "give_role", ANA, role="clerk")["ok"] is True
+    opens = [x for x in roles.cards[-1].splitlines() if x.startswith("Opens ") and "«kid»" in x.split(": ")[1]]
+    assert len(opens) == 1 and "can see. This role alone cannot change records." in opens[0], opens
+    assert save() == (422, "access_denied")
+    assert _role(roles, "give_role", ANA, role="hand")["ok"] is True and save()[0] == 200
+
+
 def test_r8_no_role_runs_a_logic_action(roles, monkeypatch) -> None:
     """``books`` is written by a logic module alone. The door refuses each logic action of a member
-    who does not own the app, with each role. So "Cannot change records" is true. The door has
+    who does not own the app, with each role. So "This role alone cannot change records" is true. The door has
     two guards (``_switched_refusal`` and ``_other_source``). Mutation: drop both -> the code is
     another one -> red."""
     from gateway.studio import logic
@@ -906,7 +943,7 @@ def test_r8_no_role_runs_a_logic_action(roles, monkeypatch) -> None:
         assert (status, said["code"]) == (403, "read_only"), (role, said)
         assert post(OWEN)[1].get("code") != "read_only"  # The switch is open, so the role decides.
         if role == "clerk":
-            assert [x for x in opens if "«books»" in x and "can see. Cannot change records." in x], opens
+            assert [x for x in opens if "«books»" in x and "can see. This role alone cannot change records." in x], opens
 
 
 def test_r8_two_approved_cards_of_one_map_write_once(roles) -> None:
@@ -1031,16 +1068,27 @@ def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
                 out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
                 assert out["status"] == 404 and _said(out) == st._PPL_NOT_FOUND, (roles.who, act)
                 assert "Cat" not in json.dumps(out) and "@" not in json.dumps(out)
+    # The list of a team and the list of the company, each with Cat in it. Ana and Ben are in the team.
+    for scope in (SALES, "org"):
+        _run(w, lambda s=scope: _install(w, s))
+        _map(w, scope, {"rep": [CAT]})
+    for roles.who, roles.org in ((ANA, w.a), (BEN, w.a), (CAT, w.a), (ZED, w.b)):
+        for act in st.ROLE_ACTS:
+            for scope in (SALES, "org"):
+                out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
+                assert out.get("status") == 404 and _said(out) == st._PPL_NOT_FOUND, (roles.who, act, scope, out)
+                assert "cat" not in json.dumps(out).lower() and "@" not in json.dumps(out)
     roles.who, roles.org, roles.grants = OWEN, w.a, STUDIO
-    out = _role(roles, "take_role", "cat")
+    out = _role(roles, "take_role", "cat", scope="private")
     assert out["status"] == 403 and _said(out) == st._ROL_FORBIDDEN
     roles.grants, roles.more = PUBLISHER, {"run_agent": "agent-x"}
-    assert _role(roles, "give_role", ANA)["status"] == 404
+    assert _role(roles, "give_role", ANA, scope="private")["status"] == 404
     roles.more = {}
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
     for act in st.ROLE_ACTS:
         assert _said(_role(roles, act, CAT)) == st._ROL_OFF and roles.sent == []
-    assert roles.cards == [] and _held(w) == {"rep": [CAT]} and _saves(w) == []
+    assert roles.cards == [] and _saves(w) == []
+    assert [_held(w, s) for s in ("private", SALES, "org")] == [{"rep": [CAT]}] * 3
 
 
 def test_r8_a_hidden_name_stops_a_give_and_a_team_that_is_gone_can_leave(roles) -> None:
