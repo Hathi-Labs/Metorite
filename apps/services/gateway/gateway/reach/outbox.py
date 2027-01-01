@@ -37,6 +37,7 @@ a real Postgres.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -81,6 +82,49 @@ _MARK_OPENED_SQL = (
     "ORDER BY o.created_at DESC LIMIT 1)"
 )
 
+#: The key of the one more message of a LATER starts so. The id of the first
+#: message follows, and the unique key of the table then allows one only.
+AGAIN_PREFIX = "again:"
+
+#: The nudge that a WhatsApp reply quotes (WN-4 part B). A send with no clear
+#: answer may have arrived, so it counts too.
+_NUDGE_SQL = (
+    "SELECT id::text AS id, kind, cards, COALESCE(sent_at, created_at) AS sent_at, "
+    f"dedupe_key LIKE '{AGAIN_PREFIX}%' AS again FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
+    "AND channel = 'whatsapp' AND provider_message_id = :pm "
+    "AND (state = 'sent' OR reason = 'send_unsure') "
+    "AND created_at >= now() - interval '30 days' ORDER BY created_at DESC LIMIT 1"
+)
+
+_FEWER_SQL = (
+    "UPDATE reach_outbox SET feedback = 'not_here', "
+    "feedback_at = COALESCE(feedback_at, now()) "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
+    "AND id = CAST(:id AS uuid)"
+)
+
+#: No row of the one more message exists for the row ``o``.
+_NOT_AGAIN = (
+    "NOT EXISTS (SELECT 1 FROM reach_outbox a WHERE a.organization_id = o.organization_id "
+    f"AND a.dedupe_key = '{AGAIN_PREFIX}' || o.id::text)"
+)
+
+_REMIND_SQL = (
+    "UPDATE reach_outbox o SET remind_at = CAST(:at AS timestamptz) "
+    f"WHERE o.organization_id = {_BOUND_ORG} AND o.member_email = :m "
+    f"AND o.id = CAST(:id AS uuid) AND {_NOT_AGAIN} RETURNING o.id"
+)
+
+#: A LATER lives for one day, so three days cover each zone.
+_AGAIN_DUE_SQL = (
+    "SELECT o.id::text AS id, o.kind, o.cards, o.remind_at AS sent_at, false AS again "
+    f"FROM reach_outbox o WHERE o.organization_id = {_BOUND_ORG} AND o.member_email = :m "
+    "AND o.channel = 'whatsapp' AND o.created_at >= now() - interval '3 days' "
+    f"AND o.remind_at <= CAST(:now AS timestamptz) AND {_NOT_AGAIN} "
+    "ORDER BY o.remind_at, o.id"
+)
+
 _LOG_SQL = (
     "INSERT INTO reach_signal_log (organization_id, member_email, signal_id, "
     f"fingerprint, outcome, outbox_id, rule_id) VALUES ({_BOUND_ORG}, :m, :s, :f, :o, "
@@ -108,9 +152,9 @@ _RATE_SQL = (
 
 _PLAN_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date) VALUES "
+    "signal_ids, dedupe_key, body, state, local_date, cards) VALUES "
     f"({_BOUND_ORG}, :m, 'whatsapp', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d) "
+    "'planned', :d, CAST(:cards AS jsonb)) "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -441,14 +485,70 @@ async def rate_alert(org: str, member: str, signal_id: str, rule_id: str,
 
 
 async def plan(org: str, member: str, *, kind: str, signal_ids: list[str],
-               key: str, body: str, local_date: date | None) -> str | None:
+               key: str, body: str, local_date: date | None,
+               cards: list[dict[str, str]] | None = None) -> str | None:
     """Insert one planned message. Answers its id, or None when the key
-    already exists, so a plan sends once."""
+    already exists, so a plan sends once. *cards* is what LATER moves
+    (``plan.stored_cards``)."""
     async with tenant_session(org) as db:
         row = (await db.execute(text(_PLAN_SQL), {
             "m": member, "k": kind, "ids": signal_ids, "key": key, "body": body,
-            "d": local_date})).first()
+            "d": local_date, "cards": json.dumps(cards) if cards else None})).first()
     return None if row is None else str(row[0])
+
+
+@dataclass(frozen=True)
+class Nudge:
+    """One message that a reply quotes, or that is due one more time."""
+
+    id: str
+    kind: str
+    #: ``{"id", "kind", "fp"}`` of each item that the message shows.
+    cards: list[dict[str, str]]
+    #: When it went. For a due one, when it may go again.
+    sent_at: datetime
+    #: True for the one more message itself.
+    again: bool
+
+
+def _nudge(row: Any) -> Nudge:
+    cards = row["cards"]
+    if isinstance(cards, str):
+        cards = json.loads(cards)
+    return Nudge(str(row["id"]), str(row["kind"]),
+                 [c for c in cards or [] if isinstance(c, dict)], row["sent_at"],
+                 bool(row["again"]))
+
+
+async def nudge_of(org: str, member: str, provider_message_id: str) -> Nudge | None:
+    """The nudge of *member* that WhatsApp names *provider_message_id*, or None."""
+    async with tenant_session(org) as db:
+        row = (await db.execute(text(_NUDGE_SQL), {
+            "m": member, "pm": provider_message_id})).mappings().first()
+    return None if row is None else _nudge(row)
+
+
+async def say_fewer(org: str, member: str, outbox_id: str) -> None:
+    """Store that *member* wants fewer messages like this one."""
+    async with tenant_session(org) as db:
+        await db.execute(text(_FEWER_SQL), {"m": member, "id": outbox_id})
+
+
+async def remind(org: str, member: str, outbox_id: str, at: datetime | None) -> bool:
+    """Set when the message may go one more time, or None for never. False when
+    that message was planned already."""
+    async with tenant_session(org) as db:
+        row = (await db.execute(text(_REMIND_SQL), {
+            "m": member, "id": outbox_id, "at": at})).first()
+    return row is not None
+
+
+async def due_again(org: str, member: str, now: datetime) -> list[Nudge]:
+    """The messages of *member* that may go one more time now, the oldest first."""
+    async with tenant_session(org) as db:
+        rows = (await db.execute(text(_AGAIN_DUE_SQL), {
+            "m": member, "now": now})).mappings().all()
+    return [_nudge(r) for r in rows]
 
 
 async def finish(org: str, outbox_id: str, *, state: str, regime: str | None = None,

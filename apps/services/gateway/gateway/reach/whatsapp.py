@@ -301,8 +301,10 @@ async def _deliver_company(org: str, member: str, wa_id: str, device: str, *, ki
     reason = {team_number.UNSURE: "send_unsure", "busy": "send_retry",
               "too_soon": "send_retry"}.get(code, code)
     _log.info("reach.whatsapp.not_sent", kind=kind, reason=reason)
+    # An unsure send may have arrived, so a reply to it must find its row (WN-4).
     return Delivery("failed" if reason in ("send_unsure", "send_retry", "read_failed")
-                    else "skipped", reason=reason)
+                    else "skipped", reason=reason,
+                    provider_message_id=out if reason == "send_unsure" else None)
 
 
 async def _record(org: str, member: str, wa_id: str, out_id: str | None, body: str,
