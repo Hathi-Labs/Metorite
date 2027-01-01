@@ -38,7 +38,9 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
 * A13. ``api_connections._spend_app``: put the member in the counter, or use the text of the
   id. ``test_r8_nothing_resets_the_share_of_an_app`` goes red.
 * A14. ``api_connections._spend``: give no call back.
-  ``test_r8_a_read_that_a_later_limit_refused_costs_the_app_nothing`` goes red.
+  ``test_r8_a_read_that_the_minute_refused_costs_the_app_nothing`` goes red.
+* A21. ``api_connections._spend``: give the call back for a refusal of the day too.
+  ``test_r8_a_loop_on_a_spent_day_stops_at_the_share_of_the_app`` goes red.
 * A15. ``account_queue._added_api``: answer False.
   ``test_r8_an_org_template_reads_as_a_list`` goes red.
 
@@ -76,7 +78,7 @@ from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_manifest import outside_reads
 from gateway import outbound_guard
 from gateway.connections import api as api_templates
-from gateway.connections import api_egress, store
+from gateway.connections import api_egress, mcp_tools, store
 from gateway.connections.api import connect
 from gateway.package_host import viewer
 from gateway.routes import api_connections
@@ -1067,28 +1069,71 @@ def test_r8_nothing_resets_the_share_of_an_app(world, monkeypatch) -> None:
     assert list(shares.values()) == [cap] and got["sent"] == cap, shares
 
 
-def test_r8_a_read_that_a_later_limit_refused_costs_the_app_nothing(world, monkeypatch) -> None:
-    """A14. A call that did not go is given back, as for each other counter of the day."""
+def _minute(w: Any) -> int:
+    """All calls that the minute limiter of the API counted: each member, the org and each
+    window, so a new minute inside the test changes nothing."""
+    return sum(_spent(w, w.a, api_egress.API_NAMESPACE).values())
+
+
+def test_r8_a_read_that_the_minute_refused_costs_the_app_nothing(world, monkeypatch) -> None:
+    """A14. A call that the minute limiter refused is given back. The refusals take nothing
+    of the next minute, so they need no count of their own."""
     w = world
     _small_day(monkeypatch)
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(mcp_tools, "_now", lambda: clock[0])
+
+    async def go() -> dict[str, Any]:
+        pid = await _ready(w)
+        out: dict[str, Any] = {"ran": [await _door(w.a, ADA, pid)]}
+        for key in _spent(w, w.a, api_egress.API_NAMESPACE):
+            w.redis.data[key] = api_egress.API_MEMBER_CALLS_PER_MINUTE
+        out["loop"] = [await _door(w.a, ADA, pid) for _ in range(20)]
+        out["share"] = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+        clock[0] += mcp_tools.RATE_WINDOW_S
+        out["ran"].append(await _door(w.a, ADA, pid))
+        out["chat"] = (await _chat(w.a, ADA))["status"]
+        return out
+
+    got = _run(w, go)
+    for answer in got["loop"]:
+        _said(answer, 429, "api_rate_limited")
+    assert list(got["share"].values()) == [1]
+    assert [s for s, _ in got["ran"]] == [200, 200] and got["chat"] == 200
+
+
+@pytest.mark.parametrize(("namespace", "spent"), [
+    (api_egress.MEMBER_BUDGET_NAMESPACE, 12), (api_egress.BUDGET_NAMESPACE, 18)])
+def test_r8_a_loop_on_a_spent_day_stops_at_the_share_of_the_app(
+        world, monkeypatch, namespace: str, spent: int) -> None:
+    """A21. The day of the member, or of all members, is spent before the app is at its share.
+    Each refused call took one of the minute, so it costs the app one too. The loop then
+    stops at the share, and the minute counter stops with it."""
+    w = world
+    cap = _small_day(monkeypatch)
 
     async def go() -> dict[str, Any]:
         pid = await _ready(w)
         assert (await _door(w.a, ADA, pid))[0] == 200
-        out: dict[str, Any] = {"one": _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)}
-        for key in _spent(w, w.a, api_egress.BUDGET_NAMESPACE):
-            w.redis.data[key] = 18
-        out["day"] = await _door(w.a, ADA, pid)
-        for key in [k for k in w.redis.data if f":{api_egress.API_NAMESPACE}:" in k]:
-            w.redis.data[key] = 10**6
-        out["minute"] = await _door(w.a, ADA, pid)
-        out["after"] = _spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE)
+        for key in _spent(w, w.a, namespace):
+            w.redis.data[key] = spent
+        out: dict[str, Any] = {"day": [await _door(w.a, ADA, pid) for _ in range(cap - 1)],
+                               "minute": _minute(w)}
+        out["loop"] = [await _door(w.a, ADA, pid) for _ in range(90)]
+        out["after"] = _minute(w)
+        out["left"] = _spent(w, w.a, namespace)
         return out
 
     got = _run(w, go)
-    _said(got["day"], 429, "api_daily_limit")
-    _said(got["minute"], 429, "api_rate_limited")
-    assert list(got["one"].values()) == [1] and got["after"] == got["one"]
+    for answer in got["day"]:
+        _said(answer, 429, "api_daily_limit")
+        assert "This app used" not in answer[1]["message"]
+    for answer in got["loop"]:
+        _app_is_done(answer)
+    # The member counter and the org counter of the limiter each hold the calls of the share.
+    assert got["minute"] == got["after"] == 2 * cap
+    assert list(_spent(w, w.a, api_egress.APP_BUDGET_NAMESPACE).values()) == [cap]
+    assert list(got["left"].values()) == [spent] and len(w.wire.sent) == 1
 
 
 def test_r8_a_share_that_cannot_count_sends_nothing(world, monkeypatch) -> None:

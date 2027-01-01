@@ -30,7 +30,8 @@ The verifier of CONN-3 found three more gaps, and this slice closes them with te
 
 1. **The key** holds the organization, the id of the connection row and the id of the app. Both ids come from the database. So a new version, a new install, another member, a reconnect and another spelling all meet one counter.
 2. **The share counts first**, before the minute limit and the two counters of the day. An app past its share then spends nothing that the chat or another app uses.
-3. **A call that a later limit refuses is given back**, as for each other counter of the day.
+3. **A call that the minute limit refuses is given back. A call that the day refuses is not.** The call that the day refused took one call of the minute, and the minute is shared with the chat. So each call that passes the minute limit costs the app one call. A loop then stops at the share, also when the day of the member is spent.
+   **The bound of a minute refusal.** It needs no count. The limiter refuses only in a minute that is full already, and the next minute starts at zero. So a refused loop takes nothing from others. An app passes the minute limit at most 125 times in a day.
 4. **When Redis does not answer, the read fails closed** with 503, as for each other counter.
 5. The app shows: "This app used its part of Zoho Books for today, so try again tomorrow." The code is `api_daily_limit`.
 
@@ -43,7 +44,8 @@ The review screen of an added API is API-8a S5 (task 4740), and it is not built.
 ## Known limits
 
 - Two apps that loop can spend the day of one member. Three apps that loop can spend the day of all members. The nightly read keeps its reserve.
-- Before an app reaches its share, its loop can fill the minute limit of its member.
+- Before an app reaches its share, its loop can fill the minute limit of its member. At 60 calls a minute, 125 calls fill two minutes and a part of a third.
+- All members of an app have one share together. When the day of one member is spent, a loop of that member still spends the share. The app then stops for its other members until the next UTC day.
 - A copy of an app is another app. An admin approves its account first.
 
 ## FILES
@@ -64,4 +66,4 @@ The review screen of an added API is API-8a S5 (task 4740), and it is not built.
 
 ## Done when
 
-An app that loops ends its own reads only. Each of the eight points has a test that fails without the change.
+An app that loops stops at its share, also on a day that is spent. From then on it takes nothing of the minute limit or the day of others. Each of the eight points has a test that fails without the change.

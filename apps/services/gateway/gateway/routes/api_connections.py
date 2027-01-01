@@ -450,17 +450,25 @@ async def _spend(found: _Found, app: str | None = None) -> None:
 
     The share of the app counts FIRST. So an app past its share spends nothing
     of the minute limiter and nothing of the day, which the chat and the other
-    apps use. A later step that refuses gives the call of the app back."""
-    now = _utcnow()
+    apps use.
+
+    Only a refusal of the minute limiter gives the call of the app back. ⚠️ A
+    refusal of the day does not, because that call took one of the minute. So
+    each call of an app that passes the limiter costs its share, and a loop
+    stops at the share, also when the day of the member or of all is spent. A
+    loop that the limiter refuses takes nothing: that window is full already,
+    and the next one starts at zero."""
     if app is not None:
+        now = _utcnow()
         await _spend_app(found, app, now)
-    try:
-        await _spend_limiter(found)
-        await _spend_day(found)
-    except HTTPException:
-        if app is not None:
+        try:
+            await _spend_limiter(found)
+        except HTTPException:
             await _spend_app(found, app, now, back=True)
-        raise
+            raise
+    else:
+        await _spend_limiter(found)
+    await _spend_day(found)
 
 
 # ── Steps 5 to 9: the shared egress seam (API-10b) ──────────────────────────
