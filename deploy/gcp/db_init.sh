@@ -10,7 +10,8 @@
 #      because some migrations grant to it only when it exists (222, 230),
 #   3. on an empty tenant database: the extensions and 01_schema.sql,
 #   4. the ladder, through scripts/apply_migrations.sh (PG_MODE=local). It
-#      skips each file that the ledger already holds,
+#      skips each file that the ledger already holds. The switch of the change
+#      record runs before and after it (change_record.sh, task 7485),
 #   5. the RLS promotion of infra/postgres/generated/, once,
 #   6. the grants to acb_app,
 #   7. the Console ladder, through scripts/apply_customer_console_migrations.sh.
@@ -43,8 +44,14 @@ cc_env="$APP/apps/services/customer_console/.env"
 cc_db="$(sed -nE 's#^CUSTOMER_CONSOLE_DATABASE_URL=[^/]+//[^/]+/([A-Za-z0-9_]+).*#\1#p' "$cc_env" | tail -1)"
 [ -n "$cc_db" ] || fail "$cc_env names no Console database"
 
+# The switch of the change record (task 7485, CHANGE_RECORD.md).
+# shellcheck source=deploy/gcp/change_record.sh
+. "$(dirname "${BASH_SOURCE[0]}")/change_record.sh"
+
 q()  { psql -X -q -v ON_ERROR_STOP=1 -d "$db" "$@"; }
 qv() { psql -X -tA -v ON_ERROR_STOP=1 -d "$db" "$@" | tr -d '\r'; }
+
+change_record_read  # a wrong setting stops here, before any change
 
 say "1. The databases $db and $cc_db on $PGHOST"
 for d in "$db" "$cc_db"; do
@@ -109,8 +116,10 @@ else
 fi
 
 say "4. The ladder"
+change_record_before
 APP_DIR="$APP" PG_MODE=local PG_USER="$owner" PG_DB="$db" SKIP_PRE_MIGRATION_BACKUP=1 \
   bash scripts/apply_migrations.sh < /dev/null
+change_record_after
 
 say "5. The RLS promotion"
 marker="$(qv -c "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '$db'")"

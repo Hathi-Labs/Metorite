@@ -238,7 +238,8 @@ fi
 
 # ── 5. The databases ────────────────────────────────────────────────────────
 say "5. The databases"
-as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
+# The phase tells the change record (task 7485) a release (build) from a boot (all).
+as_acb env APP_DIR="$APP" AROH_DEPLOY_PHASE="$phase" bash "$GCP_DIR/db_init.sh"
 
 # ── 5b. The deployment key of the Console (task 5999) ───────────────────────
 # Only with the metadata key aroh-cc-deployment-key=on. cc_key.sh mints the

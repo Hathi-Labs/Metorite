@@ -146,6 +146,9 @@ KNOWN: dict[str, set[str]] = {
     "apps/services/gateway/gateway/change_log_prune.py": {"pm_change_log", "app.change_log_all"},
     # LOG-6: THE one reader of the app. It never sets `app.change_log_all`.
     "apps/services/gateway/gateway/routes/projects/change_log.py": {"pm_change_log"},
+    # Task 7485, Aroh only: the record is off there until Ishaan says yes. It turns the
+    # triggers off after a stop on the table, and it removes no row.
+    "deploy/gcp/change_record.sh": {"pm_change_log", "app.change_log_all", "DISABLE TRIGGER"},
 }
 _WORDS: dict[str, re.Pattern[str]] = {
     "DISABLE TRIGGER": re.compile(r"\bDISABLE\s+TRIGGER\b", re.I),
