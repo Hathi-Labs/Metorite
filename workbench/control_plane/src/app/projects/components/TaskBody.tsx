@@ -156,6 +156,7 @@ export interface TaskBodyProps {
   onRunStopped?: (taskId: string, stopped: boolean) => void;
   /** FORGE-4c-2. Passed to the run panel as it is. */
   onRunSilent?: (taskId: string, silent: boolean) => void;
+  onRunTaken?: (taskId: string, taken: boolean) => void;
   /**
    * Fired when this body adds a row the surrounding list does not know
    * about. `onChanged` merges one task; a new subtask is a task the board
@@ -372,6 +373,7 @@ export function TaskBody({
   onRunGone,
   onRunStopped,
   onRunSilent,
+  onRunTaken,
   onTaskAdded,
   fields = [],
   tags = [],
@@ -1212,6 +1214,7 @@ export function TaskBody({
             onRunGone={onRunGone}
             onRunStopped={onRunStopped}
             onRunSilent={onRunSilent}
+            onRunTaken={onRunTaken}
             onActivity={() => void reloadStreams()}
             taskDone={currentStatus?.category === "done"}
             onCloseTask={

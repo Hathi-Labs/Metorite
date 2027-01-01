@@ -71,10 +71,18 @@ SELECT up.start, up.depth, ({visible}) AS seen,
 """
 
 
+_NOT_CANCELLED = (
+    " AND NOT EXISTS (SELECT 1 FROM pm_task_statuses s"
+    " WHERE s.id = t.status_id AND s.category = 'cancelled')"
+)
+
+
 async def attach_milestone(
-    db: Any, vis: Any, rows: list[dict[str, Any]],
+    db: Any, vis: Any, rows: list[dict[str, Any]], *, skip_cancelled: bool = False,
 ) -> list[dict[str, Any]]:
-    """Fill each row's ``milestone``, mutating and returning the list."""
+    """Fill each row's ``milestone``, mutating and returning the list.
+    *skip_cancelled* gives ``None`` for a task under a cancelled milestone. The
+    status report asks for it, because its plan holds no such milestone."""
     if not plan_view_allowed(getattr(vis, "organization_id", None)):
         return rows
     for row in rows:
@@ -87,6 +95,8 @@ async def attach_milestone(
         is_milestone=_IS_MILESTONE.format(a="t"),
         visible=task_visibility_clause(vis, "t"),
     )
+    if skip_cancelled:
+        sql += _NOT_CANCELLED
     found = {
         str(r.start): r for r in (await db.execute(
             text(sql),

@@ -350,13 +350,15 @@ describe("round 2, item 8: one name for each section", () => {
 
   it("each panel takes its card title from sectionName", () => {
     for (const { key } of REPORT_SECTIONS) {
+      // EM-13a: this panel opens with the answer, so it has no card title.
+      if (key === "milestones") continue;
       expect(PANELS, key).toContain(`title={sectionName("${key}")}`);
     }
   });
 
   it("each clear row and each table in RenderedBody says the same name", () => {
     for (const { key, label } of REPORT_SECTIONS) {
-      expect(VIEW, key).toContain(`<ClearRow sectionKey="${key}" title="${label}" />`);
+      expect(VIEW, key).toContain(`<ClearRow sectionKey="${key}" title="${label}"`);
       expect(sectionName(key)).toBe(label);
     }
     for (const title of VIEW.matchAll(/<Table title="([^"]+)"/g)) {

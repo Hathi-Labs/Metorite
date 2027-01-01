@@ -33,6 +33,8 @@ from typing import Any
 from acb_common.paging import paged
 
 from skill_projects.client import GatewayRefusal, data, get, post, request, uuid_of
+from skill_projects.milestone_report import SECTION as MILESTONES
+from skill_projects.milestone_report import plan_tables, table_lines
 from skill_projects.priority import change_view, level_label
 from skill_projects.reads import (
     _MISSING,
@@ -327,6 +329,17 @@ async def render_tasks(
 #: ``plan.slip_days``. An entry with ``fields`` and no ``rows`` draws the
 #: section itself as a table of one row, because the outlook has no list.
 REPORT_CARD_SECTIONS: dict[str, dict[str, Any]] = {
+    # EM-13a. The tiles come from here. `plan_tables` draws its tables, with
+    # the answer first (:func:`_card_tables`).
+    "milestones": {
+        "title": "Milestones",
+        "stats": [("total", "Milestones"), ("met", "Met"), ("holds_up.total", "Tasks behind")],
+        "rows": "milestones",
+        "columns": [
+            ("title", "Milestone"), ("state.word", "State"),
+            ("due_words", "Date"), ("progress", "Progress"),
+        ],
+    },
     "finished": {
         "title": "What we finished",
         "stats": [("total_completed", "Finished"), ("total_cancelled", "Cancelled")],
@@ -615,6 +628,15 @@ def _spec_rows(section: dict[str, Any], spec: dict[str, Any]) -> Any:
     return None if rows is _MISSING else rows
 
 
+def _card_tables(
+    name: str, section: dict[str, Any], table: dict[str, Any] | None, rows_max: int,
+) -> list[dict[str, Any]]:
+    """The tables of a section: five for the plan (EM-13a), else its one."""
+    if name == MILESTONES:
+        return plan_tables(section, rows_max)
+    return [table] if table else []
+
+
 def _card_section(
     name: str, section: dict[str, Any], *, numbers: bool = False,
     rows_max: int = REPORT_CARD_ROWS,
@@ -819,13 +841,16 @@ def _report_table(
     """The card's table of one section as a table visual, its notes, and the
     line that says when the table shows only part of the rows.
 
-    A note row of the card (the hidden-people line, the HR hint) becomes a
+    A note row of the card (the hidden-people line, the HR hint, a line of the
+    milestones section) becomes a
     line of text, because each is code's own words. Every other cell stays a
     cell: a project name, a task title or a sentence that a member wrote is
     text in a cell, so no markdown-lite check reads it."""
     if not table:
         return None, [], ""
     known = set(_report_card_notes(name, section))
+    if name == MILESTONES:
+        known.update(table_lines(section))
     if name == "pulse" and (line := hidden_people_line(section)):
         known.add(line)
     hint = (REPORT_CARD_SECTIONS.get(name) or {}).get("hr_hint")
@@ -894,6 +919,14 @@ def _report_spec(payload: dict[str, Any]) -> dict[str, Any]:
         kpis.extend(stats)
         heading = (REPORT_CARD_SECTIONS.get(name) or {}).get("title") or _human(name)
         facts = " ".join(f"{s['label']}: {_figure(s['value'])}." for s in stats)
+        if name == MILESTONES:
+            # EM-13a. One part for each table, the answer first. The answer
+            # holds names, so it stays in a cell.
+            for i, one in enumerate(_card_tables(name, section, card_table, _ALL_ROWS)):
+                table, notes, cut = _report_table(name, section, one)
+                parts.append({"heading": one["title"], "facts": "" if i else facts,
+                              "cut": cut, "note": " ".join(notes), "visual": table})
+            continue
         chart, chart_note = _report_chart(name, section)
         table, notes, cut = _report_table(name, section, card_table)
         if chart:
@@ -946,8 +979,7 @@ async def _draw_report(payload: dict[str, Any], rid: str | None,
         lines.extend(_report_section(str(name), section))
         section_stats, table = _card_section(str(name), section)
         stats.extend(section_stats)
-        if table:
-            tables.append(table)
+        tables.extend(_card_tables(str(name), section, table, REPORT_CARD_ROWS))
     from acb_skills.reports import by_code
 
     outcome = await by_code(lambda: _report_spec(payload), make_report,

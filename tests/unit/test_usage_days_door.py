@@ -14,6 +14,7 @@ The failure modes:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import re
 import time
@@ -109,6 +110,12 @@ def test_a_refused_body_gets_422_with_no_value_of_it(client, caplog, path, sent)
         assert "leak" not in text and SECRET not in text
 
 
+def test_very_many_errors_give_one(client):
+    r = client.post(FORGET, json={"org_slug": "acme", "emails": [1] * 100})
+    assert (r.status_code, r.json()) == (
+        422, {"detail": [{"type": "too_many_errors", "loc": ["body"]}]})
+
+
 @pytest.mark.parametrize("path", [DAYS, FORGET])
 @pytest.mark.parametrize("raw", [b"{leak", b"\xff\xfeleak", b"[" * 100_000, b"", b'"leak"', b"9" * 5000])
 def test_bytes_that_are_no_body_get_422_with_no_value_of_them(client, path, raw):
@@ -128,9 +135,9 @@ def never_parsed(monkeypatch):
 
 
 def _call(path: str, chunks, headers=()) -> tuple[int, int, bytes]:
-    """The status, the chunks that the door took, and the answer. The test client
-    of Starlette joins the chunks first, so this one talks ASGI."""
-    taken, sent = 0, []
+    """The status, the chunks that the door took before its answer, and the answer.
+    The test client of Starlette joins the chunks first, so this one talks ASGI."""
+    taken, before, sent = 0, 0, []
 
     async def receive():
         nonlocal taken
@@ -138,6 +145,8 @@ def _call(path: str, chunks, headers=()) -> tuple[int, int, bytes]:
         return {"type": "http.request", "body": next(chunks), "more_body": True}
 
     async def send(message):
+        nonlocal before
+        before = before if sent else taken
         sent.append(message)
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
@@ -145,7 +154,7 @@ def _call(path: str, chunks, headers=()) -> tuple[int, int, bytes]:
              "scheme": "http", "server": ("t", 80), "client": ("t", 1),
              "headers": [(b"content-type", b"application/json"), *headers]}
     asyncio.run(main.app(scope, receive, send))
-    return sent[0]["status"], taken, b"".join(m.get("body", b"") for m in sent)
+    return sent[0]["status"], before, b"".join(m.get("body", b"") for m in sent)
 
 
 def _too_long():
@@ -154,18 +163,32 @@ def _too_long():
     raise AssertionError("the door read far more than the limit")
 
 
-@pytest.mark.parametrize("path", [DAYS, FORGET])
-def test_a_body_over_the_limit_stops_while_it_arrives(client, never_parsed, path):
-    status, taken, answer = _call(path, _too_long())
+def test_a_body_over_the_limit_stops_while_it_arrives(client, never_parsed):
+    status, taken, answer = _call(DAYS, _too_long())
     assert status == 422 and taken == usage_days.MAX_BODY // 2**20 + 1
     assert json.loads(answer)["detail"] == [{"type": "too_long", "loc": ["body"]}]
 
 
-@pytest.mark.parametrize("path", [DAYS, FORGET])
-def test_a_length_over_the_limit_is_refused_before_a_byte(client, never_parsed, path):
+def test_a_length_over_the_limit_is_refused_before_a_byte(client, never_parsed):
     length = str(usage_days.MAX_BODY + 1).encode()
-    status, taken, _ = _call(path, _too_long(), [(b"content-length", length)])
+    status, taken, _ = _call(DAYS, _too_long(), [(b"content-length", length)])
     assert (status, taken) == (422, 0)
+
+
+def test_a_forget_is_small_and_has_the_default_limit(client, never_parsed):
+    """100 addresses of 320 characters are 33 KB."""
+    from customer_console.body_limit import DEFAULT_BYTES
+
+    status, taken, _ = _call(FORGET, itertools.repeat(b" " * 2**20))
+    assert status == 413 and taken == DEFAULT_BYTES // 2**20 + 1
+
+
+def test_the_largest_push_passes_each_limit_of_a_body(client, monkeypatch):
+    """The bytes and the values of ``body_limit``. It reaches the database."""
+    raw = largest()
+    monkeypatch.setattr(main, "get_engine", lambda: (_ for _ in ()).throw(OSError("reached")))
+    r = client.post(DAYS, content=raw, headers={"Content-Type": "application/json"})
+    assert (r.status_code, r.json()["detail"]) == (503, "the usage record failed")
 
 
 @pytest.mark.parametrize("path", [DAYS, FORGET])

@@ -19,7 +19,7 @@ import sys
 
 from evals.bc_finance import day as d
 from evals.bc_finance.questions import questions
-from evals.bc_finance.reader import Reader, Result, read_question
+from evals.bc_finance.reader import NOT_RUN, Reader, Result, read_question
 from evals.bc_finance.server import bc_server
 
 EXIT_PASS, EXIT_FAIL = 0, 1
@@ -41,8 +41,10 @@ def table(results: list[Result]) -> str:
     lines += [f"| {r.id} | {r.verdict} | {r.note.replace('|', '/')} |" for r in results]
     passed = sum(r.verdict in PASSING for r in results)
     lines.append(f"\n{passed} of {len(results)} pass.")
+    skipped = [r.id for r in results if r.verdict == NOT_RUN]
+    if skipped:
+        lines.append(f"THE RUN IS NOT WHOLE. Not run: {', '.join(skipped)}.")
     return "\n".join(lines)
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

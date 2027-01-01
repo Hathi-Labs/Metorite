@@ -58,6 +58,7 @@ from acb_common.card_body import (
     is_cut,
 )
 from acb_common.mentions import mention_targets, new_mentions
+from acb_common.plan_view_flag import plan_view_on
 
 from skill_projects import choices, task_files
 from skill_projects.client import (
@@ -5379,11 +5380,21 @@ async def update_project(
 #: `tests/unit/test_projects_report_sections_lockstep.py`. `outlook`,
 #: `capacity`, `pulse`, `waiting`, `agent_runs`, `quality`, `hygiene`,
 #: `conflicts` and `rebalance` are opt-in: a report carries one only when the
-#: member asks.
+#: member asks. EM-13a: `milestones` is opt-in too, and :func:`report_sections`
+#: holds it back while the plan view is off.
 REPORT_SECTIONS = (
-    "finished", "throughput", "outlook", "load", "capacity", "pulse", "stuck",
+    "milestones", "finished", "throughput", "outlook", "load", "capacity", "pulse", "stuck",
     "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
 )
+
+
+def report_sections() -> tuple[str, ...]:
+    """The sections that the org of this run may ask for. The route refuses
+    `milestones` while ``PROJECTS_PLAN_VIEW_ORGS`` does not hold the org."""
+    if plan_view_on():
+        return REPORT_SECTIONS
+    return tuple(s for s in REPORT_SECTIONS if s != "milestones")
+
 
 #: WS-27bn R5d (§9 Q13). The words of the server's 403, in
 #: ``reports.CHANGE_REFUSED``. A test pins the two as one sentence.
@@ -5442,13 +5453,15 @@ async def report_save(
     conflicts, rebalance; outlook, capacity, pulse, waiting, agent_runs,
     quality, hygiene, conflicts and rebalance are never there unless asked
     for) and
-    weeks. Render it
+    weeks. Where the org plans with milestones, "milestones" is a section of
+    one project: the answer, the plan and what holds it up. Render it
     with report_render. Delivery and schedules stay in the Reports app."""
     label = str(name or "").strip()
     asked = [s.strip().lower() for s in _split(sections)]
-    bad = [s for s in asked if s not in REPORT_SECTIONS]
+    known = report_sections()
+    bad = [s for s in asked if s not in known]
     if bad:
-        return f"sections are from {', '.join(REPORT_SECTIONS)}, not {', '.join(bad)}."
+        return f"sections are from {', '.join(known)}, not {', '.join(bad)}."
     config: dict[str, Any] = {}
     if asked:
         config["sections"] = asked

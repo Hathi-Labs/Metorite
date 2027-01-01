@@ -22,7 +22,7 @@
  * - the move does not read the list first, or goes on after a release that
  *   failed: "ends nothing when", and "only while no agent took it".
  */
-import { miniDocument, type MiniElement } from "@/lib/testing/miniDom";
+import { miniDocument, MiniEvent, type MiniElement } from "@/lib/testing/miniDom";
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -127,7 +127,7 @@ function answer(url: string, method: string, body: Row): Response {
   }
   if (method === "POST" && url.endsWith("/release")) {
     const run = one(url);
-    if (world.held || run.status !== "created") return no(409, "An agent took this task.");
+    if (world.held || run.status !== "created") return no(409, "An agent has this task, so nothing was stopped. To end it, open Details and press Release.");
     const ended = { ...run, status: "released", state: "released" };
     world.runs = world.runs.map((r) => (r.id === run.id ? ended : r));
     return Response.json({ run: ended, released: true });
@@ -491,7 +491,7 @@ describe("the card after the press (Y11)", () => {
     world.held = true;
     await press(button("Start on aroh-dev-1"));
     expect(urls("tasks/task-1/agent-runs", "POST")).toEqual([]);
-    expect(all('[role="alert"]')[0].textContent).toContain("An agent took this task.");
+    expect(all('[role="alert"]')[0].textContent).toContain("An agent has this task, so nothing was stopped. To end it, open Details and press Release.");
     expect(world.runs[0].status).toBe("created");
     // The member then ends it. The press that failed starts nothing later.
     world.held = false;
@@ -540,7 +540,7 @@ describe("the card after the press (Y11)", () => {
     expect(all('[role="alert"]')).toHaveLength(0);
     expect(button("Start")!.disabled).toBeFalsy();
     expect(notices.map((n) => [n.variant, n.title, n.description])).toEqual([
-      ["error", 'Look at the agent on "Fix pump"', "aroh-dev-1 is packed. Come back later."],
+      ["error", 'No new start is confirmed on "Fix pump"', "aroh-dev-1 is packed. Come back later."],
     ]);
   });
 
@@ -635,6 +635,28 @@ describe("the card after the press (Y11)", () => {
     await away([notReady("a", "metorite-home", code)], { created_at: new Date(Date.now() - hours * 3_600_000).toISOString() });
     expect(text()).toContain(`metorite-home says ${code}.`);
     expect(text().includes("The agent can still start there, if the computer is ready within 24 hours")).toBe(still);
+  });
+
+  it("a computer that refused the start and then went offline promises nothing (task 7417)", async () => {
+    await away([notReady("a", "metorite-home", "offline")], { start_refused: true });
+    expect(text()).toContain("metorite-home says offline.");
+    expect(text()).not.toContain("The agent can still start there");
+  });
+
+  it("says one time that an agent took the start, and tells the pill (task 7417)", async () => {
+    world.lists[""] = [notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1)];
+    world.runs = [theRun()];
+    world.held = true;
+    const told: unknown[] = [];
+    await act(async () => root.render(createElement(AgentRunPanel, { task: task() as never, onRunTaken: (_id: string, t: boolean) => told.push(t) })));
+    await settle();
+    expect(told).toEqual([]);
+    // The agent takes the start between the last read and the press.
+    world.runs = [theRun({ agent_has_it: true })];
+    await press(button("Cancel"));
+    await settle();
+    expect(text().match(/An agent has this task/g)).toHaveLength(1);
+    expect(told.at(-1)).toBe(true);
   });
 
   describe("Try again of a start that nobody took", () => {
@@ -783,7 +805,7 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(button("1 computer is not ready")).toBeDefined();
     world.refusals = [{ error: "room", message: "metorite-home is packed.", step: "Come back later." }];
     await type("Fix the seal");
-    await press(button("Send to agent"));
+    await press(button("Start"));
     expect(text()).toContain("metorite-home is packed. Come back later.");
     expect(typed()).toBe("Fix the seal");
   });
@@ -844,12 +866,20 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(text()).toContain("No computer can take this now");
   });
 
+  it("one task with an agent at work: the press writes to it, so the button says no Start (task 7417)", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    world.runs = [theRun({ status: "in_progress", state: "working" })];
+    await openDialog();
+    expect(button("Send to agent")).toBeDefined();
+    expect(button("Start")).toBeUndefined();
+  });
+
   it("after a refused bulk ask, the list goes and the typed words stay", async () => {
     world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
     await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
     await type("Fix the seal");
     world.refusals = [1, 2].map(() => ({ error: "offline", message: "metorite-home is off.", step: "Turn it on." }));
-    await press(button("Send to agent"));
+    await press(button("Start"));
     expect(all('[data-ask-agent-result="refused"]')).toHaveLength(2);
     expect(all("[data-select]")).toHaveLength(0);
     expect(text()).not.toMatch(/Starts right away|not ready/);
@@ -861,7 +891,7 @@ describe("the Ask an agent dialog (Y10)", () => {
     world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
     await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
     await type("Fix the seal");
-    await press(button("Send to agent"));
+    await press(button("Start"));
     expect(all('[data-ask-agent-result="sent"]')).toHaveLength(2);
     expect(all("textarea")).toHaveLength(0);
   });
@@ -928,6 +958,10 @@ describe("Ask for a change on a finished session (READY-4, Y18)", () => {
     await finished([ready("a", "metorite-home")]);
     await change();
     expect(button("Start on metorite-home")!.disabled).toBe(true);
+    // Enter takes another way than the button.
+    await act(async () => void all("textarea")[0].dispatchEvent(Object.assign(new MiniEvent("keydown"), { key: "Enter" })));
+    await settle();
+    expect(sent()).toEqual([]);
     await type("Make it blue");
     await press(button("Go back"));
     expect(all("textarea")).toHaveLength(0);
@@ -960,6 +994,19 @@ describe("Ask for a change on a finished session (READY-4, Y18)", () => {
     await press(button(BLOCK_COPY.tryAgain));
     expect(all("textarea")).toHaveLength(1);
     expect(sent()).toEqual([]);
+  });
+
+  it("with the flag off, a list that failed and then answers opens the old box", async () => {
+    await finished(500, false);
+    await change();
+    world.lists[""] = [conn("a", "metorite-home")];
+    await press(button(BLOCK_COPY.tryAgain));
+    expect(button(/^Start/)).toBeUndefined();
+    expect(all("textarea")).toHaveLength(1);
+    await type("Make it blue");
+    await press(button("Send"));
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatch(/agent-runs\/run-1\/activities$/);
   });
 
   it("with no connection: the link that connects one", async () => {
