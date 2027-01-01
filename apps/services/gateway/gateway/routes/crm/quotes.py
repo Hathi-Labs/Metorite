@@ -338,6 +338,7 @@ class _Line:
     price_id: str | None = None
     price_day: str | None = None
     discount_bp: int = 0
+    gst_bp: int | None = None
 
     def item(self) -> quote_money.Item:
         assert self.qty is not None
@@ -420,7 +421,7 @@ _SUM_KEYS = ("'kind', l.kind, 'qty', CAST(l.qty * 1000 AS bigint), "
              "'price_minor', l.price_minor, 'discount_bp', l.discount_bp")
 _LINE_KEYS = (_SUM_KEYS + ", 'id', l.id, 'product_id', l.product_id, 'sku', l.sku, "
               "'name', l.name, 'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
-              "'price_id', l.price_id, 'price_day', l.price_day")
+              "'price_id', l.price_id, 'price_day', l.price_day, 'gst_bp', l.gst_bp")
 
 
 def _select(fields: str, keys: str, only: str = "") -> str:
@@ -463,11 +464,12 @@ _ISSUE_SQL = (f"UPDATE crm_quotes SET issued_at = clock_timestamp() WHERE {_MINE
               "AND id = CAST(:id AS uuid) AND issued_at IS NULL")
 _LINE_SQL = (
     "INSERT INTO crm_quote_lines (organization_id, id, quote_id, position, kind, product_id, "
-    "sku, name, hsn_sac, unit, text, qty, price_minor, price_id, price_day, discount_bp) VALUES "
+    "sku, name, hsn_sac, unit, text, qty, price_minor, price_id, price_day, discount_bp, "
+    "gst_bp) VALUES "
     "(CAST(:org AS uuid), CAST(:id AS uuid), CAST(:quote AS uuid), :position, :kind, "
     "CAST(:product_id AS uuid), :sku, :name, :hsn_sac, :unit, :text, CAST(:qty AS numeric), "
     "CAST(:price_minor AS bigint), CAST(:price_id AS uuid), CAST(:price_day AS date), "
-    ":discount_bp)"
+    ":discount_bp, CAST(:gst_bp AS int))"
 )
 
 
@@ -584,7 +586,8 @@ async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line
         # One moment for the whole line: no new price beside an old HSN code or unit.
         product = product_out(got.product)
         out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
-                         hsn_sac=product["hsn_sac"], unit=product["unit"])
+                         hsn_sac=product["hsn_sac"], unit=product["unit"],
+                         gst_bp=quote_money.rate_bp(product["gst_rate"]))
         if got.price is not None:
             out[n] = replace(out[n], price_minor=int(got.price.data["amount"]["minor"]),
                              price_id=got.price.id, price_day=today.isoformat())
@@ -601,7 +604,7 @@ async def _put_lines(db: Any, quote_id: str, lines: Sequence[_Line]) -> None:
             "org": _org(), "quote": quote_id, "position": n, "id": x.id, "kind": x.kind,
             "product_id": x.product_id, "sku": x.sku, "name": x.name, "hsn_sac": x.hsn_sac,
             "unit": x.unit, "text": x.text, "price_minor": x.price_minor,
-            "price_id": x.price_id, "discount_bp": x.discount_bp,
+            "price_id": x.price_id, "discount_bp": x.discount_bp, "gst_bp": x.gst_bp,
             "qty": None if x.qty is None else Decimal(x.qty) / quote_money.QTY_PARTS,
             "price_day": date.fromisoformat(x.price_day) if x.price_day else None,
         } for n, x in enumerate(lines)])
@@ -636,7 +639,7 @@ def _line_out(line: _Line, amount: int | None) -> dict[str, Any]:
         "name": line.name, "hsn_sac": line.hsn_sac, "unit": line.unit,
         "qty": quote_money.qty_text(line.qty or 0), "price": _money(line.price_minor),
         "price_id": line.price_id, "price_day": line.price_day,
-        "discount_bp": line.discount_bp, "amount": _money(amount),
+        "discount_bp": line.discount_bp, "gst_bp": line.gst_bp, "amount": _money(amount),
         "needs_price": line.price_minor is None,
     }
 
@@ -703,7 +706,7 @@ _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_dat
                "valid_until", "issued_at", "state", "subtotal", "created_by", "created_at",
                "updated_by", "updated_at")
 _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
-                   "qty", "discount_bp", "price", "price_id", "price_day", "amount")
+                   "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp")
 COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY))
 COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
 #: Quotes read at a time. 25 quotes hold at most 2,500 lines.
@@ -901,8 +904,7 @@ async def delete_quote(
 
 # ── The next version, and a copy (10g-5) ────────────────────────────────────
 
-#: What the catalog owns of a line, beside its price. ⚠️ The tax rate is not one of them: a
-#: line holds none until the tax sums of 10g-6.
+#: What the catalog owns of a line, beside its price and its GST rate.
 _OF_PRODUCT = ("sku", "name", "hsn_sac", "unit")
 
 
@@ -943,11 +945,18 @@ async def _both(db: Any, user: UserContext, row: Any) -> _Both:
             if got is not None:
                 product = product_out(got.product)
                 new = replace(new, sku=product["sku"], name=product["name"] or product["sku"],
-                              hsn_sac=product["hsn_sac"], unit=product["unit"])
+                              hsn_sac=product["hsn_sac"], unit=product["unit"],
+                              gst_bp=quote_money.rate_bp(product["gst_rate"]))
+                if line.gst_bp is None:
+                    # No old rate, so no old value to keep. Both answers take the one of today.
+                    line = replace(line, gst_bp=new.gst_bp)
                 if got.price is not None:
                     new = replace(new, price_minor=int(got.price.data["amount"]["minor"]),
                                   price_id=got.price.id, price_day=today.isoformat())
             changed = [k for k in _OF_PRODUCT if (getattr(line, k) or "") != (getattr(new, k) or "")]
+            # ⚠️ Never ``or``: a rate of 0 is a rate, and no rate is not 0.
+            if line.gst_bp != new.gst_bp:
+                changed.append("gst_bp")
             old = line
             if line.price_minor != new.price_minor:
                 changed.append("price")

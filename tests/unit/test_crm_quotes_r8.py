@@ -202,8 +202,36 @@ def test_r8_the_migration_runs_again_and_forces_rls(qs) -> None:
     assert targets == {"organization", "crm_quotes"}, "no key to a deal, a contact or a company"
 
 
+def _migration(words: str) -> Path:
+    files = [f for f in (_ROOT / "infra" / "postgres").glob("*.sql")
+             if words in f.read_text(encoding="utf-8")]
+    assert len(files) == 1
+    return files[0]
+
+
+async def test_r8_the_column_of_the_rate_runs_again_and_takes_an_old_insert(
+        qs, app_engine) -> None:
+    """Old code meets the new column: its INSERT names no rate, and its line has none (R6)."""
+    dsn = qs.admin_engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
+    path = _migration("ADD COLUMN IF NOT EXISTS gst_bp")
+    made = await _quote(qs, qs.org_a, _make(qs, qs.org_a, "crm_deals"),
+                        _item(await _product(qs, qs.org_a)))
+    for _ in range(2):
+        done = subprocess.run(["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-f", str(path)],
+                              capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr
+    _run(qs, "INSERT INTO crm_quote_lines (organization_id, quote_id, position, kind, product_id, "
+             "name, qty) VALUES (CAST(:o AS uuid), CAST(:q AS uuid), 1, 'item', "
+             "gen_random_uuid(), 'Old', 1)", o=qs.org_a, q=made["id"])
+    got = await _ok(qs, _member(qs.org_a), "GET", f"/crm/quotes/{made['id']}")
+    assert [x["gst_bp"] for x in got["lines"]] == [1800, None]
+
+
 @pytest.mark.parametrize("bad", [
     {"kind": "item", "product_id": str(uuid.uuid4()), "name": "A", "qty": 0},
+    {"kind": "item", "product_id": str(uuid.uuid4()), "name": "A", "qty": 1, "gst_bp": -1},
+    {"kind": "item", "product_id": str(uuid.uuid4()), "name": "A", "qty": 1, "gst_bp": 10001},
+    {"kind": "note", "text": "A", "gst_bp": 0},
     {"kind": "item", "product_id": str(uuid.uuid4()), "name": "A", "qty": 1, "price_minor": 5},
     {"kind": "item", "product_id": str(uuid.uuid4()), "name": "A", "qty": 1,
      "discount_bp": 10001},
@@ -331,6 +359,39 @@ async def test_r8_a_save_keeps_the_price_and_only_a_press_changes_it(
         new_price["id"], "2027-03-17")
 
 
+def _rate(p: Any, product: str, rate: str | None) -> None:
+    """The GST rate of a product in the catalog. None takes the key away."""
+    _run(p, "UPDATE studio_records SET data = (data - 'gst_rate') || CAST(:d AS jsonb) "
+            "WHERE id = CAST(:i AS uuid)",
+         d=json.dumps({} if rate is None else {"gst_rate": rate}), i=product)
+
+
+async def test_r8_a_line_keeps_the_gst_rate_of_its_day(qs, app_engine) -> None:
+    """In two organizations. Mutations: a save that reads the rate again; no rate that reads
+    as 0; a rate of 0 that reads as none; a press that leaves the old rate."""
+    rates = {qs.org_a: ("18", "0", None, "0.25"), qs.org_b: ("5", None, "40", "0.1")}
+    want = {qs.org_a: [1800, 0, None, 25], qs.org_b: [500, None, 4000, 10]}
+    made = {}
+    for org, each in rates.items():
+        products = [await _product(qs, org) for _ in each]
+        for product, rate in zip(products, each, strict=True):
+            _rate(qs, product, rate)
+        made[org] = await _quote(qs, org, _make(qs, org, "crm_deals"), *map(_item, products))
+        assert [x["gst_bp"] for x in made[org]["lines"]] == want[org]
+        for product in products:
+            _rate(qs, product, "3")
+    for org, quote in made.items():
+        member, path = _member(org), f"/crm/quotes/{quote['id']}"
+        assert await _ok(qs, member, "GET", path) == quote
+        lines = _save(quote)["lines"]
+        saved = await _ok(qs, member, "PUT", path, _save(
+            quote, *[{**x, "qty": "2"} for x in lines]))
+        assert [x["gst_bp"] for x in saved["lines"]] == want[org]
+        saved = await _ok(qs, member, "PUT", path, _save(
+            saved, {**lines[0], "use_today_price": True}, *lines[1:]))
+        assert [x["gst_bp"] for x in saved["lines"]] == [300, *want[org][1:]]
+
+
 async def test_r8_a_missing_price_is_null_and_never_zero(qs, app_engine) -> None:
     member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
     priced, bare = await _product(qs, qs.org_a), await _product(qs, qs.org_a, None)
@@ -389,7 +450,7 @@ async def test_r8_the_batch_read_gives_the_price_of_the_one_rule(
 
 @pytest.mark.parametrize("extra", [
     {"price": "1.00"}, {"price_minor": 100}, {"amount": "1.00"}, {"tax": "18"},
-    {"gst_rate": "18"}, {"total": "1"}, {"price_id": str(uuid.uuid4())}])
+    {"gst_rate": "18"}, {"gst_bp": 1800}, {"total": "1"}, {"price_id": str(uuid.uuid4())}])
 async def test_r8_a_line_with_a_price_a_tax_or_a_sum_is_422(qs, app_engine, extra) -> None:
     member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
     product = await _product(qs, qs.org_a)
@@ -793,9 +854,10 @@ async def test_r8_the_download_and_the_counts_hold_the_quotes(
         assert heads[first["id"]]["bill_to_name"] == "'=HYPERLINK(1)"
         assert heads[first["id"]]["bill_to_state_code"] == "MH"
         lines = [x for x in got["quote_lines.csv"] if x["quote_id"] == first["id"]]
-        assert [(x["position"], x["qty"], x["price"], x["discount_bp"], x["amount"], x["text"])
-                for x in lines] == [("0", "3", "1250.50", "750", "3470.14", ""),
-                                    ("1", "", "", "", "", "'=1+1")]
+        assert [(x["position"], x["qty"], x["price"], x["discount_bp"], x["amount"], x["text"],
+                 x["gst_bp"]) for x in lines] == [
+                     ("0", "3", "1250.50", "750", "3470.14", "", "1800"),
+                     ("1", "", "", "", "", "'=1+1", "")]
         assert len(got["quote_lines.csv"]) == 4
         counted = await _ok(qs, admin, "GET", "/crm/settings/counts")
         assert counted["counts"]["quotes"] == 2

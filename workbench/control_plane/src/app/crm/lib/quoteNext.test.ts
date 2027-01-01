@@ -12,7 +12,7 @@ import {
 import type { NextDraft, Quote } from "./quotes";
 
 const line = (price: string | null) => ({
-  kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS", qty: "1", price, discount_bp: 0,
+  kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS", gst_bp: 1800, qty: "1", price, discount_bp: 0,
   amount: price, needs_price: price === null,
 });
 const side = (price: string | null) => ({ quote_date: "2027-03-10", valid_until: null, state: "priced" as const, subtotal: price, currency: "INR", lines: [line(price)] });

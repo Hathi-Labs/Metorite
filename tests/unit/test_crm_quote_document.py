@@ -135,7 +135,7 @@ def test_a_discount_keeps_its_digits() -> None:
 
 
 def test_the_layout_never_reads_the_tax_rate_of_a_product() -> None:
-    layout = quote_document.quote_layout(_quote(_item(gst_rate="18")), _details(), None)
+    layout = quote_document.quote_layout(_quote(_item(gst_rate="18", gst_bp=1800)), _details(), None)
     assert "18" not in json.dumps(layout)
     assert layout["totals"][-1] == {"label": "Tax as applicable", "value": ""}
 

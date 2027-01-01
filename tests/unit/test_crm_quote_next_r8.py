@@ -42,6 +42,7 @@ from tests.unit.test_crm_quotes_r8 import (  # noqa: F401
     _price,
     _product,
     _quote,
+    _rate,
     _save,
     _stored,
     _today,
@@ -341,6 +342,47 @@ async def test_r8_each_value_of_a_product_asks_alone(nx, app_engine, field) -> N
                             else "SET"})
     draft = await _look(nx, member, f"/crm/quotes/{first['id']}/next")
     assert (draft["notes"], draft["asks"]) == ([{"changed": [field], "gone": False}], True)
+
+
+@pytest.mark.parametrize(("was", "now", "asks"), [
+    ("5", "18", True), ("0", "5", True), ("18", "0", True), ("18", None, True), ("0", None, True),
+    (None, "18", False), (None, "0", False), ("18", "18", False), (None, None, False)])
+async def test_r8_a_changed_gst_rate_asks_and_no_old_rate_does_not(
+        nx, app_engine, was, now, asks) -> None:
+    """Mutations: a compare that takes 0 for no rate; a line with no rate that asks, or that
+    keeps none; an answer that gives the other side; a copy with another rule."""
+    parts = {None: None, "0": 0, "5": 500, "18": 1800}
+    member = _member(nx.org_a)
+    deal, other = _make(nx, nx.org_a, "crm_deals"), _make(nx, nx.org_a, "crm_deals")
+    product = await _product(nx, nx.org_a, "10.00")
+    _rate(nx, product, was)
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    _rate(nx, product, now)
+    want = {"old": parts[was] if was is not None else parts[now], "new": parts[now]}
+    path = f"/crm/quotes/{first['id']}"
+    draft = await _look(nx, member, f"{path}/next")
+    assert (draft["notes"], draft["asks"]) == (
+        [{"changed": ["gst_bp"] if asks else [], "gone": False}], asks)
+    assert {k: draft[k]["lines"][0]["gst_bp"] for k in want} == want
+    for where, side, more in ((f"{path}/copy", "old", {"deal_id": other}),
+                              (f"{path}/copy", "new", {"deal_id": other}),
+                              (f"{path}/next", "old", {})):
+        made = await _make_it(nx, member, where, side, **more)
+        assert made["lines"][0]["gst_bp"] == want[side]
+    kept = await _ok(nx, member, "GET", path)
+    assert kept["lines"][0]["gst_bp"] == parts[was], "the old quote stays as it was"
+
+
+async def test_r8_a_rate_that_changes_before_the_yes_saves_nothing(nx, app_engine) -> None:
+    """Mutation: a hash ``seen`` with no rate in it."""
+    member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
+    product = await _product(nx, nx.org_a, "10.00")
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    path = f"/crm/quotes/{first['id']}/next"
+    draft = await _look(nx, member, path)
+    _rate(nx, product, "5")
+    await _no(nx, member, "POST", path, _body(seen=draft["seen"], prices="new"), 409,
+              "quote_not_as_shown")
 
 
 async def test_r8_a_change_of_the_old_side_alone_saves_nothing(nx, app_engine, monkeypatch) -> None:

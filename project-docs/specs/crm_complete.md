@@ -12,6 +12,7 @@ Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
 Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295). Slice 10g-3, the quote as a PDF marked DRAFT, is built, dark, on 2026-12-30 (task 7296).
 Slice 10g-4, the quotes in the chat, is built, dark, on 2026-12-31 (task 7297).
 Slice 10g-5, the next version and a copy, is built, dark, on 2026-12-31 (task 7298).
+Slice 10g-6a, the GST rate on each line, is built, dark, on 2027-01-01 (task 7507).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -1219,7 +1220,11 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quote-pdf-2e912050`, dark |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-chat-405f6f1f`, dark |
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-next-6190e382`, dark |
-| 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
+| 10g-6 | 7299 | The tax sums, in the four slices below. The audit of 2027-01-01 cut them | HIGH, R8 | ◐ |
+| 10g-6a | 7507 | A line keeps the GST rate of its product. No sum | HIGH, migration, R8 | ◐ built 2027-01-01 on branch `quote-rate-4a245644`, dark |
+| 10g-6b | 7508 | The tax rule alone, with 20 quotes counted by hand, and the cases that give no sum. After OI-6b-4 (task 7493) | HIGH (money) | 🔴 |
+| 10g-6c | 7509 | The quote keeps the state of the seller and the place of supply, never the GSTIN of the seller. Flag `CRM_QUOTE_TAX_ORGS` | HIGH, migration, R8 | 🔴 |
+| 10g-6d | 7510 | The screen, the PDF, the chat and the CSV show one tax and one total | HIGH, R8 | 🔴 |
 
 #### The number of a printed or sent version
 A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.
@@ -1275,7 +1280,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
 #### 10g-3, as built
 **The interaction.** A member opens a priced, saved quote on a deal and presses "Download". The member gets an A4 PDF marked DRAFT. The quote then shows as text, with the day of the download.
 - **Where.** `POST /crm/quotes/{id}/pdf` in `quotes.py`. `quote_document.py` makes the layout from the stored quote and the company details. The format `quote` of `gateway/pdf_render.py` draws it in the child process. The renderer computes no money: each amount is a text of `quote_money.py`. The format `record` draws as before.
-- **The page.** The logo, the company, the two addresses, the dates, the lines, the subtotal, the terms, the bank details and the page number. Each page has the DRAFT mark. Each page with lines has the head of the table. An amount has the comma groups of the screen, in each currency. The tax line says "Tax as applicable", with no sum. No code reads the tax rate of a product.
+- **The page.** The logo, the company, the two addresses, the dates, the lines, the subtotal, the terms, the bank details and the page number. Each page has the DRAFT mark. Each page with lines has the head of the table. An amount has the comma groups of the screen, in each currency. The tax line says "Tax as applicable", with no sum. The page shows no tax rate.
 - **A member freezes only what they saw.** The request names the `updated_at` that the page shows. When the quote changed since then, the answer is 409 `quote_changed`. No file goes out and nothing is frozen. The screen offers "Load the new version".
 - **One order.** The route reads the quote and lays the page out, with no lock and no connection. Then it locks the deal and the quote, and compares `updated_at` again. Only this last step waits for a lock, so a long write in one CRM holds no slot of the renderer. It sets `issued_at`, commits, and then sends the first byte.
 - **A write during the layout.** A save gives 409 `quote_changed`, and a delete or the bin gives 404. The page is dropped. When another download issued the same content meanwhile, the page goes out. A failure sets nothing. A download of an issued quote writes nothing.
@@ -1339,10 +1344,29 @@ A printed or sent version never gives its number again. A new quote takes the hi
 - **The chat.** Both routes have no chat tool, with the reason `_QUOTE_NEXT` in `app_manifests/crm.py`. A chat card has no place for the comparison.
 - **The Sales map.** Its words now say that the map does not read the quotes of a deal. That is true with the flag off and on. The count did not change.
 - **⚠️ Limits.**
-  - A change of the tax rate alone does not ask. A line of a quote holds no tax rate, and it needs a column. 10g-6 adds the rate to the line, and then to this question.
   - A note can hold a name of the old buyer. A copy takes the note. The dialog says that the notes go along, and asks the member to read them.
   - The answer is for the whole quote, not for each line. A member can then press "Use today's price" on one line.
 - **Fences:** `test_crm_quote_next_r8.py` (R8), `lib/quoteNext.test.ts`, `lib/quoteStore.test.ts` and `components/recordQuotes.live.test.tsx`.
+
+#### 10g-6a, as built
+Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
+- **The column.** `crm_quote_lines.gst_bp` (migration 931) holds the GST rate of the product in basis points. So 18% is 1800. NULL is no rate, and never 0. A section and a note have none.
+- **What fills it.** A new line, and "Use today's price". Each other save keeps the rate. A body that names a rate is 422.
+- **The next version and a copy.** A rate that is not the one of the product now asks, as a changed price does. The word is `gst_bp`. An old line with no rate does not ask. Both answers then take the rate of today, because there is no old value to keep.
+- **What a member sees.** "GST 18%" beside the HSN code of a line, on a draft and on a downloaded quote. A line with no rate shows nothing. The quote still says "Tax as applicable".
+- **The copy of the data.** `quote_lines.csv` has the column `gst_bp`, at the end.
+- **The chat.** The rate is in the hash `seen` of a draft. So a rate that changes while the card waits makes nothing, and the member sees a new card.
+- **No backfill.** A customer can hold a page of an old quote, so an old line keeps no rate.
+- **⚠️ Limits.** No screen sets the rate of a product yet. Task 7511 adds that, before the flip of the tax sums. The PDF and the words of the chat have no rate.
+- **Acceptance, with its fence:**
+  1. A new line has the rate of its product, in two organizations, and a save keeps it (`test_r8_a_line_keeps_the_gst_rate_of_its_day`).
+  2. No rate is null, and a rate of 0 stays 0 (the same test).
+  3. A body with a rate is 422 (`test_r8_a_line_with_a_price_a_tax_or_a_sum_is_422`).
+  4. A changed rate asks, and no old rate does not (`test_r8_a_changed_gst_rate_asks_and_no_old_rate_does_not`).
+  5. Each pinned rate converts with no float (`test_each_pinned_gst_rate_has_its_basis_points`).
+  6. The PDF has no rate (`test_the_layout_never_reads_the_tax_rate_of_a_product`).
+  7. The migration runs two times, and an INSERT of old code works (`test_r8_the_column_of_the_rate_runs_again_and_takes_an_old_insert`).
+  8. The screen names each rate (`components/recordQuotes.live.test.tsx`).
 
 **Verify with** the scratch databases up.
 `uv run pytest tests/unit/test_crm_quote_next_r8.py tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_pdf_r8.py`
