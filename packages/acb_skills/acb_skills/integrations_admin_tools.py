@@ -699,6 +699,15 @@ async def _users_reply(target: str) -> _Reply:
     return await _get(f"/integrations/connections/{quote(target, safe=':')}/users")
 
 
+def _mark_user_names(rows: list[dict[str, Any]]) -> None:
+    """Mark the run when *rows*, which go to the model, name an app, a skill or a workflow (task
+    7410). The route names no owner of a row, so the writer of each name is unknown."""
+    if rows:
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()
+
+
 async def _read_used_by(target: str) -> dict[str, Any]:
     """IN-10a: the apps, workflows and skills that name one connection. The
     gateway shows a name only for what the member may open, and counts the
@@ -719,6 +728,7 @@ async def _read_used_by(target: str) -> dict[str, Any]:
     items = data.get("items") if isinstance(data.get("items"), list) else []
     rows = [{"kind": _text(i.get("kind")), "id": _text(i.get("id")), "name": _text(i.get("name"))}
             for i in items if isinstance(i, dict)]
+    _mark_user_names(rows)
     block, said = _frame("CONNECTION USERS", rows, f"{_LIST_NOTE} {_USED_BY_HIDDEN}")
     return {"ok": True, "connection_id": target, "available": True, "listable": True,
             "rows": block, "note": said, "total": _used_by_counts(data.get("total")),
@@ -1044,9 +1054,9 @@ async def _users_rows(target: str) -> tuple[list[tuple[str, str]], dict[str, Any
         rows.append(("notes", line))
     elif more:
         rows.append(("hidden", _USERS_MORE.format(n=more)))
-    block, said = _frame("CONNECTION USERS",
-                         [{"kind": _text(i.get("kind")), "name": _text(i.get("name"))}
-                          for i in items], f"{_LIST_NOTE} {_USED_BY_HIDDEN}")
+    named = [{"kind": _text(i.get("kind")), "name": _text(i.get("name"))} for i in items]
+    _mark_user_names(named)
+    block, said = _frame("CONNECTION USERS", named, f"{_LIST_NOTE} {_USED_BY_HIDDEN}")
     return rows, {"used_by": block, "used_by_note": said, "used_by_total": total,
                   "used_by_hidden": hidden}
 

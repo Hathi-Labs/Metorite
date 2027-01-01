@@ -282,12 +282,16 @@ def _owns(owner: Any, member: str) -> bool:
     return isinstance(owner, str) and owner.strip().lower() == member.strip().lower()
 
 
-async def _workflow_rows(own_names_of: str | None = None) -> list[dict[str, Any]]:
+async def _workflow_rows(own_names_of: str | None = None,
+                         reader: str | None = None) -> list[dict[str, Any]]:
     """Published workflows. RLS binds the tenant, so the query has no org.
 
     CE-4c-1: with *own_names_of* (the member of the session), a workflow of
     another owner shows its id as its title. Its name is text that another
-    member wrote. Without it, each row keeps its name."""
+    member wrote. Without it, each row keeps its name.
+
+    Task 7410: with *reader* (the member of the session), each row says
+    ``other_member``, and no row holds an address. An unknown owner gives True."""
     async with _tenant_session() as db:
         found = (await db.execute(_WORKFLOWS_SQL)).fetchall()
     rows: list[dict[str, Any]] = []
@@ -304,6 +308,7 @@ async def _workflow_rows(own_names_of: str | None = None) -> list[dict[str, Any]
             "connection": None,
             "app": None,
             "tool": action_tool(action_id),
+            **({"other_member": not _owns(row.owner_email, reader)} if reader is not None else {}),
         })
     return rows
 
@@ -417,7 +422,8 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
 
     BRAIN-9a: *exports_for* is the session member. With it, the rows hold the
     exports that this member can read now (:func:`_export_rows`). Only
-    :func:`list_actions` and the publish check of a package send it. CONN-3: the
+    :func:`list_actions` and the publish check of a package send it. A workflow
+    row then says ``other_member`` too (task 7410). CONN-3: the
     reads of an "Add API" connection (:func:`_api_rows`) come with it too.
 
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
@@ -426,7 +432,7 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     servers: list[dict[str, Any]] = []
     mcp, stale = await _mcp_rows(may_use, servers, link_filter=link_filter)
     rows = CatalogRows([*_manifest_rows(current_tenant()), *_integration_rows(),
-                        *await _workflow_rows(own_names_of),
+                        *await _workflow_rows(own_names_of, exports_for),
                         *_logic_rows(), *mcp, *_chat_tool_rows(),
                         *await _export_rows(exports_for),
                         *await _api_rows(exports_for, may_use)])

@@ -130,11 +130,14 @@ from gateway.routes.workflows import (
     unattended,
 )
 from gateway.routes.workflows.core import (
+    OTHER_INPUT,
+    OTHER_INPUT_SQL,
     _get_db,
     _log,
     _tenant_session,
     parse_jsonb,
     publish_workflow_activity,
+    run_of_other_member,
     studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import RETIRED_AGENT_MESSAGE, is_retired_agent
@@ -1039,6 +1042,7 @@ async def start_run(
     conversation: convo.Conversation | None = None,
     run_mode: str | None = None,
     waiting_id: str | None = None,
+    other_input: bool = False,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -1090,6 +1094,10 @@ async def start_run(
     writes no second one. Each refusal comes first, so a refused start leaves the
     row in the line. When the row waits no longer, another sweep started it, and
     the call raises :class:`DuplicateDelivery`.
+
+    *other_input* is True for a safe test with the input of a run of another member (task
+    7410), and only ``safe_test.py`` passes it. The stored input gets ``core.OTHER_INPUT``, and
+    the engine gets *trigger_payload* as it is.
     """
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
@@ -1133,7 +1141,8 @@ async def start_run(
                 "name": workflow_name,
                 "v": version,
                 "tk": trigger_kind,
-                "tp": json.dumps(trigger_payload, default=str),
+                "tp": json.dumps({**trigger_payload, OTHER_INPUT: True} if other_input
+                                 else trigger_payload, default=str),
                 "by": started_by,
                 "dk": delivery_key,
                 "pkg": link_package,
@@ -2544,13 +2553,15 @@ async def resume_run(
 
 
 async def list_published_workflows(*, organization_id: str) -> list[dict[str, Any]]:
-    """Published workflows of *organization_id* that an agent may trigger."""
+    """Published workflows of *organization_id* that an agent may trigger.
+
+    ``owner_email`` is for the mark of the caller (task 7410). The caller prints it nowhere."""
     org = _require_org(organization_id)
     async with _tenant_session(org) as db:
         rows = (
             await db.execute(
                 text(
-                    "SELECT id, name, description, latest_version FROM workflows "
+                    "SELECT id, name, description, latest_version, owner_email FROM workflows "
                     "WHERE status = 'published' AND latest_version IS NOT NULL "
                     # The id breaks a tie of the name: the chat pages this list.
                     "ORDER BY name, id"
@@ -2563,6 +2574,7 @@ async def list_published_workflows(*, organization_id: str) -> list[dict[str, An
             "name": r.name,
             "description": r.description or "",
             "version": int(r.latest_version),
+            "owner_email": getattr(r, "owner_email", None),
         }
         for r in rows
     ]
@@ -2572,6 +2584,9 @@ async def _startable_workflow(ref: str, org: str) -> dict[str, Any]:
     """The published workflow *ref* of *org* that an agent may start now, as
     ``{row, serialized}``, or ``{error}``. It starts nothing.
 
+    Task 7410: an error that names a workflow carries its ``owner_email``, and the ambiguous
+    one carries the ``owner_emails`` of its list. The caller prints no address.
+
     The name match is case-insensitive, and an ambiguous or an unknown ref is
     reported, never guessed. A workflow that holds a node of
     :func:`_member_blind_write_nodes` is refused, so an agent writes no task.
@@ -2580,7 +2595,7 @@ async def _startable_workflow(ref: str, org: str) -> dict[str, Any]:
         rows = (
             await db.execute(
                 text(
-                    """SELECT id, name, latest_version, variables FROM workflows
+                    """SELECT id, name, latest_version, variables, owner_email FROM workflows
                        WHERE status = 'published' AND latest_version IS NOT NULL
                          AND (lower(name) = lower(:ref) OR id::text = :ref)"""
                 ),
@@ -2592,9 +2607,11 @@ async def _startable_workflow(ref: str, org: str) -> dict[str, Any]:
         if len(rows) > 1:
             return {
                 "error": f"'{ref}' is ambiguous — matching workflows: "
-                + ", ".join(f"{r.name} ({r.id})" for r in rows)
+                + ", ".join(f"{r.name} ({r.id})" for r in rows),
+                "owner_emails": [getattr(r, "owner_email", None) for r in rows],
             }
         row = rows[0]
+        owner = getattr(row, "owner_email", None)
         serialized = await load_version_serialized(db, str(row.id), int(row.latest_version))
         # WS-STU I10b: the facts of the pause, in this same session. The late
         # import: publish imports this module.
@@ -2606,24 +2623,28 @@ async def _startable_workflow(ref: str, org: str) -> dict[str, Any]:
             else None
         )
     if serialized is None:
-        return {"error": f"published version missing for workflow '{row.name}'"}
+        return {"error": f"published version missing for workflow '{row.name}'",
+                "owner_email": owner}
     if _member_blind_write_nodes(serialized):
         return {
             "error": f"workflow '{row.name}' can change Projects tasks, so an "
-            f"agent cannot start it yet. {_MEMBER_BLIND_REASON} Nothing ran."
+            f"agent cannot start it yet. {_MEMBER_BLIND_REASON} Nothing ran.",
+            "owner_email": owner,
         }
     if human_step.human_step_nodes(serialized) and not human_step.org_ready(org):
         return {
             "error": f"workflow '{row.name}' has a human step, and human steps are "
             "not turned on for this organization yet, so an agent cannot start "
-            "it. Nothing ran."
+            "it. Nothing ran.",
+            "owner_email": owner,
         }
     long_waits = _long_wait_nodes(serialized)
     if long_waits:
         return {
             "error": f"workflow '{row.name}' has a wait node that can pause the "
             f"run ({', '.join(long_waits)}). An agent cannot start it yet, "
-            "because nothing can resume that pause for this organization."
+            "because nothing can resume that pause for this organization.",
+            "owner_email": owner,
         }
     # WS-STU I10b: the check runs with no session open.
     try:
@@ -2662,7 +2683,8 @@ async def run_published_workflow(
     """Start a published workflow of *organization_id* by name or id.
 
     The programmatic twin of the manual Run button — same entrypoint, same
-    concurrency caps, trigger kind ``api``. Returns ``{run_id, …}`` or the
+    concurrency caps, trigger kind ``api``. Returns ``{run_id, …}`` with the
+    ``owner_email`` of the workflow, which the caller prints nowhere, or the
     ``{error}`` of :func:`_startable_workflow`. The run carries the org, so its
     writes bind it too (:func:`_run_session`).
 
@@ -2680,6 +2702,7 @@ async def run_published_workflow(
             "error": f"workflow '{row.name}' changed after the approval. Its live "
             f"version is now {int(row.latest_version)}. Nothing ran.",
             "changed": True,
+            "owner_email": getattr(row, "owner_email", None),
         }
     try:
         run_id = await start_run(
@@ -2700,6 +2723,7 @@ async def run_published_workflow(
         "workflow_id": str(row.id),
         "workflow_name": row.name,
         "version": int(row.latest_version),
+        "owner_email": getattr(row, "owner_email", None),
     }
 
 
@@ -2730,6 +2754,8 @@ async def run_summary(
                     "SELECT r.id, r.workflow_id, r.version, r.status, r.error, r.output, "
                     "r.workflow_name, r.started_by, r.trigger_kind, r.run_mode, "
                     "r.trigger_payload, r.organization_id, r.package_id, "
+                    "(SELECT w.owner_email FROM workflows w WHERE w.id = r.workflow_id) "
+                    f"AS workflow_owner, {OTHER_INPUT_SQL}, "
                     "(SELECT p.reason FROM workflow_run_pauses p "
                     " WHERE p.run_id = r.id AND p.status = 'pending' "
                     " ORDER BY p.created_at DESC LIMIT 1) AS waits_for "
@@ -2758,5 +2784,7 @@ async def run_summary(
         "workflow_name": row.workflow_name,
         "status": status,
         **shown,
+        # Task 7410: no reader reads as another member.
+        "other_member": run_of_other_member(row, reader),
         **({"waits_for": row.waits_for} if status == "paused" else {}),
     }

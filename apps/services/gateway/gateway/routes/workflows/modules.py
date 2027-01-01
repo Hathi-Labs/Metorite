@@ -30,6 +30,7 @@ from gateway.routes.workflows.core import (
     _tenant_session,
     _uid,
     iso,
+    module_of_other_member,
     parse_jsonb,
     router,
 )
@@ -107,7 +108,7 @@ class ModuleTest(BaseModel):
     code: str | None = None  # test unsaved code
 
 
-def _module_row(row: Any, *, with_code: bool = True) -> dict[str, Any]:
+def _module_row(row: Any, reader: UserContext, *, with_code: bool = True) -> dict[str, Any]:
     out = {
         "id": str(row.id),
         "name": row.name,
@@ -120,6 +121,8 @@ def _module_row(row: Any, *, with_code: bool = True) -> dict[str, Any]:
         "created_by": row.created_by,
         "created_at": iso(row.created_at),
         "updated_at": iso(row.updated_at),
+        # Task 7410: for the session member, never for an address of the request.
+        "other_member": module_of_other_member(row, getattr(reader, "email", None)),
     }
     if with_code:
         out["code"] = row.code
@@ -136,7 +139,7 @@ async def list_modules(
                 text("SELECT * FROM workflow_modules ORDER BY updated_at DESC"),
             )
         ).fetchall()
-    return [_module_row(r, with_code=False) for r in rows]
+    return [_module_row(r, user, with_code=False) for r in rows]
 
 
 @router.post("/modules", status_code=201)
@@ -181,7 +184,7 @@ async def create_module(
                 },
             )
         ).fetchone()
-    return _module_row(row)
+    return _module_row(row, user)
 
 
 @router.get("/modules/{module_id}")
@@ -198,7 +201,7 @@ async def get_module(
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Module not found")
-    return _module_row(row)
+    return _module_row(row, user)
 
 
 @router.put("/modules/{module_id}")
@@ -211,7 +214,10 @@ async def update_module(
         _assert_valid_status(body.status)
     if body.code is not None:
         _assert_valid_code(body.code)
-    sets, params = ["updated_at = now()"], {"id": module_id}
+    # Task 7410: each save names its member, and the other keys of `provenance` stay.
+    sets = ["updated_at = now()",
+            "provenance = provenance || jsonb_build_object('saved_by', CAST(:by AS text))"]
+    params: dict[str, Any] = {"id": module_id, "by": _uid(user)}
     for column in ("name", "description", "code", "status"):
         value = getattr(body, column)
         if value is not None:
@@ -231,7 +237,7 @@ async def update_module(
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Module not found")
-    return _module_row(row)
+    return _module_row(row, user)
 
 
 @router.delete("/modules/{module_id}", status_code=204)

@@ -9,6 +9,9 @@ would then run each step for real.
 input of that run in the member's tenant, and only for this workflow. A request
 never sends the input of another run itself.
 
+Task 7410: the answer says ``other_member`` for the new run. An input of a run of another
+member keeps that fact on the new run (``core.OTHER_INPUT``), so each later read says it too.
+
 Fence: ``tests/unit/test_workflows_safe_test_r8.py``.
 """
 
@@ -21,15 +24,18 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.workflows.core import (
     AUTHOR_GATE,
+    OTHER_INPUT_SQL,
     _tenant_session,
     _uid,
     load_workflow_or_404,
+    of_other_member,
     parse_jsonb,
     router,
+    run_of_other_member,
 )
 from gateway.routes.workflows.engine.graph import add_pins
 from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE
-from gateway.routes.workflows.runs import compile_draft, input_for
+from gateway.routes.workflows.runs import _reader, compile_draft, input_for
 from gateway.routes.workflows.service import RunRejected, start_run
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -39,7 +45,8 @@ _NO_RUN = "Run not found"
 #: The run must be a run of THIS workflow. RLS keeps it in the member's org.
 _INPUT_SQL = (
     "SELECT id, workflow_id, version, started_by, trigger_kind, run_mode, trigger_payload, "
-    "organization_id, package_id FROM workflow_runs "
+    f"organization_id, package_id, {OTHER_INPUT_SQL}, (SELECT w.owner_email FROM workflows w "
+    "WHERE w.id = workflow_runs.workflow_id) AS workflow_owner FROM workflow_runs "
     "WHERE id = CAST(:run AS uuid) AND workflow_id = CAST(:wid AS uuid)"
 )
 
@@ -77,17 +84,19 @@ async def safe_test_workflow(
         row = await load_workflow_or_404(db, workflow_id)
         # FO-61b: only a safe run gets the sample data of the draft.
         serialized = add_pins(
-            await compile_draft(db, row), parse_jsonb(row.graph, {"nodes": [], "edges": []}))
+            await compile_draft(db, row, _reader(user)), parse_jsonb(row.graph, {"nodes": [], "edges": []}))
         past = (None if body.from_run_id is None
                 else await _past_run(db, str(row.id), body.from_run_id))
         version = int(row.latest_version or 0)
         variables = parse_jsonb(row.variables, {})
         name = row.name
+        owner = getattr(row, "owner_email", None)
         # The org of the ROW that the member read, as in `runs.run_workflow`.
         org = str(row.organization_id)
     # SHARE-1e: the member gets the input that the read of the past run shows.
     # Outside the session, because the owner question opens its own.
     payload = body.payload if past is None else await input_for(past, user)
+    other_input = past is not None and run_of_other_member(past, _reader(user))
     # None of the refusals of `run_workflow` for a task step, a human step or a
     # long wait applies: a safe test runs none of these steps and never pauses.
     try:
@@ -103,8 +112,10 @@ async def safe_test_workflow(
             organization_id=org,
             test_run=True,
             run_mode=RUN_MODE_SAFE,
+            other_input=other_input,
         )
     except RunRejected as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     return {"run_id": run_id, "status": "running", "version": version,
-            "run_mode": RUN_MODE_SAFE}
+            "run_mode": RUN_MODE_SAFE,
+            "other_member": other_input or of_other_member(owner, _reader(user))}

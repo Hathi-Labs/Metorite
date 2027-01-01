@@ -481,6 +481,14 @@ _LIVE_LIST_SQL = (
     "AND a.owner_email = :m ORDER BY a.updated_at DESC, a.id"
 )
 
+#: Task 7410. Who published each (app, version) pair of two lists of the same length.
+_PUBLISHERS_SQL = (
+    "SELECT v.app_id::text, v.version, v.published_by "
+    "FROM unnest(CAST(:ids AS uuid[]), CAST(:versions AS int[])) AS w(app_id, version) "
+    "JOIN app_versions v ON v.app_id = w.app_id AND v.version = w.version "
+    f"WHERE v.organization_id = {_BOUND_ORG}"
+)
+
 #: BRAIN-10b. Each app of the bound org that opts an object in to the search by meaning, by its
 #: LIVE version: the owner, the version, and only the parts of the manifest that the sweep reads.
 #: An archived app gives no row. A paused one does, so its vectors stay.
@@ -1943,6 +1951,19 @@ async def list_live_packages(db: Any, member: str) -> list[Package]:
     the draft of :func:`list_packages`."""
     rows = (await db.execute(text(_LIVE_LIST_SQL), {"m": _member(member)})).all()
     return [_package(r) for r in rows]
+
+
+async def version_publishers(
+    db: Any, versions: Sequence[tuple[str, int]],
+) -> dict[tuple[str, int], str]:
+    """Task 7410. The address that published each ``(app id, version)`` of *versions*, in lower
+    case. A version that the bound org does not hold has no key. No version runs no statement."""
+    if not versions:
+        return {}
+    rows = (await db.execute(text(_PUBLISHERS_SQL), {
+        "ids": [str(app) for app, _v in versions],
+        "versions": [int(v) for _app, v in versions]})).all()
+    return {(str(r[0]), int(r[1])): str(r[2] or "").strip().lower() for r in rows}
 
 
 @dataclass(frozen=True)

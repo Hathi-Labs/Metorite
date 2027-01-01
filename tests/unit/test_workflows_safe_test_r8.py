@@ -233,3 +233,57 @@ def test_the_chat_starts_a_safe_test_and_names_the_steps_with_no_data(
                   "AND run_mode IS NULL", w=flows["a1"]) == 1  # the seeded run only
     assert _count(world, "SELECT count(*) FROM workflow_runs WHERE id = :r AND run_mode = 'safe' "
                   "AND trigger_payload->>'name' = 'stored a1'", r=again["run_id"]) == 1
+
+
+def test_run_again_keeps_the_writer_of_the_input_on_the_new_run(world, flows) -> None:  # noqa: F811
+    """Task 7410. An event started the stored run, so its input is of an unknown writer. The new run
+    says it at the start and in each later read, also after a second "Run again". No answer and no
+    step holds the marker. Mutations: pass no ``other_input`` to ``start_run``, or read the payload
+    with no ``_stored_input`` -> red."""
+    from gateway.routes.workflows.core import OTHER_INPUT
+
+    graph = json.loads(json.dumps(GRAPH))
+    graph["nodes"][-1]["data"]["config"]["value"] = "{{trigger}}"
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflows SET graph = CAST(:g AS jsonb) WHERE id = :w"),
+                  {"g": json.dumps(graph), "w": flows["a1"]})
+    path = f"/workflows/{flows['a1']}"
+
+    async def fn(call: Any) -> Any:
+        async def start(who: str, body: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+            res = await call(who, "POST", f"{path}/safe-test", body)
+            assert res.status_code == 202, res.text
+            return res.json()["other_member"], await _ended(call, res.json()["run_id"])
+
+        own = await start("owner", {"payload": {"name": "Asha"}})
+        again = await start("owner", {"from_run_id": flows["run_a1"]})
+        third = await start("owner", {"from_run_id": again[1]["id"]})
+        fourth = await start("owner", {"from_run_id": own[1]["id"]})
+        theirs = await start("member", {"payload": {"name": "Asha"}})
+        mixed = await start("owner", {"from_run_id": theirs[1]["id"]})
+        rows = {r["id"]: r["other_member"] for r in (await call("owner", "GET", f"{path}/runs")).json()}
+        ones = {i: (await call("owner", "GET", f"/workflows/runs/{i}")).json()["other_member"]
+                for i in rows}
+        return [own, again, third, fourth, theirs, mixed], rows, ones
+
+    started, rows, ones = _run(world, fn)
+    assert [said for said, _run_ in started] == [False, True, True, False, True, True]
+    for said, run in started:
+        assert rows[run["id"]] is ones[run["id"]] is said, run["id"]
+        assert run["status"] == "succeeded" and OTHER_INPUT not in json.dumps(run)
+    for _said, run in started[1:3]:
+        assert run["trigger_payload"] == {"name": "stored a1"} == run["output"][0]
+    assert _count(world, "SELECT count(*) FROM workflow_runs WHERE workflow_id = :w "
+                  f"AND trigger_payload ->> '{OTHER_INPUT}' = 'true'", w=flows["a1"]) == 3
+
+
+def test_a_refused_safe_test_says_who_owns_the_draft(world) -> None:  # noqa: F811
+    """Task 7410. The seed workflow has no step, so the check of the draft refuses it."""
+    async def fn(call: Any) -> Any:
+        return [await call(who, "POST", f"/workflows/{world.wid}/safe-test", {"payload": {}})
+                for who in ("owner", "member")]
+
+    got = _run(world, fn)
+    assert [(r.status_code, r.json()["detail"]["error"]) for r in got] == [(422, "graph_invalid")] * 2
+    assert [r.json()["detail"]["other_member"] for r in got] == [False, True]
+    assert all("@" not in r.text for r in got)

@@ -231,7 +231,7 @@ def _steps(email: str | None, run_id: str = RUN) -> list[dict[str, Any]]:
     r = _get(email, run_id)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"run_id", "steps", "truncated"} and body["run_id"] == run_id
+    assert set(body) == {"run_id", "steps", "truncated", "other_member"} and body["run_id"] == run_id
     assert body["truncated"] is False
     return body["steps"]
 
@@ -616,6 +616,16 @@ def test_f4_a_bad_run_id_is_404_and_opens_no_session(world: World, bad: str) -> 
     assert r.status_code == 404, r.text
     assert r.json() == {"detail": "Run not found"}
     assert world.sessions == 0
+
+
+@pytest.mark.parametrize(("owner", "wanted"), [
+    (ANA, False), ("Ana@Steps.test", False), (BOB, True), (None, True)])
+def test_the_answer_says_when_another_member_owns_the_workflow(world: World, owner, wanted) -> None:
+    """Task 7410. A workflow that is gone has no owner, and an unknown owner gives True. The
+    answer holds no address of the owner."""
+    world.run.workflow_owner = owner
+    body = _get(ANA).json()
+    assert body["other_member"] is wanted and "workflow_owner" not in body
 
 
 def test_f4_an_unknown_run_gets_the_404_of_get_run(world: World) -> None:

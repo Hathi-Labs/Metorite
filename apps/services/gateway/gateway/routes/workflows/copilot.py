@@ -48,6 +48,7 @@ from gateway.routes.workflows.core import (
     _tenant_session,
     _uid,
     load_workflow_or_404,
+    module_of_other_member,
     parse_jsonb,
     router,
 )
@@ -259,6 +260,7 @@ async def _save_module(
                         "prompt": prompt[:2000],
                         "model": model,
                         "requested_by": user_email,
+                        "saved_by": user_email,
                     },
                     default=str,
                 ),
@@ -285,14 +287,18 @@ def _module_problems(new_modules: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
-async def _capability_context(message: str, db: Any) -> dict[str, Any]:
+async def _capability_context(message: str, db: Any, reader: str = "") -> dict[str, Any]:
     """The copilot's working set: search shortlist + full name lists.
 
     The agents are the OFFER only (WFC-2): Ask Mira. No specialist name and
     no dynamic agent reaches the prompt. A dynamic agent's name and text are
     member-written, so they were a way to put words in the prompt.
+
+    ``other_member`` is True when a module of the set is not of *reader*, the session
+    member (task 7410). No row of the set says it, so the prompt does not change.
     """
-    shortlist = (await search_catalog(message, limit=SHORTLIST_LIMIT))["results"]
+    shortlist = (await search_catalog(message, limit=SHORTLIST_LIMIT, reader=reader))["results"]
+    others = [row.pop("other_member", False) for row in shortlist]
     from gateway.routes.workflows.catalog import _agent_entries
     from gateway.routes.workflows.tools import list_tools
 
@@ -307,12 +313,14 @@ async def _capability_context(message: str, db: Any) -> dict[str, Any]:
     modules = (
         await db.execute(
             text(
-                "SELECT id, name, description, input_schema, output_schema "
-                "FROM workflow_modules WHERE status = 'ready'"
+                "SELECT id, name, description, input_schema, output_schema, created_by, "
+                "provenance FROM workflow_modules WHERE status = 'ready'"
             ),
         )
     ).fetchall()
+    others += [module_of_other_member(m, reader) for m in modules]
     return {
+        "other_member": any(others),
         "shortlist": shortlist,
         "agent_names": sorted(agents),
         "agents_brief": {k: v[:240] for k, v in agents.items()},
@@ -341,7 +349,7 @@ async def workflow_copilot(
         stored = parse_jsonb(row.graph, {"nodes": [], "edges": []})
         # FO-61b: the model never reads the sample data of a step.
         graph = without_pins(stored)
-        context = await _capability_context(body.message, db)
+        context = await _capability_context(body.message, db, str(getattr(user, "email", None) or ""))
         offer = await record_offer.load(db, row, user, body.message, graph, body.history)  # BRAIN-5e
 
     messages: list[dict[str, str]] = [
@@ -425,6 +433,8 @@ async def workflow_copilot(
         "issues": result.get("_issues", []),
         "problems": result.get("_problems", []),
         "shortlist": context["shortlist"],
+        # Task 7410: the helper read a module of another member, so its words can hold that text.
+        "other_member": context["other_member"],
     }
 
 

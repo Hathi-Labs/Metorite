@@ -1486,11 +1486,16 @@ async def _tool_gaps(offset: int, limit: int) -> dict[str, Any]:
                    note=frame.note(_GAPS_NOTE.format(days=days)))
 
 
+#: The sources of an action whose title is text of a member: an export names its app, and a
+#: workflow shows its name.
+_NAMED_SOURCES = ("app_export", "workflow")
+
+
 def _mark_other_exports(rows: list[dict[str, Any]]) -> None:
     """Mark the run when *rows*, which go to the model, hold an export of an app of another member
-    (SHARE-1c-5). Its title names the app. A row with no ``other_member`` marks. With ``own_names``
-    the title is the id, so the caller gives no rows."""
-    if any(r.get("source") == "app_export" and r.get("other_member") is not False for r in rows):
+    (SHARE-1c-5), or a workflow of another member (task 7410). The title holds the name, so
+    the caller gives the rows that show one. A row with no ``other_member`` marks."""
+    if any(r.get("source") in _NAMED_SOURCES and r.get("other_member") is not False for r in rows):
         from acb_skills.shared_app_text import mark_shared_app_text
 
         mark_shared_app_text()
@@ -2236,14 +2241,40 @@ def _mark_other_app(reply: _Reply) -> None:
     mark_shared_app_text()
 
 
+def _of_other_member(owner: Any) -> bool:
+    """True when *owner* is not the member of the run. The compare is in lower case, and an unknown
+    owner gives True."""
+    address = str(owner or "").strip().lower()
+    return not address or address != str(_current_user_email() or "").strip().lower()
+
+
 def _mark_other_member(owner: Any) -> None:
     """Mark the run when *owner*, the owner of a row that goes to the model, is not the member of the
-    run (SHARE-1c-5). The compare is in lower case, and an unknown owner marks."""
-    from acb_skills.shared_app_text import mark_shared_app_text
+    run (SHARE-1c-5). An unknown owner marks."""
+    _mark_other_text(_of_other_member(owner))
 
-    address = str(owner or "").strip().lower()
-    if not address or address != str(_current_user_email() or "").strip().lower():
+
+def _mark_other_text(other: Any) -> None:
+    """Mark the run, except when *other* is False (task 7410). *other* is the ``other_member`` that a
+    route gives for the session member, so a missing value marks."""
+    if other is not False:
+        from acb_skills.shared_app_text import mark_shared_app_text
+
         mark_shared_app_text()
+
+
+def _mark_other_flow(reply: _Reply) -> None:
+    """Mark the run when a good answer is a workflow of another member, by its ``owner_email``. An
+    unknown owner marks (task 7410)."""
+    if reply.ok and isinstance(reply.data, dict):
+        _mark_other_member(reply.data.get("owner_email"))
+
+
+def _mark_other_module(reply: _Reply) -> None:
+    """Mark the run when a good answer is a code module, except when its ``other_member`` is False
+    (task 7410)."""
+    if reply.ok and isinstance(reply.data, dict):
+        _mark_other_text(reply.data.get("other_member"))
 
 
 async def _ask_first() -> bool:
@@ -5911,8 +5942,8 @@ async def _live_already(pid: str, now: _PublishState, approved: _PublishOk | Non
 
 async def _workflow_names(ids: list[str]) -> dict[str, str]:
     """The name of each saved workflow of *ids* that the member can read, by its id, for the publish card.
-    A name is the text of a member. A read that fails gives none, and the card says that it cannot name
-    the workflow."""
+    A name is the text of a member, so a name of another member marks the run (task 7410). A read that
+    fails gives none, and the card says that it cannot name the workflow."""
     if not ids:
         return {}
     try:
@@ -5920,8 +5951,11 @@ async def _workflow_names(ids: list[str]) -> dict[str, str]:
     except _Refused:
         return {}
     rows = reply.data if reply.ok and isinstance(reply.data, list) else []
-    return {str(r["id"]).lower(): r["name"] for r in rows
-            if isinstance(r, dict) and isinstance(r.get("name"), str) and str(r.get("id")).lower() in ids}
+    named = [r for r in rows
+             if isinstance(r, dict) and isinstance(r.get("name"), str) and str(r.get("id")).lower() in ids]
+    for row in named:
+        _mark_other_member(row.get("owner_email"))
+    return {str(r["id"]).lower(): r["name"] for r in named}
 
 
 async def _publish_card(
@@ -7873,6 +7907,8 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _run_rows(data.get("runs"))
+    if rows:
+        _mark_other_member(None)  # a row holds the name of a workflow, and the door names no writer
     frame = UntrustedFrame.new()
     text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), default=repr)
     return _result(
@@ -11434,6 +11470,8 @@ async def _workflow_list(offset: Any, limit: Any) -> dict[str, Any]:
     rows = [r for r in reply.data if isinstance(r, dict)]
     page = paged(rows, offset, limit, default=MAX_WORKFLOW_ROWS, maximum=MAX_WORKFLOW_ROWS,
                  noun="workflows")
+    for row in page.items:
+        _mark_other_member(row.get("owner_email"))
     frame = UntrustedFrame.new()
     return _result(
         True, [], [],
@@ -11522,6 +11560,7 @@ async def _workflow_get(wid: str) -> dict[str, Any]:
         reply = await _send("GET", f"/workflows/{wid}", None, miss=_WF_UNREAD)
     except _Refused as exc:
         return _refusal(str(exc))
+    _mark_other_flow(reply)
     if not reply.ok:
         return _workflow_fail(reply)
     if not isinstance(reply.data, dict):
@@ -11634,6 +11673,8 @@ async def _run_steps(run_id: Any, offset: Any, limit: Any) -> dict[str, Any]:
     line = page.line if len(kept) == len(page.items) else page_line(
         page.total, page.offset, len(kept), noun="steps")
     cut = data.get("truncated") is True
+    if kept:
+        _mark_other_text(data.get("other_member"))
     frame = UntrustedFrame.new()
     return _result(True, [], [], run_id=rid, steps=frame.wrap("WORKFLOW STEPS", _steps_text(kept)),
                    total=page.total, shown=len(kept), page=line, truncated=cut,
@@ -11875,8 +11916,11 @@ async def _right_refusal() -> dict[str, Any] | None:
 
 
 async def _wf_read(wid: str) -> _Reply:
-    """``GET /workflows/{id}`` as the member."""
-    return await _send("GET", f"/workflows/{wid}", None, miss=_WF_UNREAD)
+    """``GET /workflows/{id}`` as the member. A good answer marks the run when the workflow is of
+    another member (task 7410), so each tool that reads one marks before each return."""
+    reply = await _send("GET", f"/workflows/{wid}", None, miss=_WF_UNREAD)
+    _mark_other_flow(reply)
+    return reply
 
 
 def _wf_snapshot(data: dict[str, Any]) -> tuple[Any, ...]:
@@ -12424,8 +12468,10 @@ def _wfa_frame(label: str, value: Any, note: str, token: Any = None) -> dict[str
 
 
 async def _wfa_read(wid: str) -> _Reply:
-    """``GET /workflows/{id}`` as the member, for a write."""
-    return await _send("GET", f"/workflows/{wid}", None, miss=_WFA_UNREAD)
+    """``GET /workflows/{id}`` as the member, for a write. It marks as :func:`_wf_read` does."""
+    reply = await _send("GET", f"/workflows/{wid}", None, miss=_WFA_UNREAD)
+    _mark_other_flow(reply)
+    return reply
 
 
 # -- studio_workflow_run ---------------------------------------------------------
@@ -12530,8 +12576,12 @@ async def _safe_test(workflow_id: Any, payload_json: Any, draft: Any,
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
+        raw = reply.data.get("detail") if isinstance(reply.data, dict) else None
+        if isinstance(raw, dict) and raw.get("issues"):  # a problem can hold text of the draft
+            _mark_other_text(raw.get("other_member"))
         return _wf_fail(reply)
     data = reply.data if isinstance(reply.data, dict) else {}
+    _mark_other_text(data.get("other_member"))  # the new run, and the input of a past run
     run_id = _skill_path(data.get("run_id"))
     if run_id is None:
         return _refusal(_WFA_SAFE_MAYBE)
@@ -12624,8 +12674,11 @@ async def _runs_of(wid: str, offset: Any, limit: Any) -> dict[str, Any]:
         return _workflow_fail(reply)
     if not isinstance(reply.data, list):
         return _refusal(_WF_SHAPE)
-    rows = [_run_row(r) for r in reply.data if isinstance(r, dict)]
+    found = [r for r in reply.data if isinstance(r, dict)]
+    rows = [_run_row(r) for r in found]
     page = paged(rows, offset, limit, default=MAX_RUN_ROWS, maximum=MAX_RUN_ROWS, noun="runs")
+    for run in found[page.offset:page.offset + len(page.items)]:
+        _mark_other_text(run.get("other_member"))
     note = _WFA_RUNS_NOTE
     if len(rows) >= WORKFLOW_ROUTE_RUNS:
         note += _WFA_RUNS_OLDER.format(cap=WORKFLOW_ROUTE_RUNS)
@@ -12693,6 +12746,7 @@ async def _run_one(rid: str) -> dict[str, Any]:
     if not isinstance(reply.data, dict):
         return _refusal(_WF_SHAPE)
     data = reply.data
+    _mark_other_text(data.get("other_member"))
     safe = data.get("run_mode") == "safe"
     steps = _run_steps_of(data.get("node_results"), safe)
     output, error = data.get("output"), data.get("error")
@@ -12784,6 +12838,8 @@ async def studio_workflow_check(workflow_id: str) -> dict[str, Any]:
               for i in (found if isinstance(found, list) else []) if isinstance(i, dict)]
     page = paged(issues, 0, MAX_WORKFLOW_WARNINGS, default=MAX_WORKFLOW_WARNINGS,
                  maximum=MAX_WORKFLOW_WARNINGS, noun="problems")
+    if page.items:  # a message and a step id can hold text of the draft
+        _mark_other_text(reply.data.get("other_member"))
     shown = _wfa_frame("WORKFLOW PROBLEMS", page.items, _WFA_CHECK_NOTE)
     return _result(True, [], [], id=wid, valid=reply.data.get("ok") is True and not issues,
                    problem_count=len(issues), problems=shown["block"], page=page.line,
@@ -12844,7 +12900,8 @@ def _module_text(m: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _catalog_read(path: str, offset: Any, limit: Any, kind: str) -> dict[str, Any]:
-    """One page of the catalog, of a search of it, or of the module list."""
+    """One page of the catalog, of a search of it, or of the module list. It marks when a shown
+    module is of another member (task 7410). Each other row is text of the product."""
     try:
         reply = await _send("GET", path, None, miss=_WF_UNREAD)
     except _Refused as exc:
@@ -12853,18 +12910,28 @@ async def _catalog_read(path: str, offset: Any, limit: Any, kind: str) -> dict[s
         return _workflow_fail(reply)
     data = reply.data
     if kind == "modules" and isinstance(data, list):
-        rows = [_module_row(m) for m in data if isinstance(m, dict)]
+        found = [m for m in data if isinstance(m, dict)]
+        rows = [_module_row(m) for m in found]
+        others = [m.get("other_member") is not False for m in found]
     elif kind == "search" and isinstance(data, dict) and isinstance(data.get("results"), list):
+        found = [r for r in data["results"] if isinstance(r, dict)]
         rows = [{"kind": _tag(r.get("kind"), 20), "key": _tag(r.get("key"), 120),
                  "label": _tag(r.get("label"), MAX_CATALOG_LABEL_CHARS),
                  "category": _tag(r.get("category"), 40)}
-                for r in data["results"] if isinstance(r, dict)]
+                for r in found]
+        others = [r.get("kind") == "module" and r.get("other_member") is not False for r in found]
     elif kind == "catalog" and isinstance(data, dict):
         rows = _catalog_rows(data)
+        # The modules are the last rows (:func:`_catalog_rows`), in the order of the answer.
+        mods = data.get("modules")
+        others = [m.get("other_member") is not False
+                  for m in (mods if isinstance(mods, list) else []) if isinstance(m, dict)]
+        others = [False] * (len(rows) - len(others)) + others
     else:
         return _refusal(_WF_SHAPE)
     page = paged(rows, offset, limit, default=MAX_CATALOG_ROWS, maximum=MAX_CATALOG_ROWS,
                  noun="rows")
+    _mark_other_text(any(others[page.offset:page.offset + len(page.items)]))
     shown = _wfa_frame("WORKFLOW PARTS", page.items, _WFA_CATALOG_NOTE)
     return _result(True, [], [], parts=shown["block"], total=page.total, shown=len(page.items),
                    page=page.line, note=shown["note"])
@@ -12875,6 +12942,7 @@ async def _module_get(mid: str) -> dict[str, Any]:
         reply = await _send("GET", f"/workflows/modules/{mid}", None, miss=_WF_UNREAD)
     except _Refused as exc:
         return _refusal(str(exc))
+    _mark_other_module(reply)
     if not reply.ok:
         return _workflow_fail(reply)
     if not isinstance(reply.data, dict):
@@ -13178,6 +13246,7 @@ async def _build_after_cards(wid: str, words: str) -> dict[str, Any]:
     if not reply.ok:
         return _wf_fail(reply)
     body = reply.data if isinstance(reply.data, dict) else {}
+    _mark_other_text(body.get("other_member"))  # the helper read the modules of the organization
     created = _created_names(body.get("created_modules"))
     issues = body.get("issues") if isinstance(body.get("issues"), list) else []
     graph = body.get("graph")
@@ -13224,7 +13293,11 @@ async def _build_after_cards(wid: str, words: str) -> dict[str, Any]:
 
 
 async def _module_read(mid: str) -> _Reply:
-    return await _send("GET", f"/workflows/modules/{mid}", None, miss=_WFA_MODULE_UNREAD)
+    """``GET /workflows/modules/{id}`` as the member, for a write. A good answer marks the run when
+    another member made or last saved the module (task 7410)."""
+    reply = await _send("GET", f"/workflows/modules/{mid}", None, miss=_WFA_MODULE_UNREAD)
+    _mark_other_module(reply)
+    return reply
 
 
 #: The mark between two lines of code on a card. A card row is one line, so
@@ -13625,6 +13698,8 @@ async def _wfl_read(wid: str, step: str) -> tuple[dict[str, Any], dict[str, Any]
         return _wfl_fail(level)
     if not isinstance(post.data, dict) or not isinstance(level.data, dict):
         return _refusal(_WFL_SHAPE)
+    # Task 7410: ``owner`` is True when the member of the session owns the workflow.
+    _mark_other_text(post.data.get("owner") is not True)
     return post.data, level.data
 
 

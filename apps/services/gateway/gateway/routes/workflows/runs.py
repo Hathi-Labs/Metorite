@@ -32,14 +32,18 @@ from gateway.routes.workflows import conversation, human_step, record_loss, trig
 from gateway.routes.workflows.core import (
     MAX_RUN_STEPS,
     MAX_RUNS_PAGE,
+    OTHER_INPUT,
+    OTHER_INPUT_SQL,
     _log,
     _tenant_session,
     _uid,
     check_author,
     iso,
     load_workflow_or_404,
+    of_other_member,
     parse_jsonb,
     router,
+    run_of_other_member,
     studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import (
@@ -73,9 +77,10 @@ class RunRequest(BaseModel):
     draft: bool = False  # compile + run the current draft (Test ▸)
 
 
-async def compile_draft(db: Any, row: Any) -> dict[str, Any]:
+async def compile_draft(db: Any, row: Any, reader: str) -> dict[str, Any]:
     """The run model of the stored draft of *row*, or a 422 with its issues.
-    A Test and a safe test (``safe_test.py``) both run it."""
+    A Test and a safe test (``safe_test.py``) both run it. An issue can hold text of the
+    draft, so the 422 says ``other_member`` for the session member *reader* (task 7410)."""
     ready_modules = (
         await db.execute(
             text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
@@ -97,6 +102,7 @@ async def compile_draft(db: Any, row: Any) -> dict[str, Any]:
             detail={
                 "error": "graph_invalid",
                 "issues": [i.as_dict() for i in exc.issues],
+                "other_member": of_other_member(getattr(row, "owner_email", None), reader),
             },
         ) from exc
 
@@ -116,7 +122,7 @@ async def run_workflow(
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         if body.draft:
-            serialized = await compile_draft(db, row)
+            serialized = await compile_draft(db, row, _reader(user))
             version = int(row.latest_version or 0)
         else:
             if row.status != "published" or not row.latest_version:
@@ -200,13 +206,15 @@ async def run_workflow(
 
 
 _RUN_COLUMNS = ("id, version, trigger_kind, run_mode, status, error, started_by, started_at, "
-                "finished_at, change_id")
+                f"finished_at, change_id, {OTHER_INPUT_SQL}")
 #: BRAIN-5f-3b: the record changes that wait for a free place come after the runs, and the next
 #: one to start is the first of them. So they hide no card and no failure. A derived table,
 #: because PostgreSQL sorts a union by its columns only.
 #: The limit holds for each of the two parts.
 _RUNS_SQL = (
-    f"SELECT * FROM ((SELECT {_RUN_COLUMNS}, 0 AS part FROM workflow_runs "
+    # Task 7410: the owner of the workflow, for `other_member`. The answer never holds it.
+    "SELECT r.*, (SELECT w.owner_email FROM workflows w WHERE w.id = :wid) AS workflow_owner "
+    f"FROM ((SELECT {_RUN_COLUMNS}, 0 AS part FROM workflow_runs "
     "WHERE workflow_id = :wid AND status <> 'queued' ORDER BY started_at DESC LIMIT :limit) "
     f"UNION ALL (SELECT {_RUN_COLUMNS}, 1 AS part FROM workflow_runs "
     "WHERE workflow_id = :wid AND status = 'queued' ORDER BY change_id LIMIT :limit)) r "
@@ -239,6 +247,7 @@ async def list_runs(
             "started_by": r.started_by,
             "started_at": iso(r.started_at),
             "finished_at": iso(r.finished_at),
+            "other_member": run_of_other_member(r, _reader(user)),
         }
         for r in rows
     ]
@@ -339,7 +348,7 @@ async def _cut_for(row: Any, reader: str) -> _RunCut | None:
         return None
     from gateway.studio import access, packages_store
 
-    payload = parse_jsonb(row.trigger_payload, {})
+    payload = _stored_input(row)
     stored = payload if isinstance(payload, dict) else {}
     steps: frozenset[str] = frozenset()
     try:
@@ -366,10 +375,18 @@ def _reader(user: UserContext) -> str:
     return str(getattr(user, "email", "") or "").strip().lower()
 
 
+def _stored_input(row: Any) -> Any:
+    """The stored input of the run *row*, with no :data:`core.OTHER_INPUT` of a safe test."""
+    stored = parse_jsonb(row.trigger_payload, {})
+    if isinstance(stored, dict) and getattr(row, "run_mode", None) == RUN_MODE_SAFE:
+        return {k: v for k, v in stored.items() if k != OTHER_INPUT}
+    return stored
+
+
 async def input_for(row: Any, user: UserContext) -> dict[str, Any]:
     """The stored input of the run *row* as *user* may read it. "Run again"
     (``safe_test.py``) copies it to a new run, so the copy takes the same cut."""
-    stored = parse_jsonb(row.trigger_payload, {})
+    stored = _stored_input(row)
     if await _cut_for(row, _reader(user)) is not None:
         return _short(stored)
     if not isinstance(stored, dict):
@@ -394,7 +411,11 @@ async def get_run(
     async with _tenant_session() as db:
         row = (
             await db.execute(
-                text("SELECT * FROM workflow_runs WHERE id = :id"),
+                text(
+                    f"SELECT r.*, {OTHER_INPUT_SQL}, (SELECT w.owner_email FROM workflows w "
+                    "WHERE w.id = r.workflow_id) AS workflow_owner "
+                    "FROM workflow_runs r WHERE r.id = :id"
+                ),
                 {"id": run_id},
             )
         ).fetchone()
@@ -411,7 +432,7 @@ async def get_run(
     # proposal — nothing calls back into the run. Reads reconcile it.
     if status == "paused":
         status, error = await _reconcile_rejected_pause(str(row.id), status, error)
-    payload = parse_jsonb(row.trigger_payload, {})
+    payload = _stored_input(row)
     results, output = parse_jsonb(row.node_results, {}), parse_jsonb(row.output, None)
     cut = await _cut_for(row, _reader(user))
     if cut is not None:
@@ -431,6 +452,7 @@ async def get_run(
         "started_by": row.started_by,
         "started_at": iso(row.started_at),
         "finished_at": iso(row.finished_at),
+        "other_member": run_of_other_member(row, _reader(user)),
     }
 
 
@@ -459,6 +481,8 @@ async def get_run_steps(
 
     **A cap.** The answer holds at most :data:`MAX_RUN_STEPS` steps, the first
     ones in walk order, and ``truncated`` says when the run has more.
+
+    ``other_member`` is True when the caller does not own the workflow (task 7410).
     """
     try:
         rid = str(uuid.UUID(str(run_id).strip()))
@@ -473,21 +497,24 @@ async def get_run_steps(
         read = await _read_steps(db, rid, viewer, alive)
     if read is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    steps, truncated = read
-    return {"run_id": rid, "steps": steps, "truncated": truncated}
+    steps, truncated, owner = read
+    return {"run_id": rid, "steps": steps, "truncated": truncated,
+            "other_member": of_other_member(owner, viewer)}
 
 
 async def _read_steps(
     db: Any, run_id: str, viewer: str, alive: bool,
-) -> tuple[list[dict[str, Any]], bool] | None:
-    """The steps of *run_id* on *db* and the ``truncated`` mark, or None when
-    the session sees no run. Only the first :data:`MAX_RUN_STEPS` steps read
-    a task."""
+) -> tuple[list[dict[str, Any]], bool, str | None] | None:
+    """The steps of *run_id* on *db*, the ``truncated`` mark and the owner of the
+    workflow, or None when the session sees no run. Only the first
+    :data:`MAX_RUN_STEPS` steps read a task."""
     run = (
         await db.execute(
             text(
-                "SELECT id, workflow_id, version, status, node_results, organization_id "
-                "FROM workflow_runs WHERE id = CAST(:id AS uuid)"
+                "SELECT r.id, r.workflow_id, r.version, r.status, r.node_results, "
+                "r.organization_id, (SELECT w.owner_email FROM workflows w "
+                "WHERE w.id = r.workflow_id) AS workflow_owner "
+                "FROM workflow_runs r WHERE r.id = CAST(:id AS uuid)"
             ),
             {"id": run_id},
         )
@@ -514,7 +541,7 @@ async def _read_steps(
                         newest.get(row["node_id"]), status, viewer, org)
         for row in shown
     ]
-    return steps, len(rows) > len(shown)
+    return steps, len(rows) > len(shown), getattr(run, "workflow_owner", None)
 
 
 async def _pinned_graph(db: Any, run: Any) -> dict[str, Any]:

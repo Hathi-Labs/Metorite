@@ -42,6 +42,7 @@ Mutations that turn a case red:
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import types
 import uuid
@@ -499,7 +500,7 @@ _SKILL = {"skill": {"id": SID, "name": "Quotes", "description": "Use this for qu
 _APP = {"package": {"id": PID, "name": "Install visits", "status": "live", "live_version": 2,
                     "manifest": STORED}}
 _FLOW = {"id": WID, "name": "Weekly", "status": "published", "latest_version": 1, "triggers": [],
-         "graph": {"nodes": [], "edges": []}}
+         "owner_email": ME, "graph": {"nodes": [], "edges": []}}
 
 #: Each Studio tool that is not read only, by the way that it asks. A new tool fails
 #: :func:`test_each_write_tool_has_a_group` until a person puts it here.
@@ -633,7 +634,7 @@ CASES = (
     Case("studio_workflow_post_level:lower",
          lambda: st.studio_workflow_post_level(WID, "step-1", st.POST_LEVEL_ASK),
          ("PUT", f"{_POST_AT}/level"),
-         {_POST_AT: {"may_lower": True, "workflow_name": "Weekly"},
+         {_POST_AT: {"owner": True, "may_lower": True, "workflow_name": "Weekly"},
           f"{_POST_AT}/level": {"level": st.POST_LEVEL_ACT}}),
     Case("studio_view_manage:private",
          lambda: st.studio_view_manage("save", PID, object="visit", name="Mine"),
@@ -2236,6 +2237,10 @@ def _export(**over: Any) -> dict[str, Any]:
             "class": "A", **over}
 
 
+def _flow_row(**over: Any) -> dict[str, Any]:
+    return {"id": f"workflow:{WID}", "title": "Weekly", "source": "workflow", "class": "B", **over}
+
+
 @pytest.mark.parametrize(("rows", "args", "wanted"), [
     ([], {}, False), ([_export(other_member=False)], {}, False),
     ([_export(other_member=True)], {}, True), ([_export()], {}, True),
@@ -2243,11 +2248,16 @@ def _export(**over: Any) -> dict[str, Any]:
     ([_export(other_member=False), _export(other_member=True)], {"limit": 1}, False),
     ([_export(other_member=True)], {"own_names": True}, False),
     ([_export(other_member=True)], {"query": "calendar"}, False),
-    ([_export(source="manifest", other_member=True)], {}, False)])
-async def test_the_list_of_actions_marks_for_an_export_of_another_member(
+    ([_export(source="manifest", other_member=True)], {}, False),
+    ([_flow_row(other_member=False)], {}, False), ([_flow_row(other_member=True)], {}, True),
+    ([_flow_row()], {}, True), ([_flow_row(other_member=True)], {"own_names": True}, False),
+    ([_flow_row(other_member=True)], {"query": "calendar"}, False),
+    ([_flow_row(other_member=False), _flow_row(other_member=True)], {"limit": 1}, False)])
+async def test_the_list_of_actions_marks_for_a_title_of_another_member(
         monkeypatch, rows, args, wanted) -> None:
-    """The rows come from the answer of the route, through the real ``_read_catalog``. Only a row
-    that the tool shows counts. With ``own_names`` the title is the id. Mutation K16 -> red."""
+    """The title of an export names its app, and the title of a workflow is its name (task 7410).
+    The rows come from the answer of the route, through the real ``_read_catalog``. The rows
+    of the shown page decide. With ``own_names`` the title is the id. Mutation K16 -> red."""
     class Client:
         async def __aenter__(self) -> Client:
             return self
@@ -2278,3 +2288,20 @@ def test_each_export_row_of_the_gateway_says_who_owns_the_app(monkeypatch, owned
     rows = app_exports._rows_of(SimpleNamespace(id=PID, manifest={}), [], owned=owned)
     assert len(rows) == len(app_exports.EXPORT_OPS)
     assert {r["other_member"] for r in rows} == {not owned}
+
+
+@pytest.mark.parametrize(("name", "fits"), [
+    ("a" * 48, True), ("tell_mira_9", True), ("a" * 49, False), ("Item", False), ("an item", False),
+    ("a\nb", False), ("a\u2028b", False), ("a\u200bb", False), ("9a", False), ("", False)])
+def test_what_an_id_of_an_export_can_hold(name, fits) -> None:
+    """Task 7410. With ``own_names`` an export shows its id as its title, and the id holds the name of
+    the object. That name has at most 48 characters, of a to z, 0 to 9 and ``_``. It holds no space."""
+    from acb_common.studio_fields import NAME_PATTERN
+    from acb_common.studio_manifest import parse_uses
+    from gateway.routes.studio.actions import _own_titles
+
+    assert bool(re.fullmatch(NAME_PATTERN, name)) is fits
+    action = f"app:{PID}.{name}.list"
+    assert (parse_uses(action) is not None) is fits
+    (row,) = _own_titles([_export(id=action, title=f"List {name} of Stock")])
+    assert row["title"] == action

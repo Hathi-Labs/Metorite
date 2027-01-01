@@ -12,6 +12,7 @@ search is BO-22 in FOUNDATION_BUILDOUT_CHECKLIST.md.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -240,6 +241,25 @@ def test_apply_round_creates_missing_module_and_validates(fake_db) -> None:
     assert "clean_rows" in created and "clean_rows" in fake_db
     config = out["graph"]["nodes"][1]["data"]["config"]
     assert config["module_id"] == created["clean_rows"]
+
+
+def test_a_module_that_the_copilot_saves_names_its_member() -> None:
+    """Task 7410. Mutation: drop ``saved_by`` from the provenance of ``_save_module`` -> red."""
+    sent: list[dict[str, Any]] = []
+
+    class Session(_FakeSession):
+        async def execute(self, clause: Any, params: dict | None = None) -> _FakeResult:
+            if "INSERT INTO workflow_modules" in str(clause):
+                sent.append(params or {})
+            return await super().execute(clause, params)
+
+    asyncio.run(copilot_mod._save_module(
+        Session({}), {"name": "add", "code": "def run(inputs):\n    return inputs\n"},
+        user_email="maker@copilot.test", prompt="Add two numbers.", model="stub"))
+    (params,) = sent
+    provenance = json.loads(params["provenance"])
+    assert provenance["saved_by"] == params["by"] == "maker@copilot.test"
+    assert provenance["prompt"] == "Add two numbers."
 
 
 def test_apply_round_reuses_existing_module_by_name(fake_db) -> None:

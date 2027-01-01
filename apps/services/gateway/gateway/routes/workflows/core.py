@@ -44,6 +44,7 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # outside a bound request raises `TenantUnbound` — fail closed, never "the
 # usual org".
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
+from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE
 from sqlalchemy import text
 
 _log = get_logger("gateway.workflows")
@@ -193,6 +194,53 @@ HOOK_RATE_LIMIT_PER_MINUTE = 60  # per hook token
 
 def _uid(user: UserContext | None) -> str:
     return getattr(user, "email", None) or "system:internal"
+
+
+def of_other_member(writer: Any, reader: Any) -> bool:
+    """True when *writer*, the person that a stored row names, is not *reader* (task 7410).
+
+    The answer of a read carries this as ``other_member``, and never an address. *reader* is
+    the address of the session member, never input. The compare is in lower case. An unknown
+    writer and an unknown reader each give True."""
+    name = str(writer or "").strip().lower()
+    return not name or name != str(reader or "").strip().lower()
+
+
+def module_of_other_member(row: Any, reader: Any) -> bool:
+    """True when a module row is not of *reader* (task 7410).
+
+    *row* gives ``created_by`` and ``provenance``. A module is of *reader* when *reader* made it
+    and ``provenance.saved_by``, the member of the last save, is *reader* too."""
+    provenance = parse_jsonb(getattr(row, "provenance", None), {})
+    saved_by = provenance.get("saved_by") if isinstance(provenance, dict) else None
+    return of_other_member(getattr(row, "created_by", None), reader) or of_other_member(
+        saved_by, reader)
+
+
+#: Task 7410. The key that a safe test puts on its STORED input when the input came from a run of
+#: another member. The engine never gets it, and ``runs._stored_input`` takes it off each read.
+OTHER_INPUT = "_other_member_input"
+#: The marker as the column ``other_input``, for each statement that :func:`run_of_other_member`
+#: reads. Only a safe test holds it.
+OTHER_INPUT_SQL = (
+    f"(run_mode IS NOT DISTINCT FROM '{RUN_MODE_SAFE}' "
+    f"AND trigger_payload ->> '{OTHER_INPUT}' IS NOT NULL) AS other_input")
+
+
+def run_of_other_member(row: Any, reader: Any) -> bool:
+    """True when a run row holds text that *reader* did not write (task 7410).
+
+    *row* gives ``workflow_owner``, ``started_by``, ``trigger_kind`` and ``other_input``
+    (:data:`OTHER_INPUT_SQL`). A run is of *reader* when the workflow is, when *reader* or its
+    schedule started the run, and when its input came from no run of another member. Each other
+    starter (a hook, an event, an agent, another member) and a missing column count as unknown."""
+    if of_other_member(getattr(row, "workflow_owner", None), reader):
+        return True
+    if getattr(row, "other_input", True) is not False:
+        return True
+    if getattr(row, "trigger_kind", None) == "schedule":
+        return False
+    return of_other_member(getattr(row, "started_by", None), reader)
 
 
 def iso(val: Any) -> str | None:
