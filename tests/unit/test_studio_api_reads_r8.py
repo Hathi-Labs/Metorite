@@ -47,9 +47,11 @@ are fakes. ``STUDIO_CONNECTION_GATE_ORGS`` and ``STUDIO_LIVE_PREVIEW_ORGS`` are 
 * A17. ``api_connections.app_reads``: list each class.
   ``test_r8_the_catalog_names_the_reads_for_the_right_member_only`` goes red.
 * A18. ``api_connections._visible_op``: accept each class. The case "class, approved" of
-  ``test_r8_an_operation_that_changed_gets_no_request`` goes red.
-* A19. ``invoke._held_connection_read``: drop ``_api_open``, or ``connection_reads_on``.
-  ``test_r8_a_flag_that_goes_off_inside_the_call_closes_the_read`` goes red.
+  ``test_r8_an_operation_that_changed_gets_no_request`` goes red, because the sentence is
+  then that of the second check in ``read_for``. Drop both, and a request goes.
+* A19. ``invoke._held_connection_read``: drop ``_api_open``.
+  ``test_r8_a_flag_that_goes_off_inside_the_call_closes_the_read`` goes red for the flag of
+  the API. Drop ``connection_reads_on`` too, and it goes red for both flags.
 * A20. ``viewer._open_reads``: open the save while ``API_CONNECTIONS_ORGS`` is off.
   ``test_r8_an_app_that_reads_an_api_saves_nothing_for_a_member`` goes red.
 
@@ -823,6 +825,8 @@ def test_r8_an_operation_that_changed_gets_no_request(world, monkeypatch, case: 
 
     got = _run(w, go)
     assert got[1]["code"] == code and got[0] in (403, 409), got
+    if code == "connection_not_open":
+        _closed(got, "operation_not_found")
     assert "Zoho Books" in got[1]["message"]
     assert w.wire.sent == []
 
