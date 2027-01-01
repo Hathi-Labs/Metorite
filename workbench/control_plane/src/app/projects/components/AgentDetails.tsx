@@ -47,6 +47,8 @@ import {
   type LensPerson,
   type LensSession,
   LENS_STATES,
+  STOPPED_WORD,
+  sessionWord,
   compareSessions,
   countStates,
   downRows,
@@ -90,7 +92,7 @@ import { AgentRunPanel } from "./AgentRunPanel";
 import { AgentSessionRelease } from "./AgentSessionRelease";
 import { MachineRecords, MachineRowsList, PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
-import { type MachineState, MOVE_WORK, MOVE_WORK_COPY, NOT_IN_USE_COPY, downOf, maySetAside, stateOf, stoppedWith } from "../lib/machineStates";
+import { type MachineState, NOT_IN_USE_COPY, STOPPED_AGENTS, STOPPED_AGENTS_COPY, downOf, maySetAside, stateOf, stoppedWith } from "../lib/machineStates";
 import { AgentWorkPath } from "./AgentWorkPath";
 import { MachineDownWords, MachineUseButton } from "./MachineDown";
 
@@ -306,7 +308,7 @@ function SessionList({
                 name={lensIcon(s.state)}
                 size={14}
                 className={`shrink-0 ${s.state === "you" ? "text-warning" : "text-muted-foreground"}`}
-                aria-label={lensWord(s.state)}
+                aria-label={sessionWord(s)}
                 role="img"
               />
               <span className="flex min-w-0 flex-1 flex-col">
@@ -482,7 +484,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   return (
     <div className="flex flex-col gap-3" data-agent-details="session">
       <div className="flex flex-wrap items-center gap-1.5">
-        <StatePill state={session.state} />
+        <StatePill state={session.state} stopped={session.stopped} />
         <PausedLimitChip limit={session.pausedLimit} />
         <span className="text-xs text-muted-foreground">
           {nameOf(session.person)} · {session.client}
@@ -584,6 +586,7 @@ function CountDetails({ sessions, ...props }: DetailsProps & { sessions: readonl
             {counts[state]}
           </Fact>
         ))}
+        {counts.stopped ? <Fact term={STOPPED_WORD}>{counts.stopped}</Fact> : null}
         <Fact term="Machines">{machines}</Fact>
       </dl>
       {asks.length > 0 ? (
@@ -668,9 +671,9 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
       {down ? (
         // MCAP-6b: the way out of an outage. Each agent opens its task, where Release and the start on another machine are.
         <>
-          <section aria-label={MOVE_WORK} data-machine-move="" className="flex flex-col gap-1">
-            <h4 className="text-xs font-medium text-foreground">{MOVE_WORK}</h4>
-            <p className="text-xs text-muted-foreground">{MOVE_WORK_COPY}</p>
+          <section aria-label={STOPPED_AGENTS} data-machine-move="" className="flex flex-col gap-1">
+            <h4 className="text-xs font-medium text-foreground">{STOPPED_AGENTS}</h4>
+            <p className="text-xs text-muted-foreground">{STOPPED_AGENTS_COPY}</p>
             <SessionList sessions={stopped} nowMs={props.nowMs} onSelect={props.onSelect} />
           </section>
           {maySetAside(down, props.me, props.admin === true) ? (

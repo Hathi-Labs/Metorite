@@ -137,6 +137,16 @@ describe("the requests of the machine read (LIMIT-1c)", () => {
     expect(hook.read().kind).toBe("ready");
   });
 
+  it("goes on after a failed read of the states, and shows the states that come back", async () => {
+    fetcher
+      .mockImplementationOnce(() => Promise.resolve(Response.json({ machines: [row()], states: null })))
+      .mockImplementation(() => Promise.resolve(Response.json({ machines: [row()], states: [] })));
+    const hook = mount();
+    await hook.step(MACHINES_REREAD_MS + SLACK_MS);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(hook.read()).toMatchObject({ data: { states: [] } });
+  });
+
   it("never repeats a 404, also with the map sign", async () => {
     fetcher.mockImplementation(() => Promise.resolve(new Response("", { status: 404 })));
     const hook = mount(true);

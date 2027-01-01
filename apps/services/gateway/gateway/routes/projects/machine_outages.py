@@ -109,7 +109,7 @@ def down_text(host: str, source: str | None, since: datetime, agents: int) -> st
     verb = "seems down" if source == machine_state.SOURCE_RUNS else "is down"
     stopped = "1 agent stopped" if agents == 1 else f"{agents} agents stopped"
     return (f"{host} {verb} since {since.day} {since.strftime('%b %H:%M')} UTC. {stopped}. "
-            "Open the Agents map to move the work.")
+            "Open the Agents map to see them.")
 
 
 def back_text(host: str) -> str:
