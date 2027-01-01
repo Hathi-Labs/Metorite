@@ -198,6 +198,12 @@ _QUOTES = (
     "each sum shows (crm_complete.md 10g). The chat makes a draft and lists the quotes "
     "of a deal (crm_make_quote and crm_deal_quotes). It changes and deletes no line of money."
 )
+#: CRX 10g-3 (task 7296): the PDF of one quote.
+_QUOTE_PDF = (
+    "CRX 10g-3: the download of a quote ends its changes, so a member reads the lines and "
+    "the sums on the deal first (crm_complete.md 10g). The file has the bank account of the "
+    "company, and a chat keeps its files. 10g-4 (task 7297) links to the quote."
+)
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
@@ -497,6 +503,7 @@ CRM = App(
         Route("GET", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         Route("PUT", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         Route("DELETE", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("POST", "/crm/quotes/{quote_id}/pdf", "", "X", reason=_QUOTE_PDF),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

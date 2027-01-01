@@ -540,7 +540,7 @@ _SAMPLE: dict[str, Any] = {
     "type": "bug",
     "unassigned": True,
     "unread_only": False,
-    "until": "2026-12-31",
+    "until": "2099-12-31",
     "view_type": "board",
     "watching": True,
     "weekdays": "1,3",
