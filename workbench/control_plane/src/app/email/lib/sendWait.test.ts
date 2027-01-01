@@ -4,6 +4,8 @@
 // R7 fence named here: `email-send-own-wait`. A mail that a member sends ends
 // in one of three places: the server gets it one time, the composer shows it
 // again, or Drafts keeps it. A second send never changes that for the first.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -41,6 +43,7 @@ beforeEach(() => {
     composeDefaults: null,
     pendingSend: null,
     error: null,
+    sentDraftNotice: null,
     fetchEmails: vi.fn(),
   });
 });
@@ -139,14 +142,65 @@ describe("email-send-own-wait", () => {
     expect(store().error).toBe("The message is in Drafts.");
   });
 
-  it("an Undo that Drafts refuses says so", async () => {
+  it("an Undo that Drafts refuses keeps the text, and shows it at the close", async () => {
     api.saveDraft.mockRejectedValue(new Error("down"));
     await store().sendEmail(mail("A"));
-    useEmailStore.setState({ composeOpen: true });
+    store().openCompose({ to: "", subject: "Open now" });
     store().undoSend();
     await vi.runAllTimersAsync();
     expect(sent()).toEqual([]);
     expect(store().error).toBe("The message could not be saved.");
+    expect(store().composeDefaults?.subject).toBe("Open now");
+
+    store().closeCompose();
+    // The panel sees the close first. Else it keeps the old fields.
+    expect(store().composeOpen).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(store().composeOpen).toBe(true);
+    expect(store().composeDefaults).toMatchObject({
+      subject: "Subject A",
+      replyToBody: "Text A",
+      unsavedEdit: true,
+      sendError: "The message could not be saved.",
+    });
+    // It shows one time.
+    store().closeCompose();
+    await vi.runAllTimersAsync();
+    expect(store().composeOpen).toBe(false);
+  });
+
+  it("says that Drafts has the message only after the save", async () => {
+    let saved: (v: { id: string }) => void = () => {};
+    api.saveDraft.mockReturnValue(new Promise((done) => { saved = done; }));
+    await store().sendEmail(mail("A"));
+    useEmailStore.setState({ composeOpen: true });
+    store().undoSend();
+    await vi.runAllTimersAsync();
+    expect(store().error).toBeNull();
+    expect(store().sentDraftNotice).toBeNull();
+    saved({ id: "draft" });
+    await vi.runAllTimersAsync();
+    expect(store().sentDraftNotice).toBe("The message is in Drafts.");
+  });
+
+  it("two messages that Drafts refuses show one after the other", async () => {
+    api.saveDraft.mockRejectedValue(new Error("down"));
+    await store().sendEmail(mail("A"));
+    await store().sendEmail(mail("B"));
+    useEmailStore.setState({ composeOpen: true });
+    store().undoSend();
+    store().undoSend();
+    await vi.runAllTimersAsync();
+    const shown: (string | undefined)[] = [];
+    for (let i = 0; i < 2; i++) {
+      store().closeCompose();
+      await vi.runAllTimersAsync();
+      shown.push(store().composeDefaults?.subject);
+    }
+    expect(shown).toEqual(["Subject B", "Subject A"]);
+    store().closeCompose();
+    await vi.runAllTimersAsync();
+    expect(store().composeOpen).toBe(false);
   });
 
   it("Undo with nothing in the wait changes nothing", async () => {
@@ -179,5 +233,70 @@ describe("email-send-own-wait", () => {
       subject: "Subject A", sendError: "No for Subject A" });
     expect(drafted()).toEqual(["Subject B"]);
     expect(store().error).toBe("No for Subject B. The message is in Drafts.");
+  });
+
+  it("after one Undo of three, the others go one time each, on their own time", async () => {
+    await store().sendEmail(mail("A"));
+    await vi.advanceTimersByTimeAsync(1000);
+    await store().sendEmail(mail("B"));
+    await vi.advanceTimersByTimeAsync(1000);
+    await store().sendEmail(mail("C"));
+    store().undoSend();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(sent()).toEqual(["Subject A"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent()).toEqual(["Subject A", "Subject B"]);
+    await vi.runAllTimersAsync();
+    expect(sent()).toEqual(["Subject A", "Subject B"]);
+  });
+
+  it("the notice of a failed send stays when a later send works", async () => {
+    api.sendEmail.mockRejectedValueOnce(new Error("No for A"));
+    // A read of the list clears `error`, as the real one does.
+    useEmailStore.setState({ fetchEmails: vi.fn(async () => {
+      useEmailStore.setState({ error: null }); }) });
+    await store().sendEmail(mail("A"));
+    await store().sendEmail(mail("B"));
+    useEmailStore.setState({ composeOpen: true });
+    await vi.runAllTimersAsync();
+    expect(sent()).toEqual(["Subject A", "Subject B"]);
+    expect(store().error).toBeNull();
+    expect(store().sentDraftNotice).toBe("No for A. The message is in Drafts.");
+    store().clearError();
+    expect(store().sentDraftNotice).toBeNull();
+  });
+
+  it("a change of the mailbox in the wait does not change the sender", async () => {
+    await store().sendEmail(mail("A"));
+    useEmailStore.setState({ selectedAccountId: "box-2" });
+    await store().sendEmail({ ...mail("B"), accountId: "box-2" });
+    await vi.runAllTimersAsync();
+    expect(api.sendEmail.mock.calls.map(([p]) => [p.subject, p.accountId]))
+      .toEqual([["Subject A", "box-1"], ["Subject B", "box-2"]]);
+  });
+});
+
+describe("the card of a reply in the thread", () => {
+  it("hears of its own mail only, when that mail does not go", async () => {
+    const gone: string[] = [];
+    api.sendEmail.mockRejectedValueOnce(new Error("No for A"));
+    for (const name of ["A", "B", "C"]) {
+      await store().sendEmail(mail(name), () => gone.push(name));
+    }
+    store().undoSend();
+    expect(gone).toEqual(["C"]);
+    await vi.runAllTimersAsync();
+    expect(sent()).toEqual(["Subject A", "Subject B"]);
+    expect(gone).toEqual(["C", "A"]);
+  });
+
+  it("goes out of the thread and out of the rows that each read puts back", () => {
+    const detail = readFileSync(
+      fileURLToPath(new URL("../components/EmailDetail.tsx", import.meta.url)), "utf8");
+    expect(detail).toContain("}, () => dropOptimisticSent(sentCard));");
+    expect(detail).toContain("    sentCard = sent;");
+    const drop = detail.slice(detail.indexOf("const dropOptimisticSent"));
+    expect(drop).toContain("optimisticSentRef.current.filter((o) => o !== card)");
+    expect(drop).toContain("setThread((cur) => cur?.filter((m) => m !== card) ?? cur)");
   });
 });
