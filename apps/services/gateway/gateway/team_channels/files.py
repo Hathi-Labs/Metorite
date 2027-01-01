@@ -225,6 +225,22 @@ DELETE FROM team_channel_files f
    AND m.source = 'trial'
 """
 
+#: The files with bytes that :data:`_DROP_CHANNELS_SQL` would take, by their group. A
+#: row of another state holds no bytes, so nobody loses a file with it. The source comes
+#: from one index lookup for each file. A join may read each message of the table.
+_LIVE_COUNTS_SQL = f"""
+SELECT f.channel_id::text, count(*)
+  FROM team_channel_files f
+ WHERE f.organization_id = {_BOUND_ORG}
+   AND f.state = 'stored'
+   AND 'trial' = (
+        SELECT m.source FROM team_channel_messages m
+         WHERE m.organization_id = f.organization_id
+           AND m.channel_id = f.channel_id
+           AND m.id = f.message_id)
+ GROUP BY f.channel_id
+"""
+
 #: The keys that a file names, or that wait as a drop. One statement reads both
 #: tables, so a row that goes in the middle never makes its key an orphan.
 _NAMED_SQL = f"""
@@ -432,6 +448,14 @@ async def drop_all(db: Any) -> int:
     stay, and so does each file of an export. The caller holds no lock on the
     device row: an ingest may hold a file and wait for that row."""
     return int((await _execute(db, _DROP_CHANNELS_SQL, {"cid": None})).rowcount or 0)
+
+
+async def live_counts(db: Any) -> dict[str, int]:
+    """How many files of the live number each group of the bound org holds, by the
+    channel. An unlink and a Disconnect delete them. A group with none is absent.
+    It reads no flag: an org that left the flag still has its files (§7.15.9). Only a
+    route of an admin gives the counts."""
+    return {str(r[0]): int(r[1]) for r in (await _execute(db, _LIVE_COUNTS_SQL, {})).all()}
 
 
 async def named(db: Any, keys: Sequence[str]) -> set[str]:

@@ -526,6 +526,8 @@ NEVER_ON_THE_EDGE = (
     ("GET", "/studio/packages/{package_id}/audience"),
     # SHARE-3a-3a: the check finds people by name, and it goes before a share.
     ("POST", "/studio/packages/{package_id}/share/check"),
+    # SHARE-1c-3a: the same for a change of the roles.
+    ("POST", "/studio/packages/{package_id}/install/roles/check"),
 )
 
 
