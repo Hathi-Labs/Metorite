@@ -333,7 +333,7 @@ const real = (name, body) => test(name, { timeout: 120000 }, () => bench(async (
       const spec = { agent: 'claude', turn: 1, command: process.execPath, prefix: [fake], args: [fake, '--bg'], cwd: path.join(b.root, 'work'), stdin: 'LEAK-prompt', session: null, mode: null, politeMs: null,
         limits: { maxLogBytes: 1e6, maxLineBytes: 1e5 }, log: { start: crypto.randomUUID(), org: A, seat: runnerStamp() }, ...more };
       fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ ...spec, fallback: { ...spec, args: [fake, '-p'] } }));
-      child = spawn(process.execPath, [BG, dir], { stdio: 'ignore', windowsHide: true, env: { ...process.env, FAKE_ROOT: b.root, DEMO_TOKEN: 'correct-horse-battery', FOREMAN_BG_POLL_MS: '150', FOREMAN_BG_SILENT_MS: '8000', FOREMAN_LOG_BATCH_MS: '150' } });
+      child = spawn(process.execPath, [BG, dir], { stdio: 'ignore', windowsHide: true, env: { ...process.env, FAKE_ROOT: b.root, PWD: '', OLDPWD: '', DEMO_TOKEN: 'correct-horse-battery', FOREMAN_BG_POLL_MS: '150', FOREMAN_BG_SILENT_MS: '8000', FOREMAN_LOG_BATCH_MS: '150' } });
       r.ended = new Promise((ok) => child.once('exit', ok));
     },
   };
