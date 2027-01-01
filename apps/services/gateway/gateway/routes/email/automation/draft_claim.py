@@ -58,14 +58,15 @@ CLAIM_NEW_SQL = (
     "INSERT INTO email_draft_sends (draft_id, account_id, token) "
     "VALUES (CAST(:id AS uuid), CAST(:aid AS uuid), CAST(:token AS uuid)) "
     "ON CONFLICT (organization_id, draft_id) DO NOTHING RETURNING token")
-#: The old token and the old stage: the send that holds the claim can move it
-#: between the read and this write.
+#: The old token, stage and provider draft: the send that holds the claim can move
+#: it between the read and this write. A signed IMAP send writes ``sending`` twice.
 CLAIM_TAKE_SQL = (
     "UPDATE email_draft_sends SET token = CAST(:token AS uuid), "
     "account_id = CAST(:aid AS uuid), stage = 'checking', "
     "provider_message_id = NULL, stage_at = clock_timestamp() "
     "WHERE draft_id = CAST(:id AS uuid) AND token = CAST(:old AS uuid) "
-    "AND stage = CAST(:stage AS text) RETURNING token")
+    "AND stage = CAST(:stage AS text) "
+    "AND provider_message_id IS NOT DISTINCT FROM CAST(:old_pid AS text) RETURNING token")
 CLAIM_STAGE_SQL = (
     "UPDATE email_draft_sends SET stage = CAST(:to AS text), "
     "provider_message_id = CASE WHEN CAST(:to AS text) = 'sending' THEN CAST(:pid AS text) "
@@ -127,7 +128,8 @@ async def claim_draft_send(
         _log.warning("email.draft_send_unsure", draft_id=draft_id, was=held.stage)
         return None
     taken = (await db.execute(text(CLAIM_TAKE_SQL), {
-        **ids, "old": str(held.token), "stage": held.stage})).fetchone()
+        **ids, "old": str(held.token), "stage": held.stage,
+        "old_pid": held.provider_message_id})).fetchone()
     if taken is None:
         raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
     _log.info("email.draft_send_claim_taken", draft_id=draft_id, was=held.stage)

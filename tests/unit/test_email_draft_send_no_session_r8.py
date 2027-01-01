@@ -485,17 +485,21 @@ async def test_r8_a_job_does_not_use_up_the_warning(w) -> None:
     assert _claim(w).stage == "warned" and w.sender.mails == []
 
 
-@pytest.mark.parametrize("held", ["checking", None])
+@pytest.mark.parametrize("held", ["checking", "sending", None])
 async def test_r8_a_claim_that_moves_after_the_read_is_not_taken(w, held) -> None:
     """An old send wakes up, or a claim appears, between the read and the write.
-    Mutations: drop the stage from ``CLAIM_TAKE_SQL``, or the 409 of a lost insert."""
+    The signed IMAP send writes ``sending`` two times, first with its draft.
+    Mutations: drop the stage or the provider draft from ``CLAIM_TAKE_SQL``, or
+    the 409 of a lost insert."""
     w.be("imap")
-    token = _leave(w, held, age=200) if held else ""
+    pid = _row(w).provider_message_id if held == "sending" else None
+    token = _leave(w, held, age=200, pid=pid) if held else ""
     real = drafting.claim_draft_send
 
     async def _moved_first(*a: Any, **kw: Any) -> Any:
         if held:
-            h.seed(w.p, "UPDATE email_draft_sends SET stage = 'sending', stage_at = now() "
+            h.seed(w.p, "UPDATE email_draft_sends SET stage = 'sending', stage_at = now(), "
+                   "provider_message_id = NULL "
                    "WHERE draft_id = CAST(:d AS uuid)", d=w.draft)
         else:
             _leave(w, "sending", age=0)
@@ -606,6 +610,8 @@ async def test_r8_the_fault_of_the_send_sets_the_claim(w, name) -> None:
     with pytest.raises(Exception) as err:
         await w.go()
     assert not isinstance(err.value, AssertionError)
+    if name in ("smtp-too-large", "smtp-too-slow"):  # words for the member, never a 500
+        assert err.value.status_code == (413 if name == "smtp-too-large" else 504)
     assert _row(w) is not None
     if sure:
         assert _claim(w) is None

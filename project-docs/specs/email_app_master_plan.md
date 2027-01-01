@@ -4090,7 +4090,7 @@ uv run pytest -q -rs tests/unit/test_team_channel_email_adapter_r8.py \
 
 **Known limits of slice 5, as before it.** An Outlook save can land between the checks and the send. A Discard of an IMAP draft does not stop a send that runs. All IMAP drafts of one mailbox share one row, so a draft that is saved during a send uses the row of that send.
 
-**One new limit of IMAP.** That shared row also shares its claim. A send ends with no clear answer, and the member then writes another mail in the same mailbox. That mail meets the claim of the first one. It waits for up to 180 seconds, or it needs one more press after the warning. Nothing is lost.
+**One new limit of IMAP.** That shared row also shares its claim. A send ends with no clear answer, and the member then writes another mail in the same mailbox. That mail meets the claim of the first one. It waits for up to 180 seconds, or it needs one more press after the warning. A scheduled mail that meets the claim does not go: its row fails, and the list says so. Nothing is lost.
 
 **One limit of the first release.** Aroh runs the old and the new gateway beside each other for about one minute. The old one does not read the claim. An IMAP draft can go twice when the member presses Send in both, in that minute. Gmail and Outlook refuse the second one.
 
