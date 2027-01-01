@@ -15,6 +15,9 @@
  * assertion in the test beside this.
  */
 
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
+
 export type FieldType =
   | "text"
   | "number"
@@ -257,7 +260,8 @@ const FIELD_LABELS: Record<string, string> = {
  */
 export function changeLabel(field: string, defs: FieldDef[]): string {
   if (!field.startsWith("custom.")) {
-    return FIELD_LABELS[field] ?? sentenceCase(field);
+    // EM-6b. `epic_outcome` is a field of a milestone, so it takes the org's word.
+    return memberText(FIELD_LABELS[field] ?? sentenceCase(field), milestoneFlagOn());
   }
   const key = field.slice("custom.".length);
   const def = defs.find((d) => d.field_key === key);

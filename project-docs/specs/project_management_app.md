@@ -10292,7 +10292,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 ### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). EM-6 is built and dark (PR 5480). EM-3, EM-4 and SP-8b are built and dark (PR 5493), and the owner approved their screens on 2026-12-30. EM-5 is built and dark. §13.10.11 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). EM-6 is built and dark (PR 5480). EM-3, EM-4 and SP-8b are built and dark (PR 5493), and the owner approved their screens on 2026-12-30. EM-5 is built and dark. `PROJECTS_PLAN_VIEW_ORGS` holds `*` in production since 2027-01-01. EM-6b is built and not merged (§13.10.4, task 7347). §13.10.11 holds the slices and the demos.
 
 **EM-7.** EM-7 is built and dark behind `PROJECTS_PLAN_VIEW_ORGS`, and it waits for its review. EM-7 covers Board, lanes, List, Table and Timeline.
 
@@ -10357,6 +10357,12 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
     - **The server (EM-6).** The refusals that a person reads take the word from the function of `label`. They are in `core.py` (the parent rule, the Goal rule and `NOT_EPIC_DETAIL`) and in `epic_contract.py`. The MCP edge keeps its own fixed texts, and it maps both forms.
     - **The description of the app (EM-10).** "cycles, epics, Goals" in `one_projects_app.md` and its test `projectSummary.test.ts` change after the flag holds `*`, because that text is one for all organizations.
     - **The test.** `memberWords.test.ts` allows "epic" only inside that one function, and it checks the word with the flag on and off.
+    - **The gaps (EM-6b, task 7347).**
+        - **Names.** A name that reads as the word counts as the word. The case, the spaces, the invisible characters and the fullwidth letters do not count (`core.as_read`).
+        - **Imports and templates.** A source type "Epic" or "Milestone" takes the system type, so a file with both gives milestones for both. An older team type with the name keeps its tasks. A subtask takes no type, as §6.5 of `project_import.md` says.
+        - **The one suffix.** A Goal type of a template with that name becomes "Milestone (Goal)". The system type would move each Goal to another level.
+        - **History.** A new row of the timeline stores the word of its time. An old row keeps "Epic", and no data moves. A read shows both in the word of today, so nobody reads two words.
+        - **A claim.** One warning of the MCP says one word, the word of the gateway.
 6. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat. EM-1 has no flag, because it only widens the rule and changes no stored row.
 7. **No assignee by itself.** The door and the dialog make a milestone with no assignee. So it never enters a My tasks list by itself. When a person assigns one, it shows there as an epic does today.
 8. **It never counts itself.** "2 of 3 tasks done" comes from `rollup.py`. It counts only the tasks below the milestone that have no subtask and that the reader can see. When hidden tasks exist, the screen adds "and 2 that you cannot see".
@@ -10557,6 +10563,7 @@ An archived project still answers this read, because it opens read-only.
 | **EM-1** | 7173 | 0 to 7 checks in the server, the MCP and the chat (§13.10.4 rule 6) | HIGH | None |
 | **EM-2** | 7174 | The door, its undo and the read (§13.10.5) | HIGH, migration, R8 | EM-1 |
 | **EM-6** | 7179 | The word `label` and the state on the server (§13.10.4 rule 3, §13.10.8) | HIGH, no migration, R8 | EM-2 |
+| **EM-6b** | 7347 | The gaps of the word: imports, templates, history, look-alike names, one claim warning, and a due date in the year 9999 (§13.10.4 rule 5) | HIGH, no migration, R8 | EM-6, EM-10 |
 | **EM-3** | 7175 | The word in the app, New, the New milestone dialog and "Put in a milestone" (§13.10.6) | STANDARD UI, owner preview | EM-2, EM-6 |
 | **EM-4** | 7176 | The Plan tab (§13.10.6) | STANDARD UI, owner preview | EM-2, EM-6 |
 | **SP-8b** | 2291 | The page of a milestone (§13.10.4) | STANDARD UI, owner preview | EM-1, EM-6 |
@@ -10585,6 +10592,7 @@ An archived project still answers this read, because it opens read-only.
 | EM-1 | `tests/unit/test_epic_contract_r8.py` |
 | EM-2 | `tests/unit/test_projects_plan_apply_r8.py` (new): one failure leaves no row, the same key twice, a subtask, a move between two milestones, a hidden task, two organizations, an archived project, the caps and the undo |
 | EM-6 | `tests/unit/test_milestone_state_r8.py` (new): each state and each line, the zone, a hidden task, two organizations, and `label` with the flag on and off |
+| EM-6b | `tests/unit/test_milestone_state_r8.py`, and `tests/unit/test_my_work_plan_order_r8.py` for the claim warning |
 | EM-3, EM-4, EM-7, SP-8b | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
 | EM-3 | `workbench/control_plane/src/lib/memberWords.test.ts` (new, task 2529) fails when a string for a member says "epic" |
 | EM-2, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
