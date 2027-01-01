@@ -125,6 +125,9 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "catalog.decide_try",
     "catalog.transcribe_try",
     "catalog.vision_try",
+    # An ask of the customer (task 7139). It changes nothing.
+    "credits.asked",
+    "credits.requested",
     "credits.starter",  # a part of `org.provision`
     "credits.starter_skipped",
     "operator.code_limited",

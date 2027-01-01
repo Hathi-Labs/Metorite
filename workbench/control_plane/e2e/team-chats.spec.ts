@@ -485,7 +485,7 @@ test.describe("the words on the photos and files", () => {
   test.setTimeout(90_000);
 
   for (const on of [false, true]) {
-    test(`the notice, Unlink and Disconnect ${on ? "name the files" : "say what they say today"}`, async ({ page }) => {
+    test(`the notice and Disconnect ${on ? "name the files" : "say what they say today"}`, async ({ page }) => {
       const world = await openTeamChats(page);
       if (on) world.list = { status: 200, body: { chats: [CHAT], can_manage: true, files_on: true } };
       await page.route("**/api/team-chats/whatsapp", (route) =>
@@ -512,11 +512,7 @@ test.describe("the words on the photos and files", () => {
 
       await page.getByRole("button", { name: /WhatsApp/ }).first().click();
       await expect(page.getByText(/^Unlink stops new messages\./)).toHaveText(
-        "Unlink stops new messages. The messages that are here stay until you remove the group." +
-          (on
-            ? " The photos and files that the number brought to the group are deleted. The ones from an exported file stay. " +
-              "Copies of files that a person saved stay with that person."
-            : ""),
+        "Unlink stops new messages. The messages that are here stay until you remove the group.",
       );
       await page.getByRole("button", { name: "Disconnect" }).click();
       await expect(page.getByText(/^The number stops bringing in new messages\./)).toHaveText(
@@ -530,6 +526,279 @@ test.describe("the words on the photos and files", () => {
       expect(world.sent.map((s) => `${s.method} ${s.path}`)).toEqual(["POST "]);
     });
   }
+});
+
+/** An Unlink deletes the photos and files that the number brought, so it asks first (task 7317, §7.12.6). */
+test.describe("an Unlink that deletes photos and files", () => {
+  test.setTimeout(90_000);
+
+  type Row = { id: string; title: string; linked: boolean; live_files?: number };
+  const ASKS = /^New messages stop coming in\./;
+
+  /** The dialog of the number. `rows` is the list now, and `calls` holds each request of the number. */
+  async function openNumber(page: Page, on: boolean, rows: Row[]) {
+    const world = await openTeamChats(page);
+    if (on) world.list = { status: 200, body: { chats: [CHAT], can_manage: true, files_on: true } };
+    const number = {
+      rows,
+      /** The flag, as `/groups` answers it. */
+      on,
+      broken: false,
+      calls: [] as string[],
+      /** The groups of each POST. */
+      unlinked: [] as string[],
+      /** The next GET of this path waits for `go`, and then it answers as the number is at that time. */
+      slow: null as { path: string; wait: Promise<void> } | null,
+      hold(path: string) {
+        let go = () => {};
+        number.slow = { path, wait: new Promise<void>((done) => (go = done)) };
+        return go;
+      },
+    };
+    await page.route("**/api/team-chats/whatsapp**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.replace("/api/team-chats/whatsapp", "");
+      number.calls.push(`${request.method()} ${path}`);
+      if (request.method() === "GET" && number.slow?.path === path) {
+        const { wait } = number.slow;
+        number.slow = null;
+        await wait;
+      }
+      const total = number.rows.reduce((sum, r) => sum + (r.live_files ?? 0), 0);
+      const status = {
+        state: "connected", name: "Shop front", last_message_at: null, pairing_by_other: false,
+        holes: { count: 0, oldest_from: null, shown: [] }, ...(total ? { live_files: total } : {}),
+      };
+      if (path === "/groups") {
+        if (number.broken) return route.fulfill({ status: 503, json: { detail: { code: "wa_unavailable", message: "x" } } });
+        const groups = number.rows.map((r) => ({ size: 6, file_channel_id: null, kept_channel_id: null, ...r }));
+        return route.fulfill({ json: { groups, ...(number.on ? { files_on: true } : {}) } });
+      }
+      if (path === "/unlink") {
+        const { group_id } = JSON.parse(request.postData() ?? "{}") as { group_id: string };
+        number.unlinked.push(group_id);
+        number.rows = number.rows.map((r) => (r.id === group_id ? { id: r.id, title: r.title, linked: false } : r));
+        return route.fulfill({ json: { status: "unlinked" } });
+      }
+      return route.fulfill({ json: status });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: /WhatsApp/ }).first().click();
+    await expect(page.getByRole("button", { name: `Unlink ${rows[0].title}` })).toBeVisible();
+    number.calls.length = 0;
+    return number;
+  }
+
+  const DISPATCH: Row = { id: "g1@g.us", title: "Dispatch", linked: true };
+  const SALES: Row = { id: "g2@g.us", title: "Sales", linked: true };
+
+  for (const on of [true, false]) {
+    test(`asks with the count, and Cancel sends nothing, ${on ? "on the flag" : "for a company that left the flag"}`, async ({ page }) => {
+      const number = await openNumber(page, on, [{ ...DISPATCH, live_files: 3 }, SALES]);
+      const press = page.getByRole("button", { name: "Unlink Dispatch" });
+      await press.click();
+      const ask = page.getByRole("dialog", { name: "Unlink this group?" });
+      await expect(ask.getByText("Dispatch")).toBeVisible();
+      await expect(ask.getByText(ASKS)).toHaveText(
+        "New messages stop coming in. The messages that are here stay. " +
+          "The 3 photos and files that the number brought to the group are deleted. The ones from an exported file stay. " +
+          "Copies of files that a person saved stay with that person. A new link does not bring back a deleted file.",
+      );
+      await expect(ask.getByRole("button", { name: "Cancel" }).last()).toBeFocused();
+      // Enter means Cancel, and the focus goes back to the button.
+      await page.keyboard.press("Enter");
+      await expect(ask).toHaveCount(0);
+      await expect(press).toBeFocused();
+      expect(number.calls).toEqual(["GET /groups"]);
+
+      await press.click();
+      await ask.getByRole("button", { name: "Unlink and delete 3 files" }).click();
+      await expect(page.getByRole("button", { name: "Pick Dispatch" })).toBeVisible();
+      await expect(ask).toHaveCount(0);
+      expect(number.calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /unlink"]);
+      // The other group has no file, so it asks nothing.
+      number.calls.length = 0;
+      await page.getByRole("button", { name: "Unlink Sales" }).click();
+      await expect(page.getByRole("button", { name: "Pick Sales" })).toBeVisible();
+      expect(number.calls).toEqual([...(on ? ["GET /groups"] : []), "POST /unlink", "GET /groups"]);
+    });
+  }
+
+  test("counts a file that came in after the list, and unlinks nothing with no answer", async ({ page }) => {
+    const number = await openNumber(page, true, [DISPATCH]);
+    number.broken = true;
+    await page.getByRole("button", { name: "Unlink Dispatch" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "We cannot reach WhatsApp" })).toBeVisible();
+    number.broken = false;
+    number.rows = [{ ...DISPATCH, live_files: 1 }];
+    await page.getByRole("button", { name: "Unlink Dispatch" }).click();
+    await expect(page.getByText(ASKS)).toContainText("The photo or file that the number brought to the group is deleted.");
+    await expect(page.getByRole("button", { name: "Unlink and delete 1 file" })).toBeVisible();
+    // Each linked group asks now, so the line under the list goes.
+    await expect(page.getByText(/^Unlink stops new messages\./)).toHaveCount(0);
+    expect(number.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+  });
+
+  test("the Disconnect question holds the count of the whole number, also off the flag", async ({ page }) => {
+    const number = await openNumber(page, false, [{ ...DISPATCH, live_files: 3 }, { ...SALES, live_files: 9 }]);
+    // An Unlink takes 3 of the 12, and the question knows it.
+    await page.getByRole("button", { name: "Unlink Dispatch" }).click();
+    await page.getByRole("button", { name: "Unlink and delete 3 files" }).click();
+    await expect(page.getByRole("button", { name: "Pick Dispatch" })).toBeVisible();
+    await page.getByRole("button", { name: "Disconnect" }).click();
+    await expect(page.getByText(/^The number stops bringing in new messages\./)).toContainText(
+      "The 9 photos and files that the number brought in are deleted. The ones from an exported file stay.",
+    );
+    await page.getByRole("dialog", { name: "Disconnect WhatsApp?" }).getByRole("button", { name: "Cancel" }).last().click();
+    await expect(page.getByRole("button", { name: "Disconnect" })).toBeFocused();
+    expect(number.calls.filter((c) => c.includes("disconnect"))).toEqual([]);
+  });
+
+  const question = (page: Page) => page.getByRole("dialog", { name: "Unlink this group?" });
+  const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+  /** Presses on more than one button in one moment, before the page can draw a button as off. */
+  async function pressAtOnce(page: Page, ...labels: string[]) {
+    await page.evaluate((all) => {
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button"));
+      for (const b of all.map((l) => buttons.find((x) => (x.getAttribute("aria-label") ?? x.textContent) === l))) b?.click();
+    }, labels);
+  }
+
+  test("two presses give one question, for the first group, and one request", async ({ page }) => {
+    const number = await openNumber(page, true, [{ ...DISPATCH, live_files: 3 }, { ...SALES, live_files: 9 }]);
+    const go = number.hold("/groups");
+    await pressAtOnce(page, "Unlink Dispatch", "Unlink Sales", "Disconnect");
+    for (const name of ["Unlink Sales", "Disconnect"]) await expect(button(page, name)).toBeDisabled();
+    go();
+    await expect(question(page).getByText(ASKS)).toContainText("The 3 photos and files");
+    await expect(question(page).getByText("Dispatch")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Disconnect WhatsApp?" })).toHaveCount(0);
+    expect(number.calls).toEqual(["GET /groups"]);
+    await question(page).getByRole("button", { name: "Unlink and delete 3 files" }).click();
+    await expect(button(page, "Pick Dispatch")).toBeEnabled();
+    await expect(question(page)).toHaveCount(0);
+    expect(number.unlinked).toEqual([DISPATCH.id]);
+    await expect(button(page, "Unlink Sales")).toBeEnabled();
+  });
+
+  test("a list that comes later changes no open question", async ({ page }) => {
+    const number = await openNumber(page, true, [SALES, { ...DISPATCH, live_files: 3 }]);
+    await button(page, "Unlink Sales").click();
+    // The list after that request is slow. Its answer comes when the next question is open.
+    const late: Row[] = [{ ...DISPATCH, live_files: 77 }, { id: "g3@g.us", title: "New group", linked: false }];
+    await expect.poll(() => number.unlinked.length).toBe(1);
+    await expect(button(page, "Pick Sales")).toBeVisible();
+    number.broken = true;
+    await button(page, "Unlink Dispatch").click();
+    await expect(page.getByRole("alert").filter({ hasText: "We cannot reach WhatsApp" })).toBeVisible();
+    number.broken = false;
+    const go = number.hold("/groups");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => number.slow).toBeNull();
+    await button(page, "Unlink Dispatch").click();
+    await expect(question(page).getByText(ASKS)).toContainText("The 3 photos and files");
+    number.rows = late;
+    go();
+    await expect(page.getByText("New group")).toBeVisible();
+    await expect(question(page).getByText(ASKS)).toContainText("The 3 photos and files");
+    await question(page).getByRole("button", { name: "Unlink and delete 3 files" }).click();
+    await expect.poll(() => number.unlinked).toEqual([SALES.id, DISPATCH.id]);
+  });
+
+  test("Disconnect and then Unlink or Pick gives the Disconnect question only", async ({ page }) => {
+    const PURCHASE: Row = { id: "g4@g.us", title: "Purchase", linked: false };
+    const number = await openNumber(page, true, [{ ...DISPATCH, live_files: 3 }, PURCHASE]);
+    const go = number.hold("");
+    await pressAtOnce(page, "Disconnect", "Unlink Dispatch", "Pick Purchase");
+    for (const name of ["Unlink Dispatch", "Pick Purchase"]) await expect(button(page, name)).toBeDisabled();
+    go();
+    const ask = page.getByRole("dialog", { name: "Disconnect WhatsApp?" });
+    await expect(ask).toBeVisible();
+    await expect(question(page)).toHaveCount(0);
+    expect(number.calls).toEqual(["GET "]);
+    await page.keyboard.press("Escape");
+    await expect(ask).toHaveCount(0);
+    await expect(button(page, "Disconnect")).toBeFocused();
+    // Escape ends the act, so each button works again. A Pick opens its form.
+    await button(page, "Unlink Dispatch").click();
+    await expect(question(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await button(page, "Pick Purchase").click();
+    await expect(page.getByRole("button", { name: "Link group" })).toBeVisible();
+    expect(number.unlinked).toEqual([]);
+  });
+
+  test("a failed read and a failed request give the buttons back", async ({ page }) => {
+    const number = await openNumber(page, true, [{ ...DISPATCH, live_files: 3 }, SALES]);
+    const names = ["Unlink Dispatch", "Unlink Sales", "Disconnect"];
+    number.broken = true;
+    await button(page, "Unlink Dispatch").click();
+    await expect(page.getByRole("alert").filter({ hasText: "We cannot reach WhatsApp" })).toBeVisible();
+    for (const name of names) await expect(button(page, name)).toBeEnabled();
+    expect(number.unlinked).toEqual([]);
+    number.broken = false;
+    await page.route("**/api/team-chats/whatsapp/unlink", (route) =>
+      route.fulfill({ status: 503, json: { detail: { code: "db_busy", message: "x" } } }),
+    );
+    await button(page, "Unlink Dispatch").click();
+    await question(page).getByRole("button", { name: "Unlink and delete 3 files" }).click();
+    await expect(question(page)).toHaveCount(0);
+    for (const name of names) await expect(button(page, name)).toBeEnabled();
+    await button(page, "Unlink Sales").click();
+    await expect(page.locator("[role=alert]").filter({ hasText: /./ }).first()).toBeVisible();
+    for (const name of names) await expect(button(page, name)).toBeEnabled();
+  });
+
+  test("a group that another admin unlinked gets words, and one that the number left can still go", async ({ page }) => {
+    const number = await openNumber(page, true, [{ ...DISPATCH, live_files: 3 }, SALES]);
+    number.rows = [{ ...DISPATCH, linked: false }, SALES];
+    await button(page, "Unlink Dispatch").click();
+    await expect(page.getByText("This group is not linked.")).toBeVisible();
+    await expect(button(page, "Pick Dispatch")).toBeEnabled();
+    expect(number.unlinked).toEqual([]);
+    number.rows = [{ ...DISPATCH, linked: false }];
+    await button(page, "Unlink Sales").click();
+    await expect(page.getByText("This group is not linked.")).toHaveCount(0);
+    await expect(question(page).getByText("Sales")).toBeVisible();
+    await expect(question(page).getByText(/^This group is not in the list any more\./)).toContainText(
+      "The photos and files that the number brought to the group are deleted.",
+    );
+    await question(page).getByRole("button", { name: "Unlink", exact: true }).click();
+    await expect.poll(() => number.unlinked).toEqual([SALES.id]);
+    await expect(button(page, "Pick Dispatch")).toBeEnabled();
+  });
+
+  test("a closed dialog ends a press that waits, and it unlinks nothing", async ({ page }) => {
+    const number = await openNumber(page, true, [DISPATCH]);
+    const go = number.hold("/groups");
+    await button(page, "Unlink Dispatch").click();
+    await page.getByRole("dialog", { name: "WhatsApp" }).getByRole("button", { name: "Close" }).last().click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    go();
+    await page.getByRole("button", { name: /WhatsApp/ }).first().click();
+    await expect(button(page, "Unlink Dispatch")).toBeEnabled();
+    expect(number.unlinked).toEqual([]);
+    await button(page, "Unlink Dispatch").click();
+    await expect.poll(() => number.unlinked).toEqual([DISPATCH.id]);
+  });
+
+  test("the flag of the newest list decides, and not the one of the page", async ({ page }) => {
+    const number = await openNumber(page, false, [DISPATCH]);
+    // The flag goes on under the open page. A new list knows it, and the page of the list does not.
+    number.on = true;
+    number.broken = true;
+    await page.getByRole("dialog", { name: "WhatsApp" }).getByRole("button", { name: "Close" }).last().click();
+    await page.getByRole("button", { name: /WhatsApp/ }).first().click();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    number.broken = false;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(button(page, "Unlink Dispatch")).toBeVisible();
+    number.rows = [{ ...DISPATCH, live_files: 2 }];
+    await button(page, "Unlink Dispatch").click();
+    await expect(question(page).getByText(ASKS)).toContainText("The 2 photos and files");
+    expect(number.unlinked).toEqual([]);
+  });
 });
 
 /** The photos and files in the messages (FILES-4a, §7.15.8, task 6748). */

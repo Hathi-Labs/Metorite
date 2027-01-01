@@ -15,16 +15,25 @@ import readline from 'node:readline';
 import { openScreen, stopScreen } from './desktop.mjs';
 import { url } from './guard.mjs';
 import { launchCode, readTray, savedScreen, screenRests, visit } from './server.mjs';
+import { fileURLToPath } from 'node:url';
+import { FOREMAN_VERSION } from '../forge.mjs';
+import { versionIn } from '../selfupdate/guard.mjs';
+import { leaveProgram } from '../selfupdate/lock.mjs';
 import { isOff, quitPaused, turnOff, turnOn } from '../watch.mjs';
+
+const PROGRAM = fileURLToPath(new URL('../..', import.meta.url));
+/** Another version is in the folder of this program. The app then starts that one (§22.5 U25). */
+const replaced = () => { const v = versionIn(PROGRAM); return v !== null && v !== FOREMAN_VERSION; };
 
 /** The page asks more often while it is open. The tray needs less. */
 export const FOLLOW_MS = 10000;
 
 /**
- * @param {{input?:NodeJS.ReadableStream,write?:(line:string)=>void,everyMs?:number}} [o]
+ * @param {{input?:NodeJS.ReadableStream,write?:(line:string)=>void,everyMs?:number,old?:()=>boolean}} [o] `old` is for a test
  * @returns {Promise<number>}
  */
-export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS } = {}) {
+export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS, old = replaced } = {}) {
+  leaveProgram();
   let last = '';
   let cookie = /** @type {string|null} */ (null);
   let renewed = false;
@@ -53,6 +62,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   };
 
   const look = async () => {
+    if (!first && old()) { lines.close(); return; } // the app starts this command again, from the new folder
     let t;
     try { t = await ask(); } catch (e) { cookie = null; t = /^Another program/.test(String(e && /** @type {any} */ (e).message)) ? 'Another program uses the address of Foreman' : 'The Foreman screen gives no answer'; }
     first = false;
@@ -63,6 +73,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
     if (now !== last) { last = now; write(now); }
   };
 
+  const lines = readline.createInterface({ input });
   // The person opened the app again, so the pause of the last Quit ends. A pause that the person chose stays.
   if (quitPaused()) turnOn({ fresh: false });
 
@@ -81,7 +92,6 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
     else if (word === 'quit') { if (!isOff()) turnOff('quit'); say({ type: 'quit' }); } // The app ends only after this line.
   };
 
-  const lines = readline.createInterface({ input });
   for await (const l of lines) {
     const word = l.trim();
     const done = then(() => act(word));

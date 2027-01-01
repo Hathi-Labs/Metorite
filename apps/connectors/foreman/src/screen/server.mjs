@@ -111,7 +111,7 @@ export async function startScreen(o = {}) {
         const quiet = u.pathname === '/api/tray';
         const st = await screenState(addons, { quiet });
         const c = connectionInfo();
-        const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
+        const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, jobs: st.here });
         if (quiet) return sendJson(res, 200, maskDeep(trayOf({ ...st, machines })));
         // ONE pass masks each address in each string of the final object.
         return sendJson(res, 200, maskDeep({ ...st, machines, problems: loaded.problems }));

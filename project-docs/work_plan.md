@@ -8003,6 +8003,19 @@ and one thing that cannot be written until a second person exists.
 > §10.8 is the authority. No plan-guard rule names this flag, so this text is the
 > only fence.
 >
+> **WS-FORGE — `FOREMAN_UPDATE_ON` and `FOREMAN_DIST_DIR`, the update of the Foreman.**
+> *(Registered 2026-12-30 with APP-4b, task 7340. Gate id `enforcement-flip`.)*
+> With the flag on, the agent edge gives the update files to everyone, and each
+> Foreman learns of a new version. A machine takes one only with a signature of
+> a pinned key. To build it is AGENT-SAFE. **To set the flag on a box is an owner
+> flip.** It waits for the two keys of APP-5 and for one update that worked on a
+> test machine. On the GCP box, the render writes the env file of the edge again
+> at each deploy. So the flip there needs a pull request that adds both names to
+> `deploy/gcp/env/agent_edge.env.template` and to `EDGE_ALLOWED`. The unit of the
+> edge must also be able to read the folder. The files are public with no limit,
+> so decide on a limit of the proxy first. `specs/metorite_forge.md` §22.5 is the
+> authority.
+>
 > **WS-MCP — `AGENT_ANSWER_ADDRESSEE_ORGS`, who may answer an addressed question.**
 > *(Registered 2026-12-04 with SW-121, task 4825, D249. Gate id `enforcement-flip`.)*
 > With the flag on, only the addressee answers an agent question that names a
