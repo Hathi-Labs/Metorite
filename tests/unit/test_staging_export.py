@@ -150,6 +150,14 @@ def test_the_minimise_step_deletes_the_pairing_rows_and_link_credentials() -> No
     assert "DELETE FROM public.connector_link_credential;" in body
 
 
+def test_the_minimise_step_deletes_the_enroll_codes_of_machines() -> None:
+    """SRV-2a: a row holds the hash of a one-time code in a `code_hash` column,
+    and step 6 refuses a value there. So the delete comes BEFORE it."""
+    sql = (_ROOT / "infra/staging/minimise.sql").read_text(encoding="utf-8")
+    body = sql.split("-- 6. Nothing credential-shaped is left.", 1)[0]
+    assert "DELETE FROM public.agent_enroll_code;" in body
+
+
 def test_the_credential_names_match_any_token_and_key() -> None:
     """LD-8c, review finding 4: a part list of four token names let
     `access_token`, `auth_token`, `id_token` and `bot_token` through. `token`

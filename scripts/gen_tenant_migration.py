@@ -140,6 +140,14 @@ EXEMPT: dict[str, str] = {
     # caller binds that tenant before it reads anything else. It holds a
     # SHA-256 of each credential, never the credential.
     "connector_link_credential": "looked up by credential hash before the tenant is known; returns organization_id so the door can bind it",
+    # SRV-2a (metorite_forge.md §23.3). A new server trades a one-time code for
+    # its two tokens before any tenant is known, as for agent_token. The row
+    # carries organization_id with a foreign key, and the spend returns it, so
+    # the trade binds that tenant before it touches anything else. Each other
+    # statement of acb_auth.foreman_enroll names the org of the session. It
+    # holds a SHA-256 of each code, never the code. The file revokes every
+    # privilege from PUBLIC and the Supabase roles.
+    "agent_enroll_code":       "spent by code hash before the tenant is known; returns organization_id so the trade can bind it",
     # ── Catalogs: identical for every tenant, no customer data ─────────────
     "feature_catalog":         "a catalog of product surfaces, not tenant data",
     "schema_migrations":       "migration bookkeeping",

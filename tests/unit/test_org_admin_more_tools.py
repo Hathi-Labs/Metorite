@@ -949,7 +949,7 @@ _PURGE_LOSSES: dict[str, str] = {
     "usage_minutes": "own", "usage_days": "own",
     "machine_marks": "own",
     "machine_outages": "own",
-    "cloud_places": "own",
+    "cloud_places": "own", "enroll_codes": "own",
 }
 
 

@@ -673,6 +673,26 @@ def test_forge_log_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
     assert not forge_log_allowed(other)
 
 
+def test_forge_enroll_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """SRV-2a (task 7469). The reader takes an organization id, so it is not in
+    ``_READERS``. It needs the machine flags too."""
+    from acb_auth.agent_oauth import forge_enroll_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    both = {"AGENT_BOX_HEALTH_ORGS": "*", "FORGE_ORGS": "*"}
+    assert fr.reloadable("FORGE_ENROLL_ORGS")
+    monkeypatch.setenv("FORGE_ENROLL_ORGS", "")
+    monkeypatch.setenv("AGENT_BOX_TOKENS_ENABLED", "true")
+    monkeypatch.setenv("AGENT_OAUTH_LIMIT_ENABLED", "true")
+    get_settings.cache_clear()
+    assert not forge_enroll_allowed(org)
+    env(**{**_START, **both, "FORGE_ENROLL_ORGS": org})
+    assert "FORGE_ENROLL_ORGS" in fr.reload_flags().applied
+    assert forge_enroll_allowed(org)
+    assert not forge_enroll_allowed(other)
+
+
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
     """HRD-17e-1, chat_failure_modes.md §6. The reload list holds both keys,
     and the one reader of the guard sees each change with no restart."""

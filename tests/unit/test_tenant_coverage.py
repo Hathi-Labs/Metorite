@@ -102,9 +102,14 @@ def test_exemptions_are_deliberate_and_few() -> None:
 
     Lowered 22 → 21 by task 6061b (migration 776). ``org_group`` has the tenant
     policy and FORCE row level security now, so it left the list.
-    ``test_the_org_group_table_is_tenant_scoped`` pins that."""
+    ``test_the_org_group_table_is_tenant_scoped`` pins that.
+
+    Raised 21 → 22 by SRV-2a (``metorite_forge.md`` §23.3, task 7469). The trade
+    of a one-time code of a machine finds the code by its hash before it knows
+    the tenant, as for ``agent_token``.
+    ``test_the_enroll_code_table_is_exempt_with_its_reason`` pins it."""
     gen = _generator()
-    assert len(gen.EXEMPT) <= 21, (
+    assert len(gen.EXEMPT) <= 22, (
         f"{len(gen.EXEMPT)} exempt tables. Each one is a table with no tenant "
         "isolation. Justify the growth explicitly."
     )
@@ -205,6 +210,40 @@ def test_the_connector_pairing_tables_are_exempt_with_their_reasons() -> None:
         assert f"REVOKE ALL ON TABLE {table} FROM PUBLIC;" in body
         assert f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO acb_app;" in body
     assert "ARRAY['anon', 'authenticated', 'service_role']" in body
+
+
+def test_the_enroll_code_table_is_exempt_with_its_reason() -> None:
+    """SRV-2a (``metorite_forge.md`` §23.3, task 7469). A new server trades a
+    code before any tenant is known. The row keeps ``organization_id`` with a
+    foreign key, and no column holds the code. The migration revokes PUBLIC and
+    the Supabase roles, because a table with no policy is open to any role
+    with a grant."""
+    gen = _generator()
+    assert "agent_enroll_code" in gen.discover_tables()
+    assert gen.EXEMPT.get("agent_enroll_code") == (
+        "spent by code hash before the tenant is known; returns "
+        "organization_id so the trade can bind it"
+    )
+    assert "agent_enroll_code" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "agent_enroll_code" not in policies
+    [migration] = [
+        p for p in (_REPO / "infra" / "postgres").glob("[0-9]*_*.sql")
+        if "CREATE TABLE IF NOT EXISTS agent_enroll_code" in p.read_text(encoding="utf-8")
+    ]
+    body = migration.read_text(encoding="utf-8")
+    columns = body.split(
+        "CREATE TABLE IF NOT EXISTS agent_enroll_code", 1)[1].split(");", 1)[0]
+    assert re.search(r"organization_id\s+UUID\s+NOT NULL REFERENCES organization \(id\) "
+                     r"ON DELETE CASCADE", columns)
+    assert "^[0-9a-f]{64}$" in columns
+    assert not re.search(r"^\s*(?:code|token)\s+TEXT", columns, re.M)
+    assert "ROW LEVEL SECURITY" not in body
+    assert "REVOKE ALL ON TABLE agent_enroll_code FROM PUBLIC;" in body
+    assert "ARRAY['anon', 'authenticated', 'service_role']" in body
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE agent_enroll_code TO acb_app;" in body
 
 
 def test_the_detached_purge_table_is_exempt_with_its_reason() -> None:

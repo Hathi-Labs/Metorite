@@ -8067,7 +8067,7 @@ and one thing that cannot be written until a second person exists.
 > With the flag on, a member orders a start of a coding agent at one of their
 > own seats through `POST /projects/tasks/{task_id}/starts`. Off, the default,
 > both routes of that path answer 404. The one reader is
-> `forge_checks.forge_allowed`.
+> `agent_oauth.forge_allowed`, which the gateway calls through `forge_checks`.
 >
 > A machine of a member then starts a process, so the flip is an owner act.
 > FORGE-11 (task 5964) is the flip task. `specs/metorite_forge.md` §4 and §14.2
@@ -8112,6 +8112,28 @@ and one thing that cannot be written until a second person exists.
 > goes to a machine. Before the flip, the owner confirms row 19 of
 > `specs/metorite_forge.md` §13. §20.6 there is the authority. The R8 fence is
 > `tests/unit/test_forge_cli_update_r8.py`.
+>
+> **Forge — `FORGE_ENROLL_ORGS`, the one-time code of a machine.**
+> *(Registered 2027-01-01 with SRV-2a, task 7469. Gate id `enforcement-flip`.)*
+> With the flag on, a member makes a code that lives 10 minutes. A new server
+> sends it to the public route `POST /foreman/enroll` of the edge, and gets the
+> two live tokens of a machine. Off, the default, each route of the code
+> answers 404. The flag counts only while `FORGE_ORGS`,
+> `AGENT_BOX_HEALTH_ORGS` and the box tokens are on for the org too.
+>
+> ⚠️ The gateway and the edge each read their own env file. Before the flip,
+> both files must hold the same `FORGE_ORGS`. Both must also have
+> `AGENT_BOX_TOKENS_ENABLED`, `AGENT_ACCESS_WRITES_ENABLED` and
+> `AGENT_OAUTH_LIMIT_ENABLED` on. With the limit off, the public route answers
+> 404 and nobody can make a code. `scripts/flag_flip.py` refuses the flip while
+> one of these four is missing.
+>
+> The edge can run with another `IDENTITY_CUTOVER` than the gateway. The trade
+> reads the `app_user` status in each case, so a person who left gets the 400.
+> The daily delete of the old rows needs `JOB_QUEUE` on. The flip is an owner
+> act under `specs/metorite_forge.md` §23.3. The fences are
+> `tests/unit/test_foreman_enroll_r8.py`,
+> `tests/unit/test_foreman_enroll_door.py` and `tests/unit/test_flag_flip.py`.
 >
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*

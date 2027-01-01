@@ -781,6 +781,56 @@ def test_a_studio_folder_flip_that_closes_the_flag_always_runs(box):
     assert flip("STUDIO_FOLDER_ORGS", "--off", "--task", "1", "--no-smoke") == 0
 
 
+# ── SRV-2a: FORGE_ENROLL_ORGS needs FORGE_ORGS and three switches at the edge ──
+
+_SWITCHES = ("AGENT_ACCESS_WRITES_ENABLED", "AGENT_BOX_TOKENS_ENABLED",
+             "AGENT_OAUTH_LIMIT_ENABLED")
+_ENROLL = ("FORGE_ENROLL_ORGS", "--add", ORG1, "--task", "1", "--no-smoke",
+           "--owner-approved", ORG2)
+
+
+def _enroll_envs(box, *, edge_forge: str = f"FORGE_ORGS={ORG1}\n") -> None:
+    on = "".join(f"{s}=true\n" for s in _SWITCHES)
+    box.root.write_text(box.root.read_text() + on + f"FORGE_ORGS={ORG1}\n")
+    (box.app / EDGE).write_text((box.app / EDGE).read_text() + on + edge_forge)
+
+
+def test_an_enroll_flip_needs_forge_orgs_in_the_edge_env(box, capsys):
+    """Mutation: drop ``FORGE_ENROLL_ORGS`` from ``PAIRED_EDGE_FLAGS`` -> red."""
+    _enroll_envs(box, edge_forge="")
+    before = {f: f.read_bytes() for f in (box.root, box.app / EDGE)}
+    assert flip(*_ENROLL) == 2
+    assert f"flag_flip.py FORGE_ORGS --set {ORG1}" in capsys.readouterr().err
+    assert {f: f.read_bytes() for f in before} == before
+
+
+@pytest.mark.parametrize("switch", _SWITCHES)
+@pytest.mark.parametrize("where", ["root", "edge"])
+@pytest.mark.parametrize("bad", ["", "{}=false\n", "{}=\n"])
+def test_an_enroll_flip_needs_each_switch_in_both_envs(box, capsys, switch, where, bad):
+    """Mutation: drop a switch from ``NEEDED_SWITCHES``, or read one file only
+    -> red."""
+    _enroll_envs(box)
+    path = box.root if where == "root" else box.app / EDGE
+    path.write_text(path.read_text().replace(f"{switch}=true\n", bad.format(switch)))
+    before = path.read_bytes()
+    assert flip(*_ENROLL) == 2
+    assert switch in capsys.readouterr().err and path.read_bytes() == before
+
+
+def test_an_enroll_flip_goes_on_with_the_four_and_always_closes(box):
+    _enroll_envs(box)
+    box.reload_line("flags.reloaded applied=['FORGE_ENROLL_ORGS']")
+    (box.fake / "environ.after").write_text(
+        f"X=1\0FORGE_ORGS={ORG1}\0FORGE_ENROLL_ORGS={ORG1}\0")
+    assert flip(*_ENROLL) == 0
+    assert f"FORGE_ENROLL_ORGS={ORG1}\n" in (box.app / EDGE).read_text()
+    for f in (box.root, box.app / EDGE):
+        f.write_text(f.read_text().replace("AGENT_OAUTH_LIMIT_ENABLED=true", ""))
+    (box.fake / "environ.after").write_text("X=1\0FORGE_ENROLL_ORGS=\0")
+    assert flip("FORGE_ENROLL_ORGS", "--off", "--task", "1", "--no-smoke") == 0
+
+
 # ── Task 6239: * for a switch whose reader does not take it ─────────────────
 
 

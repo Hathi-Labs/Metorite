@@ -841,6 +841,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.
     "FORGE_FIX_ORGS",
+    # SRV-2a: FORGE_ENROLL_ORGS lets a member of an org make a code that gives
+    # the two live tokens of a machine. A tenant must not open it for another
+    # org, so only the owner writes it.
+    "FORGE_ENROLL_ORGS",
     # FORGE-STEER: FORGE_STEER_ORGS shows how to reach a live session on the
     # card of an org, and lets a program report it. A tenant must not open it
     # for another org, so only the owner writes it.

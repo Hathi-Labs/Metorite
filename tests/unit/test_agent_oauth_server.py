@@ -418,6 +418,7 @@ class TestTheFlag:
          ("POST", "/oauth/revoke"),
          ("POST", "/foreman/sync"),
          ("POST", "/foreman/log"),
+         ("POST", "/foreman/enroll"),
          # Fix round 1: a wrong method, OPTIONS and HEAD must not leak a 405
          # with an Allow header, and an unknown path is 404 too.
          ("GET", "/oauth/token"),
@@ -1527,6 +1528,10 @@ class TestTheStructuralFences:
                                "/agent-access/box-tokens",
                                "/agent-access/box-tokens/{connection_id}/rotate",
                                "/agent-access/box-tokens/revoke-all",
+                               # SRV-2a: the one-time code of a machine.
+                               "/agent-access/enroll-codes/check",
+                               "/agent-access/enroll-codes",
+                               "/agent-access/enroll-codes/{code_id}",
                                "/agent-access/cloud-places",
                                "/agent-access/cloud-places/{place_id}"}, (
             "the router did not mount — main.py swallows an import error")

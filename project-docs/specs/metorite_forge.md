@@ -3015,7 +3015,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
-**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and not merged. SRV-5a is PR 5538.** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
+**Status: DESIGN (2026-12-31). SRV-1a and SRV-5a are built and not merged. SRV-5a is PR 5538. SRV-2a is built and dark (2027-01-01, task 7469).** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335).
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -3082,7 +3082,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 The app gets the same flow behind "Add a server", in a later slice of §22.
 
-### 23.3 Install with nobody at a terminal (SRV-2)
+### 23.3 Install with nobody at a terminal (SRV-2a, SRV-2b, SRV-2c)
 
 A new VPS can set itself up from cloud-init or a script. Metorite makes a one-time code for it. This is the code of §19.5, so CLD-5 and SRV-2 share one door. SRV-2 builds the door behind `FORGE_ENROLL_ORGS`. CLD-5 then uses it, and adds only the Codespaces part behind its own flag.
 
@@ -3091,6 +3091,37 @@ A new VPS can set itself up from cloud-init or a script. Metorite makes a one-ti
 - A file of cloud-init can stay readable on a server. So a used or late code opens nothing, and the text on the screen says so.
 - With no terminal, the installer asks nothing. It allows only the folder that the file names. It gives the command right only when the file says so.
 - **The Claude Code sign-in stays a step of a person.** Until then the machine reads "Claude Code is signed out".
+
+**A. The code (SRV-2a).**
+
+- `POST /agent-access/enroll-codes` makes a code for the signed-in person. It has each control of a box mint: a person and no agent, the ticket, the allowlist, the scopes and the reach. It takes the name of the machine, one project, and the days of the pair.
+- The code is `mec_` and 43 characters. The answer shows it one time, with `no-store`. The store keeps only its sha256. `secret_shapes.py` and the mask of Foreman learn this form.
+- A code lives 10 minutes. A person has 5 live codes at most, and can end one.
+- **Table `agent_enroll_code`:** organization, member, name, project, days, hash, the times of the making, the end and the use, and the two connection ids. It is RLS-exempt, as `connector_pairing` is, because the trade knows no tenant yet. One module is its only reader and writer. A member purge deletes the rows, and a daily delete takes rows that are older than 7 days.
+
+**B. The trade (SRV-2a).**
+
+- `POST /foreman/enroll` is a public route of the edge, with the body `{code}`. It takes JSON only, 1 KB at most, with no query string. The limits for each source are those of the sign-in routes.
+- One transaction spends the code with one conditional UPDATE, binds the organization of the ROW, and makes both connections. It makes both or none. When it fails, the code stays good.
+- At the trade, Metorite checks again that the person is an active member, that the flags are on, and that the caps have room.
+- The answer is `{setup_code}`, in the form of §14.2. So the machine uses the same check as `foreman connect --code`.
+- An unknown, used, late or ended code gets one and the same 400. With the flag off for that organization, the answer is that 400 too. With an empty flag, the route is 404.
+- **A lost answer.** The code is used, and nobody has the tokens. The person revokes the machine and makes a new code. There is no second answer.
+- No log line and no audit row holds a code, a hash or a token. The audit has one row for the making and one for the trade.
+- `FORGE_ENROLL_ORGS` has one reader in `agent_oauth.py`. It counts only while `FORGE_ORGS`, the box tokens and the machine reports are on.
+
+**What the build of SRV-2a settled (2027-01-01).**
+
+- The life is one constant, `foreman_enroll.CODE_LIFE_S`. To end a code moves its end to now, so the table has one end time.
+- The ticket comes from `POST /agent-access/enroll-codes/check`, and `DELETE /agent-access/enroll-codes/{code_id}` ends a code.
+- A live code that Metorite refuses at the trade gets the same 400, and it stays good. An outage gets 503 with `Retry-After`.
+- The trade does not check the reach of the project again. Each read and write of the agent token checks it.
+- The edge reads `FORGE_ORGS` for the trade only. So both env files need it before the flip (`work_plan.md` §6).
+- The flag counts only while `AGENT_OAUTH_LIMIT_ENABLED` is on too. Without it, the public route has no limit. So the route answers 404, and nobody can make a code.
+- "Revoke all box tokens" ends each live code of the organization first, in the same transaction.
+- The trade reads the `app_user` status with each value of `IDENTITY_CUTOVER`.
+- The daily delete is a hook of the prune job, so it needs `JOB_QUEUE`.
+- The mask of Foreman (`worklogmask.mjs`) is in SRV-5b. It learns the form there or in SRV-2b.
 
 ### 23.4 Reach a session (SRV-4)
 
@@ -3187,7 +3218,9 @@ Each slice is in rung 4 (§14.4).
 | SRV-1a (7387) | `server add` with a public repository or a folder that exists, `list` and `status` | HIGH | none: a person runs it | AGENT-SAFE. The run on a real server is the owner's | FORGE-8b, and `allow --project saved` of APP-3a (task 7339) |
 | SRV-1b (7392) | A private repository with a deploy key, `allow` and `set` | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-1c (7393) | `update` and `remove` | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a, APP-4d (task 7340) |
-| SRV-2 (7388) | The one-time code and the installer with no terminal | HIGH | `FORGE_ENROLL_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | SRV-1a |
+| SRV-2a (7469) | The one-time code and the trade (§23.3 A and B). New: one migration, `acb_auth/foreman_enroll.py`, `agent_edge/foreman_enroll_door.py`, `gateway/enroll_code_prune.py`. Changed: `agent_tokens.py`, `agent_access.py`, `agent_oauth.py`, `access.py`, `agent_edge/app.py`, `secret_shapes.py`, the flag files, the delete and purge lists, `work_plan.md` §6 | HIGH | `FORGE_ENROLL_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
+| SRV-2b (7470) | The installer with no terminal: `FOREMAN_SETUP_FILE`, a file that holds the code | HIGH | `FORGE_ENROLL_ORGS` | AGENT-SAFE | SRV-2a, and the merge of `foreman-app-gaps` |
+| SRV-2c (7471) | The screen and the cloud-init text. No spec yet, so no build | HIGH | `FORGE_ENROLL_ORGS` | NO-GO until an agent writes its text and audits it | SRV-1a, SRV-2b |
 | SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
 | SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`, `routes/admin/agent_work_log.py`. Changed: `agent_oauth.py`, `tool_refusals.py`, `secret_shapes.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
@@ -3200,7 +3233,9 @@ Each slice is in rung 4 (§14.4).
 | SRV-1a | On a clean Ubuntu 24.04 with systemd, one command, the paste and the sign-in end with one job. A stop after each step and a second run end the same way. A second run on a complete server changes no file time and no process. No argument, environment, file or log of either machine holds the code | `apps/connectors/foreman/test/server-add.test.mjs`, with a fake `ssh`: the target rules, the base64url words, the refusal of an agent, no code in an argument, and a stop after each step. Advisory: a run by hand on a throw-away Linux, with its log on the task |
 | SRV-1b | A private repository clones and pushes with its own key. No address with a password is accepted | `server-repo.test.mjs`, in the same folder |
 | SRV-1c | `update` runs the update path of §22.5. `remove` keeps the user and its files | `server-remove.test.mjs`, in the same folder |
-| SRV-2 | R8: a code works one time, and a late code and a code of another organization open nothing. An installation with no terminal ends with the machine in the list | `tests/unit/test_foreman_enroll_r8.py` |
+| SRV-2a | R8: two trades at the same moment give one pair. A late, used, ended or unknown code gives the same bytes and makes no row. A forced failure between the two connections leaves no row, and the code still works. A code of organization A makes rows of A only, whatever the body says. A person who left the organization gets the 400. An agent cannot make a code | `tests/unit/test_foreman_enroll_r8.py`, `tests/unit/test_foreman_enroll_door.py` |
+| SRV-2b | With no terminal and a fake Metorite, one file ends with a saved pair, one folder and the service. A second run changes nothing. Each bad file, each agent mark and an old code stop it, with no secret in any output. The file is gone before the first request | `apps/connectors/foreman/test/enroll.test.mjs`, and the fake for the service of `setup.test.mjs` |
+| SRV-2c | No spec yet | none |
 | SRV-3 | Two test organizations run on one Linux machine. Neither user can read the home of the other. A job over its limit ends, and the other user goes on | `server-users.test.mjs`, in the same folder, on Linux |
 | SRV-4 | One press opens the session of a running job. A name that starts with a dash or holds a shell sign never reaches `ssh` | `server-open.test.mjs`, in the same folder |
 | SRV-5a | R8: no right, a private move, an admin with no right and an agent connection each get 404. Another tenant, seat or member stores nothing. The same batch twice is one row. Each key form arrives masked. With 1 day set, a row of 2 days is gone from the read, and the prune deletes it. With a switch off, nothing is stored. The run row does not change | `tests/unit/test_forge_log_r8.py`, `tests/unit/test_foreman_log_wire.py` (pairs, limits, no MCP or chat reader) |
@@ -3211,6 +3246,8 @@ Each slice is in rung 4 (§14.4).
 **Files of SRV-1a.** New: `src/server.mjs` and `src/serverscript.mjs`. Changed: `foreman.mjs` and `README.md`. `install.sh` and `connect.mjs` stay as they are.
 
 **Verify SRV-1a.** `timeout 600 node --test apps/connectors/foreman/test/server-add.test.mjs apps/connectors/foreman/test/safety.test.mjs`, then `uv run python scripts/affected_tests.py --run`.
+
+**Verify SRV-2a.** `bash scripts/dev_db.sh`, `eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 900 uv run pytest tests/unit/test_foreman_enroll_r8.py tests/unit/test_foreman_enroll_door.py tests/unit/test_agent_box_token_routes.py tests/unit/test_secret_shapes_one_list.py tests/unit/test_tenancy_boundary.py`, then the affected tests.
 
 **The work log.** Demo of the rung: a job runs, and its steps show on the card within 2 minutes. The demo needs 5a, 5d, and 5b or 5c. Build first the one that matches the mode of your start orders.
 
@@ -3227,9 +3264,11 @@ Each slice is in rung 4 (§14.4).
 | # | Question | Answer |
 |---|---|---|
 | SRV-Q1 | May the steps of a session leave its machine and show on the task card, by the six rules of §23.5? | **Yes, with those rules** (owner, 2026-12-31, in chat). An organization turns it on for itself |
+| SRV-Q2 | May a code for a server live 60 minutes, and not 10? A person must first paste it at the provider and wait for the server | Open. Until an answer, the code lives 10 minutes (§23.3 A). It blocks nothing |
 
 ## Changelog
 
+- 2027-01-01. SRV-2a (task 7469) is built and dark: the one-time code of a machine and its trade (§23.3 A and B). SRV-2 is three slices now, and SRV-Q2 is open.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
 - 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
 - 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.

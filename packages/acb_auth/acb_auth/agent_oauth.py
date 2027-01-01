@@ -661,7 +661,8 @@ def oauth_limit_enabled() -> bool:
     """True when ``agent_oauth_limit_enabled`` is on (EA-7a, spec §15).
 
     The ONE reader of the setting. ``agent_edge.oauth_limit`` and
-    ``agent_edge.oauth_turn`` call it, and nothing else does.
+    ``agent_edge.oauth_turn`` call it, and so do :func:`forge_enroll_allowed`
+    and :func:`forge_enroll_any` (SRV-2a).
     """
     return bool(get_settings().agent_oauth_limit_enabled)
 
@@ -968,6 +969,62 @@ def forge_log_allowed(organization_id: object) -> bool:
         return False
     orgs = _parse_orgs(str(get_settings().forge_log_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
+
+
+def forge_allowed(organization_id: object) -> bool:
+    """True when ``FORGE_ORGS`` holds the org, or holds ``*`` (FORGE-3, task
+    5956, ``metorite_forge.md`` §14.2). Default OFF.
+
+    The ONE reader of the flag, for both units. The gateway calls it through
+    ``routes/projects/forge_checks.forge_allowed``. SRV-2a brought it here,
+    because the edge asks it in :func:`forge_enroll_allowed` and the edge never
+    imports the gateway. The org comes from the session or from a stored row,
+    never from request input (R5). It reads the settings at each call, so a flag
+    reload applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "forge_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return ALL_ORGS in listed or org in listed
+
+
+def _enroll_orgs() -> frozenset[str]:
+    return _parse_orgs(str(get_settings().forge_enroll_orgs or ""))
+
+
+def forge_enroll_allowed(organization_id: object) -> bool:
+    """True when ``forge_enroll_orgs`` allows *organization_id* (SRV-2a, task
+    7469, ``metorite_forge.md`` §23.3).
+
+    With :func:`forge_enroll_any`, the ONE reader of ``FORGE_ENROLL_ORGS``, for
+    both units. It keeps the one-time code of a machine dark. The flag counts
+    only while the box tokens, the machine reports (``AGENT_BOX_HEALTH_ORGS``)
+    and ``FORGE_ORGS`` are on for the organization too, because the trade makes
+    the two tokens that they serve. The default is empty. The caller passes the
+    organization of the session or of the code row, never request input.
+
+    ⚠️ It counts only while :func:`oauth_limit_enabled` is on too. Without it the
+    public door has no limit and no turn, and a flood takes the one database
+    connection of the edge. Each unit reads its own env file, so both files hold
+    that setting. ``scripts/flag_flip.py`` checks it before a flip.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _enroll_orgs()
+    if ALL_ORGS not in orgs and org not in orgs:
+        return False
+    return (oauth_limit_enabled() and box_tokens_enabled()
+            and box_health_allowed(org) and forge_allowed(org))
+
+
+def forge_enroll_any() -> bool:
+    """True when ``forge_enroll_orgs`` names any organization and
+    :func:`oauth_limit_enabled` is on. Else the public route of the trade answers
+    404. It asks no organization, because it knows none yet."""
+    return oauth_limit_enabled() and bool(_enroll_orgs())
 
 
 def limit_alerts_allowed(organization_id: object) -> bool:

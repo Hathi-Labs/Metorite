@@ -2084,6 +2084,34 @@ if _ACCESS_IN_ORG_SQL == _ACCESS_SQL:  # pragma: no cover - import-time guard
     raise RuntimeError("_ACCESS_IN_ORG_SQL: the org predicate did not apply")
 
 
+async def active_member_in(
+    session: Any, email: str, org_id: str, *, both: bool = False,
+) -> bool:
+    """The read of :func:`is_active_member` on an open *session* that is bound
+    to *org_id*. A read error goes up, so the caller can roll back.
+
+    For a caller that holds a transaction already (``foreman_enroll.trade``,
+    SRV-2a). The agent edge has ONE database connection, so a second session
+    there would wait for the first one.
+
+    With *both*, the ``app_user`` row of the organization must be active too
+    while ``IDENTITY_CUTOVER`` is on. An admin writes that row, and the identity
+    tables are a copy of it. So a copy that is late lets nobody in. The roles of
+    a person come from the same row, so a person with no such row has no access
+    here (:data:`_ACCESS_IN_ORG_SQL`).
+    """
+    from sqlalchemy import text
+
+    reads = [_MEMBER_OF_ORG_APP_USER_SQL]
+    if identity_cutover_enabled():
+        reads = [_MEMBER_OF_ORG_IDENTITY_SQL, *(reads if both else ())]
+    params = {"email": email.lower().strip(), "org": str(org_id).strip()}
+    for sql in reads:
+        if (await session.execute(text(sql), params)).first() is None:
+            return False
+    return True
+
+
 async def is_active_member(
     email: str | None, org_id: str | None, *, strict: bool = False,
 ) -> bool:
@@ -2121,26 +2149,16 @@ async def is_active_member(
     """
     if not email or not org_id:
         return False
-    key = email.lower().strip()
-    sql = (
-        _MEMBER_OF_ORG_IDENTITY_SQL if identity_cutover_enabled()
-        else _MEMBER_OF_ORG_APP_USER_SQL
-    )
     try:
-        from sqlalchemy import text
-
         org = str(org_id).strip()
         async with tenant_session(org) as session:
-            row = (
-                await session.execute(text(sql), {"email": key, "org": org})
-            ).first()
+            return await active_member_in(session, email, org)
     except Exception as exc:
         _raise_if_pool_timeout(exc, "member_of_org")
         _log.warning("auth.member_of_org_failed", error=str(exc)[:200])
         if strict:
             raise IdentityUnavailable("member_of_org") from exc
         return False
-    return row is not None
 
 
 async def resolve_access_in_org(

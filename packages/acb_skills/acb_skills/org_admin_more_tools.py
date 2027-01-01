@@ -1629,7 +1629,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
-           "machine health reports, machine marks and outages, cloud places, Knowledge favourites, calendar entries, connection "
+           "machine health reports, machine marks and outages, setup codes of machines, cloud places, Knowledge favourites, calendar entries, connection "
            "asks, the record of module use and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.

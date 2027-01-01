@@ -1,4 +1,5 @@
-"""The request counts of ``/oauth/token`` and ``/oauth/revoke`` (WS-55 EA-7a).
+"""The request counts of ``/oauth/token`` and ``/oauth/revoke`` (WS-55 EA-7a),
+and of ``/foreman/enroll`` (SRV-2a), which has the same limits.
 
 Spec ``project-docs/specs/external_agent_access.md`` §15, row EA-7a. The count
 is ``acb_common.door_limiter``, the one shared limiter. The setting and the
@@ -10,8 +11,8 @@ and nothing else. ``AGENT_OAUTH_LIMIT_ENABLED`` turns it on.
 1. **The count comes first.** Each handler calls :func:`refusal` before it
    reads the body and before any database read. So a refused refresh never
    spends its token, and the client can send the same token again.
-2. **A source counts for each route.** ``token`` and ``revoke`` have a count
-   each, with the same numbers. So a full count of one route does not touch the
+2. **A source counts for each route.** ``token``, ``revoke`` and ``enroll`` have
+   a count each, with the same numbers. So a full count of one route does not touch the
    other. An IPv6 source counts by its /64, and also by its /48, the network of
    one site. Sources of one IPv6 site share the site window.
 3. **The count of all sources is for the operator.** Past its number, the edge
@@ -66,9 +67,11 @@ _log = get_logger("agent_edge.oauth_limit")
 #: ``cc:<public scope>:door-rl:agent-oauth:<route>:<window>:<bucket>:<hash>``.
 DOOR_ID = "agent-oauth"
 
-#: The two routes (rule 2).
+#: The routes (rule 2). ``ENROLL`` is the trade of a one-time code of a machine
+#: (``foreman_enroll_door``, ``metorite_forge.md`` §23.3 B).
 TOKEN = "token"
 REVOKE = "revoke"
+ENROLL = "enroll"
 
 SOURCE_WINDOWS: tuple[Window, ...] = (
     Window("minute", 60, agent_oauth.OAUTH_LIMIT_SOURCE_PER_MINUTE),
@@ -227,7 +230,7 @@ def _too_many(wait: int) -> JSONResponse:
 async def refusal(request: Request, route: str) -> JSONResponse | None:
     """The 429 for *request*, or ``None`` when it may go on.
 
-    *route* is :data:`TOKEN` or :data:`REVOKE`. It reads the client address
+    *route* is :data:`TOKEN`, :data:`REVOKE` or :data:`ENROLL`. It reads the client address
     only, never the body or a header."""
     if not agent_oauth.oauth_limit_enabled():
         return None

@@ -1217,6 +1217,12 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # writes a new report. The clause names the bound org, as `reminders` does.
     _PersonRows("box_health", "agent_box_health",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SRV-2a (metorite_forge.md §23.3): the one-time codes of a machine that the
+    # member made in THIS organization. A row holds the address, the name of the
+    # machine and a hash. The table is RLS-exempt, so the clause must name the
+    # bound org. A live code of a purged member is refused at the trade too.
+    _PersonRows("enroll_codes", "agent_enroll_code",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # MCAP-6a: the machines that the member set to "Not in use". A row holds
     # the address, the name of the machine and a time. The org clause keeps the
     # row of the same address in another org.

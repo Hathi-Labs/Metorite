@@ -38,7 +38,7 @@ import httpx
 import pytest
 import structlog
 import uvicorn
-from acb_auth import agent_tokens
+from acb_auth import agent_tokens, foreman_enroll
 from acb_auth.agent_tokens import IssuedTokens
 from acb_common import door_limiter, get_settings, tenant_redis
 from acb_common.settings import Settings
@@ -430,6 +430,40 @@ async def test_the_two_routes_do_not_share_a_count(monkeypatch, redis, store) ->
     assert (await _post(app, refresh_token="s" * 43)).status_code == 429
     assert (await _post(app, REVOKE)).status_code == 200
     assert (await _post(app, REVOKE)).status_code == 429
+
+
+async def test_the_trade_of_a_machine_code_has_the_limits_of_the_sign_in_routes(
+    monkeypatch, redis, store,
+) -> None:
+    """SRV-2a (``metorite_forge.md`` §23.3 B). ``POST /foreman/enroll`` has a
+    count of its own, with the same numbers. Past it, no code is read.
+    Mutation: drop the ``oauth_limit.refusal`` of ``foreman_enroll_door``, or
+    give it the route ``token`` -> red."""
+    traded: list[Any] = []
+
+    async def trade(raw: Any) -> None:
+        traded.append(raw)
+
+    hold_door_clock(monkeypatch)
+    _limits(monkeypatch, source=2)
+    monkeypatch.setattr(foreman_enroll, "trade", trade)
+    monkeypatch.setattr(get_settings(), "forge_enroll_orgs", "*")
+    app = edge_app.create_app()
+
+    async def ask(address: str = SOURCE) -> httpx.Response:
+        async with _http(app, address) as http:
+            return await http.post("/foreman/enroll", json={"code": "x"})
+
+    assert [(await ask()).status_code for _ in range(2)] == [400, 400]
+    refused = [await ask(), await ask()]
+    assert {(r.status_code, r.content) for r in refused} == {(429, TOO_MANY)}
+    assert all(int(r.headers["retry-after"]) > 0 for r in refused)
+    await _settle()
+    assert redis.counts("enroll", "minute") == {_hash(SOURCE): 2}
+    assert redis.counts("token", "minute") == {}
+    assert len(traded) == 2
+    assert (await ask("198.51.100.7")).status_code == 400
+    assert (await _post(app)).status_code == 200, "a sign-in has its own count"
 
 
 async def test_two_sources_do_not_share_a_count(monkeypatch, redis, store) -> None:

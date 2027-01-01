@@ -739,6 +739,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.agent_log_prune_skipped", error=type(exc).__name__)
     try:
+        # The daily delete of the enroll codes of machines registers its prune
+        # hook at import (SRV-2a, gateway/enroll_code_prune.py). Its own try.
+        from gateway import enroll_code_prune as _enroll_code_prune  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.enroll_code_prune_skipped", error=type(exc).__name__)
+    try:
         # The daily totals of module use, and their retention, register at import
         # (USG-2, gateway/usage_totals.py). Dark: the seed needs
         # USAGE_PRESENCE_ORGS. Its own try, as above.

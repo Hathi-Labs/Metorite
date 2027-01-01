@@ -220,6 +220,8 @@ BEGIN
   -- A local connector pairing holds two code hashes, and a link credential row a credential hash (LNK-2, 582).
   DELETE FROM public.connector_pairing;
   DELETE FROM public.connector_link_credential;
+  -- A one-time code of a machine holds a code hash (SRV-2a). The CHECK refuses a blank, so delete the rows.
+  DELETE FROM public.agent_enroll_code;
   DELETE FROM public.provider_keys;
   -- A push subscription is a device credential. Staging must not push to a real phone (WS-66 RE-9b).
   DELETE FROM public.push_subscriptions;

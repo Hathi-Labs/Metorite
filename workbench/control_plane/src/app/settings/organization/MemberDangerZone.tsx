@@ -102,6 +102,8 @@ const PURGE_LABELS: Record<string, string> = {
   machine_outages: "machine outage",
   // CLD-3a: a cloud place that the member added, such as Claude cloud.
   cloud_places: "cloud place",
+  // SRV-2a: a one-time code that connects a machine.
+  enroll_codes: "machine setup code",
   member_actions: "act record",
   // Each label is a singular noun that takes a plain "s". The fence
   // `test_every_purge_count_has_a_label` holds the gateway's keys to this map.
