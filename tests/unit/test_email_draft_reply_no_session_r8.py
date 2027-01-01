@@ -118,6 +118,16 @@ def _stored(w: Any) -> str:  # noqa: F811
                   m=w.mid)[0][0]
 
 
+def _no_file(w: Any) -> None:  # noqa: F811
+    h.seed(w.p, "DELETE FROM email_attachments WHERE id = CAST(:a AS uuid) RETURNING id",
+           a=w.att)
+
+
+def _store_text(w: Any) -> None:  # noqa: F811
+    h.seed(w.p, "UPDATE email_messages SET body_text = :b WHERE id = CAST(:m AS uuid) "
+           "RETURNING id", b=FULL, m=w.mid)
+
+
 async def _raw(w: Any, *, save: bool = False, **by: Any) -> Any:  # noqa: F811
     return await drafting.draft_reply_smart(drafting.DraftReplyRequest(
         account_id=w.aid, message_id=w.mid, create_draft=save, remember=False),
@@ -160,7 +170,9 @@ async def test_r8_it_keeps_the_body_and_the_token(ask) -> None:
 
 @pytest.mark.parametrize("fault", ["model", "body", "slow", "voice"])
 async def test_r8_a_rotated_token_survives_a_fault(ask, fault) -> None:
-    """Microsoft revokes the old refresh token on use (task 3541)."""
+    """Microsoft revokes the old refresh token on use (task 3541). With no file,
+    no later sign-in stores it."""
+    _no_file(ask)
     ask.mail.dirty = True
     if fault == "model":
         ask.model = HTTPException(503, drafting.DRAFT_FAILED_COPY)
@@ -192,8 +204,7 @@ async def test_r8_a_sign_in_that_is_too_slow_gives_the_preview(ask) -> None:
 async def test_r8_a_store_that_fails_does_not_stop_the_draft(ask) -> None:
     """One try, as each other token store: the rotated token is lost. With no
     file, no later sign-in stores it again."""
-    h.seed(ask.p, "DELETE FROM email_attachments WHERE id = CAST(:a AS uuid) RETURNING id",
-           a=ask.att)
+    _no_file(ask)
     ask.mail.dirty = True
 
     async def _lost(*_a: Any, **_k: Any) -> None:
@@ -258,8 +269,7 @@ async def test_r8_the_fetch_keeps_its_own_limit(ask) -> None:
 async def test_r8_a_reader_of_a_shared_mailbox_gets_no_draft(ask, level) -> None:
     """A draft speaks as the mailbox, so it needs the ``send`` level. The text is
     stored: the fetch of a missing text asks for ``manage``, as before."""
-    h.seed(ask.p, "UPDATE email_messages SET body_text = :b WHERE id = CAST(:m AS uuid) "
-           "RETURNING id", b=FULL, m=ask.mid)
+    _store_text(ask)
     friend = f"noah{h.SUFFIX}"
     h.seed(ask.p, "UPDATE email_accounts SET shared_since = now() "
            "WHERE id = CAST(:a AS uuid) RETURNING id", a=ask.aid)
@@ -277,6 +287,8 @@ async def test_r8_a_reader_of_a_shared_mailbox_gets_no_draft(ask, level) -> None
 
 @pytest.mark.parametrize("by", ["member", "organization"])
 async def test_r8_a_foreign_mail_is_404_with_no_sign_in(ask, by) -> None:
+    """The text is stored, so only the owner check can refuse."""
+    _store_text(ask)
     who = {"who": f"noah{h.SUFFIX}"} if by == "member" else {"org": ask.p.org_b}
     with pytest.raises(HTTPException) as err:
         await _ask(ask, **who)
