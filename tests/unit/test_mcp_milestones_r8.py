@@ -32,7 +32,7 @@ Run::
 * M6. ``T`` ``list_tasks``: no mark on a compact row -> the same test.
 * M7. ``M`` ``milestone_key_sql``: the id of an archived milestone ->
   ``test_a_task_of_an_archived_milestone_is_in_none``.
-* M8. ``M`` ``_walk``: stop at depth 1 -> ``test_the_lists_cut_the_whole_list``.
+* M8. ``M`` ``_down``: stop at depth 1 -> ``test_the_lists_cut_the_whole_list``.
 * M9. ``M`` ``milestone_key_sql``: NULL for a milestone itself -> the same test.
 * M10. ``E`` ``milestone_state``: the plain line ->
   ``test_a_title_with_an_instruction_stays_untrusted``.
@@ -40,12 +40,19 @@ Run::
   ``test_with_the_flag_off_each_read_says_so``.
 * M12. ``E`` ``_label_of``: a label that is the name ->
   ``test_with_the_flag_off_no_answer_has_a_new_key``.
+* M13. ``filters.py`` ``hide_run_parents``: no mark ->
+  ``test_update_tasks_shows_no_hidden_parent`` and the rest of its class.
+* M14. No ``hide_run_parents`` in ``claim_task``, ``move_task`` (``T``) or
+  ``put_epic_contract`` -> the ``claim``, the move and the contract test.
+* M15. ``M`` ``_down``: go through a nested milestone ->
+  ``test_a_nested_milestone_keeps_its_own_tasks``.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -60,7 +67,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 from acb_auth import agent_oauth
 from acb_common import get_settings
 from agent_edge import tools
-from gateway.routes.projects import plan_apply, rollup, tasks
+from gateway.routes.projects import core, milestone_rows, plan_apply, rollup, tasks
 from sqlalchemy import text
 
 from tests.unit import test_mcp_edge_task_writes as t
@@ -735,3 +742,106 @@ class TestTheFlag:
         labels = Counter(json.dumps(r["type"] and r["type"].get("label"))
                          for r in with_flag[4]["tasks"])
         assert labels == {json.dumps(word): 1, "null": 5}
+
+
+@_DB_GATE
+class TestTheWalkDown:
+    async def test_a_nested_milestone_keeps_its_own_tasks(self, on):
+        """Old data can hold a milestone below a milestone. The nearest one wins,
+        and a hidden AND archived milestone stays hidden."""
+        x = _dark(on)
+        outer = x.at.milestone("Outer")
+        step = x.at.task("step", parent=outer)
+        inner = x.at.milestone("Inner", parent=step)
+        leaf = x.at.task("leaf", parent=inner)
+        x.closed.archive("pm_tasks", x.small)
+        pid = x.at.id
+        assert set(await _list(on, "read", project_id=pid, milestone_id=outer)) == {step}
+        assert set(await _list(on, "read", project_id=pid, milestone_id=inner)) == {leaf}
+        assert set(await _list(on, "read", project_id=pid, milestone_id="none")) == {x.loose}
+        assert await _groups(on, "read", project_id=pid) == {
+            outer: 1, inner: 1, x.shown: 1, None: 1,
+            agent_oauth.MILESTONE_HIDDEN_KEY: 3, agent_oauth.MILESTONE_ITSELF_KEY: 3}
+
+    def test_the_walk_runs_once_for_a_statement(self):
+        """The inner SELECT must not name ``t``. With ``t``, Postgres runs the
+        walk again for each task, and 20,000 tasks then take a second."""
+        vis = core.Visibility(unrestricted=False, email=w.MEMBER, groups=(),
+                              organization_id=NOBODY)
+        walk = milestone_rows.milestone_key_sql(vis).split("jsonb_object_agg")[1].split("->>")[0]
+        assert "WITH RECURSIVE" in walk and not re.search(r"\bt\.", walk)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the answer of a write
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+class TestAWriteAnswer:
+    """Criterion 4 on the writes. The edge reads a task again after most writes.
+    When that read fails, the answer of the write stands in, so each answer of
+    the gateway has to hold the mark."""
+
+    @pytest.fixture
+    def no_reread(self, monkeypatch):
+        """The second read fails, and the edge shows the answer of the write."""
+        async def failed(_ctx, written):
+            return written
+        monkeypatch.setattr(tools, "_reread", failed)
+
+    async def _write(self, on: Any, tool: str, task: str, **args: Any) -> dict[str, Any]:
+        version = t._row(on, task).updated_at.isoformat()
+        return await _ok(on, "write", tool, task_id=task, expected_version=version, **args)
+
+    async def test_update_tasks_shows_no_hidden_parent(self, on):
+        x = _dark(on)
+        own = x.at.task("own", parent=x.shown)
+        for fields in ({"due_at": _day(3)}, {"importance": 2}, {"leveraged": True},
+                       {"start_date": _day(1)[:10]}, {"estimate_mins": 30}):
+            got = await _ok(on, "write", "update_tasks", updates=[
+                {"task_id": i, "expected_version": t._row(on, i).updated_at.isoformat(), **fields}
+                for i in (x.direct, x.other, x.deep, own)])
+            assert got["changed"] == 4, got
+            assert [r["task"]["parent_task_id"] for r in got["results"]] == [
+                None, None, x.direct, x.shown], fields
+            assert not [s for s in x.secrets if s in json.dumps(got)]
+
+    @pytest.mark.parametrize("how", ["field", "claim", "move"])
+    async def test_a_write_with_no_second_read_shows_no_hidden_parent(self, on, no_reread, how):
+        x = _dark(on)
+        if how == "field":
+            got = await self._write(on, "update_task", x.direct, due_at=_day(3))
+        elif how == "claim":
+            got = await self._write(on, "claim_task", x.direct)
+        else:
+            # The new parent is seen here, and the row goes back to its place.
+            got = await self._write(on, "update_task", x.direct, parent_task_id=x.shown)
+            assert got["task"]["parent_task_id"] == x.shown
+            return
+        assert got["task"]["parent_task_id"] is None
+        assert not [s for s in x.secrets if s in json.dumps(got)]
+
+    async def test_a_contract_answer_shows_no_hidden_parent(self, on, no_reread):
+        """Old data can hold a milestone below a milestone."""
+        x = _dark(on)
+        nested = x.at.milestone("Nested", parent=x.big)
+        got = await self._write(on, "update_task", nested, epic_contract={
+            "outcome": "Fine.", "acceptance": [{"text": "It runs.", "done": False}]})
+        assert got["task"]["parent_task_id"] is None
+        assert not [s for s in x.secrets if s in json.dumps(got)]
+
+    async def test_a_create_under_a_hidden_milestone_is_refused(self, on):
+        x = _dark(on)
+        for parent in (x.big, NOBODY):
+            assert await _no(on, "write", "create_task", project_id=x.at.id, title="New",
+                             parent_task_id=parent) == tools.TEXT_PARENT_NOT_FOUND
+
+    async def test_the_move_answer_of_the_gateway_has_the_mark(self, on):
+        """A move to another parent that turned hidden in the same moment. The
+        route of the gateway answers for itself."""
+        x = _dark(on)
+        sent = await t._send(on, "POST", f"/projects/tasks/{x.deep}/move",
+                             body={"parent_task_id": x.direct})
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["milestone"] == {"hidden": True, "direct": False}

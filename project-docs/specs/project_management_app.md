@@ -10624,13 +10624,14 @@ An archived project still answers this read, because it opens read-only.
 
 **What the build fixed.** The code made these points clear.
 
-1. **One walk.** `milestone_rows.milestone_key_sql` gives the milestone of a task as one SQL value. The filter compares it, and the group groups by it. It shares the walk of the `milestone` key of a task row (EM-7). A hidden or an archived task between a task and its milestone does not stop the walk.
+1. **One walk down.** The filter and the group walk down from the milestones, once for a statement (`milestone_rows._down`). `milestone_id` with an id starts at that milestone only. `none` and the group start at each milestone of the organization, and `milestone_rows.milestone_key_sql` gives the result for a task. The `milestone` key of a task row (EM-7) walks up. Each walk stops at the nearest milestone. A hidden or an archived task between a task and its milestone stops no walk.
 2. **Four kinds of key.** A group has the id of a milestone, null for a task in no milestone, `hidden milestone`, or `is a milestone` for the milestones themselves. Neither form of `milestone_id` lists a milestone.
-3. **An archived milestone.** Its live tasks are in no milestone, as the screens draw them (§13.10.6). Its id answers "not found", and so does the id of a task that is not a milestone.
-4. **The parent of a task.** A task row carried the id of its parent, also when the reader cannot see that parent. For an outside agent, `parent_task_id` is now null when the parent is a hidden milestone. With the flag off, it is as before.
+3. **An archived milestone.** Its live tasks are in no milestone, as the screens draw them (§13.10.6). Its id answers "not found", and so does the id of a task that is not a milestone. When a milestone is hidden and also archived, its tasks stay under `hidden milestone`. So no reader learns that somebody archived it.
+4. **The parent of a task.** A task row carried the id of its parent, also when the reader cannot see that parent. For an outside agent, `parent_task_id` is now null when the parent is a hidden milestone. The answer of each write follows the same rule (`filters.hide_run_parents`). With the flag off, it is as before.
 5. **`label`.** The gateway sends it with the flag off too, equal to the name. So the edge sends `label` only when it is another word than the name.
 6. **Two counts.** `list_milestones` counts the top-level tasks in no milestone, as the plan route does, with no Goal. `list_tasks` with `none` also gives subtasks and Goals. The key is `top_level_tasks_in_no_milestone`, so no reader compares the two.
 7. **Work below an archived task.** The counts of a milestone stop at an archived task, and the walk of point 1 does not. So a live task below an archived one is in the list and not in the counts.
+8. **A cancelled milestone.** The report of EM-13a puts the tasks of a cancelled milestone in "no milestone". The MCP keeps them in that milestone, so the two counts of "no milestone" can differ.
 
 **Out of scope.** Each write (EM-14b), the change log of a plan, and a chat tool.
 

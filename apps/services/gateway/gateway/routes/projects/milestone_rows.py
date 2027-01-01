@@ -19,12 +19,13 @@ Only while ``PROJECTS_PLAN_VIEW_ORGS`` holds the org. Off, no key and no query,
 so the wire is as it was. The organization comes from the visibility of the
 session, never from request input (R5).
 
-EM-14a (§13.10.12). ``milestone_key_sql`` says the same thing inside a WHERE and
-a GROUP BY: the filter ``milestone_id`` and the axis ``milestone`` of
-``GET /projects/tasks/stats``. All of them share the one walk, ``_walk``. A
-milestone below an archived one does not exist for the group: its tasks are in
-no milestone, as the screens draw them. A parent between a task and its
-milestone that is hidden or archived does not stop the walk.
+EM-14a (§13.10.12). ``_down`` says the same thing for a whole set: the filter
+``milestone_id`` and the axis ``milestone`` of ``GET /projects/tasks/stats``
+walk DOWN from the milestones, once for a statement. A walk up for each task of
+a large organization took a second. Both walks stop at the nearest milestone
+and at ``_MAX_DEPTH``, and a hidden or an archived task between a task and its
+milestone stops neither. The tasks of an archived milestone that the reader can
+see are in no milestone, as the screens draw them.
 """
 
 from __future__ import annotations
@@ -58,34 +59,28 @@ TOP_OR_IN_MILESTONE = (
 
 
 
-def _walk(first: str) -> str:
-    """THE one walk from a task to its milestone. *first* gives the start rows:
-    ``start``, ``node`` (the direct parent) and ``depth`` 1. The walk stops at
-    the first milestone, so the row kept is the nearest one."""
-    return f"""
+#: One statement for a whole page. The walk stops at the first milestone, so the
+#: row kept is the nearest one.
+_SQL = f"""
 WITH RECURSIVE up AS (
-    {first}
+    SELECT t.id AS start, t.parent_task_id AS node, 1 AS depth FROM pm_tasks t
+     WHERE t.id = ANY(CAST(:ids AS uuid[]))
+       AND t.organization_id = CAST(:vis_org AS uuid)
+       AND t.parent_task_id IS NOT NULL
     UNION ALL
     SELECT up.start, p.parent_task_id, up.depth + 1 FROM up
       JOIN pm_tasks p ON p.id = up.node
        AND p.organization_id = CAST(:vis_org AS uuid)
      WHERE p.parent_task_id IS NOT NULL AND up.depth < {_MAX_DEPTH}
        AND NOT {_IS_MILESTONE.format(a="p")}
-)"""
-
-
-#: One statement for a whole page.
-_SQL = _walk("""SELECT t.id AS start, t.parent_task_id AS node, 1 AS depth FROM pm_tasks t
-     WHERE t.id = ANY(CAST(:ids AS uuid[]))
-       AND t.organization_id = CAST(:vis_org AS uuid)
-       AND t.parent_task_id IS NOT NULL""") + """
-SELECT up.start, up.depth, ({visible}) AS seen,
+)
+SELECT up.start, up.depth, ({{visible}}) AS seen,
        (t.archived_at IS NOT NULL) AS archived,
-       CASE WHEN ({visible}) AND t.archived_at IS NULL THEN t.id END AS id,
-       CASE WHEN ({visible}) AND t.archived_at IS NULL THEN t.title END AS title
+       CASE WHEN ({{visible}}) AND t.archived_at IS NULL THEN t.id END AS id,
+       CASE WHEN ({{visible}}) AND t.archived_at IS NULL THEN t.title END AS title
   FROM up
   JOIN pm_tasks t ON t.id = up.node AND t.organization_id = CAST(:vis_org AS uuid)
- WHERE {is_milestone}
+ WHERE {{is_milestone}}
 """
 
 
@@ -142,30 +137,54 @@ async def attach_milestone_for_agent(
 NO_MILESTONE = "none"
 
 
+def _down(roots: str) -> str:
+    """``id`` and ``key`` of each task below the milestones of *roots*, a SELECT
+    of ``id`` and ``key``. The key of a task is the one of its NEAREST milestone,
+    because the walk stops at a milestone. So a task has at most one row."""
+    return f"""(
+WITH RECURSIVE down AS (
+    SELECT c.id, ms.key, 1 AS depth FROM ({roots}) ms
+      JOIN pm_tasks c ON c.parent_task_id = ms.id
+       AND c.organization_id = CAST(:vis_org AS uuid)
+     WHERE NOT {_IS_MILESTONE.format(a="c")}
+    UNION ALL
+    SELECT c.id, down.key, down.depth + 1 FROM down
+      JOIN pm_tasks c ON c.parent_task_id = down.id
+       AND c.organization_id = CAST(:vis_org AS uuid)
+     WHERE down.depth < {_MAX_DEPTH} AND NOT {_IS_MILESTONE.format(a="c")}
+) SELECT id, key FROM down)"""
+
+
 def milestone_key_sql(vis: Any) -> str:
     """The key of the milestone of the task ``t``, as one SQL value:
 
-    * NULL: the task is in no milestone, or its milestone is archived.
+    * NULL: the task is in no milestone, or the reader can see its milestone
+      and it is archived.
     * the id of the milestone, when the reader can see it.
-    * ``MILESTONE_HIDDEN_KEY``: a milestone that the reader cannot see. The
-      database makes the word, so no id of a hidden milestone reaches a group,
-      a sort or a log. All hidden milestones are one group.
+    * ``MILESTONE_HIDDEN_KEY``: a milestone that the reader cannot see, live or
+      archived. The database makes the word, so no id of a hidden milestone
+      reaches a group, a sort or a log. All hidden milestones are one group.
     * ``MILESTONE_ITSELF_KEY``: the task is a milestone.
 
-    The filter compares this value and the axis groups by it, so a group and
-    the list of the same milestone read one set. Binds ``:milestone_type`` and
-    the params of *vis*."""
-    first = ("SELECT t.id AS start, t.parent_task_id AS node, 1 AS depth"
-             " WHERE t.parent_task_id IS NOT NULL")
+    The inner SELECT does not name ``t``, so Postgres runs the walk ONCE for a
+    statement, into one map from a task to its key. A join on the walk is not
+    safe: Postgres expects few rows from a recursive walk, and it then scans the
+    whole walk once for each task. Binds ``:milestone_type`` and the params of
+    *vis*."""
+    roots = (
+        "SELECT m.id, CASE"
+        f" WHEN NOT ({task_visibility_clause(vis, 'm')})"
+        f" THEN '{agent_oauth.MILESTONE_HIDDEN_KEY}'"
+        " WHEN m.archived_at IS NULL THEN CAST(m.id AS text) END AS key"
+        " FROM pm_tasks m WHERE m.organization_id = CAST(:vis_org AS uuid)"
+        f" AND {_IS_MILESTONE.format(a='m')}"
+    )
     return (
         f"(CASE WHEN {_IS_MILESTONE.format(a='t')}"
-        f" THEN '{agent_oauth.MILESTONE_ITSELF_KEY}' ELSE ({_walk(first)}"
-        f" SELECT CASE WHEN NOT ({task_visibility_clause(vis, 'ms')})"
-        f" THEN '{agent_oauth.MILESTONE_HIDDEN_KEY}'"
-        " WHEN ms.archived_at IS NULL THEN CAST(ms.id AS text) END"
-        " FROM up JOIN pm_tasks ms ON ms.id = up.node"
-        " AND ms.organization_id = CAST(:vis_org AS uuid)"
-        f" WHERE {_IS_MILESTONE.format(a='ms')} LIMIT 1) END)"
+        f" THEN '{agent_oauth.MILESTONE_ITSELF_KEY}' ELSE"
+        " (SELECT jsonb_object_agg(CAST(in_ms.id AS text), in_ms.key)"
+        f" FROM {_down(roots)} in_ms WHERE in_ms.key IS NOT NULL)"
+        " ->> CAST(t.id AS text) END)"
     )
 
 
@@ -206,10 +225,9 @@ async def milestone_filter(
     """The WHERE clause of a checked ``milestone_id`` and its params. It only
     narrows, beside the visibility clause of the read. An id that names no live
     milestone of the reader is a 404, the same one in each case."""
-    key = milestone_key_sql(vis)
     params: dict[str, Any] = {"milestone_type": EPIC_TYPE_NAME}
     if milestone_id == NO_MILESTONE:
-        return f"{key} IS NULL", params
+        return f"{milestone_key_sql(vis)} IS NULL", params
     params["milestone_id"] = milestone_id
     found = (await db.execute(
         text(_LIVE_MILESTONE_SQL.format(
@@ -219,7 +237,8 @@ async def milestone_filter(
     )).first()
     if found is None:
         raise HTTPException(status_code=404, detail=agent_oauth.MILESTONE_NOT_FOUND)
-    return f"{key} = :milestone_id", params
+    root = "SELECT CAST(:milestone_id AS uuid) AS id, CAST(NULL AS text) AS key"
+    return f"t.id IN (SELECT in_ms.id FROM {_down(root)} in_ms)", params
 
 
 async def milestone_status_counts(

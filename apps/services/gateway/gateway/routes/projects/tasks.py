@@ -1446,12 +1446,11 @@ async def get_task(
         await attach_work_stage(db, [result],
                                 organization_id=getattr(user, "organization_id", None))
         # WS-39 EM-14a — for the MCP `get_task`: the type with the word that a
-        # member reads, and the mark of `attach_milestone_for_agent`. Only for
-        # an outside agent, and no key while the plan flag is off.
+        # member reads. Only for an outside agent, and no key while the plan
+        # flag is off.
         if vis.agent is not None and plan_view_allowed(vis.organization_id):
             await attach_type_name(db, vis, [result])
-            await attach_milestone_for_agent(db, vis, [result])
-        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        # H-444 gap 4 and EM-14a: a parent that an agent cannot see.
         await hide_run_parents(db, vis, [result])
         return result
 
@@ -1982,7 +1981,7 @@ async def patch_task(
         # SW-18a — what the review rule did with an agent's done, only when it
         # ran: the review lane and its reviewer, or the note of no lane.
         attach_review_outcome(result, review)
-        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        # H-444 gap 4 and EM-14a: a parent that an agent cannot see.
         await hide_run_parents(db, vis, [result])
         if include_subtasks:
             result["subtasks_completed"] = len(cascade.ids) if cascade else 0
@@ -2392,6 +2391,7 @@ async def move_task(
         )
         result = {**await task_row(db, vis, moved.pop("row")), **moved}
         await attach_agent_state(db, [result])
+        await hide_run_parents(db, vis, [result])
         if str(result.get("project_id")) != str(task.project_id):
             home = await finished_home(db, vis, [task_id])
             if home is not None:
@@ -3739,6 +3739,7 @@ async def claim_task(
         result = await task_row(db, vis, row)
         result["assignees"] = sorted(current | set(wanted))
         await attach_agent_state(db, [result])
+        await hide_run_parents(db, vis, [result])
         result["moved"] = moved is not None
         result["assigned"] = bool(added)
         result["not_notified"] = notified["skipped"]
