@@ -807,6 +807,21 @@ async def _close_one(tool: Any, client: Any, *, client_first: bool = False) -> N
 #: The name on a tool that holds its calls that run now (task 7411): the task of
 #: each call, and its ``rec``.
 _OPEN_CALLS_KEY = "_t7411_open_calls"
+#: The mark on a tool that its run closed (task 7539). No call goes out on it.
+_RUN_ENDED_KEY = "_t7539_run_ended"
+
+
+def _run_ended(owner: Any) -> bool:
+    """True when the run of this tool closed its tools (:func:`close_mcp_tools`)."""
+    return (getattr(owner, "__dict__", None) or {}).get(_RUN_ENDED_KEY) is True
+
+
+def _only_the_close(rec: dict[str, Any], before: int) -> bool:
+    """True when a cancel of this task came only from :func:`_stop_open_calls`.
+    It takes that request back. *before* is the cancel count at the start of the
+    call. Call it once, in the ``except`` block of the cancel."""
+    current = asyncio.current_task()
+    return bool(rec.get("closed")) and current is not None and current.uncancel() <= before
 
 
 @contextlib.contextmanager
@@ -858,7 +873,8 @@ async def _stop_open_calls(tools: Iterable[Any]) -> None:
 
 async def close_mcp_tools(opened: Opened) -> None:
     """Close each tool and client of *opened*, and empty it. A call that still
-    runs on one of them is cancelled first (:func:`_stop_open_calls`).
+    runs on one of them is cancelled first (:func:`_stop_open_calls`). Each tool
+    gets the mark :data:`_RUN_ENDED_KEY`, so a later call sends nothing.
 
     The servers close at the same time, under one cap of
     :data:`CLOSE_TOTAL_S`. A slow session DELETE cannot hold the end of the
@@ -868,6 +884,9 @@ async def close_mcp_tools(opened: Opened) -> None:
     opened.clear()
     if not pairs:
         return
+    for tool, _client in pairs:
+        if getattr(tool, "__dict__", None) is not None:
+            tool.__dict__[_RUN_ENDED_KEY] = True
     try:
         async with asyncio.timeout(CLOSE_TOTAL_S):
             try:
@@ -2764,21 +2783,27 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
                 c = await _connect_with_retry(server, _now() + step_budget([server]), live_connect)
             else:
                 c = await live_connect(server, connect_budget(server))
+            if _run_ended(tool):
+                # Task 7539: nobody reads *opened* again, so close it here.
+                await _close_one(c.tool, c.client, client_first=True)
+                return None
             reached = c.error is None and not c.skipped
-            if reached:  # first, so a Stop in the health write leaks nothing
+            # Both first, so a Stop in the health write leaks nothing (task 7334).
+            if reached:
                 opened.append((c.tool, c.client))
+            else:
+                link_lazy.forget(tool.__dict__[link_lazy.KEY])
+                await _close_one(c.tool, c.client, client_first=True)
             if health_org:
                 outcome = _health_outcome(c, c.error is None)
                 if outcome != _NOT_COUNTED:
                     await _record_health(health_org, {server.name: outcome})
             if reached:
                 return c.tool
-            link_lazy.forget(tool.__dict__[link_lazy.KEY])
             exc = c.error or TimeoutError()
             _note_unreachable(server.name, c.host, exc, c.codes, None,
                               getattr(c.tool, "__dict__", {}).get(_LIST_COUNT_KEY))
             _record_mcp_failure(exc, server.name)
-            await _close_one(c.tool, c.client, client_first=True)
             # Task 7327: the attach left no server out, so nothing counted this
             # one. The wake tries once in a run, so it counts once. Never raises.
             from acb_common import connector_health
@@ -3953,6 +3978,10 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     Task 7226: for a ``link`` row the line also gets the row count and "more"
     of the answer, or the code of the sentence of a refusal
     (``_connector_facts``)."""
+    if _run_ended(owner):  # task 7539: MAF would open the closed session again
+        rec["outcome"] = "stopped"
+        context.result = STOPPED_TEXT
+        return
     link = server_is_link(owner)
     note: dict[str, Any] = {}
     facts: dict[str, Any] = {}
@@ -4735,8 +4764,7 @@ def _make_gate_class() -> type:
                         rec["outcome"] = "stopped"
                     else:
                         rec["outcome"] = "error"
-                current = asyncio.current_task()
-                if not rec.get("closed") or current is None or current.uncancel() > before:
+                if not _only_the_close(rec, before):
                     raise
                 context.result = STOPPED_TEXT
             except TimeoutError:
@@ -4995,7 +5023,10 @@ def _make_link_wake_class() -> type:
         of them waits for :meth:`_mcp_link_lazy.LinkWake.refusal`. The gate then
         decides on the live hints. A call that the live list does not back never
         reaches the gate or the program, and it logs one ``mcp.call`` line. A
-        loader and every other function pass at once. Fence:
+        loader and every other function pass at once.
+
+        Task 7539: the wait is an open call (:func:`_open_call`), so the end of the
+        run cancels the connect, and no call goes out after it. Fence:
         ``tests/unit/test_mcp_link_lazy.py``."""
 
         def __init__(self, tools: list[Any] | None = None) -> None:
@@ -5011,11 +5042,22 @@ def _make_link_wake_class() -> type:
                 return
             server, remote, _meta = _owner_of(self.tools, function)
             started = time.monotonic()
-            refusal = await wake.refusal(remote)
+            before = _cancel_count()
+            rec: dict[str, Any] = {}
+            outcome, refusal = "error", None
+            try:
+                if not _run_ended(owner):
+                    with _open_call(owner, rec):
+                        refusal = await wake.refusal(remote)
+            except asyncio.CancelledError:
+                if not _only_the_close(rec, before):
+                    raise
+            if rec.get("closed") or _run_ended(owner):
+                outcome, refusal = "stopped", STOPPED_TEXT
             if refusal is None:
                 await call_next()
                 return
-            log_mcp_call(server=server, tool=remote, outcome="error", read_only=False,
+            log_mcp_call(server=server, tool=remote, outcome=outcome, read_only=False,
                          ms=int((time.monotonic() - started) * 1000))
             context.result = refusal
 
