@@ -485,6 +485,32 @@ def test_a_section_never_stands_alone_in_a_layout(look: str) -> None:
 
 
 @pytest.mark.parametrize("look", LOOKS)
+def test_a_title_of_the_terms_never_ends_a_page(look: str) -> None:
+    """Task 7537. The bank has four lines, and a page can end at each place of the foot.
+    Mutation: room for the title and two lines only, and then a low text goes on alone."""
+    titles = {"Payment terms", "Delivery terms", "Warranty", "Bank details"}
+    details = _look(look)
+    details["payment"].update(ifsc="SBIN0001234", upi="kite@bank")
+    for lines in range(1, 61):
+        for page in _pdf(_quote(*[_item() for _ in range(lines)]), details):
+            said = [(b[1], b[4].strip().splitlines()[-1]) for b in page.get_text("blocks")
+                    if b[1] < page.rect.height - 58 and b[4].strip() != "DRAFT"]
+            assert max(said)[1] not in titles, (lines, page.number)
+
+
+@pytest.mark.parametrize("name", ["Payment terms", "அச்சு"])
+def test_long_terms_break_over_pages_and_lose_no_word(name: str) -> None:
+    """A text of more than half a page never moves whole. Mutation: it starts a new page."""
+    details = _details()
+    details["payment"]["payment_terms"] = "\n".join(f"{name} {n}." for n in range(70))
+    doc = _pdf(_quote(*[_item() for _ in range(15)]), details)
+    text = "".join(page.get_text() for page in doc)
+    assert all(f" {n}." in text for n in range(70))
+    first = next(page for page in doc if " 0." in page.get_text())
+    assert "3,470.14" in first.get_text(), "the terms start under the totals"
+
+
+@pytest.mark.parametrize("look", LOOKS)
 def test_two_sections_keep_their_bands_apart(look: str) -> None:
     """Mutation: the band of Compact starts where the one over it ends."""
     page = _pdf(_quote(_note("One", "section"), _note("Two", "section"), _item()), _look(look))[0]
@@ -631,3 +657,15 @@ def test_the_number_is_on_each_page_and_in_the_name() -> None:
     assert quote_document.file_name(_quote(number="QTN/26-27/0142"), "Deal") == (
         "Quote QTN-26-27-0142 Deal version 2 DRAFT.pdf")
     assert quote_document.file_name(_quote(), "Deal") == "Quote Deal version 2 DRAFT.pdf"
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_a_long_number_keeps_each_fact_beside_its_label(look: str) -> None:
+    """The widest number takes two lines. Mutation: one text of labels beside one of values."""
+    page = _pdf(_quote(number="WWWWWWWWW-1000000"), _look(look))[0]
+    at = {w[4]: w[1] for w in page.get_text("words")}
+    words = [w for w in page.get_text("words") if w[4] == "2027"]
+    assert at["Date"] == pytest.approx(min(w[1] for w in words), abs=0.6)
+    assert at["Date"] > at["number"] + 15, "the number takes two lines"
+    assert "WWWWWWWWW-1000000" in "".join(w[4] for w in sorted(
+        (w for w in page.get_text("words") if w[0] > 440), key=lambda w: w[1]))

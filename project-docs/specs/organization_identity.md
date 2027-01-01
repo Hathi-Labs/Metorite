@@ -294,6 +294,7 @@ logo contains that logo and not the fallback caption.
 4. An unknown layout is 422 at the form, and the renderer refuses it too.
 5. The row holds `layout` only when it is not `standard`. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `layout` is 422.
 6. Limit: a second download of an old quote has the layout of today. Its lines, sums and number do not change.
+7. A title of the terms or of the bank stays on the page of its text (task 7537). A text of more than half a page still breaks.
 
 **Default that the owner can change.** The names and the sizes of the three layouts. The owner sees captures of all three before the flip.
 
@@ -309,6 +310,7 @@ logo contains that logo and not the fallback caption.
 7. Takers of one organization wait in turn for one lock. That lock is on no quote, so a save never waits for it and `updated_at` stays.
 8. The stored row holds `numbers` only when it is not the usual one. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `numbers` is 422.
 9. Limit: a first number that is too high cannot go back after a download used it.
+10. A number that is too wide for its place takes two lines, and each fact stays beside its label.
 
 **Defaults that the owner can change.** One number for each deal. No prefix, start at 1, four digits, and no new start in April.
 

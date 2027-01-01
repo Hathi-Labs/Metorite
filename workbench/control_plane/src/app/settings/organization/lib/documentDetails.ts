@@ -191,7 +191,7 @@ export const FIELDS: Record<Group, FieldText[]> = {
     {
       name: "start",
       label: "First number",
-      help: "For a new series, or to go on from your old quotes. A lower number than the last one changes nothing.",
+      help: "To go on from your old quotes, type the next number of them. The numbers never go back, also with a new start of the number.",
       code: true,
     },
   ],

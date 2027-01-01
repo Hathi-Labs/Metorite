@@ -1850,6 +1850,12 @@ class _QuoteCanvas(_RecordCanvas):
 
         return [(h, draws(n, rest if n else first)) for n, h in enumerate(heights)]
 
+    def whole(self, t: _Words) -> float:
+        """The height of *t* when :meth:`row` keeps it on one page, else 0."""
+        rest = self.bottom - self.top
+        high = sum(h for h, _ in self.pieces(t, rest, rest))
+        return high if high < rest / 2 else 0.0
+
     def row(self, *texts: _Words) -> None:
         """The *texts* side by side, from the cursor. A low row stays on one page."""
         self.ensure(max(t.lead for t in texts))
@@ -1971,10 +1977,16 @@ def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     wide = cv.inner - 200 * k  # The dates stand beside it, and the title ends 40 points further in.
     cv.row(cv.words(m, wide - 40, q["seller"]["name"], c["fg"], size=12, bold=True))
     cv.y = max(cv.y + 2, below)
-    labels, values = ("\n".join(f[key] for f in q["facts"]) for key in ("label", "value"))
+    # A long number of a quote takes two lines. Its label then gets an empty line under it,
+    # so the facts after it stay beside their own labels.
+    labels, values = [], []
+    for fact in q["facts"]:
+        lines = cv.wrap(fact["value"], 92 * k, size=8.5 * k)
+        labels += [fact["label"], *[""] * (len(lines) - 1)]
+        values += lines
     cv.row(cv.words(m, wide, q["seller"]["text"], c["fg"]),
-           cv.words(right - 180 * k, 84 * k, labels, c["muted"]),
-           cv.words(right - 92 * k, 92 * k, values, c["fg"], right=True))
+           cv.words(right - 180 * k, 84 * k, "\n".join(labels), c["muted"]),
+           cv.words(right - 92 * k, 92 * k, "\n".join(values), c["fg"], right=True))
     cv.skip(12)
     if not q["parties"]:
         return
@@ -2011,10 +2023,15 @@ def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         cv.skip(4)
     for block in q["blocks"]:
         cv.skip(10)
-        cv.ensure(48)
-        cv.row(cv.words(m, cv.inner, block["title"], c["fg"], size=9, bold=True))
+        title = cv.words(m, cv.inner, block["title"], c["fg"], size=9, bold=True)
+        text = cv.words(m, cv.inner, block["text"], c["fg"])
+        # ``row`` moves a text that is lower than half a page to the next page whole. So
+        # the title goes with it. A longer text breaks, and two of its lines stay here.
+        high = cv.whole(text)
+        cv.ensure(max(48.0, title.lead + 2 * cv.look.gap + high) if high else 48.0)
+        cv.row(title)
         cv.skip(2)
-        cv.row(cv.words(m, cv.inner, block["text"], c["fg"]))
+        cv.row(text)
 
 
 def _quote_to_pdf(layout: dict[str, Any]) -> bytes:
