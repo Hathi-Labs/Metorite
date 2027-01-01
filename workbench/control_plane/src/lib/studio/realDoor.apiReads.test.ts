@@ -21,13 +21,13 @@ const ACTIONS = [
 const TABLE = { invoices: { columns: ["invoice_id"], rows: [["1000"]] } };
 const GOOD = { result: TABLE, truncated: false, live_from: { server: "api:zoho_books", fetched_at: "2027-01-01T10:00:00+00:00" } };
 
-function doorOver(body: unknown, status = 200, connectionReads: boolean | undefined = true) {
+function doorOver(body: unknown, status = 200, connectionReads: boolean | null = true) {
   const calls: { url: string; body: string }[] = [];
   const spy = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(url), body: String(init?.body) });
     return new Response(JSON.stringify(body), { status });
   }) as unknown as typeof fetch;
-  return { door: createRealDoor({ packageId: PKG, actions: ACTIONS, connectionReads, fetchImpl: spy }), calls, spy };
+  return { door: createRealDoor({ packageId: PKG, actions: ACTIONS, connectionReads: connectionReads ?? undefined, fetchImpl: spy }), calls, spy };
 }
 const failOf = async (p: Promise<unknown>): Promise<DoorReadError> => {
   const got = await p.then(() => null, (e: unknown) => e);
@@ -53,7 +53,7 @@ describe("the reads of an API connection", () => {
   });
 
   it("sends nothing while the org reads no connection, or for an action that the app does not declare", async () => {
-    for (const on of [false, undefined]) {
+    for (const on of [false, null]) {
       const { door, calls } = doorOver(GOOD, 200, on);
       expect((await failOf(door.read({ action: INVOICES }))).message).toBe(NOT_OPEN_SENTENCE);
       expect(calls).toEqual([]);

@@ -16,6 +16,10 @@ and its words.
   goes red.
 * B5. ``studio_tools._skill_classes``: keep the source ``api``.
   ``test_a_skill_names_no_read_of_an_api`` goes red.
+* B6. ``studio_flags.api_reads_on``: drop ``api_connections_allowed``.
+  ``test_both_flags_open_the_read`` goes red.
+* B7. ``invoke._COMPANY_ONLY``: drop ``api:``.
+  ``test_a_connection_of_the_company_has_no_member_account`` goes red.
 """
 
 from __future__ import annotations
@@ -99,11 +103,11 @@ def test_the_read_is_never_a_write_of_a_set() -> None:
 
 
 @pytest.mark.parametrize(("reads", "apis", "on"), [
-    ("", "", False), (ORG, "", False), ("", "*", False), (ORG, ORG, True), ("*", "*", True),
-    ("other", "*", False)])
+    ("", "", False), ("own", "", False), ("", "*", False), ("own", "own", True),
+    ("*", "*", True), ("other", "*", False)])
 def test_both_flags_open_the_read(monkeypatch, reads: str, apis: str, on: bool) -> None:
-    monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", reads)
-    monkeypatch.setattr(get_settings(), "api_connections_orgs", apis)
+    monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", reads.replace("own", ORG))
+    monkeypatch.setattr(get_settings(), "api_connections_orgs", apis.replace("own", ORG))
     assert api_reads_on(ORG) is on and api_reads_on(None) is False
     assert REF is not None and invoke._api_open(REF, ORG) is on
 
@@ -136,6 +140,8 @@ def test_refusal_for_opens_a_direct_read_only() -> None:
     assert invoke.refusal_for(REF, "A", True) == closed
     for cls in ("B", "C"):
         assert invoke.refusal_for(REF, cls, True, connection=True) == closed
+        # With no mark the id can name a tool of a workflow, and that keeps the answer of main.
+        assert invoke.refusal_for(REF, cls, True) == invoke.APPROVAL_REQUIRED
     assert invoke.refusal_for(REF, None, True) == invoke.NOT_IN_CATALOG
 
 
@@ -144,6 +150,15 @@ def test_a_skill_names_no_read_of_an_api() -> None:
             {"id": "integration:mail.send", "class": "B", "source": "integration"}]
     assert set(studio_tools._skill_classes(rows)) == {"integration:mail.send"}
     assert set(studio_tools._app_classes(rows)) == {USES, "integration:mail.send"}
+
+
+@pytest.mark.parametrize("kind", [dict, frozenset])
+def test_a_connection_of_the_company_has_no_member_account(kind: Any) -> None:
+    """A member row of ``api:`` meets no need, so ``as: member`` stays unmet."""
+    names = ("api:zoho_books", "mcp:hub", "google")
+    rows = dict.fromkeys(names, "x") if kind is dict else frozenset(names)
+    met = invoke._no_mcp_member(SimpleNamespace(org=rows, member=rows))
+    assert set(met.member) == {"google"} and met.org == rows
 
 
 # ── The pin ────────────────────────────────────────────────────────────────
