@@ -8008,8 +8008,12 @@ and one thing that cannot be written until a second person exists.
 > With the flag on, the agent edge gives the update files to everyone, and each
 > Foreman learns of a new version. A machine takes one only with a signature of
 > a pinned key. To build it is AGENT-SAFE. **To set the flag on a box is an owner
-> flip.** It waits for the two keys of APP-5 and for one update that worked on a
-> test machine. On the GCP box, the render writes the env file of the edge again
+> flip.** The grant `enforcement-flip` does not cover it. The flip waits for the
+> two keys of APP-5, for APP-5a to APP-5d, and for a signed update that worked on
+> a test PC against an edge on 127.0.0.1. The routes answer 404 until the flip,
+> so no update can work on production before it. `specs/metorite_forge.md` §22.5
+> holds the four stages of the first test. No plan-guard rule names this flag, so
+> this text is the only fence. On the GCP box, the render writes the env file of the edge again
 > at each deploy. So the flip there needs a pull request that adds both names to
 > `deploy/gcp/env/agent_edge.env.template` and to `EDGE_ALLOWED`. The unit of the
 > edge must also be able to read the folder. The files are public with no limit,
