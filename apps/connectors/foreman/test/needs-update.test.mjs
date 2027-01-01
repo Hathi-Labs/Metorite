@@ -61,6 +61,10 @@ test('a usage limit wins, and a version with 429 is no limit', () => {
     assert.equal(line(text).limit, text);
     assert.equal(claude.tooOld(text), null);
   }
+  const between = FOUR.replace('needs an update.', 'needs an update. Usage limit reached.');
+  assert.deepEqual([line(between).limit, line(between).tooOld], [between, undefined], 'a limit between the two parts of a text');
+  const twice = `${ONE}. ${ONE}`.replaceAll('2.1.326', '2.1.429');
+  assert.deepEqual([line(twice).limit, line(twice).tooOld.needs], [undefined, '2.1.429']);
   const ev = line(ONE.replace('2.1.326', '2.1.429'));
   assert.deepEqual([ev.limit, ev.tooOld.needs], [undefined, '2.1.429']);
   assert.equal(line(ONE.replace('2.1.300', '2.1.429')).limit, undefined, 'also with no mark');
@@ -89,7 +93,7 @@ test('the mark goes at the version that the CLI needs, or higher, and not before
 
 test('a mark with no version goes at any other version, and not when the version does not read', () => {
   const jobs = [failed(-60, NOT_KNOWN)];
-  assert.deepEqual(['2.1.300', null, '2.1.301', '2.1.299'].map((v) => says(jobs, v)), ['unknown', 'unknown', null, null]);
+  assert.deepEqual(['2.1.300', null, 'Update available', '2.1.301', '2.1.299'].map((v) => says(jobs, v)), ['unknown', 'unknown', 'unknown', null, null]);
 });
 
 test('a later good job of that CLI ends the mark, and no other job does', () => {
@@ -100,6 +104,12 @@ test('a later good job of that CLI ends the mark, and no other job does', () => 
   assert.equal(says([failed(-60), good(-30), failed(-10, { needs: '2.1.330', from: '2.1.300' })]), '2.1.330', 'the newest failure decides');
   assert.equal(says([failed(-60, KNOWN, { status: 'done', turnStartedAt: iso(-20) })]), null, 'a good next turn of the same job');
   assert.equal(says([failed(-60, KNOWN, { status: 'running', turnStartedAt: iso(-20) })]), '2.1.326', 'a next turn that still runs');
+  // A good turn counts also when a later turn of its job runs, fails or stops.
+  for (const status of ['starting', 'running', 'failed', 'stopped']) {
+    assert.equal(says([failed(-60), good(-10, { status, goodAt: iso(-30) })]), null, status);
+    assert.equal(says([failed(-60, KNOWN, { status, turnStartedAt: iso(-10), goodAt: iso(-30) })]), null, `the same job, ${status}`);
+    assert.equal(says([failed(-20), good(-10, { status, goodAt: iso(-30) })]), '2.1.326', `a good turn before the failure, ${status}`);
+  }
 });
 
 test('a record that a person changed gives no bad value', () => {
@@ -121,7 +131,7 @@ const world = (name, body) => test(name, { timeout: 120000 }, async () => {
   const m = await import('../src/forge.mjs');
   const jobs = await import('../src/jobs.mjs');
   const w = {
-    f, m,
+    f, m, jobs,
     make: (o = {}) => m.newForeman({ machine: 'a'.repeat(32), folders: [{ label: 'work', projectId: PROJECT, path: f.work }], agents: cli(), accounts: null, ...o }),
     /** One order, and the wait for the end of its job. */
     async job(said, a = w.make()) {
@@ -158,6 +168,19 @@ world('the next report holds the value, the result stays failed, and a later goo
   assert.deepEqual((await w.report()).agents, [{ ...cli()[0], takes_tasks: true }], 'no key at all');
 });
 
+world('a mark that went does not come back when the good job gets one more turn', async (w) => {
+  await w.job({ result: ONE });
+  process.env.FAKE_FORGE_MODE = 'quick';
+  await w.job({});
+  assert.ok(!('needs_update' in (await w.report()).agents[0]));
+  process.env.FAKE_FORGE_MODE = 'old';
+  process.env.FAKE_OLD = JSON.stringify({ stderr: 'it broke' });
+  const job = w.jobs.listJobs({ all: true }).find((j) => j.status === 'done');
+  w.jobs.tellJob(job.id, 'go on');
+  await until(() => w.jobs.loadJob(job.id).status === 'failed', 30000);
+  assert.ok(!('needs_update' in (await w.report()).agents[0]));
+});
+
 world('each text on stderr counts, also with many later lines, and the words of the agent do not', async (w) => {
   for (const [text, , value] of TEXTS) {
     await w.job({ stderr: `start\n${text}\n${'a later line\n'.repeat(400)}` });
@@ -166,6 +189,10 @@ world('each text on stderr counts, also with many later lines, and the words of 
   }
   await w.job({ agent: ONE, stderr: 'it broke\n' });
   assert.ok(!('needs_update' in (await w.report()).agents[0]));
+  await w.job({ stderr: `HTTP 429 Too Many Requests\n${'a later line\n'.repeat(400)}${ONE}\n` });
+  assert.ok(!('needs_update' in (await w.report()).agents[0]), 'also a limit that stands far before the text');
+  await w.job({ stderr: `${'a long line of no use\n'.repeat(4000)}${ONE}\n` });
+  assert.equal((await w.report()).agents[0].needs_update, '2.1.326', 'the end of a stderr over 64 KB');
   await w.job({ limit: true, stderr: ONE });
   const body = await w.report();
   assert.ok(!('needs_update' in body.agents[0]), 'a usage limit wins');
@@ -205,13 +232,16 @@ world('a server that refuses the key gets the same report with no key, so a stop
   assert.equal(calls, 3);
 });
 
-watchWorld('a background session that failed for this cause gives the mark', { extraEnv: { FOREMAN_BG_POLL_MS: '100', FOREMAN_BG_SILENT_MS: '8000' } }, async (f) => {
-  assert.equal(f.run(['config', 'remoteControl', 'on'], { env: PERSON }).code, 0);
-  fs.writeFileSync(path.join(f.root, 'bg.json'), JSON.stringify({ state: 'failed', result: ONE }));
-  f.add(run());
-  once(f);
-  await until(() => asks(f).every((j) => j.status === 'failed'), 60000);
-  const record = JSON.parse(fs.readFileSync(path.join(f.home, 'jobs', asks(f)[0].id, 'job.json'), 'utf8'));
-  assert.deepEqual({ ...record.tooOld, at: undefined }, { ...KNOWN, at: undefined });
-  assert.ok(!filesWith(path.join(f.home, 'watch'), 'does not support').length);
-});
+const BG = { extraEnv: { FOREMAN_BG_POLL_MS: '100', FOREMAN_BG_SILENT_MS: '8000' } };
+for (const [how, set] of Object.entries({ 'session that failed': { state: 'failed', result: ONE }, 'start that failed': { startError: `${ONE}\nbye` } })) {
+  watchWorld(`a background ${how} for this cause gives the mark`, BG, async (f) => {
+    assert.equal(f.run(['config', 'remoteControl', 'on'], { env: PERSON }).code, 0);
+    fs.writeFileSync(path.join(f.root, 'bg.json'), JSON.stringify(set));
+    f.add(run());
+    once(f);
+    await until(() => asks(f).some((j) => j.status === 'failed'), 60000);
+    const record = JSON.parse(fs.readFileSync(path.join(f.home, 'jobs', asks(f)[0].id, 'job.json'), 'utf8'));
+    assert.deepEqual({ ...record.tooOld, at: undefined }, { ...KNOWN, at: undefined });
+    assert.ok(!filesWith(path.join(f.home, 'watch'), 'does not support').length);
+  });
+}

@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { getAdapter } from './adapters.mjs';
 import { readJson, writeJson, writeFileAtomic, testNumber } from './store.mjs';
 import { MODE_ERROR, scrubEnv } from './safety.mjs';
+import { endNote } from './needsupdate.mjs';
 import { endTree } from './tree.mjs';
 import { bgIdOf, bgState, isClosed, modesOf, noteStop } from './bg.mjs';
 
@@ -86,7 +87,7 @@ function finish(status, error, text = '', waited = false, said = '') {
   if (error) emit(`\n[error] ${error}\n`);
   let old = null;
   try { old = said ? getAdapter(spec.agent).tooOld?.(said) : null; } catch { /* no mark */ }
-  update({ status, endedAt: new Date().toISOString(), ...(old ? { tooOld: { ...old, at: new Date().toISOString() } } : {}), ...(sessionId ? { sessionId } : {}), ...(waited ? { waited } : {}) });
+  update({ status, endedAt: new Date().toISOString(), ...endNote(status, old, readJson(path.join(dir, 'job.json'), null)), ...(sessionId ? { sessionId } : {}), ...(waited ? { waited } : {}) });
   process.exit(0);
 }
 

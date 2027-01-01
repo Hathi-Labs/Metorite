@@ -2358,7 +2358,9 @@ refused start. The result of the job stays `failed`.
   vendor changes a text, the job reads `failed` as today.
 
 **The wire.** A row of `agents` may hold `needs_update`: `N.N.N` or `unknown`. Each
-number has at most 6 digits. Foreman sends the key only when it has a value. An old
+number has at most 6 digits. Foreman sends the key only when it has a value.
+
+**An old server.** An old
 server answers 422 to it, so production serves the commit of CLI-4a before CLI-4b merges.
 When a server still refuses the report, Foreman sends the same report again with no such key.
 It then leaves the key out for one hour. So a start and a stop still arrive.
@@ -2370,13 +2372,16 @@ decides.
 - The mark goes when the installed version is not below Y.
 - With `unknown`, it goes when the installed version is another one.
 - A version that does not read is no change.
-- It also goes when a later job of that CLI ends `done`.
+- It also goes when a later turn of that CLI ends `done`. The record of that job keeps the
+  time, so the mark does not come back when the job gets one more turn.
 
 **The words.** "Claude Code 2.1.300. Needs an update: 2.1.326 or newer." With `unknown`:
 "Claude Code 2.1.300. Needs an update."
 
 **Known limit.** A background session (§11.9) keeps its error in a file of the vendor.
 Foreman tests its text only when that session reads `failed`. We did not see that case.
+That file can hold the last answer of the agent. So an answer that quotes one of the four
+texts can give a false mark. It goes at the next good job.
 Claude Code has one more text, for the setting `requiredMinimumVersion` of an organization.
 Foreman does not test it.
 

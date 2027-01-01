@@ -27,7 +27,7 @@ const TEXTS = [
   { at: /Claude Code (?<from>\S{1,40}) does not support this model; version (?<needs>\S{1,40}) or newer is required/i },
   { at: /Claude Code (?<from>\S{1,40}) is older than the minimum version required by your organization['’]s policy/i, open: true },
   { at: /Claude Code (?<needs>\S{1,40}) or later is required for your organization/i },
-  { at: /your version of Claude Code \((?<from>[^\s)]{1,40})\) needs an update(?:.{0,200}?\((?<needs>[^\s)]{1,40}) or higher\) is required to continue)?/i, open: true },
+  { at: /your version of Claude Code \((?<from>[^\s)]{1,40})\) needs an update(?:(?<gap>.{0,200}?)\((?<needs>[^\s)]{1,40}) or higher\) is required to continue)?/i, open: true },
 ];
 
 /** The three numbers of a version, or null. A mark such as `-beta.1` does not count. @param {unknown} v @returns {number[]|null} */
@@ -57,7 +57,8 @@ export function readTooOld(input) {
     const m = at.exec(rest);
     if (!m) continue;
     seen = true;
-    rest = `${rest.slice(0, m.index)} ${rest.slice(m.index + m[0].length)}`;
+    // Each copy of the text goes out. What stands between its two parts is no part of it, so it stays.
+    rest = rest.replace(new RegExp(at, 'gi'), (...a) => ` ${a.at(-1).gap ?? ''} `);
     const { from, needs } = /** @type {Record<string,string|undefined>} */ (m.groups);
     const old = numbers(from);
     const wanted = numbers(needs);
@@ -72,10 +73,24 @@ export function readTooOld(input) {
 }
 
 /**
+ * What the record of a job keeps when a turn ends: `tooOld` of a turn that failed for this cause,
+ * and `goodAt`, the start of the last turn that ended `done`. Both stay over the next turns of the
+ * job, so a mark that went does not come back.
+ * @param {string} status @param {TooOld|null|undefined} old @param {any} job the record now
+ */
+export function endNote(status, old, job) {
+  if (status === 'done') return { goodAt: job?.turnStartedAt || job?.startedAt };
+  return old ? { tooOld: { ...old, at: new Date().toISOString() } } : {};
+}
+
+/** The starts of the good turns that a record knows. A record of an older Foreman has no `goodAt`. @param {any} j */
+const goodStarts = (j) => [j.goodAt, ...(j.status === 'done' ? [j.turnStartedAt || j.startedAt] : [])].map((t) => Date.parse(t));
+
+/**
  * The mark of one CLI for the report, or null. The newest job that failed for this cause
  * decides. The mark goes when a later job of that CLI ends `done`, and when the installed
  * version is high enough. With `unknown`, it goes at any other version. A version that did
- * not read is no change.
+ * not read, or that holds no number, is no change.
  * @param {string} agent @param {string|null} version the installed version, as the report says it
  * @param {any[]} jobs every job of this machine @param {number} now @returns {string|null}
  */
@@ -87,9 +102,9 @@ export function needsUpdate(agent, version, jobs, now) {
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
   if (!last) return null;
   const at = Date.parse(last.at);
-  if (mine.some((j) => j.status === 'done' && Date.parse(j.turnStartedAt || j.startedAt) > at)) return null;
-  if (version === null) return last.needs;
-  if (last.needs === 'unknown') return version === last.from ? last.needs : null;
+  if (mine.some((j) => goodStarts(j).some((t) => t > at))) return null;
   const have = numbers(version);
-  return have && !below(have, /** @type {number[]} */ (numbers(last.needs))) ? null : last.needs;
+  if (!have) return last.needs;
+  if (last.needs === 'unknown') return version === last.from ? last.needs : null;
+  return !below(have, /** @type {number[]} */ (numbers(last.needs))) ? null : last.needs;
 }

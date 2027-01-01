@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
+import { endNote } from './needsupdate.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
 import { endTree, makeStopper } from './tree.mjs';
 
@@ -161,13 +162,12 @@ function finish(code, spawnError) {
     error = error || (errTail.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The agent ended with exit code ${code}.`;
   }
   // The CLI is too old (§20.8): its own error says so, and never the text of the agent. A usage limit wins.
-  // The note stays over the next turn of this job, so only a good end or another version ends the mark.
-  const old = status === 'failed' && !spawnError && !wrongMode && !res.limit ? res.tooOld || tooOldIn(errKept) || tooOldIn(errTail) : null;
+  const old = status === 'failed' && !spawnError && !wrongMode && !res.limit ? res.tooOld || tooOldIn(errKept.length >= 64 * 1024 ? `${errKept}\n${errTail}` : errKept) : null;
   // Each part has its own retry. A failed result.json does not stop job.json.
   if (current()) {
     retry(() => { hook('result'); writeJson(resultFile, { status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, limitReset: res.limitReset, question: res.question }); });
   }
-  retry(() => { hook('job'); update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId, ...(old ? { tooOld: { ...old, at: new Date().toISOString() } } : {}) }); });
+  retry(() => { hook('job'); update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId, ...endNote(status, old, readJson(jobFile, null)) }); });
   process.exit(0);
 }
 
