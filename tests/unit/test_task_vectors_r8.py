@@ -41,6 +41,10 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_tasks_with_no_payer_never_starve_the_reconcile`` goes red.
 * M8. ``task_vectors.nearest_sql``: drop the ``triage`` line.
   ``test_r8_a_triage_task_matches_only_when_asked`` goes red.
+* M9. ``task_vectors.run_job``: count a 402 as a failure.
+  ``test_r8_refusals_for_credits_never_park_a_task`` goes red.
+* M10. ``task_vectors.run_job``: drop the ``cooling`` check.
+  ``test_r8_one_refusal_answers_for_the_whole_batch`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -93,6 +97,9 @@ def word_vector(words: str) -> list[float]:
     for word in words.lower().split():
         vec[int(hashlib.md5(word.encode()).hexdigest(), 16) % (DIMS - 1)] += 1.0
     return vec
+
+
+_REAL_EMBED = task_vectors.embed_door.embed
 
 
 class Door:
@@ -497,6 +504,153 @@ def test_r8_the_reconcile_catches_a_task_that_no_hook_saw(w: Any) -> None:
     assert len(_jobs(p, p.org_a)) == 1
     _drain(p, p.org_a)
     assert _rows(p)[tid][2] == _md5("Seeded with no job\n")
+
+
+@pytest.fixture
+def no_pause() -> Any:
+    """The end of the 15 minutes after a refusal: the table is empty again."""
+    from acb_llm import decide_policy
+
+    table = decide_policy.ISOLATED_UNTIL[decide_policy.EMBED_JOBS_AREA]
+    table.clear()
+    yield table.clear
+    table.clear()
+
+
+def _console(monkeypatch: Any) -> SimpleNamespace:
+    """The REAL embed door over a fake Router, so the status takes its real way."""
+    from acb_auth import console_resolve
+
+    fake = SimpleNamespace(status=402, calls=0)
+
+    async def answer(payload: dict[str, Any], **_: Any) -> tuple[int, dict[str, Any]]:
+        fake.calls += 1
+        if fake.status != 200:
+            return fake.status, {"detail": "refused"}
+        return 200, {"data": [{"index": i, "embedding": word_vector(t)}
+                              for i, t in enumerate(payload["input"])]}
+
+    monkeypatch.setattr(console_resolve, "embeddings_on_console", answer)
+    monkeypatch.setattr(task_vectors.embed_door, "embed", _REAL_EMBED)
+    return fake
+
+
+def test_r8_refusals_for_credits_never_park_a_task(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """Task 7289: 5 refusals, then a top-up. The daily pass makes the vector."""
+    p = w.p
+    fake = _console(monkeypatch)
+    tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    for _day in range(4):
+        no_pause()
+        _prune(p, p.org_a)
+        _drain(p, p.org_a)
+    assert fake.calls == 5, "one call for each daily pass"
+    assert tid not in _rows(p)
+    no_pause()
+    fake.status = 200
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    row = _rows(p)[tid]
+    assert row[3] == _vec_text(word_vector("Pump leaks\n")) and row[5] == 0
+
+
+def test_r8_one_refusal_answers_for_the_whole_batch(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """The daily pass can enqueue 500 tasks. An org with no credits sends one
+    call, and each task gets its vector after the top-up."""
+    p = w.p
+    fake = _console(monkeypatch)
+    tids = {_create(w, w.a, w.team_a, f"Pump {n} leaks", type_id=w.bug_a) for n in range(6)}
+    _drain(p, p.org_a)
+    assert fake.calls == 1 and not tids & set(_rows(p))
+    no_pause()
+    fake.status = 200
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    rows = _rows(p)
+    assert fake.calls == 7 and all(rows[t][3] and rows[t][5] == 0 for t in tids)
+
+
+def test_r8_tasks_that_wait_for_credits_keep_no_other_work_out(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """The limit of the daily pass is full of tasks that wait for credits. The
+    close of a task and the clear of an outdated vector still go first."""
+    p = w.p
+    fake = _console(monkeypatch)
+    fake.status = 200
+    tids = sorted(_create(w, w.a, w.team_a, f"Fan {n} stops", type_id=w.bug_a) for n in range(6))
+    _drain(p, p.org_a)
+    # The ids are random. The two tasks take the middle ids, so an order by the
+    # id alone, up or down, never puts them first.
+    shut, edited = tids[2:4]
+    waiting = tids[:2] + tids[4:]
+    fake.status = 402
+    with p.admin_engine.begin() as c:
+        gone = c.execute(
+            text("DELETE FROM pm_task_vectors WHERE task_id::text = ANY(:t)"), {"t": waiting})
+        assert gone.rowcount == 4
+    # Two edits that no hook saw, as a bulk edit or an import makes them.
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"),
+                  {"t": shut})
+        c.execute(text("UPDATE pm_tasks SET title = 'Valve sticks' WHERE id = CAST(:t AS uuid)"),
+                  {"t": edited})
+    monkeypatch.setattr(task_vectors, "RECONCILE_LIMIT", 2)
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    rows = _rows(p)
+    assert rows[shut][4] is not None and rows[edited][3] is None
+
+
+def test_r8_three_other_refusals_still_park_the_task(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    p = w.p
+    fake = _console(monkeypatch)
+    fake.status = 503
+    tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    for _day in range(4):
+        _prune(p, p.org_a)
+        _drain(p, p.org_a)
+    assert fake.calls == 3 and _rows(p)[tid][5] == 3
+
+
+def test_r8_a_refusal_for_credits_clears_only_an_outdated_vector(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """The search must not serve the old words of an edited task. A task with
+    the same text keeps its vector."""
+    p = w.p
+    fake = _console(monkeypatch)
+    fake.status = 200
+    tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    other = _create(w, w.a, w.team_a, "Belt slips", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    before = _rows(p)
+    fake.status = 402
+    assert _call(p, w.a, "PATCH", f"/projects/tasks/{tid}",
+                 {"title": "Valve sticks"}).status_code == 200
+    _drain(p, p.org_a)
+    row = _rows(p)[tid]
+    assert row[3] is None and row[5] == 0 and row[2] == before[tid][2]
+    # The statement itself keeps the vector of a task with the same text.
+    with p.admin_engine.begin() as c:
+        done = c.execute(text(task_vectors._OUTDATED_SQL), {
+            "task_id": other, "o": p.org_a, "md5": before[other][2]})
+        assert done.rowcount == 0
+    assert _rows(p)[other] == before[other]
+    no_pause()
+    fake.status = 200
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    assert _rows(p)[tid][2] == _md5("Valve sticks\n")
 
 
 # ── 5. The flag off ──────────────────────────────────────────────────────────

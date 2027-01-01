@@ -18,6 +18,15 @@ email, My Day or CRM call never pauses them. So the typed choices of a skill
 (area ``projects.``) read and write only their own table. Only a 402 starts
 the cool-down of an isolated area.
 
+``jobs.`` (:data:`JOBS_AREA`, task 7289) is the second. The weekly CRM digest
+and the chat summary read and start it: a 402 pauses these two jobs of the
+organization, and no feature of a person waits for it. A 403 of an email call
+never stops them.
+
+``jobs.embed.`` (:data:`EMBED_JOBS_AREA`) is the third, for the task vector.
+An embed reserves no credits and costs none, so an organization with a low
+balance can still get a vector when the digest gets a 402.
+
 The clock is a parameter. A caller that tests a window passes ``at``.
 """
 from __future__ import annotations
@@ -27,8 +36,10 @@ import time
 __all__ = [
     "COOLDOWN_STATUSES",
     "COOLDOWN_UNTIL",
+    "EMBED_JOBS_AREA",
     "ISOLATED_AREAS",
     "ISOLATED_UNTIL",
+    "JOBS_AREA",
     "ONLY_402",
     "REFUSAL_COOLDOWN_S",
     "cooling",
@@ -53,8 +64,15 @@ ONLY_402 = frozenset({402})
 #: email, My Day and CRM features (they share it, as before DEC-1).
 COOLDOWN_UNTIL: dict[str, float] = {}
 
+#: The area of the background jobs that wait for a top-up (task 7289). No
+#: feature name starts with it.
+JOBS_AREA = "jobs."
+
+#: The area of the job that makes the task vectors (task 7289).
+EMBED_JOBS_AREA = "jobs.embed."
+
 #: The areas (feature prefixes) that keep a table of their own.
-ISOLATED_AREAS: tuple[str, ...] = ("projects.",)
+ISOLATED_AREAS: tuple[str, ...] = ("projects.", JOBS_AREA, EMBED_JOBS_AREA)
 
 #: Area → organization id → the monotonic time at which its cool-down ends.
 ISOLATED_UNTIL: dict[str, dict[str, float]] = {a: {} for a in ISOLATED_AREAS}
