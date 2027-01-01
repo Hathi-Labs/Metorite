@@ -374,6 +374,12 @@ def _yes(v: Any, got: Any) -> Any:
     return _run(v, got.run)
 
 
+def _logged(v: Any, marker: str) -> list[tuple[str, str]]:
+    """The kind and the id of each item whose change log row holds *marker*."""
+    return [(r.entity, str(r.entity_id)) for r in base._all(
+        v, "SELECT entity, entity_id FROM pm_change_log x WHERE x::text LIKE :m", m=f"%{marker}%")]
+
+
 def _said(v: Any, got: Any) -> str:
     return _one(v, "SELECT description FROM pm_tasks WHERE id = :t",
                 t=got.card.subject_id).description.split("\n\n", 1)[1]
@@ -771,11 +777,14 @@ class TestTheValuesOfTheRecordOnARealDatabase:
         [run] = _runs_of(v, wid)
         [made] = _decisions_of(v, run.id)
         carded = self._holds(v, marker)
-        assert carded == {**before, "pm_tasks": 1}
+        # The card is a task, so the change log keeps the same card (D288), and no more.
+        assert carded == {**before, "pm_tasks": 1, "pm_change_log": 1}
+        assert _logged(v, marker) == [("task", str(made.subject_id))]
         got = SimpleNamespace(card=made, run=run.id)
         assert _yes(v, got).status == "succeeded"
         after = self._holds(v, marker)
-        assert after.pop("pm_tasks") == 1 and set(after) == set(before), after
+        assert after.pop("pm_tasks") == 1 and after.pop("pm_change_log") == 1, after
+        assert set(after) == set(before), after
         said = "".join(capfd.readouterr()) + caplog.text
         assert marker not in said
         assert marker not in json.dumps([payload for _t, payload in v.events], default=str)

@@ -707,11 +707,13 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         _fire(k, k.intake[k.org_a], "request", rec)
         [run] = _runs_of(k, wid)
         [made] = _decisions_of(k, run.id)
+        # The card is a task, so the change log keeps the same card (D288), and no more.
+        assert vals._logged(k, marker) == [("task", str(made.subject_id))]
         assert marker not in made.question and marker not in json.dumps(made.payload, default=str)
-        assert holds(self, k, marker) == {**names, "pm_tasks": 1}
+        assert holds(self, k, marker) == {**names, "pm_tasks": 1, "pm_change_log": 1}
         assert holds(self, k, rid) == ids
         assert _yes(k, SimpleNamespace(card=made, run=run.id)).status == "succeeded"
-        assert holds(self, k, marker) == {**names, "pm_tasks": 1}
+        assert holds(self, k, marker) == {**names, "pm_tasks": 1, "pm_change_log": 1}
         after = holds(self, k, rid)
         assert set(after) == set(ids) and all(t.startswith(("crm_", "studio_")) for t in after), after
         said = "".join(capfd.readouterr()) + caplog.text + json.dumps(
