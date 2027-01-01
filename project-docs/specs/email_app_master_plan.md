@@ -3925,21 +3925,27 @@ uv run pytest -q -rs tests/unit/test_email_reply_draft_no_session_r8.py \
 - **`_draft_reply_context`.** Block 1 proves the `send` level, and it reads the mail, the thread and the provider through `_build_reply_context(..., phased=)`. The body fetch and the embed then run with no session. A short block stores the body and a rotated token. Block 2 reads what needs the whole body: the memories, the sent examples, the calendar, and the voice with its knowledge.
 - **The files.** `load_draft_files(None, ...)` lists them in a short session of its own, and each read already closed its session before the provider call (slice 1).
 - **The model.** `_agent_draft_reply` runs with no session of its caller.
-- **The token.** Before, a failed model made the route commit by hand, or the rotated token went away with the rollback (task 3541). Now the token is stored before the model starts. A refused mail (task 6066) and a failed read of the voice also keep it. Before, both lost it.
-- **The limits.** The body fetch keeps `BODY_FETCH_TIMEOUT_S` (8 seconds). The embed now ends at `SIDE_STEP_BOUND_S` (5 seconds), as in the composer. Past it, the draft goes on with no sent examples.
+- **The token.** Before, a failed model made the route commit by hand, or the rotated token went away with the rollback (task 3541). Now the token is stored before the model starts. A refused mail (task 6066) and a failed read of the voice also keep it. Before, these two lost it, and so did a body read that raised and a model error that was not an `HTTPException`.
+- **The limits.** `BODY_FETCH_TIMEOUT_S` (8 seconds) now covers the sign-in and the body read together. Before, it covered the read only, so a slow sign-in can now give the preview. A limit that ends a token refresh in flight can lose the new token. The embed now ends at `SIDE_STEP_BOUND_S` (5 seconds), as in the composer. Past it, the draft goes on with no sent examples.
+
+**Between the blocks.** The `send` level is proved once, in block 1, as before. A right that goes away later stops the next file read and the save, and the text still goes back. A mail that is deleted after block 1 still gives a text. A lost database or a full pool in block 1 or block 2 fails the request, and a token that was stored stays. Each block can wait 10 seconds for a connection, and the chat tool stops at 60 seconds.
 
 **Slice 4c-3 accepts when.** The tests are in `tests/unit/test_email_draft_reply_no_session_r8.py`.
 
 1. R8: the sign-in, the body read, the embed, the file read, the model and the save see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
 2. R8: the fetched body reaches the model and the row, and the next draft fetches nothing.
 3. R8: a rotated token is stored when the model fails, when the body read fails or is too slow, when the read of the voice fails, and when the mail is refused. A failed model keeps its status and its words.
-4. R8: a store of the body that fails changes no answer, and the model still gets the fetched body.
-5. R8: a refused mail gives its status and its words, and the model does not run.
-6. R8: the memories and the knowledge of the member are read with the fetched body, and not with the preview.
-7. R8: a mail of another member or of another organization gives 404 with no sign-in. A reader of a shared mailbox gets 404 too, and the `send` level gets a draft.
+4. R8: a store that fails does not stop the draft, and the model still gets the fetched body. A token that rotated in that fetch is then lost, and the log names the class only.
+5. R8: a refused mail gives its status and its words, and the model does not run. A sign-in that is too slow gives the draft of the preview, with no error.
+6. R8: the embed, the memories and the knowledge of the member are read with the fetched body, and not with the preview.
+7. R8: a mail of another member or of another organization gives 404 with no sign-in. A reader of a shared mailbox gets 404 too, and the `send` level gets the text of a draft, when the text of the mail is stored.
 8. A declined draft names its files and saves nothing.
 
-**Slice 4c-3 does not do this.** The loader of a missing body asks for the `manage` level of a shared mailbox. So a member with the `send` level gets 404 for a mail whose text is not stored yet, as before. The composer does the same. Shared mailboxes are off (`EMAIL_SHARED_MAILBOX`). A process that stops between the sign-in and the store loses a rotated token, as before.
+**Slice 4c-3 does not do this.** The loader of a missing body asks for the `manage` level of a shared mailbox. So a member with the `send` level gets 404 for a mail whose text is not stored yet, as before. The composer does the same. With the `send` level, a save also answers `created: false`, and a file that is not in the cache is not read. Shared mailboxes are off (`EMAIL_SHARED_MAILBOX`).
+
+The store of the token is a new session, with one try, as in each other slice. With a full pool or a lost database it fails, and the rotated token is lost. The files and the save then sign in with the old token, so a file can read as not read, and `created` can be false. The composer and the rules job do the same. A process that stops, or a request that is cancelled, between the sign-in and the store loses a rotated token too. The embed runs inside that gap, for 5 seconds at most.
+
+When the list of files gets no connection, the draft goes on with no files, and no notice says so. The composer does the same.
 
 **Verify with** (slice 4c-3, on a scratch database).
 
@@ -3951,7 +3957,14 @@ uv run pytest -q -rs tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_email_ai_context.py tests/unit/test_email_draft_files.py \
   tests/unit/test_email_llm_cap.py tests/unit/test_email_no_tier_choice.py \
   tests/unit/test_team_chats_reply_memory.py tests/unit/test_email_compose_latency.py \
-  tests/unit/test_email_imap_checked_read.py tests/unit/test_email_owner_scope_fence.py
+  tests/unit/test_email_imap_checked_read.py tests/unit/test_email_owner_scope_fence.py \
+  tests/unit/test_email_draft_context.py tests/unit/test_email_reply_draft_upsert.py \
+  tests/unit/test_email_reply_draft_upsert_r8.py tests/unit/test_email_drafts_keep_html.py \
+  tests/unit/test_email_draft_kind_r8.py tests/unit/test_email_chat_reply.py \
+  tests/unit/test_email_card_no_session_r8.py tests/unit/test_email_rulepath_draft_parity.py \
+  tests/unit/test_db_engine_seam.py
+uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
+  tests/unit/test_email_draft_reply_created.py
 ```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.

@@ -66,6 +66,7 @@ class _Box(_Cards):
     def __init__(self, w: Any) -> None:  # noqa: F811
         super().__init__(w)
         self.mail_body: Any = FULL
+        self.slow_sign_in = 0.0
 
     async def get_message_body(self, _pmid: str) -> Any:
         self._step("read")
@@ -74,6 +75,10 @@ class _Box(_Cards):
         if self.mail_body is None:
             await asyncio.sleep(60)
         return SimpleNamespace(body_text=self.mail_body, body_html="")
+
+    async def authenticate(self) -> bool:
+        await asyncio.sleep(self.slow_sign_in)
+        return await super().authenticate()
 
     async def get_attachment(self, _mail: str, pid: str) -> bytes:
         self._step(f"file {pid}")
@@ -84,11 +89,12 @@ class _Box(_Cards):
 def ask(card):  # noqa: F811 — the fixture of slice 4c-1
     """A mail whose text the sync did not store, with one text file."""
     w = card  # noqa: F811
-    w.sender, w.model, w.seen = _Box(w), SAYS, []
+    w.sender, w.model, w.seen, w.embedded = _Box(w), SAYS, [], []
     h.seed(w.p, "UPDATE email_messages SET body_text = '', snippet = 'Hello. Can you' "
            "WHERE id = CAST(:m AS uuid) RETURNING id", m=w.mid)
 
-    async def _embed(_text: str) -> None:
+    async def _embed(words: str) -> None:
+        w.embedded.append(words)
         w.sender._step("embed")
 
     async def _llm(email: dict[str, Any], *_a: Any, **_k: Any) -> str:
@@ -176,7 +182,18 @@ async def test_r8_a_rotated_token_survives_a_fault(ask, fault) -> None:
     assert "rotated" in _token(ask)
 
 
-async def test_r8_a_store_that_fails_changes_no_answer(ask) -> None:
+async def test_r8_a_sign_in_that_is_too_slow_gives_the_preview(ask) -> None:
+    ask.patch.setattr(drafting, "BODY_FETCH_TIMEOUT_S", 0.05)
+    ask.sender.slow_sign_in = 0.3
+    assert (await _ask(ask))["draft"].startswith(SAYS)
+    assert ask.seen[0]["body"] == "Hello. Can you"
+
+
+async def test_r8_a_store_that_fails_does_not_stop_the_draft(ask) -> None:
+    """One try, as each other token store: the rotated token is lost. With no
+    file, no later sign-in stores it again."""
+    h.seed(ask.p, "DELETE FROM email_attachments WHERE id = CAST(:a AS uuid) RETURNING id",
+           a=ask.att)
     ask.mail.dirty = True
 
     async def _lost(*_a: Any, **_k: Any) -> None:
@@ -185,6 +202,7 @@ async def test_r8_a_store_that_fails_changes_no_answer(ask) -> None:
     ask.patch.setattr(core.BodyFetch, "store", _lost)
     assert (await _ask(ask))["draft"].startswith(SAYS)
     assert ask.seen[0]["body"] == FULL and _stored(ask) == ""
+    assert "rotated" not in _token(ask)
 
 
 async def test_r8_a_refused_mail_gives_its_words_and_keeps_the_token(ask) -> None:
@@ -219,6 +237,7 @@ async def test_r8_the_memory_reads_the_fetched_body(ask) -> None:
            a=ask.aid, o=ask.org)
     await _ask(ask)
     assert "Drums ship on pallets." in ask.seen[0]["reply_memories"]
+    assert FULL in ask.embedded[0]
 
 
 async def test_r8_the_fetch_keeps_its_own_limit(ask) -> None:

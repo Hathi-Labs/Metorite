@@ -72,6 +72,7 @@ async def _call() -> dict[str, Any]:
 class _CommitDb(_Db):
     def __init__(self) -> None:
         self.commits = 0
+        self.open = 0
 
     async def commit(self) -> None:
         self.commits += 1
@@ -82,8 +83,12 @@ def _like_tenant_session(db: _CommitDb):
     on an exception (``acb_common/db.py``)."""
     @asynccontextmanager
     async def _session(*_a: Any, **_k: Any):
-        yield db
-        await db.commit()
+        db.open += 1
+        try:
+            yield db
+            await db.commit()
+        finally:
+            db.open -= 1
     return _session
 
 
@@ -95,10 +100,10 @@ async def test_the_sessions_commit_before_the_model_starts(monkeypatch) -> None:
     from fastapi import HTTPException
 
     db = _CommitDb()
-    at_the_model: list[int] = []
+    at_the_model: list[tuple[int, int]] = []
 
     async def _fails(*_a: Any, **_k: Any) -> str:
-        at_the_model.append(db.commits)
+        at_the_model.append((db.open, db.commits))
         raise HTTPException(503, drafting_mod.DRAFT_FAILED_COPY)
 
     _wire(monkeypatch, mirror=AsyncMock(), create=AsyncMock())
@@ -108,7 +113,7 @@ async def test_the_sessions_commit_before_the_model_starts(monkeypatch) -> None:
         await _call()
     assert caught.value.status_code == 503
     assert caught.value.detail == drafting_mod.DRAFT_FAILED_COPY
-    assert at_the_model == [db.commits] and db.commits >= 1
+    assert at_the_model == [(0, db.commits)] and db.commits >= 1
 
 
 async def test_a_failed_mirror_still_answers_created(monkeypatch) -> None:
