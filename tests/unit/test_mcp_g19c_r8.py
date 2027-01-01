@@ -114,7 +114,7 @@ class TestTheEdge:
         sent: list[list[tuple[str, str]]] = []
 
         async def _get(ctx, template, not_found, *, path_params=None, query=None,
-                       timeout_s=None):
+                       timeout_s=None, details=None):
             if template == tools.LIST_TASKS_ROUTE:
                 sent.append(list(query or []))
                 return {"rows": [], "total": 0}
@@ -166,7 +166,7 @@ class TestTheEdge:
         read: list[str] = []
 
         async def _get(ctx, template, not_found, *, path_params=None, query=None,
-                       timeout_s=None):
+                       timeout_s=None, details=None):
             read.append(template)
             if template == tools.NODE_ROUTE:
                 return {"id": path_params["project_id"], "name": "Audit"}
