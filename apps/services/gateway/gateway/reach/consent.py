@@ -69,14 +69,17 @@ def usable_sql(alias: str) -> str:
 
 
 def _gone_links_sql(alias: str) -> str:
-    """The other active links of the member of *alias* whose number is gone. A link
+    """The other links of the member of *alias* whose number is gone: an active one that
+    does not pass :func:`usable_sql`, and each ended link with a number of the company.
+    So a no holds also after the member removed that phone or linked it again. A link
     that still works is not one of them: a STOP to the bot never stops a link with the
     number of the company, and the reverse (``team_chats.md`` §7.12.8)."""
     return ("FROM whatsapp_member_links gone "
             f"WHERE gone.organization_id = {alias}.organization_id "
             f"AND lower(gone.member_email) = lower({alias}.member_email) "
-            f"AND gone.id <> {alias}.id AND gone.status = 'active' "
-            f"AND NOT {usable_sql('gone')}")
+            f"AND gone.id <> {alias}.id AND gone.device_jid IS NOT NULL "
+            f"AND (gone.status = 'revoked' OR (gone.status = 'active' "
+            f"AND NOT {usable_sql('gone')}))")
 
 
 def binding_yes_sql(alias: str) -> str:

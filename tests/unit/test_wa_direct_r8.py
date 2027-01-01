@@ -38,7 +38,9 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
+from acb_auth import UserContext, UserRole
 from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
 from fastapi import FastAPI
 from gateway.reach import consent, loop, outbox, requests, team_number
 from gateway.reach import routes as reach_routes
@@ -181,9 +183,9 @@ def _pending(w: Any, org: str, email: str, *, minutes: int = 15) -> str:
 
 
 async def _link(w: Any, *, org: str | None = None, email: str | None = None,
-                device: str = DEV_A) -> tuple[str, str]:
+                device: str = DEV_A, phone: str | None = None) -> tuple[str, str]:
     """A member who linked the phone. Gives the phone and the address."""
-    org, phone, lid = org or w.a, _phone(), _lid()
+    org, phone, lid = org or w.a, phone or _phone(), _lid()
     got = await _say(w, _pending(w, org, email or w.asha), org=org, phone=phone, lid=lid,
                      kind="link", device=device)
     assert (got.status, got.signed, got.body) == (200, True, {"person": "linked"})
@@ -756,6 +758,92 @@ async def test_the_end_of_a_number_never_undoes_a_stop(
         assert wa.svc.directs == [] and wa.bot.sent == []
         assert (await consent.member_says(wa.a, user.email, True)).yes is True
         assert await requests.may_nudge(wa.a, wa.asha) is True
+
+
+@pytest.mark.parametrize("how", ["removed", "linked again"])
+async def test_a_stop_holds_after_its_link_was_revoked(wa: Any, how: str) -> None:
+    """WN-12. The dead link leaves the list of the member, and its STOP stays."""
+    from gateway.reach import consent
+
+    async with _live(wa):
+        old, new = _two_phones(wa)
+        at = datetime.now(UTC)
+        await consent.start_phone(wa.a, old, at - timedelta(hours=3))
+        await consent.stop_phone(wa.a, new, at - timedelta(hours=1))
+        _device(wa, wa.a, DEV_A, state="banned")
+        if how == "removed":
+            _run_admin(wa.p, "UPDATE whatsapp_member_links SET status = 'revoked', "
+                             "is_current = false WHERE wa_id = :w", w=new)
+        else:
+            second = "15550000009:3@s.whatsapp.net"
+            _device(wa, wa.a, second)
+            await _link(wa, phone=new, device=second)
+            assert await reach_channel.linked_phone(wa.a, wa.asha) == new
+            _device(wa, wa.a, second, state="banned")
+        assert await reach_channel.linked_phone(wa.a, wa.asha) == old
+        assert await requests.may_nudge(wa.a, wa.asha) is False
+        await consent.start_phone(wa.a, old, datetime.now(UTC))
+        assert await requests.may_nudge(wa.a, wa.asha) is True
+
+
+async def test_whose_no_holds_and_from_when(wa: Any) -> None:
+    """WN-12. The no of a colleague or of another company never counts, also when a
+    superuser runs the statement past RLS. A no of the same instant wins."""
+    from gateway.reach import consent
+
+    colleague = _email("cleo")
+    _seed_member(wa.p.admin_engine, org=wa.a, email=colleague)
+
+    def gone(org: str, email: str) -> None:
+        _run_admin(wa.p, "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
+                         "status, is_current, linked_at, device_jid, stopped_at) VALUES "
+                         "(CAST(:o AS uuid), :e, :w, 'active', true, now(), 'gone:1@s', now())",
+                   o=org, e=email, w=_phone())
+
+    def says(phone: str) -> tuple[Any, Any]:
+        at = {"org": wa.a, "m": wa.asha, "wa": phone, "team": True}
+        [(yes,)] = _run_admin(wa.p, consent._CONSENTED_SQL, **at)
+        [(no,)] = _run_admin(wa.p, consent._STOPPED_SQL, **at)
+        return yes, no
+
+    async with _live(wa):
+        old, new = _two_phones(wa)
+        await consent.start_phone(wa.a, old, datetime.now(UTC) - timedelta(hours=1))
+        gone(wa.a, colleague)
+        gone(wa.b, wa.asha)
+        assert says(old) == (True, None)
+        assert await consent.consented(wa.a, wa.asha, old) is True
+        _device(wa, wa.a, DEV_A, state="banned")
+        _run_admin(wa.p, "UPDATE whatsapp_member_links SET stopped_at = (SELECT opted_in_at FROM "
+                         "whatsapp_member_links WHERE wa_id = :o) WHERE wa_id = :n", o=old, n=new)
+        assert says(old)[0] is False
+        # My Profile shows the same answer as Reach.
+        token = bind_tenant(wa.a)
+        try:
+            shown = await link.get_whatsapp_link(
+                UserContext(email=wa.asha, role=UserRole.EMPLOYEE, organization_id=wa.a))
+        finally:
+            release_tenant(token)
+        assert [v.nudges for v in shown.links if v.phone_hint == old[-4:]] == [False]
+
+
+async def test_a_request_from_before_a_no_does_not_go_after_a_new_link(
+        wa: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """WN-12. Ask, then the ban, then a no in the app, then a new link. The close of the
+    request reads that no, which stands on the old link only."""
+    from gateway.reach import consent
+
+    async with _live(wa):
+        phone, _ = await _link(wa)
+        _device(wa, wa.a, DEV_A, state="banned")
+        before = datetime.now(UTC) - timedelta(seconds=5)
+        await consent.member_says(wa.a, wa.asha, False)
+        second = "15550000009:3@s.whatsapp.net"
+        _device(wa, wa.a, second)
+        await _link(wa, phone=phone, device=second)
+        assert await consent.consented(wa.a, wa.asha, phone) is False
+        no = await consent.stopped_at(wa.a, wa.asha, phone)
+        assert no is not None and no > before
 
 
 async def test_a_stop_before_the_yes_of_the_old_phone_holds_nothing(wa: Any) -> None:
