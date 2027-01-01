@@ -60,6 +60,10 @@ from gateway.routes.admin import team_channel_posts as _team_channel_posts  # no
 # `usage` attaches `/admin/usage/members` (ORG-USAGE-1, launch_surface.md §12).
 # Dark behind `MEMBER_USAGE_ORGS`.
 from gateway.routes.admin import usage as _usage  # noqa: F401
+
+# `whatsapp_team` attaches `/admin/whatsapp-team` (WN-6, proactive_reach.md
+# §20.7). Dark behind `WHATSAPP_TEAM_INVITE_ORGS`.
+from gateway.routes.admin import whatsapp_team as _whatsapp_team  # noqa: F401
 from gateway.routes.admin._common import router
 from gateway.routes.admin.me import me_router
 
