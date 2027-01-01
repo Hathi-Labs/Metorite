@@ -22,6 +22,7 @@ export function setupSteps(f) {
   const me = f.command || 'foreman';
   const type = typeIt(f.platform || process.platform);
   const Type = type[0].toUpperCase() + type.slice(1);
+  const ask = { name: 'connect', text: 'Connect this PC', note: 'Foreman opens Metorite, and you copy a setup code there. Foreman asks you before it saves the connection.' };
   const link = { text: 'Open AI agents in Metorite', url: f.agentsUrl };
   return [
     step('claude', 'Claude Code is on this machine and signed in', f.claude.found && f.claude.signedIn !== 'no', f.claude.found
@@ -29,8 +30,8 @@ export function setupSteps(f) {
       : { note: `Foreman did not find Claude Code. Install it, and sign in. If you have it already, ${type} Then run this in the same window: ${me} open`, command: `${me} screen --stop` }),
     step('metorite', 'This machine is connected to Metorite', f.connected && !f.refused, f.connected && f.refused !== 'revoked'
       ? { note: 'Metorite did not accept this machine at the last check, so no agent can start. Foreman tries again by itself. If this stays for an hour, look at this machine in Metorite, under Connected computers.', link }
-      : f.connected ? { note: `A person revoked this machine in Metorite, so no agent can start. In Metorite, set up the machine again to get a new code. Then ${type} Paste the code when it asks.`, command: `${me} connect --code`, link }
-      : { note: 'In Metorite, open Integrations, then AI agents, and press "Set up a machine". Metorite then shows one line to run on this machine, and one code to paste when that line asks for it.', link }),
+      : f.connected ? { note: `A person revoked this machine in Metorite, so no agent can start. In Metorite, set up the machine again to get a new code. Then ${type} Paste the code when it asks.`, command: `${me} connect --code`, link, ask }
+      : { note: `In Metorite, open Integrations, then AI agents, and press "Set up a machine" to get a setup code. Then ${type} Paste the code when it asks.`, command: `${me} connect --code`, link, ask }),
     step('folder', 'Agents have a folder to work in', f.folder, f.runner
       ? {
         note: `Put your folder, the project id and a short name in this line. The project id is the long id with 4 dashes in the address of the project in Metorite. Add --commands at the end if agents may run commands there, such as tests. Then ${type}`,

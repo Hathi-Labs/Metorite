@@ -48,6 +48,8 @@ def test_the_app_starts_only_the_engine() -> None:
         '"disallow", "--exact"',
         '"service", "install"',
         '"update", "--now"',
+        '"connect", "--clipboard", "--plan"',
+        '"connect", "--clipboard", &format!("--who={check}")',
     ]
     assert 'cmd.arg("--").arg(f)' in code
     # B5: the window is in front at the press, and again after the wait, just before the dialog.
@@ -64,6 +66,7 @@ def test_the_first_button_of_each_question_changes_nothing() -> None:
         "MessageButtons::Ok",
         "MessageButtons::OkCancelCustom(NO.into(), act.into())",
         "MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into())",
+        "MessageButtons::Ok",
     ]
     for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
         assert word in asks, word
@@ -75,6 +78,38 @@ def test_the_first_button_of_each_question_changes_nothing() -> None:
     ]
     assert "if r == MessageDialogResult::Custom(yes.into()) {" in main and "MessageDialogResult::Ok" not in main
     assert re.findall(r'"([^"]+)",\n\s+"([^"]+)",\n\s+move \|\|', main) == [("Quit Foreman", "Cancel"), ("Quit anyway", "Keep it open")]
+
+
+def test_the_app_never_reads_the_clipboard() -> None:
+    # B17: the engine reads the code. The app knows the clipboard only as a word of a sentence and of a command.
+    bare = re.sub(r'(?s:r#".*?"#)|"(?:\\.|[^"\\])*"|//[^\n]*', "", _rust())
+    assert "fn connect(" in bare, "the strings and the comments went away, and the code stays"
+    assert "clipboard" not in bare.lower()
+    cargo = (APP / "Cargo.toml").read_text(encoding="utf-8").lower()
+    assert "clipboard" not in cargo and "arboard" not in cargo
+
+
+def test_the_app_opens_one_fixed_address_of_metorite() -> None:
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    engine = (ROOT / "apps/connectors/foreman/src/connection.mjs").read_text(encoding="utf-8")
+    base = re.search(r"export const APP_URL = '([^']+)';", engine)
+    page = re.search(r"export const appAgentsUrl = \(\) => `\$\{APP_URL\}([^`$]+)`;", engine)
+    assert base and page
+    assert f'const AGENTS: &str = "{base[1]}{page[1]}";' in asks
+    assert re.findall(r"browser\((.*?)\)", asks) == ["&u"]
+    assert re.findall(r"Url::parse\((.*?)\)", asks) == ["AGENTS"]
+
+
+def test_nothing_is_saved_before_the_person_said_yes_to_the_question() -> None:
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    body = asks[asks.index("fn connect(") : asks.index("#[cfg(test)]")]
+    steps = ("Open Metorite", "browser(&u)", "I copied the code", '"--plan"', "who(&plan)", '"Connect this PC"', '"--who={check}"', "connected(&done)")
+    places = [body.index(x) for x in steps]
+    assert places == sorted(places)
+    assert body.count("return End::No;") == 3, "each of the three questions can end it"
+    for word in ("Person: {email}", "Machine: {machine}", "Project in Metorite: {project}"):
+        assert word in asks, word
+    assert "Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there." in asks
 
 
 def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None:

@@ -93,7 +93,7 @@ const PS_PROTECT = `${PS_HEAD}[Console]::Out.Write([Convert]::ToBase64String([Se
 const PS_UNPROTECT = `${PS_HEAD}[Console]::Out.Write([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t),$null,'CurrentUser')))`;
 
 /** Run one fixed PowerShell text. Returns its stdout, or null. It never passes on an error text. A busy PC can need many seconds. */
-function powershell(script, input, timeout = 30000) {
+export function powershell(script, input, timeout = 30000) {
   const root = process.env.SystemRoot || 'C:\\Windows';
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const env = {};
@@ -136,20 +136,24 @@ export function saveRunner(token) {
  * Both are sealed before the first change, so a Windows that cannot protect one keeps the old pair.
  * The runner token goes first: a stop between the two writes leaves a machine that is not
  * signed in. Then nothing starts an agent, and the next install asks for the code again.
+ * `locked` runs the change. A caller can take a lock there and look one last time: when it throws, the old pair stays.
  * @param {{token:string,runner:string,email:string,machine:string,organizationId?:string|null,projectId?:string|null}} c
+ * @param {(write:()=>void)=>void} [locked]
  */
-export function savePair({ token, runner, email, machine, organizationId, projectId }) {
+export function savePair({ token, runner, email, machine, organizationId, projectId }, locked = (write) => write()) {
   const savedAt = new Date().toISOString();
   const second = { version: 1, kind: 'runner', savedAt, ...sealed(runner, BAD_RUNNER) };
   const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), ...(projectId ? { projectId } : {}), savedAt, ...sealed(token, BAD_STORE) };
   // The old two go first, so an old token never stands beside a new one. The sign-in goes before the runner token:
   // a sign-in alone can start an agent in the old way. When it does not go, the old pair stays whole.
-  fs.rmSync(connectionFile(), { force: true });
-  try {
-    forgetRunner();
-    writeJson(runnerFile(), second);
-    writeJson(connectionFile(), first);
-  } catch (e) { forgetConnection(); throw e; }
+  locked(() => {
+    fs.rmSync(connectionFile(), { force: true });
+    try {
+      forgetRunner();
+      writeJson(runnerFile(), second);
+      writeJson(connectionFile(), first);
+    } catch (e) { forgetConnection(); throw e; }
+  });
 }
 
 /** True when a runner token is saved, also one that does not open: then the sync says so, and the old way never comes back by itself. */

@@ -7,8 +7,9 @@ import path from 'node:path';
 import { newToken, PERSON, world } from './forge-helpers.mjs';
 import { allowedFolders, bindings, commandFolders, commandsAllowed, saveCopy } from '../src/store.mjs';
 import { freeLabel } from '../src/bindings.mjs';
+import { connectClipboard } from '../src/clipboard.mjs';
 import { connectCode } from '../src/connect.mjs';
-import { saveConnection, savedProject } from '../src/connection.mjs';
+import { connectionFile, connectionInfo, hasRunner, saveConnection, savedProject } from '../src/connection.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
 
 const ORG = '11111111-2222-4333-8444-555555555555';
@@ -195,6 +196,37 @@ test('the steps ask for the closed list only, and each one keeps its command for
   const steps = (o) => setupSteps({ claude: { found: true, signedIn: 'yes' }, connected: true, runner: true, folder: false, on: false, watching: false, agentsUrl: 'https://x.invalid', ...o });
   const asks = [...steps({}), ...steps({ on: true })].filter((s) => s.ask);
   assert.deepEqual([...new Set(asks.map((s) => s.ask.name))].sort(), ['folder', 'resume', 'service']);
+  asks.push(steps({ connected: false }).find((s) => s.ask));
+  assert.equal(asks.at(-1).ask.name, 'connect');
   for (const s of asks) assert.ok(s.command);
   assert.equal(steps({ runner: false }).find((s) => s.id === 'folder').ask, undefined, 'a folder with no project has no dialog yet');
+});
+
+test('B21 B23 the step to connect has the ask, the command and the link, and a live connection has no ask', () => {
+  const all = (o) => setupSteps({ claude: { found: true, signedIn: 'yes' }, connected: true, runner: true, folder: false, on: false, watching: false, agentsUrl: 'https://x.invalid', ...o });
+  const step = (o) => all(o).find((s) => s.id === 'metorite');
+  for (const o of [{ connected: false, runner: false }, { refused: 'revoked' }]) {
+    const s = step(o);
+    assert.deepEqual([s.done, s.ask.name, s.command, s.link.url], [false, 'connect', 'foreman connect --code', 'https://x.invalid']);
+  }
+  assert.equal(step({}).ask, undefined, 'connected');
+  assert.equal(step({ refused: 'later' }).ask, undefined, 'a refusal that can pass asks for no new code');
+  assert.equal(all({ connected: false, claude: { found: true, signedIn: 'no' } }).find((s) => !s.done).id, 'claude', 'Claude Code comes first, with its command');
+});
+
+at('B20 from no connection to the service with no typed command: connect, choose a folder, and the next ask is the service', async (f) => {
+  for (const k of ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI']) delete process.env[k];
+  fs.rmSync(connectionFile(), { force: true });
+  const runner = newToken(); f.set({ runnerToken: runner });
+  let text = `${f.token}.${runner}.${P1}`;
+  const clipboard = { read: () => text, clear: (c) => { if (c === text) text = ''; return true; } };
+  const next = (o) => setupSteps({ claude: { found: true, signedIn: 'yes' }, connected: connectionInfo() !== null, runner: hasRunner(), folder: bindings().length > 0, on: true, watching: false, agentsUrl: 'https://x.invalid', ...o }).find((s) => !s.done);
+  assert.equal(next().ask.name, 'connect');
+  const { check } = await connectClipboard({ clipboard, platform: 'win32' });
+  await connectClipboard({ clipboard, platform: 'win32', who: check });
+  assert.deepEqual([text, next().ask.name], ['', 'folder']);
+  const p = plan(f, folder(f, 'shop')).json;
+  assert.equal(p.project.id, P1);
+  assert.equal(yes(f, p, '--files-only').code, 0);
+  assert.equal(next().ask.name, 'service');
 });

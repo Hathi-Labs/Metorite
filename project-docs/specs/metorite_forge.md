@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1, APP-4c-2 and APP-4d are built on 2026-12-31 with no key. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1, APP-4c-2 and APP-4d are built on 2026-12-31 with no key. APP-3b is built on 2027-01-01. §23 is verified on 2026-12-31. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -2680,7 +2680,7 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 **APP-3a, the asks.** It is done when:
 
 - **B1.** On the real Windows app, a press in the page reaches the app with `foreman-ask:resume`. The app shows its dialog, and Windows shows none. Measured on 2026-12-30: a press and a script of the page reach the app, and a navigation inside a frame does not.
-- **B2.** The asks are a closed list of five: `folder`, `folder-remove`, `resume`, `service` and `update` (U26). The app compares the whole address, and one more character makes it nothing.
+- **B2.** The asks are a closed list of six: `folder`, `folder-remove`, `resume`, `service`, `update` (U26) and `connect` (APP-3b). The app compares the whole address, and one more character makes it nothing.
 - **B3.** An ask holds no parameter. No word of the page reaches a dialog or a command.
 - **B4.** Only a navigation of the main window asks. A new window does not. The app registers no scheme with Windows.
 - **B5.** One dialog is open at a time, and the app drops each other ask. After a "no", the next ask waits until 3 seconds are over, so a real press is never lost. The page holds a button for 3 seconds after its press. The app waits 0.6 seconds before each dialog, so a double click never lands on a button of it. It drops an ask when its window is not in front, at the press and again after the wait.
@@ -2698,12 +2698,34 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 
 Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, Update now, macOS and Linux. APP-4d then added Update now (U26).
 
-**APP-3b, the connection with no typed command.** It waits for APP-Q3. The ask `connect` opens Metorite, and the person copies the setup code there. After a yes in the dialog, the engine reads the code from the clipboard.
+**APP-3b, the connection with no typed command.** The owner answered APP-Q3 on 2026-12-30: the setup code first, the browser button later (answer `d3432549-914c-4fbc-a8fa-ec0508507c1f`). `connect` is the sixth ask of B2.
 
-- **B17.** The app never holds the code. No code is in an argument, an environment value, a log, an error or an answer.
-- **B18.** That way refuses an agent. It takes a whole code only, and never one token alone.
-- **B19.** After a success, Foreman empties the clipboard when it still holds the code. The last dialog names the person and the machine.
-- **B20.** Foreman is installed and Claude Code is signed in. The person then connects, chooses a folder and starts the service, with no typed command.
+The steps:
+1. The app asks "Connect this PC to Metorite?". The buttons are Cancel and Open Metorite. After the yes, it opens one fixed address in the browser.
+2. The app asks "Copy the setup code". The text says: in Metorite, press Set up a machine, then press Copy beside the code. The buttons are Cancel and I copied the code.
+3. The app runs `foreman connect --clipboard --plan`. The engine checks the code and saves nothing.
+4. The app asks "Connect this PC?". It names the person, the machine and the project. The buttons are Cancel and Connect this PC.
+5. The app runs `foreman connect --clipboard --who=<check>`. The engine reads and checks the code again, and then it saves.
+6. The last dialog names the person and the machine, and it has the sentence of B19.
+
+It is done when:
+
+- **B17.** The app never holds the code, and it never reads the clipboard. No code is in an argument, an environment value, a log, an error or an answer. Each error is a fixed sentence, and it repeats no word of the clipboard.
+  - The engine runs one fixed text in Windows PowerShell, with .NET calls and no cmdlet. That text gives an answer only when the whole clipboard has the form of a setup code. So other text of the person never leaves it.
+  - The address of step 1 is a constant of the app, and it is the same as `appAgentsUrl()`. No word of the page or the engine changes it.
+- **B18.** `--clipboard` refuses an agent before it reads the clipboard. It works only on Windows. It takes one whole code with two tokens and a project, with white space around it at most. Empty, other text, two codes, one token, or a code with no project gives one sentence: "Foreman found no setup code on the clipboard. In Metorite, press Copy beside the code, then try again. Nothing changed." An old code gives the sentence of `connect --code`.
+- **B19.** After a success, Foreman empties the clipboard when it still holds that code. It compares and empties in one step of PowerShell, and the code goes there on stdin. After a "no" or an error, the clipboard stays. The last dialog says: "Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there." When Foreman could not empty the clipboard, the dialog also says so. We never promise that no copy is left.
+- **B20.** On a PC with Foreman installed and Claude Code signed in, the person connects, chooses a folder and starts the service, with no typed command. With Claude Code signed out, the page shows that step first, with its command. A new PC with no typed command waits for APP-5.
+- **B21, a PC that has a connection.** The page shows the button only when this PC is not connected, or when a person revoked it. The engine decides again at both calls:
+  - Metorite accepts the saved sign-in: Foreman refuses, and names `foreman disconnect`. This is so for the same organization and for another one.
+  - Metorite refuses the sign-in (`signin` or `revoked`), or the file does not open: the new code can replace it.
+  - Metorite does not answer: nothing changes, and the sentence says to try later.
+  - An agent still works on this PC: Foreman refuses, so no agent of one organization gets the token of another.
+  - When the organization is another one, step 4 says so. It also says that the folders of before do not count there.
+- **B22, the question holds.** `<check>` is the sha256 of the email, the machine name, the organization and the project. It is made from no token. When the second read gives another check, nothing is saved. The email, the machine and the project show with no hidden character and no token. The name of the project comes from `get_project`. When that read fails, Foreman asks nothing and saves nothing.
+- **B23, a browser.** The step shows `foreman connect --code` with the link to Metorite, and no button.
+
+Not in APP-3b: an Allow button in the browser, a one-time code, macOS and Linux, a change of a live connection, the sign-in of Claude Code, and the installer.
 
 ### 22.4 The window and the tray
 
@@ -2917,7 +2939,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 | APP-1 | 7337 | `foreman follow`, and the Windows app: window, tray, close to tray, one instance. No button that changes a right | STANDARD | `foreman/test/follow.test.mjs`, `cargo test` (by hand until APP-5), `tests/unit/test_foreman_app_fences.py`, and `foreman_app/test/drive.mjs` on a real Windows PC |
 | APP-2 | 7338 | The approved look of the four pages and the tray panel, in dark and light | STANDARD | `foreman/test/screen-look.test.mjs`, captures |
 | APP-3a | 7339 | The asks of §22.3 with system dialogs: a folder, new agents and the start at sign-in (B1 to B16) | HIGH | `foreman/test/asks.test.mjs`, `cargo test` and `foreman_app/test/drive.mjs` (both by hand until APP-5) |
-| APP-3b | 7339 | The connection with no typed command (B17 to B20). It waits for APP-Q3 | HIGH | `foreman/test/asks.test.mjs` |
+| APP-3b | 7339 | The connection with no typed command (B17 to B23) | HIGH | `foreman/test/asks.test.mjs`, `foreman/test/connect-clipboard.test.mjs`, `foreman/test/screen-look.test.mjs`, `tests/unit/test_foreman_app_fences.py`, and `cargo test` and `foreman_app/test/drive.mjs` (both by hand until APP-5) |
 | APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
 | APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
 | APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
@@ -2933,7 +2955,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 |---|---|---|---|
 | APP-Q1 | Where is the private key of the update, and who signs? | **Decided by the owner on 2026-12-30.** The key is a secret of a GitHub environment, and the owner approves each release. A second key is in the password manager of the owner, and the program pins both public keys. No key is on the server of Metorite, so a break-in there cannot send a program to each machine | Nothing. The owner makes the keys in APP-5 |
 | APP-Q2 | Do we buy a code-signing certificate for Windows? | Yes, before customers install it. It is the same certificate as LNK-Q3. HathiLabs can start without it | The general release |
-| APP-Q3 | The approved page connects with Allow in the browser, and that needs a new sign-in flow on the server. May the first version use the copied setup code? | Yes. The setup code exists today, and the browser way can follow | APP-3b |
+| APP-Q3 | The approved page connects with Allow in the browser, and that needs a new sign-in flow on the server. May the first version use the copied setup code? | **Decided by the owner on 2026-12-30** (answer `d3432549-914c-4fbc-a8fa-ec0508507c1f`). Yes. The setup code exists today, and the browser way can follow | Nothing |
 
 ---
 
@@ -3154,6 +3176,7 @@ Each slice is in rung 4 (§14.4).
 
 ## Changelog
 
+- 2027-01-01. APP-3b (task 7339): the connection with no typed command is built. §22.3 holds B17 to B23, B2 holds six asks, and APP-Q3 is decided.
 - 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
 - 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
 - 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
