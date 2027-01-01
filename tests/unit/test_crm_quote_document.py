@@ -11,6 +11,7 @@ join, no markup of a member works, and the format ``record`` draws as before.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import time
 from collections import Counter
@@ -20,7 +21,7 @@ from typing import Any
 import pymupdf
 import pytest
 from gateway import pdf_render
-from gateway.document_details import empty_doc
+from gateway.document_details import HIDE, empty_doc
 from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
 from gateway.routes.crm import quote_document
 
@@ -157,6 +158,45 @@ def test_each_page_has_the_mark_the_head_and_its_number() -> None:
     _is_clean(doc)
 
 
+#: The head and a value of each column that an admin can turn off.
+_COLUMNS = {"hsn_sac": ("HSN/SAC", "8485"), "unit": ("Unit", "NOS"), "discount": ("Discount", "-")}
+
+
+@pytest.mark.parametrize("off", [
+    set(c) for n in range(4) for c in itertools.combinations(_COLUMNS, n)],
+    ids=lambda c: "+".join(sorted(c)) or "none")
+def test_a_column_that_is_off_is_not_in_the_file(off: set[str]) -> None:
+    """Mutations: the head only; the value only; the room of the column stays."""
+    details = _details()
+    details["format"].update(dict.fromkeys(off, HIDE))
+    lines = [_item(f"Part {n}", discount_bp=0) for n in range(60)]
+    source = quote_source(quote_document.quote_layout(_quote(*lines), details, None))
+    doc = pymupdf.open("pdf", document_to_pdf(source))
+    assert doc.page_count >= 2
+    for page in doc:
+        words = [w for _, w in _words(page)]
+        if "Part" not in words:
+            continue
+        for key, pair in _COLUMNS.items():
+            for word in pair:
+                assert (word in words) == (key not in off), (key, word)
+    for key in off:
+        assert f'"{key}"' not in source
+    _is_clean(doc)
+    boxes = {w: box for box, w in _words(doc[0])}
+    assert round(boxes["3,470.14"].x1) == 553, "the amount stays at the margin"
+
+
+def test_a_discount_prints_while_one_line_has_it() -> None:
+    """Without it, the quantity times the price is not the amount."""
+    details = _details()
+    details["format"].update(discount=HIDE)
+    text = _pdf(_quote(_item(discount_bp=0), _item(), _note("x")), details)[0].get_text()
+    assert "Discount" in text and "7.5%" in text
+    text = _pdf(_quote(_item(discount_bp=0), _note("x")), details)[0].get_text()
+    assert "Discount" not in text
+
+
 def test_each_number_ends_at_the_right_of_its_column() -> None:
     lines = [_item(qty="1", price="5.00", discount_bp=0, amount="5.00"),
              _item(qty="999999999.999", price="100.00", amount="99999999999.90"),
@@ -274,6 +314,10 @@ def test_the_layout_takes_its_own_shape_only() -> None:
     assert refused(seller={"name": "x", "text": "y", "logo": "z"}) == 422
     assert refused(logo="not base64") == 422
     assert refused(totals=None) == 422
+    # A line and the head have the same columns, and the other five always print.
+    assert refused(heads={k: v for k, v in good["heads"].items() if k != "unit"}) == 422
+    assert refused(heads={k: v for k, v in good["heads"].items() if k != "price"}) == 422
+    assert refused(heads={**good["heads"], "picture": "x"}) == 422
 
 
 # ── The record, and the name of the file ────────────────────────────────────
@@ -293,6 +337,20 @@ def test_the_format_record_draws_as_before() -> None:
     assert hashlib.sha256(json.dumps(words).encode()).hexdigest() == RECORD_WORDS
 
 
+def test_a_quote_with_each_column_draws_as_before() -> None:
+    """The words of a quote of three pages, and the place of each. Taken from the code
+    before OI-6b-1."""
+    buyer = {"name": "Asha Traders", "address": "12 Mill Road\nCamp", "state_code": "MH",
+             "pin": "411001", "gstin": "29AAGCB7383J1Z4"}
+    doc = _pdf(_quote(_note("Machines", "section"), *[_item(f"Part {n}") for n in range(60)],
+                      _note("Ships in two boxes."), bill_to=buyer))
+    words = [[(round(v, 1) if isinstance(v, float) else v) for v in w[:5]]
+             for page in doc for w in page.get_text("words")]
+    assert doc.page_count == 3
+    assert hashlib.sha256(json.dumps(words).encode()).hexdigest() == QUOTE_WORDS
+
+
+QUOTE_WORDS = "9ee509922a00568a9805b2ede9bb94e7d3887f64227661822681146c96bae9e3"
 RECORD_PAGES = 4
 RECORD_WORDS = "c32556913ee92bf2e902936dc1e8aa4d36cff67c656774e95734ffbf659addc2"
 

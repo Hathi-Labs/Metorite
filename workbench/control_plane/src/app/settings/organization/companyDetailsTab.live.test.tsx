@@ -62,6 +62,7 @@ const DOC: DetailsDoc = {
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
+  format: { hsn_sac: "show", unit: "show", discount: "show" },
 };
 const T1 = "2026-12-01T10:00:00+00:00";
 const T2 = "2026-12-02T10:00:00+00:00";
@@ -172,6 +173,19 @@ it("draws the form, both premises and no Invite button", async () => {
   expect(text()).toContain("Premises 2");
   expect(text()).toContain("Last saved by asha@example.com");
   expect(button("Invite")).toBeUndefined();
+  expect(button("Save details")!.disabled).toBe(true);
+});
+
+it("turns a column of a quote off and saves it", async () => {
+  const off = { ...DOC, format: { ...DOC.format, hsn_sac: "hide" } };
+  await open({ status: 200, body: reply(DOC) }, { status: 200, body: reply(off, T2) });
+  const control = () => named("HSN/SAC column");
+  expect(control().getAttribute("aria-checked")).toBe("true");
+  await act(async () => control().press());
+  expect(control().getAttribute("aria-checked")).toBe("false");
+  await submit();
+  expect(sent.at(-1)!.body.format).toEqual(off.format);
+  expect(control().getAttribute("aria-checked")).toBe("false");
   expect(button("Save details")!.disabled).toBe(true);
 });
 

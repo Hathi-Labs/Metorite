@@ -1,7 +1,8 @@
 """The company details that a quote or a proposal prints (OI-6a, task 7092).
 
 Spec: ``project-docs/specs/organization_identity.md`` §4a. One admin form holds
-the company, its premises, the payment details and the defaults.
+the company, its premises, the payment details, the defaults and the columns of a
+quote (OI-6b-1, task 7492).
 
 **The store.** The details live in the generic ``org_settings`` table under
 :data:`SETTING_KEY`. This module is the ONE module that names the key (fence:
@@ -98,6 +99,13 @@ class FieldSpec:
     max_chars: int
     #: The field keeps its line breaks.
     lines: bool = False
+    #: The one of these words that the field holds. The first is the default.
+    picks: tuple[str, ...] = ()
+
+    @property
+    def default(self) -> str:
+        """What the field holds when nobody set it."""
+        return self.picks[0] if self.picks else ""
 
 
 COMPANY_FIELDS = (
@@ -129,6 +137,15 @@ DEFAULTS_FIELDS = (
     FieldSpec("delivery_terms", "Delivery terms", 1000, lines=True),
     FieldSpec("signatory_name", "Name of the signatory", 120),
 )
+SHOW, HIDE = "show", "hide"
+#: The columns of a quote that an admin turns off. The other columns always print.
+#: ⚠️ A process before OI-6b-1 raises :class:`DetailsCorrupt` for this group, so
+#: :func:`_stored` writes it only when a column is off.
+FORMAT_FIELDS = (
+    FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),
+    FieldSpec("unit", "Unit column", 4, picks=(SHOW, HIDE)),
+    FieldSpec("discount", "Discount column", 4, picks=(SHOW, HIDE)),
+)
 #: The one number field. It sits in ``defaults`` and it is an int or null.
 VALIDITY = FieldSpec("validity_days", "Validity", 3)
 
@@ -136,6 +153,7 @@ GROUPS: dict[str, tuple[FieldSpec, ...]] = {
     "company": COMPANY_FIELDS,
     "payment": PAYMENT_FIELDS,
     "defaults": DEFAULTS_FIELDS,
+    "format": FORMAT_FIELDS,
 }
 
 #: A code that a person can type with spaces, hyphens or small letters.
@@ -210,7 +228,7 @@ class DetailsStale(RuntimeError):
 
 def empty_doc() -> dict[str, Any]:
     """The document of an org that saved nothing."""
-    doc: dict[str, Any] = {g: {f.name: "" for f in fields} for g, fields in GROUPS.items()}
+    doc: dict[str, Any] = {g: {f.name: f.default for f in fields} for g, fields in GROUPS.items()}
     doc["defaults"][VALIDITY.name] = None
     doc["defaults"]["currency"] = DEFAULT_CURRENCY
     doc["premises"] = []
@@ -276,6 +294,8 @@ def _code_problem(spec: FieldSpec, value: str) -> str | None:
         return PAN_WORDS
     if spec.name == "ifsc" and not _IFSC.fullmatch(value):
         return IFSC_WORDS
+    if spec.picks and value not in spec.picks:
+        return "Choose " + " or ".join(spec.picks) + "."
     if spec.name == "currency" and value not in PRICE_CURRENCIES:
         return "Choose one of " + ", ".join(PRICE_CURRENCIES) + "."
     if spec.name == "state" and value not in STATE_NAME:
@@ -308,7 +328,7 @@ def _group(raw: Any, specs: tuple[FieldSpec, ...], path: str, problems: list[Fie
         value, words = clean_field(spec, raw[spec.name])
         if words is not None:
             problems.append(FieldProblem(f"{path}.{spec.name}", spec.label, words, row))
-        out[spec.name] = value
+        out[spec.name] = value or spec.default
     return out
 
 
@@ -376,9 +396,11 @@ def _stored_group(raw: Any, specs: tuple[FieldSpec, ...], *, days: bool = False)
     names = {s.name for s in specs}
     if not isinstance(raw, dict) or set(raw) - names - ({VALIDITY.name} if days else set()):
         raise DetailsCorrupt("a stored group has another shape")
-    out = {name: raw.get(name, "") for name in (s.name for s in specs)}
+    out = {s.name: raw.get(s.name, s.default) for s in specs}
     if not all(isinstance(v, str) for v in out.values()):
         raise DetailsCorrupt("a stored field is not text")
+    if any(s.picks and out[s.name] not in s.picks for s in specs):
+        raise DetailsCorrupt("a stored field is not one of its words")
     return out
 
 
@@ -436,6 +458,13 @@ async def read_details(db: Any) -> Details:
     return _parse((await db.execute(text(_READ_SQL), {"key": SETTING_KEY})).first())
 
 
+def _stored(doc: Mapping[str, Any]) -> str:
+    """The JSON of the row. It leaves the group ``format`` out while each column
+    shows, so an older process can read the row after a rollback."""
+    usual = {s.name: s.default for s in FORMAT_FIELDS}
+    return json.dumps({k: v for k, v in doc.items() if k != "format" or v != usual})
+
+
 def _same_time(stored: str | None, expected: datetime) -> bool:
     """True when *stored* is the instant *expected*. It compares instants."""
     if stored is None:
@@ -453,7 +482,7 @@ async def save_details(db: Any, *, doc: dict[str, Any], by: str,
     row does not agree, :class:`DetailsStale` raises and nothing is written. A
     document that is equal to the stored one is not written. ⚠️ One caller:
     ``routes/document_details.py``."""
-    params = {"key": SETTING_KEY, "value": json.dumps(doc), "by": by}
+    params = {"key": SETTING_KEY, "value": _stored(doc), "by": by}
     if if_match is None:
         row = (await db.execute(text(_INSERT_SQL), params)).first()
         if row is None:  # a row exists, and this admin never saw it

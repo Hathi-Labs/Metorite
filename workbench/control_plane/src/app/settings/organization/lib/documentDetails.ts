@@ -54,6 +54,8 @@ export interface DetailsDoc {
   premises: Premises[];
   payment: Record<string, string>;
   defaults: Record<string, string | number | null>;
+  /** Each column of a quote that an admin turns off: "show" or "hide" (OI-6b-1). */
+  format: Record<string, string>;
 }
 
 /** The form holds each value as text. A premises has a key for React. */
@@ -67,6 +69,7 @@ export interface Draft {
   premises: PremisesDraft[];
   payment: Record<string, string>;
   defaults: Record<string, string>;
+  format: Record<string, string>;
 }
 
 export interface StateChoice {
@@ -87,7 +90,11 @@ export interface Saved {
   updatedBy: string | null;
 }
 
-export type Group = "company" | "payment" | "defaults";
+export type Group = "company" | "payment" | "defaults" | "format";
+/** Each group but the premises. Each loop over the groups reads it, so none forgets one. */
+const GROUPS: Group[] = ["company", "payment", "defaults", "format"];
+export const SHOW = "show";
+export const HIDE = "hide";
 
 /** Each field: the words beside it, and how it is drawn. */
 export interface FieldText {
@@ -139,6 +146,15 @@ export const FIELDS: Record<Group, FieldText[]> = {
       wide: true,
     },
     { name: "signatory_name", label: "Name of the signatory", help: "The person who signs your quotes.", wide: true },
+  ],
+  format: [
+    { name: "hsn_sac", label: "HSN/SAC column", help: "The tax code of each product." },
+    { name: "unit", label: "Unit column", help: "Such as pieces, kilograms or hours." },
+    {
+      name: "discount",
+      label: "Discount column",
+      help: "A quote that gives a discount still prints it, so that the amounts add up.",
+    },
   ],
 };
 
@@ -227,11 +243,17 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 /** The answer of the gateway, or null when it does not have the shape. */
 export function readSaved(body: unknown): Saved | null {
   if (!isRecord(body) || !isRecord(body.details)) return null;
-  const { company, premises, payment, defaults } = body.details;
-  if (!isRecord(company) || !isRecord(payment) || !isRecord(defaults) || !Array.isArray(premises)) return null;
-  const has = (group: Group, values: Record<string, unknown>) =>
-    FIELDS[group].every((f) => typeof values[f.name] === "string" || f.name === "validity_days");
-  if (!has("company", company) || !has("payment", payment) || !has("defaults", defaults)) return null;
+  const { premises, defaults } = body.details;
+  if (!isRecord(defaults) || !Array.isArray(premises)) return null;
+  const details = body.details;
+  const has = (group: Group) => {
+    const values = details[group];
+    return (
+      isRecord(values) &&
+      FIELDS[group].every((f) => typeof values[f.name] === "string" || f.name === "validity_days")
+    );
+  };
+  if (!GROUPS.every(has)) return null;
   const days = defaults.validity_days;
   if (days !== null && typeof days !== "number") return null;
   if (!premises.every((p) => isRecord(p) && PREMISES_FIELDS.every((k) => typeof p[k] === "string"))) return null;
@@ -267,6 +289,7 @@ export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDr
   return {
     company: { ...doc.company },
     payment: { ...doc.payment },
+    format: { ...doc.format },
     defaults: Object.fromEntries(Object.entries(doc.defaults).map(([k, v]) => [k, v === null ? "" : String(v)])),
     premises: doc.premises.map((p, i) => ({
       ...p,
@@ -280,7 +303,7 @@ export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDr
 /** The values alone, to compare two forms or two documents. */
 const plain = (from: Draft | DetailsDoc) =>
   JSON.stringify([
-    ...(["company", "payment", "defaults"] as Group[]).map((g) => FIELDS[g].map((f) => String(from[g][f.name] ?? ""))),
+    ...GROUPS.map((g) => FIELDS[g].map((f) => String(from[g][f.name] ?? ""))),
     from.premises.map((p) => PREMISES_FIELDS.map((k) => p[k])),
   ]);
 
@@ -326,10 +349,12 @@ export function cleanDoc(doc: DetailsDoc): DetailsDoc {
       }),
     );
   const defaults = group("defaults");
+  const format = group("format") as Record<string, string>;
   return {
     company: group("company") as Record<string, string>,
     payment: group("payment") as Record<string, string>,
     defaults: { ...defaults, currency: defaults.currency || "INR" },
+    format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || SHOW])),
     premises: doc.premises.map(cleanPremises).filter(hasText),
   };
 }
@@ -341,6 +366,7 @@ export function toDoc(draft: Draft): DetailsDoc | null {
   return {
     company: draft.company,
     payment: draft.payment,
+    format: draft.format,
     defaults: { ...draft.defaults, validity_days: days === "" ? null : Number(days) },
     premises: draft.premises.map(({ name, address, state, gstin }) => ({ name, address, state, gstin })),
   };
@@ -349,7 +375,7 @@ export function toDoc(draft: Draft): DetailsDoc | null {
 /** The words of each field that differs between two saved documents. */
 export function changedLabels(before: DetailsDoc, after: DetailsDoc): string[] {
   const out: string[] = [];
-  for (const group of ["company", "payment", "defaults"] as Group[]) {
+  for (const group of GROUPS) {
     for (const f of FIELDS[group]) if (before[group][f.name] !== after[group][f.name]) out.push(f.label);
   }
   for (let i = 0; i < Math.max(before.premises.length, after.premises.length); i++) {
@@ -396,7 +422,7 @@ export const FIRST_STATE: DetailsState = {
   phase: "checking",
   choices: NO_CHOICES,
   saved: null,
-  draft: { company: {}, payment: {}, defaults: { validity_days: "" }, premises: [] },
+  draft: { company: {}, payment: {}, defaults: { validity_days: "" }, format: {}, premises: [] },
   errors: {},
   refusal: null,
   refusalText: "",

@@ -253,7 +253,7 @@ logo contains that logo and not the fallback caption.
 
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 
-### OI-6b: the format (not built)
+### OI-6b: the format (the columns are built, dark)
 
 | Group | Fields |
 |---|---|
@@ -261,7 +261,24 @@ logo contains that logo and not the fallback caption.
 | Numbers | The number series of the quotes |
 | Tax | The tax settings |
 
-**Done when:** an admin picks a layout, the columns, the number series and the tax settings, and a quote prints with them. OI-6b uses the store, the right and the flag of OI-6a.
+**Done when:** an admin picks a layout, the columns, the number series and the tax settings, and a quote prints with them. OI-6b uses the store, the right and the flag of OI-6a. There is no template designer.
+
+| Slice | Task | What it gives | State |
+|---|---|---|---|
+| OI-6b-1 | 7492 | The columns HSN, unit and discount, on or off | ◐ built 2027-01-01 on branch `quote-format-424d7fbf`, dark |
+| OI-6b-2 | 7494 | One of three fixed layouts | 🔴 |
+| OI-6b-3 | 7495 | The number series (migration) | 🔴 |
+| OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6 | 🔴 |
+| OI-6b-5 | 7496 | The picture column. A product holds no picture today | 🔴 |
+
+**OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Columns of a quote" has one switch for each.
+1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
+2. The discount column still prints on a quote that has a discounted line. Without it, the amounts do not add up.
+3. The row holds `format` only while one column is off. An older process refuses a group that it does not know, so a rollback then reads each other row.
+4. A save with no `format` group is 422, so an old tab never turns a column back on.
+5. Limit: a second download of an old quote has the columns of today. Its lines and sums do not change. The quote on the deal screen shows each column.
+
+**Fences of OI-6b-1:** `test_org_document_details.py`, `test_crm_quote_document.py`, `test_crm_quote_pdf_r8.py`, `documentDetails.test.ts` and `companyDetailsTab.live.test.tsx`.
 
 ### The draft of Mira (task 7093)
 
