@@ -1,6 +1,6 @@
-"""Task 7479: the switches that release C turns on for every Aroh org.
+"""Task 7369: the switches that release C turns on for every Aroh org.
 
-Ishaan, the Aroh decider, approves each name on task 7479. Each one is a plain
+Ishaan, the Aroh decider, approves each name on task 7369. Each one is a plain
 line of the Aroh gateway env (``deploy/gcp/env/app.env.template``), so a release
 sets it and no ``configure`` is needed.
 
