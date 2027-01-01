@@ -82,7 +82,8 @@ BEGIN
     WHEN 'object' THEN
       SELECT jsonb_object_agg(regexp_replace(k, 'https?://.*', gone, 'i'), pg_temp.no_web_address(
                v, is_var OR k IN ('variables', 'assignments', 'inputs')))
-        INTO res FROM jsonb_each(j) AS e(k, v) WHERE k <> 'pin';
+        INTO res FROM jsonb_each(j) AS e(k, v)
+       WHERE k <> 'pin' OR NOT (j ? 'config' OR j ? 'label');
       IF btrim(j ->> 'action') = 'http.request' AND j ? 'args' THEN
         res := res || jsonb_build_object('args', jsonb_build_object('url', gone, 'method',
           CASE WHEN upper(j #>> '{args,method}') IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD')
@@ -218,7 +219,8 @@ BEGIN
   -- So a run keeps its row, its times and the status of each step. An open run
   -- and its pause close, so the copy never goes on with one.
   UPDATE public.workflow_runs
-     SET variables = '{}', trigger_payload = '{}', output = NULL,
+     SET workflow_name = regexp_replace(workflow_name, 'https?://.*', 'https://removed.invalid', 'i'),
+         variables = '{}', trigger_payload = '{}', output = NULL,
          error = CASE WHEN error IS NOT NULL THEN 'removed' END,
          status = CASE WHEN status IN ('queued', 'running', 'paused') THEN 'cancelled' ELSE status END,
          node_results = CASE WHEN jsonb_typeof(node_results) = 'object' THEN coalesce((
@@ -244,14 +246,17 @@ BEGIN
                    t.relname, t.attname, t.attname = 'variables', t.kind);
   END LOOP;
   -- A module is code and two JSON schemas. A schema names its fields, so only
-  -- an address goes from it, up to the end of its JSON string. In the code an
-  -- address ends at a space or a quote. A key that stands in the code with no
-  -- address stays (staging_and_daily_release.md).
-  UPDATE public.workflows SET description =
-    regexp_replace(description, 'https?://\S*', 'https://removed.invalid', 'gi');
+  -- an address goes from it, up to the end of its JSON string. Code can build an
+  -- address from parts, so a cut in it can leave the key, or break the code. So
+  -- code that holds an address goes as a whole. A key that stands in the code
+  -- with no address stays (staging_and_daily_release.md). The name is unique.
+  UPDATE public.workflows
+     SET name        = regexp_replace(name, 'https?://.*', 'https://removed.invalid', 'i'),
+         description = regexp_replace(description, 'https?://.*', 'https://removed.invalid', 'i');
   UPDATE public.workflow_modules
-     SET description   = regexp_replace(description, 'https?://\S*', 'https://removed.invalid', 'gi'),
-         code          = regexp_replace(code, 'https?://[^\s"'']*', 'https://removed.invalid', 'gi'),
+     SET name          = CASE WHEN name ~* 'https?://' THEN 'removed ' || id ELSE name END,
+         description   = regexp_replace(description, 'https?://.*', 'https://removed.invalid', 'i'),
+         code          = CASE WHEN code ~* 'https?://' THEN E'def run(inputs):\n    return {}\n' ELSE code END,
          input_schema  = regexp_replace(input_schema::text, 'https?://([^"\\]|\\.)*', 'https://removed.invalid', 'gi')::jsonb,
          output_schema = regexp_replace(output_schema::text, 'https?://([^"\\]|\\.)*', 'https://removed.invalid', 'gi')::jsonb,
          provenance    = regexp_replace(provenance::text, 'https?://([^"\\]|\\.)*', 'https://removed.invalid', 'gi')::jsonb;
