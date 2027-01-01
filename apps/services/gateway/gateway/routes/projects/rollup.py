@@ -378,7 +378,7 @@ SELECT DISTINCT ON (root) root,
        CASE WHEN seen THEN completed_at END AS completed_at
   FROM x
  WHERE leaf AND closed AND completed_at IS NOT NULL
- ORDER BY root, x.completed_at DESC, seen DESC, id
+ ORDER BY root, x.completed_at DESC NULLS LAST, seen DESC, id
 """
 )
 
