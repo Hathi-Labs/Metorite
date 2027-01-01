@@ -45,6 +45,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}/install/roles``     the roles of one install, what each role
                                          opens and who gets it (SHARE-1g-1)
 ``PUT /packages/{id}/install/roles``     set the role map of one install
+``POST .../install/roles/check``         what one change of the roles does, before
+                                         it happens (WS-STU SHARE-1c-3a)
 ``GET /packages/{id}/audience``          who can use the app, for its owner only
                                          (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/share/check``      what a share or an unshare does, before
@@ -556,6 +558,7 @@ from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import (
     audience,
     promotion,
+    role_check,
     role_facts,
     share_check,
     studio_app,
@@ -4591,15 +4594,17 @@ MAX_ROLES_BODY_BYTES = 96 * 1024
 NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
                   "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
+BAD_ROLE_ACT = "act is give or take. Send one of the two."
+NO_ROLE_KEY = "role is the name of one role of the app, so send a text."
 NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
 BAD_MAP_HASH = ("based_on is the map_hash of the roles that you read: 64 hexadecimal digits. "
                 "Send it, or leave it out.")
 
 
 async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
-                         lock: bool = True) -> tuple[host_store.Install, str, str]:
+                         lock: bool = True) -> tuple[host_store.Install, str, str, store.InstallTarget]:
     """The install at *scope* of the package *pid* that the session member owns,
-    with its scope kind and the scope as the wire names it.
+    with its scope kind, the scope as the wire names it, and the row of the package.
 
     The apps row ``FOR KEY SHARE`` first, then the org lock of
     ``install_at_scope``: the lock order of a publish (``package_host.md``
@@ -4618,7 +4623,7 @@ async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
             raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
-    return found, kind, "private" if kind == "private" else subject
+    return found, kind, "private" if kind == "private" else subject, target
 
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
@@ -4676,7 +4681,7 @@ async def read_install_roles(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
-        install, _kind, name = await _roles_install(db, user, pid, scope, lock=False)
+        install, _kind, name, _target = await _roles_install(db, user, pid, scope, lock=False)
         found = await host_store.read_role_map(db, install_id=install.id)
         if found is None:
             raise _not_found()
@@ -4714,7 +4719,7 @@ async def set_install_roles(
     based_on = (_based_on(body["based_on"] or "", message=BAD_MAP_HASH)
                 if "based_on" in body else None)
     async with _tenant_session() as db:
-        install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
+        install, kind, name, _target = await _roles_install(db, user, pid, body.get("scope"))
         try:
             found, was = await host_store.set_role_map(
                 db, install_id=install.id, role_map=body["role_map"], based_on=based_on)
@@ -4737,6 +4742,46 @@ async def set_install_roles(
         _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
         facts = dict.fromkeys(role_facts.KEYS)
     return _roles_out(found, name, facts)
+
+
+@router.post("/packages/{package_id}/install/roles/check")
+async def check_install_roles(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """What one change of the roles of an install does, before it happens
+    (``ai_studio_rows/SHARE-1c-3a.md``, SHARE-1c-3a).
+
+    The body is ``{"scope": "org", "group:<slug>" or "private", "act": "give" or
+    "take", "role": "<role>", "people": [name, address, team or everyone, ...]}``, at
+    most 10 entries. ``package_host/role_check.py`` holds the answer and its rules.
+    ``role_map`` is the whole map after the act. The caller sends it with
+    ``PUT .../install/roles``, and ``map_hash`` as ``based_on``. ``roles_hash`` is a text
+    only when each entry names one subject.
+
+    The gates and the refusals are those of the PUT. A read: no lock, no write, no
+    audit row, no message and no log line about a person. The answer never repeats an
+    entry. ⚠️ A name is text of another person. A dispatched run gets 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _roles_gate(user, package_id)
+    body = _parse_json(await _raw_body(request, MAX_SHARE_BODY_BYTES))
+    act, role = body.get("act"), body.get("role")
+    if act not in role_check.ACTS:
+        raise _unprocessable(BAD_ROLE_ACT, [{"path": "$.act", "message": BAD_ROLE_ACT}])
+    if not isinstance(role, str) or not role:
+        raise _unprocessable(NO_ROLE_KEY, [{"path": "$.role", "message": NO_ROLE_KEY}])
+    async with _tenant_session() as db:
+        install, _kind, name, target = await _roles_install(
+            db, user, pid, body.get("scope"), lock=False)
+        try:
+            return await role_check.card(
+                db, act=act, role=role, people=body.get("people"), app_id=pid,
+                install=install, scope=name, paused=target.paused,
+                owner=user.email or "", org=user.organization_id)
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────
