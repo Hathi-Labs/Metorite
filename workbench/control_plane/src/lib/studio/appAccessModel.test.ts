@@ -30,7 +30,7 @@ const reach = (over: Partial<Reach>): Reach => ({ name: null, opens: false, reas
 const K = "@kiteandco.example";
 
 describe("what a role opens", () => {
-  // Mutation: drop `within` -> "Cannot add, change or delete" of records that the role writes -> red.
+  // Mutation: drop `within` -> "cannot change records" of records that the role writes -> red.
   it("says that a role writes the lines of a record, and not that it cannot", () => {
     const raw = JSON.parse(JSON.stringify(real.save.body));
     const words = (verbs: string[], unread: string[], inside?: unknown) => {
@@ -39,7 +39,7 @@ describe("what a role opens", () => {
     };
     const job = { object: "job", verbs: ["create", "update"] };
     expect(words(["list"], [], job)!.rows[0].words).toBe("Can see. Can add and change these records inside Job.");
-    expect(words(["list"], [])!.rows[0].words).toBe("Can see. Cannot add, change or delete.");
+    expect(words(["list"], [])!.rows[0].words).toBe("Can see. This role alone cannot change records.");
     expect(words(["list", "create", "update"], [], job)!.rows[0].words).toBe("Can see, add and change.");
     expect(words(["list"], [], { object: "job", verbs: ["create"] })!.rows[0].words).toBe("Can see. Can add these records inside Job.");
   });
@@ -47,8 +47,8 @@ describe("what a role opens", () => {
   it("says what a role opens, with labels and never a key", () => {
     expect(say("manager")).toEqual(["Job: Can see, add, change and delete."]);
     expect(say("site_crew")).toEqual([
-      "Job: Can see, add, change and delete. Only the records where Site lead is that person. Does not see: Margin, Price."]);
-    expect(say("accountant")).toEqual(["Job: Can see. Cannot add, change or delete."]);
+      "Job: Can see, add, change and delete. This role alone does not show Margin and Price, and opens only the records where Site lead is the person with the role."]);
+    expect(say("accountant")).toEqual(["Job: Can see. This role alone cannot change records."]);
     expect(say(EDITOR)).toEqual(["Material: Can see, add, change and delete."]);
     expect([roleName("site_crew"), roleName(EDITOR)]).toEqual(["Site crew", "App editor"]);
   });
@@ -63,12 +63,12 @@ describe("what a role opens", () => {
   it("a CRM app says that nobody but the owner changes records, and offers no role that changes nothing", () => {
     const crm = roles("crm");
     expect(crm.core).toBe(true);
-    // `core` is true for an app that reads only another app too (BRAIN-9b), so the reason names that case.
-    expect(CORE_LINE).toMatch(/CRM records, tasks or the records of another app/);
+    // `core` is true for CRM records, tasks, another app and a connected service (CONN-1). So the reason names none of them.
+    expect(CORE_LINE).toBe("Nobody but you can change records in this app, because it reads records from outside the app.");
     expect(sectionWords(crm, LABELS)).toEqual([CORE_LINE, "People with no role here do not see these records: Job. A role still decides what a person sees.",
       "Everyone who has the app sees these records: Material."]);
     expect(shownRoles(crm)).toEqual(["manager", "site_crew", "accountant"]);
-    expect(say("manager", crm)).toEqual(["Job: Can see. Cannot add, change or delete."]);
+    expect(say("manager", crm)).toEqual(["Job: Can see. This role alone cannot change records."]);
     // A person who holds the role still shows, so the owner can take it back.
     expect(shownRoles({ ...crm, map: { [EDITOR]: ["org"] } })).toContain(EDITOR);
   });
@@ -78,9 +78,9 @@ describe("what a role opens", () => {
       "Everyone who has the app sees these records: Material. To add or change them, a person needs the role App editor.",
       "Nobody but you can open these records now: Job. A newer version of the app has other rules for them, and the people here do not have that version yet."]);
     expect(say("manager", team)).toEqual(["This role does nothing in the app now."]);
-    // Beside a record type that still opens, the role does not say "cannot see" for the one that stopped.
+    // Beside a record type that still opens, the role does not say "does not open" for the one that stopped.
     const two = { ...team, can: { manager: { ...team.can!.manager, visit: { verbs: ["list"], closed: [], unread: [], noNew: [], where: null } } } };
-    expect(roleWords("manager", two, LABELS)).toEqual({ rows: [{ object: "visit", label: "Visit", words: "Can see. Cannot add, change or delete." }], note: null });
+    expect(roleWords("manager", two, LABELS)).toEqual({ rows: [{ object: "visit", label: "Visit", words: "Can see. This role alone cannot change records." }], note: null });
   });
   it("names what a role cannot see, and a role that only adds", () => {
     const can = { manager: {
@@ -89,13 +89,13 @@ describe("what a role opens", () => {
     const labels = readLabels({ objects: [
       { name: "job", label: "Job", access: [], fields: [{ key: "title" }] }, { name: "pay", label: "Pay slip", access: [], fields: [{ key: "sum" }] }] });
     expect(roleWords("manager", { ...roles("save"), can }, labels)).toEqual({
-      rows: [{ object: "job", label: "Job", words: "Can add." }], note: "Cannot see: Pay slip." });
+      rows: [{ object: "job", label: "Job", words: "Can add." }], note: "This role alone does not open Pay slip." });
   });
   it("draws no right when the facts did not load, and says a key in words when the labels did not", () => {
     const bare = { ...roles("save"), can: null, core: null, changed: null, reach: null };
     expect(roleWords("manager", bare, LABELS)).toBeNull();
     expect(sectionWords(bare, LABELS)).toEqual([]);
-    expect(roleWords("site_crew", roles("save"), new Map())!.rows[0].words).toContain("where Site lead is that person");
+    expect(roleWords("site_crew", roles("save"), new Map())!.rows[0].words).toContain("where Site lead is the person with the role");
   });
   it("an app with no published version asks for a publish", () => {
     expect(sectionWords({ ...roles("empty"), version: null }, new Map())).toEqual([PUBLISH_FIRST]);

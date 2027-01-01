@@ -37,7 +37,7 @@ describe("the roles of one install", () => {
   it("shows each role with what it opens and who holds it, and no key", () => {
     const html = draw(view(real.save.body));
     const said = text(html);
-    expect(said).toContain("Site crew Job: Can see, add, change and delete. Only the records where Site lead is that person. Does not see: Margin, Price.");
+    expect(said).toContain("Site crew Job: Can see, add, change and delete. This role alone does not show Margin and Price, and opens only the records where Site lead is the person with the role.");
     expect(said).toContain("Rohan Mehta rohan@kiteandco.example Remove");
     expect(said).toContain("Operations Team: operations 1 of 3 people gets this role.");
     expect(said).toContain("Everyone who has this app 3 of 7 people get this role.");

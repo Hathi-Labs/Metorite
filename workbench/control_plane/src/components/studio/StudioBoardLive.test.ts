@@ -206,7 +206,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import StudioBoard from "@/components/studio/StudioBoard";
 import { moreLine } from "@/lib/studio/dataDoor";
-import { noBoardReason } from "@/lib/studio/packagePreview";
+import { VIEWER_NO_OBJECT, boardNext, missingObjectNote, noBoardReason } from "@/lib/studio/packagePreview";
 
 describe("a list with more records than one page", () => {
   const many = Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, data: { title: `T${i}`, status: "Planned" } }));
@@ -281,10 +281,17 @@ describe("the preview page and its Board", () => {
     expect(board).toContain("rows.error && rows.data === undefined");
   });
   it("says why no select field serves a Board", () => {
-    expect(noBoardReason([{ key: "t", type: "text" }])).toBe("This object has no select field, so it has no lanes.");
+    expect(noBoardReason([{ key: "t", type: "text" }])).toBe("A Board needs a list of choices, such as a status. These records have none.");
     const r = noBoardReason([{ key: "s", type: "select", many: true, options: ["a"] }]);
-    expect(r).toContain("a Board can group by");
-    expect(r).toMatch(/one value.*options.*formula/);
+    expect(r).toBe("A Board needs a list of choices where a person picks one, such as a status. These records have a list, but not of this kind.");
+    // Task 7409. Mutation: "This object has no select field" -> red.
+    for (const said of [noBoardReason([]), r, boardNext(true), boardNext(false), VIEWER_NO_OBJECT, missingObjectNote([{ name: "a", label: "A" }], "b")]) {
+      expect(said).not.toMatch(/object|field|select|lane/i);
+    }
+    // Only the owner can act, so a member reads who can.
+    expect(boardNext(true)).toBe("Ask Mira to add such a list, then publish the app.");
+    expect(boardNext(false)).toBe("The owner of the app can add such a list.");
+    expect(page).toContain("boardNext(controls.owner)");
     expect(page).toContain("noBoardReason(fields)");
   });
 });

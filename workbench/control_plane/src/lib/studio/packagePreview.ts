@@ -44,7 +44,7 @@ export function previewControls(
 }
 
 /** The empty state of a viewer when the installed version has no object. */
-export const VIEWER_NO_OBJECT = "This app has no object to show yet. Its owner adds one in Studio.";
+export const VIEWER_NO_OBJECT = "This app has nothing to show yet. Its owner can change that in Studio.";
 
 /** SHARE-1f-2. The `reads` mark of `withReads`. A hidden field also names its object, for `idName`. */
 const marksOf = (f: object, record: string | undefined): { reads?: boolean; record?: string } => {
@@ -127,11 +127,15 @@ export function boardGroupKey(fields: readonly FieldSpec[], computed: ReadonlySe
   return (prefer && keys.includes(prefer) ? prefer : keys[0]) ?? null;
 }
 
-/** Why an object has no Board: one short sentence. */
+/** Why an object has no Board, in the words of a member (UX_RUBRIC U12). {@link boardNext} says what comes next. */
 export function noBoardReason(fields: readonly FieldSpec[]): string {
-  if (!fields.some((f) => f.type === "select")) return "This object has no select field, so it has no lanes.";
-  return "This object has no select field that a Board can group by. The field must hold one value, have options, and not be filled by a formula.";
+  if (!fields.some((f) => f.type === "select")) return "A Board needs a list of choices, such as a status. These records have none.";
+  return "A Board needs a list of choices where a person picks one, such as a status. These records have a list, but not of this kind.";
 }
+
+/** What helps when there is no Board. Only the owner can change the app. */
+export const boardNext = (owner: boolean): string =>
+  (owner ? "Ask Mira to add such a list, then publish the app." : "The owner of the app can add such a list.");
 
 /**
  * The Board node of an object (`ai_studio.md` §14 D3b): lanes by the select field, a card per
@@ -170,7 +174,7 @@ export function missingObjectNote(
   objects: readonly Pick<ObjectRow, "name" | "label">[], wanted: string | null,
 ): string | null {
   if (!wanted || objects.length === 0 || objects.some((o) => o.name === wanted)) return null;
-  return `No object named ${wanted}. Showing ${objects[0].label ?? objects[0].name}.`;
+  return `This app has no records with the name ${wanted}. This page shows ${objects[0].label ?? objects[0].name}.`;
 }
 
 /**

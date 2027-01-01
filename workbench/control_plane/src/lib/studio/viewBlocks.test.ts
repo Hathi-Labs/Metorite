@@ -224,7 +224,7 @@ describe("mapView: board", () => {
     const flat = { ...visit, fields: visit.fields.filter((f) => f.type !== "select") } as ObjectRow;
     const m = mapView(view({ id: "b", block: "board", object: "visit" }), ctx({ objects: [flat] }));
     expect(m).toMatchObject({ kind: "problem" });
-    expect((m as { reason: string }).reason).toMatch(/select field/);
+    expect((m as { reason: string }).reason).toMatch(/needs a list of choices/);
   });
 });
 

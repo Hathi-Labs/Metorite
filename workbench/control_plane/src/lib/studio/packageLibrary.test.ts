@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
-  ACTION_CALLS_LABEL, NO_ERRORS_LINE, NO_LIST_LINE, NO_RUNS_LINE, USE_NOT_TRACKED_LINE, appBrief, callsWords,
+  ACTION_CALLS_LABEL, NO_ERRORS_LINE, NO_RUNS_LINE, USE_NOT_TRACKED_LINE, appBrief, callsWords,
   changedWords, effectiveFilter, libraryCounts, membersPill, mergeLibrary, noListLine, orgCard, packageCard, packageShows,
 } from "./packageLibrary";
 import type { OrgPackage, PackageSummary } from "./realDoor";
@@ -119,9 +119,9 @@ describe("the words", () => {
   });
 
   it("the no-list line says what is missing and the next step", () => {
-    expect(noListLine("Visit")).toContain("no list action");
-    expect(noListLine("Visit")).toContain("Ask Mira to add a list action");
-    expect(NO_LIST_LINE).toContain("Ask Mira to add a list action");
+    expect(noListLine("Visit", true)).toBe("This app cannot show a list of the Visit records yet. Ask Mira to add the list, then publish the app.");
+    expect(noListLine("Visit", false)).toBe("This app cannot show a list of the Visit records yet. The owner of the app can add it.");
+    expect(noListLine(null, false)).toContain("a list of these records");
   });
 });
 

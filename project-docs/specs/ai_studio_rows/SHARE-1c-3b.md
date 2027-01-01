@@ -19,15 +19,22 @@ Gate: AGENT-SAFE to build dark. The `TOOL_PACKS` line with `studio-people` and t
 - **The list.** Each install has its own list of roles. With more than one install and no `scope`, the tool lists them and shows no card.
 - **The card** names the app, the version, the list, the role and what the role opens. It names each person and team that the act adds or removes.
 - For each person it says the roles that stay, a guest, no AI Studio, no share, and another install in front. For a team it gives the count.
-- The card of a team or of everyone says that the role goes to each member, also to one who joins later.
+- The card of a team or of everyone says that the role goes to each member, also to one who joins later. It says so once, in the row "Later".
 - A person with `core` true gets a line that no role changes records for them. For a team and everyone, the check does not know this fact. So the card says that some members can still be refused, and only when `reads_apps` is true.
 - In a pause, and for an account that is not active, `core` of a person is null too. The card then says the same of that person.
 - **A line of another record.** A role can write a line object only through a save of its parent. `can` then holds `inside`: the parent, and `create` and `update` as they are open. The card says "Can add and change these records inside «job»", and the window says the same.
-- **Two roles of one person.** A person with two roles has the rights of both, and can write a line that neither role writes alone. So each limit on the card says "this role alone".
-- "This role alone cannot change records" is true for an object that a logic module writes. The door refuses each logic action of a member who does not own the app (`read_only`).
+- **Two roles of one person.** A person with two roles has the rights of both, and can write a line that neither role writes alone. So the limits of one kind of record stand in one sentence. An example is "This role alone cannot change records, and does not show «cost»."
+- **The words of the card (2027-01-01, task 7474).** They change no right, no check and no hash.
+  - Who gets or loses the role comes before "Opens", because it is the main fact.
+  - A team shows its short name only when `admin/groups._clean_slug` of its name gives another one. Two teams can have one name.
+  - When somebody keeps another role, one row says so. "A person who has another role too can sometimes do more than each role opens alone." A take says that the person can sometimes lose more than this role opens alone.
+  - The check gives `can` of each role alone, and `roles_hash` covers the role of the card only. So the card says "sometimes", and it never says that it is so.
+  - "By name" is now "directly": "Loses the role that you gave directly, and still has it through a team, or because everyone has it."
+  - A 429 says "Try again later." A refusal of the act `roles` speaks of no change.
+- "Cannot change records" of this role alone is true for an object that a logic module writes. The door refuses each logic action of a member who does not own the app (`read_only`).
 - The title has at most 120 characters, because the card cuts the rest with no mark. The name of the app takes the room that is left.
 - A search for a person in `roles` always keeps each team and everyone, because a person can have a role through them.
-- The answer after a save counts only real changes. It says how many keep the role through a team or everyone.
+- The answer after a save counts only real changes. It says how many keep the role through a team, or because everyone has it.
 - This slice adds `reads_apps` to the answer of the check and to `roles_hash`. It is true when the installed version reads the records of another app.
 - A refusal can hold `position` or `place`. `position` is the number of the entry, so the tool shows only that one. `place` counts in the new map, which the member did not send.
 - The card also names the sensitive fields that the role reveals, and each old role that the save drops. It says when no role changes records in the app.

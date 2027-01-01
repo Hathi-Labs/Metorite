@@ -780,9 +780,9 @@ def test_r8_a_give_opens_the_save_and_a_take_closes_it(roles) -> None:
         "They can do what this role opens, if they have the app and AI Studio.\n"
         "Approve to give this role. Reject to change nothing.\n"
         "App: «Site visits»\nVersion: 1\nList: The roles of the people you share this app with\nRole: «rep»\n"
-        "Opens 1: «visit»: can see, add and delete, with this role alone only where «who» is that person. "
-        "This role alone does not show «cost».\n"
         f"Person 1: «Ana Diaz», «{ANA_LOW}». Gets this role.\n"
+        "Opens 1: «visit»: can see, add and delete. This role alone does not show «cost», and opens only the "
+        "records where «who» is the person with the role.\n"
         "Message: Metorite sends them no message.")]
     assert _held(w) == {"rep": [ANA_LOW]} and _door(w, ANA_LOW) == 200
     again = _role(roles, "give_role", ANA)
@@ -801,7 +801,7 @@ def test_r8_a_team_and_everyone_get_a_role_and_the_rest_stays(roles) -> None:
     out = _role(roles, "give_role", "Sales", "everyone")
     assert out["ok"] is True and _held(w) == {"lead": sorted([CAT, SUE]), "rep": sorted([SALES, "org"])}
     card = roles.cards[-1]
-    assert f"Team 1: «Sales», «{SALES.removeprefix('group:')}». Gets this role by name, and has it through everyone too." in card
+    assert f"Team 1: «Sales», «{SALES.removeprefix('group:')}». Gets this role directly, and also has it because everyone has it." in card
     assert "1 of 1 person gets it now." in card and "Everyone: Gets this role." in card
     assert "Old roles: The app does not have «ghost» (1 entry) any more, so this also removes it." in card
     assert _door(w, BEN) == 200

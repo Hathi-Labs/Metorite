@@ -221,7 +221,11 @@ export const andList = (parts: readonly string[]): string =>
 
 const VERB_WORDS: readonly (readonly [string, string])[] = [["create", "add"], ["update", "change"], ["delete", "delete"]];
 
-/** What the role `can` do with one object: the acts, the row rule and the hidden fields. Null when it reads nothing. */
+/**
+ * What the role `can` do with one object: the acts, then the limits in one sentence. Null when it opens nothing.
+ * ⚠️ A person with two roles can do more than each role alone. So each limit speaks of this role alone, in the words of
+ * the card of the chat (`studio_tools.py::_rol_opens`). A change goes in both.
+ */
 function objectWords(name: string, one: RoleObject, labels: Labels): string | null {
   const fields = labels.get(name)?.fields ?? new Map<string, string>();
   const who: { owner: false; can: MemberCan } = { owner: false, can: { [name]: one } };
@@ -235,14 +239,14 @@ function objectWords(name: string, one: RoleObject, labels: Labels): string | nu
   const said = [
     ...(own.length > 0 ? [`Can ${andList(own)}.`] : []),
     ...(within ? [`Can ${andList(words(within.verbs))} these records inside ${labels.get(within.object)?.label ?? inWords(within.object)}.`] : []),
-    ...(acts.length === 0 && !within ? ["Cannot add, change or delete."] : []),
-  ].join(" ");
+  ];
   const label = (key: string) => fields.get(key) ?? inWords(key);
-  return [
-    said,
-    ...(one.where ? [`Only the records where ${label(one.where)} is that person.`] : []),
-    ...(reads && one.unread.length > 0 ? [`Does not see: ${one.unread.map(label).join(", ")}.`] : []),
-  ].join(" ");
+  const limits = [
+    ...(acts.length === 0 && !within ? ["cannot change records"] : []),
+    ...(reads && one.unread.length > 0 ? [`does not show ${andList(one.unread.map(label))}`] : []),
+    ...(one.where ? [`opens only the records where ${label(one.where)} is the person with the role`] : []),
+  ];
+  return [...said, ...(limits.length > 0 ? [`This role alone ${[limits.slice(0, -1).join(", "), limits[limits.length - 1]].filter(Boolean).join(", and ")}.`] : [])].join(" ");
 }
 
 export interface RoleWords {
@@ -261,7 +265,7 @@ export function roleWords(role: string, answer: RolesAnswer, labels: Labels): Ro
   for (const [object, one] of Object.entries(can ?? {})) {
     const about = labels.get(object);
     const label = about?.label ?? inWords(object);
-    // The section says that these stop, so no role says "cannot see" for them.
+    // The section says that these stop, so no role says "does not open" for them.
     if (answer.changed?.includes(object)) continue;
     // Each role adds something to its own kind of object only. The section says who sees the open ones.
     if (about && about.restricted === (role === EDITOR)) continue;
@@ -270,7 +274,7 @@ export function roleWords(role: string, answer: RolesAnswer, labels: Labels): Ro
     else shut.push(label);
   }
   if (rows.length === 0) return { rows, note: "This role does nothing in the app now." };
-  return { rows, note: shut.length > 0 ? `Cannot see: ${shut.join(", ")}.` : null };
+  return { rows, note: shut.length > 0 ? `This role alone does not open ${andList(shut)}.` : null };
 }
 
 const writes = (one: RoleObject): boolean => VERB_WORDS.some(([verb]) => one.verbs.includes(verb));
@@ -284,7 +288,8 @@ export function shownRoles(answer: RolesAnswer): string[] {
     || !answer.can || Object.values(answer.can[role] ?? {}).some(writes));
 }
 
-export const CORE_LINE = "Nobody but you can change records here, because this app reads CRM records, tasks or the records of another app.";
+/** The reason holds for CRM records, tasks, another app and a connected service (`viewer.copy_rule`). The server does not say which one. */
+export const CORE_LINE = "Nobody but you can change records in this app, because it reads records from outside the app.";
 
 export const PUBLISH_FIRST = "Publish the app first. Then you can give people a role.";
 export const NOT_SHARED = "The app is not shared with anybody now, so there is no role to give.";
