@@ -94,8 +94,10 @@ WRITE_TOOLS = [t.name for t in tools.TOOLS.values() if _is_write(t) and not t.bo
 BOX_TOOLS = [t.name for t in tools.TOOLS.values() if t.box]
 
 #: The write pairs that no MCP tool sends (FORGE-4a, ``metorite_forge.md``
-#: §4.2). Only the edge door of FORGE-4b sends this one.
-TOOLLESS = frozenset({("POST", agent_oauth.FOREMAN_SYNC_ROUTE)})
+#: §4.2). Only an edge door sends each one: `foreman_door` (FORGE-4b) and
+#: `foreman_log_door` (SRV-5a, §23.5).
+TOOLLESS = frozenset({
+    ("POST", agent_oauth.FOREMAN_SYNC_ROUTE), ("POST", agent_oauth.FOREMAN_LOG_ROUTE)})
 
 #: SW-77a. A box token with the runner scope alone.
 RUNNER = "runner-token"

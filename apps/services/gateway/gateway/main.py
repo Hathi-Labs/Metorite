@@ -717,6 +717,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
     try:
+        # The retention of the work log of agent sessions registers its prune
+        # hook at import (SRV-5a, gateway/agent_log_prune.py). Its own try.
+        from gateway import agent_log_prune as _agent_log_prune  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.agent_log_prune_skipped", error=type(exc).__name__)
+    try:
         # The daily totals of module use, and their retention, register at import
         # (USG-2, gateway/usage_totals.py). Dark: the seed needs
         # USAGE_PRESENCE_ORGS. Its own try, as above.
@@ -3251,6 +3257,16 @@ app.include_router(_foreman_sync_router)
 from gateway.routes.foreman_map import router as _foreman_map_router  # noqa: E402
 
 app.include_router(_foreman_map_router)
+
+# SRV-5a (metorite_forge.md §23.5): the work log of an agent session. The door
+# is for a box token with `box:runner` only, and the read is for a person who
+# can open the task. Dark: 404 while `FORGE_LOG_ORGS` leaves the caller's org
+# out. The switch of the org is `/admin/agent-work-log`.
+from gateway.routes.foreman_log import read_router as _foreman_log_read_router  # noqa: E402
+from gateway.routes.foreman_log import router as _foreman_log_router  # noqa: E402
+
+app.include_router(_foreman_log_router)
+app.include_router(_foreman_log_read_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

@@ -8142,6 +8142,20 @@ and one thing that cannot be written until a second person exists.
 > `specs/metorite_forge.md` §21.9. The fences are
 > `tests/unit/test_agent_place_ready.py` and `tests/unit/test_forge_ready_r8.py`.
 >
+> **Forge — `FORGE_LOG_ORGS`, the work log of agent sessions.**
+> *(Registered 2026-12-31 with SRV-5a, task 7391. Gate id `enforcement-flip`.)*
+> With the flag on, an admin of the org may turn the work log on. A machine then
+> sends what its agents said and one line for each step, and each person who can
+> open the task reads them. The product owner approved the six rules of
+> `specs/metorite_forge.md` §23.5 on 2026-12-31. Off, the default, each route
+> answers 404 and nothing is stored.
+>
+> ⚠️ A flip sets the same value in two env files of the box: `.env` and
+> `apps/services/agent_edge/.env`. `scripts/flag_flip.py` writes both. The daily
+> delete runs only while `JOB_QUEUE` is on, so check that flag first. Measure
+> the table `pm_agent_run_log` before a flip to `*`. The fences are
+> `tests/unit/test_foreman_log_wire.py` and `tests/unit/test_forge_log_r8.py`.
+>
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*
 > With the flag on, a list row says Ready when the newest run of its task

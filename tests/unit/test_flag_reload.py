@@ -652,6 +652,23 @@ def test_foreman_map_orgs_reload_and_the_reader_follows(env, monkeypatch) -> Non
     assert not foreman_map_allowed(other)
 
 
+def test_forge_log_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """SRV-5a (task 7391): a reload opens the work log of one org, and the
+    reader of both units follows."""
+    from acb_auth.agent_oauth import forge_log_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FORGE_LOG_ORGS")
+    monkeypatch.setenv("FORGE_LOG_ORGS", "")
+    get_settings.cache_clear()
+    assert not forge_log_allowed(org)
+    env(**{**_START, "FORGE_LOG_ORGS": org})
+    assert "FORGE_LOG_ORGS" in fr.reload_flags().applied
+    assert forge_log_allowed(org)
+    assert not forge_log_allowed(other)
+
+
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
     """HRD-17e-1, chat_failure_modes.md §6. The reload list holds both keys,
     and the one reader of the guard sees each change with no restart."""

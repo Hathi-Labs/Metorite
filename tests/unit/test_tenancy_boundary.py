@@ -235,6 +235,9 @@ EXPECTED_SCOPED = {
     # FORGE-3 (2026-12-10, task 5956): migration 705, the start orders of
     # Metorite Forge, keyed at CREATE time, FORCE RLS.
     "pm_agent_run_starts",
+    # SRV-5a (2026-12-31, task 7391): migration 922, the work log of an agent
+    # session, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_log",
     # FORGE-W8 (2026-12-12, task 6065): migration 763, the marks of a member
     # who saw an ended agent run, keyed at CREATE time, FORCE RLS.
     "pm_agent_run_seen",
