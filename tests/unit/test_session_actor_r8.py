@@ -604,9 +604,12 @@ async def _job_record_loss(live, mp, seen) -> None:
 async def _job_channel_act(live, mp, seen) -> None:
     from gateway.routes.projects import decisions
     from gateway.team_channels import acts as m
-    from gateway.team_channels import read_scope
+    from gateway.team_channels import read_scope, run_tools
 
-    mp.setattr(m, "team_channels_allowed", lambda _o: True)
+    mp.setattr(m, "acts_allowed", lambda _o: True)
+    # This org has no channel. The act asks for it first, and if a run may open there.
+    mp.setattr(m, "resolve_channel", _always(SimpleNamespace()))
+    mp.setattr(run_tools, "is_open", _always(True))
     mp.setattr(decisions, "decisions_allowed", lambda _o: True)
     mp.setattr(read_scope, "channel_read_scope",
                _always(SimpleNamespace(reason=None, actions=[m.CREATE_TASK])))

@@ -2050,6 +2050,11 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I11a** | 🔨 BUILT (2026-11-15, task 3236) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a.md) |
 | **I11a-f1** | 🔨 BUILT (2026-11-15, task 3351) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a-f1.md) |
 | **I11b** | 🔨 BUILT, dark (2026-12-07) | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
+| **CONN-1** | 🔨 BUILT, dark (2026-12-31), task 7421 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-1.md) |
+| **CONN-2** | 🔨 BUILT, dark (2026-12-31), task 7421 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-2.md) |
+| **CONN-3** | open (task 7440) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-3.md) |
+| **CONN-4** | open (task 7441) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-4.md) |
+| **CONN-5** | open (task 7442) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-5.md) |
 
 ### Group J — Governance
 
@@ -2487,7 +2492,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
 | **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
-| **BRAIN-12** | open, 12a, 12b and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
+| **BRAIN-12** | BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-31) | HIGH | AGENT-SAFE. The flip and the repair run are OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 

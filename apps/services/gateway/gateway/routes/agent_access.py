@@ -1023,7 +1023,10 @@ class CloudPlaceOut(BaseModel):
 
 
 class MyAgentConnectionsOut(AgentConnectionsOut):
-    """The member's own list. The admin list has no ``cloud_places``."""
+    """The member's own list. The admin list has no ``cloud_places``.
+
+    READY-4 (``metorite_forge.md`` §21.12): the answer also has ``ready_mode``,
+    always true, but only while ``FORGE_READY_ORGS`` holds the organization."""
 
     #: CLD-3a. A cloud place has no connection, so it is never a row of
     #: ``connections``. The key is in the answer only while
@@ -1265,6 +1268,9 @@ async def list_my_connections(
         _as_before(connection, grouped)
     if grouped:
         out["cloud_places"] = await _cloud_places_of(email)
+    if ready is not None:
+        # READY-4 (§21.12). An empty list has no place that says it.
+        out["ready_mode"] = True
     return JSONResponse(out, headers=_NO_STORE)
 
 

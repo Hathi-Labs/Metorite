@@ -34,7 +34,7 @@ Gate: AGENT-SAFE to build dark. The `TOOL_PACKS` line with `studio-people` and t
 
 ⚠️ One tool of the pack must cost less than 1,000 tokens (`test_pack_tokens.py`).
 
-The read and the save of the roles leave the debt of `chat_parity.py`. The ceiling of Studio goes from 12 to 10.
+The read and the save of the roles leave the debt of `chat_parity.py`. The ceiling of Studio goes from 13 to 11.
 
 ## Paths
 

@@ -62,6 +62,8 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_permission
@@ -483,6 +485,104 @@ async def kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
     ask = [{"entity": slug, "id": ident} for slug, ident in asked]
     rows = (await db.execute(text(_KEPT_SQL), {"org": org, "ask": json.dumps(ask)})).all()
     return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
+
+
+# ── The repair of older merges (BRAIN-12c) ──────────────────────────────────
+#
+# ``merge_links_repair.py`` calls these from a command, where no tenant is bound in the
+# context. ⚠️ So each one takes the org, and none reads :func:`_org`.
+
+#: One trace for each record that a merge took away, by the rule of :data:`_KEPT_SQL`: the
+#: bin before the pairs, and then the newest.
+_OLD_MERGES_SQL = (
+    "SELECT DISTINCT ON (u.entity, u.gone) u.entity, u.gone::text AS gone, "
+    "u.kept::text AS kept, u.said, u.took, u.n FROM ("
+    f"SELECT b.entity, b.record_id AS gone, {_kept_id('b')} AS kept, 0 AS src, "
+    "b.merged ->> 'at' AS said, b.deleted_at AS took, jsonb_array_length("
+    "jsonb_path_query_array(b.merged, '$.moved[*].ids[*]')) AS n FROM crm_deleted_records b "
+    "WHERE b.organization_id = CAST(:org AS uuid) AND b.merged IS NOT NULL "
+    f"AND b.entity IN ({', '.join(repr(s) for s in _MERGE_SLUGS)}) "
+    "UNION ALL SELECT m.entity, m.gone_id, m.kept_id, 1, NULL, m.merged_at, 0 "
+    "FROM crm_merged_ids m WHERE m.organization_id = CAST(:org AS uuid)) u "
+    "WHERE u.kept IS NOT NULL ORDER BY u.entity, u.gone, u.src, u.took DESC NULLS LAST"
+)
+_HOLD_SQL = (
+    f"SELECT b.id::text AS id, {_kept_id('b')}::text AS kept, b.merged "
+    "FROM crm_deleted_records b WHERE b.organization_id = CAST(:org AS uuid) "
+    "AND b.entity = :entity AND b.record_id = CAST(:gone AS uuid) AND b.merged IS NOT NULL "
+    f"AND {_kept_id('b')} IS NOT NULL ORDER BY b.deleted_at DESC NULLS LAST LIMIT 1 FOR UPDATE"
+)
+
+
+@dataclass(frozen=True)
+class OldMerge:
+    """One merge that left a trace. *at* only sorts: when it was made. *rows* is the number
+    of ids that the trace holds."""
+
+    slug: str
+    gone: str
+    kept: str
+    at: datetime
+    rows: int = 0
+
+
+@dataclass(frozen=True)
+class HeldMerge:
+    """The trace of one merge, held. *entry* is None for a pair of ``crm_merged_ids``."""
+
+    entry: str | None
+    kept: str
+    merged: dict[str, Any]
+
+
+def _made_at(said: str | None, took: datetime) -> datetime:
+    """``merged.at`` is the clock under the turn lock. ``deleted_at`` is the start of the
+    transaction, so it is only the fallback."""
+    try:
+        at = datetime.fromisoformat(said or "")
+    except ValueError:
+        return took
+    return at if at.tzinfo else took
+
+
+async def old_merges(db: Any, org: str) -> list[OldMerge]:
+    """Each lead, contact and company of *org* that a merge took away, at any age."""
+    return [OldMerge(r.entity, r.gone, r.kept, _made_at(r.said, r.took), int(r.n))
+            for r in (await db.execute(text(_OLD_MERGES_SQL), {"org": org})).all()]
+
+
+async def hold_merge(db: Any, org: str, slug: str, gone: str) -> HeldMerge | None:
+    """The trace of the merge that took *gone* away, or None when it is not there. A row of
+    the bin is held to the end of the transaction. The pairs come in a second statement, so
+    it sees the pair of a cleanup that took the row during the wait."""
+    args = {"org": org, "entity": slug, "gone": gone}
+    row = (await db.execute(text(_HOLD_SQL), args)).first()
+    if row is not None:
+        return HeldMerge(row.id, row.kept, from_jsonb(row.merged))
+    kept = (await db.execute(text(
+        "SELECT kept_id::text FROM crm_merged_ids WHERE organization_id = CAST(:org AS uuid) "
+        "AND entity = :entity AND gone_id = CAST(:gone AS uuid)"), args)).scalar()
+    return HeldMerge(None, kept, {}) if kept else None
+
+
+async def add_moved(db: Any, org: str, held: HeldMerge, items: Iterable[dict[str, Any]]) -> None:
+    """Add *items* to what the merge moved, so its Undo gives them back. The ids of one
+    table, object and column go into one entry, because the Undo joins one entry for each.
+    ⚠️ It raises when no row changed: links that moved with no trace never come back."""
+    moved = list(held.merged.get("moved") or [])
+    place = {(m["t"], m.get("o"), m["c"]): m for m in moved}
+    for item in items:
+        mine = place.get((item["t"], item.get("o"), item["c"]))
+        if mine is None:
+            moved.append(item)
+        else:
+            mine["ids"] = [*mine["ids"], *item["ids"]]
+    done = await db.execute(text(
+        "UPDATE crm_deleted_records SET merged = jsonb_set(merged, '{moved}', "
+        "CAST(:moved AS jsonb)) WHERE organization_id = CAST(:org AS uuid) "
+        "AND id = CAST(:id AS uuid)"), {"org": org, "id": held.entry, "moved": json.dumps(moved)})
+    if done.rowcount != 1:
+        raise RuntimeError("the trace of a merge was not saved")
 
 
 async def pass_on(db: Any, entry_id: str, merged: dict[str, Any]) -> set[str]:
