@@ -611,6 +611,7 @@
       "tests/unit/test_email_reply_draft_no_session_r8.py",
       "tests/unit/test_email_search_ids_r8.py",
       "tests/unit/test_email_send_files_precondition_r8.py",
+      "tests/unit/test_email_sender_filter_no_session_r8.py",
       "tests/unit/test_email_sent_vector_read_r8.py",
       "tests/unit/test_email_signature_images_r8.py",
       "tests/unit/test_email_signature_settings_r8.py",
