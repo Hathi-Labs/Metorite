@@ -29,10 +29,12 @@ Fences: ``tests/unit/test_crm_product_pictures.py`` and
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.app_manifests import crm_objects
 from acb_common.studio_access import Viewer
 from fastapi import Depends, HTTPException, Request, Response
 from gateway.file_headers import type_guard
@@ -44,7 +46,7 @@ from gateway.routes.crm.core import (
     current_tenant,
     router,
 )
-from gateway.studio import files_store, objects_store
+from gateway.studio import files_store, objects_store, packages_store
 
 _log = get_logger("gateway.crm.product_pictures")
 
@@ -76,6 +78,22 @@ async def _held(db: Any, viewer: Viewer, rid: str) -> tuple[dict[str, str], obje
     if found is None:
         raise _missing()
     return {"package_id": pid, "object_id": obj.id}, found
+
+
+async def pictures_of(db: Any, ids: Collection[str]) -> dict[str, bytes]:
+    """The picture of each product of *ids* that has one, by the id of the product, in the
+    bound org (OI-6b-5b). The PDF of a quote calls it. It takes no lock and writes
+    nothing, so it never holds a turn of the renderer."""
+    package = await packages_store.read_system_package(db, crm_objects.PACKAGE)
+    if package is None or not ids:
+        return {}
+    obj = await objects_store.get_object_by_name(db, crm_objects.PRODUCT, package_id=package.id)
+    if obj is None:
+        return {}
+    found = await files_store.field_bytes(
+        db, package_id=package.id, object_id=obj.id, field_key=products.PICTURE_KEY,
+        record_ids=sorted(ids))
+    return {key: data for key, (_mime, data) in found.items()}
 
 
 async def _lock(db: Any, viewer: Viewer, rid: str) -> dict[str, str]:

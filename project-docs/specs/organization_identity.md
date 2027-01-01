@@ -33,7 +33,7 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
 | **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ merged 2026-12-29 (PR 5401, `655e992724`), dark |
-| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ built but for OI-6b-5b, dark |
+| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ built, dark |
 
 ### Non-goals
 
@@ -270,7 +270,7 @@ logo contains that logo and not the fallback caption.
 | OI-6b-3 | 7495 | The number series (migration 936) | ◐ built 2027-01-01 on branch `quote-number-e7d667a7`, dark |
 | OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6b | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
 | OI-6b-5a | 7496 | A product has one picture: add, replace and remove | ◐ built 2027-01-01 on branch `quote-picture-87503887`, dark |
-| OI-6b-5b | 7544 | The picture column of a quote. It needs OI-6b-5a | 🔴 |
+| OI-6b-5b | 7544 | The picture column of a quote. It needs OI-6b-5a | ◐ built 2027-01-01 on branch `quote-picture-87503887`, dark |
 
 **OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Look of a quote" has one switch for each.
 1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
@@ -341,15 +341,16 @@ logo contains that logo and not the fallback caption.
 
 **Fences of OI-6b-5a:** `test_crm_product_pictures.py`, `test_crm_product_r8.py` and `productPicture.live.test.tsx`.
 
-**OI-6b-5b, done when:**
-1. The column is off by default, and the page is then as before, to the point. A save with no `picture` key is 422.
-2. The page holds only the pictures of products of the same organization, and the logo.
-3. With no picture on any line there is no column. A line without one has an empty cell.
-4. A quote still prints when the product name has too little room. The column then goes away.
-5. 100 lines with 100 pictures stay under 10 MB and 13 seconds in each layout. Ten lines of one product hold one image object.
-6. A failed read is a clear 503, and it freezes nothing.
+**OI-6b-5b, as built.** "Look of a quote" has the switch "Picture column". It is off until an admin turns it on.
+1. **The store.** `format.picture` is `hide` or `show`. The row holds the field only while it is `show`, so an older process reads each other row after a rollback. A rollback with the switch on has the effect and the repair of OI-6b-1, point 3. A save with no `picture` key is 422.
+2. **Off is as before.** With the switch off, or with no picture on any line, the page has no such column. Each word then has the place that it had before. A line without a picture has an empty cell.
+3. **Whose pictures.** `quotes.py` reads the picture of each product of the quote in one statement, in the session of the organization that reads the quote. The renderer takes bytes only, and never a path or a link.
+4. **A failed read** is 503 `pictures_unread`, before the layout. Nothing is frozen and no file goes out. A page with no picture would say that the product has none.
+5. **The room.** A picture is at most 40 points on each side, and it keeps its shape. The name needs 100 points beside it. The column goes away when the name has less, or when it makes the text of the table more than one point smaller. The quote then prints without the pictures.
+6. **The size.** Ten lines of one product hold one image object. A PNG with clear parts becomes a JPEG on white, because MuPDF packs its pixels badly. 100 lines with 100 pictures of noise took less than 1 second and stayed under 5 MB in each layout (2027-01-01, `aroh-dev-1`). The limits are 13 seconds and 10 MB.
+7. **Limits.** An old quote shows the picture of today, and none after the delete of the product. No chat tool turns the column on, and the quote on the deal screen shows no picture.
 
-Its defaults: a picture is at most 40 points on the page, and an old quote shows the picture of today.
+**Fences of OI-6b-5b:** the same files as OI-6b-1.
 
 ### The draft of Mira (task 7093)
 

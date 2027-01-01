@@ -1299,7 +1299,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
 - **A downloaded quote does not change.** A save and a delete are 409 `quote_issued`, also when they waited for the last step of the download. The screen shows the quote as text. The list says "Downloaded" and offers no Delete.
 - **The two caps.** A deal has at most 50 quotes that nobody downloaded, and at most 200 quotes.
 - **The refusals.** 409 `quote_needs_price`, `quote_empty`, `company_details_missing` (no legal name) and `company_details_off`. 503 `company_details_unread` for a fault of the read. 422 `logo_type` for a GIF or a WebP logo. A fault of the renderer has its own status and the code `pdf_failed`. No answer and no log line holds a bank detail.
-- **The letters.** The page draws Devanagari, Tamil and Arabic through the shaper of MuPDF, so the letters join. All text of a member is escaped. The page has no link, and its one image is the logo of the organization.
+- **The letters.** The page draws Devanagari, Tamil and Arabic through the shaper of MuPDF, so the letters join. All text of a member is escaped. The page has no link. Its images are the logo of the organization, and the pictures of its products while an admin has their column on (`organization_identity.md` §4a, OI-6b-5b).
 - **The screen.** With unsaved changes, "Download" asks for a save and sends nothing. The form is off while the page is made. A lost answer reads the quote again, because the download can have landed. After a lost save, the read also says if that save landed.
 - **The ZIP export** reads all its files in one snapshot, and `quotes.csv` has the column `issued_at`.
 - **⚠️ Limits.**

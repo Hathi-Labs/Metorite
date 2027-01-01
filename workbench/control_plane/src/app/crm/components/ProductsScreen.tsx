@@ -10,7 +10,7 @@
  * and a search keeps the SKUs that hold its text.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -347,6 +347,9 @@ export function PictureView({
   const [asked, setAsked] = useState(false);
   // The id of the picture that did not load, so a new file gets a new try.
   const [lost, setLost] = useState<string | null>(null);
+  // After a removal the button "Remove" is gone, so the focus goes to this part. A cancel gives it back to the button.
+  const part = useRef<HTMLDivElement>(null);
+  const focusAfter = useRef<HTMLDivElement | null>(null);
   return (
     <Card
       title={`Picture of ${product.name}`}
@@ -355,7 +358,15 @@ export function PictureView({
         <div className="flex flex-wrap items-center justify-end gap-2">
           <FileButton label={picture ? "Replace" : "Add a picture"} busy={busy} accept="image/png,image/jpeg" onFile={onFile} />
           {picture && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAsked(true)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                focusAfter.current = null;
+                setAsked(true);
+              }}
+            >
               Remove
             </Button>
           )}
@@ -367,27 +378,29 @@ export function PictureView({
           <span className="text-destructive">{error}</span>
         </p>
       )}
-      {picture ? (
-        <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-          {lost === picture.id ? (
-            <span className="basis-full text-xs text-destructive" role="alert">
-              This picture did not load. Somebody can have changed it. Open the page again.
-            </span>
-          ) : (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              key={picture.id}
-              alt={`Picture of ${product.name}`}
-              src={pr.pictureSrc(product.id, picture)}
-              onError={() => setLost(picture.id)}
-              className="h-24 w-24 shrink-0 rounded-lg border border-border bg-white object-contain p-1"
-            />
-          )}
-          <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{picture.name}</span>
-        </div>
-      ) : (
-        <p className="px-4 py-3 text-xs text-muted-foreground">This product has no picture.</p>
-      )}
+      <div ref={part} tabIndex={-1} className="outline-none">
+        {picture ? (
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+            {lost === picture.id ? (
+              <span className="basis-full text-xs text-destructive" role="alert">
+                This picture did not load. Somebody can have changed it. Open the page again.
+              </span>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                key={picture.id}
+                alt={`Picture of ${product.name}`}
+                src={pr.pictureSrc(product.id, picture)}
+                onError={() => setLost(picture.id)}
+                className="h-24 w-24 shrink-0 rounded-lg border border-border bg-white object-contain p-1"
+              />
+            )}
+            <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{picture.name}</span>
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground">This product has no picture.</p>
+        )}
+      </div>
       <ConfirmDialog
         open={asked}
         title="Remove this picture?"
@@ -395,7 +408,9 @@ export function PictureView({
         body="Everybody in your company loses it. This cannot be undone."
         confirmLabel="Remove picture"
         icon="Trash2"
+        finalFocus={focusAfter}
         onConfirm={() => {
+          focusAfter.current = part.current;
           setAsked(false);
           onRemove();
         }}

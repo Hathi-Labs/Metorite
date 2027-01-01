@@ -10,9 +10,11 @@ join, no markup of a member works, and the format ``record`` draws as before.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import itertools
 import json
+import os
 import re
 import time
 from collections import Counter
@@ -22,7 +24,7 @@ from typing import Any
 import pymupdf
 import pytest
 from gateway import document_details, pdf_render
-from gateway.document_details import HIDE, empty_doc
+from gateway.document_details import HIDE, SHOW, empty_doc
 from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
 from gateway.places_data import STATE_NAME
 from gateway.routes.crm import quote_document
@@ -37,7 +39,7 @@ BLANK = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
 
 def _item(name: str = "Printer", **more: Any) -> dict[str, Any]:
     return {"kind": "item", "name": name, "hsn_sac": "8485", "unit": "NOS", "qty": "3",
-            "price": "1250.50", "discount_bp": 750, "amount": "3470.14", **more}
+            "price": "1250.50", "discount_bp": 750, "amount": "3470.14", "product_id": None, **more}
 
 
 def _note(text: str, kind: str = "note") -> dict[str, Any]:
@@ -60,8 +62,9 @@ def _details(**company: str) -> dict[str, Any]:
     return doc
 
 
-def _pdf(quote: Any, details: Any = None, logo: bytes | None = None) -> pymupdf.Document:
-    layout = quote_document.quote_layout(quote, details or _details(), logo)
+def _pdf(quote: Any, details: Any = None, logo: bytes | None = None,
+         pictures: Any = None) -> pymupdf.Document:
+    layout = quote_document.quote_layout(quote, details or _details(), logo, pictures)
     return pymupdf.open("pdf", document_to_pdf(quote_source(layout)))
 
 
@@ -615,7 +618,132 @@ def test_the_layout_takes_its_own_shape_only() -> None:
             heads={k: v for k, v in good["heads"].items() if k != fixed},
             lines=[{k: v for k, v in x.items() if k != fixed} for x in good["lines"]],
         ) == 422, fixed
-    assert refused(heads={**good["heads"], "picture": "x"}) == 422
+    assert refused(heads={**good["heads"], "image": "x"}) == 422
+    # A column of pictures is in the head and in each line, and each key has its picture.
+    drawn = {"heads": {**good["heads"], "picture": "Picture"},
+             "lines": [{**x, "picture": "p"} for x in good["lines"]]}
+    png = base64.b64encode(_art(9, 9)).decode()
+    assert document_to_pdf(json.dumps({**good, **drawn, "pictures": {"p": png}}))[:4] == b"%PDF"
+    for bad in ({}, {"q": png}, {"p": png, "q": png}, {"p": "file:///etc/passwd"}, {"p": None},
+                {"p": base64.b64encode(b"<svg/>").decode()}, [], None):
+        assert refused(**drawn, pictures=bad) == 422, bad
+    assert refused(heads=drawn["heads"]) == 422
+
+
+# ── The pictures of the products (OI-6b-5b, task 7544) ──────────────────────
+
+
+def _art(width: int, height: int, colour: tuple[int, ...] = (200, 30, 30), *, clear: bool = False,
+         noise: bool = False) -> bytes:
+    """A picture as the store holds it: a JPEG, or a PNG with clear parts."""
+    if noise:
+        raw = os.urandom(width * height * (4 if clear else 3))
+    else:
+        raw = bytes((*colour, 0) if clear else colour) * (width * height)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, width, height, raw, clear)
+    return pix.tobytes("png") if clear else pix.tobytes("jpeg")
+
+
+def _pictured(look: str = "standard") -> dict[str, Any]:
+    details = _look(look)
+    details["format"]["picture"] = SHOW
+    return details
+
+
+def _places(page: pymupdf.Page) -> list[pymupdf.Rect]:
+    return sorted((pymupdf.Rect(i["bbox"]) for i in page.get_image_info()), key=lambda b: b.y0)
+
+
+def _images(doc: pymupdf.Document) -> set[int]:
+    return {i[0] for page in doc for i in page.get_images()}
+
+
+def test_the_pictures_are_off_until_an_admin_turns_them_on() -> None:
+    """Mutations: the column on by default; the column with no picture in it."""
+    lines = [_item(f"Part {n}", product_id=f"p{n}") for n in range(60)]
+    art = {"p3": _art(20, 20)}
+    before = [p.get_text("words") for p in _pdf(_quote(*lines), _details())]
+    for details, pictures in ((_details(), art), (_pictured(), None), (_pictured(), {}),
+                              (_pictured(), {"of-another-quote": _art(20, 20)})):
+        doc = _pdf(_quote(*lines), details, None, pictures)
+        assert [p.get_text("words") for p in doc] == before
+        assert _images(doc) == set()
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_a_picture_stands_in_the_row_of_its_product(look: str) -> None:
+    """A wide one, a high one and a line with none. Each keeps its own shape."""
+    lines = [_note("Machines", "section"), _item("Wide", product_id="w"), _note("A note."),
+             _item("None", product_id="n"), _item("High", product_id="h")]
+    doc = _pdf(_quote(*lines), _pictured(look), None, {"w": _art(200, 100), "h": _art(60, 120)})
+    wide, high = _places(doc[0])
+    assert (round(wide.width), round(wide.height)) == (40, 20)
+    assert (round(high.width), round(high.height)) == (20, 40)
+    words = {w: box for box, w in _words(doc[0])}
+    assert "Picture" in words
+    for box, word in ((wide, "Wide"), (high, "High")):
+        assert abs(box.y0 - words[word].y0) < 4 and box.x1 < words[word].x0, word
+    assert words["None"].x0 == words["Wide"].x0, "an empty cell keeps the column"
+    _is_clean(doc)
+
+
+def test_ten_lines_of_one_product_hold_one_image() -> None:
+    """Also over two pages. Mutation: put the bytes at each line."""
+    lines = [_item(f"Part {n}", product_id="p") for n in range(30)]
+    doc = _pdf(_quote(*lines), _pictured(), None, {"p": _art(200, 200)})
+    assert doc.page_count > 1 and len(_images(doc)) == 1
+    assert sum(len(_places(page)) for page in doc) == 30
+
+
+def test_a_clear_part_of_a_picture_prints_white() -> None:
+    """What hides under a clear pixel never shows. Mutation: drop the clear parts alone."""
+    doc = _pdf(_quote(_item(product_id="p")), _pictured(), None,
+               {"p": _art(64, 64, (200, 0, 0), clear=True)})
+    pix = pymupdf.Pixmap(doc, next(iter(_images(doc))))
+    assert min(pix.pixel(30, 30)) > 245
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_the_pictures_go_when_the_name_has_no_room(look: str) -> None:
+    """Very wide numbers. The quote still prints, and it loses no number. A quote in lakhs
+    keeps its pictures. Mutations: no second try; the name at any width."""
+    art = {"p": _art(64, 64)}
+    wide = {"qty": "999999999.999", "price": "99999999999999.99", "amount": "9999999999999999.99",
+            "hsn_sac": "99887766554433", "unit": "THOUSANDS OF"}
+    doc = _pdf(_quote(_item("Printer", product_id="p", **wide)), _pictured(look), None, art)
+    assert _images(doc) == set() and "Picture" not in doc[0].get_text()
+    assert "9,99,99,99,99,99,99,999.99" in doc[0].get_text()
+    _is_clean(doc)
+    lakhs = {"qty": "12", "price": "1250000.00", "amount": "15000000.00"}
+    doc = _pdf(_quote(_item("Printer", product_id="p", **lakhs)), _pictured(look), None, art)
+    assert len(_images(doc)) == 1
+    _is_clean(doc)
+
+
+@pytest.mark.parametrize("look", LOOKS)
+@pytest.mark.parametrize("clear", [False, True], ids=["jpeg", "png"])
+def test_a_hundred_pictures_stay_in_the_limits(look: str, clear: bool) -> None:
+    """The largest pictures that the store takes: 32 KiB of noise each. The limits are 10 MB
+    and 13 s. Mutation: put a PNG in as it is."""
+    from gateway.routes.crm import product_pictures
+
+    side = 88 if clear else 118
+    art = {f"p{n}": _art(side, side, clear=clear, noise=True) for n in range(100)}
+    sizes = [len(x) for x in art.values()]
+    assert 20_000 < max(sizes) <= product_pictures.MOST, max(sizes)
+    start = time.process_time()
+    layout = quote_document.quote_layout(
+        _quote(*[_item(f"Part {n}", product_id=f"p{n}") for n in range(100)]), _pictured(look),
+        None, art)
+    pdf = document_to_pdf(quote_source(layout))
+    assert time.process_time() - start < 8
+    assert len(pdf) < pdf_render.MAX_DOCUMENT_PDF_BYTES / 2
+    doc = pymupdf.open("pdf", pdf)
+    assert len(_images(doc)) == 100
+    for page in doc:
+        for a, b in itertools.pairwise(_places(page)):
+            assert a.y1 < b.y0
+        assert all(b.y1 < page.rect.height - 40 for b in _places(page))
 
 
 # ── The record, and the name of the file ────────────────────────────────────
