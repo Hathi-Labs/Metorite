@@ -1097,6 +1097,9 @@ at `origin/main` `713dc84ac`, with MAF 1.19.0 (`uv.lock:375-376`).
     that is refused, unreachable or in a name clash takes no slot (review of #922). Each server
     keeps the cap of 1,000 tools (`MAX_TOOLS`) and 100 list pages (`MAX_TOOL_PAGES`). A
     server above `DIRECT_TOOLS_MAX` (12) shows the three loaders only.
+    **Task 7076:** one load of a list has at most 4 MiB of JSON (`MAX_LIST_BYTES`). A tool whose
+    input schema is over 256 KB of JSON, with no `$ref` resolved (`MAX_SCHEMA_BYTES`), keeps its name, and
+    its text says why it cannot run. Fence: `tests/unit/test_maf_mcp_schema_size.py`.
 29. **The clash check reads every tool.** `attach_mcp_tools` checks name clashes against
     `tool.functions` (`:516-517`). With progressive disclosure on, that list holds the loaders
     only. So the check reads `_functions` too, and a hidden tool that clashes leaves its server

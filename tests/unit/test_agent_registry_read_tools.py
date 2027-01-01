@@ -77,17 +77,18 @@ GH_TOKEN = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
 NAMES = ("agent_registry_list", "agent_registry_skills", "agent_registry_config",
          "agent_registry_mutations", "agent_registry_office", "agent_registry_runs",
          "agent_registry_machines", "agent_registry_set_avatar", "agent_registry_set_skills",
-         "agent_registry_rename", "agent_registry_register", "agent_registry_pull",
+         "agent_registry_rename", "agent_registry_set_machine_in_use",
+         "agent_registry_register", "agent_registry_pull",
          "agent_registry_remove", "agent_registry_reject_mutation", "agent_registry_remutate",
          "agent_registry_delete_mutation", "agent_registry_dismiss_mutation")
-#: The tools that only read. The other ten write. MCAP-4 (task 4491) added
+#: The tools that only read. The other eleven write. MCAP-4 (task 4491) added
 #: the machine read.
 READS = NAMES[:7]
 #: The writes inside the org that delete nothing. The next three act for every
 #: org, and ``test_agent_registry_lifecycle_tools.py`` holds their annotations.
 #: The last four write the self-mutation queue, and
 #: ``test_agent_registry_mutation_tools.py`` holds theirs.
-ORG_WRITES = NAMES[7:10]
+ORG_WRITES = NAMES[7:11]
 PACK = "agent-registry"
 #: The headers that httpx adds to each request by itself.
 HTTPX_OWN = {"host", "accept", "accept-encoding", "connection", "user-agent", "content-length"}
@@ -98,7 +99,7 @@ ROWS = ("GET /api/agent/config", "GET /api/agent/list", "GET /api/agent/mutation
         "GET /api/observability/runs", "PUT /api/observability/avatars/{}",
         "PUT /api/agent/{}/skills", "PATCH /api/agent/{}",
         "POST /api/agent/register", "POST /api/agent/{}/pull", "DELETE /api/agent/{}",
-        "GET /api/agent-machines",
+        "GET /api/agent-machines", "POST /api/agent-machines/in-use",
         "POST /api/agent/mutations/{}/remutate", "DELETE /api/agent/mutations/{}/delete",
         "DELETE /api/agent/mutations/{}/dismiss")
 #: The row that stays DEBT for good: the approve and the reject of a commit are ONE
@@ -379,11 +380,11 @@ def test_the_copies_equal_the_routes_and_the_library() -> None:
     assert keys and keys == ar.CHARACTERS
 
 
-def test_the_module_sends_get_two_puts_one_patch_four_posts_and_three_deletes() -> None:
+def test_the_module_sends_get_two_puts_one_patch_five_posts_and_three_deletes() -> None:
     """The avatar PUT, the skills PUT, the rename PATCH, the register POST, the
     pull POST and the remove DELETE. PAR-10b-2b (task 4835) adds the reject POST,
-    the re-mutate POST, the delete DELETE and the dismiss DELETE. Mutation: add a
-    send -> red."""
+    the re-mutate POST, the delete DELETE and the dismiss DELETE. MCAP-6c (task 7143)
+    adds the set aside POST. Mutation: add a send -> red."""
     tree = ast.parse((REPO / "packages/acb_skills/acb_skills/agent_registry_tools.py")
                      .read_text(encoding="utf-8"))
     verbs = [a.value for n in ast.walk(tree) if isinstance(n, ast.Call)
@@ -391,7 +392,7 @@ def test_the_module_sends_get_two_puts_one_patch_four_posts_and_three_deletes() 
              for a in n.args[:1] if isinstance(a, ast.Constant)]
     assert verbs and set(verbs) == {"GET", "PUT", "PATCH", "POST", "DELETE"}
     assert verbs.count("PUT") == 2 and verbs.count("PATCH") == 1
-    assert verbs.count("POST") == 4 and verbs.count("DELETE") == 3
+    assert verbs.count("POST") == 5 and verbs.count("DELETE") == 3
 
 
 # ── each tool sends its route ────────────────────────────────────────────────
@@ -990,10 +991,12 @@ def test_the_owner_builds_the_seventeen_tools() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
 
 
+
+
 def test_the_rows_of_the_agent_registry_have_their_decision() -> None:
     """The 19 rows are COVERED by these tools. The approve and reject row stays
     DEBT for good (task 4835), the diff read is an ``operator-ui`` exemption,
-    MCAP-4 (task 4491) paid the machine list, and the ceiling equals the debt rows.
+    MCAP-4 (task 4491) paid the machine list, MCAP-6c the set aside, and the ceiling equals the debt rows.
     Mutation: leave a row in DEBT, or keep the old ceiling -> red."""
     for row in ROWS:
         assert cp.COVERED.get(row) in NAMES, row

@@ -9,11 +9,11 @@ import json
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from weakref import WeakValueDictionary
 
 import httpx
@@ -31,6 +31,7 @@ from email_ingestion.providers.base import (
     ProviderAttachmentFailed,
     ProviderDidNotAnswer,
     ProviderMailTooLarge,
+    ProviderSignInUnchecked,
     reads_check_stored_mail,
     trash_checked,
 )
@@ -65,6 +66,7 @@ from gateway.routes.email.core import (
     BODY_FETCH_TIMEOUT_S,
     SIGN_IN_REFUSED,
     BodyFetch,
+    SignInRefused,
     mail_refused,
     _account_scope,
     _assert_account_owner,
@@ -807,7 +809,7 @@ async def trash_old_draft(provider: Any, row: Any) -> None:
 
 async def _store_ai_draft(
     db: Any, account_id: str, thread_id: str, draft_text: str,
-    *, commit: bool = True,
+    *, commit: bool = True, outage_up: bool = False,
 ) -> None:
     """Remember the assistant's original draft for a thread, so we can later
     learn from how the user edits it before sending.
@@ -819,7 +821,8 @@ async def _store_ai_draft(
 
     The write is best-effort, so it runs in ``_savepoint``. A failed INSERT
     then rolls back only the savepoint, and the caller's block still commits
-    its other writes (EM-T1b-2 fix round 1)."""
+    its other writes (EM-T1b-2 fix round 1). ``outage_up`` raises a fault that
+    a second run can end well (:func:`_store_again`), for a caller that has one."""
     if not account_id or not thread_id or not (draft_text or "").strip():
         return
     try:
@@ -833,6 +836,8 @@ async def _store_ai_draft(
         if commit:
             await db.commit()
     except Exception as exc:  # noqa: BLE001
+        if outage_up and _store_again(exc):
+            raise
         _log.warning("email.store_ai_draft_failed", error=str(exc)[:160])
 
 
@@ -2872,74 +2877,72 @@ async def draft_reply_smart(
         # dedups against this same text. SG-5b: the form of a reply.
         draft = _signed_draft(forms, draft, "reply")
 
-        created = False
-        kept_draft = False
-        # §22 gap 2: the chat finds the draft again by its id and subject.
-        saved_id, saved_subject = "", ""
-        saved_to: list[str] = []
-        saved_cc: list[str] = []
-        if req.create_draft:
-            reply_to = await _reply_to_list(
-                req.message_id, user.email or "anonymous", email["from"])
-            reply_cc: list[str] | None = None
-            if req.auto_reply_all:
-                all_to, all_cc = await _auto_reply_lists(
-                    req.message_id, user.email or "anonymous")
-                if all_to:
-                    reply_to, reply_cc = all_to, all_cc or None
-            try:
-                async with provider_session(
-                    db, user.email or "anonymous",
-                    message_id=req.message_id, require_auth=False,
-                ) as sess:
-                    if sess.authed:
-                        re_subject = (
-                            email["subject"]
-                            if email["subject"].lower().startswith("re:")
-                            else f"Re: {email['subject']}"
-                        )
-                        # One draft per conversation: a second chat draft of
-                        # this mail updates the first (owner, 2026-10-22).
-                        # ``created`` is True once the provider holds it, and
-                        # a failed local copy is logged (EM-G11c1b round 1).
-                        # The From of the copy is the sending mailbox, never
-                        # the sign-in address of the member (MB-14, EM-T8e-1).
-                        # Each To goes in, or the signed send rebuilds the
-                        # draft with the first one only (F2).
-                        wrote = await _upsert_reply_draft(
-                            db, sess.provider, sess.account_id,
-                            thread_id=email["thread_id"] or None,
-                            reply_to_provider_id=sess.provider_message_id,
-                            owner_email=email.get("self") or "",
-                            to=reply_to or [email["from"]],
-                            subject=re_subject, body=draft, cc=reply_cc,
-                        )
-                        created, kept_draft = True, wrote.kept_draft
-                        saved_id = str(wrote.local_id or "")
-                        saved_subject = re_subject or ""
-                        saved_to = list(reply_to or [email["from"]])
-                        saved_cc = list(reply_cc or [])
-                # The wrapper's exit commit lands the mirrored local draft.
-            except ProviderDidNotAnswer:
-                # HRD-20: the model reads the provider's words, not a draft
-                # that claims no save. The draft may have landed.
-                raise
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("email.draft_reply_create_failed", error=str(exc)[:160])
+    # No session is open from here on (EM-T4a-4 slice 4c-2). The block above
+    # committed a token that the body fetch rotated.
+    owner = user.email or "anonymous"
+    created = False
+    kept_draft = False
+    # §22 gap 2: the chat finds the draft again by its id and subject.
+    saved_id, saved_subject = "", ""
+    saved_to: list[str] = []
+    saved_cc: list[str] = []
+    # Remember this draft so we can learn from the user's edits on send. The
+    # save reads the record of the draft BEFORE, to tell the chat's own draft
+    # from the member's, and then stores this one with the row.
+    record = None if req.follow_up else draft
+    if req.create_draft:
+        reply_to = await _reply_to_list(req.message_id, owner, email["from"])
+        reply_cc: list[str] | None = None
+        if req.auto_reply_all:
+            all_to, all_cc = await _auto_reply_lists(req.message_id, owner)
+            if all_to:
+                reply_to, reply_cc = all_to, all_cc or None
+        re_subject = (
+            email["subject"]
+            if email["subject"].lower().startswith("re:")
+            else f"Re: {email['subject']}"
+        )
+        try:
+            # One draft per conversation: a second chat draft of
+            # this mail updates the first (owner, 2026-10-22).
+            # ``created`` is True once the provider holds it, and
+            # a failed local copy is logged (EM-G11c1b round 1).
+            # The From of the copy is the sending mailbox, never
+            # the sign-in address of the member (MB-14, EM-T8e-1).
+            # Each To goes in, or the signed send rebuilds the
+            # draft with the first one only (F2).
+            wrote = await _upsert_reply_draft(
+                owner, req.account_id, message_id=req.message_id,
+                thread_id=email["thread_id"] or None,
+                owner_email=email.get("self") or "",
+                to=reply_to or [email["from"]],
+                subject=re_subject, body=draft, cc=reply_cc, record=record,
+            )
+            created, kept_draft = True, wrote.kept_draft
+            saved_id = str(wrote.local_id or "")
+            saved_subject = re_subject or ""
+            saved_to = list(reply_to or [email["from"]])
+            saved_cc = list(reply_cc or [])
+        except ProviderDidNotAnswer:
+            # HRD-20: the model reads the provider's words, not a draft
+            # that claims no save. The draft may have landed.
+            raise
+        except SignInRefused:
+            pass  # ``created`` stays False, as before
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("email.draft_reply_create_failed", error=str(exc)[:160])
+    if record is not None and not created:
+        try:
+            async with _tenant_session() as db:
+                await _store_ai_draft(
+                    db, req.account_id, email["thread_id"], record, commit=False)
+        except Exception as exc:  # the member still gets the draft
+            _log.warning("email.store_ai_draft_failed", error=str(exc)[:160])
 
-        # Remember this draft so we can learn from the user's edits on send.
-        # AFTER the save: the save reads the record of the draft BEFORE, to
-        # tell the chat's own draft from the member's.
-        if not req.follow_up:
-            # commit=False: this db is the route's _tenant_session — the
-            # wrapper's exit commit lands the row (H2).
-            await _store_ai_draft(
-                db, req.account_id, email["thread_id"], draft, commit=False)
-
-        return {"draft": draft, "created": created, "kept_draft": kept_draft,
-                "draft_id": saved_id, "subject": saved_subject,
-                "to": saved_to, "cc": saved_cc,
-                "files_read": files.read_names(), "notices": files.notices()}
+    return {"draft": draft, "created": created, "kept_draft": kept_draft,
+            "draft_id": saved_id, "subject": saved_subject,
+            "to": saved_to, "cc": saved_cc,
+            "files_read": files.read_names(), "notices": files.notices()}
 
 
 class ComposeAssistRequest(BaseModel):
@@ -3782,44 +3785,20 @@ def _refuse_bad_draft_id(draft_id: str | None) -> None:
         raise HTTPException(status_code=404, detail="Draft not found")
 
 
-async def _update_provider_draft(
-    db: Any, provider: Any, account_id: str, local_id: str,
-    provider_message_id: str, *,
-    to: list[str], subject: str, body: str, thread_id: str | None,
-    cc: list[str], bcc: list[str], attachments: list[dict[str, Any]] | None,
-    keep_body: bool = False, html_kw: dict[str, str] | None = None,
-) -> str:
-    """Update one provider draft in place, and move its local row if its id changed.
+async def _draft_parent(db: Any, account_id: str, local_id: str) -> str | None:
+    """The mail that one draft answers, for a provider with no update call.
 
-    The one in-place update. ``PUT /email/drafts`` and :func:`_upsert_reply_draft`
-    both call it. A provider with no update primitive (IMAP) gets a fresh
-    draft, and the old one goes to the trash. Gmail returns a new message id
-    at each update, and the IMAP fallback a new draft, so the local row moves
-    to it by its row id (EM-G3a item 8, E-A2). Outlook keeps its id. Returns
-    the provider id that the draft has now.
-
-    ``PUT /email/drafts`` calls :func:`_write_provider_draft` itself, because
-    it holds no session across the provider (EM-T4a-4 slice 4b)."""
-
-    async def _parent() -> str | None:
-        # A failed read never stops the save: the draft then threads by the
-        # rule of task 4965.
-        try:
+    A failed read never stops the save: the draft then threads by the rule of
+    task 4965."""
+    try:
+        async with _savepoint(db):
             refs = (await db.execute(text(
                 "SELECT thread_refs FROM email_messages WHERE id = :id "
                 "AND account_id = :aid"), {"id": local_id, "aid": account_id},
             )).scalar_one_or_none()
-        except Exception:
-            return None
-        return _last_ref(refs)
-
-    provider_id = await _write_provider_draft(
-        provider, provider_message_id, to=to, subject=subject, body=body,
-        thread_id=thread_id, cc=cc, bcc=bcc, attachments=attachments,
-        parent=_parent, keep_body=keep_body, html_kw=html_kw)
-    if provider_id and provider_id != provider_message_id:
-        await _move_local_draft(db, account_id, local_id, provider_id)
-    return provider_id
+    except Exception:
+        return None
+    return _last_ref(refs)
 
 
 def _last_ref(refs: Any) -> str | None:
@@ -3834,7 +3813,14 @@ async def _write_provider_draft(
     parent: Callable[[], Awaitable[str | None]],
     keep_body: bool = False, html_kw: dict[str, str] | None = None,
 ) -> str:
-    """The provider half of :func:`_update_provider_draft`. It takes no ``db``.
+    """Update one provider draft in place. The one in-place update, and it takes
+    no ``db``, because no session is open across the provider (EM-T4a-4).
+
+    ``PUT /email/drafts`` and :func:`_upsert_reply_draft` both call it. A
+    provider with no update primitive (IMAP) gets a fresh draft, and the old
+    one goes to the trash. Gmail returns a new message id at each update, and
+    the IMAP fallback a new draft, so the caller moves the local row to it by
+    its row id (EM-G3a item 8, E-A2). Outlook keeps its id.
 
     *parent* gives the Message-ID that a fresh draft names as its parent. Only
     a provider with no update primitive needs it. Returns the provider id
@@ -3950,13 +3936,118 @@ class ReplyDraftWrite(NamedTuple):
     kept_draft: bool
 
 
+class _ReplyDraftRead(NamedTuple):
+    """What block 1 of :func:`_upsert_reply_draft` read."""
+
+    provider: Any
+    store: Any
+    account_id: str
+    #: The provider id of the mail that the draft answers.
+    reply_to: str | None
+    rows: list[Any]
+    forms: SignatureForms
+    #: The texts that Metorite wrote for the thread, folded.
+    wrote: set[str]
+    #: The parent of the chat's own draft, for a mailbox with no update call.
+    parent: str | None
+
+    def own(self) -> Any | None:
+        """The newest draft that still holds a text of Metorite."""
+        return next((r for r in self.rows
+                     if _fold_own(self.forms, r.body_text) in self.wrote), None)
+
+
+async def _read_reply_draft(
+    owner: str, account_id: str, *, message_id: str | None,
+    thread_id: str | None, reply_to: str | None, prior: list[str] | None,
+) -> _ReplyDraftRead:
+    """Block 1 of :func:`_upsert_reply_draft`: each read of the database."""
+    async with _tenant_session() as db:
+        if message_id:
+            provider, reply_to, account_id, store = await _provider_for_message(
+                db, message_id, owner)
+        else:
+            provider, store, _address = await _provider_for_account(db, account_id, owner)
+        rows: list[Any] = []
+        if thread_id:
+            rows = list((await db.execute(text(_THREAD_DRAFT_SQL), {
+                "aid": account_id, "tid": thread_id})).fetchall())
+        # SG-5a: each text drops the form that it holds (``_fold_own``).
+        forms = await _account_forms(db, account_id) if rows else _NO_FORMS
+        # The record that is stored now, and the *prior* that the card read. A
+        # second card waited for the first one, and its *prior* is older.
+        texts = [*(prior or []),
+                 *(await chat_draft_record(db, account_id, thread_id) if rows else [])]
+        read = _ReplyDraftRead(
+            provider, store, account_id, reply_to, rows, forms,
+            {_fold_own(forms, t) for t in texts if (t or "").strip()}, None)
+        ours = read.own()
+        if ours is None:
+            return read
+        return read._replace(parent=await _draft_parent(db, account_id, str(ours.id)))
+
+
+async def _store_reply_draft(
+    account_id: str, provider_id: str, *, moved: str | None,
+    thread_id: str | None, record: str | None, row: dict[str, Any],
+) -> str:
+    """Store the row of a reply draft that the provider took. Returns its id.
+
+    The crash rule of slice 4c-2 (§10.4.6): the move, the row and the record of
+    the chat are ONE block. A block that loses the database, or that meets the
+    copy of the sync, runs once more in a new session. Each write has a key,
+    so a second run changes nothing. A second loss raises nothing and gives
+    "", because the provider holds the draft. *moved* is the row id of a draft
+    that got a new provider id."""
+    for last in (False, True):
+        try:
+            async with _tenant_session() as db:
+                local_id = ""
+                try:
+                    async with _savepoint(db):
+                        if moved:
+                            await _move_local_draft(db, account_id, moved, provider_id)
+                        local_id = await _upsert_local_draft(
+                            db, account_id, provider_id, kind="reply",
+                            thread_id=thread_id or None, **row)
+                except Exception as exc:
+                    if _store_again(exc) and not last:
+                        raise
+                    # The record still lands, as it did before.
+                    _log.warning("email.reply_draft_mirror_failed",
+                                 error=type(exc).__name__)
+                if record is not None and thread_id:
+                    await _store_ai_draft(
+                        db, account_id, thread_id, record, commit=False,
+                        outage_up=not last)
+            return local_id
+        except Exception as exc:
+            # The class only: a driver error can hold the values of the row.
+            if last or not _store_again(exc):
+                _log.error("email.reply_draft_not_stored", error=type(exc).__name__)
+                return ""
+            _log.warning("email.reply_draft_store_again", error=type(exc).__name__)
+    return ""
+
+
+def _thread_turn(account_id: str, thread_id: str | None) -> str | None:
+    """The turn of one conversation of one mailbox, for :func:`_save_turn`.
+    A hash, because a thread id can be a Message-ID and the log names the turn."""
+    if not thread_id:
+        return None
+    return str(uuid5(NAMESPACE_URL, f"reply-draft:{account_id}:{thread_id}"))
+
+
 async def _upsert_reply_draft(
-    db: Any, provider: Any, account_id: str, *,
-    thread_id: str | None, reply_to_provider_id: str | None,
+    owner: str, account_id: str, *,
+    thread_id: str | None, message_id: str | None = None,
+    reply_to_provider_id: str | None = None,
     owner_email: str, to: list[str], subject: str, body: str,
     cc: list[str] | None = None, exact_to: bool = False,
     prior: list[str] | None = None, exact_cc: bool = False,
     bcc: list[str] | None = None, exact_bcc: bool = False,
+    record: str | None = None, progress: dict[str, bool] | None = None,
+    refusal_route: str = "",
 ) -> ReplyDraftWrite:
     """Write a reply draft so that the chat keeps ONE draft in a conversation.
 
@@ -3970,14 +4061,25 @@ async def _upsert_reply_draft(
     or edited is never written over. Then this makes a new draft beside it,
     and ``kept_draft`` says so. A forward and a draft with a file are never
     updated. ``prior`` is the record as it was before the caller replaced it.
+    A text of ``prior`` and a text of the stored record are both Metorite's.
 
     An update keeps the Cc of the draft when the caller gives none, unless
     ``exact_cc`` (the member chose the Cc on the card). It keeps the Bcc of
     the row, unless ``exact_bcc`` (the Bcc of the reply card, §21.15), and it
     keeps the HTML of the row. An update that fails makes a fresh
-    draft. The local copy runs in a savepoint, and a failed copy is logged.
+    draft. A failed local copy is logged.
     A failed provider write raises. Fence:
-    ``tests/unit/test_email_reply_draft_upsert.py``."""
+    ``tests/unit/test_email_reply_draft_upsert.py``.
+
+    🔴 EM-T4a-4 slice 4c-2: it opens its own sessions, so NEVER call it inside
+    one. No session is open while the provider answers. *message_id* names the
+    mail it answers, and its mailbox then wins over *account_id*. *record* is
+    the text to store as the one that Metorite wrote. ``progress["signed_in"]``
+    and ``progress["provider"]`` become True when the sign-in and the provider
+    write returned. *refusal_route* maps a
+    refused Gmail create to words (task 4965). A refused sign-in raises
+    :class:`SignInRefused`. Fence:
+    ``tests/unit/test_email_reply_draft_no_session_r8.py``."""
     from acb_skills.reply_card import visible_spacing
 
     # §21 fix rounds 3 and 4: a draft that the chat writes (the drafter of
@@ -3988,61 +4090,83 @@ async def _upsert_reply_draft(
     subject = " ".join(str(subject or "").split())
     cc_list = [c for c in (cc or []) if c]
     given_bcc = [b for b in (bcc or []) if b]
-    rows: list[Any] = []
-    if thread_id:
-        rows = list((await db.execute(text(_THREAD_DRAFT_SQL), {
-            "aid": account_id, "tid": thread_id})).fetchall())
-    # SG-5a: each text drops the form that it holds (``_fold_own``).
-    forms = await _account_forms(db, account_id) if rows else _NO_FORMS
-    texts = prior if prior is not None else (
-        await chat_draft_record(db, account_id, thread_id) if rows else [])
-    wrote = {_fold_own(forms, t) for t in texts if (t or "").strip()}
-    ours = next((r for r in rows if _fold_own(forms, r.body_text) in wrote), None)
-    if ours is not None and not await _live_is_chat_text(
-            provider, ours.provider_message_id, wrote, forms):
-        ours = None
-    kept = any(r is not ours for r in rows)
-    provider_id = ""
-    if ours is not None:
-        keep_cc = cc_list if exact_cc else (cc_list or _addresses_of(ours.cc_addresses))
-        cc_list = keep_cc
-        try:
-            # The savepoint keeps the transaction alive when the move fails.
-            async with _savepoint(db):
-                provider_id = await _update_provider_draft(
-                    db, provider, account_id, str(ours.id),
-                    ours.provider_message_id, to=to, subject=subject,
-                    body=body, thread_id=thread_id, cc=keep_cc,
-                    bcc=given_bcc if exact_bcc else _addresses_of(ours.bcc_addresses),
-                    attachments=None,
-                )
-        except Exception as exc:  # make a fresh draft below
-            _log.warning("email.reply_draft_update_failed",
-                         error=type(exc).__name__)
-            provider_id = ""
-    bcc_list = _addresses_of(ours.bcc_addresses) if ours is not None and provider_id else []
-    if exact_bcc:
-        bcc_list = given_bcc
-    if not provider_id:
-        provider_id = await provider.create_draft(
-            to=to, subject=subject, body_text=body,
-            reply_to_message_id=reply_to_provider_id,
-            thread_id=thread_id or None, cc=cc_list or None,
-            exact_to=exact_to,
-            # The Bcc of the reply card (§21.15). An older call names none.
-            **({"bcc": bcc_list} if exact_bcc and bcc_list else {}),
-        )
-    local_id = ""
-    try:
-        async with _savepoint(db):
-            local_id = await _upsert_local_draft(
-                db, account_id, provider_id, kind="reply",
-                thread_id=thread_id or None, owner_email=owner_email,
-                to_email=(to[0] if to else ""), to_addresses=to or None, cc=cc_list or None,
-                bcc=bcc_list or None, subject=subject, body=body,
-            )
-    except Exception as exc:  # the provider holds the draft
-        _log.warning("email.reply_draft_mirror_failed", error=type(exc).__name__)
+
+    async def _read() -> _ReplyDraftRead:
+        return await _read_reply_draft(
+            owner, account_id, message_id=message_id, thread_id=thread_id,
+            reply_to=reply_to_provider_id, prior=prior)
+
+    # The turn of the conversation first, then the turn of the draft. A save
+    # and a Discard take the second one only, so no two writers wait for each
+    # other.
+    async with _save_turn(_thread_turn(account_id, thread_id)):
+        read = await _read()
+        ours = read.own()
+        async with _save_turn(str(ours.id) if ours is not None else None) as held:
+            if ours is not None:
+                # A save or a Discard can have ended during the wait.
+                first, read = ours, await _read()
+                ours = read.own()
+                # Another draft, or one that a writer still holds after the wait:
+                # it stays as it is, and a fresh draft goes beside it.
+                if ours is not None and (ours.id != first.id or not held):
+                    ours = None
+            provider = read.provider
+            async with signed_in_provider(
+                    provider, read.store, read.account_id, refused=SIGN_IN_REFUSED):
+                if progress is not None:
+                    progress["signed_in"] = True
+                if ours is not None and not await _live_is_chat_text(
+                        provider, ours.provider_message_id, read.wrote, read.forms):
+                    ours = None
+                kept = any(r is not ours for r in read.rows)
+                provider_id = ""
+                if ours is not None:
+                    cc_list = cc_list if exact_cc else (
+                        cc_list or _addresses_of(ours.cc_addresses))
+
+                    async def _parent() -> str | None:
+                        return read.parent
+
+                    try:
+                        provider_id = await _write_provider_draft(
+                            provider, ours.provider_message_id, to=to,
+                            subject=subject, body=body, thread_id=thread_id,
+                            cc=cc_list,
+                            bcc=given_bcc if exact_bcc
+                            else _addresses_of(ours.bcc_addresses),
+                            attachments=None, parent=_parent)
+                    except Exception as exc:  # make a fresh draft below
+                        _log.warning("email.reply_draft_update_failed",
+                                     error=type(exc).__name__)
+                bcc_list = (_addresses_of(ours.bcc_addresses)
+                            if ours is not None and provider_id else [])
+                if exact_bcc:
+                    bcc_list = given_bcc
+                moved = (str(ours.id) if ours is not None and provider_id
+                         and provider_id != ours.provider_message_id else None)
+                if not provider_id:
+                    with (_gmail_refused(provider, route=refusal_route, updating=False)
+                          if refusal_route else nullcontext()):
+                        provider_id = await provider.create_draft(
+                            to=to, subject=subject, body_text=body,
+                            reply_to_message_id=read.reply_to,
+                            thread_id=thread_id or None, cc=cc_list or None,
+                            exact_to=exact_to,
+                            # The Bcc of the reply card (§21.15). An older call
+                            # names none.
+                            **({"bcc": bcc_list} if exact_bcc and bcc_list else {}),
+                        )
+                if progress is not None:
+                    progress["provider"] = True
+                # Inside this block: its end can wait for the token store.
+                local_id = await _store_reply_draft(
+                    read.account_id, provider_id, moved=moved,
+                    thread_id=thread_id, record=record, row={
+                        "owner_email": owner_email,
+                        "to_email": to[0] if to else "",
+                        "to_addresses": to or None, "cc": cc_list or None,
+                        "bcc": bcc_list or None, "subject": subject, "body": body})
     return ReplyDraftWrite(local_id, kept)
 
 
@@ -4061,14 +4185,18 @@ async def _drop_chat_draft(row: Any) -> None:
     runs once more in a new session. A second loss does not raise, because
     the draft IS gone at the provider. The next sync of Gmail then removes the
     row. On Outlook it can stay until the member deletes it. Another fault goes
-    up. A row that names another provider draft now is not this one."""
+    up. A row that names another provider draft now is not this one. A save that
+    stopped waiting for this Discard can have stored a newer text, and that
+    row stays (slice 4c-2)."""
     for last in (False, True):
         try:
             async with _tenant_session() as db:
                 await db.execute(text(
                     "DELETE FROM email_messages"
-                    " WHERE id = :id AND provider_message_id = :pmid"),
-                    {"id": row.id, "pmid": row.provider_message_id})
+                    " WHERE id = :id AND provider_message_id = :pmid"
+                    " AND body_text IS NOT DISTINCT FROM CAST(:body AS text)"),
+                    {"id": row.id, "pmid": row.provider_message_id,
+                     "body": row.body_text})
             return
         except Exception as exc:
             if not is_db_outage(exc):
@@ -4498,16 +4626,17 @@ SAVE_TURN_WAIT_S = 10.0
 
 
 @asynccontextmanager
-async def _save_turn(draft_id: str | None) -> AsyncIterator[None]:
+async def _save_turn(draft_id: str | None) -> AsyncIterator[bool]:
     """One save of one draft at a time (EM-T4a-4 slice 4b).
 
     No session is open across the provider call, so two saves of one draft
     could store their rows in the other order than Outlook took them, or name
     a dead id to Gmail. A turn covers the read, the provider call and the row
     store of one save. It holds no session. A first save has no id yet, so it
-    takes no turn."""
+    takes no turn. It gives False when the wait ended and another writer still
+    holds the turn."""
     if not draft_id:
-        yield
+        yield True
         return
     key = (id(asyncio.get_running_loop()), _as_uuid(draft_id) or str(draft_id))
     turn = _SAVE_TURNS.get(key)
@@ -4520,7 +4649,7 @@ async def _save_turn(draft_id: str | None) -> AsyncIterator[None]:
                 held = await turn.acquire()
         except TimeoutError:
             _log.warning("email.draft_save_turn_skipped", draft_id=draft_id)
-        yield
+        yield held
     finally:
         if held:
             turn.release()
@@ -4617,7 +4746,7 @@ async def _read_saved_draft(
         thread_id=drow.thread_id,
         subject=read.subject or (drow.subject or ""),
         draft_pmid=drow.provider_message_id,
-        # Task 5648 (verify D3), as in :func:`_update_provider_draft`.
+        # Task 5648 (verify D3), as in :func:`_draft_parent`.
         parent=_last_ref(getattr(drow, "thread_refs", None)),
         stored_html=(await _stored_draft_html(db, req.account_id, req.draft_id)
                      if read.gmail and req.keep_html else ""))
@@ -5474,43 +5603,41 @@ async def save_draft(
     Powers the chat's interactive draft card: the assistant proposes a draft,
     the user edits it inline, then saves it to their Drafts folder verbatim. The
     draft is mirrored locally so it shows in Drafts/in-thread immediately."""
+    owner = user.email or "anonymous"
     async with _tenant_session() as db:
-        await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
+        await _assert_account_owner(db, req.account_id, owner, level="send")
         row = (await db.execute(text(
             "SELECT subject, thread_id, from_address FROM email_messages "
             "WHERE id = :mid AND account_id = :aid"
         ), {"mid": req.message_id, "aid": req.account_id})).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Message not found")
-        frm = row.from_address if isinstance(row.from_address, dict) \
-            else json.loads(row.from_address or "{}")
-        reply_to = await _reply_to_list(
-            req.message_id, user.email or "anonymous", frm.get("email", ""))
         # Signature-in-body (idempotent): the saved draft shows it upstream too.
         # SG-5b: ``message_id`` names the mail it answers, so it is a reply.
         body = _signed_draft(await _account_forms(db, req.account_id), req.body, "reply")
-        async with provider_session(
-            db, user.email or "anonymous",
-            message_id=req.message_id, require_auth=False,
-        ) as sess:
-            if not sess.authed:
-                return {"created": False, "reason": "auth failed"}
-            subject = row.subject or ""
-            re_subject = (
-                subject if subject.lower().startswith("re:") else f"Re: {subject}"
-            )
-            to_email = (reply_to or [frm.get("email", "")])[0]
-            # One draft per conversation: the card's save updates the draft
-            # that the chat already wrote (owner, 2026-10-22). The From of the
-            # copy is the mailbox that saves it (MB-14, EM-T8e-1 round 1).
-            # Task 4965: only a create can escape. A failed update makes a
-            # fresh draft inside the helper.
-            with _gmail_refused(sess.provider, route="draft_save", updating=False):
-                wrote = await _upsert_reply_draft(
-                    db, sess.provider, req.account_id,
-                    thread_id=row.thread_id or None,
-                    reply_to_provider_id=sess.provider_message_id,
-                    owner_email=(await resolve_self(db, req.account_id)).address,
-                    to=reply_to or [to_email], subject=re_subject, body=body,
-                )
-        return {"created": True, "id": wrote.local_id, "kept_draft": wrote.kept_draft}
+        me = await resolve_self(db, req.account_id)
+    # No session is open from here on (EM-T4a-4 slice 4c-2).
+    frm = row.from_address if isinstance(row.from_address, dict) \
+        else json.loads(row.from_address or "{}")
+    reply_to = await _reply_to_list(req.message_id, owner, frm.get("email", ""))
+    subject = row.subject or ""
+    re_subject = subject if subject.lower().startswith("re:") else f"Re: {subject}"
+    to_email = (reply_to or [frm.get("email", "")])[0]
+    progress: dict[str, bool] = {}
+    try:
+        # One draft per conversation: the card's save updates the draft
+        # that the chat already wrote (owner, 2026-10-22). The From of the
+        # copy is the mailbox that saves it (MB-14, EM-T8e-1 round 1).
+        # Task 4965: only a create can escape. A failed update makes a
+        # fresh draft inside the helper.
+        wrote = await _upsert_reply_draft(
+            owner, req.account_id, message_id=req.message_id,
+            thread_id=row.thread_id or None, owner_email=me.address,
+            to=reply_to or [to_email], subject=re_subject, body=body,
+            refusal_route="draft_save", progress=progress,
+        )
+    except (SignInRefused, ProviderSignInUnchecked):
+        if progress.get("signed_in"):
+            raise
+        return {"created": False, "reason": "auth failed"}
+    return {"created": True, "id": wrote.local_id, "kept_draft": wrote.kept_draft}

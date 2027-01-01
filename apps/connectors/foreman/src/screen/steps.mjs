@@ -2,8 +2,8 @@
 /**
  * The set-up list of the screen (FORGE-8g, task 7149): what a new machine still needs before an agent can start on it.
  *
- * The screen only READS. Each step names one command that a person types in their own terminal. No button here
- * connects, allows a folder or gives the right to run commands: a program that can reach the screen could press it.
+ * The screen only READS. Each step names one command that a person types in their own terminal. A step with `ask` has a
+ * button in the Foreman app. That button only asks: the app shows its own system dialog, and a person decides there.
  * This file uses no network and no file.
  */
 
@@ -12,7 +12,7 @@ const typeIt = (platform) => (platform === 'win32' ? 'open PowerShell from the S
 
 /**
  * `refused`: Metorite does not take the sign-in of this machine. Only `revoked` needs a new code at once. `command`: what a person types for `foreman` here.
- * @typedef {{id:string,title:string,done:boolean,note?:string,command?:string,link?:{text:string,url:string}}} Step
+ * @typedef {{id:string,title:string,done:boolean,note?:string,command?:string,ask?:{name:string,text:string,note:string},link?:{text:string,url:string}}} Step
  * @param {{claude:{found:boolean,signedIn:string},connected:boolean,refused?:'revoked'|'later'|null,runner:boolean,folder:boolean,on:boolean,watching:boolean,agentsUrl:string,command?:string,platform?:string}} f
  * @returns {Step[]}
  */
@@ -35,12 +35,13 @@ export function setupSteps(f) {
       ? {
         note: `Put your folder, the project id and a short name in this line. The project id is the long id with 4 dashes in the address of the project in Metorite. Add --commands at the end if agents may run commands there, such as tests. Then ${type}`,
         command: `${me} allow "<folder>" --project <project id> --label "<short name>"`,
+        ask: { name: 'folder', text: 'Choose a folder', note: 'Agents work only in the folders that you choose. Foreman asks you before it changes anything.' },
       }
       : { note: `Put the folder of your project in this line. Add --commands at the end if agents may run commands there, such as tests. Then ${type}`, command: `${me} allow "<folder>"` }),
     step('watch', 'New agents can start here', f.on && f.watching && !f.refused, !f.on
-      ? { note: `New agents are turned off on this machine. To allow them, ${type}`, command: `${me} watch --on` }
+      ? { note: `New agents are turned off on this machine. To allow them, ${type}`, command: `${me} watch --on`, ask: { name: 'resume', text: 'Take new agents', note: 'New agents are turned off on this PC.' } }
       : f.runner
-        ? { note: `${Type} You do this one time. Foreman then starts by itself each time that you sign in.`, command: `${me} service install` }
+        ? { note: `${Type} You do this one time. Foreman then starts by itself each time that you sign in.`, command: `${me} service install`, ask: { name: 'service', text: 'Start Foreman at sign-in', note: 'You do this one time. Foreman then starts by itself each time that you sign in.' } }
         : { note: `${Type} Leave that window open. If you close it or restart the machine, do this again.`, command: `${me} watch` }),
   ];
 }
