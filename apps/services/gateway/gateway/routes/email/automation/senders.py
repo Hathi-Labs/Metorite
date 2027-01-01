@@ -41,18 +41,20 @@ from gateway.routes.email.core import (
     CONVERSATION_LABELS_LOWER,
     CONVERSATION_SENDER_CATEGORY,
     KNOWN_LABELS_LOWER,
+    SignInRefused,
     _account_scope,
     _assert_account_owner,
     _llm_json,
     _log,
     _STORED_MESSAGE_ID_EXPR,
     _owned_accounts_sql,
+    _provider_for_account,
     _provider_for_account_any,
     _savepoint,
     _tenant_session,
     _trash_message_ids,
-    provider_session,
     router,
+    signed_in_provider,
 )
 from email_ingestion.import_window import history_sql
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, private_predicate
@@ -965,33 +967,51 @@ async def _create_block_filter(
     for ``email`` and record its id on the newsletter row. No-ops gracefully for
     providers without filters (IMAP) — the AUTO_ARCHIVED sweep covers those.
 
-    EM-T4a-0 (``email_app_master_plan.md`` §10.4.6): the newsletter routes
-    start this as a BackgroundTask, which runs inside the tenant scope of its
-    request. One ``_tenant_session()`` block with that ambient tenant, and the
-    seam commits it. With no tenant bound the block raises ``TenantUnbound``,
-    and the handler below logs it."""
+    The newsletter routes start it as a BackgroundTask, inside the tenant scope
+    of the request. With no tenant bound the first block raises
+    ``TenantUnbound``, and the handler below logs it.
+
+    EM-T4a-4 slice 4e (``email_app_master_plan.md`` §10.4.6): no session is open
+    at the provider. A filter with no id on the row is one that nobody can
+    remove, and it hides the mail of the sender for ever. So it goes again when
+    its id finds no place: the write failed, the row is gone, or the member
+    approved the sender meanwhile."""
     try:
         # No request user to scope by. A missing account raises 404, and the
         # broad handler below catches it.
-        async with _tenant_session() as db, provider_session(
-            db, None, account_id=account_id, require_auth=False,
-        ) as sess:
-            if not sess.authed:
-                return
-            filter_id = await sess.provider.create_filter(
+        async with _tenant_session() as db:
+            provider, store, _owner = await _provider_for_account_any(db, account_id)
+        recorded = False
+        async with signed_in_provider(provider, store, account_id):
+            filter_id = await provider.create_filter(
                 from_email=email, archive=True, label=label
             )
             if filter_id:
-                await db.execute(text(
-                    "UPDATE email_newsletters SET auto_archive_filter_id = :fid, "
-                    "updated_at = now() WHERE account_id = :aid "
-                    "AND LOWER(email) = LOWER(:email)"
-                ), {"fid": filter_id, "aid": account_id, "email": email})
+                try:
+                    recorded = await once_more(
+                        lambda: _record_block_filter(account_id, email, filter_id))
+                finally:
+                    if not recorded:
+                        await provider.delete_filter(filter_id)
         _log.info("email.block_filter", account_id=account_id, email=email,
-                  filter_id=filter_id or "none")
+                  filter_id=(filter_id if recorded else None) or "none")
+    except (SignInRefused, ProviderSignInUnchecked):
+        return
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.block_filter_failed", account_id=account_id,
                      error=str(exc)[:200])
+
+
+async def _record_block_filter(account_id: str, email: str, filter_id: str) -> bool:
+    """Write *filter_id* on the row of a sender that is not approved. False when
+    there is no such row."""
+    async with _tenant_session() as db:
+        return (await db.execute(text(
+            "UPDATE email_newsletters SET auto_archive_filter_id = :fid, "
+            "updated_at = now() WHERE account_id = :aid "
+            "AND LOWER(email) = LOWER(:email) AND status <> 'APPROVED' "
+            "RETURNING id"
+        ), {"fid": filter_id, "aid": account_id, "email": email})).fetchone() is not None
 
 
 async def _remove_block_filter(account_id: str, email: str) -> None:
@@ -999,11 +1019,9 @@ async def _remove_block_filter(account_id: str, email: str) -> None:
     filter recorded for ``email`` and clear it on the newsletter row. No-ops when
     no filter is recorded (e.g. IMAP, or never auto-archived).
 
-    EM-T4a-0 (``email_app_master_plan.md`` §10.4.6): the newsletter routes
-    start this as a BackgroundTask, which runs inside the tenant scope of its
-    request. One ``_tenant_session()`` block with that ambient tenant, and the
-    seam commits it. With no tenant bound the block raises ``TenantUnbound``,
-    and the handler below logs it."""
+    The newsletter routes start it as :func:`_create_block_filter`. No session
+    is open at the provider (EM-T4a-4 slice 4e), so the last block clears only
+    the id that went. A newer block of the sender keeps its own id."""
     try:
         async with _tenant_session() as db:
             row = (await db.execute(text(
@@ -1012,19 +1030,24 @@ async def _remove_block_filter(account_id: str, email: str) -> None:
             ), {"aid": account_id, "email": email})).fetchone()
             if not row or not row.fid:
                 return
-            # No request user to scope by. The row is cleared even when auth
-            # fails — matching the pre-refactor behaviour (the filter id is
-            # stale either way once the user unblocked).
-            async with provider_session(
-                db, None, account_id=account_id, require_auth=False,
-            ) as sess:
-                if sess.authed:
-                    await sess.provider.delete_filter(row.fid)
+            # No request user to scope by.
+            provider, store, _owner = await _provider_for_account_any(db, account_id)
+        try:
+            async with signed_in_provider(provider, store, account_id):
+                await provider.delete_filter(row.fid)
+        except (SignInRefused, ProviderSignInUnchecked):
+            pass  # The id is stale either way, once the member approved the sender.
+
+        async def _clear() -> None:
+            async with _tenant_session() as db:
                 await db.execute(text(
                     "UPDATE email_newsletters SET auto_archive_filter_id = NULL, "
                     "updated_at = now() WHERE account_id = :aid "
-                    "AND LOWER(email) = LOWER(:email)"
-                ), {"aid": account_id, "email": email})
+                    "AND LOWER(email) = LOWER(:email) "
+                    "AND auto_archive_filter_id = :fid"
+                ), {"aid": account_id, "email": email, "fid": row.fid})
+
+        await once_more(_clear)
         _log.info("email.block_filter_removed", account_id=account_id, email=email)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.block_filter_remove_failed", account_id=account_id,
@@ -1118,50 +1141,60 @@ async def unsubscribe_sender(
     to a *block* (AUTO_ARCHIVED + a provider-native filter) so future mail is
     still handled rather than silently continuing to the inbox. Either way the
     sender's existing inbox mail is archived. Returns what was actually done so
-    the UI can tell the user (unsubscribed vs blocked)."""
+    the UI can tell the user (unsubscribed vs blocked).
+
+    EM-T4a-4 slice 4e: no session is open at the site of the sender or at the
+    mail provider. The first block checks the member and loads the mailbox. The
+    last one records what was done, and it tries once more when it got no
+    connection, because the unsubscribe cannot be taken back."""
+    owner = user.email or "anonymous"
+    mailbox: tuple[Any, Any] | None = None
     async with _tenant_session() as db:
-        await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
+        await _assert_account_owner(db, req.account_id, owner, level="send")
 
         # Use the link the UI passed; otherwise recover the best one we stored.
         link = req.unsubscribe_link
         if not link:
             link = await _stored_unsubscribe_link(db, req.account_id, req.email)
-
-        ok = False
-        method = "none"
-        detail = "no-link"
         kind = _unsubscribe_kind(link)
-        if kind == "one-click":
-            method = "one-click"
-            ok, detail = await _http_unsubscribe(link)
-        elif kind == "mailto":
-            method = "mailto"
-            async with provider_session(
-                db, user.email or "anonymous",
-                account_id=req.account_id, require_auth=False,
-            ) as sess:
-                if sess.authed:
-                    ok, detail = await _mailto_unsubscribe(sess.provider, link)
-                else:
-                    detail = "auth-failed"
-            # Rotated creds staged by provider_session land at the wrapper's
-            # exit commit.
+        if kind == "mailto":
+            provider, store, _address = await _provider_for_account(
+                db, req.account_id, owner)
+            mailbox = (provider, store)
 
-        # Unsubscribe worked → UNSUBSCRIBED (the sender stops; no filter needed).
-        # Otherwise block: AUTO_ARCHIVED + a provider filter so future mail is
-        # auto-archived instead of silently arriving.
-        if ok:
-            status = "UNSUBSCRIBED"
-        else:
-            status = "AUTO_ARCHIVED"
-            method = "blocked"
+    ok = False
+    method = "none"
+    detail = "no-link"
+    if kind == "one-click":
+        method = "one-click"
+        ok, detail = await _http_unsubscribe(link)
+    elif mailbox is not None:
+        method = "mailto"
+        try:
+            async with signed_in_provider(*mailbox, req.account_id) as provider:
+                ok, detail = await _mailto_unsubscribe(provider, link)
+        except (SignInRefused, ProviderSignInUnchecked):
+            detail = "auth-failed"
 
-        archived = await _apply_newsletter_status(
-            db, background, req.account_id, req.email, req.name, status, link,
-            create_filter=(status == "AUTO_ARCHIVED"),
-        )
-        return {"ok": ok, "method": method, "detail": detail,
-                "status": status, "archived": archived, "unsubscribe_link": link}
+    # Unsubscribe worked → UNSUBSCRIBED (the sender stops; no filter needed).
+    # Otherwise block: AUTO_ARCHIVED + a provider filter so future mail is
+    # auto-archived instead of silently arriving.
+    if ok:
+        status = "UNSUBSCRIBED"
+    else:
+        status = "AUTO_ARCHIVED"
+        method = "blocked"
+
+    async def _record() -> int:
+        async with _tenant_session() as db:
+            return await _apply_newsletter_status(
+                db, background, req.account_id, req.email, req.name, status, link,
+                create_filter=(status == "AUTO_ARCHIVED"),
+            )
+
+    archived = await once_more(_record)
+    return {"ok": ok, "method": method, "detail": detail,
+            "status": status, "archived": archived, "unsubscribe_link": link}
 
 
 EMAIL_CATEGORIES = [
