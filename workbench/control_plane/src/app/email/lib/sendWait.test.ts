@@ -132,7 +132,7 @@ describe("email-send-own-wait", () => {
 
   it("Undo with another message open keeps both messages", async () => {
     await store().sendEmail(mail("A"));
-    useEmailStore.setState({ composeOpen: true, composeDefaults: { subject: "Open now" } });
+    useEmailStore.setState({ composeOpen: true, composeDefaults: { to: "", subject: "Open now" } });
     store().undoSend();
     await vi.runAllTimersAsync();
     expect(sent()).toEqual([]);
