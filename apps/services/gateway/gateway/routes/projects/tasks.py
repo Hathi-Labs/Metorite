@@ -127,6 +127,7 @@ from gateway.routes.projects.core import (
     lock_task,
     next_task_number,
     now,
+    on_lists_clause,
     parent_lane_status,
     parse_completed_at,
     parse_precondition,
@@ -763,6 +764,7 @@ async def _task_scope(
     agent_clauses: list[str], agent_params: dict[str, Any],
     filters: dict[str, Any],
     team: TeamScope | TeamsReach | None = None,
+    on_lists: bool = False,
 ) -> tuple[str, str, str, dict[str, Any]]:
     """``(walk_cte, walk_join, where, params)`` of one task read.
 
@@ -842,6 +844,8 @@ async def _task_scope(
         clauses.append(triage_exclusion_clause())
     if unheld:
         clauses.append(unheld_clause())
+    if on_lists:
+        clauses.append(on_lists_clause("t"))
     clauses.extend(agent_clauses)
     params.update(agent_params)
 
@@ -903,6 +907,11 @@ async def list_tasks(
     # ended does not hold. It is NOT in `build_task_filters`, so a saved view
     # cannot pin it: who holds a task changes by the hour.
     unheld: bool = False,
+    # Task 7243. Leave out an open task of a finished project, by the one rule
+    # `core.on_lists_clause` (`project_management_app.md` §9.8.5a). `my_work`
+    # of the MCP sends it. A board never does. Like `unheld`, it is NOT in
+    # `build_task_filters`, so a saved view cannot pin it.
+    on_lists: bool = False,
     # MCP-G5. With `parent_task_id`: the whole subtree, not only the children.
     include_descendants: bool = False,
     # WS-64 OP-11. `mine` narrows the read to the caller's own tasks
@@ -1050,6 +1059,7 @@ async def list_tasks(
                 title_prefix=title_prefix, type_id=type_id, type_name=type_name,
                 task_number=task_number,
             ),
+            on_lists=on_lists,
             team=await resolve_team_scope(db, user, vis, team),
         )
         total = (await db.execute(

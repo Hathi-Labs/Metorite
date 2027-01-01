@@ -60,6 +60,11 @@ Mutations (R7). ``G`` is ``apps/services/gateway/gateway/routes/projects``.
 * M14. ``G/tasks.py`` ``set_assignees`` checks only a task with no assignee.
   ``test_assign_an_agent_then_self_add_is_refused``.
 
+* M20. ``G/claim_scope.py`` ``_free_sql`` drops ``on_lists_clause`` (task 7243).
+  ``test_no_free_task_of_a_finished_project``.
+* M21. ``agent_edge/tools.py`` ``_my_work`` drops ``on_lists``.
+  ``test_my_work_offers_no_task_of_a_finished_project``.
+
 A pinned connection reaches its pins and the projects below them, and no
 parent (review P2). ``pin_mine`` is pinned to ``Mine sub``, and
 ``pin_theirs`` to ``Theirs sub``, a child of ``Theirs`` with no lead.
@@ -248,6 +253,44 @@ async def _free_rows(world) -> list[dict[str, Any]]:
     result = await _mcp(world, "my_work", {"limit": 25})
     assert result["isError"] is False, result
     return [r for r in result["structuredContent"]["rows"] if r["reason"] == "own_app_free"]
+
+
+def _run_state(world, project: str, state: str) -> None:
+    world.seeder.one("UPDATE pm_projects SET status = :s WHERE id = CAST(:p AS uuid)"
+                     " RETURNING id", s=state, p=project)
+
+
+class TestAFinishedProject:
+    pytestmark = _DB_GATE
+
+    @pytest.mark.parametrize("state", ["done", "stopped"])
+    async def test_my_work_offers_no_task_of_a_finished_project(
+            self, live, mode, runs_on, state):
+        """Task 7243. The PARENT is finished, and the child stays active. A
+        task with a run of this connection stays, whatever its project says."""
+        mode("")
+        parent = _sub(live.seeder, f"Work {state}", live.mine)
+        child = _sub(live.seeder, f"Work {state} child", parent)
+        mine, queued = (_task(live, child, n, root=live.mine) for n in ("mine", "queued"))
+        for task in (mine, queued):
+            _assign(live, task, MEMBER)
+        r = await _queue(live, queued)
+        assert r.status_code == 201, r.text
+
+        async def offered() -> dict[str, str]:
+            result = await _mcp(live, "my_work", {"limit": 25})
+            assert result["isError"] is False, result
+            return {row["task_id"]: row["reason"]
+                    for row in result["structuredContent"]["rows"]}
+
+        before = await offered()
+        assert (before[mine], before[queued]) == ("assigned", "run_queued")
+        _run_state(live, parent, state)
+        after = await offered()
+        assert mine not in after
+        assert after[queued] == "run_queued"
+        _run_state(live, parent, "active")
+        assert (await offered())[mine] == "assigned"
 
 
 class TestOwnAppFree:
@@ -577,6 +620,23 @@ class TestTheReviewReads:
         r = await _send(live, "GET", FREE)
         assert r.status_code == 200, r.text
         assert task not in [row["id"] for row in r.json()["rows"]]
+
+    @pytest.mark.parametrize("state", ["done", "stopped"])
+    async def test_no_free_task_of_a_finished_project(self, live, mode, state):
+        """Task 7243: the PARENT is finished, and the child stays active."""
+        mode("warn")
+        parent = _sub(live.seeder, f"Free {state}", live.mine)
+        child = _sub(live.seeder, f"Free {state} child", parent)
+        task = _task(live, child, "best of all", importance=3, leveraged=True,
+                     root=live.mine)
+        # The list holds five rows, the oldest first at one priority.
+        live.seeder.one("UPDATE pm_tasks SET created_at = '2000-01-01'"
+                        " WHERE id = CAST(:t AS uuid) RETURNING id", t=task)
+        assert task in [r["task_id"] for r in await _free_rows(live)]
+        _run_state(live, parent, state)
+        assert task not in [r["task_id"] for r in await _free_rows(live)]
+        _run_state(live, parent, "active")
+        assert task in [r["task_id"] for r in await _free_rows(live)]
 
     async def test_a_pinned_connection_reads_no_app_outside_its_pins(self, live, mode):
         """Review P2: the pin is ``Mine sub``, so ``Mine`` is out of reach."""

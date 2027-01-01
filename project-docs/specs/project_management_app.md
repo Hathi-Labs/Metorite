@@ -4582,10 +4582,14 @@ reopened project gives each task back, with its star, its lane and its plan.
 > * When only a hidden parent is finished, the message says "This task shows only in Open child."
 >   It does not say why, and it offers no "Reopen project".
 > * The task events in a connected calendar go away, and they come back with a reopen.
+> * An AI session gets no such task (task 7243). `my_work` over the MCP sends `on_lists` to
+>   `GET /projects/tasks`, and the free tasks of an own app (`own_app_free`) compose the clause.
+>   A task with a waiting run of that connection stays in the list.
 
 **These readers do not compose the clause, each for a reason.**
 
 * A project board and the read of one task. They show the project, and not a person's work.
+  `GET /projects/tasks` takes the rule only when the caller sends `on_lists=true`.
 * The Load, Capacity and Pulse reports, the ranking of candidates and the digest of a team
   channel. They use `reportable_with_ancestors_clause`, which leaves finished projects out.
 * The unassigned tasks of the People suggestions. They are no person's work.
@@ -4598,6 +4602,7 @@ on My Day after the project is finished. An assignment in a finished project sti
 notice.
 
 **Fence:** `tests/unit/test_finished_project_lists_r8.py` and `src/lib/finishedProject.test.ts`.
+For an AI session: `tests/unit/test_agent_claim_scope_r8.py`.
 
 ⚠️ **Open: a paused or a queued project.** §9.8.5 also says that the tasks of a paused project
 leave My Work. The ruling covers only `done` and `stopped`. The code keeps the tasks of a
