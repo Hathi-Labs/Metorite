@@ -14,7 +14,7 @@ import { forgetRunner, runnerStamp, saveConnection, saveRunner } from '../src/co
 import { claimStart, journalFile } from '../src/forge.mjs';
 import { createLogger, MetoriteError } from '../src/metorite.mjs';
 import { jobDir, setSetting, workLogYesFile } from '../src/store.mjs';
-import { LOG_WIRE, newCollector, newSender, STEP_KINDS, WAITING_MAX } from '../src/worklog.mjs';
+import { LOG_WIRE, newCollector, newSender, WAITING_MAX } from '../src/worklog.mjs';
 
 const A = '11111111-2222-4333-8444-555555555555';
 const B = '99999999-2222-4333-8444-555555555555';
@@ -347,7 +347,7 @@ test('source: the log reads no other output of a job, and the supervisor gives i
   assert.deepEqual(sup.match(/log\.take\([^)]*\)/g), ['log.take(ev?.said, ev?.steps)']);
   assert.equal(sup.match(/newCollector\(/g)?.length, 1);
   assert.match(sup, /spec\.log && turn === 1 \?/);
-  assert.ok(STEP_KINDS.includes('other'));
+  assert.match(code('sync.mjs'), /if \(!o\.once && !logs\) \{ logs = true; sending = sending\.then\(/, '`--once` starts no sender');
 });
 
 // ---- 3. Real processes ----
@@ -377,6 +377,7 @@ const live = (name, body, log = {}) => world(name, { extraEnv: { FOREMAN_TEST_MA
   saveRunner(runnerToken);
   let n = 0;
   Object.assign(f, {
+    runnerToken,
     answer: (a = {}) => f.set({ sync: { answer: { start: [], stop: [], wait_s: 5, ...a } } }),
     syncs: () => f.calls().filter((c) => c.path === '/foreman/sync'),
     logs: () => f.calls().filter((c) => c.path === '/foreman/log'),
@@ -462,7 +463,7 @@ live('no answer of the log changes the sync, and a lost answer gives one row', a
   assert.doesNotMatch(JSON.stringify(f.logs()), /BEFORE/);
 }, null);
 
-live('a job whose log cannot be written still ends well, `--once` sends no log, and a new sign-in ends the sender', async (f) => {
+live('a job whose log cannot be written still ends well, `--once` sends no log, and a new sign-in ends the sender and starts the next one', async (f) => {
   f.run(['watch', '--once']); assert.equal(f.syncs().length, 1); assert.equal(f.logs().length, 0);
   const w = f.start(['watch']); await f.yes();
   f.write(says('One.')); const j = await f.begin();
@@ -477,6 +478,8 @@ live('a job whose log cannot be written still ends well, `--once` sends no log, 
   await until(() => f.calls().some((c) => c.tool === 'list_agent_runs'), 30000); // the read of the runs took over
   const n = f.logs().length; await sleep(1000);
   assert.ok(f.logs().length <= n, 'no call after the runner token is gone');
+  saveRunner(f.runnerToken); // a new sender starts only when the one before has ended
+  await until(() => f.logs().length >= n + 2, 30000);
   assert.equal(w.code, null); assert.ok(!f.says().includes('Two.'));
 });
 
