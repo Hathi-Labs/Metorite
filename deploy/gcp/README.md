@@ -39,6 +39,7 @@ WhatsApp link service is OFF on the test stack (§5e).
 | `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
 | `db_init.sh` | The VM, as `acb` | The steps of `build_database` in `dev_up.sh`, over libpq |
 | `wa_link.sh` | The VM, as root | The WhatsApp link service, behind the key `aroh-wa-link` (§5e) |
+| `web_push.sh` | The VM, as root | The key pair of web push, behind the key `aroh-web-push` (§5f) |
 | `units/` | The VM | The metadata guard, and four drop-ins for the Hostinger units |
 | `caddy/Caddyfile.template` | The VM | Five hosts: `app.`, `api.`, `operator.`, `mcp.` and `forms.` (`/f/*` only) |
 | `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
@@ -163,6 +164,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-agent-access` | `none` (always written) | `on` opens agent access. `none`, or a missing key, keeps it closed, with the gateway switch off. `off` closes it after an `on`: it empties `AGENT_ACCESS_ORGS` in the env of the gateway and of the MCP edge (§7a, task 7195). Set `AROH_AGENT_ACCESS` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
 | `aroh-wa-link` | `off` (always written) | `on` builds and runs the WhatsApp link service, and renders its secret as `WA_GROUP_TRIAL_SECRET` of the gateway (§5e, task 6398). Set `AROH_WA_LINK` in the conf file. `off` stops and disables the unit, and renders the secret empty |
+| `aroh-web-push` | `off` (always written) | `on` makes the web push key pair on the VM, and renders `WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS` as true (§5f, task 7123). Set `AROH_WEB_PUSH` in the conf file. `off` renders both false and the keys empty. The key pair stays on the VM |
 | `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
 | `aroh-signin-landing` | `off` (always written) | `on` renders `SIGNIN_LANDING_ENABLED` as true in the gateway and the workbench env: the sign-in landing (`signin_and_joining.md` §4.1, task 6733). Set `AROH_SIGNIN_LANDING` in the conf file. It stays off while the deployment-key arm is not armed. `RELEASE.md` §9.5 holds the flip and the way back |
 | `aroh-seat-waiting` | `off` (always written) | `on` renders `SEAT_WAITING_ORGS=*` in the gateway env: a member with no free seat sees the waiting card (`signin_and_joining.md` §4.8, task 6956). Set `AROH_SEAT_WAITING` in the conf file. `infra.sh` refuses `AROH_SIGNIN_LANDING=on` without it |
@@ -456,8 +458,9 @@ finds the deny.
 **To turn it on.**
 
 1. Set `AROH_WA_LINK=on` in `gcp.prod.conf`, and merge.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (§12a). Read the `AROH-WA` line.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   A boot deploys this sha, so never give it a commit that has no backup yet.
+3. Release the new commit (§12a). Read the `AROH-WA` line.
 
 On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
 
@@ -467,8 +470,9 @@ On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
    same pull request, change the pin of
    `test_the_test_stack_is_off_and_production_is_on` in
    `tests/unit/test_aroh_wa_link.py` to `off`. Merge it.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (§12a). Read the line `AROH-WA state=off`.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   A boot deploys this sha, so never give it a commit that has no backup yet.
+3. Release the new commit (§12a). Read the line `AROH-WA state=off`.
 
 The deploy stops and disables the unit, and the render writes the secret
 empty. The store key, the secret and the state of each device stay on the
@@ -507,6 +511,70 @@ again, and each device comes back.
 
 **The ops channel.** `infra.sh status` shows the state of the unit. `logs` and
 `restart` do not take this unit.
+
+## 5f. Phone notifications and calendar reminders (task 7123)
+
+The key `aroh-web-push` turns on two switches of the gateway together:
+`WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS`. The tick of the reminders sends
+each push, so one switch without the other sends no push.
+
+**What members get.** A push goes only to a device where the member turned
+notifications on. These things change for every org:
+
+- The app sends the calendar reminders, the "Notify me" pushes of the email
+  rules and the pushes of due tasks (`DUE_PUSH_ORGS=*` of the parity overlay).
+- A chat on a phone asks the member to turn on notifications
+  (`PUSH_PROMPT_ORGS=*` of the same overlay).
+- Reminders work with no device too. They show cards in My Day. A reminder of an
+  action checks back, and it moves to a new time when nobody answers.
+
+The pushes of `PUSH_INTERRUPTS_ORGS` stay off. No WhatsApp message, no mail and
+no AI call comes from this switch.
+
+**The key pair.** The VM makes one key pair at the first render with `on`
+(`web_push.sh`). It is in `/etc/aroh/web-push-vapid`, for root only. A boot, a
+release and a rollback keep it. It never goes to Secret Manager, the metadata,
+a log or a person.
+
+**To turn it on.** Use a checkout of the newest main.
+
+1. Set `AROH_WEB_PUSH=on` in `gcp.prod.conf`, and merge.
+2. Read the live sha: `curl -s https://api.aroh.si/version`.
+3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   ⚠️ Never give it the new sha. Each boot deploys the sha of `configure`, so a
+   restart before step 4 would then migrate with no backup.
+4. Release the new commit at once:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <new sha>`. A release
+   of the live sha renders nothing.
+5. Read `curl -s https://api.aroh.si/version`. `web_push` and
+   `calendar_reminders` must be true. When they are false, look for the note
+   `!! aroh-web-push is on` in the output of the release.
+6. Turn on notifications on one phone, set a reminder, and wait for it.
+
+**To turn it off at once.**
+
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback` **ONCE**. ⚠️ Do
+   this only while the last release is the one from before the flip. A second
+   rollback turns push on again.
+2. Read the live sha again. It must be the sha from before the flip.
+3. Set `AROH_WEB_PUSH=off` in `gcp.prod.conf`, and run `configure <live sha>` at
+   once. Until then, the next boot or release turns push on again.
+4. Merge the `off` edit. In the same pull request, change the pin in
+   `tests/unit/test_aroh_web_push.py`.
+
+When a rollback does not fit, do step 3, merge, and release a new commit. ⚠️ After
+an `off` release, a rollback turns push on again. The key pair stays, so a later
+`on` needs no new permission from a member.
+
+⚠️ **Do not delete the key file while it holds a good pair.** A browser binds its
+permission to the key pair. A new pair, also after a rebuild of the VM, ends each
+subscription, and each member must turn notifications on again.
+
+**When the file is damaged.** The release prints `holds no valid key pair`, and
+push and reminders go off for every org. First restore the file from a disk
+snapshot, if one exists. If none exists, delete the file as root, and release a
+new commit. The VM then makes a new pair, and each member turns notifications on
+again.
 
 ## 6. How to open the stack
 

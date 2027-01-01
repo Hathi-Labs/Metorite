@@ -1855,6 +1855,19 @@ keeps the claim as before. Its one reader is
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`FORGE_LOG_ORGS` lets an admin of a listed org turn on the work log of agent
+sessions (`metorite_forge.md` §23.5, SRV-5a). A Foreman then sends what its
+agents said and one line for each step (`POST /foreman/log`). A person who can
+open the task reads them (`GET /projects/agent-runs/{run_id}/log`). `*` lists
+every org, and the default is empty. Empty means that each route answers 404 and
+nothing is stored. The door also needs `AGENT_BOX_HEALTH_ORGS`.
+
+The flag alone stores nothing: the setting of the org (`/admin/agent-work-log`)
+is off by default. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. A
+reload applies a change on the gateway. The edge restarts through
+`scripts/flag_flip.py` (`EDGE_FLAGS`). The flip stays OWNER-GATE
+(`enforcement-flip`). The daily delete runs only while `JOB_QUEUE` is on.
+
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
@@ -3757,6 +3770,17 @@ answers 409.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.team_invite_on`, and a reload
 applies at the next call. The owner approves the flip, `enforcement-flip`.
+
+`WHATSAPP_TEAM_NUMBER_ORGS` lets the linked WhatsApp number of a company also
+write to its own team (`team_chats.md` §7.12.8, WN-10, D286). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. An admin of the org must
+then turn "Send to the team" on. Off, nothing goes through the number, and its
+door answers a signed 404. `*` lists every org, and the default is empty. The
+sweep of the waiting messages visits only an org that the list names.
+
+Its one reader is `gateway.team_channels.flags.team_number_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because WhatsApp can block the number.
 
 `WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
 allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each

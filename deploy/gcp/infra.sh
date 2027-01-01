@@ -107,6 +107,9 @@ AROH_AGENT_ACCESS="${AROH_AGENT_ACCESS:-}"
 # The WhatsApp link service (task 6398): `on` builds and runs it on the VM,
 # and renders its secret into the gateway env (deploy/gcp/wa_link.sh).
 AROH_WA_LINK="${AROH_WA_LINK:-}"
+# Web push and the calendar reminders (task 7123): `on` makes the key pair on
+# the VM and turns both on (deploy/gcp/web_push.sh).
+AROH_WEB_PUSH="${AROH_WEB_PUSH:-}"
 # The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
 AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
@@ -211,6 +214,7 @@ case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must
 case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
 case "$AROH_AGENT_ACCESS" in ""|on|off) ;; *) fail "AROH_AGENT_ACCESS must be on or off" ;; esac
 case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;; esac
+case "$AROH_WEB_PUSH" in ""|on|off) ;; *) fail "AROH_WEB_PUSH must be on or off" ;; esac
 # Only the parity overlay opens TEAM_CHATS_CONNECT_ORGS on Aroh. With the
 # link on and the flag closed, the render writes no secret, and the service
 # holds each message (render_env.sh wa_door_gate). So refuse that pair here.
@@ -457,6 +461,9 @@ vm_metadata() {  # SQL_IP [REF]
   # The WhatsApp link service (task 6398). Always written, for the same
   # reason: `off` clears an old `on`, and the deploy then stops the unit.
   m="$m,aroh-wa-link=${AROH_WA_LINK:-off}"
+  # Web push and the calendar reminders (task 7123). Always written: `off`
+  # clears an old `on`.
+  m="$m,aroh-web-push=${AROH_WEB_PUSH:-off}"
   # The deployment-key arm (task 5999). Always written, for the same reason:
   # `off` clears an old `on`, and `none` clears an old org.
   m="$m,aroh-cc-deployment-key=${AROH_CC_DEPLOYMENT_KEY:-off}"

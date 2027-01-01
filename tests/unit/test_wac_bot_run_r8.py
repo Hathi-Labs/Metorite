@@ -1190,7 +1190,7 @@ async def test_neither_the_stale_read_nor_the_stale_claim_takes_a_sending_row(
             async with b.tenant_session() as db:
                 rows = (await db.execute(text(b._STALE_SQL), {
                     "max": b.MAX_TRIES, "stale": b.STALE_S,
-                    "expire": b.EXPIRE_S, "n": 1000, "back": True,
+                    "expire": b.EXPIRE_S, "n": 1000, "back": True, "bot": True, "company": True,
                 })).mappings().all()
             claimed = await b._claim(req.message_id, stale=True)
             return [str(r["id"]) for r in rows], claimed

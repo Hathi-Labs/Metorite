@@ -428,6 +428,14 @@ UPDATE whatsapp_member_links
    AND status = 'active'
 """
 
+#: The member links this phone with the bot, and it has a link of the company
+#: number in this org (WN-10). The lookups of the bot do not show that one.
+_COMPANY_LINKS_SQL = """
+SELECT member_email FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid)
+   AND wa_id = :wa AND status = 'active' AND device_jid IS NOT NULL
+"""
+
 #: The row as it stands now, after the locked re-check found it not pending.
 _ROW_STATE_SQL = """
 SELECT status, wa_id FROM whatsapp_member_links WHERE id = CAST(:id AS uuid)
@@ -488,11 +496,17 @@ async def _activate(db: Any, row: Any, wa_id: str) -> str:
     if any(str(lk["member_email"]).strip().lower() != member for lk in links):
         return "other_person"
 
+    company = (await db.execute(
+        text(_COMPANY_LINKS_SQL), {"org": org, "wa": wa_id},
+    )).mappings().all()
+    if any(str(lk["member_email"]).strip().lower() != member for lk in company):
+        return "other_person"
+
     same_org = [lk for lk in links if lk["organization_id"] == org]
     current_elsewhere = any(
         lk["is_current"] for lk in links if lk["organization_id"] != org
     )
-    if same_org:
+    if same_org or company:
         await db.execute(text(_REVOKE_SAME_ORG_SQL), {"org": org, "wa": wa_id})
     is_current = not current_elsewhere if same_org else not any(
         lk["is_current"] for lk in links
