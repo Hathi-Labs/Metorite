@@ -4679,6 +4679,41 @@ async def _save_turn(draft_id: str | None) -> AsyncIterator[bool]:
             turn.release()
 
 
+#: The time that a save with files keeps for its own write, out of
+#: :data:`SAVE_MAX_S`, while it waits for another save with files.
+FILE_WRITE_ROOM_S = 30.0
+_FILE_TURNS: WeakValueDictionary[tuple[int, str], asyncio.Lock] = WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _file_turn(draft_id: str | None, *, by: float) -> AsyncIterator[None]:
+    """One save WITH FILES of one draft at a time (task 7315).
+
+    The provider adds only the files that the draft does not hold, so two
+    such saves must not read the draft at one time. The second one waits for
+    the first until *by* (``time.monotonic``), then answers 504. It never
+    goes on beside it. A save with no file takes no turn here, so an autosave
+    changes nothing. *draft_id* is None for a save with no file and for a
+    first save. The lock is in this process, and it ends with the process."""
+    if not draft_id:
+        yield
+        return
+    key = (id(asyncio.get_running_loop()), _as_uuid(draft_id) or str(draft_id))
+    turn = _FILE_TURNS.get(key)
+    if turn is None:
+        turn = _FILE_TURNS[key] = asyncio.Lock()
+    try:
+        async with asyncio.timeout(max(0.0, by - time.monotonic())):
+            await turn.acquire()
+    except TimeoutError:
+        raise HTTPException(
+            status_code=504, detail=SAVE_TOO_SLOW_DETAIL) from None
+    try:
+        yield
+    finally:
+        turn.release()
+
+
 class _DraftSave(NamedTuple):
     """What a draft save read in its first block. The provider half and the
     store use it with that block closed."""
@@ -4926,7 +4961,10 @@ async def upsert_draft(
     pasted = await _pasted_files(req, user, mail_ids) if mail_ids else []
     cc = [c for c in (req.cc or []) if c]
     bcc = [b for b in (req.bcc or []) if b]
-    async with _save_turn(req.draft_id):
+    has_files = bool(req.attachments or workspace_refs or pasted)
+    async with _file_turn(
+        req.draft_id if has_files else None, by=save_by - FILE_WRITE_ROOM_S,
+    ), _save_turn(req.draft_id):
         async with _tenant_session() as db:
             await _assert_account_owner(
                 db, req.account_id, user.email or "anonymous", level="send")
