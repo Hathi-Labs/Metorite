@@ -16,7 +16,11 @@
  *   help      the installed `--help` lists the flag. We did not run it.
  *   untested  we could not confirm it. Treat it as a guess.
  *
- * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,limitReset?:number,question?:string}} Event
+ * `said` and `steps` are for the work log (metorite_forge.md §23.5). They come from a line of the main session
+ * only, and worklog.mjs gets these two keys and no other one.
+ *
+ * @typedef {{id:string,k:string,file?:string}|{id:string,failed:boolean}} Step the start of a tool, or its end
+ * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,limitReset?:number,question?:string,said?:string[],steps?:Step[]}} Event
  * @typedef {string|{if?:string,args:string[]}} Item
  * @typedef {{args:Item[],stdin:boolean}} Launch
  * @typedef {{id:string,label:string,programs:string[],versionArgs:string[],
@@ -58,6 +62,53 @@ function resetTime(v) {
   return ms > 0 && ms < 8.64e15 ? Math.round(ms) : undefined;
 }
 
+/** The kind of each tool (§23.5 B). A tool that is not here is `other`. */
+const TOOL_KINDS = new Map(Object.entries({
+  Read: 'read', Edit: 'change', Write: 'change', NotebookEdit: 'change', Grep: 'search', Glob: 'search', ToolSearch: 'search',
+  PowerShell: 'command', WebFetch: 'web', WebSearch: 'web', Agent: 'agent', Task: 'agent',
+}));
+const TESTS = /^(?:(?:uv run|npx|python -m) +){0,3}(?:pytest|vitest|jest|playwright test|node --test|npm test|npm run test|pnpm test|yarn test|go test|cargo test|dotnet test)(?![^\s;&|])/;
+
+/**
+ * The kind of one step. The command and the file stay in this process: the command only picks
+ * the kind, and the file only tells two files apart.
+ * @param {unknown} name @param {any} input
+ */
+function stepOf(name, input) {
+  if (typeof name !== 'string') return { k: 'other' };
+  if (name.startsWith('mcp__metorite__')) return { k: 'metorite' };
+  if (name === 'Bash') {
+    const start = typeof input?.command === 'string' ? input.command.trimStart().slice(0, 200).replace(/[ \t]+/g, ' ') : '';
+    return { k: TESTS.test(start) ? 'test' : /^(?:git|gh)(?![^\s;&|])/.test(start) ? 'git' : 'command' };
+  }
+  const k = TOOL_KINDS.get(name) ?? 'other';
+  const file = k === 'read' || k === 'change' ? input?.file_path ?? input?.notebook_path : undefined;
+  return { k, ...(typeof file === 'string' ? { file } : {}) };
+}
+
+/**
+ * The two keys of the work log, from a line that Claude Code marks as its main session: the key
+ * `parent_tool_use_id` is there and it is null. A line of a sub-agent holds an id, and each other
+ * line has no such key (test/fixtures/claude-stream-p.jsonl, recorded from 2.1.358).
+ * Claude Code also wraps an error of its API in such a line. That text is not of the agent, and it can
+ * name an organization, so it is no `said`.
+ * A result counts as failed only when `is_error` is true. Its other words are never read.
+ * @param {any} o @returns {{said?:string[],steps?:Step[]}}
+ */
+function logOf(o) {
+  if (o.parent_tool_use_id !== null || !Array.isArray(o.message?.content)) return {};
+  const wrapped = Boolean(o.error || o.is_api_error_message || o.isApiErrorMessage || o.message.model === '<synthetic>');
+  const said = [];
+  /** @type {Step[]} */
+  const steps = [];
+  for (const b of o.message.content) {
+    if (o.type === 'assistant' && b?.type === 'text' && typeof b.text === 'string' && !wrapped) said.push(b.text);
+    if (o.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string') steps.push({ id: b.id, ...stepOf(b.name, b.input) });
+    if (o.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') steps.push({ id: b.tool_use_id, failed: b.is_error === true });
+  }
+  return { ...(said.length ? { said } : {}), ...(steps.length ? { steps } : {}) };
+}
+
 /** Claude Code stream-json. Confirmed by a live call on this PC. */
 function parseClaude(line) {
   const o = json(line);
@@ -79,7 +130,12 @@ function parseClaude(line) {
       }
     }
     if (texts.length) out.text = texts.join('\n');
+    Object.assign(out, logOf(o));
     return Object.keys(out).length ? out : null;
+  }
+  if (o.type === 'user') {
+    const out = logOf(o);
+    return out.steps ? out : null;
   }
   if (o.type === 'result') {
     const ev = { done: true, sessionId: o.session_id, text: typeof o.result === 'string' ? o.result : undefined };

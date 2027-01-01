@@ -8,10 +8,11 @@
 mod asks;
 mod engine;
 mod gate;
+mod wish;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asks::{asked, Asks};
 use engine::{Engine, Place, Said, Tray};
@@ -23,6 +24,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::webview::NewWindowResponse;
 use tauri::{include_image, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_notification::NotificationExt;
+use wish::{Show, Wish};
 
 const NAME: &str = "Metorite Foreman";
 const WINDOW: &str = "main";
@@ -53,8 +55,8 @@ struct App {
     screen: AtomicU64,
     /// Why no engine can run at all.
     broken: Mutex<Option<String>>,
-    /// A person asked for the window, and the engine did not answer yet.
-    wanted: AtomicBool,
+    /// Who waits for the window, and if it is open.
+    wish: Mutex<Wish>,
     told_close: AtomicBool,
     size: Mutex<Option<tauri::PhysicalSize<u32>>>,
     /// The version of the program in the folder, when it has a proof.
@@ -73,7 +75,7 @@ fn is_new(proven: Option<&str>, own: &str, renewed: Option<&str>) -> bool {
 fn renew(app: &AppHandle) {
     let s = app.state::<App>();
     let proven = s.proven.lock().unwrap().clone();
-    let busy = [&s.wanted, &s.quitting, &s.ending].iter().any(|x| x.load(Ordering::SeqCst)) || s.asks.is_open() || TALKS.load(Ordering::SeqCst) > 0;
+    let busy = s.wish.lock().unwrap().busy() || [&s.quitting, &s.ending].iter().any(|x| x.load(Ordering::SeqCst)) || s.asks.is_open() || TALKS.load(Ordering::SeqCst) > 0;
     if busy || app.get_webview_window(WINDOW).is_some() || !is_new(proven.as_deref(), OWN, s.renewed.as_deref()) {
         return;
     }
@@ -95,38 +97,53 @@ fn picture(t: Tray) -> Image<'static> {
     }
 }
 
-/// Show the window, or ask the engine for an address that opens it.
+/// Show the window, and ask the engine for an address. The screen of an open window can be gone, and this starts it again.
 fn open(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WINDOW) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
-        return;
     }
     let s = app.state::<App>();
     if let Some(why) = s.broken.lock().unwrap().as_deref() {
         return trouble(why);
     }
-    s.wanted.store(true, Ordering::SeqCst);
-    s.engine.say("open"); // With no child, the next start of the engine asks again.
+    // The lock holds over the word, so the answer never comes before its question counts.
+    s.wish.lock().unwrap().pressed(s.engine.say("open"));
 }
 
 fn browser(u: &Url) {
     let _ = tauri_plugin_opener::open_url(u.as_str(), None::<&str>);
 }
 
-fn window(app: &AppHandle, address: &str) {
+/// Only `follow` calls this, and never the main thread: the build needs that thread.
+fn window(app: &AppHandle, address: &str, screen: u64) {
     let s = app.state::<App>();
-    if !s.wanted.swap(false, Ordering::SeqCst) {
+    // The lock ends with this line. Never hold it while the window is built: the X and a press need it on the main thread.
+    let show = s.wish.lock().unwrap().opened(screen);
+    // A window can go with no X, such as one that the system destroys. Then the wish still reads it as open.
+    let lost = matches!(show, Show::Go | Show::Keep) && app.get_webview_window(WINDOW).is_none();
+    let show = if lost { s.wish.lock().unwrap().gone() } else { show };
+    if matches!(show, Show::Nothing | Show::Keep) {
         return;
     }
     let Some(home) = Url::parse(address).ok().filter(is_engine) else {
+        if show == Show::Build {
+            s.wish.lock().unwrap().not_built();
+        }
         return trouble("Foreman gave an address that is not on this PC.");
     };
-    // A new screen runs, and it does not know this window. The new address signs the window in again.
-    if let Some(w) = app.get_webview_window(WINDOW) {
-        let _ = w.navigate(home);
+    // A new screen runs, and it does not know the open window. The new address signs the window in again.
+    if show == Show::Go {
+        if let Some(w) = app.get_webview_window(WINDOW) {
+            let _ = w.navigate(home);
+        }
         return;
+    }
+    // The window of an X can still be there for a moment, and the new one has the same name.
+    let end = Instant::now() + Duration::from_secs(2);
+    while app.get_webview_window(WINDOW).is_some() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
     }
     let (a, b, me) = (home.clone(), home.clone(), app.clone());
     let mut w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(home))
@@ -164,7 +181,10 @@ fn window(app: &AppHandle, address: &str) {
             }
             let _ = w.set_focus();
         }
-        Err(e) => trouble(&format!("Windows could not open the window. {e}")),
+        Err(e) => {
+            s.wish.lock().unwrap().not_built();
+            trouble(&format!("Windows could not open the window. {e}"));
+        }
     }
 }
 
@@ -246,9 +266,8 @@ fn heard(app: &AppHandle, said: Said) {
     match said {
         Said::Tray { tray, line, paused, screen, app: version } => {
             let old = s.screen.swap(screen, Ordering::SeqCst);
-            if screen != 0 && screen != old && app.get_webview_window(WINDOW).is_some() {
-                s.wanted.store(true, Ordering::SeqCst);
-                s.engine.say("start");
+            if screen != 0 && screen != old {
+                s.wish.lock().unwrap().new_screen(|| s.engine.say("start"));
             }
             s.paused.store(paused, Ordering::SeqCst);
             let _ = s.pause.set_text(if paused { "Take new agents" } else { "Pause new agents" });
@@ -258,9 +277,9 @@ fn heard(app: &AppHandle, said: Said) {
             renew(app);
         }
         // This is the thread of `follow`. On Windows, a window that an event handler of the main thread makes can hang.
-        Said::Open(address) => window(app, &address),
+        Said::Open { url, screen } => window(app, &url, screen),
         Said::OpenFailed(why) => {
-            if s.wanted.swap(false, Ordering::SeqCst) {
+            if s.wish.lock().unwrap().failed() {
                 trouble(&why);
             }
         }
@@ -286,14 +305,19 @@ fn follow(app: AppHandle, place: Place) {
     let mut wait = 1;
     loop {
         let s = app.state::<App>();
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let first = AtomicBool::new(true);
         let r = s.engine.run(&place, |said| {
-            if first.swap(false, Ordering::SeqCst) && s.wanted.load(Ordering::SeqCst) && !matches!(said, Said::Open(_)) {
-                s.engine.say("start"); // the app asks, and no person: an install can have stopped the screen since
+            // This block ends the lock of the wish: `heard` takes it again.
+            {
+                let mut wish = s.wish.lock().unwrap();
+                if first.swap(false, Ordering::SeqCst) && wish.wanted() && !matches!(said, Said::Open { .. }) {
+                    wish.asked(s.engine.say("start")); // the app asks, and no person: an install can have stopped the screen since
+                }
             }
             heard(&app, said);
         });
+        s.wish.lock().unwrap().ended();
         if s.ending.load(Ordering::SeqCst) {
             return;
         }
@@ -301,7 +325,7 @@ fn follow(app: AppHandle, place: Place) {
         let _ = s.pause.set_enabled(false);
         show(&app, Tray::Problem, "Foreman does not answer. It tries again.");
         // No line came: the program is not there, or it is broken. A person who waits for the window must hear it.
-        if !matches!(r, Ok(true)) && s.wanted.swap(false, Ordering::SeqCst) {
+        if !matches!(r, Ok(true)) && s.wish.lock().unwrap().give_up() {
             trouble(&format!("Foreman could not start with {}. Install Foreman again from Metorite.", place.node.display()));
         }
         wait = if began.elapsed() > Duration::from_secs(60) { 1 } else { (wait * 2).min(60) };
@@ -339,7 +363,7 @@ fn main() {
                 ending: AtomicBool::new(false),
                 screen: AtomicU64::new(0),
                 broken: Mutex::new(None),
-                wanted: AtomicBool::new(!hidden),
+                wish: Mutex::new(Wish::new(!hidden)),
                 told_close: AtomicBool::new(false),
                 size: Mutex::new(None),
                 proven: Mutex::new(None),
@@ -388,6 +412,7 @@ fn main() {
             // The window is still in the list now, so another thread looks a moment later.
             if let WindowEvent::Destroyed = e {
                 let app = w.app_handle().clone();
+                app.state::<App>().wish.lock().unwrap().destroyed();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
                     renew(&app);
@@ -397,6 +422,7 @@ fn main() {
                 // The X ends the window, and not the app. A new window gets a new one-time address, and no memory stays in use.
                 let app = w.app_handle();
                 let s = app.state::<App>();
+                s.wish.lock().unwrap().closed(); // an answer that comes later opens no window again
                 *s.size.lock().unwrap() = w.inner_size().ok().filter(|_| !w.is_maximized().unwrap_or(false));
                 if !s.told_close.swap(true, Ordering::SeqCst) {
                     let _ = app.notification().builder().title("Foreman still runs").body("Your agents go on. Find Foreman beside the clock.").show();

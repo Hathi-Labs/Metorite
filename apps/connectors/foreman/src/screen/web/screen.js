@@ -36,7 +36,7 @@ function command(text, label) {
 
 /** The app shows this page under its own name. A browser has no dialog for an ask, so there the page shows the command. */
 const IN_APP = navigator.userAgent === 'MetoriteForeman';
-const ASKS = ['folder', 'folder-remove', 'resume', 'service', 'update'];
+const ASKS = ['folder', 'folder-remove', 'resume', 'service', 'update', 'connect'];
 /** The end of the hold of each button. A redraw makes a new button, and that one keeps the rest of the hold. */
 const held = {};
 /** A button that asks the app for its dialog. The page itself changes nothing. */
@@ -205,6 +205,7 @@ function renderSettings(s) {
   const own = `Version ${s.version || '-'}`; const since = `Installed ${g.since || '-'}.`;
   const version = !u ? null : now ? put(el('div'), put(el('div'), el('b', null, own), el('p', 'muted small', `${since} ${u.text}`)), put(el('div', 'acts'), now)) : act(own, `${since} ${u.text}`, u.command, 'Copy the update command');
   p.replaceChildren(row('Agents at one time', 'More agents need more memory.', String(s.maxRunning)),
+    ...(typeof s.workLog !== 'boolean' ? [] : [act(`Work log: ${s.workLog ? 'on' : 'off'}`, `When it is on, and your company turned it on too, Metorite gets what an agent says and its steps. To turn it ${s.workLog ? 'off' : 'on'}, run:`, s.workLog ? g.logOff : g.logOn, 'Copy the work log command')]),
     version || (g.installed ? act(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. To update it, run the install command again.`, g.update, 'Copy the update command') : row(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. Update it in the way that you installed it.`)),
     act('Open this window again', 'In a terminal, run:', g.open, 'Copy the open command'), act('Remove Foreman from this PC', 'Your folders stay. Then disconnect this PC in Metorite, under Connected computers.', g.remove, 'Copy the remove command'));
   const revoke = link('Open AI agents in Metorite', g.agentsUrl, 'small'); if (revoke) p.lastChild.append(revoke);
@@ -236,7 +237,7 @@ function render(s) {
   const watcher = { ...s.watcher, lastLookSeconds: 0 };
   part('home', [s.setup, s.machines, s.metorite, watcher, s.account, s.here, s.maxRunning, s.running, s.update], () => renderHome(s));
   part('machines', [s.machines, s.metorite.connected], () => renderMachines(s));
-  part('settings', [s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.update, s.version], () => renderSettings(s));
+  part('settings', [s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.workLog, s.folders, s.program, s.update, s.version], () => renderSettings(s));
   const asks = agentsHere(s).filter((a) => a.tone === 'ask').length;
   part('tabs', [s.tabs, asks], () => {
     const add = (id, title, n) => { const b = el('button', null, title); b.type = 'button'; b.setAttribute('role', 'tab'); b.dataset.id = id; b.dataset.key = `tab-${id}`; b.setAttribute('aria-controls', OWN.includes(id) ? id : 'addon'); if (n) { const c = el('span', 'count', String(n)); c.append(el('span', 'sr', ' need you')); b.append(c); } b.onclick = () => show(id); $('tabs').append(b); };

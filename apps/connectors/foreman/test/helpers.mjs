@@ -85,3 +85,5 @@ export function alive(pid) {
 
 /** The files below a folder, sorted, with "/" in each name. Node 20.0 ignores `recursive` in a read of a folder. @param {string} dir @returns {string[]} */
 export const filesBelow = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesBelow(path.join(dir, e.name)).map((n) => `${e.name}/${n}`) : [e.name])).sort();
+/** The same, with the names of this system, and with no link and no socket. @param {string} dir @returns {string[]} */
+export const plainFiles = (dir) => filesBelow(dir).map((n) => path.normalize(n)).filter((n) => fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false })?.isFile());

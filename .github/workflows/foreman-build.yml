@@ -1,0 +1,119 @@
+# Metorite: build Foreman with no key (APP-5a, task 7455, metorite_forge.md §22.5, U30).
+#
+# It builds what a release holds, runs `cargo test`, and starts the built
+# program one time. It signs nothing, and it publishes nothing.
+#
+# ⚠️ This workflow holds no key, and it must never get one. A pull request
+# runs its own code here. So there is no secret, no environment, no write
+# right and no `pull_request_target`. The jobs that sign come in APP-5b.
+#
+# ⚠️ Each action has a full commit SHA, because a tag can move to other code.
+#
+# The `paths:` filter is on purpose. This check is NOT a required check, so a
+# skip blocks no merge. Before you make it one, remove the filter.
+#
+# It runs on GitHub-hosted runners only, never on the box.
+# Fence: tests/unit/test_foreman_release.py.
+
+name: foreman-build
+
+on:
+  pull_request:
+    paths:
+      - "apps/connectors/foreman/**"
+      - "apps/connectors/foreman_app/**"
+      - "scripts/foreman_release.mjs"
+      - "scripts/foreman_start_check.mjs"
+      - "workbench/control_plane/src/lib/foremanInstallBuild.mjs"
+      - "workbench/control_plane/src/lib/connectBoxBuild.mjs"
+      - ".github/workflows/foreman-build.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/connectors/foreman/**"
+      - "apps/connectors/foreman_app/**"
+      - "scripts/foreman_release.mjs"
+      - "scripts/foreman_start_check.mjs"
+      - "workbench/control_plane/src/lib/foremanInstallBuild.mjs"
+      - "workbench/control_plane/src/lib/connectBoxBuild.mjs"
+      - ".github/workflows/foreman-build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foreman-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The engine is the same for each system. Linux has no app before APP-7.
+  linux:
+    name: "Foreman engine (Linux)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      engine: ${{ steps.start.outputs.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The lowest Node that `package.json` of Foreman allows.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          package-manager-cache: false
+
+      - name: The release tool
+        run: node --test apps/connectors/foreman/test/release.test.mjs
+
+      - name: Start the engine one time
+        id: start
+        run: node scripts/foreman_start_check.mjs
+
+  windows:
+    name: "Foreman app (Windows, unsigned)"
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # One fixed compiler. The image of the runner changes its own one.
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          package-manager-cache: false
+
+      - name: The release tool
+        run: node --test apps/connectors/foreman/test/release.test.mjs
+
+      - name: The compiler
+        run: rustup toolchain install 1.99.1 --profile minimal --no-self-update
+
+      - name: The tests of the app
+        working-directory: apps/connectors/foreman_app
+        run: cargo test --locked
+
+      - name: Build the app
+        working-directory: apps/connectors/foreman_app
+        run: cargo build --release --locked
+
+      # With `--tray`, the app shows no window.
+      - name: Start the engine and the app one time
+        id: start
+        run: node scripts/foreman_start_check.mjs apps/connectors/foreman_app/target/release/metorite-foreman.exe
+
+      # This checkout has the line ends of Windows, and the engine must not.
+      - name: Linux and Windows build the same engine
+        shell: bash
+        env:
+          LINUX: ${{ needs.linux.outputs.engine }}
+          WINDOWS: ${{ steps.start.outputs.engine }}
+        run: |
+          test -n "$LINUX"
+          test "$LINUX" = "$WINDOWS"

@@ -18,6 +18,7 @@ import { bindFolder, checkBinding, folderToShow, freeLabel, oneProject, projectN
 import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { inAgent } from './src/safety.mjs';
+import { serverCommand } from './src/server.mjs';
 import { noteService, serviceCommand } from './src/service.mjs';
 import { uninstallCommand } from './src/setup.mjs';
 import { allowFolder, allowedAround, allowedFolders, bindings, commandFolders, commandsAllowed, disallowFolder, installedBase, settings, setSetting } from './src/store.mjs';
@@ -41,18 +42,26 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off), autoUpdate (on or off).
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off), autoUpdate (on or off), workLog (on or off).
                                         With dailyCliUpdate on, foreman watch updates a native Claude Code once a day.
                                         With cliUpdates on, an admin can ask for that update in Metorite.
                                         With autoUpdate on, the service looks for a signed update of Foreman itself.
+                                        With workLog on, Metorite can get what an agent says and its steps, when your company turned that on.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman connect --code                  Save both tokens of the setup code from Metorite, at one hidden prompt.
+foreman connect --clipboard             The Foreman app runs this after a person said yes. It takes the setup code from the clipboard.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
 foreman service install | uninstall | status
                                         Start foreman watch when you sign in, and again after a crash. With no window.
+foreman server add <user@host> [--name n] [--user u] [--repo <address> | --folder <path>]
+                                        Set up Foreman on a server with no screen, over ssh. It shows each change and asks first. Run it again to go on.
+                                        A public repository has an https address. A private one has git@host:path, and it gets a deploy key of its own.
+foreman server allow <name> <folder>    Let agents work in one more folder of a server, or change their right to run commands there.
+foreman server set <name> <key> <value> Change one setting of "foreman config" on a server.
+foreman server list | status <name>     List the servers that this PC knows, or look at one of them.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
 foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
@@ -80,7 +89,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, exact: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, now: { type: 'boolean' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, exact: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, now: { type: 'boolean' }, stop: { type: 'boolean' }, user: { type: 'string' }, repo: { type: 'string' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -222,6 +231,7 @@ export async function main(argv) {
       if (rest[0] === 'dailyCliUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the daily check. Run this command yourself, in your own terminal.');
       if (rest[0] === 'cliUpdates' && rest[1] === 'on' && inAgent()) throw new Error('A person must let Metorite update a CLI here. Run this command yourself, in your own terminal.');
       if (rest[0] === 'autoUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the updates of Foreman. Run this command yourself, in your own terminal.');
+      if (rest[0] === 'workLog' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the work log. Run this command yourself, in your own terminal.');
       if (rest[0] === 'remoteControl' && rest[1] === 'on' && inAgent()) throw new Error('A person must let sessions open from other devices. Run this command yourself, in your own terminal.');
       if (rest.length >= 2) setSetting(rest[0], rest[1]);
       const s = settings();
@@ -230,6 +240,7 @@ export async function main(argv) {
     }
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
     case 'service': return serviceCommand(rest, out);
+    case 'server': return serverCommand(rest, values, out);
     case 'uninstall': if (rest.length || argv.some((a) => a !== 'uninstall' && a !== '--json')) throw new Error('Give nothing but --json with "foreman uninstall". Foreman removed nothing.'); return uninstallCommand(out);
     case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);

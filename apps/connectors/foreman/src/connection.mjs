@@ -32,11 +32,11 @@ const METORITE_URL = 'https://mcp.metorite.com/mcp';
 /**
  * The fixed paths of Metorite. `sync` is `agent_oauth.FOREMAN_SYNC_ROUTE` of
  * FORGE-4a (metorite_forge.md §4.2). `map` is the one read of the Machines view
- * (FORGE-W12): a GET on the same host as the sync. The last four are the public files of an update of
+ * (FORGE-W12): a GET on the same host as the sync. `log` is `agent_oauth.FOREMAN_LOG_ROUTE`, the work log (§23.5 D). The last four are the public files of an update of
  * Foreman (agent_edge/foreman_update.py, §22.5 U7). No path comes from input.
  */
 export const ROUTES = Object.freeze({
-  mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map',
+  mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map', log: '/foreman/log',
   updatefile: '/foreman/update', updatesig: '/foreman/update.sig', updateengine: '/foreman/update/engine', updateapp: '/foreman/update/app-win32-x64',
 });
 /**
@@ -92,8 +92,12 @@ const PS_HEAD = "$ErrorActionPreference='Stop';[void][Reflection.Assembly]::Load
 const PS_PROTECT = `${PS_HEAD}[Console]::Out.Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($t),$null,'CurrentUser')))`;
 const PS_UNPROTECT = `${PS_HEAD}[Console]::Out.Write([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t),$null,'CurrentUser')))`;
 
-/** Run one fixed PowerShell text. Returns its stdout, or null. It never passes on an error text. A busy PC can need many seconds. */
-function powershell(script, input, timeout = 30000) {
+/**
+ * Run one fixed PowerShell text. Returns its stdout, or null when it failed. It is undefined when the text did not come to
+ * its end, such as at the time limit: that says nothing about the input. It never passes on an error text. A busy PC can
+ * need many seconds.
+ */
+export function powershell(script, input, timeout = 30000) {
   const root = process.env.SystemRoot || 'C:\\Windows';
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const env = {};
@@ -101,7 +105,8 @@ function powershell(script, input, timeout = 30000) {
   const r = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
     input: `${input}\n`, env, encoding: 'utf8', shell: false, windowsHide: true, timeout, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1024 * 1024,
   });
-  return r.status === 0 && !r.error && r.stdout ? r.stdout : null;
+  if (r.error || r.status === null) return undefined;
+  return r.status === 0 && r.stdout ? r.stdout : null;
 }
 
 // ---- The store ----
@@ -136,20 +141,24 @@ export function saveRunner(token) {
  * Both are sealed before the first change, so a Windows that cannot protect one keeps the old pair.
  * The runner token goes first: a stop between the two writes leaves a machine that is not
  * signed in. Then nothing starts an agent, and the next install asks for the code again.
+ * `locked` runs the change. A caller can take a lock there and look one last time: when it throws, the old pair stays.
  * @param {{token:string,runner:string,email:string,machine:string,organizationId?:string|null,projectId?:string|null}} c
+ * @param {(write:()=>void)=>void} [locked]
  */
-export function savePair({ token, runner, email, machine, organizationId, projectId }) {
+export function savePair({ token, runner, email, machine, organizationId, projectId }, locked = (write) => write()) {
   const savedAt = new Date().toISOString();
   const second = { version: 1, kind: 'runner', savedAt, ...sealed(runner, BAD_RUNNER) };
   const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), ...(projectId ? { projectId } : {}), savedAt, ...sealed(token, BAD_STORE) };
   // The old two go first, so an old token never stands beside a new one. The sign-in goes before the runner token:
   // a sign-in alone can start an agent in the old way. When it does not go, the old pair stays whole.
-  fs.rmSync(connectionFile(), { force: true });
-  try {
-    forgetRunner();
-    writeJson(runnerFile(), second);
-    writeJson(connectionFile(), first);
-  } catch (e) { forgetConnection(); throw e; }
+  locked(() => {
+    fs.rmSync(connectionFile(), { force: true });
+    try {
+      forgetRunner();
+      writeJson(runnerFile(), second);
+      writeJson(connectionFile(), first);
+    } catch (e) { forgetConnection(); throw e; }
+  });
 }
 
 /** True when a runner token is saved, also one that does not open: then the sync says so, and the old way never comes back by itself. */
@@ -167,6 +176,9 @@ function stampOf(file) {
 
 /** The stamp of both sign-ins. It changes when a person connects, disconnects or saves a runner token. */
 export const seatStamp = () => `${stampOf(connectionFile())}|${stampOf(runnerFile())}`;
+
+/** The stamp of the runner token alone. A new one can be of another organization, and nothing here can see that. */
+export const runnerStamp = () => stampOf(runnerFile());
 
 /** The organization that `foreman connect` saved, or null for a sign-in of an older Foreman. @returns {string|null} */
 export function savedOrganization() {
@@ -225,6 +237,8 @@ function openToken(file, timeoutMs, kind, none, bad) {
     if (WIN) token = /^[A-Za-z0-9+/=]{40,}$/.test(secret) ? powershell(PS_UNPROTECT, secret, timeoutMs) : null;
     else token = secret;
   } catch { token = null; }
+  // The same sentence, with a mark for a caller that must not read a slow PC as a bad file.
+  if (token === undefined) throw Object.assign(new Error(bad), { slow: true });
   if (!token || !TOKEN_RE.test(token)) throw new Error(bad);
   return token;
 }

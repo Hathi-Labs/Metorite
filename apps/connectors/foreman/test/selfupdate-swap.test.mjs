@@ -816,7 +816,7 @@ world('U25 the installer ends the guard and closes the trial, and it holds the l
   await install({ ...o, from: path.join(kit, 'app.new') });
   assert.ok(!fs.existsSync(w.at.guard));
   assert.deepEqual([w.state().phase, w.state().trial, w.state().floor, w.folders()], ['none', null, '0.2.0', ['app 0.2.0']]);
-  assert.deepEqual(o.seen.filter((x) => /^(screen|install|uninstall|connect|question)/.test(x)).slice(0, 5), ['connect free', 'question free', 'screen', 'uninstall locked', 'install free']);
+  assert.deepEqual(o.seen.filter((x) => /^(screen|install|uninstall|connect|question)/.test(x)).slice(0, 6), ['connect free', 'question free', 'screen', 'screen', 'uninstall locked', 'install free']);
   assert.ok(!fs.existsSync(w.at.lock));
 });
 

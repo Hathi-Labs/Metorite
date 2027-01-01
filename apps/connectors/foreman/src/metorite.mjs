@@ -2,7 +2,8 @@
 /**
  * The one file of the Foreman that uses the network. It reads Metorite over
  * MCP, and a tool that is not in READS or WRITES is refused here. It also sends the one
- * call of the Foreman, `POST /foreman/sync` (FORGE-7, metorite_forge.md §4.2).
+ * call of the Foreman, `POST /foreman/sync` (FORGE-7, metorite_forge.md §4.2), and the
+ * work log, `POST /foreman/log` (SRV-5b, §23.5 D).
  * The files of an update of Foreman come here too, with no token (`readUpdate`).
  * All go through `send`, which holds the one network call of the program.
  *
@@ -45,9 +46,10 @@ export const NOT_YOUR_RUN_TEXT = 'That run belongs to another member or connecti
 /**
  * kind: `signin` (401), `revoked` (401 with the body `{"error":"revoked"}`, on
  * the sync only), `refused` (403), `busy` (429, or a wait that the server
- * names), `redirect`, `notyet` (404 on the map: the read is dark), `down` (no
+ * names), `redirect`, `notyet` (404 on the map or on the log: it is dark), `down` (no
  * network, 5xx, or an answer we cannot read), `bad_body` (400, 413 or 422 on
- * the sync: the same report gets the same answer, so the wait is long).
+ * the sync: the same report gets the same answer, so the wait is long. On the log, the sender
+ * of worklog.mjs looks for the bad batch).
  */
 /** Metorite does not take the token. `revoked` is final, and `later` can pass by itself. @param {string|null|undefined} kind @returns {'revoked'|'later'|null} */
 export const refusedKind = (kind) => (kind === 'revoked' ? 'revoked' : kind === 'signin' || kind === 'refused' ? 'later' : null);
@@ -119,7 +121,7 @@ function message(text) {
 async function send(route, token, headers, body, signal = AbortSignal.timeout(TIMEOUT_MS)) {
   try {
     if (!Object.hasOwn(UPDATE_LIMITS, route)) headers = { ...headers, Authorization: `Bearer ${token}` };
-    return await fetch(metoriteUrl(route), { method: route === 'mcp' || route === 'sync' ? 'POST' : 'GET', redirect: 'manual', headers, body, signal });
+    return await fetch(metoriteUrl(route), { method: route === 'mcp' || route === 'sync' || route === 'log' ? 'POST' : 'GET', redirect: 'manual', headers, body, signal });
   } catch {
     throw new MetoriteError('down');
   }
@@ -138,10 +140,11 @@ async function refuseStatus(res, route) {
   if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked', undefined, true);
   await res.body?.cancel().catch(() => {});
   if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
-  if (s === 404 && route === 'map') throw new MetoriteError('notyet');
+  if (s === 404 && (route === 'map' || route === 'log')) throw new MetoriteError('notyet');
   if (s === 401) throw new MetoriteError('signin', undefined, route === 'sync');
   if (s === 403) throw new MetoriteError('refused', undefined, route === 'sync');
   if ((s === 400 || s === 413 || s === 422) && route === 'sync') throw new MetoriteError('bad_body', BAD_BODY_WAIT_S);
+  if ((s === 400 || s === 413 || s === 422) && route === 'log') throw new MetoriteError('bad_body');
   if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
   throw new MetoriteError('down', seconds(res.headers.get('retry-after')));
 }
@@ -179,6 +182,27 @@ export function createSyncer(token) {
       try { answer = JSON.parse(await bodyText(res)); } catch { throw new MetoriteError('down'); }
       if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new MetoriteError('down');
       return answer;
+    },
+  };
+}
+
+/**
+ * The work log of this machine for one token (SRV-5b, §23.5 D). `post(body)` sends the text of
+ * one call as it is, so a second try has the same bytes. It returns `{on, wait_s, gone}`.
+ * @param {string} token
+ */
+export function createLogger(token) {
+  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin', undefined, true);
+  return {
+    /** @param {string} body @param {AbortSignal} [signal] @returns {Promise<{on:boolean,wait_s:number,gone:string[]}>} */
+    async post(body, signal) {
+      const res = await send('log', token, { 'Content-Type': 'application/json', Accept: 'application/json' }, body, signal);
+      await refuseStatus(res, 'log');
+      try {
+        const a = JSON.parse(await bodyText(res));
+        if (typeof a.on === 'boolean' && Number.isInteger(a.wait_s) && Array.isArray(a.gone)) return { on: a.on, wait_s: a.wait_s, gone: a.gone.filter((/** @type {unknown} */ x) => typeof x === 'string') };
+      } catch { /* not the answer of the log */ }
+      throw new MetoriteError('down');
     },
   };
 }

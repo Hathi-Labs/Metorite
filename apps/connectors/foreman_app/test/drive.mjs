@@ -101,11 +101,21 @@ try {
   await shows('the dialog a third time');
   pressAct();
   await until('new agents', async () => !fs.existsSync(off));
-  for (const bad of ['resume?x', 'connect', 'folder%20']) await ask(bad);
+  for (const bad of ['resume?x', 'connect?x', 'folder%20']) await ask(bad);
   await new Promise((r) => setTimeout(r, 1200));
   assert.deepEqual(dialogs(), [], 'an unknown word does nothing');
   assert.equal(p.url(), `http://127.0.0.1:${screen}/`);
   say('a button only asks: Enter and Escape change nothing, and a press of the act does it');
+
+  // Only the first question of `connect`, and only Cancel: a yes opens a browser, and the next steps read the clipboard.
+  await until('the question to connect', async () => { front(); await ask('connect'); await new Promise((r) => setTimeout(r, 700)); return dialogs().length === 1; }, 40000);
+  assert.deepEqual(dialogs(), ['Connect this PC to Metorite?']);
+  key(13);
+  await until('no dialog', async () => dialogs().length === 0);
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.deepEqual(dialogs(), [], 'Enter presses Cancel, and no next question comes');
+  assert.ok(!fs.existsSync(path.join(home, 'connection.json')));
+  say('the question to connect has Cancel first, and it changes nothing');
 
   const stop = () => execFileSync(process.execPath, [program, 'screen', '--stop'], { env, stdio: 'ignore' });
   const cookie = async () => (await b.contexts()[0].cookies(`http://127.0.0.1:${screen}/`)).find((c) => c.name === 'foreman_screen')?.value;

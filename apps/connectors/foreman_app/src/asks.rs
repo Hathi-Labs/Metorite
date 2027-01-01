@@ -1,4 +1,4 @@
-//! What happens after a button of the page asks (metorite_forge.md §22.3, APP-3a).
+//! What happens after a button of the page asks (metorite_forge.md §22.3, APP-3a and APP-3b).
 //!
 //! An add-on frame or a script can ask too, so an ask is never a decision. Each act needs a press in a dialog of the system.
 //! In each dialog the first button changes nothing: Enter presses it, and Escape and the X never give the text of another one.
@@ -9,19 +9,29 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
 use crate::engine::{once, Place};
 use crate::gate::Ask;
-use crate::{renew, App, NAME, WINDOW};
+use crate::{browser, renew, App, NAME, WINDOW};
 
 const LIMIT: Duration = Duration::from_secs(180);
+/// The save of a connection. An end in the middle leaves a saved sign-in, a full clipboard and no answer. So this is more than
+/// the sum of the limits of its parts, and that sum is 800 seconds:
+/// - the clipboard, read and emptied: 2 x 10
+/// - the two saved tokens that open and the two new ones that are sealed: 4 x 30
+/// - the two looks for work, which can ask Windows for the start time of a process: 2 x 15
+/// - the lock of the store: 30
+/// - Metorite: 5 readers (two saved tokens, two new ones, the project), 6 calls each when it ends a session one time: 30 x 20
+const SAVE_LIMIT: Duration = Duration::from_secs(900);
 const REST: Duration = Duration::from_secs(3); // The page holds its button for the same time.
 /// The second press of a double click must not land on a button of the new dialog.
 const SETTLE: Duration = Duration::from_millis(600);
 const NO: &str = "Cancel";
 const FILES: &str = "Edit files only";
 const COMMANDS: &str = "Edit files and run commands";
+/// The page of Metorite that gives a setup code: `appAgentsUrl()` of `connection.mjs`. No word of the page or the engine changes it.
+const AGENTS: &str = "https://app.metorite.com/integrations?view=agents";
 
 /// One ask at a time, and a rest after a "no". An ask in the rest waits for its end, because a person can press again at once.
 #[derive(Default)]
@@ -85,6 +95,7 @@ pub fn asked(app: &AppHandle, what: Ask) {
             Ask::Resume => resume(&w, &s),
             Ask::Service => service(&w, &place),
             Ask::Update => update(&w, &place),
+            Ask::Connect => connect(&w, &place),
         };
         if let End::Failed(why) = &end {
             dialog(&w, MessageLevel::Error, NAME, why, MessageButtons::Ok);
@@ -252,6 +263,63 @@ fn update(w: &WebviewWindow, place: &Place) -> End {
     run(place, &["update", "--now"], None)
 }
 
+/// The question of B19 and B21, and the check that holds it (B22). None when the plan is not complete.
+fn who(plan: &serde_json::Value) -> Option<(String, &str)> {
+    let text = |v: &'_ serde_json::Value| v.as_str().filter(|t| !t.is_empty()).map(String::from);
+    let (email, machine, project) = (text(&plan["email"])?, text(&plan["machine"])?, text(&plan["project"]["name"])?);
+    let check = plan["check"].as_str().filter(|c| c.len() == 64 && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))?;
+    let other = if plan["otherOrganization"].as_bool()? {
+        "\n\nThis is another organization than before. The folders that you chose before do not count there, so choose your folders again."
+    } else {
+        ""
+    };
+    Some((format!("Person: {email}\nMachine: {machine}\nProject in Metorite: {project}\n\nAgents on this PC then work for this person. If this is not you, press Cancel.{other}\n\nIf you press Cancel, the code stays on the clipboard. Copy another text to remove it."), check))
+}
+
+/// The last dialog (B19). It never promises that no copy of the code is left.
+fn connected(done: &serde_json::Value) -> String {
+    let text = |k: &str| done[k].as_str().unwrap_or("?").to_string();
+    let stays = if done["cleared"] == true { "" } else { "Foreman could not empty the clipboard, so the code can still be there. Copy another text now.\n\n" };
+    format!("This PC is connected as {} on {}.\n\n{stays}Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there.", text("email"), text("machine"))
+}
+
+/// An error leaves the clipboard as it was. One sentence of the engine says so itself.
+fn failed(why: &str) -> End {
+    if why.contains("still be on the clipboard") {
+        return End::Failed(why.into());
+    }
+    End::Failed(format!("{why}\n\nIf you copied a code, it stays on the clipboard. Copy another text to remove it."))
+}
+
+/// This app never reads the clipboard, and it never gets the code. The engine does both, and it saves nothing before the last yes.
+fn connect(w: &WebviewWindow, place: &Place) -> End {
+    if !agree(w, "Connect this PC to Metorite?", "Foreman opens Metorite in your browser. You copy a setup code there. Foreman asks you again before it saves anything.", "Open Metorite") {
+        return End::No;
+    }
+    match Url::parse(AGENTS) {
+        Ok(u) => browser(&u),
+        Err(_) => return End::Failed(UNREAD.into()),
+    }
+    if !agree(w, "Copy the setup code", "In Metorite, press Set up a machine, then press Copy beside the code. Then come back here.", "I copied the code") {
+        return End::No;
+    }
+    let plan = match once(place, &["connect", "--clipboard", "--plan"], None, LIMIT) {
+        Ok(v) => v,
+        Err(e) => return failed(&e),
+    };
+    let Some((question, check)) = who(&plan) else { return failed(UNREAD) };
+    if !agree(w, "Connect this PC?", &question, "Connect this PC") {
+        return End::No;
+    }
+    match once(place, &["connect", "--clipboard", &format!("--who={check}")], None, SAVE_LIMIT) {
+        Ok(done) => {
+            dialog(w, MessageLevel::Info, "This PC is connected", &connected(&done), MessageButtons::Ok);
+            End::Done
+        }
+        Err(e) => failed(&e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +367,47 @@ mod tests {
         assert!(two.contains("C:\\code\\p0 (agents may run commands)\nC:\\code\\p1") && !two.contains("more"));
         let many = inside(&plan(7)).unwrap();
         assert!(many.ends_with("and 2 more") && !many.contains("p5"));
+    }
+
+    #[test]
+    fn the_question_names_the_person_and_holds_a_check() {
+        let plan = |check: &str, other: bool| serde_json::json!({ "email": "me@example.invalid", "machine": "My PC", "project": { "id": "x", "name": "Website" }, "otherOrganization": other, "check": check });
+        let good = "0a".repeat(32);
+        let (same, other) = (plan(&good, false), plan(&good, true));
+        let (text, check) = who(&same).unwrap();
+        assert_eq!(check, good);
+        assert!(["me@example.invalid", "My PC", "Website"].iter().all(|t| text.contains(t)) && !text.contains("organization"));
+        assert!(text.ends_with("If you press Cancel, the code stays on the clipboard. Copy another text to remove it."));
+        assert!(who(&other).unwrap().0.contains("another organization than before. The folders that you chose before do not count there"));
+        for bad in ["", "0a", &"0A".repeat(32), &format!("{}\n", "0a".repeat(32)), &"g".repeat(64)] {
+            assert_eq!(who(&plan(bad, false)), None, "{bad}");
+        }
+        for key in ["email", "machine", "project", "otherOrganization", "check"] {
+            let mut p = plan(&good, false);
+            p[key] = serde_json::Value::Null;
+            assert_eq!(who(&p), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn an_error_says_one_time_that_the_code_stays() {
+        let text = |why: &str| match failed(why) {
+            End::Failed(t) => t,
+            _ => panic!(),
+        };
+        assert_eq!(text("No."), "No.\n\nIf you copied a code, it stays on the clipboard. Copy another text to remove it.");
+        let own = "The setup code can still be on the clipboard. Copy another text to remove it.";
+        assert_eq!(text(own), own);
+    }
+
+    #[test]
+    fn the_last_dialog_names_the_history_always_and_a_code_that_stays() {
+        let done = |cleared: serde_json::Value| connected(&serde_json::json!({ "email": "me@example.invalid", "machine": "My PC", "cleared": cleared }));
+        for c in [serde_json::json!(true), serde_json::json!(false), serde_json::Value::Null] {
+            let text = done(c.clone());
+            assert!(text.contains("me@example.invalid on My PC") && text.contains("Windows can keep a copy in its clipboard history. Press Windows+V and delete the code there."));
+            assert_eq!(text.contains("could not empty"), c != true);
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FOREMAN, WIN, filesBelow } from './helpers.mjs';
+import { FOREMAN, WIN, plainFiles } from './helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { memory } from '../src/screen/offer.mjs';
@@ -97,7 +97,7 @@ async function world(platform, body) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-const files = filesBelow; // the paths of this file are POSIX paths
+const files = (dir) => plainFiles(dir).sort();
 const each = (name, body) => { for (const p of SYSTEMS) test(`${p}: ${name}`, { skip, timeout: 60000 }, () => world(p, (w) => body(p, w))); };
 /** A checked program, as the installer gives it. */
 function program(root) {
@@ -480,15 +480,22 @@ each('G1 an install stops a screen that runs, and starts the new one after the p
   const stopScreen = async () => { order.push(['stop', fs.existsSync(at)]); return true; };
   const startScreen = (/** @type {string} */ main) => { order.push(['start', main === path.join(at, 'foreman.mjs') && fs.existsSync(main), fs.readFileSync(path.join(at, 'command.txt'), 'utf8').trim()]); };
   const r = await install({ ...o, stopScreen, startScreen, from: program(root) });
-  assert.deepEqual(order, [['stop', false], ['start', true, r.command]]);
+  assert.deepEqual(order, [['stop', false], ['stop', true], ['start', true, r.command]], 'a press during the copy starts the old program, so the screen stops again');
   assert.match(r.command, /foreman/);
   order.length = 0;
   await assert.rejects(install({ ...o, stopScreen, startScreen, from: path.join(root, 'nothing') }));
-  assert.deepEqual(order.map((x) => x[0]), ['stop', 'start'], 'a failure brings the old screen back');
+  assert.deepEqual(order.map((x) => x[0]), ['stop', 'stop', 'start'], 'a failure brings the old screen back');
   order.length = 0;
   await install({ ...o, stopScreen: async () => false, startScreen, from: program(root) });
   assert.deepEqual(order, [], 'with no screen before, none starts');
   assert.doesNotMatch(m.said.join('\n'), /could not stop/);
+  for (const first of [false, null]) {
+    const answers = [first, true]; order.length = 0;
+    await install({ ...o, stopScreen: async () => /** @type {any} */ (answers.shift()), startScreen, from: program(root) });
+    assert.deepEqual(order.map((x) => x[0]), ['start'], 'the second stop ended an old screen');
+    assert.doesNotMatch(m.said.join('\n'), /could not stop/);
+  }
+  order.length = 0;
   await install({ ...o, stopScreen: async () => null, startScreen, from: program(root) });
   assert.deepEqual(order, [], 'the old screen still has the port');
   assert.match(m.said.at(-1), /The Foreman screen gives no answer/, 'the last words, so the person sees it');
@@ -525,9 +532,13 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   assert.equal(fs.readFileSync(path.join(copy, 'mine.txt'), 'utf8'), 'work');
   assert.ok(said.includes(copy) && said.includes(state), 'it names what stays');
   assert.doesNotMatch(said, /npm uninstall/);
+  assert.doesNotMatch(said, /deploy keys/);
   assert.ok(m.sys.includes('screen'), 'the screen stops');
   assert.doesNotMatch(said, /could not stop/);
+  fs.mkdirSync(path.join(state, 'keys'));
   await uninstallCommand((d, t) => { said = t; }, { ...o, stopScreen: async () => null, program: path.join(base, 'app') });
+  assert.match(said, /Delete that folder if you do not need them\. It also holds the deploy keys of your private repositories\.$/);
+  assert.ok(fs.existsSync(path.join(state, 'keys')));
   assert.match(said, /The Foreman screen gives no answer/);
 });
 

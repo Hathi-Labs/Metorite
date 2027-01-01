@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readHidden, readLine, Stopped } from './connect.mjs';
 import { COMMAND_FILE, INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
@@ -21,7 +21,7 @@ import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
 import { freeLabel } from './bindings.mjs';
 import { inAgent, overlaps, withoutTokens } from './safety.mjs';
-import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
+import { NAME, appStatus, hasScreen, installApp, renewAround, spawnScreen, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
 import { aside } from './selfupdate/guard.mjs';
 import { takeFolders } from './selfupdate/lock.mjs';
@@ -65,7 +65,7 @@ function context(o) {
     say: o.say || ((t) => console.log(t)),
     lockMs: o.lockMs ?? 60000,
     stopScreen: o.stopScreen || stopScreen,
-    startScreen: o.startScreen || ((/** @type {string} */ main) => { const p = spawn(process.execPath, [main, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: withoutTokens(env) }); p.on('error', () => {}); p.unref(); }),
+    startScreen: o.startScreen || ((/** @type {string} */ main) => { spawnScreen(undefined, main, withoutTokens(env)); }),
   };
 }
 /** @typedef {ReturnType<typeof context>} Ctx */
@@ -276,12 +276,11 @@ export async function install({ from, ...o }) {
   // A screen that runs holds the old program in memory and would show the new page with old data.
   /** @type {boolean|null} */ let shown = null;
   try {
-    shown = await c.stopScreen();
-    try {
+    shown = await renewAround(() => {
       place(c, from);
       type = command(c);
       fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
-    } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
+    }, { stop: c.stopScreen, start: () => { if (fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); } });
     c.say(`Metorite Foreman is in ${c.app}`);
     if (before) foreman(c.app, ['service', 'uninstall'], () => ''); // a service that runs would keep the old program
   } finally { release(); }
@@ -367,7 +366,7 @@ export async function uninstallCommand(out, o = {}) {
     ...r.tokensLeftIn.map((d) => `A token stays in another Foreman home: ${d}. Delete connection.json and connection-runner.json there if you do not need it.`),
     ...(r.program ? [`This Foreman did not come from the install command, so its own program stays in ${r.program}. If npm installed it, run: npm uninstall -g metorite-foreman`] : []),
     ...(r.copies.length ? [`These copies of projects stay:\n${r.copies.join('\n')}`] : []),
-    `Your settings and the records of old jobs stay in ${r.state}. Delete that folder if you do not need them.`,
+    `Your settings and the records of old jobs stay in ${r.state}. Delete that folder if you do not need them.${fs.existsSync(path.join(r.state, 'keys')) ? ' It also holds the deploy keys of your private repositories.' : ''}`,
   ].join('\n'));
   return 0;
 }

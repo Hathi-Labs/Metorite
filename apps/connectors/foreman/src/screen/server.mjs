@@ -22,10 +22,18 @@ export const screenFile = () => path.join(homeDir(), 'screen.json');
 /** A command stopped the screen. The app then starts no new one for a while, because an update can be at work. */
 const restFile = () => path.join(homeDir(), 'screen-stopped.json');
 const REST_MS = 5 * 60000;
-/** The time of the last stop, or null. Each stop writes a new one, and a new screen removes it. @returns {number|null} */
+/** The time of the last stop, or null. Each stop writes a new one, and nothing removes it. @returns {number|null} */
 export const stoppedAt = () => readJson(restFile(), null)?.at ?? null;
-export const restScreen = () => { try { writeJson(restFile(), { at: Date.now() }); } catch { /* disk */ } };
-export const screenRests = (now = Date.now()) => { const f = readJson(restFile(), null); return Boolean(f && Number.isFinite(f.at) && f.at <= now && now - f.at < REST_MS); };
+/** The last stop of this program itself. @type {number|null} */ let own = null;
+export const ownStop = () => own;
+export const restScreen = () => { const at = Date.now(); try { writeJson(restFile(), { at }); own = at; } catch { own = stoppedAt(); /* disk */ } };
+export const screenRests = (now = Date.now()) => { const f = readJson(restFile(), null); return Boolean(f && Number.isFinite(f.at) && f.at <= now && now - f.at < REST_MS && readJson(screenFile(), null)?.after !== f.at); };
+/**
+ * Did a stop come after the start of a screen? `at` is the last stop, and `before` is the last one that the starter knew.
+ * A start at sign-in knows none (undefined), so the time `born` of the process counts. A mark of the future is of a clock that went back.
+ * @param {number|null} at @param {number|null|undefined} before @param {number} [born] @param {number} [now]
+ */
+export const stoppedSince = (at, before, born = performance.timeOrigin, now = Date.now()) => at !== null && (before === undefined ? at > born && at <= now : at !== before);
 const COOKIE = 'foreman_screen';
 const cookieOf = (req) => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]{20,64})`).exec(String(req.headers.cookie || '')); return m ? m[1] : null; };
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -66,7 +74,8 @@ function readBody(req) {
 }
 
 /**
- * @param {{port?:number,addons?:any[],mapReader?:()=>Promise<{map:any,machines:any}>}} [o] `mapReader` replaces the one read of Metorite (a test or a capture serves fixture data)
+ * `before` is the last stop that the starter of this screen knew (`stoppedSince`).
+ * @param {{port?:number,before?:number|null,addons?:any[],mapReader?:()=>Promise<{map:any,machines:any}>}} [o] `mapReader` replaces the one read of Metorite (a test or a capture serves fixture data)
  * @returns {Promise<{server:http.Server,port:number,close:()=>Promise<void>}>}
  */
 export async function startScreen(o = {}) {
@@ -136,8 +145,13 @@ export async function startScreen(o = {}) {
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(want, HOST, () => resolve(null)); });
   port = /** @type {any} */ (server.address()).port;
-  if (o.port === undefined) { writeJson(screenFile(), { pid: process.pid, secret, port }); try { fs.unlinkSync(restFile()); } catch { /* none */ } }
   const close = () => new Promise((r) => { try { if (o.port === undefined && readJson(screenFile(), {}).pid === process.pid) fs.unlinkSync(screenFile()); } catch { /* gone */ } server.close(() => r(undefined)); server.closeAllConnections?.(); });
+  if (o.port === undefined) {
+    // A stop writes its mark and then looks for the file. This writes the file and then looks for the mark. So one of the two sees
+    // the other, and no screen of before a stop stays. `after` is the stop that this screen came after: it ends the rest.
+    writeJson(screenFile(), { pid: process.pid, secret, port, after: stoppedAt() });
+    if (stoppedSince(stoppedAt(), o.before)) { await close(); throw Object.assign(new Error('A stop came while the Foreman screen started, so it ended.'), { code: 'STOPPED' }); }
+  }
   return { server, port, newCode, close };
 }
 

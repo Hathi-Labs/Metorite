@@ -41,6 +41,82 @@ On a server that has root only, the command installs nothing. It prints the step
 - When your terminal does not find `foreman`, use the full path that the installer prints.
 - We tested the Windows and macOS parts with a pretend system only.
 
+### Set up a server from your PC
+
+`foreman server add <user@host>` sets up Foreman on a server with no screen. Run it in your own terminal on your PC. It uses the `ssh` program and the keys of that PC.
+
+- The server needs Ubuntu 22.04, Ubuntu 24.04 or Debian 12, with systemd. Sign in as root, or as a user that can use `sudo`.
+- For a port or a key file, make a host name in your ssh configuration. Then give that name as the target.
+
+```
+foreman server add root@203.0.113.7 --repo https://example.com/team/app.git
+```
+
+1. Foreman looks at the server. Then it shows each change and each download address, and asks you one time. A no changes nothing.
+2. It asks if you may open the Claude sessions of that server from your other devices. Press Enter for no.
+3. It makes the Linux user `agents`, with a closed home folder and no `sudo`. It installs Git, Node and Claude Code, and it clones the repository.
+4. Claude Code opens on the server. Sign in, answer the question about trust, and type `/exit`.
+5. The installer asks for the setup code at a hidden prompt of the server. Paste it there. At the question about a folder, press Enter. At its end, the installer says that one step is left. Foreman does that step next.
+6. Foreman asks if agents may run commands in the folder. Press Enter for no.
+7. It waits for a good sync with Metorite. If a step is left, it names that step.
+
+- A public repository has an `https` address. For a private one, see below.
+- After a stop or a lost connection, run the same command again. Foreman looks again and goes on. On a complete server it changes nothing.
+- The setup code goes from your terminal to `ssh`. No program of Foreman on the PC reads it.
+- For a folder that is on the server, use `--folder <path>` in place of `--repo`. The user `agents` must be able to write there.
+- For a Linux user that is there already, agents get all its files. Each person who can sign in as that user can read your sign-ins. Foreman closes the home folder of that user, so a web server that reads it stops working.
+- One Linux user belongs to one person in one organization. For another user, give `--user`, such as `--user agents-acme`.
+- When that user is signed in to Metorite as another person or organization than your PC, Foreman shows both and asks one time. After a no, run `foreman disconnect` on the server as that user. With no program there, Foreman names the two files to delete.
+- The end of each run names the email and the organization id of the server, and says if the links to its Claude sessions are on. Read that line when you have one email in two organizations.
+- The PC keeps five facts of each server in `servers.json`: the name, the ssh target, the Linux user, if Foreman made that user, and if the server is complete. After a yes to another sign-in, it also keeps the email and the organization id of that sign-in. It keeps no key, no password and no code.
+- With a `sudo` that needs a password, the server asks for it again at each step. A sign-in as root asks less often.
+- A coding agent cannot run `foreman server add`, `allow` or `set`. An agent that may run commands on your PC can still run `ssh` itself, with your keys.
+- During the sign-in and the installer, `ssh` has your whole terminal. Foreman cannot clean the text of the server at that time.
+- When packages wait for an installation that is not finished, Foreman stops and names the command. It installs with `--no-remove`, so it removes no package.
+- Foreman cannot use a proxy to set up a server.
+- A stop at the hidden prompt can leave a folder `/tmp/metorite-foreman-*` on the server. It holds no code, and you can delete it.
+
+#### A private repository
+
+Give the ssh address, such as `git@example.com:team/app.git` or `ssh://git@example.com:2222/team/app.git`. The user is always `git`, and Foreman refuses an address with a password.
+
+```
+foreman server add root@203.0.113.7 --repo git@example.com:team/app.git
+```
+
+1. The server makes one deploy key for that repository. Foreman shows the public half and its fingerprint.
+2. At the git host, add that key to that one repository. Give it write access. Then press Enter.
+3. `ssh` on the server asks about the key of the git host, if it does not know that host. Compare the fingerprint with the one that the git host publishes. Then type `yes`.
+4. Foreman clones the repository. Then it asks the git host if the key may push, and it pushes nothing. If the key may not push, Foreman gives a warning and the step to do.
+
+- **WARNING: An agent that may run commands in the folder can read the private half of the key.** So give the key to one repository only. At the git host, protect the main branch.
+- The private half stays on the server, in `~/.metorite/foreman/keys` of the Linux user. No script prints it, copies it or sends it.
+- Each repository has a key of its own. A second run uses the key that is there.
+- `ssh` uses this key with no settings of `~/.ssh/config`. So give the real name of the git host, and not a short name of your own.
+- To end a key, delete it at the git host.
+
+**To make a new key after one leaked,** do these steps in this order. `foreman server add` replaces no key, and the clone stays as it is.
+
+1. At the git host, delete the old deploy key. From then on, it opens nothing.
+2. Sign in to the server as the Linux user of the agents. Run these commands in the folder of the repository, such as `~/code/app`:
+
+```
+KEY=$(git config core.sshCommand | sed 's/.* -i \([^ ]*\) .*/\1/')
+rm -f "$KEY" "$KEY.pub"
+ssh-keygen -q -t ed25519 -N '' -C metorite-foreman -f "$KEY"
+cat "$KEY.pub"
+```
+
+3. At the git host, add the line that shows as a deploy key of that one repository, with write access.
+4. On the server, run `git push --dry-run origin HEAD:refs/heads/foreman-check`. It pushes nothing. With no error, the new key works.
+
+If the set-up of the server was not complete yet, run `foreman server add` again after that.
+
+#### One more folder, and one setting
+
+- `foreman server allow <name> <folder>` lets agents work in one more folder of a complete server. Claude Code opens there for the question about trust. For a folder that is there already, Foreman shows the right to run commands, and Enter changes nothing.
+- `foreman server set <name> <key> <value>` changes one setting of `foreman config` on the server. `remoteControl on` asks you first.
+
 From a checkout, install it in its own place, so that no agent can change it. Run these two commands in this folder:
 
 ```
@@ -71,16 +147,23 @@ Each command accepts `--json`.
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
 | `foreman connect --code` | Saves both tokens of the setup code. It asks at one hidden prompt, and it saves both or none. The installer uses it. |
+| `foreman connect --clipboard` | The Foreman app runs this after a person said yes. It takes the setup code from the clipboard of Windows. |
 | `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. `foreman watch` then uses the sync. |
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
+| `foreman server add <user@host> [--name n] [--user u] [--repo <address> or --folder <path>]` | Sets up Foreman on a server over `ssh`, or goes on where it stopped. Exit code 0: complete. 1: a step is left. Only a person can do this. |
+| `foreman server allow <name> <folder>` | Lets agents work in one more folder of a complete server, or changes their right to run commands there. Only a person can do this. |
+| `foreman server set <name> <key> <value>` | Changes one setting of `foreman config` on a server. Only a person can do this. |
+| `foreman server list` | Lists the servers that this PC knows, with the state of the last `server add`. It calls no server. |
+| `foreman server status <name>` | Looks at one server: the state, the version, the jobs and the step that is left. It changes nothing. |
 | `foreman uninstall` | Removes the service, the desktop entries, both tokens and the program. Only a person can do this. |
 | `foreman service install`, `uninstall` or `status` | Starts `foreman watch` when you sign in, removes that start, or shows it. Only a person can install it. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
 | `foreman config cliUpdates on` or `off` | Lets an admin of your organization ask for an update of Claude Code on this machine. The default is `off`. Only a person can turn it on. |
 | `foreman config autoUpdate on` or `off` | Turns the look for a signed update of Foreman itself on or off. The default is `on`. Only a person can turn it on. |
+| `foreman config workLog on` or `off` | Turns the work log of this machine on or off. The default is `on`. Anybody can turn it off, and only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -193,6 +276,27 @@ With this setting and a runner token, an admin of your organization can ask for 
 - `foreman watch --once` takes no update.
 - `foreman uninstall` keeps this setting. When you connect this machine to another organization, turn it off first if you do not agree there.
 
+### The work log
+
+An admin of your organization can turn on the work log. People who can open a task then see the work of its agent there. Until then, Foreman sends no text.
+
+With a yes of Metorite, Foreman sends two things from a job that Metorite started:
+
+- Each text that Claude Code writes in its main session, of 1,000 characters at most.
+- One line for each group of steps, such as "3 files changed" or "1 command, 1 failed".
+
+Foreman never sends a prompt, a thought, a file, a command line, the output of a command or the text of a sub-agent.
+
+- Foreman hides known forms of secrets before the text leaves this machine, and Metorite hides them again. It also removes links, email addresses and blocks of code. It removes each path outside the project. It cannot know each secret, and an agent can repeat a part of a file in its own words.
+- A path with a space and no quotes can lose only its first part. The words after the space can then stay in the text.
+- When an admin turns the log off and on again while Foreman is down, or between two calls, Foreman does not hear the no. Text from that time can then reach Metorite.
+- To say no on this machine, run `foreman config workLog off`. Foreman then deletes the text that waits. When `settings.json` does not read, the log is off too.
+- `foreman watch --status` and the page show "Work log: on" or "Work log: off". That is the word of this machine. The organization has its own switch.
+- A new runner token ends the log of the jobs that run then. Their later text stays here.
+- The log needs the sync, so it needs a runner token. `foreman watch --once` and a turn of `foreman tell` send nothing.
+- A session that Claude Code keeps open in the background (`remoteControl`) sends nothing yet.
+- The log never stops a job. When the disk is full or Metorite does not answer for a long time, some lines can be missing.
+
 ### When no agent could take a task
 
 Foreman tries a press three times. Then `foreman watch --status` names the task and the reason. Run `foreman watch --on` to try again.
@@ -267,6 +371,7 @@ The supervisor starts the agent with an argument list and never with a shell. It
 
 - `job.json`: the state. It holds a digest of the account and of its settings folder, and never an address or a token. The key of these digests is `login.key` in the Foreman home. Neither one leaves this machine.
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
+- `worklog/`: the masked lines of the work log that wait for Metorite. Foreman deletes each file when Metorite has it.
 - `result.json`: the short result, with the final text, the session id, an error, a limit with its reset time and a question.
 
 `foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.
@@ -291,7 +396,7 @@ Only the supervisor of a job writes a final status (`done`, `failed` or `stopped
 3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape. It refuses a folder that holds the Foreman home, such as your whole home folder, and a folder inside it. The folder of the program has the same rule.
 4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
 5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
-6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls four read tools, one report of a session and the sync only. A request for an update of Foreman holds no token.
+6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls four read tools, one report of a session and the sync only. A request for an update of Foreman holds no token. `foreman server` starts the `ssh` program of the PC, and that program makes its own connection.
 7. Each error is one sentence that says what to do.
 
 The fences are in `test/`. Run them with `node --test test/*.test.mjs`.

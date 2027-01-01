@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { allAdapters, getAdapter, takesTasks } from './adapters.mjs';
-import { loadToken, mcpConfig, redact } from './connection.mjs';
+import { loadToken, mcpConfig, redact, runnerStamp } from './connection.mjs';
 import { FINAL, agentsReport, listJobs, loadJob, holdsSlot, requestStop, runningCount, startJob, stopSessionOf } from './jobs.mjs';
 import { createReader, createSyncer, MetoriteError } from './metorite.mjs';
 import { wantClose } from './bg.mjs';
@@ -535,7 +535,7 @@ export async function handleStart(f, order) {
     if (!closeSessionsOf(/** @type {string} */ (facts.taskId))) return hold('an earlier session of its task did not close');
     if (updating(f, order)) return hold(UPDATING); // it began while the copy was made
     const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
-    job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
+    job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(f.org ? { log: { start: sid, org: f.org, seat: runnerStamp() } } : {}), ...(title ? { background: true, title } : {}) });
     if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
   } catch (e) {
     if (/** @type {any} */ (e)?.code === 'updating') return hold('a new Foreman is being put in its place'); // §22.5 U19: no process started
