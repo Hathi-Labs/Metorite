@@ -7,6 +7,8 @@ import { RETRIED_ANSWER, UNDONE_ANSWER, retried, undone } from "./chat-step-tone
  * A failed step in the chat (task 6982). Red means that the work did not get done. No model runs:
  * the page gets the events through a stubbed `/api/agent/chat`, and the real client draws them.
  */
+/** The receipt card of a write that failed. */
+const CARD = "Task created — didn't work";
 const head = (page: Page) => page.locator("[data-trail-head]").first();
 const tones = (page: Page) => page.locator("[data-trail-body] [data-failed-tone]");
 const toneList = (page: Page) => tones(page).evaluateAll((els) => els.map((e) => e.getAttribute("data-failed-tone")));
@@ -21,12 +23,13 @@ test("a failed step that worked on the next try is calm, while the turn runs and
   // The turn runs: the write failed, and the assistant can still try again.
   await expect.poll(() => toneList(page)).toEqual(["retried", "open"]);
   await expect(page.locator("[data-trail-undone]")).toHaveCount(0);
+  await expect(page.getByText(CARD)).toHaveCount(0);
 
   await release(page);
   await expect(page.locator("p", { hasText: RETRIED_ANSWER })).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => toneList(page)).toEqual(["retried", "retried"]);
   await expect(page.locator("[data-trail-undone]")).toHaveCount(0);
-  await expect(page.getByText(/— failed/)).toHaveCount(0);
+  await expect(page.getByText(CARD)).toHaveCount(0);
 });
 
 test("a step that did not get done is red in the row and in the header after the turn", async ({ page }) => {
@@ -36,6 +39,7 @@ test("a step that did not get done is red in the row and in the header after the
   await release(page);
   await expect(page.locator("p", { hasText: UNDONE_ANSWER })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator("[data-trail-undone]")).toHaveText("1 step didn't work");
+  await expect(page.getByText(CARD)).toBeVisible();
   await head(page).click();
   await expect.poll(() => toneList(page)).toEqual(["red"]);
 });

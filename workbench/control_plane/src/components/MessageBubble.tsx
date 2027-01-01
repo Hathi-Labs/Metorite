@@ -14,7 +14,7 @@ import GenerativeUIPanel from "@/components/GenerativeUIPanel";
 import ArtifactCard, { type ArtifactMeta, artifactEntry, isPictureArtifact } from "@/components/ArtifactCard";
 import { fileCardsOf } from "@/lib/artifactCards";
 import { ArtifactOpenContext, type ArtifactOpeners } from "@/components/ArtifactLink";
-import { withoutRetried } from "@/lib/stepTone";
+import { receiptCalls } from "@/lib/stepTone";
 import EmailToolCards, { emailEvidence } from "@/components/email/EmailToolCards";
 import { EMAIL_AGENT, delegatedSteps, withEmailSteps } from "@/lib/delegatedSteps";
 import TaskToolCards, { taskEvidence } from "@/components/tasks/TaskToolCards";
@@ -455,9 +455,9 @@ function MessageBubble({
   );
   // The steps of a delegated email run, after the turn's own events, so the
   // draft, thread and rule cards draw in the one assistant (§7.1.1 rule 5).
-  const emailCardEvents = useMemo(() => withoutRetried(withEmailSteps(dedupedToolEvents)), [dedupedToolEvents]);
-  // A try that a later call replaced draws no receipt (task 6982).
-  const receiptEvents = useMemo(() => withoutRetried(dedupedToolEvents), [dedupedToolEvents]);
+  const emailCardEvents = useMemo(() => receiptCalls(withEmailSteps(dedupedToolEvents), stepsLive), [dedupedToolEvents, stepsLive]);
+  // A try that a later call replaced draws no receipt, and a failure waits for the end (task 6982).
+  const receiptEvents = useMemo(() => receiptCalls(dedupedToolEvents, stepsLive), [dedupedToolEvents, stepsLive]);
 
   // Dismissed tool/artifact cards (persisted) — filter them out of every card
   // surface so closing a card sticks across reloads.

@@ -20,6 +20,8 @@ export const RETRIED_ANSWER = "Lutz has 4 open purchase orders, and the task to 
 export const UNDONE_ANSWER = "I could not add the task. Ask an admin for the right to add tasks.";
 
 const NEW_TASK = { title: "Call Lutz about PO-1182", project: "Purchasing" };
+/** The shape that the skill prints after a write (`receiptIdOf` in `ProjectToolCards.tsx`). */
+const CREATED = "Created: Call Lutz about PO-1182\nfull_id: 11111111-2222-4333-8444-555555555555";
 const BUSY = "The service is busy. Try again in a moment.";
 
 /** A read and a write that fail, and the same two calls again, which work. */
@@ -29,7 +31,7 @@ export const retried = {
     ...call("t-2", "find_tasks", { query: "Lutz purchase orders" }, true, "4 purchase orders"),
     ...call("t-3", "create_task", NEW_TASK, false, BUSY),
   ],
-  tail: [...call("t-4", "create_task", NEW_TASK, true, "Created task 1182: Call Lutz about PO-1182"), ...answer(RETRIED_ANSWER)],
+  tail: [...call("t-4", "create_task", NEW_TASK, true, CREATED), ...answer(RETRIED_ANSWER)],
 };
 
 /** A write that fails, and nothing replaces it. */

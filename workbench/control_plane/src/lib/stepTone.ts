@@ -89,9 +89,10 @@ export function undoneWords(n: number): string {
 
 /**
  * The calls whose receipts a message draws. The receipt of a try that a later call replaced goes:
- * the later receipt shows the result, and the trail still lists the first try.
+ * the later receipt shows the result, and the trail still lists the first try. While the turn is
+ * live, the receipt of a failure waits for the end of the turn, because a later call can replace it.
  */
-export function withoutRetried<T extends Call>(calls: T[]): T[] {
-  const tones = failedTones(calls, false);
+export function receiptCalls<T extends Call>(calls: T[], isLive: boolean): T[] {
+  const tones = failedTones(calls, isLive);
   return tones.size === 0 ? calls : calls.filter((c) => !tones.has(c.id));
 }
