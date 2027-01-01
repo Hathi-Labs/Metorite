@@ -38,6 +38,7 @@ from email_ingestion.providers.base import ProviderFileRefused
 from fastapi import HTTPException
 from gateway.routes.email import core, mailbox_access
 from gateway.routes.email.automation import drafting
+from structlog.testing import capture_logs
 
 from tests.unit import _miq_mail_files as h
 from tests.unit.test_email_attachment_no_session_r8 import (  # noqa: F401
@@ -46,7 +47,13 @@ from tests.unit.test_email_attachment_no_session_r8 import (  # noqa: F401
     box,
     post,
 )
-from tests.unit.test_email_card_no_session_r8 import _Cards, _me, card  # noqa: F401
+from tests.unit.test_email_card_no_session_r8 import (  # noqa: F401
+    OTHER,
+    WROTE,
+    _Cards,
+    _me,
+    card,
+)
 from tests.unit.test_email_draft_save_no_session_r8 import w  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -99,6 +106,7 @@ def ask(card):  # noqa: F811 — the fixture of slice 4c-1
 
     async def _llm(email: dict[str, Any], *_a: Any, **_k: Any) -> str:
         w.sender._step("model")
+        w.told = _k.get("instructions", "")
         w.seen.append(dict(email))
         if isinstance(w.model, Exception):
             raise w.model
@@ -128,10 +136,10 @@ def _store_text(w: Any) -> None:  # noqa: F811
            "RETURNING id", b=FULL, m=w.mid)
 
 
-async def _raw(w: Any, *, save: bool = False, **by: Any) -> Any:  # noqa: F811
+async def _raw(w: Any, *, save: bool = False, fields: Any = None, **by: Any) -> Any:  # noqa: F811
     return await drafting.draft_reply_smart(drafting.DraftReplyRequest(
-        account_id=w.aid, message_id=w.mid, create_draft=save, remember=False),
-        user=_me(w, **by))
+        account_id=w.aid, message_id=w.mid, create_draft=save, remember=False,
+        **(fields or {})), user=_me(w, **by))
 
 
 async def _ask(w: Any, **by: Any) -> Any:  # noqa: F811
@@ -208,10 +216,13 @@ async def test_r8_a_store_that_fails_does_not_stop_the_draft(ask) -> None:
     ask.mail.dirty = True
 
     async def _lost(*_a: Any, **_k: Any) -> None:
-        raise ConnectionRefusedError("the database is away")
+        raise ConnectionRefusedError("a token that no log may hold")
 
     ask.patch.setattr(core.BodyFetch, "store", _lost)
-    assert (await _ask(ask))["draft"].startswith(SAYS)
+    with capture_logs() as logs:
+        assert (await _ask(ask))["draft"].startswith(SAYS)
+    [log] = [e for e in logs if e["event"] == "email.draft_body_store_failed"]
+    assert log["error_type"] == "ConnectionRefusedError" and "no log may hold" not in str(logs)
     assert ask.seen[0]["body"] == FULL and _stored(ask) == ""
     assert "rotated" not in _token(ask)
 
@@ -309,3 +320,28 @@ async def test_r8_a_declined_draft_saves_nothing(ask) -> None:
     out = await _ask(ask, save=True)
     assert (out["draft"], out["skipped"]) == ("", "low_confidence")
     assert out["files_read"] == ["a.txt"] and ask.sender.writes == []
+
+
+# ── what the member asked for, and what the answer names (slice 4e) ─────────
+
+
+@pytest.mark.parametrize("follow_up", [False, True], ids=["reply", "follow-up"])
+async def test_r8_the_model_gets_what_the_member_asked_for(ask, follow_up) -> None:
+    """The record of a reply is for the learning. A follow-up writes none."""
+    await _ask(ask, fields={"instruction": "Decline politely.", "follow_up": follow_up})
+    assert "Decline politely." in ask.told
+    assert (drafting._FOLLOW_UP_INSTRUCTION in ask.told) is follow_up
+    [(kept,)] = h.rows(ask.p, "SELECT draft_text FROM email_ai_drafts "
+                       "WHERE account_id = CAST(:a AS uuid)", a=ask.aid)
+    assert kept.startswith(WROTE if follow_up else SAYS)
+
+
+@pytest.mark.parametrize("to_all", [False, True], ids=["sender", "all"])
+async def test_r8_the_answer_names_who_gets_the_draft(ask, to_all) -> None:
+    async def _everyone(*_a: Any) -> tuple[list[str], list[str]]:
+        return ["ravi@acme.example"], ["meera@acme.example"]
+
+    ask.patch.setattr(drafting, "_auto_reply_lists", _everyone)
+    out = await _ask(ask, save=True, fields={"auto_reply_all": to_all})
+    assert (out["to"], out["cc"]) == (
+        (["ravi@acme.example"], ["meera@acme.example"]) if to_all else ([OTHER], []))
