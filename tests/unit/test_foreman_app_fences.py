@@ -101,8 +101,9 @@ def test_the_app_opens_one_fixed_address_of_metorite() -> None:
 
 
 def test_nothing_is_saved_before_the_person_said_yes_to_the_question() -> None:
-    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
-    body = asks[asks.index("fn connect(") : asks.index("#[cfg(test)]")]
+    # The tests of the file hold the same sentences, so they do not count here.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    body = asks[asks.index("fn connect(") :]
     steps = ("Open Metorite", "browser(&u)", "I copied the code", '"--plan"', "who(&plan)", '"Connect this PC"', '"--who={check}"', "connected(&done)")
     places = [body.index(x) for x in steps]
     assert places == sorted(places)
