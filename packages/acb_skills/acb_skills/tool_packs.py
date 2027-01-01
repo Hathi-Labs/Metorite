@@ -733,8 +733,8 @@ _PRICE_ACT = re.compile(
 _PRODUCT_TAX_ACT = re.compile(
     r"(?i)\b(?:hsn|sac\s+codes?|gst\s+(?:rates?|percent(?:age)?|slabs?))\b"
     r"|(?:^|[.?!\n])(?![^.?!\n]*\b(?:fil(?:e|ed|ing)|pay|paid|payments?|returns?|refunds?|remind(?:er)?s?"
-    r"|tasks?|to-?dos?|due|numbers?|no|details|registration|registered|portal|invoices?|months?|weeks?"
-    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow)\b(?!\s+gst\b))[^.?!\n]*"
+    r"|tasks?|to-?dos?|due|numbers?|no(?!\s+gst\b)|details|registration|registered|portal|invoices?|months?|weeks?"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow)\b)[^.?!\n]*"
     r"(?:%\s*gst|['\u2019]s\s+gst|\bgst\s+(?:of|for|on)\s+\w+|\bgst\s+(?:do|does|has|have)"
     r"|\b(?:no|what|which)\s+gst|\b(?:set|change|update|clear|remove)\s+(?:the\s+|its\s+)?gst)\b"
 )

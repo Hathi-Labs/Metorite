@@ -142,7 +142,9 @@ async def test_a_long_name_finds_its_product(monkeypatch) -> None:
     ("set the printer's GST to 18%", True), ("what GST does the printer have", True),
     ("which products have no GST?", True), ("remind me to pay the GST on Friday", False),
     ("add a task to file GST on Monday", False), ("is GST on?", False),
-    ("add GST details to the company", False), ("pay the GST for the month", False)])
+    ("add GST details to the company", False), ("pay the GST for the month", False),
+    ("pay GST for December", False), ("did we pay GST for Q3?", False),
+    ("refund GST of 500", False), ("do we pay GST on rent?", False)])
 def test_the_cue_loads_the_read_and_the_write(monkeypatch, words, match) -> None:
     s, org = get_settings(), "00000000-0000-0000-0000-00000000bbbb"
     for name, value in (("tool_packs", "*"), ("tool_packs_orgs", "*"), ("crm_enabled", True),

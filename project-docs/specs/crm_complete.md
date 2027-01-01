@@ -14,6 +14,7 @@ Slice 10g-4, the quotes in the chat, is built, dark, on 2026-12-31 (task 7297).
 Slice 10g-5, the next version and a copy, is built, dark, on 2026-12-31 (task 7298).
 Slice 10g-6a, the GST rate on each line, is built, dark, on 2027-01-01 (task 7507).
 Slices 10g-6c and 10g-6d, the tax that a quote keeps and shows, are built, dark, on 2027-01-01 (tasks 7509 and 7510).
+Slice 10g-7, the GST rate and the code of a product in the chat, is built, dark, on 2027-01-01 (task 7538).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -1128,7 +1129,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-3. The GST rate and the HSN code of a product (task 7511). **Built, dark** | HIGH, R8, no migration | `CRM_QUOTES_ORGS` | The flip of 10g |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-5 and 10g-6a to 10g-6d built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-7. **10g-1 to 10g-5, 10g-6a to 10g-6d and 10g-7 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
