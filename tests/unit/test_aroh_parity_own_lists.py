@@ -2,7 +2,8 @@
 
 The parity files of Aroh are a copy of the flags of Metorite production
 (``scripts/aroh_parity_snapshot.py``). Some lists name the organizations of one
-deployment. The snapshot skips them, and no file under ``deploy/gcp`` holds them.
+deployment. The snapshot skips them, and the five settings files below hold no
+line of them.
 """
 from __future__ import annotations
 
