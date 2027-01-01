@@ -8122,8 +8122,10 @@ and one thing that cannot be written until a second person exists.
 > `AGENT_BOX_HEALTH_ORGS` and the box tokens are on for the org too.
 >
 > ⚠️ Before the flip, the edge env file must hold the same `FORGE_ORGS` and the
-> same `IDENTITY_CUTOVER` as the gateway. Else each trade answers 400. The
-> daily delete of the old rows needs `JOB_QUEUE` on. The flip is an owner act
+> same `IDENTITY_CUTOVER` as the gateway. With no `FORGE_ORGS` there, each
+> trade answers 400. With another `IDENTITY_CUTOVER`, the edge reads the other
+> member table. The daily delete of the old rows needs `JOB_QUEUE` on. The flip
+> is an owner act
 > under `specs/metorite_forge.md` §23.3. The fences are
 > `tests/unit/test_foreman_enroll_r8.py` and
 > `tests/unit/test_foreman_enroll_door.py`.
