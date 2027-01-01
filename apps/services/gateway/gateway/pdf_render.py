@@ -1750,6 +1750,10 @@ class _QuoteCanvas(_RecordCanvas):
         """An empty room in the size of the layout."""
         self.y += height * self.look.gap
 
+    def room(self, height: float) -> float:
+        """The room that a head or a section keeps under it. A larger layout needs more."""
+        return height * max(1.0, self.look.gap)
+
     def ensure(self, height: float) -> None:
         if self.y + height > self.bottom and self.y > self.top:
             self.new_page()
@@ -1918,7 +1922,7 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         cv.skip(5)
 
     cv.skip(10)
-    cv.ensure(70)
+    cv.ensure(cv.room(70))
     head()
     cv.head = head
     name_x = places["name"][0]
@@ -1928,8 +1932,9 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
             # A section never ends a page: it keeps the room of its first line.
             t = cv.words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
             high = sum(h for h, _ in cv.pieces(t, 700, 700))
-            cv.ensure(high + 40)
-            above = min(3.0, 5 * cv.look.gap)  # never over the line above it
+            cv.ensure(high + cv.room(40))
+            # Two sections in a row keep a white line between them.
+            above = min(3.0, 5 * cv.look.gap - 1)
             cv.page.draw_rect(cv.m.Rect(cv.MARGIN, cv.y - above, cv.width - cv.MARGIN, cv.y + high + 3),
                               color=None, fill=_rgb(c["stripe"]))
             cv.row(t)

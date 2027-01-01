@@ -474,6 +474,25 @@ def test_the_layouts_differ_in_size() -> None:
 
 
 @pytest.mark.parametrize("look", LOOKS)
+def test_a_section_never_stands_alone_in_a_layout(look: str) -> None:
+    """Mutation: the room under a section stays that of Standard."""
+    name = "A long name of a machine " * 5
+    for before in range(8, 42):
+        doc = _pdf(_quote(*[_item() for _ in range(before)], _note("Alone", "section"), _item(name)),
+                   _look(look))
+        page = next(p.get_text() for p in doc if "Alone" in p.get_text())
+        assert "A long name" in page, before
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_two_sections_keep_their_bands_apart(look: str) -> None:
+    """Mutation: the band of Compact starts where the one over it ends."""
+    page = _pdf(_quote(_note("One", "section"), _note("Two", "section"), _item()), _look(look))[0]
+    bands = sorted((d["rect"] for d in page.get_drawings() if d["type"] == "f"), key=lambda r: r.y0)
+    assert len(bands) == 2 and bands[1].y0 - bands[0].y1 >= 0.9
+
+
+@pytest.mark.parametrize("look", LOOKS)
 def test_numbers_that_fit_in_standard_fit_in_each_layout(look: str) -> None:
     """Mutation: the smallest size of the numbers grows with the layout."""
     wide = {"price": "9" * 16 + ".99", "amount": "9" * 19 + ".99", "qty": "9" * 9 + ".999"}

@@ -142,7 +142,8 @@ SHOW, HIDE = "show", "hide"
 #: The layouts of a quote. ``pdf_render.QUOTE_LOOKS`` holds the sizes of each one.
 LAYOUTS = ("standard", "compact", "spacious")
 #: The layout of a quote, and the columns that an admin turns off. The other columns always
-#: print. :func:`_stored` writes a layout or a column only when somebody changed it.
+#: print. :func:`_stored` writes the group only while a column is off or the layout is not
+#: the usual one.
 FORMAT_FIELDS = (
     FieldSpec("layout", "Layout of a quote", 10, picks=LAYOUTS),
     FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),

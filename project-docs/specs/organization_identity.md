@@ -274,7 +274,7 @@ logo contains that logo and not the fallback caption.
 **OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Look of a quote" has one switch for each.
 1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
 2. The discount column still prints on a quote that has a discounted line. Without it, the amounts do not add up.
-3. The row holds `format` only while one column is off. An older process refuses a group that it does not know, so a rollback then reads each other row. After a rollback, an organization with a column off gets 503 on the form and on each PDF. The repair is to roll forward, or to remove `format` from that row. A rollback of the gateway alone also closes the form in the new web app. No case loses data. Until the repair, a new quote of that organization gets no "valid until" day.
+3. The row holds `format` only while a column is off or the layout is not `standard`. An older process refuses a group that it does not know, so a rollback then reads each other row. After a rollback, an organization with such a row gets 503 on the form and on each PDF. The repair is to roll forward, or to remove `format` from that row. A rollback of the gateway alone also closes the form in the new web app. No case loses data. Until the repair, a new quote of that organization gets no "valid until" day.
 4. A save with no `format` group is 422, so an old tab never turns a column back on.
 5. Limit: a second download of an old quote has the columns of today. Its lines and sums do not change. The quote on the deal screen shows each column.
 
@@ -282,7 +282,7 @@ logo contains that logo and not the fallback caption.
 
 **OI-6b-2, as built.** The field `format.layout` holds one of three names. The card "Look of a quote" has one pick for it, above the switches of the columns.
 
-| Layout | Text | Room between the parts | Logo, at most | For |
+| Layout | Text | Room between the parts, about | Logo, at most | For |
 |---|---|---|---|---|
 | `standard` | 8.5 points | As before | 200 x 52 points | Each quote, until an admin picks another one |
 | `compact` | 7.5 points | 40% | 150 x 36 points | A long quote. A quote of 100 lines takes three pages and not four |

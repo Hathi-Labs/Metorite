@@ -94,7 +94,7 @@ export interface Saved {
 }
 
 export type Group = "company" | "payment" | "defaults" | "format" | "tax";
-/** Each group but the premises. Each loop over the groups reads it, so none forgets one. */
+
 /** The layouts of a quote. ⚠️ The gateway owns the names (`LAYOUTS` of `document_details.py`). */
 export const LAYOUTS = [
   { value: "standard", label: "Standard" },
@@ -102,7 +102,9 @@ export const LAYOUTS = [
   { value: "spacious", label: "Spacious - larger text, a larger logo and more room" },
 ];
 
+/** Each group but the premises. Each loop over the groups reads it, so none forgets one. */
 const GROUPS: Group[] = ["company", "payment", "defaults", "format", "tax"];
+
 export const SHOW = "show";
 export const HIDE = "hide";
 export const NO_GST = "none";
