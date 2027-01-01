@@ -52,8 +52,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The store of a card on the screen. `closed` is the card that went away. */
+const closed = new Map<object, () => void>();
+function card(id: string) {
+  const store = createNextStore(id, told);
+  closed.set(store, store.subscribe(() => {}));
+  return store;
+}
+const closeCard = (store: object) => closed.get(store)!();
 async function shown(...replies: (Response | Error)[]) {
-  const store = createNextStore("q1", told);
+  const store = card("q1");
   script.push(...(replies.length > 0 ? replies : [looked()]));
   store.start("next");
   await tick();
@@ -125,7 +133,7 @@ describe("the next version", () => {
     const first = await lostPress();
     first.close();
     expect([first.get().kind, first.get().words]).toEqual([null, NEXT_CLOSED]);
-    const later = createNextStore("q1", told);
+    const later = card("q1");
     script.push(json(200, { made: MADE, draft: null }));
     later.start("next");
     await tick();
@@ -138,7 +146,7 @@ describe("the next version", () => {
   it("another quote of the deal has its own press", async () => {
     await lostPress();
     script.push(looked());
-    createNextStore("q2", told).start("next");
+    card("q2").start("next");
     await tick();
     expect(keys().size).toBe(2);
   });
@@ -248,10 +256,86 @@ describe("the next version", () => {
   });
 });
 
+describe("a card that closes while the copy is on its way (task 7460)", () => {
+  const d2 = { id: "d2", name: "Harbour office" };
+  async function picked(reply = looked()) {
+    const store = card("q1");
+    store.start("copy");
+    script.push(reply);
+    store.pick(d2);
+    await tick();
+    return store;
+  }
+  /** The card closes, and the answer waits until the call of `go`. */
+  async function slow(reply: Response | Error) {
+    const store = await picked();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(reply);
+    const write = store.make("new");
+    closeCard(store);
+    hold = undefined;
+    return { store, land: async () => (go(), await write) };
+  }
+
+  /** Mutation: the press is kept only after the answer failed. */
+  it("the next card uses the same press before the answer comes", async () => {
+    const { land } = await slow(json(201, MADE));
+    const later = await picked();
+    expect(keys().size).toBe(1);
+    await land();
+    // The gateway gives the quote of the key, and makes no second one.
+    script.push(json(200, MADE));
+    await later.make("new");
+    expect([keys().size, later.get().copied?.version]).toEqual([1, 2]);
+    await picked();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutation: an answer that no card shows ends the press. */
+  it("the next card says that the quote came while nobody looked", async () => {
+    const { land } = await slow(json(201, MADE));
+    await land();
+    const later = await picked(json(200, { made: MADE, draft: null }));
+    expect([keys().size, later.get().copied]).toEqual([1, { deal: d2, version: 2, earlier: true }]);
+    await picked();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutation: a refusal leaves the press that went out. */
+  it.each([[403, "x"], [404, "quote_not_found"], [422, "discount_needs_approval"]])("a plain %s ends the press", async (status, code) => {
+    const { land } = await slow(refusal(status, code));
+    await land();
+    const later = await picked();
+    expect([keys().size, later.get().words]).toEqual([2, ""]);
+  });
+
+  /** Mutation: the late refusal of the first card ends the press of the second one. */
+  it("a late refusal of the first card keeps the lost press of the second one", async () => {
+    const { land } = await slow(refusal(403, "x"));
+    const later = await picked();
+    script.push(LOST());
+    await later.make("new");
+    await land();
+    await picked();
+    expect(keys().size).toBe(1);
+  });
+
+  /** Mutation: the look after "something changed" goes out under the next account. */
+  it("sends no key of the earlier account", async () => {
+    bindPresses("asha@example.com", "o1");
+    const { store, land } = await slow(refusal(409, "quote_not_as_shown"));
+    bindPresses("asha@example.com", "o2");
+    await land();
+    expect([sent.length, store.get().words, store.get().busy]).toEqual([2, NEXT_LEFT, null]);
+    bindPresses("asha@example.com", "o1");
+  });
+});
+
 describe("a copy", () => {
   /** Mutations: the look of the first deal draws under the second; one key for two deals. */
   it("asks for the deal first, and another deal is another press", async () => {
-    const store = createNextStore("q1", told);
+    const store = card("q1");
     store.start("copy");
     await tick();
     expect(sent).toEqual([]);
@@ -272,7 +356,7 @@ describe("a copy", () => {
 
 /** Mutation: a second look at the first deal gets a new key, and makes a second quote. */
 it("a lost copy keeps its key over another deal and over the next version", async () => {
-  const store = createNextStore("q1", told);
+  const store = card("q1");
   const d2 = { id: "d2", name: "Harbour office" };
   store.start("copy");
   script.push(looked());
@@ -299,7 +383,7 @@ it("a lost copy keeps its key over another deal and over the next version", asyn
 });
 
 it("a deal in another currency says why, and Try again does not help", async () => {
-  const store = createNextStore("q1", told);
+  const store = card("q1");
   store.start("copy");
   script.push(refusal(409, "copy_other_currency", "This quote is in INR and that deal is in USD."));
   store.pick({ id: "d2", name: "Harbour office" });

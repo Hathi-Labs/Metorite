@@ -612,6 +612,15 @@ async def test_r8_another_org_a_gone_deal_and_a_wrong_id_say_the_same(nx, app_en
     assert len(said) == 1 and next(iter(said))[0] == 404
     await _no(nx, theirs, "POST", f"/crm/quotes/{mine['id']}/next", _body(), 404,
               "quote_not_found")
+    # A page that changed its account can still send a key of the earlier one (task 7460).
+    used = _body(deal_id=other)
+    await _call(nx, member, "POST", f"/crm/quotes/{mine['id']}/copy", used)
+    before = _stored(nx, nx.org_a), _stored(nx, nx.org_b)
+    assert len(before[0]) > 0
+    for look in (True, False):
+        said = await _no(nx, theirs, "POST", f"/crm/quotes/{mine['id']}/copy",
+                         {**used, "dry_run": look}, 404, "quote_not_found")
+        assert "made" not in json.dumps(said)
     assert (_stored(nx, nx.org_a), _stored(nx, nx.org_b)) == before
 
 

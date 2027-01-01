@@ -13,6 +13,8 @@
  *    "Try again" looks first, and the look gives the quote that the key made. Such a press stays
  *    in `lost`, one for each target. So a closed dialog, a closed card or another deal in between
  *    brings no second quote. A change of the account or of the organization drops it.
+ * 4. **The press is kept before its write goes out**, because the card can close meanwhile. When the
+ *    quote comes and no card is there to say so, the press stays. The next look then says so.
  *
  * Fence: `quoteNext.test.ts`.
  */
@@ -68,7 +70,7 @@ function refusalWords(error: CrmError): string {
   return failureWords(error, NEXT_FAILED);
 }
 
-/** The presses with a lost answer, by the old quote and the deal that gets the new one. */
+/** The presses whose quote can be there with no word to the member, by the old quote and the deal that gets the new one. */
 let lost = new Map<string, NextPress>();
 let owner = { member: "", org: "" };
 
@@ -110,9 +112,11 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
   const target = (deal?: string) => `${quoteId}:${deal ?? ""}`;
   /** An answer of a write got lost, so the quote of this press can be there. */
   const inDoubt = () => press !== null && lost.has(target(press.deal_id));
-  /** *mine* is the map of the moment of the write. The account can change before the answer. */
-  const doubt = (mine: Map<string, NextPress>) => press && mine.set(target(press.deal_id), press);
-  const sure = () => press && lost.delete(target(press.deal_id));
+  /** Only the press with this key: another card can have a newer one for the same target. */
+  const sure = () => {
+    const at = press && target(press.deal_id);
+    if (press && at && lost.get(at)?.idem_key === press.idem_key) lost.delete(at);
+  };
   /** An answer of an older look changes nothing. */
   let turn = 0;
   const listeners = new Set<() => void>();
@@ -125,18 +129,20 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
   /** *earlier*: a look found the quote, so an older press made it. */
   const done = (quote: Quote, earlier = false) => {
     const { deal } = state;
-    sure();
+    // No card draws this store, so the member does not know of the quote yet.
+    if (listeners.size > 0) sure();
     press = null;
     set({ ...NEXT_FIRST, copied: deal ? { deal, version: quote.version, earlier } : null });
     if (deal) told.copied();
     else told.arrived(quote);
   };
 
-  const failed = (error: unknown, writing?: Map<string, NextPress>) => {
+  /** *undo* takes back the press that `make` kept, when this write made nothing. */
+  const failed = (error: unknown, undo?: () => void) => {
     if (!isClear(error) || error.status === 408) {
-      if (writing) doubt(writing);
       return set({ busy: null, draft: null, words: inDoubt() ? NEXT_UNSURE : LOOK_FAILED, again: true });
     }
+    undo?.();
     if (error.status === 422 || MADE_NOTHING.includes(error.code ?? "")) sure();
     if (error.code === "quote_replaced") {
       press = null;
@@ -193,16 +199,23 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
       const { draft } = state;
       if (!press || !draft || state.busy) return;
       if (accountHasLeft()) return set({ words: NEXT_LEFT, draft: null, again: false });
-      const mine = lost;
+      // The map of this moment: the account can change before the answer.
+      const [mine, at, sent, before] = [lost, target(press.deal_id), press, inDoubt()];
+      mine.set(at, sent);
       set({ busy: "make", words: "" });
       try {
-        done(await makeNext(quoteId, press, draft, prices));
+        done(await makeNext(quoteId, sent, draft, prices));
       } catch (error) {
+        // A look under the next account must not carry a key of this one.
+        if (lost !== mine) return set({ busy: null, draft: null, words: NEXT_LEFT, again: false });
         if (error instanceof CrmError && error.code === "quote_not_as_shown") {
           sure();
           return look(NOT_AS_SHOWN);
         }
-        failed(error, mine);
+        // An older write with this key keeps its doubt, and so does a newer one of another card.
+        failed(error, () => {
+          if (!before && mine.get(at) === sent) mine.delete(at);
+        });
       }
     },
     again: () => (state.busy ? Promise.resolve() : look()),
