@@ -233,7 +233,7 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     # FORGE-3 (686, task 5956): a start order, its run and its task.
     ("pm_agent_run_starts", "run_id"): ("pm_agent_runs", _start_order()),
     ("pm_agent_run_starts", "task_id"): ("pm_tasks", _start_order()),
-    # SRV-5a (922, task 7391): one batch of the work log of a start order.
+    # SRV-5a (926, task 7391): one batch of the work log of a start order.
     ("pm_agent_run_log", "start_id"): ("pm_agent_run_starts", {
         "start_id": _ORDER, "seq": 1, "lines": "[]"}),
     # FORGE-W8 (763, task 6065): the mark of a member who saw a run.
@@ -291,7 +291,7 @@ LATER_ATTACHMENTS = frozenset({
     # FORGE-W8 (763, task 6065): the file that adds the table attaches its
     # one key.
     ("pm_agent_run_seen", "run_id"),
-    # SRV-5a (922, task 7391): the file that adds the table attaches its key.
+    # SRV-5a (926, task 7391): the file that adds the table attaches its key.
     ("pm_agent_run_log", "start_id"),
     # EM-2 (899, task 7174): the file that adds the table attaches its one key.
     ("pm_plan_applies", "project_id"),
