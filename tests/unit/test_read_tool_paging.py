@@ -326,6 +326,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/studio_tools.py::_frame_lines::names[:MAX_OUTLINE_PAGES_SHOWN]":
         "No page is lost: the Pages line of the outline names four pages, says 'and N more', and "
         "gives the total in the same line. The manifest keeps every page (STU-AF-8a).",
+    "packages/acb_skills/acb_skills/chat_room_tools.py::_named::sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS]":
+        "The words of one typed name, not rows: the four longest go to the directory, one after the "
+        "other, and the whole name must still fit (task 7548).",
     "packages/acb_skills/acb_skills/studio_writer_tools.py::_everyone_of::exc.rows[:MAX_KEPT_SHOWN]":
         "The people and groups that fit one name, and more counts the rest. Nothing is written, "
         "and the admin then sends the address (J7-CHAT).",
