@@ -36,7 +36,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 1. **Three forms read back.** They are a revision from before G17b, a full row and a reference row. The reader has no flag.
 2. **The read proves the files.** No foreign key goes from a map to a text. So the reader builds the files and compares `files_sha256`. A missing text or a wrong hash refuses with 422 and plain words. It never gives a part of the files, and it writes nothing.
 3. **A damaged revision never blocks a write.** A save, a publish and a rollback after it pass. The diff of the next revision then says that the files before it cannot be read.
-4. **The marker protects old code (R6).** Old code reads `files` only, and `check_file_paths` refuses the path of the marker. So an undo in old code stops and changes nothing. Never make that path legal.
+4. **The marker protects old code (R6).** Old code reads `files` only, and `check_file_paths` refuses the path of the marker. So an undo in old code stops and changes nothing. Never make that path legal. Two small faults stay after a rollback of the release. Old code shows the marker as a file of that revision. Its next save also stores a diff that names the marker as removed and each file as new. No file is lost.
 5. **The writer holds the package row lock.** It asks which texts the app holds, and it sends only the others. It does not trust the map of an older revision.
 6. **The flag opens the writer only.** With the flag off, the row of a save is the row of before.
 7. **No text is shared between two apps.** So the delete of an app takes its texts, and no member learns that another app holds a text.
@@ -77,13 +77,21 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 7. Two saves at once, and a save beside a revert, give ordered revisions that read back.
 8. Organization B reads and writes no text of organization A.
 9. The delete of the app and of the organization leaves no text.
-10. 200 small saves of a 5 MiB app hold under 20 MiB in the two tables.
+10. 200 small saves of a 5 MiB app with 500 files hold under 20 MiB. The map grows with the count of files, so an app with more files takes more:
+
+    | Files | Size after 200 saves |
+    |---|---|
+    | 250 | 15 MiB |
+    | 500 | 17 MiB |
+    | 1,000 | 25 MiB |
+    | 2,000 (the limit) | 35 MiB, where the form of before takes 446 MiB |
+
 11. The reduced copy refuses a token-shaped value in a text.
 
 The task is done only after slice B.
 
 Verify, after `bash scripts/dev_db.sh` and `eval "$(bash scripts/dev_db.sh --export)"`:
 
-    timeout 1700 uv run pytest -q -rs -n 2 tests/unit/test_studio_draft_blobs_r8.py tests/unit/test_studio_draft_revisions.py tests/unit/test_studio_draft_revisions_r8.py tests/unit/test_studio_draft_revisions_files_r8.py tests/unit/test_studio_revision_routes_r8.py tests/unit/test_studio_app_size_r8.py tests/unit/test_studio_package_delete_r8.py tests/unit/test_staging_minimise_r8.py
+    timeout 1700 uv run pytest -q -rs -n 2 tests/unit/test_studio_draft_blobs_r8.py tests/unit/test_studio_draft_revisions.py tests/unit/test_bounded_diff.py tests/unit/test_studio_draft_revisions_r8.py tests/unit/test_studio_draft_revisions_files_r8.py tests/unit/test_studio_revision_routes_r8.py tests/unit/test_studio_app_size_r8.py tests/unit/test_studio_package_delete_r8.py tests/unit/test_staging_minimise_r8.py
 
 No R8 test may skip.

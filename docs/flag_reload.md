@@ -3171,7 +3171,10 @@ tenant.
 The flag opens the writer only, and the reader takes both forms. Before a flip,
 Metorite production and Aroh production must serve the reader. So must
 `/opt/aroh/previous`, because a rollback on Aroh runs that folder. Old code
-refuses an undo of a new revision. It writes nothing. A flip back to off is safe,
+refuses an undo of a new revision. It writes nothing. Old code also shows one
+odd file name, `#stored-apart`, in the history. No file is lost.
+
+A flip back to off is safe,
 and the next save writes a full copy. After a flip, do not revert the code. A reload
 applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
