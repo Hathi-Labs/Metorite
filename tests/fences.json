@@ -15,6 +15,7 @@
       "tests/unit/test_agent_config_runtime.py",
       "tests/unit/test_agent_deps_first_party.py",
       "tests/unit/test_agent_door_count.py",
+      "tests/unit/test_agent_door_count_links.py",
       "tests/unit/test_agent_door_count_machines.py",
       "tests/unit/test_agent_edge_client_address_gcp.py",
       "tests/unit/test_agent_edge_deploy.py",

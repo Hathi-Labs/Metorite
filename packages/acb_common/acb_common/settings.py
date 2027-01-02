@@ -2322,7 +2322,8 @@ class Settings(FlagRegistry):
     # of `/mcp` and of the pairing poll on the edge, by source address. Past a
     # limit `/mcp` answers 429 with `Retry-After`, and the poll answers
     # `slow_down`. EA-7c (task 7560) adds the three routes of a machine, with
-    # 429. A request with a live token does not stay in the count.
+    # 429. EA-7d (task 7572) adds the connector routes, with 429, and 403 for a
+    # revoke. A request with a live token does not stay in the count.
     # `AGENT_DOOR_LIMIT_ENABLED` turns it on. `acb_auth.agent_oauth.
     # door_limit_enabled` is the one reader, and the numbers are constants
     # beside it. Restart `acb-agent-edge` to apply it (`docs/flag_reload.md`).

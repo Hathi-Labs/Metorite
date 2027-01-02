@@ -153,7 +153,7 @@ async def _mcp(token: str, address: str = SOURCE) -> int:
 
 
 def test_the_numbers_and_the_slots(monkeypatch) -> None:
-    """The shared pool has 16 connections, so the routes use the slots of /mcp."""
+    """The edge shares one Redis pool, so the routes use the slots of /mcp."""
     spec = importlib.util.find_spec("agent_edge.door_count")
     assert spec is not None and spec.loader is not None
     fresh = importlib.util.module_from_spec(spec)

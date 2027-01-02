@@ -679,6 +679,16 @@ DOOR_LIMIT_SITE_PER_MINUTE = 4 * DOOR_LIMIT_SOURCE_PER_MINUTE
 #: machine with a live token takes no room, and one source has 600 others.
 DOOR_LIMIT_MACHINE_PER_MINUTE = 600
 DOOR_LIMIT_MACHINE_SITE_PER_MINUTE = 4 * DOOR_LIMIT_MACHINE_PER_MINUTE
+#: EA-7d: the three link routes of a connector, with a minute and no hour too. A
+#: program must learn soon that an admin disconnected it.
+DOOR_LIMIT_LINK_PER_MINUTE = 600
+DOOR_LIMIT_LINK_SITE_PER_MINUTE = 4 * DOOR_LIMIT_LINK_PER_MINUTE
+#: EA-7d: the pairing start. ``connector_pairing.START_LIMIT`` lets 10 starts of
+#: one source pass in an hour, and its count is in the database. So this count
+#: is wider, and it only keeps the refused starts away from the database.
+DOOR_LIMIT_START_PER_MINUTE = 30
+DOOR_LIMIT_START_PER_HOUR = 300
+DOOR_LIMIT_START_SITE_PER_MINUTE = 4 * DOOR_LIMIT_START_PER_MINUTE
 #: The count of all sources is for the operator: past this number in one
 #: minute, the edge logs one line.
 DOOR_ALARM_ALL_PER_MINUTE = 9_000
