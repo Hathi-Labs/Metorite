@@ -131,7 +131,12 @@ MUST_PROVE = ("/observability/runs", "/observability/avatars",
               "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home",
               "/crm/export/leads.csv", "/crm/export/contacts.csv",
               "/crm/export/organizations.csv", "/crm/export/deals.csv",
-              "/studio/packages", "/studio/actions", "/studio/approvals", "/studio/skills")
+              "/studio/packages", "/studio/actions", "/studio/approvals", "/studio/skills",
+              "/workflows", "/workflows/catalog", "/workflows/modules",
+              "/workflows/settings/http-hosts", "/notes/meetings", "/notes/glossary",
+              "/notes/live/sessions", "/knowledge/entities", "/knowledge/favorites",
+              "/knowledge/gaps", "/knowledge/pages", "/knowledge/proposals",
+              "/knowledge/recent", "/knowledge/spaces")
 
 #: The ids that each organization has. The first part of the route path names the
 #: resource, because ``run_id`` and ``name`` mean another thing in another family.
@@ -160,12 +165,20 @@ IDS = (
     ("/studio/packages/{package_id}", "package_id", "package"),
     ("/studio/approvals/{package_id}", "package_id", "package"),
     ("/studio/skills/{skill_id}", "skill_id", "skill"),
+    ("/workflows/{workflow_id}", "workflow_id", "workflow"),
+    ("/workflows/runs/{run_id}", "run_id", "workflow run"),
+    ("/workflows/modules/{module_id}", "module_id", "module"),
+    ("/notes/meetings/{meeting_id}", "meeting_id", "meeting"),
+    ("/knowledge/pages/{page_id}", "page_id", "page"),
+    ("/knowledge/entities/{entity_id}", "entity_id", "entity"),
 )
 #: The later parameters of a path. Each names a part of the row of the first id. A
 #: value is the same for every organization, and ``backup`` is a row of its own.
 LATER = {"version": "1", "seq": "1", "name": "cover", "backup_id": "backup"}
 #: The rows of the CRM that have an id of their own.
 CRM_ROWS = ("lead", "contact", "company", "deal", "activity", "form", "quote")
+#: The rows of Workflows, Notes and Knowledge that have an id of their own.
+WORK_ROWS = ("workflow", "workflow run", "module", "meeting", "page", "entity")
 
 #: These routes with an id must read ISOLATED in both directions.
 MUST_PROVE_BY_ID = (
@@ -191,7 +204,18 @@ MUST_PROVE_BY_ID = (
     "/studio/packages/{package_id}/revisions/{seq}", "/studio/packages/{package_id}/screen",
     "/studio/packages/{package_id}/tree", "/studio/packages/{package_id}/versions",
     "/studio/packages/{package_id}/versions/{version}", "/studio/skills/{skill_id}",
-    "/studio/skills/{skill_id}/versions", "/studio/skills/{skill_id}/versions/{version}")
+    "/studio/skills/{skill_id}/versions", "/studio/skills/{skill_id}/versions/{version}",
+    "/workflows/{workflow_id}", "/workflows/{workflow_id}/runs",
+    "/workflows/modules/{module_id}", "/workflows/runs/{run_id}",
+    "/workflows/runs/{run_id}/steps", "/workflows/runs/{run_id}/stream",
+    "/notes/meetings/{meeting_id}", "/notes/meetings/{meeting_id}/actions",
+    "/notes/meetings/{meeting_id}/agenda", "/notes/meetings/{meeting_id}/agenda/progress",
+    "/notes/meetings/{meeting_id}/bot", "/notes/meetings/{meeting_id}/bot/diagnostics",
+    "/notes/meetings/{meeting_id}/context", "/notes/meetings/{meeting_id}/copilot/events",
+    "/notes/meetings/{meeting_id}/events", "/notes/meetings/{meeting_id}/live/roster",
+    "/notes/meetings/{meeting_id}/live/session", "/notes/meetings/{meeting_id}/note",
+    "/knowledge/entities/{entity_id}", "/knowledge/pages/{page_id}",
+    "/knowledge/pages/{page_id}/backlinks", "/knowledge/pages/{page_id}/versions/{version}")
 
 #: Routes that the sweep does not call, and why. A stale entry fails.
 EXCLUDED = {
@@ -201,6 +225,8 @@ EXCLUDED = {
     "/integrations/github/app/callback": "the return leg of an outside sign-in",
     "/integrations/mcp/oauth/callback": "the return leg of an outside sign-in",
     "/knowledge/sources/google_drive/callback": "the return leg of an outside sign-in",
+    "/notes/meetings/{meeting_id}/copilot/stream": "a stream with no end",
+    "/notes/meetings/{meeting_id}/live": "a stream with no end",
     "/settings/llm/health": "calls the model providers",
     "/projects/tasks/{task_id}/refs": "can read GitHub and write the result",
     "/apps/{slug}/files": "can write the folder of the app",
@@ -310,8 +336,10 @@ class Org:
         self.crm = f"xorg-crm-{tag}"
         self.stage = f"xorg-stage-{tag}"
         self.studio = f"xorg-studio-{tag}"
+        self.work = f"xorg-work-{tag}"
         rows = ("project", "task", "person", "own box", "trap box", "trap deal", *CRM_ROWS,
-                "package", "trap package", "skill", "trap skill", "backup", "trap backup")
+                "package", "trap package", "skill", "trap skill", "backup", "trap backup",
+                *WORK_ROWS, "trap meeting", "trap page", "trap entity")
         self.row = {name: str(uuid.uuid4()) for name in rows}
 
     def ids(self) -> dict[str, str]:
@@ -321,20 +349,21 @@ class Org:
                 "app": self.app, "run": self.run, "agent": self.dynamic,
                 "member": self.colleague, "package": self.row["package"],
                 "skill": self.row["skill"], "backup": self.row["backup"],
-                **{name: self.row[name] for name in CRM_ROWS}}
+                **{name: self.row[name] for name in (*CRM_ROWS, *WORK_ROWS)}}
 
     def bait(self) -> dict[str, str]:
         """The ids that the other organization tries. Its owner is named on each trap
         row, so only the tenant wall can hide those."""
         return {**self.ids(), "mailbox": self.row["trap box"],
                 "package": self.row["trap package"], "skill": self.row["trap skill"],
-                "backup": self.row["trap backup"]}
+                "backup": self.row["trap backup"], "meeting": self.row["trap meeting"],
+                "page": self.row["trap page"], "entity": self.row["trap entity"]}
 
     def seeded(self) -> list[str]:
         """Only a stored row can put one of these in an answer."""
         return [self.run, self.agent, self.app, self.dynamic, self.mailbox, self.model,
                 self.colleague, self.project, self.task, self.person, self.crm, self.studio,
-                *self.row.values()]
+                self.work, *self.row.values()]
 
     def secrets(self) -> list[str]:
         """What the other organization must never see. The address of the owner is
@@ -398,6 +427,7 @@ def _seed(c, org: Org, other: Org) -> None:
             t=task, u=member, e=org.colleague)
     _seed_crm(put, org, other)
     _seed_studio(put, org, other)
+    _seed_work(put, org, other)
 
 
 def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
@@ -507,6 +537,71 @@ def _seed_studio(put: Callable[..., None], org: Org, other: Org) -> None:
             "organization_id = CAST(:o AS uuid)", i=skill)
 
 
+def _seed_work(put: Callable[..., None], org: Org, other: Org) -> None:
+    """A workflow, a meeting and a Knowledge page of the member, with their parts. The
+    traps are a meeting, a page and a topic that the member of the OTHER organization
+    owns. No workflow has a trigger, so nothing can start one."""
+    row, name = org.row, org.work
+    graph = json.dumps({"nodes": [], "edges": []})
+    put("INSERT INTO workflows (id, name, description, owner_email, status, graph, "
+        "latest_version, organization_id) VALUES (CAST(:i AS uuid), :n, :n, :e, 'published', "
+        "CAST(:g AS jsonb), 1, CAST(:o AS uuid))", i=row["workflow"], n=name, e=org.email, g=graph)
+    put("INSERT INTO workflow_versions (workflow_id, version, serialized, graph, published_by, "
+        "organization_id) VALUES (CAST(:i AS uuid), 1, CAST(:g AS jsonb), CAST(:g AS jsonb), "
+        ":e, CAST(:o AS uuid))", i=row["workflow"], g=graph, e=org.email)
+    put("INSERT INTO workflow_runs (id, workflow_id, workflow_name, version, trigger_kind, "
+        "status, output, started_by, started_at, finished_at, organization_id) VALUES "
+        "(CAST(:r AS uuid), CAST(:i AS uuid), :n, 1, 'manual', 'succeeded', CAST(:d AS jsonb), "
+        ":e, now(), now(), CAST(:o AS uuid))",
+        r=row["workflow run"], i=row["workflow"], n=name, d=json.dumps({"text": name}), e=org.email)
+    put("INSERT INTO workflow_modules (id, name, description, code, status, created_by, "
+        "organization_id) VALUES (CAST(:i AS uuid), :n, :n, 'pass', 'ready', :e, "
+        "CAST(:o AS uuid))", i=row["module"], n=name, e=org.email)
+    put("INSERT INTO workflow_http_hosts (host, added_by, organization_id) VALUES "
+        "(:h, :e, CAST(:o AS uuid))", h=f"{name}.test", e=org.email)
+    for who, owner in (("", org.email), ("trap ", other.email)):
+        meeting, page = row[f"{who}meeting"], row[f"{who}page"]
+        space, slug = str(uuid.uuid4()), f"{name}-{who.strip() or 'own'}"
+        put("INSERT INTO meeting (id, platform, start_at, title, status, owner_email, "
+            "transcript, summary_md, agenda, organization_id) VALUES (CAST(:i AS uuid), "
+            "'upload', now(), :n, 'ready', :e, :n, :n, CAST(:a AS jsonb), CAST(:o AS uuid))",
+            i=meeting, n=name, e=owner, a=json.dumps([{"id": "one", "text": name}]))
+        put("INSERT INTO transcript_segment (meeting_id, text, speaker_label, organization_id) "
+            "VALUES (CAST(:i AS uuid), :n, :n, CAST(:o AS uuid))", i=meeting, n=name)
+        put("INSERT INTO meeting_note (meeting_id, notes_md, updated_by, organization_id) VALUES "
+            "(CAST(:i AS uuid), :n, :e, CAST(:o AS uuid))", i=meeting, n=name, e=owner)
+        put("INSERT INTO action_item (meeting_id, description, status, organization_id) VALUES "
+            "(CAST(:i AS uuid), :n, 'draft', CAST(:o AS uuid))", i=meeting, n=name)
+        put("INSERT INTO meeting_bot (meeting_id, meeting_url, bot_name, status, requested_by, "
+            "organization_id) VALUES (CAST(:i AS uuid), 'https://meet.test/x', :n, 'done', :e, "
+            "CAST(:o AS uuid))", i=meeting, n=name, e=owner)
+        put("INSERT INTO live_session (meeting_id, owner_email, organization_id) VALUES "
+            "(CAST(:i AS uuid), :e, CAST(:o AS uuid))", i=meeting, e=owner)
+        put("INSERT INTO notes_glossary (user_id, term, organization_id) VALUES "
+            "(:e, :n, CAST(:o AS uuid))", e=owner, n=name)
+        put("INSERT INTO kb_spaces (id, slug, name, kind, owner_email, organization_id) VALUES "
+            "(CAST(:s AS uuid), :g, :n, 'me', :e, CAST(:o AS uuid))",
+            s=space, g=slug, n=name, e=owner)
+        put("INSERT INTO kb_pages (id, space_id, title, body_md, state, author_email, "
+            "owner_email, published_at, organization_id) VALUES (CAST(:i AS uuid), "
+            "CAST(:s AS uuid), :n, :n, 'published', :e, :e, now(), CAST(:o AS uuid))",
+            i=page, s=space, n=name, e=owner)
+        put("INSERT INTO kb_page_versions (page_id, version, body_md, title, author_email, "
+            "reason, organization_id) VALUES (CAST(:i AS uuid), 1, :n, :n, :e, 'create', "
+            "CAST(:o AS uuid))", i=page, n=name, e=owner)
+        put("INSERT INTO kb_favorites (member_email, page_id, organization_id) VALUES "
+            "(:e, CAST(:i AS uuid), CAST(:o AS uuid))", e=owner, i=page)
+        put("INSERT INTO kb_page_proposals (page_id, base_version, title, body_md, "
+            "proposer_email, organization_id) VALUES (CAST(:i AS uuid), 1, :n, :n, :e, "
+            "CAST(:o AS uuid))", i=page, n=name, e=owner)
+        put("INSERT INTO kb_entities (id, type, ref_table, ref_id, name, space_id, "
+            "organization_id) VALUES (CAST(:i AS uuid), 'topic', 'kb_entities', "
+            "CAST(:i AS uuid), :n, CAST(:s AS uuid), CAST(:o AS uuid))",
+            i=row[f"{who}entity"], n=slug, s=space)
+    put("INSERT INTO kb_gaps (norm_query, sample_query, askers, organization_id) VALUES "
+        "(:n, :n, ARRAY[:e], CAST(:o AS uuid))", n=name, e=org.email)
+
+
 @pytest.fixture(scope="module")
 def world():
     """A promoted catalog of its own, a plain role, and two organizations."""
@@ -600,13 +695,16 @@ def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
 
 
 def _open_the_apps(mp: pytest.MonkeyPatch) -> None:
-    """Each flag of a CRM page or a Studio page on for each organization, in this process
-    only. A flag of the mirror or the cutover stays off: both need an outside CRM."""
+    """Each flag of a CRM, Studio, Workflows or Knowledge page on for each organization, in
+    this process only. A flag of the mirror or the cutover stays off: both need an outside CRM."""
     settings = get_settings()
     mp.setattr(settings, "crm_enabled", True)
+    mp.setattr(settings, "knowledge_enabled", True)
+    mp.setattr(settings, "knowledge_gaps", "*")
     for name in type(settings).model_fields:
         if (re.fullmatch(r"(crm_\w*|company_map_|semantic_model_|app_home_|"
-                             r"studio_\w*|package_host_|ops_apps_)orgs", name)
+                             r"studio_\w*|package_host_|ops_apps_|"
+                             r"workflow_\w*|knowledge_|graph_review_)orgs", name)
                 and not re.search("mirror|cutover", name)):
             mp.setattr(settings, name, "*")
 
@@ -935,6 +1033,10 @@ def test_a_table_without_rls_shows_as_a_leak(gateway, world):
     ("agent_run", "/debug/runs/{run_id}"),
     ("email_accounts", "/email/accounts/{account_id}/hard-resync"),
     ("crm_contacts", "/crm/contacts/{record_id}"),
+    ("workflows", "/workflows/{workflow_id}"),
+    ("workflow_runs", "/workflows/runs/{run_id}"),
+    ("workflow_modules", "/workflows/modules/{module_id}"),
+    ("meeting", "/notes/meetings/{meeting_id}"),
 ])
 def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
     """The red proof for the routes with an id. The read of each table here names
@@ -956,21 +1058,24 @@ def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
     assert (open_wall, look()) == (LEAK, ISOLATED)
 
 
-#: The two ways in which a statement of the Studio stores names the bound organization.
+#: The two ways in which a statement of the Studio stores names the bound organization,
+#: and the one way of Knowledge, which sends the organization as a parameter.
 _BOUND = r"NULLIF\(current_setting\('app\.tenant_id', true\), ''\)"
 _SQL_WALL = re.compile(rf"(\w+\.)?organization_id = (CAST\({_BOUND} AS uuid\)|{_BOUND}::uuid)")
+_KB_WALL = re.compile(r"(?:\w+\.)?organization_id = (CAST\(\$\d+ AS uuid\))")
 
 
 def _no_sql_wall(_conn, _cursor, statement, parameters, _context, _many):
-    return _SQL_WALL.sub("true", statement), parameters
+    return _KB_WALL.sub(r"\1 IS NOT NULL", _SQL_WALL.sub("true", statement)), parameters
 
 
 @_DB_GATE
 @pytest.mark.parametrize("path", [
     "/studio/packages", "/studio/packages/{package_id}",
-    "/studio/packages/{package_id}/backups/{backup_id}", "/studio/skills/{skill_id}"])
-def test_a_studio_route_has_two_walls(gateway, world, path):
-    """The red proof for Studio. RLS hides the trap rows, and the SQL names the
+    "/studio/packages/{package_id}/backups/{backup_id}", "/studio/skills/{skill_id}",
+    "/knowledge/pages", "/knowledge/pages/{page_id}", "/knowledge/entities/{entity_id}"])
+def test_a_route_has_two_walls(gateway, world, path):
+    """The red proof for Studio and Knowledge. RLS hides the trap rows, and the SQL names the
     organization too. Each wall holds alone. With none, the trap row itself shows. A
     LEAK alone is no proof of that, because another error text reads LEAK too."""
     def look() -> str:
@@ -984,7 +1089,8 @@ def test_a_studio_route_has_two_walls(gateway, world, path):
     with world.admin.connect() as c:
         tables = c.execute(text(
             "SELECT relname FROM pg_class WHERE relkind = 'r' AND relrowsecurity AND "
-            "(relname LIKE 'studio\\_%' OR relname IN ('apps', 'app_versions'))")).scalars().all()
+            "(relname LIKE 'studio\\_%' OR relname LIKE 'kb\\_%' OR "
+            "relname IN ('apps', 'app_versions'))")).scalars().all()
 
     def flip(word: str) -> None:
         with world.admin.begin() as c:
@@ -1003,7 +1109,8 @@ def test_a_studio_route_has_two_walls(gateway, world, path):
                 address = path.replace("{" + param + "}", trap[kind]) if kind else path
                 address = address.replace("{backup_id}", trap["backup"])
                 (open_row,) = _ask(gateway, world, [(me, address)])
-                row = trap["backup"] if "{backup_id}" in path else other.studio
+                mark = other.studio if path.startswith("/studio/") else other.work
+                row = trap["backup"] if "{backup_id}" in path else mark
                 assert (open_row.status, row in open_row.raw) == (200, True), open_row
             flip("ENABLE")
             rls_only = look()
