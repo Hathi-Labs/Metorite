@@ -159,10 +159,10 @@ class TestTheOutbox:
         async with _as_member(p, p.org_b):
             in_b = await outbox.plan(p.org_b, B, kind="brief", signal_ids=[], key="brief:same",
                                      body="b", local_date=date(2026, 10, 15))
-            assert await outbox.brief_planned(p.org_b, B, date(2026, 10, 15), "brief:same")
-            assert not await outbox.brief_planned(p.org_b, B, date(2026, 10, 16), "brief:same")
+            assert await outbox.brief_planned(p.org_b, B, date(2026, 10, 15), "brief:same", SINCE)
+            assert not await outbox.brief_planned(p.org_b, B, date(2026, 10, 16), "brief:same", SINCE)
             # Another key that did not go out does not count (RE-2a, P3).
-            assert not await outbox.brief_planned(p.org_b, B, date(2026, 10, 15), "brief:x")
+            assert not await outbox.brief_planned(p.org_b, B, date(2026, 10, 15), "brief:x", SINCE)
         assert in_a and in_b and in_a != in_b
 
     async def test_the_log_keeps_its_first_outcome(self, promoted):  # noqa: F811
@@ -275,6 +275,10 @@ class TestTheChannelReads:
             assert await channel.linked_phone(p.org_a, member) is None
 
 
+#: The start of a morning that no row of this file depends on.
+SINCE = datetime(2099, 1, 1, tzinfo=UTC)
+
+
 class TestCatchUpReads:
     """RE-2a: the two new reads, on the real catalog."""
 
@@ -283,21 +287,21 @@ class TestCatchUpReads:
         day = date(2026, 10, 15)
         full = f"brief:full-{TAG}"
         async with _as_member(p, p.org_a):
-            assert not await outbox.full_brief_due(p.org_a, A, day, full)
+            assert not await outbox.full_brief_due(p.org_a, A, day, full, SINCE)
             first = await outbox.plan(p.org_a, A, kind="brief", signal_ids=[],
                                       key=f"brief:{TAG}", body="b", local_date=day)
             assert first is not None
             # A brief that is not yet sent does not call for its full brief.
-            assert not await outbox.full_brief_due(p.org_a, A, day, full)
+            assert not await outbox.full_brief_due(p.org_a, A, day, full, SINCE)
             await outbox.finish(p.org_a, first, state="sent", regime="template")
-            assert await outbox.full_brief_due(p.org_a, A, day, full)
-            assert not await outbox.full_brief_due(p.org_a, A, date(2026, 10, 16), full)
+            assert await outbox.full_brief_due(p.org_a, A, day, full, SINCE)
+            assert not await outbox.full_brief_due(p.org_a, A, date(2026, 10, 16), full, SINCE)
             assert await outbox.plan(p.org_a, A, kind="brief", signal_ids=[], key=full,
                                      body="full", local_date=day)
-            assert not await outbox.full_brief_due(p.org_a, A, day, full)
+            assert not await outbox.full_brief_due(p.org_a, A, day, full, SINCE)
         async with _as_member(p, p.org_b):
             # Org B sees no template brief of org A.
-            assert not await outbox.full_brief_due(p.org_b, A, day, f"brief:other-{TAG}")
+            assert not await outbox.full_brief_due(p.org_b, A, day, f"brief:other-{TAG}", SINCE)
 
     @pytest.mark.parametrize("regime", ["free_text", "template"])
     async def test_a_brief_asked_for_at_0010_is_not_the_one_of_0800(
@@ -314,10 +318,17 @@ class TestCatchUpReads:
                     key=f"brief-now:{regime}-{hour}-{TAG}",
                     local_date=settings.brief_row_day(mine, Day(ZoneInfo("UTC"), 9, 18), now))
                 await outbox.finish(promoted.org_a, str(row), state="sent", regime=regime)
-                assert await outbox.brief_planned(promoted.org_a, A, day, key) is counts
-                assert await outbox.full_brief_due(
-                    promoted.org_a, A, day, f"{key}:full") is (
-                        counts and regime == "template")
+                with promoted.admin_engine.begin() as c:
+                    c.execute(text("UPDATE reach_outbox SET created_at = :t "
+                                   "WHERE id = CAST(:i AS uuid)"), {"t": now, "i": row})
+                # The member moves the morning to 00:05, so the brief of 00:10 counts.
+                for since, seen in ((now - timedelta(minutes=5), True),
+                                    (now + timedelta(minutes=5), counts)):
+                    assert await outbox.brief_planned(
+                        promoted.org_a, A, day, key, since) is seen
+                    assert await outbox.full_brief_due(
+                        promoted.org_a, A, day, f"{key}:full", since) is (
+                            seen and regime == "template")
 
     async def test_a_free_text_brief_needs_no_full_brief(self, promoted):  # noqa: F811
         p = promoted
@@ -326,7 +337,7 @@ class TestCatchUpReads:
             row = await outbox.plan(p.org_a, A, kind="brief", signal_ids=[],
                                     key=f"brief:ft-{TAG}", body="b", local_date=day)
             await outbox.finish(p.org_a, str(row), state="sent", regime="free_text")
-            assert not await outbox.full_brief_due(p.org_a, A, day, f"brief:ft-{TAG}:full")
+            assert not await outbox.full_brief_due(p.org_a, A, day, f"brief:ft-{TAG}:full", SINCE)
 
     async def test_a_failed_brief_calls_for_its_full_brief(self, promoted):  # noqa: F811
         # Review of RE-2a, P2: a template Meta refused still lets the day's
@@ -337,7 +348,7 @@ class TestCatchUpReads:
             row = await outbox.plan(p.org_a, A, kind="brief", signal_ids=[],
                                     key=f"brief:fail-{TAG}", body="b", local_date=day)
             await outbox.finish(p.org_a, str(row), state="failed", reason="send_failed")
-            assert await outbox.full_brief_due(p.org_a, A, day, f"brief:fail-{TAG}:full")
+            assert await outbox.full_brief_due(p.org_a, A, day, f"brief:fail-{TAG}:full", SINCE)
 
     @pytest.mark.parametrize(("reason", "regime", "due"), [
         ("send_unsure", "free_text", False),  # the number of a company: it may have gone
@@ -352,7 +363,7 @@ class TestCatchUpReads:
             row = await outbox.plan(p.org_a, A, kind="brief", signal_ids=[],
                                     key=key, body="b", local_date=day)
             await outbox.finish(p.org_a, str(row), state="failed", reason=reason, regime=regime)
-            assert await outbox.full_brief_due(p.org_a, A, day, f"{key}:full") is due
+            assert await outbox.full_brief_due(p.org_a, A, day, f"{key}:full", SINCE) is due
 
     async def test_an_empty_brief_calls_for_no_full_brief(self, promoted):  # noqa: F811
         p = promoted
@@ -361,8 +372,8 @@ class TestCatchUpReads:
             row = await outbox.plan(p.org_a, A, kind="brief", signal_ids=[],
                                     key=f"brief:empty-{TAG}", body="", local_date=day)
             await outbox.finish(p.org_a, str(row), state="skipped", reason="empty")
-            assert await outbox.brief_planned(p.org_a, A, day, f"brief:empty-{TAG}")
-            assert not await outbox.full_brief_due(p.org_a, A, day, f"brief:empty-{TAG}:full")
+            assert await outbox.brief_planned(p.org_a, A, day, f"brief:empty-{TAG}", SINCE)
+            assert not await outbox.full_brief_due(p.org_a, A, day, f"brief:empty-{TAG}:full", SINCE)
 
     async def test_the_display_name_is_read_in_its_org(self, promoted):  # noqa: F811
         p = promoted

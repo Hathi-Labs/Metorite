@@ -117,15 +117,21 @@ class FakeOutbox:
                    and r["member"] == member and r["created_at"] >= since
                    and r["key"].startswith("urgent:"))
 
-    async def brief_planned(self, org, member, local_date, key):
-        return any(r["kind"] == "brief" and r["local_date"] == local_date
+    @staticmethod
+    def _of_day(r, day, since):  # ``outbox._OF_DAY``
+        return r["local_date"] == day or (
+            r["local_date"] == day - timedelta(days=1)
+            and r["key"].startswith(f"{outbox.BY_HAND}:") and r["created_at"] >= since)
+
+    async def brief_planned(self, org, member, local_date, key, since):
+        return any(r["kind"] == "brief" and self._of_day(r, local_date, since)
                    and r["member"] == member and (r["key"] == key or r["state"] == "sent")
                    for r in self.rows)
 
 
-    async def full_brief_due(self, org, member, local_date, key):
+    async def full_brief_due(self, org, member, local_date, key, since):
         sent_template = any(
-            r["kind"] == "brief" and r["local_date"] == local_date and r["member"] == member
+            r["kind"] == "brief" and self._of_day(r, local_date, since) and r["member"] == member
             and ((r["state"] == "sent" and r.get("regime") == "template")
                  or (r["state"] == "failed" and not (
                      r["reason"] == "send_unsure" and r.get("regime") == "free_text")))

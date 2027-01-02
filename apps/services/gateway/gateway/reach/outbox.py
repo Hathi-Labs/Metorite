@@ -421,10 +421,21 @@ _FINISH_PUSH_SQL = (
     "AND channel = 'web_push' AND state = 'planned'"
 )
 
+#: The key kind of a brief that the member asks for by hand (``POST /reach/brief``).
+BY_HAND = "brief-now"
+
+#: The briefs of the date. A brief by hand before the start of the morning holds the day
+#: before (``settings.brief_row_day``). When the member then moves the morning to an
+#: earlier time, that brief went after the start, so it is the one of the date.
+_OF_DAY = (
+    "(local_date = CAST(:d AS date) OR (local_date = CAST(:d AS date) - 1 "
+    f"AND dedupe_key LIKE '{BY_HAND}:%' AND created_at >= CAST(:since AS timestamptz)))"
+)
+
 _BRIEF_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
-    "AND kind = 'brief' AND local_date = :d "
+    f"AND kind = 'brief' AND {_OF_DAY} "
     "AND (dedupe_key = :key OR state = 'sent'))"
 )
 
@@ -434,7 +445,7 @@ _BRIEF_SQL = (
 _FULL_DUE_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
-    "AND kind = 'brief' AND local_date = :d "
+    f"AND kind = 'brief' AND {_OF_DAY} "
     "AND ((state = 'sent' AND regime = 'template') OR (state = 'failed' "
     "AND NOT (COALESCE(reason, '') = 'send_unsure' AND COALESCE(regime, '') = 'free_text')))) "
     "AND NOT EXISTS (SELECT 1 FROM reach_outbox "
@@ -677,14 +688,16 @@ async def urgent_since(org: str, member: str, since: datetime) -> int:
                                      {"m": member, "since": since})).scalar() or 0)
 
 
-async def brief_planned(org: str, member: str, local_date: date, key: str) -> bool:
+async def brief_planned(org: str, member: str, local_date: date, key: str,
+                        since: datetime) -> bool:
     """True when the day's own brief row (*key*) exists in any state, or any
-    brief for *local_date* went out. A "Send my brief now" that a closed
+    brief for *local_date* went out. *since* is the start of that morning (``_OF_DAY``). A "Send my brief now" that a closed
     window skipped has its own key, so it does not cancel the held brief of
     the day (RE-2a verification, P3)."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_BRIEF_SQL),
-                                      {"m": member, "d": local_date, "key": key})).scalar())
+                                      {"m": member, "d": local_date, "key": key,
+                                       "since": since})).scalar())
 
 
 @dataclass(frozen=True)
@@ -715,12 +728,13 @@ async def sent_rows(org: str, member: str, since: datetime, until: datetime,
             for r in rows]
 
 
-async def full_brief_due(org: str, member: str, local_date: date, key: str) -> bool:
+async def full_brief_due(org: str, member: str, local_date: date, key: str,
+                         since: datetime) -> bool:
     """True when the brief of *local_date* went out as the template and no
     row with *key*, the full brief's key, exists yet (RE-2a)."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_FULL_DUE_SQL), {
-            "m": member, "d": local_date, "key": key})).scalar())
+            "m": member, "d": local_date, "key": key, "since": since})).scalar())
 
 
 # ── The web push rows (WS-66 RE-9b) ─────────────────────────────────────────
