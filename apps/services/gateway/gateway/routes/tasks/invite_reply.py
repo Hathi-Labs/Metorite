@@ -162,21 +162,24 @@ async def _send(
     """One mail through the provider of the mailbox. No signature and no CC.
 
     A failure before the provider call is ``needs_reconnect``. A failure of the
-    call itself is ``unknown``: the mail may have gone."""
-    from gateway.routes.email.core import provider_session
+    call itself is ``unknown``: the mail may have gone. No session is open
+    while the provider signs in and sends (EM-T4a-4 slice 6), and a token store
+    that fails after the send changes no answer."""
+    from gateway.routes.email.core import _provider_for_account, signed_in_provider
 
     started = False
     try:
-        async with _tenant_session() as db, provider_session(
-                db, me, account_id=account_id) as sess:
+        async with _tenant_session() as db:
+            provider, store, _address = await _provider_for_account(db, account_id, me)
+        async with signed_in_provider(provider, store, account_id):
             started = True
-            await sess.provider.send_message(
+            await provider.send_message(
                 to=[to], subject=subject, body_text=subject,
                 attachments=[{
                     "filename": "reply.ics", "mime_type": "text/calendar",
                     "content": calendar.encode("utf-8"), "calendar_method": "REPLY",
                 }])
-            refused = getattr(sess.provider, "last_refused", None)
+            refused = getattr(provider, "last_refused", None)
     except Exception as exc:
         _log.warning("calendar.invite_reply_failed",
                      error=type(exc).__name__, started=started)

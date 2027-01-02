@@ -23,7 +23,7 @@ Fences (R7):
   the row stores ``status='created'``. RED on main.
 * ``notes-click-email-other-org`` (A2): the same member has a mailbox row in
   org A only. Her click in org B gets "No email account connected", and the
-  org A mailbox never reaches ``provider_session``.
+  org A mailbox never reaches the provider.
 
 Run (a PRIVATE ladder database)::
 
@@ -51,6 +51,7 @@ from acb_common.db import bind_tenant, release_tenant
 from gateway.routes.notes import dispatch
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` is a fixture, used by name.
@@ -128,7 +129,6 @@ def _drop(admin, owner: str, mid: str) -> None:
 @pytest.fixture
 def rig(monkeypatch):
     """Fake only the mailbox, the model and the audit sink."""
-    import gateway.routes.email.core as email_core
 
     state: dict[str, Any] = {"box": _Mailbox(), "accounts": []}
 
@@ -140,7 +140,7 @@ def rig(monkeypatch):
     async def _draft(*_a):
         return {"subject": "Price list", "body": "Here is the price list."}
 
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     return state

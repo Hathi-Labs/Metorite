@@ -73,7 +73,7 @@ function Drawn({ o }: { o: DraftObject }) {
       <section aria-label="Board" className={PANEL}>
         <h2 className="mb-2 text-sm font-semibold text-foreground">Board</h2>
         {board ? <GenerativeUINode spec={board} /> : (
-          <p className="text-xs text-muted-foreground">{noBoardReason(o.fields)} Add one to see a Board.</p>
+          <p className="text-xs text-muted-foreground">{noBoardReason(o.fields)} Ask Mira to add such a list.</p>
         )}
       </section>
     </>

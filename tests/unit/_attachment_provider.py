@@ -111,6 +111,18 @@ def put_saver(monkeypatch: Any) -> None:
     monkeypatch.setattr(core, "_provider_for_account", _core_load)
 
 
+def put_mailbox(monkeypatch: Any, session: Any) -> None:
+    """Give a caller outside the mail package the provider of the fake *session*,
+    which has the shape of ``core.provider_session`` (slice 6). The note dispatch
+    and the reply to an invite read both loaders from ``core`` at the call. The
+    fake signs in and rotates no token."""
+    async def _load(db: Any, account_id: str, owner: str) -> tuple[Any, Any, str]:
+        async with session(db, owner, account_id=account_id) as sess:
+            return _complete(sess.provider), None, owner
+
+    monkeypatch.setattr(core, "_provider_for_account", _load)
+
+
 async def write_reply_draft(db: Any, provider: Any, account_id: str, **kw: Any) -> Any:
     """``drafting._upsert_reply_draft`` over a fake *db* and a fake *provider*.
     The writer opens its own sessions and loads its own provider (slice 4c-2)."""

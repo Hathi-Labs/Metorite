@@ -42,6 +42,7 @@ pytest.importorskip("sqlalchemy")
 from email_ingestion.providers.base import BaseEmailProvider
 from gateway.routes.notes import actions, dispatch
 
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._sql_match import hits
 
 OWNER = "owner@t4728.test"
@@ -114,7 +115,6 @@ class _BrokenDraftMailbox(_Mailbox):
 
 
 def _rig(monkeypatch, provider: str, box: _Mailbox | None = None) -> _Mailbox:
-    import gateway.routes.email.core as email_core
 
     box = box or _Mailbox()
     db = _FakeDb([
@@ -148,7 +148,7 @@ def _rig(monkeypatch, provider: str, box: _Mailbox | None = None) -> _Mailbox:
         yield await _db()
 
     monkeypatch.setattr(dispatch, "_tenant_session", _tenant_session)
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)
     return box

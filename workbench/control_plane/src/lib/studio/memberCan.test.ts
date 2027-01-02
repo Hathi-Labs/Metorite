@@ -28,13 +28,13 @@ import { rowSubject } from "@/components/studio/StudioTable";
 import { displayValue, parseFields } from "./blocks";
 import { bulkActionsFor } from "./bulkAction";
 import type { StudioDataDoor } from "./dataDoor";
-import { APP_UPDATE_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, CORE_CLOSED_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE } from "./doorWords";
 import { newButtons, recordButtons } from "./dialogModel";
 import { CORE_WRITES } from "./doorVet";
 import { withheldWord } from "./fieldLevel";
 import { blurProblem, checkForm, initialDrafts, leaveOut } from "./formModel";
 import { createEditor } from "./inlineEdit";
-import { type MemberCan, type Rights, ROLE_SENTENCE, asOpened, linesOf, mayAddLine, mayRead, mayRun, mayWrite, parseCan, readOnlyWords, writesAny } from "./memberCan";
+import { type MemberCan, type Rights, ROLE_SENTENCE, asOpened, linesOf, mayAddLine, mayRead, mayRun, mayWrite, parseCan, readOnlyWords, wordsFor, writesAny } from "./memberCan";
 import { fieldSpecs, previewControls, readableDetail, recordName } from "./packagePreview";
 import { railFor, visibleRail } from "./railModel";
 import { type DeclaredAction, NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, type ObjectRow, getLivePackage, uploadRefusal } from "./realDoor";
@@ -117,8 +117,14 @@ describe("package.can", () => {
   it("the words: the owner sentence with the flag off, and the role sentences with `can`", () => {
     expect([OFF, READER, WRITER].map((who) => readOnlyWords(who))).toEqual([READ_ONLY_SENTENCE, NO_ROLE_SENTENCE, ROLE_SENTENCE]);
     // SHARE-3a-2b: no role changes a record of an app that reads outside records, so no sentence asks for a role.
+    // Task 7406: another member can have the right, so the words speak of this member only. Mutation: give
+    // `READ_ONLY_SENTENCE` for `core` -> "Only its owner can change it" -> red.
     const core = { owner: false, can: parseCan({ job: { verbs: ["list"], closed: [], unread: [], no_new: [], changed: null } }, true) };
-    expect(readOnlyWords(core)).toBe(READ_ONLY_SENTENCE);
+    for (const said of [readOnlyWords(core), readOnlyWords(core, "job"), wordsFor(core, READ_ONLY_SENTENCE)]) expect(said).toBe(CORE_CLOSED_SENTENCE);
+    expect(CORE_CLOSED_SENTENCE).toBe("You can read this app, but you cannot change its records, because it reads, or has read, records from outside the app.");
+    expect(CORE_CLOSED_SENTENCE).not.toMatch(/owner|role|nobody/i);
+    // With the roles off, the sentence of the door stays.
+    expect([readOnlyWords(OFF), wordsFor(OFF, READ_ONLY_SENTENCE)]).toEqual([READ_ONLY_SENTENCE, READ_ONLY_SENTENCE]);
     expect(readOnlyWords({ ...core, can: { ...core.can, line: { ...core.can!.job, changed: "write" } } })).toBe("You can read this app. Ask its owner to update the app.");
     expect([OWNER, OFF, READER, WRITER].map(writesAny)).toEqual([true, false, false, true]);
   });
@@ -533,6 +539,7 @@ describe("no block reads the owner for a write", () => {
   const RULE = "memberCan.ts is the rule itself";
   const DOOR = "the package read: it picks the version and the manifest, and writes nothing";
   const BAR = "the bar of the owner: install, share, connect and delete the app";
+  const NEXT = "a sentence: what helps, and who can do it (task 7409)";
   const VIEWS = "a saved view: the server lets each member save one, and only the owner shares one";
   const PDF = "a PDF stays for the owner";
   /** `times` is the count of such lines in the file. Default: 1. */
@@ -566,6 +573,8 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/packageDraft.ts", 'if (packageAccess(pkg) !== "owner") throw', "a draft has its owner only"],
     ["lib/studio/packageLibrary.ts", "owner: string;", "the address in the gallery"],
     ["lib/studio/packageLibrary.ts", "owner: p.owner_email,", "the address in the gallery"],
+    ["lib/studio/packageLibrary.ts", '(owner ? "Ask Mira to add the list', NEXT],
+    ["lib/studio/packagePreview.ts", '(owner ? "Ask Mira to add such a list', NEXT],
     ["lib/studio/packagePreview.ts", 'if (access === "owner") return { owner: true, actions:', "the controls: the owner has each declared action"],
     ["lib/studio/packagePreview.ts", "if (!can) return { owner: false, actions: held };", "the controls: the flag is off"],
     ["lib/studio/packagePreview.ts", "const who = { owner: false, can };", "the controls: `mayRun` filters the actions"],
@@ -581,6 +590,7 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/realDoor.ts", 'return access === "owner" && pkg.manifest', DOOR],
     ["lib/studio/recordPdfModel.ts", "if (!input.owner) return", PDF],
     ["lib/studio/viewBlocks.ts", "if (!ctx.owner) return problem(READ_ONLY_SENTENCE);", "a logic form stays for the owner"],
+    ["lib/studio/viewBlocks.ts", "boardNext(ctx.owner)", NEXT],
     ["lib/studio/viewBlocks.ts", "render: ctx.owner && verbs[render]", PDF],
     ["app/studio/components/AppsGallery.tsx", '{app.role === "own" ? "owner" : "editor"}', "a word in the gallery"],
     ["app/studio/components/AppsGallery.tsx", "Every Studio app of the org, with its owner.", "a sentence of the gallery"],
@@ -597,6 +607,8 @@ describe("no block reads the owner for a write", () => {
     ["app/studio/package-preview/page.tsx", "{controls.owner ? <AppConnectCard", BAR, 3],
     ["app/studio/package-preview/page.tsx", "INSTALL_WORDS_ON || SHARE_ON ? null : controls.owner ? <InstallConsent", BAR, 2],
     ["app/studio/package-preview/page.tsx", '<EmptyState icon="PackageOpen" message={controls.owner', "the words of an app with no object"],
+    ["app/studio/package-preview/page.tsx", "noListLine(object.label ?? object.name, controls.owner)", NEXT],
+    ["app/studio/package-preview/page.tsx", "{noBoardReason(fields)} {boardNext(controls.owner)}", NEXT],
     ["app/studio/workflows/[id]/page.tsx", 'studioWriteOffered={studioRole === "owner"}', "a workflow node of the owner (SHARE-1e)"],
   ];
   /** The lines of `src` that test or use the owner. A comment, a sentence and the text between two tags are no code. */

@@ -125,15 +125,11 @@ export function appBrief(description: string): string {
   return text ? `Build me an app: ${text}` : "I want to build an app. Ask me what it should track, then build it.";
 }
 
-/** The line of an object that has no list action. It says what is missing and the next step. */
-export const NO_LIST_LINE =
-  "This app has no list action for this object, so it cannot show its records. Ask Mira to add a list action.";
-
-export function noListLine(label: string | null | undefined): string {
+/** The line of an object that has no list action, in the words of a member (UX_RUBRIC U12). Only the owner can change the app. */
+export function noListLine(label: string | null | undefined, owner: boolean): string {
   const name = label?.trim();
-  return name
-    ? `The ${name} object has no list action, so it cannot show its records. Ask Mira to add a list action.`
-    : NO_LIST_LINE;
+  return `This app cannot show a list of ${name ? `the ${name} records` : "these records"} yet. `
+    + (owner ? "Ask Mira to add the list, then publish the app." : "The owner of the app can add it.");
 }
 
 /** The words when the package list did not load. */

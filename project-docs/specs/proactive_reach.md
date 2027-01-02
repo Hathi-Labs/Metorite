@@ -1003,6 +1003,8 @@ Fence: `test_reach_report_r8.py`.
   row of `reach_outbox`, `reach_signal_log` and `reach_requests` that names them
   in that org. So the nudge report of an old day can count fewer messages after a
   purge. Fence: `tests/unit/test_member_purge_whatsapp_r8.py`.
+  A nudge at the same moment leaves no row *(task 7531)*. Each insert takes its
+  row from `outbox.STILL_HERE`, and the purge locks the member before its deletes.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three
@@ -1568,7 +1570,7 @@ the exception, because they belong to the link of one phone.
 | Quiet hours | From and to. The default follows `work_schedule` | `reach_prefs.quiet` | `reach_set_preferences` | WN-2, WN-3 |
 | Morning brief | On or off (§14) | `reach_prefs.brief` | `reach_set_preferences` | WN-2, WN-3 |
 | Day-end note | On or off (§14). No code sends this note today, so it has no setting | None | None | With its sender |
-| Brief time | A local time. The default follows `work_schedule` | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
+| Brief time | A local time. The default follows `work_schedule`. A brief that the member asks for before this time does not stop the one of the morning (task 7319) | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
 | Pause | §19.4 | `reach_prefs.paused_until` | The tool of NDG-6 | NDG-6 (task 7008) |
 | Hide details | On or off. The default is off (Q2) | `reach_prefs.hide` | `reach_set_preferences` | WN-2, WN-3 |
 | My number | Link, change or remove. `DELETE /me/whatsapp-link/{link_id}` removes the member's own link | `whatsapp_member_links` | None. The member does it in the app | WN-2, WN-3 |

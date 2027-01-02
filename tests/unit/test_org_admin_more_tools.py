@@ -934,6 +934,7 @@ _PURGE_LOSSES: dict[str, str] = {
     "team_chat_readers": "chats", "team_chat_matches": "chats",
     "whatsapp_cards": "chats", "whatsapp_messages": "chats", "whatsapp_links": "chats",
     "nudges": "chats", "nudge_signals": "chats", "nudge_requests": "chats",
+    "artifact_stars": "own",
     "chat_join_rows": "chats", "failure_event_rows": "chats", "tool_gaps": "chats",
     "private_chat_sessions": "chats", "chat_topics": "chats", "chat_pending_asks": "chats",
     "crm_member_rules": "crm", "crm_private_changes": "crm", "crm_private_views": "crm",

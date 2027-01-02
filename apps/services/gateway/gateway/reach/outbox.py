@@ -48,6 +48,18 @@ from sqlalchemy import text
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
+#: The source of each row that Reach adds: one row when the org still has the member
+#: ``:m``, and none after a purge (task 7531). The lock holds until the commit, so a
+#: purge waits for this write and then deletes it. A purge that runs now holds the
+#: member already. Then ``SKIP LOCKED`` adds nothing, and no nudge waits for a purge.
+#: Only a purge and a sign-in hold that row. ``members.purge_member_rows`` is the
+#: other half.
+STILL_HERE = (
+    "FROM (SELECT 1 FROM app_user "
+    f"WHERE organization_id = {_BOUND_ORG} AND lower(email) = lower(CAST(:m AS text)) "
+    "LIMIT 1 FOR KEY SHARE SKIP LOCKED) still_here"
+)
+
 _LOGGED_SQL = (
     "SELECT signal_id, fingerprint FROM reach_signal_log "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m"
@@ -127,8 +139,8 @@ _AGAIN_DUE_SQL = (
 
 _LOG_SQL = (
     "INSERT INTO reach_signal_log (organization_id, member_email, signal_id, "
-    f"fingerprint, outcome, outbox_id, rule_id) VALUES ({_BOUND_ORG}, :m, :s, :f, :o, "
-    "CAST(:ob AS uuid), :r) "
+    f"fingerprint, outcome, outbox_id, rule_id) SELECT {_BOUND_ORG}, CAST(:m AS text), "
+    f":s, :f, :o, CAST(:ob AS uuid), :r {STILL_HERE} "
     "ON CONFLICT (organization_id, member_email, signal_id, fingerprint) DO NOTHING"
 )
 
@@ -152,9 +164,9 @@ _RATE_SQL = (
 
 _PLAN_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date, cards) VALUES "
-    f"({_BOUND_ORG}, :m, 'whatsapp', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d, CAST(:cards AS jsonb)) "
+    "signal_ids, dedupe_key, body, state, local_date, cards) SELECT "
+    f"{_BOUND_ORG}, CAST(:m AS text), 'whatsapp', :k, CAST(:ids AS text[]), :key, :body, "
+    f"'planned', CAST(:d AS date), CAST(:cards AS jsonb) {STILL_HERE} "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -200,9 +212,9 @@ _HELD = (
 
 _PLAN_PUSH_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date, not_before) VALUES "
-    f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d, :nb) "
+    "signal_ids, dedupe_key, body, state, local_date, not_before) SELECT "
+    f"{_BOUND_ORG}, CAST(:m AS text), 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
+    f"'planned', CAST(:d AS date), CAST(:nb AS timestamptz) {STILL_HERE} "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -240,9 +252,10 @@ _KNOWN_KEYS_SQL = (
 #: A card that sends nothing, so that no later pass plans it.
 _NOTE_PUSH_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, reason, local_date) VALUES "
-    f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
-    "'skipped', :r, :d) ON CONFLICT (organization_id, dedupe_key) DO NOTHING"
+    "signal_ids, dedupe_key, body, state, reason, local_date) SELECT "
+    f"{_BOUND_ORG}, CAST(:m AS text), 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
+    f"'skipped', :r, CAST(:d AS date) {STILL_HERE} "
+    "ON CONFLICT (organization_id, dedupe_key) DO NOTHING"
 )
 
 #: The row of the first pass of a member. ``local_date`` is the day of the last
@@ -421,10 +434,21 @@ _FINISH_PUSH_SQL = (
     "AND channel = 'web_push' AND state = 'planned'"
 )
 
+#: The key kind of a brief that the member asks for by hand (``POST /reach/brief``).
+BY_HAND = "brief-now"
+
+#: The briefs of the date. A brief by hand before the start of the morning holds the day
+#: before (``settings.brief_row_day``). When the member then moves the morning to an
+#: earlier time, that brief went after the start, so it is the one of the date.
+_OF_DAY = (
+    "(local_date = CAST(:d AS date) OR (local_date = CAST(:d AS date) - 1 "
+    f"AND dedupe_key LIKE '{BY_HAND}:%' AND created_at >= CAST(:since AS timestamptz)))"
+)
+
 _BRIEF_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
-    "AND kind = 'brief' AND local_date = :d "
+    f"AND kind = 'brief' AND {_OF_DAY} "
     "AND (dedupe_key = :key OR state = 'sent'))"
 )
 
@@ -434,7 +458,7 @@ _BRIEF_SQL = (
 _FULL_DUE_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
-    "AND kind = 'brief' AND local_date = :d "
+    f"AND kind = 'brief' AND {_OF_DAY} "
     "AND ((state = 'sent' AND regime = 'template') OR (state = 'failed' "
     "AND NOT (COALESCE(reason, '') = 'send_unsure' AND COALESCE(regime, '') = 'free_text')))) "
     "AND NOT EXISTS (SELECT 1 FROM reach_outbox "
@@ -589,7 +613,7 @@ async def plan(org: str, member: str, *, kind: str, signal_ids: list[str],
                key: str, body: str, local_date: date | None,
                cards: list[dict[str, str]] | None = None) -> str | None:
     """Insert one planned message. Answers its id, or None when the key
-    already exists, so a plan sends once. *cards* is what LATER moves
+    already exists, so a plan sends once. None also after a purge of the member. *cards* is what LATER moves
     (``plan.stored_cards``)."""
     async with tenant_session(org) as db:
         row = (await db.execute(text(_PLAN_SQL), {
@@ -677,14 +701,16 @@ async def urgent_since(org: str, member: str, since: datetime) -> int:
                                      {"m": member, "since": since})).scalar() or 0)
 
 
-async def brief_planned(org: str, member: str, local_date: date, key: str) -> bool:
+async def brief_planned(org: str, member: str, local_date: date, key: str,
+                        since: datetime) -> bool:
     """True when the day's own brief row (*key*) exists in any state, or any
-    brief for *local_date* went out. A "Send my brief now" that a closed
+    brief for *local_date* went out. *since* is the start of that morning (``_OF_DAY``). A "Send my brief now" that a closed
     window skipped has its own key, so it does not cancel the held brief of
     the day (RE-2a verification, P3)."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_BRIEF_SQL),
-                                      {"m": member, "d": local_date, "key": key})).scalar())
+                                      {"m": member, "d": local_date, "key": key,
+                                       "since": since})).scalar())
 
 
 @dataclass(frozen=True)
@@ -715,12 +741,13 @@ async def sent_rows(org: str, member: str, since: datetime, until: datetime,
             for r in rows]
 
 
-async def full_brief_due(org: str, member: str, local_date: date, key: str) -> bool:
+async def full_brief_due(org: str, member: str, local_date: date, key: str,
+                         since: datetime) -> bool:
     """True when the brief of *local_date* went out as the template and no
     row with *key*, the full brief's key, exists yet (RE-2a)."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_FULL_DUE_SQL), {
-            "m": member, "d": local_date, "key": key})).scalar())
+            "m": member, "d": local_date, "key": key, "since": since})).scalar())
 
 
 # ── The web push rows (WS-66 RE-9b) ─────────────────────────────────────────
@@ -832,7 +859,8 @@ async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], k
                     not_before: datetime | None = None) -> str | None:
     """Insert one planned web push on *db*, the caller's own session of the
     bound tenant, in the caller's transaction. Answers its id, or None when
-    the key already exists, so one step plans one push. With *not_before* the
+    the key already exists, so one step plans one push. None also after a purge
+    of the member. With *not_before* the
     push waits until then, and its age starts there (task 7002)."""
     row = (await db.execute(text(_PLAN_PUSH_SQL), {
         "m": member, "k": kind, "ids": signal_ids, "key": key, "body": body,

@@ -60,7 +60,7 @@ import { type Row, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { relationTargets } from "@/lib/studio/relationPick";
 import {
-  VIEWER_NO_OBJECT, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
+  VIEWER_NO_OBJECT, boardNext, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
   previewControls, previewHref, readableDetail, recordName, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
@@ -221,7 +221,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         {INSTALL_WORDS_ON || SHARE_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
         <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
-          ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
+          ? "This app keeps no records yet. Tell Mira what it must keep, then publish it." : VIEWER_NO_OBJECT} />
       </Shell>
     );
   }
@@ -236,7 +236,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   return (
     <Shell title={title} actions={ownerBar} note={
       <>
-        <SelectButton label="Object" value={object.name} widthClass="w-48" options={objectPicks}
+        <SelectButton label="Kind of record" value={object.name} widthClass="w-48" options={objectPicks}
           onChange={(v) => router.replace(previewHref(pkg, v))} />
         {note ? <span role="status" className="text-xs text-muted-foreground">{note}</span> : null}
         {writesAny(controls) || seesNothing(controls, detail.data.objects) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords({ ...controls, objects: detail.data.objects })}</span>}
@@ -250,7 +250,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       {hidden ? (
         <EmptyState icon="Lock" message={seesNothing(controls, detail.data.objects) ? readOnlyWords({ ...controls, objects: detail.data.objects }) : hiddenWords(controls, object.name)} />
       ) : !canList ? (
-        <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
+        <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name, controls.owner)}</p>
       ) : (
       <StudioDataContext.Provider value={door}>
         <section aria-label="Table" className={PANEL}>
@@ -283,7 +283,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
             </>
           ) : (
             <p className="text-xs text-muted-foreground">
-              {noBoardReason(fields)} Add one to see a Board.
+              {noBoardReason(fields)} {boardNext(controls.owner)}
             </p>
           )}
         </section>

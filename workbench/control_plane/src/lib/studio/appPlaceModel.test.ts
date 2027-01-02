@@ -55,7 +55,7 @@ describe("an add", () => {
   });
   it("in an app where no role writes, no sentence sends the reader to a role", () => {
     const words = say(placeFacts("add", TEAM, aud([]), facts({ core: true })));
-    expect(words).toContain("Nobody but you can change records in this app");
+    expect(words).toContain("Nobody but you can change records in this app, because it reads, or has read, records from outside the app.");
     expect(words).not.toContain("You give a role");
   });
   it("the place has the newest version already", () => {

@@ -433,6 +433,79 @@ class TestTheBriefTime:
         world.working = True
         assert await self._brief(world, at(9, 30)) == "nothing"
 
+    async def _by_hand(self, world, when: datetime, monkeypatch, **raw) -> dict:  # noqa: F811
+        """The real ``POST /reach/brief``, with the member's settings at *when*."""
+        from gateway.reach import routes
+        from gateway.routes.shell import feed
+
+        async def working(user, day):
+            return True
+
+        monkeypatch.setattr(feed, "_working_day", working)
+        assert await self._brief(world, when, brief=False) == "nothing"
+        world.sent.calls.clear()
+        world.now, world.mine = when, chose(**raw)
+        user = UserContext(email=ME, role=UserRole.EMPLOYEE, organization_id=ORG)
+        assert await routes.reach_brief_now(user) == {"state": "sent", "reason": None}
+        world.outbox.rows[-1]["created_at"] = when
+        return world.sent.calls[0]
+
+    @pytest.mark.parametrize("is_open", [True, False])
+    @pytest.mark.parametrize(("asked", "morning", "raw"), [
+        (at(0, 10), at(8, 0), {"brief_at": "08:00"}),
+        (at(7, 59), at(8, 0), {"brief_at": "08:00"}),
+        # No own time: own quiet hours move the morning to 10:00.
+        (at(9, 30), at(10, 0), {"quiet": {"from": "22:00", "to": "10:00"}}),
+    ])
+    async def test_a_brief_by_hand_before_the_morning_does_not_stop_it(
+            self, world, monkeypatch, asked, morning, raw, is_open):  # noqa: F811
+        """Task 7319. Mutation: give the row the date of the brief, and this is red."""
+        # An open window takes free text, and only a closed one takes the template.
+        monkeypatch.setattr(get_settings(), "reach_brief_template",
+                            "" if is_open else "daily_brief")
+        world.open = is_open
+        call = await self._by_hand(world, asked, monkeypatch, **raw)
+        assert "Thu 15 Oct" in call["body"]  # the words name the date of today
+        assert await self._brief(world, morning, **raw) == "brief:sent"
+        # One brief for the morning, and no full brief for the one before it.
+        world.open = True
+        full = "nothing" if is_open else "brief_full:sent"
+        later = morning + timedelta(minutes=10)
+        assert await self._brief(world, later, **raw) == full
+        assert await self._brief(world, later, **raw) == "nothing"
+
+    @pytest.mark.parametrize("is_open", [True, False])
+    async def test_a_brief_by_hand_in_the_morning_is_the_one_of_the_day(
+            self, world, monkeypatch, is_open):  # noqa: F811
+        """Also when the member moves the time later, because the row keeps its date."""
+        # An open window takes free text, and only a closed one takes the template.
+        monkeypatch.setattr(get_settings(), "reach_brief_template",
+                            "" if is_open else "daily_brief")
+        world.open = is_open
+        await self._by_hand(world, at(9, 31), monkeypatch, brief_at="09:30")
+        assert await self._brief(world, at(9, 35), brief_at="09:30") == "nothing"
+        assert await self._brief(world, at(11, 5), brief_at="11:00") == "nothing"
+
+    @pytest.mark.parametrize("is_open", [True, False])
+    @pytest.mark.parametrize(("asked", "before", "after"), [
+        (at(9, 30), {"brief_at": "11:00"}, {"brief_at": "09:00"}),
+        (at(10, 30), {"brief_at": "12:00"}, {}),
+        (at(9, 40), {"quiet": {"from": "22:00", "to": "10:00"}}, {}),
+    ])
+    async def test_a_morning_moved_earlier_sends_no_second_brief(
+            self, world, monkeypatch, asked, before, after, is_open):  # noqa: F811
+        """The member finds 11:00 too late: they ask at 09:30, and set 09:00."""
+        monkeypatch.setattr(get_settings(), "reach_brief_template",
+                            "" if is_open else "daily_brief")
+        world.open = is_open
+        await self._by_hand(world, asked, monkeypatch, **before)
+        assert await self._brief(world, asked + timedelta(minutes=2), **after) == "nothing"
+        # The template named one item, so the full brief still follows it.
+        world.open = True
+        later = asked + timedelta(minutes=9)
+        assert await self._brief(world, later, **after) == (
+            "nothing" if is_open else "brief_full:sent")
+
     async def test_a_late_time_has_its_own_three_hours(self, world):  # noqa: F811
         assert await self._brief(world, at(21, 0), brief_at="20:00") == "brief:sent"
 

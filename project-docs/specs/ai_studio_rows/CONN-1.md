@@ -37,7 +37,7 @@ A write, a member account for an MCP server, an "Add API" connection (CONN-3), a
 
 - The MCP edge reads its own env file. A flip with `scripts/flag_flip.py` writes that file too, and it restarts the edge.
 - The sidebar shows "needs setup" to the owner while `STUDIO_CONNECTION_GATE_ORGS` holds the org (the limit of I9c).
-- The sentence for a member who cannot save names CRM records, tasks and other apps. It does not name a connection yet.
+- The sentences for a member who cannot save give one reason: the app reads, or has read, records from outside the app. They do not say that it is a connection, because the answer of the server does not say so.
 
 ## Done when
 

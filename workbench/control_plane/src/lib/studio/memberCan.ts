@@ -9,7 +9,7 @@
  * - `can` is about SOME record. The server decides each record, and the screen shows its words.
  * - A PDF and a logic action stay for the owner.
  */
-import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE, readSomeSentence } from "./doorWords";
+import { APP_UPDATE_SENTENCE, CORE_CLOSED_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE, readSomeSentence } from "./doorWords";
 
 export type WriteVerb = "create" | "update" | "delete";
 
@@ -24,7 +24,7 @@ export interface ObjectCan {
   noNew: readonly string[];
   /** What a newer publish stops: each act (`read`), or the writes (`write`). Null for nothing. Absent when the gateway is older than this mark. */
   changed?: "read" | "write" | null;
-  /** No role changes a record of the app, because it reads CRM records, tasks or another app (SHARE-3a-2b). Absent for no. */
+  /** No role changes a record of the app, because it reads CRM records, tasks, another app or a connected service (SHARE-3a-2b). Absent for no. */
   core?: true;
 }
 
@@ -159,7 +159,7 @@ export function readOnlyWords(who: Rights, object?: string): string {
   const all = Object.values(who.can);
   const changed = all.filter((o) => o.changed);
   const core = all.some((o) => o.core);
-  if (object || changed.length === 0) return core ? READ_ONLY_SENTENCE : NO_ROLE_SENTENCE;
+  if (object || changed.length === 0) return core ? CORE_CLOSED_SENTENCE : NO_ROLE_SENTENCE;
   return changed.length === all.length ? APP_UPDATE_SENTENCE : readSomeSentence(changed.some((o) => o.changed === "read"), core);
 }
 
