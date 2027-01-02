@@ -44,10 +44,10 @@ import {
   findProducts,
   FULL,
   MAX_LINES,
-  movedLines,
-  OPTIONAL_HELP,
-  OPTIONAL_TITLE,
+  OPTIONAL,
+  OPTIONAL_GO,
   printed,
+  SECTION_GOES,
   NEEDS_PRICE,
   OLD_PRICE,
   PARTY_KEYS,
@@ -89,7 +89,7 @@ const PROBLEM = "crm-quote:problem";
 const ACT = "min-h-[24px] text-[11px] underline";
 
 /** A control of one line, for the focus after a move, an add or a remove. */
-const spot = (key: string, part: "text" | "up" | "down" | "remove" | "optional") => `[data-spot="${key}-${part}"]`;
+const spot = (key: string, part: "text" | "up" | "down" | "remove") => `[data-spot="${key}-${part}"]`;
 
 /** What the mark beside Save shows. A refusal comes from the store, so another tab of the deal does not lose it. */
 function markOf(state: QuoteFormState, action: UseAction, save: () => void): SaveMarkProps["action"] {
@@ -279,13 +279,9 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
   };
   const stored = new Map(saved.lines.map((l) => [l.id, l]));
   const full = draft.lines.length >= MAX_LINES;
-  // The two parts are the two tables of the PDF.
-  const { counted, optional } = printed(draft.lines);
+  const after = new Set(printed(draft.lines).optional);
   /** The gateway knows the mark of an optional product. */
   const marks = saved.optional_count !== undefined;
-  /** The part of the form that holds *line*. */
-  const partWith = (line: LineDraft) => (optional.includes(line) ? optional : counted);
-  const may = (line: LineDraft) => ({ up: movedLines(draft.lines, line, -1) !== null, down: movedLines(draft.lines, line, 1) !== null });
   /** The products of the last search, because a pick gives an id and a name only. */
   const found = useRef(new Map<string, CatalogProduct>());
 
@@ -293,29 +289,20 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     const key = store.addText(kind);
     if (!key) return;
     nextFocus(spot(key, "text"));
-    setSaid(`Added a ${kind} as line ${counted.length + 1}.`);
+    setSaid(`Added a ${kind} as line ${draft.lines.length + 1}.`);
   };
-  const move = (line: LineDraft, step: 1 | -1) => {
-    const lines = movedLines(draft.lines, line, step);
-    if (!lines) return;
-    const now = printed(lines);
-    const own = now.optional.includes(line) ? now.optional : now.counted;
-    // The button at the end of the way turns off, so the other one takes the focus.
-    const on = movedLines(lines, line, step) !== null;
-    nextFocus(spot(line.key, (step === 1) === on ? "down" : "up"));
+  const move = (line: LineDraft, at: number, step: 1 | -1) => {
+    const to = at + step;
+    // The button at the end of the list turns off, so the other one takes the focus.
+    const last = to === 0 || to === draft.lines.length - 1;
+    const down = last ? step === -1 : step === 1;
+    nextFocus(spot(line.key, down ? "down" : "up"));
     store.move(line.key, step);
-    setSaid(`Moved to line ${own.indexOf(line) + 1} of ${own.length}.`);
-  };
-  const setOptional = (line: LineDraft, on: boolean) => {
-    // The line goes to the other part of the form, so its own button keeps the focus there.
-    nextFocus(spot(line.key, "optional"));
-    store.setLine(line.key, { optional: on });
-    setSaid(on ? `${lineName(line)} is optional now. It stands after the totals.` : `${lineName(line)} is in the quote now.`);
+    setSaid(`Moved to line ${to + 1} of ${draft.lines.length}.`);
   };
   const remove = (line: LineDraft, at: number) => {
     const name = lineName(line);
-    const own = partWith(line);
-    const next = own[at + 1] ?? own[at - 1];
+    const next = draft.lines[at + 1] ?? draft.lines[at - 1];
     nextFocus(next ? spot(next.key, "remove") : "[data-quote-title]");
     offerUndo(line.key, `Removed ${name}`, `removed ${name}`, store.remove(line.key));
   };
@@ -375,30 +362,30 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             <h4 id="quote-lines" className={HEAD}>
               Products
             </h4>
-            {optional.length > 0 && !counted.some((l) => l.kind === "item") ? (
-              <p className="text-xs text-muted-foreground">Each product is optional. Add one to the quote for a total.</p>
-            ) : null}
             {draft.lines.length === 0 ? (
               <p className="text-xs text-muted-foreground">No products yet. Search one below to add it.</p>
             ) : (
               <ol className="space-y-2">
-                {counted.map((line, n) => (
+                {draft.lines.map((line, n) => (
                   <Line
                     key={line.key}
                     line={line}
-                    may={may(line)}
+                    at={n}
+                    count={draft.lines.length}
                     stored={line.id === null ? undefined : stored.get(line.id)}
                     currency={saved.currency}
                     dirty={dirty}
                     errors={errors}
                     store={store}
-                    onMove={(step) => move(line, step)}
+                    onMove={(step) => move(line, n, step)}
                     onRemove={() => remove(line, n)}
-                    onOptional={marks ? (on) => setOptional(line, on) : undefined}
+                    goes={after.has(line)}
+                    onOptional={marks ? (on) => store.setLine(line.key, { optional: on }) : undefined}
                   />
                 ))}
               </ol>
             )}
+            {draft.lines.some((l) => l.optional) ? <p className="text-[11px] text-muted-foreground">{OPTIONAL_GO}</p> : null}
             {errors.lines ? (
               <p role="alert" tabIndex={-1} data-quote-refused="" className="rounded text-xs text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 {errors.lines}
@@ -424,7 +411,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                   errorText={(error) => failureWords(error, TRY_AGAIN)}
                   onChange={(hit) => {
                     const product = hit && found.current.get(hit.id);
-                    if (product && store.addItem(product)) setSaid(`Added ${hit.name} as line ${counted.length + 1}.`);
+                    if (product && store.addItem(product)) setSaid(`Added ${hit.name} as line ${draft.lines.length + 1}.`);
                   }}
                 />
               )}
@@ -440,32 +427,6 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
           </section>
 
           <QuoteTotals quote={saved} dirty={dirty} tick={{ off: draft.tax_off, set: store.setTaxOff, again, saving: state.saving }} />
-
-          {optional.length > 0 ? (
-            <section aria-labelledby="quote-optional" data-quote-optional="" className="space-y-2 border-t border-border pt-3">
-              <h4 id="quote-optional" className={HEAD}>
-                {OPTIONAL_TITLE}
-              </h4>
-              <p className="text-[11px] text-muted-foreground">{OPTIONAL_HELP}</p>
-              <ol className="space-y-2">
-                {optional.map((line, n) => (
-                  <Line
-                    key={line.key}
-                    line={line}
-                    may={may(line)}
-                    stored={line.id === null ? undefined : stored.get(line.id)}
-                    currency={saved.currency}
-                    dirty={dirty}
-                    errors={errors}
-                    store={store}
-                    onMove={(step) => move(line, step)}
-                    onRemove={() => remove(line, n)}
-                    onOptional={marks ? (on) => setOptional(line, on) : undefined}
-                  />
-                ))}
-              </ol>
-            </section>
-          ) : null}
 
           <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
           <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
@@ -587,10 +548,10 @@ export function lineName(line: LineDraft): string {
   return line.text.trim().split("\n")[0].slice(0, 60) || `the ${line.kind}`;
 }
 
-function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRemove, onOptional }: {
+function Line({ line, at, count, stored, currency, dirty, errors, store, onMove, onRemove, goes, onOptional }: {
   line: LineDraft;
-  /** The ways that the line can move in its part. */
-  may: { up: boolean; down: boolean };
+  at: number;
+  count: number;
   /** The line as the gateway holds it. Absent for a new line. */
   stored?: Quote["lines"][number];
   currency: string;
@@ -599,6 +560,8 @@ function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRem
   store: QuoteStore;
   onMove: (step: 1 | -1) => void;
   onRemove: () => void;
+  /** The PDF shows the line after the totals. */
+  goes: boolean;
   /** Absent while the gateway does not know an optional product. */
   onOptional?: (on: boolean) => void;
 }) {
@@ -607,8 +570,8 @@ function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRem
   const error = errors[`${line.key}.line`];
   const acts = (
     <span className="-mr-1 flex shrink-0 items-center">
-      <Button variant="ghost" size="icon-sm" icon="ChevronUp" data-spot={`${line.key}-up`} aria-label={`Move ${name} up`} title="Move up" disabled={!may.up} onClick={() => onMove(-1)} />
-      <Button variant="ghost" size="icon-sm" icon="ChevronDown" data-spot={`${line.key}-down`} aria-label={`Move ${name} down`} title="Move down" disabled={!may.down} onClick={() => onMove(1)} />
+      <Button variant="ghost" size="icon-sm" icon="ChevronUp" data-spot={`${line.key}-up`} aria-label={`Move ${name} up`} title="Move up" disabled={at === 0} onClick={() => onMove(-1)} />
+      <Button variant="ghost" size="icon-sm" icon="ChevronDown" data-spot={`${line.key}-down`} aria-label={`Move ${name} down`} title="Move down" disabled={at === count - 1} onClick={() => onMove(1)} />
       <Button variant="ghost" size="icon-sm" icon="Trash2" data-spot={`${line.key}-remove`} aria-label={`Remove ${name}`} title="Remove this line" onClick={onRemove} />
     </span>
   );
@@ -638,6 +601,7 @@ function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRem
             )
           }
         </Field>
+        {goes && line.kind === "section" ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{SECTION_GOES}</p> : null}
         {refused}
       </li>
     );
@@ -649,7 +613,14 @@ function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRem
     <li data-line={line.key} data-line-id={line.id ?? undefined} className="space-y-2 rounded-lg border border-border p-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 pt-0.5">
-          <p className="break-words text-xs font-medium text-foreground">{line.name || line.sku}</p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="min-w-0 break-words text-xs font-medium text-foreground">{line.name || line.sku}</p>
+            {line.optional ? (
+              <Badge tone="info" size="xs">
+                {OPTIONAL}
+              </Badge>
+            ) : null}
+          </div>
           <p className="break-words text-[11px] text-muted-foreground">
             {[line.sku, item?.hsn_sac ? `HSN ${item.hsn_sac}` : "", gst ? `GST ${gst}` : ""].filter(Boolean).join(" · ")}
           </p>
@@ -691,14 +662,7 @@ function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRem
       <Note id={id("discount")} words={errors[`${line.key}.discount`]} />
       <PriceLine line={line} item={item} currency={currency} onToday={(today) => store.setLine(line.key, { today })} name={name} />
       {onOptional ? (
-        <Button
-          variant="text"
-          size="none"
-          className={ACT}
-          data-spot={`${line.key}-optional`}
-          aria-label={line.optional ? `Add ${name} to the quote` : `Make ${name} optional`}
-          onClick={() => onOptional(!line.optional)}
-        >
+        <Button variant="text" size="none" className={ACT} aria-label={line.optional ? `Add ${name} to the quote` : `Make ${name} optional`} onClick={() => onOptional(!line.optional)}>
           {line.optional ? "Add to the quote" : "Make optional"}
         </Button>
       ) : null}

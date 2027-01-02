@@ -52,7 +52,7 @@ import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 import { answerLeave, askToLeave, mountQuestion, onUnsaved, questionOpen, takeBackLeave } from "@/lib/accountQuestion";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
-import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_AGAIN, SAVE_FOR_SUMS, TAX_ON, type Quote } from "../lib/quotes";
+import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, OPTIONAL_GO, SAVE_FIRST, SAVE_AGAIN, SAVE_FOR_SUMS, SECTION_GOES, TAX_ON, type Quote } from "../lib/quotes";
 import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
 import { CONNECTION_DROPPED } from "@/lib/failureWords";
@@ -740,40 +740,26 @@ it("brings the box of a 409 into view again, after the room above the Ask bar ca
 
 describe("an optional product", () => {
   const EXTRA = { ...LINE, id: "x", name: "Installation", optional: true };
-  const MIXED = quote({ optional_count: 1, item_count: 2, lines: [LINE, NOTE, EXTRA] });
-  const part = () => miniDocument.querySelector("[data-quote-optional]");
+  const SECTION = { id: "s", kind: "section" as const, text: "Extras" };
+  const rows = () => miniDocument.querySelectorAll("[data-line]").map((l) => l.getAttribute("data-line-id"));
 
-  it("goes to its own part and back, and keeps the focus on its button", async () => {
+  it("keeps its place with a mark, and the focus stays on its button", async () => {
     await openQuote(quote({ optional_count: 0 }));
-    expect(part()).toBeNull();
+    expect(text()).not.toContain(OPTIONAL_GO);
+    await act(async () => button("Make Kite printer optional")!.focus());
     await press("Make Kite printer optional");
-    expect(part()!.textContent).toContain("Kite printer");
-    expect(text()).toContain("Each product is optional. Add one to the quote for a total.");
-    expect(text()).toContain("Was ");
+    expect(rows()).toEqual(["a", "n"]);
+    for (const words of [OPTIONAL_GO, "Kite printerOptional", SAVE_FOR_SUMS]) expect(text()).toContain(words);
     expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Add Kite printer to the quote");
     await press("Add Kite printer to the quote");
-    expect(part()).toBeNull();
-    expect(text()).not.toContain(SAVE_FOR_SUMS);
+    for (const words of [OPTIONAL_GO, SAVE_FOR_SUMS]) expect(text()).not.toContain(words);
   });
 
-  it("stands after the totals, and its first place turns the up button off", async () => {
-    await openQuote(MIXED);
-    expect(part()!.querySelectorAll("li")).toHaveLength(1);
-    expect(button("Move Installation up")!.hasAttribute("disabled")).toBe(true);
-    expect(button("Move Installation down")!.hasAttribute("disabled")).toBe(true);
-    const all = text();
-    expect(all.indexOf("Subtotal")).toBeLessThan(all.indexOf("Installation", all.indexOf("Installation is included.") + 1));
-  });
-
-  it("takes its section along, and back to the products", async () => {
-    const MORE = [{ ...LINE, id: "m", name: "Scanner" }, { id: "s", kind: "section" as const, text: "Extras" }, EXTRA];
-    await openQuote(quote({ optional_count: 1, lines: MORE }));
-    expect(part()!.querySelectorAll("li")).toHaveLength(2);
-    expect(part()!.querySelectorAll("input").some((i) => i.value === "Extras")).toBe(true);
-    expect(button("Move Scanner down")!.hasAttribute("disabled")).toBe(true);
-    await press("Add Installation to the quote");
-    expect(part()).toBeNull();
-    expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Make Installation optional");
+  it("with no other product in its section says where the section goes", async () => {
+    await openQuote(quote({ optional_count: 1, lines: [LINE, SECTION, EXTRA] }));
+    expect(text()).toContain(SECTION_GOES);
+    await press("Move Kite printer down");
+    expect([rows(), text().includes(SECTION_GOES)]).toEqual([["s", "a", "x"], false]);
   });
 
   it("shows no act to a member whose gateway does not know it", async () => {
@@ -782,7 +768,7 @@ describe("an optional product", () => {
   });
 
   it("stands apart on a quote that does not change, with its section", async () => {
-    await openQuote(quote({ issued_at: WHEN, optional_count: 1, lines: [LINE, { id: "s", kind: "section", text: "Extras" }, EXTRA] }));
+    await openQuote(quote({ issued_at: WHEN, optional_count: 1, lines: [LINE, SECTION, EXTRA] }));
     expect(miniDocument.querySelector('[aria-labelledby="quote-lines"]')!.textContent).not.toContain("Extras");
     expect(miniDocument.querySelector('[aria-labelledby="quote-optional"]')!.textContent).toContain("Extras");
   });

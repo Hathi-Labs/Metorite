@@ -1062,16 +1062,13 @@ describe("an optional product", () => {
     expect(lines(0).some((l) => "optional" in l)).toBe(false);
   });
 
-  it("moves in its own part only", async () => {
+  it("moves as each other line, one place at a time", async () => {
     const store = await opened(mixed());
     const [a, x, b] = keys(store);
     store.move(a, 1);
-    const after = keys(store).filter((k) => k !== x);
-    expect(after).toEqual([b, a]);
-    const before = keys(store);
-    store.move(x, 1);
-    store.move(x, -1);
-    expect(keys(store)).toEqual(before);
+    expect(keys(store)).toEqual([x, a, b]);
+    store.move(a, -1);
+    expect(isDirty(store.get())).toBe(false);
   });
 
   it("stays optional when it comes back over the version of somebody else", async () => {
