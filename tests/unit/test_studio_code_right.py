@@ -968,7 +968,8 @@ def test_an_aliased_import_of_the_gate_fails_the_scan() -> None:
     _cr`` and a call of ``_cr`` in ``update_manifest``. The import fails, and
     the call is a reader too."""
     src = _in_update_manifest(_store_src(), "    await _cr(db, m, studio_held=True)")
-    names = "from gateway.studio import code_right, data_backups, objects_store, tool_gaps\n"
+    names = ("from gateway.studio import code_right, data_backups, objects_store, "
+             "revision_files, tool_gaps\n")
     src = src.replace(names, names +
                       "from gateway.studio.code_right import code_refusal as _cr\n", 1)
     assert "_cr" in src and "code_refusal as _cr" in src

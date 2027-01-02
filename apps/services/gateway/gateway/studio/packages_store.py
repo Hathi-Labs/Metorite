@@ -2780,7 +2780,7 @@ async def check_rollback(db: Any, member: str, package_id: str, version: int, *,
              else _draft_snap(got[0], None if got[1] is None else str(got[1])))
     if is_tool_version(files.doc):
         files = await _draft_files_now(db, m, pid)
-    await _diff_from(await _loaded(db, pid, await _latest_revision(db, pid)), restored, files)
+    await _diff_from(await _with_files(db, pid, await _latest_revision(db, pid)), restored, files)
 
 
 async def rollback(db: Any, member: str, package_id: str, version: int, *,
@@ -4527,7 +4527,7 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
 #
 # STU-CAP-3 (migration 937 at build): a reference row holds its files as a map
 # of path to hash in ``files_map``, and ``files`` holds a marker. Read the files
-# of a revision only through ``get_revision`` and ``_loaded``.
+# of a revision only through ``get_revision`` and ``_with_files``.
 #
 # ⚠️ No draft loses a state. When the stored draft is not the newest revision
 # (a draft from before G17, or a write with NO_HISTORY), the next save, publish
@@ -4792,7 +4792,7 @@ class _Latest:
     manifest: dict[str, Any]
     manifest_hash: str
     #: The draft files of the revision, or None for a revision from before G17b.
-    #: None too for a reference row, until :func:`_loaded` reads the texts.
+    #: None too for a reference row, until :func:`_with_files` reads the texts.
     files: _Files | None
     #: The hash of the draft files. None only for a revision from before G17b.
     files_sha: str | None
@@ -4833,8 +4833,8 @@ def _whole_row(pid: str, value: Any) -> dict[str, str]:
     return doc
 
 
-async def _loaded(db: Any, pid: str, before: _Latest | None,
-                  draft: _Files | None = None) -> _Latest | None:
+async def _with_files(db: Any, pid: str, before: _Latest | None,
+                      draft: _Files | None = None) -> _Latest | None:
     """*before* with its files, for a diff (STU-CAP-3). Only a reference row needs a read.
     When *draft* has the hash of the row, it IS the files, and no text is read. A text that
     is missing raises, so a diff never names a part of the files."""
@@ -4862,7 +4862,7 @@ async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], 
     are the full draft files of the revision (G17b)."""
     # Task 5988 and STU-ISO-1: in a thread, or in a child for a large change. The function is
     # pure: it touches no session and no context variable.
-    diff = await _diff_from(await _loaded(db, pid, before), manifest, files)
+    diff = await _diff_from(await _with_files(db, pid, before), manifest, files)
     sql, held = _REVISION_INSERT_SQL, {"files": files.encoded}
     if files.doc and draft_blobs_now():
         # STU-CAP-3. An app with no files keeps ``{}`` and no map.
@@ -4888,7 +4888,7 @@ async def _keep_stored(db: Any, m: str, pid: str, stored: dict[str, Any],
     of the author ``system``, and answers that one."""
     latest = await _latest_revision(db, pid)
     if latest is not None and _holds(latest, stored, stored_files):
-        return await _loaded(db, pid, latest, stored_files)
+        return await _with_files(db, pid, latest, stored_files)
     kept = json.dumps(stored, ensure_ascii=False)
     found = await _insert_revision(db, m, pid, stored, kept, _SYSTEM, OUTSIDE_TEXT,
                                    files=stored_files, before=latest)

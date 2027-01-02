@@ -698,7 +698,7 @@ The approval binds the exact draft: the hash of the manifest and the hash of the
 
 **Git in the IDE (D202.9).** The owner asked for git on 2026-11-08. Three rows give it:
 
-- **Save history (G17).** Each save of a draft is a revision, with its author, a message and a diff. A member reverts to any revision, and a publish tags a version (A4).
+- **Save history (G17).** Each save of a draft is a revision, with its author, a message and a diff. A member reverts to any revision, and a publish tags a version (A4). For an organization on `STUDIO_DRAFT_BLOBS_ORGS`, the history stores each file text one time ([STU-CAP-3](ai_studio_rows/STU-CAP-3.md)).
 - **Named drafts (G18).** A branch. A member tries a change away from the main draft, then merges it with a diff and a conflict view.
 - **GitHub sync (G19).** An optional two-way sync with a folder in the repository of the org. A push makes a draft revision and never publishes. The token stays in `integration_connections`, and no git process runs on a sandbox dir.
 

@@ -545,7 +545,7 @@ def test_r8_f_a_flip_off_writes_a_full_row_and_its_diff_names_one_file(world) ->
 def test_r8_f_a_draft_that_changed_outside_the_history_gets_a_true_diff(
         world, flag: str) -> None:  # noqa: F811
     """The newest row is a reference row that does not hold the draft. So the diff of the kept
-    draft needs its texts. Mutation: pass ``latest`` with no ``_loaded`` -> each file is new."""
+    draft needs its texts. Mutation: pass ``latest`` with no ``_with_files`` -> each file is new."""
     ana = _user("ana", world.a)
     _flag("*")
 

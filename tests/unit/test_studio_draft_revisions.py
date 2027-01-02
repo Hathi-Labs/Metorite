@@ -757,7 +757,8 @@ def test_the_store_binds_each_module_constant_once():
     """G17b fence. Two branches once each added ``_VERSION_FILES_SQL`` to the
     store, and git merged them with no conflict. The second binding replaced
     the first when the module loaded, and the rollback ran the wrong query.
-    Ruff does not report a rebound module constant, so this test does."""
+    Ruff does not report a rebound module name, so this test does. A function
+    and a class count too."""
     from pathlib import Path
 
     src = Path(store.__file__).read_text(encoding="utf-8")
@@ -769,12 +770,14 @@ def test_the_store_binds_each_module_constant_once():
             targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             targets = [node.target.id]
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            targets = [node.name]  # STU-CAP-3: a second ``_loaded`` replaced the first
         for name in targets:
-            if name.isupper():
+            if name.isupper() or not isinstance(node, ast.Assign | ast.AnnAssign):
                 if name in seen:
                     twice.append(f"{name} at lines {seen[name]} and {node.lineno}")
                 seen.setdefault(name, node.lineno)
-    assert not twice, "a module constant is bound twice: " + "; ".join(twice)
+    assert not twice, "a module name is bound twice: " + "; ".join(twice)
 
 
 # ── g. STU-CAP-3: each file text one time ──────────────────────────────────
