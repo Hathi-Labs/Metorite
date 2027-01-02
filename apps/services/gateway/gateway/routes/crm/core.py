@@ -2873,11 +2873,18 @@ async def load_row(
     Undo of a change, CRM-M1). ``share=True`` reads it ``FOR SHARE``: the row stays
     until the commit, and other readers go on (a quote of a deal, CRX 10g-1). An id that is not a UUID names no row, so it
     is None and the caller answers 404, not a 500 from the cast (task 2313:
-    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id)."""
+    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id).
+
+    ⚠️ ``lock=True`` holds the settings row of the CRM first (tasks 7491 and 7554), as the
+    start over does. The write that follows asks for that row in :func:`assert_writable`, and
+    without it each can hold what the other wants (40P01). An organization with no settings
+    row has no such lock. Fence: ``test_crm_reset_locks_r8.py``."""
     try:
         UUID(str(record_id))
     except ValueError:
         return None
+    if lock:
+        await is_mirror_mode(db, current_tenant(), lock=True)
     return (await db.execute(
         text(
             f"SELECT * FROM {table} WHERE id = CAST(:id AS uuid)"
