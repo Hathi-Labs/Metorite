@@ -31,7 +31,7 @@ import pymupdf
 from sqlalchemy.exc import IntegrityError
 
 from tests.unit.test_crm_product_r8 import _admin, _member
-from tests.unit.test_crm_quote_next_r8 import _body, _look, _make_it
+from tests.unit.test_crm_quote_next_r8 import _look, _make_it
 from tests.unit.test_crm_quote_pdf_r8 import _pdf, _seen, _text, pq  # noqa: F401
 from tests.unit.test_crm_quote_tax_r8 import IN_STATE, _taxes, tx  # noqa: F401
 from tests.unit.test_crm_quotes_r8 import (  # noqa: F401
