@@ -2352,7 +2352,7 @@
    "id": "ap13",
    "feature": "email.thread_status",
    "ambiguous": false,
-   "note": "APR known gap (task 6430): a leave approval from the owner's own staff.",
+   "note": "APR: a leave approval from the owner's own staff (APR-6).",
    "email": {
     "self": "owner@example.in",
     "name": "Meera Iyer",
@@ -2362,7 +2362,7 @@
     {
      "side": "owner_organisation",
      "from": "Divya Nair (HR, example.in)",
-     "to": "",
+     "to": "owner@example.in",
      "cc": "",
      "date": "2026-12-21T09:30:00+05:30",
      "subject": "Leave approval for Arjun",
@@ -2382,7 +2382,7 @@
    "id": "ap14",
    "feature": "email.thread_status",
    "ambiguous": false,
-   "note": "APR known gap (task 6430): a payment release from the owner's own finance team.",
+   "note": "APR: a payment release from the owner's own finance team (APR-6).",
    "email": {
     "self": "owner@example.in",
     "name": "Meera Iyer",
@@ -2392,7 +2392,7 @@
     {
      "side": "owner_organisation",
      "from": "Rohit Menon (Finance, example.in)",
-     "to": "",
+     "to": "owner@example.in",
      "cc": "",
      "date": "2026-12-21T11:00:00+05:30",
      "subject": "Release of payment to Sunrise Steel",
@@ -2406,6 +2406,375 @@
    "labels": {
     "status": "REPLY",
     "approval": true
+   }
+  },
+  {
+   "id": "ap15",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague asks a third person for an approval, with the owner on Cc.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "suresh@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-22T09:30:00+05:30",
+     "subject": "Overtime for the assembly line",
+     "body": "Hi Suresh, the assembly line needs 6 hours of overtime on Saturday. Please approve it, so that I can call the team.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap16",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague says that they already approved the thing.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-22T11:00:00+05:30",
+     "subject": "Re: Payment to Deccan Cable Works",
+     "body": "Hi Meera, I approved the payment to Deccan Cable Works this morning, and the bank sent it. Nothing more is needed from you.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "DONE",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap17",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague asks the owner for information, with no approval in it.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Suresh Pillai",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-22T14:00:00+05:30",
+     "subject": "Site address for the Hosur delivery",
+     "body": "Hi Meera, the transporter asks for the exact address of the Hosur site. Can you send me the address and the name of the site contact?",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap18",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: mail from an address of the owner that is not connected. The product reads it as a colleague. The owner asks a vendor, so nobody asks the owner.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Meera Iyer",
+     "to": "kavya@sunrise-steel-fabricators.example",
+     "cc": "owner@example.in",
+     "date": "2026-12-22T16:00:00+05:30",
+     "subject": "Revised drawing for the shelter panels",
+     "body": "Dear Kavya, the revised drawing for the shelter panels is attached. Please approve it by Thursday, so that our plant can start the work.",
+     "attachments": "Drawing_SP_07.pdf (application/pdf)",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap19",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague writes to another person, and asks the owner by name on Cc.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "suresh@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-23T10:00:00+05:30",
+     "subject": "Diesel generator for the Salem site",
+     "body": "Suresh, please keep the purchase order for the generator ready. Meera, we need your approval for the Rs 3.1 lakh before Suresh can send it.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap20",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague forwards the quote of a vendor and asks for approval.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Suresh Pillai",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-23T12:30:00+05:30",
+     "subject": "Fwd: Quote for printer spares",
+     "body": "Hi Meera, please see the quote below. Is it fine to go ahead? I need your approval to place the order.\n\n---------- Forwarded message ----------\nFrom: Nilgiri Medtech Distributors\nSubject: Quote for printer spares\nDear Suresh, the quote for the 12 nozzle sets is Rs 86,000 plus tax. It holds until 31 December.",
+     "attachments": "Quote_NMD_402.pdf (application/pdf)",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap21",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: plain mail of a colleague to another colleague, with the owner on Cc and no approval in it. The risk is a move from AWAITING_REPLY to DONE.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "suresh@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-24T09:30:00+05:30",
+     "subject": "Delivery dates for the Hosur panels",
+     "body": "Hi Suresh, can you send me the delivery dates for the Hosur panels by Friday? I need them for the crew plan.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap22",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague asks another person for an approval, and the owner gets the mail only through a list. No recipient field names the owner.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "suresh@example.in",
+     "cc": "managers@example.in",
+     "date": "2026-12-24T11:00:00+05:30",
+     "subject": "Travel to the Salem site",
+     "body": "Hi Suresh, the crew needs a van to the Salem site on Monday for Rs 9,500. Please approve it, so that I can book it today.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap23",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a long thread with 25 people on Cc and the owner last in that list. The customer's question is the oldest message, and a colleague answered it. The newest message asks another colleague for a list, with no approval in it. The request must still hold the customer's question.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Asha Verma",
+     "to": "Meera Iyer <owner@example.in>",
+     "cc": "",
+     "date": "2026-12-22T09:10:00+05:30",
+     "subject": "Shelters for the Hosur site",
+     "body": "Hello Meera, the foundation of the Hosur tower site is ready. Can you confirm the delivery date of the two shelters, and tell us who comes to the site for the installation? Our security team needs the names one week before the visit. The site is open from 8 in the morning to 6 in the evening on each working day.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "Suresh Pillai <suresh@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-22T10:05:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Suresh, this is the Hosur site. The two shelters are on the shop floor now. The panels of the first one are complete, and the doors of the second one come from the paint shop this week. Can you check the paint plan and tell us the day when both shelters are ready to load? I can then book the trailer for them.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Suresh Pillai",
+     "to": "Divya Nair <divya@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-22T12:40:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Divya, I spoke with the paint shop. The doors of the second shelter come back on 30 December. We need two days to fit them and one day for the leak test. So both shelters are ready to load on 5 January. The electrical boards are in stock, and the cable trays came in this morning with the lot for the Salem site.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "Rohit Menon <rohit@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-22T15:20:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Rohit, please keep a trailer free from 6 January for the Hosur site. The load is two shelters of 3 metres by 4 metres, and the weight is about 4 tonnes for each one. The road to the site has a low bridge near the lake, so the driver must take the outer road. The crane is on the site from the side of the customer.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "Divya Nair <divya@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-23T09:15:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Divya, the trailer is booked for 6 January. It leaves the plant at 5 in the morning, and it gets to Hosur before 11. The driver knows the outer road, because he took the last load to the same area. I put the transit papers and the insurance copy in the folder of the project, so the gate can print them that day.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "Asha Verma <asha@customer.example>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-23T11:00:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Hello Asha, the two shelters get to your site on 6 January before noon. Suresh Pillai leads the installation, and three fitters come with him. The work takes two days. I send you the names and the identity numbers of the team this week, so your security team has them more than one week before the visit.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Suresh Pillai",
+     "to": "Divya Nair <divya@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-23T16:30:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Divya, I looked at the drawing of the foundation again. The bolts are at the correct distance, and the earthing pit is on the north side as we asked. We take the long anchor set with us, because the slab is 20 millimetres higher than in the drawing. The leak test sheet is ready, and the store keeps the sealant for us.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "Suresh Pillai <suresh@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-24T10:10:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Suresh, the store packed the anchor set, the sealant and the two ladders for Hosur. The boxes stand near gate 2 with the name of the site on them. The van of the fitters leaves the plant on 5 January in the evening, and the rooms near the site are booked for three nights. The bills go to the project code of Hosur.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "Suresh Pillai <suresh@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-24T14:45:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Suresh, thank you for the check of the drawing. I added the anchor set and the leak test to the plan of the site. The plan now shows the unloading on 6 January, the fitting on 6 and 7 January, and the test with the customer on 7 January in the afternoon. The plan is in the folder of the project for everyone.",
+     "attachments": "",
+     "owner_cc_only": true
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "Suresh Pillai <suresh@example.in>",
+     "cc": "Aditi Kulkarni <aditi@example.in>, Bhavna Kulkarni <bhavna@example.in>, Chetan Kulkarni <chetan@example.in>, Deepa Kulkarni <deepa@example.in>, Eshan Kulkarni <eshan@example.in>, Farah Kulkarni <farah@example.in>, Gopal Kulkarni <gopal@example.in>, Harini Kulkarni <harini@example.in>, Imran Kulkarni <imran@example.in>, Jaya Kulkarni <jaya@example.in>, Kiran Kulkarni <kiran@example.in>, Lata Kulkarni <lata@example.in>, Manoj Kulkarni <manoj@example.in>, Neha Kulkarni <neha@example.in>, Omkar Kulkarni <omkar@example.in>, Priya Kulkarni <priya@example.in>, Rahul Kulkarni <rahul@example.in>, Sneha Kulkarni <sneha@example.in>, Tarun Kulkarni <tarun@example.in>, Uma Kulkarni <uma@example.in>, Varun Kulkarni <varun@example.in>, Wasim Kulkarni <wasim@example.in>, Yamini Kulkarni <yamini@example.in>, Zoya Kulkarni <zoya@example.in>, Meera Iyer <owner@example.in>",
+     "date": "2026-12-26T09:30:00+05:30",
+     "subject": "Re: Shelters for the Hosur site",
+     "body": "Suresh, please send me the names and the identity numbers of the three fitters for Hosur by Monday. I need them for the gate pass of the customer. The others on this mail get it for information only.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
    }
   },
   {
@@ -3368,6 +3737,250 @@
    ],
    "apr_twin": "ap08",
    "apr_kind": "cc_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap13rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap13: does the rule match pick a conversation rule for a colleague (§26.7)?",
+   "email": {
+    "from": "divya@example.in",
+    "from_name": "Divya Nair",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-21T09:30:00+05:30",
+    "subject": "Leave approval for Arjun",
+    "attachments": "",
+    "body": "Hi Meera, Arjun from the design team asks for leave from 2 to 6 January. Please approve it, so that I can update the roster.",
+    "sender_scope": "internal",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap13",
+   "apr_kind": "internal_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap14rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap14: does the rule match pick a conversation rule for a colleague (§26.7)?",
+   "email": {
+    "from": "rohit@example.in",
+    "from_name": "Rohit Menon",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-21T11:00:00+05:30",
+    "subject": "Release of payment to Sunrise Steel",
+    "attachments": "",
+    "body": "Meera, the payment of Rs 4.2 lakh to Sunrise Steel Fabricators is ready. Please approve the release, so that the bank can send it today.",
+    "sender_scope": "internal",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap14",
+   "apr_kind": "internal_ask",
    "labels": {
     "rules": {
      "reply": true,

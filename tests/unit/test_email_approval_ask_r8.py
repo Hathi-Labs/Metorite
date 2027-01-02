@@ -47,7 +47,20 @@ Mutations this file catches (R7):
   ``test_the_facet_counts_the_mails_of_a_marked_thread``;
 * the count or the filter takes the member's own sent reply, so the chip of
   "all" differs from its list, or the chip shows in Sent (APR-4 review 3) ->
-  ``test_the_chip_counts_and_lists_only_received_mail``.
+  ``test_the_chip_counts_and_lists_only_received_mail``;
+* a colleague ask asks no mark, or its request holds no recipients (APR-6,
+  §26.7 APR-6 item 5) -> ``test_a_colleague_ask_stores_the_mark_and_reads_first``;
+* the mark of a colleague ask stays after the owner's reply, or after a
+  colleague's "approved" mail (APR-6 item 6) ->
+  ``test_the_owners_reply_removes_the_mark_of_a_colleague_ask`` and
+  ``test_a_colleague_mail_that_says_approved_removes_the_mark``;
+* a colleague ask with the status AWAITING shows a mark (APR-6 item 7) ->
+  ``test_an_awaiting_colleague_thread_shows_no_mark``;
+* a forced AWAITING keeps the mark (APR-6 item 8, §26.3 item 6) ->
+  ``test_the_owners_reply_removes_the_mark_of_a_colleague_ask``;
+* a saved or a discarded draft hides the ask of a colleague, or voids the
+  write after the owner's reply (tasks 7164 and 7253) ->
+  ``test_a_draft_does_not_change_the_mark_of_a_colleague_ask``.
 
 Run::
 
@@ -72,7 +85,8 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text
 
-from tests.unit.test_email_keep_separate import _account, _address, _as_member
+from tests.unit.test_email_draft_status_r8 import _save_draft, _trash
+from tests.unit.test_email_keep_separate import _account, _address, _as_member, _mail
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -246,29 +260,29 @@ def _message(db, mid: str) -> Any:
         ).one()
 
 
-def _reply_rule(db, box: str) -> dict[str, Any]:
-    """The ONE enabled conversation rule of the mailbox: Needs Reply. Returns
-    its plain rule match, as the per-message pick gives it."""
+def _reply_rule(db, box: str, name: str = "Needs Reply", key: str = "REPLY") -> dict[str, Any]:
+    """One enabled conversation rule of the mailbox: Needs Reply by default.
+    Returns its plain rule match, as the per-message pick gives it."""
     with db.admin_engine.begin() as c:
         rid = str(
             c.execute(
                 text(
                     "INSERT INTO email_rules (account_id, name, instructions, enabled, "
-                    "system_type, organization_id) VALUES (CAST(:a AS uuid), 'Needs Reply', "
-                    "'Mail that needs my answer', true, 'REPLY', CAST(:o AS uuid)) RETURNING id"
+                    "system_type, organization_id) VALUES (CAST(:a AS uuid), :n, "
+                    "'Mail that needs my answer', true, :k, CAST(:o AS uuid)) RETURNING id"
                 ),
-                {"a": box, "o": db.org_b},
+                {"a": box, "n": name, "k": key, "o": db.org_b},
             ).scalar_one()
         )
         c.execute(
             text(
                 "INSERT INTO email_actions (rule_id, type, label, organization_id) "
-                "VALUES (CAST(:r AS uuid), 'LABEL', 'Needs Reply', CAST(:o AS uuid))"
+                "VALUES (CAST(:r AS uuid), 'LABEL', :n, CAST(:o AS uuid))"
             ),
-            {"r": rid, "o": db.org_b},
+            {"r": rid, "n": name, "o": db.org_b},
         )
     return {
-        "rule": {"id": rid, "name": "Needs Reply", "system_type": "REPLY"},
+        "rule": {"id": rid, "name": name, "system_type": key},
         "reason": "rule match",
     }
 
@@ -992,3 +1006,211 @@ async def test_the_chip_counts_and_lists_only_received_mail(db, monkeypatch) -> 
     assert in_sent["facets"].get("approval_mark") == 0
     assert in_sent["search_approval"]["total"] == 0
     assert in_sent["list_approval"]["total"] == 0
+
+
+# ── APR-6 (task 6430): an approval ask that a colleague sent last ────────────
+
+
+#: A colleague: the mail domain of the mailbox (`_account`), not the owner.
+COLLEAGUE = "rohit.menon@t8g1.test"
+
+
+def _colleague_mail(db, box: str, thread: str, body: str, minutes_ago: int) -> str:
+    """One inbound mail of the colleague to the owner. Returns its id."""
+    return _mail(
+        db.admin_engine, org=db.org_b, account_id=box, sender=COLLEAGUE, thread=thread,
+        subject="Release of the payment for invoice 4471", body=body,
+        to=[_address(db.admin_engine, box)], minutes_ago=minutes_ago,
+    )
+
+
+def _colleague_ask(db, box: str) -> tuple[str, str]:
+    """A thread that holds one approval ask of a colleague, with a status of
+    an earlier ask, so it is a conversation. Returns ``(thread, message id)``."""
+    thread = f"apr6-{uuid.uuid4().hex[:8]}"
+    mid = _colleague_mail(
+        db, box, thread, "Meera, please approve the release of Rs 4.2 lakh today.", 60
+    )
+    _status_row(db, box, thread, mid)
+    return thread, mid
+
+
+async def _job(db, box: str, mid: str, rule_match: dict[str, Any]) -> Any:
+    """The job path of one mail: ``read_status_first``, ``ask_status_first``
+    with no block open, ``_resolve_on``, then the projection. Returns the read."""
+    from gateway.routes.email.automation import replyzero
+
+    message = _message(db, mid)
+    async with _session(db) as s:
+        first = await replyzero.read_status_first(s, box, message)
+    assert first is not None and first.conversation
+    async with _as_member(db, db.org_b):
+        status = await replyzero.ask_status_first(first)
+    async with _session(db) as s:
+        resolved = await replyzero._resolve_on(
+            s, box, message, [rule_match], provider=None, first=first, status=status
+        )
+        await replyzero.project_reply_status_from_matches(s, box, message, resolved)
+    return first.seen
+
+
+async def test_a_colleague_ask_stores_the_mark_and_reads_first(db, monkeypatch) -> None:
+    """§26.7 APR-6 item 5. A colleague asks for an approval, and the answer is
+    REPLY with the mark at 0.9. The job path stores NEEDS_REPLY and TRUE. My
+    Day reads that thread before an older one with no mark, and the filter of
+    Email finds its mail. The one request holds the recipients of the ask."""
+    from gateway.routes.email import digest
+
+    _flag(monkeypatch, db.org_b)
+    fake = _fake(monkeypatch, status="REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    older = _waiting(db, box, "Not an ask", datetime.now(UTC) - timedelta(days=2), mark=False)
+    thread, mid = _colleague_ask(db, box)
+    seen = await _job(db, box, mid, rule_match)
+
+    assert seen.ctx.our_side_last is True and seen.ctx.colleague_last is True
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status", "approval"}
+    (fact,) = call["state"]["thread"]
+    assert fact["side"] == "owner_organisation"
+    assert fact["to"] == _address(db.admin_engine, box) and fact["owner_cc_only"] is False
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", True)
+    user = _member(db)
+    async with _as_member(db, db.org_b):
+        threads = await digest.needs_reply_threads(user, box, 15)
+    assert [(t["thread_id"], t["approval_ask"]) for t in threads] == [(thread, True), (older, False)]
+    reads = await _email_reads(db, user, box)
+    assert _threads(reads["list_approval"]) == _threads(reads["search_approval"]) == {thread}
+    assert reads["facets"]["approval_mark"] == 1
+
+
+async def test_flag_off_a_colleague_ask_stores_no_mark(db, monkeypatch) -> None:
+    """§26.7 APR-6 item 1: with the flag off, the job path of a colleague ask
+    stores NEEDS_REPLY with NULL, and it asks the status only, as on main."""
+    fake = _fake(monkeypatch, status="REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    thread, mid = _colleague_ask(db, box)
+    await _job(db, box, mid, _reply_rule(db, box))
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status"}
+    assert [m["to"] for m in call["state"]["thread"]] == [""]
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)
+
+
+@pytest.mark.parametrize("path", ["job", "recompute"])
+async def test_the_owners_reply_removes_the_mark_of_a_colleague_ask(
+    db, monkeypatch, path
+) -> None:
+    """§26.7 APR-6 items 3, 6 and 8. The row holds TRUE, and the owner
+    answers the colleague. The next request asks no mark, and the column is
+    NULL: in the job path, and in ``write_thread_status``, which also forces
+    AWAITING. The same force on the ask of the colleague writes NULL too."""
+    _flag(monkeypatch, db.org_b)
+    _fake(monkeypatch, status="REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    thread, mid = _colleague_ask(db, box)
+    if path == "recompute":
+        # The colleague is last, the answer is REPLY at 0.9, and the write is
+        # forced: no TRUE on an AWAITING row.
+        assert await _recompute(db, box, thread) == ("AWAITING", "Awaiting Reply")
+        row = _row(db, box, thread)
+        assert (row.status, row.approval_ask) == ("AWAITING", None)
+    await _job(db, box, mid, rule_match)
+    assert _row(db, box, thread).approval_ask is True
+
+    reply = _reply(db, box, thread)
+    fake = _fake(monkeypatch, status="REPLY", p=0.9)
+    if path == "job":
+        await _job(db, box, reply, rule_match)
+    else:
+        await _recompute(db, box, thread)
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status"}
+    row = _row(db, box, thread)
+    assert row.status == ("NEEDS_REPLY" if path == "job" else "AWAITING")
+    assert row.approval_ask is None
+
+
+@pytest.mark.parametrize("discard", [False, True])
+async def test_a_draft_does_not_change_the_mark_of_a_colleague_ask(
+    db, monkeypatch, discard
+) -> None:
+    """The owner saves a reply to the colleague, and can discard it. The draft
+    is the newest row of the thread, and it is no message. So the request
+    still reads the ask and its recipients, and TRUE lands. The owner then
+    answers, with a date before the draft, and the mark goes."""
+    _flag(monkeypatch, db.org_b)
+    fake = _fake(monkeypatch, status="REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    thread, mid = _colleague_ask(db, box)
+    async with _as_member(db, db.org_b):
+        draft = await _save_draft(box, thread)
+    if discard:
+        _trash(db, draft)
+    seen = await _job(db, box, mid, rule_match)
+    assert seen.ctx.colleague_last is True
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status", "approval"}
+    assert [m["to"] for m in call["state"]["thread"]] == [_address(db.admin_engine, box)]
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", True)
+
+    _reply(db, box, thread)
+    fake = _fake(monkeypatch, status="AWAITING_REPLY", p=0.9)
+    await _recompute(db, box, thread)
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status"}
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("AWAITING", None)
+
+
+async def test_a_colleague_mail_that_says_approved_removes_the_mark(db, monkeypatch) -> None:
+    """§26.7 APR-6 item 6. A second colleague mail says that the approval
+    happened. Its request asks the mark again, and 0.2 stores FALSE. No
+    reader of Email finds the thread, although it stays NEEDS_REPLY."""
+    _flag(monkeypatch, db.org_b)
+    _fake(monkeypatch, status="REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    thread, mid = _colleague_ask(db, box)
+    await _job(db, box, mid, rule_match)
+    assert _row(db, box, thread).approval_ask is True
+
+    fake = _fake(monkeypatch, status="REPLY", p=0.2)
+    done = _colleague_mail(db, box, thread, "The director approved it, so the bank has it now.", 5)
+    await _job(db, box, done, rule_match)
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status", "approval"}
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", False)
+    reads = await _email_reads(db, _member(db), box)
+    assert reads["facets"]["approval_mark"] == 0 and _threads(reads["list_approval"]) == set()
+
+
+async def test_an_awaiting_colleague_thread_shows_no_mark(db, monkeypatch) -> None:
+    """§26.7 APR-6 item 7. The answer is AWAITING_REPLY with the mark at 0.9.
+    The job path stores AWAITING. The mark is on the row, and each reader
+    needs NEEDS_REPLY too, so My Day and Email show nothing."""
+    from gateway.routes.email import digest
+
+    _flag(monkeypatch, db.org_b)
+    _fake(monkeypatch, status="AWAITING_REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    _reply_rule(db, box, "Awaiting Reply", "AWAITING_REPLY")
+    thread, mid = _colleague_ask(db, box)
+    await _job(db, box, mid, _reply_rule(db, box))
+    row = _row(db, box, thread)
+    assert (row.status, row.reason) == ("AWAITING", "Thread status: AWAITING_REPLY")
+    assert row.approval_ask is True
+    user = _member(db)
+    async with _as_member(db, db.org_b):
+        assert await digest.needs_reply_threads(user, box, 15) == []
+    reads = await _email_reads(db, user, box)
+    assert thread in _threads(reads["list"])
+    assert reads["facets"]["approval_mark"] == 0
+    assert _threads(reads["list_approval"]) == _threads(reads["search_approval"]) == set()

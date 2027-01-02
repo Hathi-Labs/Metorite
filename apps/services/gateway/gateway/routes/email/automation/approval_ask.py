@@ -13,8 +13,12 @@ This module holds the parts that the status path shares:
 - :func:`read_ask` is the read step. It gives an :class:`ApprovalAsk` only
   while the flag lists the org AND ``email.thread_status`` is ``on``. In
   ``off`` and ``shadow`` it gives None, reads nothing, and no mark exists.
-  When the owner's side sent last, it gives :data:`CLEAR`: the request asks
-  no mark, and the writer writes NULL (APR-2 fix round 2).
+  When the OWNER sent last, it gives :data:`CLEAR`: the request asks no mark,
+  and the writer writes NULL (APR-2 fix round 2). When a colleague of the
+  owner sent last, it asks the mark (APR-6, task 6430, §26.2 item 8).
+- :func:`mark_is_asked` is the gate of the mark: the flag and the mode. The
+  read step uses it, and ``replyzero.build_thread_context`` uses it for the
+  recipients of a colleague's newest message.
 - :class:`Verdict` is the decided ``(status, reaches_bar)`` with the mark
   beside it. It equals the plain tuple, so each caller that unpacks two
   values reads it as before.
@@ -56,7 +60,7 @@ NO_MARK: Any = _NoMark()
 
 
 class _Clear:
-    """The read step with the flag on, when the owner's side sent last. The
+    """The read step with the flag on, when the owner sent last. The
     request is the old one and asks no mark. The verdict holds the mark None,
     so the one writer writes NULL and no older TRUE stays on the row."""
 
@@ -64,7 +68,7 @@ class _Clear:
         return "CLEAR"
 
 
-#: The answer of :func:`read_ask` when the owner's side sent last.
+#: The answer of :func:`read_ask` when the owner sent last.
 CLEAR: Any = _Clear()
 
 #: The key of the mark on the determined match of the resolver.
@@ -146,24 +150,34 @@ class Verdict(tuple):
 Ask = ApprovalAsk | _Clear
 
 
-async def read_ask(db: Any, account_id: str, *, our_side_last: bool = False) -> Ask | None:
+def mark_is_asked() -> bool:
+    """True while ``email.thread_status`` is ``on`` and the flag lists the
+    bound org. In ``off`` and ``shadow`` no mark exists (§26.1). It runs no
+    statement."""
+    from gateway import decide_features
+
+    return decide_features.mode_for("email.thread_status") == "on" and approval_ask_on()
+
+
+async def read_ask(
+    db: Any, account_id: str, *, our_side_last: bool = False, colleague_last: bool = False
+) -> Ask | None:
     """The read step of the mark, in the session of the caller.
 
-    Returns None, with no statement, while the flag does not list the bound
-    org or ``email.thread_status`` is not ``on``. With the flag on and
-    ``our_side_last``, it returns :data:`CLEAR`, with no statement: no mark
-    is asked, and the old mark is cleared. Else it reads the owner's
-    display name. A failed read gives an ask with no name, in a savepoint,
-    so the status still asks and the caller's block stays usable.
+    Returns None, with no statement, while :func:`mark_is_asked` is False.
+    When the owner sent last (``our_side_last`` with no ``colleague_last``),
+    it returns :data:`CLEAR`, with no statement: no mark is asked, and the
+    old mark is cleared. A colleague is on our side too, but a colleague can
+    ask the owner for an approval, so that thread asks the mark (APR-6).
+    Else it reads the owner's display name. A failed read gives an ask with
+    no name, in a savepoint, so the status still asks and the caller's block
+    stays usable.
     """
-    from gateway import decide_features
     from gateway.routes.email.core import _log, _savepoint
 
-    if decide_features.mode_for("email.thread_status") != "on":
+    if not mark_is_asked():
         return None
-    if not approval_ask_on():
-        return None
-    if our_side_last:
+    if our_side_last and not colleague_last:
         return CLEAR
     try:
         async with _savepoint(db):
@@ -259,8 +273,8 @@ def write_mark(mark: dict[str, Any]) -> dict[str, Any]:
     flag off it gives ``{}``, so the write is the old one, byte for byte.
     With the flag on it gives *mark*, or the mark None. The writer then
     writes NULL, so no older TRUE stays on a row that a rule match, a
-    fallback or a self-only thread wrote. It reads the flag once, and it
-    reads no row.
+    fallback, a self-only thread or a forced AWAITING wrote. It reads the
+    flag once, and it reads no row.
 
     ⚠️ With the flag off, no write names the column, so a mark that a write
     stored while the flag was on stays on the row. Before the flag goes on

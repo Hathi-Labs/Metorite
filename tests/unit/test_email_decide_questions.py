@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -1791,3 +1792,451 @@ async def test_write_thread_status_takes_the_mark_of_a_verdict(monkeypatch, tena
     await rz.write_thread_status(AsyncMock(), self_only, None)
     assert upsert.await_args.args[3] == "FYI"
     assert upsert.await_args.kwargs.get("approval", "absent") == (None if flag else "absent")
+
+
+# ── APR-6 (task 6430, §26.2 item 8): a colleague sent last ─────────────────
+#
+# These tests start from the STORED ROWS of a thread, so the real
+# ``build_thread_context``, ``read_ask``, ``_status_question`` and parse run.
+# The golden section ``from_rows`` holds what the code of main (b9615bfc78,
+# before APR-6) sent for the same rows. Mutations these catch (R7): a
+# colleague ask that asks no mark, a mark asked when the OWNER sent last,
+# recipients that the flag off, `shadow` or another newest sender carries, a
+# colleague clause in a request of the other party, and two readers that
+# disagree.
+
+FROM_ROWS = json.loads(GOLDEN.read_text(encoding="utf-8"))["from_rows"]
+OWNER_LAST = ("owner_last_sent", "owner_last_second_mailbox", "owner_reply_pending")
+MARK_09 = {"type": "boolean", "probability": 0.9}
+
+
+def _row_db(given: dict[str, Any]) -> AsyncMock:
+    """The thread rows, the extra domains of the organisation, the mailbox and
+    the name of the owner. Each other read of the status path is a fake of
+    :func:`_rows_env`."""
+    from datetime import datetime
+
+    stored = [SimpleNamespace(**{**r, "received_at": datetime.fromisoformat(r["received_at"])})
+              for r in given["rows"]]
+    box = SimpleNamespace(email_address=given["user_email"], provider="microsoft",
+                          credentials_encrypted="x")
+    domains = SimpleNamespace(org_domains=given.get("org_domains"))
+
+    async def execute(statement, params=None):
+        sql = str(statement)
+        if "FROM email_messages" in sql:
+            return MagicMock(fetchall=MagicMock(return_value=stored))
+        if "SELECT org_domains" in sql:
+            return MagicMock(fetchone=MagicMock(return_value=domains))
+        if "SELECT email_address, provider" in sql:
+            return MagicMock(fetchone=MagicMock(return_value=box))
+        assert sql == apr._OWNER_NAME_SQL
+        return MagicMock(scalar=MagicMock(return_value=OWNER_NAME))
+
+    db = AsyncMock()
+    db.execute.side_effect = execute
+    return db
+
+
+def _rows_env(monkeypatch, given: dict[str, Any], *, flag: str, mode: str = "on",
+              status: str = "REPLY") -> _Transport:
+    _modes(monkeypatch, f"email.thread_status={mode}", ORG)
+    _approval_flag(monkeypatch, flag)
+    own = frozenset(given["self_addresses"])
+    for name, value in {
+        "_attachment_summaries": {}, "_thread_is_self_only": False,
+        "_status_corrections_block": "", "resolve_self_addresses": own,
+        "_load_assistant_about": (given["about"], ""),
+        "resolve_self": SimpleNamespace(address=given["user_email"], self_addresses=own),
+    }.items():
+        monkeypatch.setattr(rz, name, AsyncMock(return_value=value))
+    monkeypatch.setattr(eng, "_decide_member", AsyncMock(return_value=None))
+    return _transport(monkeypatch, {
+        "status": {**STATUS_REPLY, "choice": status, "probabilities": {status: 0.9}},
+        "approval": MARK_09})
+
+
+async def _read_rows(given: dict[str, Any]) -> Any:
+    """The read step, as ``read_job_status`` and ``_mark_thread_replied`` run it."""
+    pending = given["pending_reply"]
+    return await rz.read_thread_status(
+        _row_db(given), ACC, "t1", trigger="inbound", about=given["about"],
+        acc_email=given["user_email"], self_addresses=frozenset(given["self_addresses"]),
+        pending_reply=tuple(pending) if pending else None)
+
+
+async def _ask_rows(monkeypatch, given: dict[str, Any], *, flag: str) -> tuple[Any, Any, dict]:
+    fake = _rows_env(monkeypatch, given, flag=flag)
+    read = await _read_rows(given)
+    verdict = await rz.ask_thread_status(read)
+    (payload,) = fake.payloads
+    return read, verdict, {k: payload[k] for k in ("state", "questions")}
+
+
+def _bytes(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("case", sorted(FROM_ROWS))
+async def test_flag_off_each_thread_sends_the_request_of_main(monkeypatch, tenant, case) -> None:
+    """§26.7 APR-6 item 1, for a colleague and for each other newest sender."""
+    gold = FROM_ROWS[case]
+    read, verdict, sent = await _ask_rows(monkeypatch, gold["input"], flag="")
+    assert _bytes(sent) == _bytes(gold["off"])
+    assert read.approval is None and type(verdict) is tuple
+
+
+@pytest.mark.parametrize("case", OWNER_LAST)
+async def test_flag_on_and_the_owner_last_asks_no_mark(monkeypatch, tenant, case) -> None:
+    """§26.7 APR-6 item 3: the Sent folder, a second mailbox of the owner,
+    and a reply that waits for its sync. Each has a colleague ask before it."""
+    gold = FROM_ROWS[case]
+    read, verdict, sent = await _ask_rows(monkeypatch, gold["input"], flag=ORG)
+    assert _bytes(sent) == _bytes(gold["off"])
+    assert read.ctx.our_side_last is True and read.ctx.colleague_last is False
+    assert read.approval is apr.CLEAR and verdict.approval is None
+
+
+async def test_flag_on_and_the_other_party_last_keeps_the_request_of_apr2(
+    monkeypatch, tenant,
+) -> None:
+    """§26.7 APR-6 item 4: with a colleague mail in the middle, the request
+    holds the APR-2 bytes. No colleague recipient and no colleague clause."""
+    gold = FROM_ROWS["other_party_last"]
+    read, verdict, sent = await _ask_rows(monkeypatch, gold["input"], flag=ORG)
+    assert _bytes(sent) == _bytes(gold["on"])
+    assert read.ctx.colleague_last is False and verdict.approval is True
+
+
+async def test_flag_on_and_a_colleague_last_asks_the_mark(monkeypatch, tenant) -> None:
+    """§26.7 APR-6 item 2: one request, both questions, the recipients of
+    the newest message only, and the colleague clauses."""
+    gold = FROM_ROWS["colleague_last"]
+    read, verdict, sent = await _ask_rows(monkeypatch, gold["input"], flag=ORG)
+    assert read.ctx.our_side_last is True and read.ctx.colleague_last is True
+    assert set(sent["questions"]) == {"status", "approval"}
+    assert verdict == ("REPLY", True) and verdict.approval is True
+    assert sent["state"]["mailbox_owner"]["name"] == OWNER_NAME
+    assert sent["state"]["last_message_side"] == "owner_organisation"
+    # Our side sent last, so FYI stays out of the options, as on main.
+    assert sent["questions"]["status"]["criteria"] == (
+        gold["off"]["questions"]["status"]["criteria"])
+    facts = [(m["side"], m["to"], m["cc"], m["owner_cc_only"]) for m in sent["state"]["thread"]]
+    assert facts == [
+        ("other_party", "rohit@example.in", "owner@example.in", True),
+        ("owner_organisation", "", "", False),
+        ("owner", "", "", False),
+        ("owner_organisation", "Meera Iyer <owner@example.in>", "accounts@example.in", False)]
+    # Only the recipients of the newest message differ from main.
+    *older, newest = sent["state"]["thread"]
+    blank = [*older, {**newest, "to": "", "cc": "", "owner_cc_only": False}]
+    assert _bytes(blank) == _bytes(gold["off"]["state"]["thread"])
+    status = sent["questions"]["status"]["instructions"]
+    assert status == "\n".join((gold["off"]["questions"]["status"]["instructions"],
+                                rz._APPROVAL_STATUS_CLAUSE, rz._COLLEAGUE_STATUS_CLAUSE))
+    mark = sent["questions"]["approval"]["instructions"]
+    assert "- Weigh the newest message that the owner did not send." in mark
+    assert "- An ask to another person, with the owner on Cc, is not an ask to the owner." in mark
+    assert "is not from the owner's side" not in mark
+
+
+def _long_thread(*, body: int, to: int, cc: int) -> dict[str, Any]:
+    """A customer's question, then nine replies of a colleague. The owner is
+    the last person on Cc, behind *cc* - 1 colleagues."""
+    def people(n: int) -> list[dict[str, str]]:
+        return [{"name": f"Colleague Name {i:02d}", "email": f"colleague.name{i:02d}@example.in"}
+                for i in range(n)]
+
+    given = json.loads(json.dumps(FROM_ROWS["colleague_last"]["input"]))
+    row = given["rows"][-1]
+    given["rows"] = [{
+        **row, "id": f"m{i}", "to_addresses": people(to),
+        "cc_addresses": [*people(cc - 1), {"name": "Meera Iyer", "email": "owner@example.in"}],
+        "from_address": row["from_address"] if i else {
+            "name": "Asha Verma", "email": "asha@customer.example"},
+        "received_at": f"2026-12-28T{8 + i:02d}:00:00+00:00",
+        "body_text": f"Message {i}. ".ljust(body, "x"),
+    } for i in range(10)]
+    return given
+
+
+@pytest.mark.parametrize(("body", "to", "cc", "main"), [
+    (300, 1, 15, 10), (300, 1, 25, 10), (300, 25, 25, 10), (480, 1, 25, 10),
+    (560, 1, 3, 10), (600, 1, 25, 9), (1000, 25, 25, 6), (1500, 25, 25, 4),
+])
+async def test_a_long_cc_list_costs_no_older_message(
+    monkeypatch, tenant, body, to, cc, main,
+) -> None:
+    """§26.7 APR-6 item 12. Only the newest message holds the recipients, and
+    they do not count in the fixed budget of the thread. So the request keeps
+    exactly the messages of main, with the customer's question where main
+    keeps it. In the rows of 480 and 560, main is almost at the budget. With the flag off, the request IS the one of main."""
+    given = _long_thread(body=body, to=to, cc=cc)
+    _read, _verdict, off = await _ask_rows(monkeypatch, given, flag="")
+    read, _verdict, on = await _ask_rows(monkeypatch, given, flag=ORG)
+    before, thread = off["state"]["thread"], on["state"]["thread"]
+    assert (len(before), len(thread)) == (main, main)
+    held = [m["side"] for m in before].count("other_party")
+    assert [m["side"] for m in thread].count("other_party") == held == (main == 10)
+    assert on["state"]["earlier_messages_omitted"] == 10 - main
+
+    *older, newest = thread
+    assert older == before[:-1]
+    assert not [m for m in older if m["side"] == "owner_organisation"
+                and (m["to"] or m["cc"] or m["owner_cc_only"])]
+    # Each list has the clip of every other message. The flag reads the full lists.
+    assert newest["to"].startswith("Colleague Name 00 <") and len(newest["to"]) <= 1000
+    assert newest["cc"].startswith("Colleague Name 00 <") and len(newest["cc"]) <= 1000
+    assert newest["owner_cc_only"] is True
+
+    # The eval builder makes the same thread from the full lists.
+    build = _eval_module(monkeypatch, "build_bodies")
+    full = [{**m, "to": rz._fmt_addr_list(r["to_addresses"]),
+             "cc": rz._fmt_addr_list(r["cc_addresses"]), "owner_cc_only": True}
+            for m, r in zip(read.ctx.messages, given["rows"], strict=True)]
+    case = {"id": "long", "thread": full,
+            "email": {"self": given["user_email"], "name": OWNER_NAME, "about": given["about"]}}
+    assert _bytes(build.thread_status_body(case, approval=True)["state"]) == _bytes(on["state"])
+
+
+@pytest.mark.parametrize("body", [None, "", "I will check it today."])
+async def test_the_owners_sent_reply_never_reads_as_a_colleague(
+    monkeypatch, tenant, body,
+) -> None:
+    """§26.7 APR-6 item 3, the real ``_mark_thread_replied``. The owner just
+    sent a reply, and it is not in the store. A mail with only HTML or only
+    a file has no text, so no pending reply exists. The colleague's ask is
+    then the newest stored mail, and the request must still be the one of
+    main: no mark, no recipient. The write holds the mark NULL."""
+    given = FROM_ROWS["colleague_last"]["input"]
+    fake = _rows_env(monkeypatch, given, flag=ORG)
+
+    @asynccontextmanager
+    async def session():
+        yield _row_db(given)
+
+    upsert = AsyncMock(return_value=True)
+    for name, value in {"_tenant_session": session, "_upsert_thread_status": upsert,
+                        "status_stamp": AsyncMock(return_value=None)}.items():
+        monkeypatch.setattr(rz, name, value)
+    contexts: list[Any] = []
+    real = rz.build_thread_context
+
+    async def build(*a, **kw):
+        contexts.append(await real(*a, **kw))
+        return contexts[-1]
+
+    monkeypatch.setattr(rz, "build_thread_context", build)
+    await rz._mark_thread_replied(ACC, "t1", body, "Re: x", labels=False)
+    (payload,) = fake.payloads
+    assert contexts[0].colleague_last is False
+    assert set(payload["questions"]) == {"status"}
+    if not body:
+        assert _bytes({k: payload[k] for k in ("state", "questions")}) == _bytes(
+            FROM_ROWS["colleague_last"]["off"])
+    assert upsert.await_args.args[3] == "AWAITING"
+    assert upsert.await_args.kwargs["approval"] is None
+
+
+@pytest.mark.parametrize("domains", [["Partner-Group.example"], None])
+async def test_a_colleague_on_an_extra_domain_asks_the_mark(monkeypatch, tenant, domains) -> None:
+    """A colleague can write from another domain of the organisation
+    (``email_assistant_settings.org_domains``, read by the real
+    ``resolve_org_domains``). The control is the same mail with no such
+    domain: its sender is the other party."""
+    given = json.loads(json.dumps(FROM_ROWS["colleague_last"]["input"]))
+    given["org_domains"] = domains
+    given["rows"][-1]["from_address"]["email"] = "rohit@partner-group.example"
+    read, verdict, sent = await _ask_rows(monkeypatch, given, flag=ORG)
+    newest = sent["state"]["thread"][-1]
+    assert set(sent["questions"]) == {"status", "approval"} and verdict.approval is True
+    assert newest["cc"] == "accounts@example.in"
+    assert read.ctx.colleague_last is bool(domains)
+    assert newest["side"] == ("owner_organisation" if domains else "other_party")
+    clause = rz._COLLEAGUE_STATUS_CLAUSE in sent["questions"]["status"]["instructions"]
+    assert clause is bool(domains)
+
+
+@pytest.mark.parametrize(("mode", "flag"), [("shadow", ORG), ("on", ""), ("on", ACC)])
+async def test_colleague_recipients_need_the_flag_and_mode_on(
+    monkeypatch, tenant, mode, flag,
+) -> None:
+    """The recipients of a colleague reach no state in `shadow`, and none
+    while the flag does not list the org."""
+    gold = FROM_ROWS["colleague_last"]
+    _rows_env(monkeypatch, gold["input"], flag=flag, mode=mode)
+    read = await _read_rows(gold["input"])
+    assert _bytes(read.ctx.messages) == _bytes(gold["off"]["state"]["thread"])
+    assert read.approval is None
+
+
+@pytest.mark.parametrize("flag", [ORG, ""])
+@pytest.mark.parametrize("case", sorted(set(FROM_ROWS) - {"owner_reply_pending"}))
+async def test_the_two_readers_send_the_same_request(monkeypatch, tenant, case, flag) -> None:
+    """§26.7 APR-6 item 9. ``_determine_status_of`` takes no pending reply."""
+    given = FROM_ROWS[case]["input"]
+    _read, verdict, sent = await _ask_rows(monkeypatch, given, flag=flag)
+    fake = _rows_env(monkeypatch, given, flag=flag)
+    other = await rz._determine_status_of(
+        _row_db(given), ACC, SimpleNamespace(thread_id="t1", id="m9"))
+    (payload,) = fake.payloads
+    assert _bytes({k: payload[k] for k in ("state", "questions")}) == _bytes(sent)
+    assert other == verdict
+    assert getattr(other, "approval", "none") == getattr(verdict, "approval", "none")
+
+
+@pytest.mark.parametrize("flag", [ORG, ""])
+async def test_a_colleague_ask_is_still_forced_to_awaiting_with_no_mark(
+    monkeypatch, tenant, flag,
+) -> None:
+    """§26.7 APR-6 item 8 and §26.3 item 6. The answer is REPLY with the mark
+    at 0.9. ``write_thread_status`` forces AWAITING, so the mark is NULL.
+    With the flag off, the write holds the arguments of main. DONE is not
+    forced, so its mark goes to the writer."""
+    given = FROM_ROWS["colleague_last"]["input"]
+    read, verdict, _sent = await _ask_rows(monkeypatch, given, flag=flag)
+    upsert = AsyncMock(return_value=True)
+    monkeypatch.setattr(rz, "_upsert_thread_status", upsert)
+    assert await rz.write_thread_status(AsyncMock(), read, verdict) == (
+        "AWAITING", "Awaiting Reply")
+    args, kwargs = upsert.await_args
+    assert args[3] == "AWAITING"
+    assert args[6].endswith("— REPLY → Awaiting (we sent last)")
+    main = {"preserve_done": True, "guard": True, "seen_at": read.seen_at}
+    assert kwargs == (main | {"approval": None} if flag else main)
+    if flag:
+        assert verdict.approval is True
+        await rz.write_thread_status(AsyncMock(), read, apr.Verdict("DONE", True, False))
+        assert upsert.await_args.args[3] == "DONE"
+        assert upsert.await_args.kwargs["approval"] is False
+
+
+def test_the_colleague_request_names_no_option_key_and_passes_the_validator() -> None:
+    """The colleague form of
+    ``test_the_approval_question_names_no_option_key_and_passes_the_validator``."""
+    state, questions = rz._status_question(
+        [{**THREAD[1], "side": "owner_organisation", "body": "b" * 1_500}] * 50,
+        SECRET_OWNER, "a" * 5_000, user_sent_last=True, approval=apr.ApprovalAsk("N" * 1_000))
+    assert _refusal(state, questions) is None
+    assert rz._COLLEAGUE_STATUS_CLAUSE in questions["status"].instructions
+    for question in questions.values():
+        for key in KEYS:
+            assert key not in question.instructions, (key, question.instructions)
+
+
+# ── APR-6: the eval of the mark (evals/decide_vendor_compare) ──────────────
+
+EVALS = ROOT / "evals" / "decide_vendor_compare"
+
+
+def _eval_module(monkeypatch, name: str) -> Any:
+    """Load an eval script by its path. ``build_bodies`` puts folders on
+    ``sys.path``, so the test gives the old list back."""
+    import importlib.util
+    import sys
+
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    spec = importlib.util.spec_from_file_location(f"apr6_{name}", EVALS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _eval_cases() -> dict[str, dict[str, Any]]:
+    cases = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))["cases"]
+    return {c["id"]: c for c in cases if c["feature"] == "email.thread_status"}
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_the_eval_bodies_are_the_requests_of_the_code(monkeypatch, approval) -> None:
+    """§26.7 APR-6 items 4 and 10: each committed line is what the real
+    builder makes now. With the flag off, a colleague message holds no
+    recipient, as in production."""
+    build = _eval_module(monkeypatch, "build_bodies")
+    name = "bodies_approval.jsonl" if approval else "bodies.jsonl"
+    rows = {r["case_id"]: r["body"] for r in map(
+        json.loads, (EVALS / name).read_text(encoding="utf-8").splitlines())}
+    for cid, case in _eval_cases().items():
+        assert _bytes(build.thread_status_body(case, approval=approval)) == _bytes(rows[cid]), cid
+        newest = case["thread"][-1]["side"]
+        asks = approval and newest != "owner"
+        assert ("approval" in rows[cid]["questions"]) is asks, cid
+        if not (asks and newest == "owner_organisation"):
+            assert not [m for m in rows[cid]["state"]["thread"]
+                        if m["side"] == "owner_organisation"
+                        and (m["to"] or m["cc"] or m["owner_cc_only"])], cid
+    # The long thread keeps the customer's question, with 25 people on Cc.
+    long = rows["ap23"]["state"]
+    assert len(long["thread"]) == 10 and long["earlier_messages_omitted"] == 0
+    assert long["thread"][0]["side"] == "other_party"
+
+
+def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -> None:
+    """§26.7 APR-6 item 10. A perfect answer to each case gives the counts.
+    One wrong mark shows by its case id, and the 12 cases of APR-2 stay 12."""
+    score = _eval_module(monkeypatch, "score")
+    cases = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))["cases"]
+    colleague = [c for c in cases if str(c.get("apr_kind", "")).startswith("internal")
+                 and c["feature"] == "email.thread_status"]
+    assert sorted(c["labels"]["approval"] for c in colleague) == [False] * 7 + [True] * 4
+
+    def answers(wrong: str = "", *, off: bool = False, status: dict | None = None) -> dict:
+        """A perfect run. *wrong* gets the wrong mark, and *status* names
+        another status for some cases. With *off*, no answer holds a mark."""
+        out = {}
+        for cid, case in _eval_cases().items():
+            label = case["labels"]
+            choice = (status or {}).get(cid, label["status"])
+            got = {"status": {"choice": choice, "probabilities": {choice: 0.9}}}
+            if not off and case["thread"][-1]["side"] != "owner":
+                mark = label.get("approval", False) is not (cid == wrong)
+                got["approval"] = {"type": "boolean", "probability": 0.9 if mark else 0.1}
+            out[cid] = {"case_id": cid, "status": 200, "response": {"answers": got}}
+        return out
+
+    off = answers(off=True)
+    text = score.approval_report(cases, off, answers())
+    assert "mark right on the new cases   12/12" in text
+    assert "colleague asks: mark right   4/4" in text
+    assert "colleague mail with no ask: mark right   7/7" in text
+    assert "status right with the flag off 12/12, on 12/12" in text
+    assert "APR-6 pass bar (§26.7 APR-6 item 11): MET" in text
+
+    def not_met(run: dict, *lines: str, before: dict = off) -> None:
+        got = score.approval_report(cases, before, run)
+        assert "APR-6 pass bar (§26.7 APR-6 item 11): NOT MET" in got
+        for line in lines:
+            assert line in got
+
+    # Each part of the bar can fail on its own. A false mark on a labelled
+    # case, and on th09, which has no approval label.
+    not_met(answers("ap15"), "mark right on the new cases   12/12",
+            "colleague mail with no ask: mark right   6/7   a false mark: ap15",
+            "    a mark on a case with no ask: ap15")
+    not_met(answers("th09"), "    a mark on a case with no ask: th09",
+            "a mark on an old status case (no approval label): th09")
+    not_met(answers("ap13"), "    an ask with no REPLY or no mark: ap13")
+    # Plain colleague mail that the flag moves from AWAITING_REPLY to DONE.
+    not_met(answers(status={"ap21": "DONE"}),
+            "    right with the flag off, wrong with it on: ap21",
+            "    another status with the flag on: ap21 AWAITING_REPLY->DONE")
+    # An old case with the other party last.
+    not_met(answers(status={"th01": "DONE"}), "(item 9 needs on >= off: NO)")
+    # A colleague-last answer with no mark is unreadable, as in the product.
+    broken = answers()
+    del broken["ap15"]["response"]["answers"]["approval"]
+    not_met(broken, "error ap15: unreadable", "    no readable answer: ap15")
+    not_met(answers(), "    no readable answer: th01, ", before={})
+    # A false mark on a case that the other party sent last fails it too.
+    not_met(answers("ap11"), "    a mark on a case with no ask: ap11")
+    not_met(answers("th01"), "    a mark on a case with no ask: th01")
+    # A missing or refused old case fails it, in either run or in both. The
+    # count of the old cases alone reads 14/14 against 14/14, or 15/15.
+    fewer_off, fewer_on = answers(off=True), answers()
+    del fewer_off["th01"], fewer_on["th01"]
+    not_met(answers(), "    no readable answer: th01", before=fewer_off)
+    not_met(fewer_on, "    no readable answer: th01")
+    not_met(fewer_on, "    no readable answer: th01", before=fewer_off)
+    refused = answers()
+    refused["th01"] = {"case_id": "th01", "status": 502, "response": {"detail": "x"}}
+    not_met(refused, "    no readable answer: th01")

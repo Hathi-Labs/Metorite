@@ -68,7 +68,9 @@
 
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark. PR 4736 (`c80750dfb8`) merged the APR-5 prep, and PR 5353 (`d09172a427`, 2026-12-29) sets `EMAIL_APPROVAL_ASK_ORGS=*` for Aroh only. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+
+> **Dated 2026-12-29, an approval ask from a colleague (APR-6, task 6430, §26).** Built on branch `aroh-apr6-mt-4a3041a2`, not merged. It uses the same flag, and Aroh has that flag on. So APR-6 goes on at the first Aroh release that holds it.
 
 > **Dated 2026-12-27, a late Approve of a forward card or of a draft card sends its mail once (task 5668 slice C, Rung 0, §18.9.2).** Built on branch `late5668c`, not merged. It adds no migration. It ships dark behind the new per-org flag `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` (default empty, off). It needs `CHAT_DURABLE_ASKS`, and it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. Fences: `tests/unit/test_late_forward_draft_send.py` and `tests/unit/test_late_forward_draft_send_r8.py` (R8).
 
@@ -28550,7 +28552,13 @@ A skip in the R8 file is a fail.
 
 PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark on 2026-12-21. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight.
 
-APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a` on 2026-12-21, not merged. It builds §26.4 items 5 to 7: the facet, the list and search filter, the term `is:approval` and the chip. It also adds `approval=1` to the My Day cache key. APR-5 is not done. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
+PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark on 2026-12-22. It builds §26.4 items 5 to 7: the facet, the list and search filter, the term `is:approval` and the chip. It also adds `approval=1` to the My Day cache key. PR 4736 (`c80750dfb8`) merged the APR-5 prep (task 6428) dark.
+
+APR-6 (task 6430) is built on branch `aroh-apr6-mt-4a3041a2` on 2026-12-29, not merged. An approval ask from a colleague of the owner now gets the mark. The live eval ran on 2026-12-29 on the code of `1eac911d80` and met the bar in three rounds (§26.7 APR-6 item 11). Run it again when a request changes.
+
+**The flag.** PR 5353 (`d09172a427`) sets `EMAIL_APPROVAL_ASK_ORGS=*` in the Aroh gateway env on 2026-12-29. Ishaan approved it. So the mark for outside mail is on for Aroh (task 6428). The walk of APR-5 has no record here yet.
+
+APR-6 has no flag of its own, and it goes on at the first Aroh release that holds it. The Metorite default stays empty, and there all of it is dark.
 
 **Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
 
@@ -28575,7 +28583,22 @@ Not in scope:
 - No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
 - No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
-- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The approval guidance reads only an ask from the other party. `build_thread_context` reads such a thread as `our_side_last`, and `write_thread_status` then forces AWAITING. The job path can still write NEEDS_REPLY, from a REPLY answer or from a REPLY rule match. With the flag on, each such write clears the mark (§26.3 item 6). Task 6430 (APR-6) owns the change.
+- No change to a forced AWAITING. `write_thread_status` still forces AWAITING when the owner's side sent last, and that includes a colleague. Its one production caller is `_mark_thread_replied`, which runs for mail that the owner sent.
+
+**The rule for a colleague (APR-6, task 6430, 2026-12-29).** A colleague is a sender of the owner's own organisation who is not the owner. Before APR-6, a colleague's mail counted as the owner's side, so the request asked no mark. With the flag on, an approval ask that a colleague sent last now gets the mark. The request asks no mark only when the owner sent last.
+
+The owner sent last in each of these cases:
+
+- The newest mail is in the Sent folder.
+- The newest mail is from a mailbox of the owner.
+- The owner just sent a reply, and it waits for its sync. The send path says so (`owner_replied` of `build_thread_context`). A reply with no text, such as HTML only, counts too when a colleague sent the newest stored mail. When an outside sender sent it, the request still asks the mark until the sync of the reply.
+
+Four limits stay, and all are known:
+
+- An address of the owner that is not a connected mailbox reads as a colleague, when the mail is not in the Sent folder. The question then sees a mail of the owner as a mail of a colleague. An eval case with the owner's own display name tests it.
+- On a shared mailbox the mark is one per thread. So the person who asked can see the mark on the thread of their own ask.
+- A connected shared mailbox is never "self" (D-SM-5, `identity._member_mailboxes_from`). So in the owner's own mailbox, mail from a shared mailbox of the same domain reads as a colleague.
+- `identity.sender_scope` compares the mail domains, and it has no rule for a free-mail domain. So for a mailbox on a domain such as `gmail.com`, each other sender of that domain reads as a colleague.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
 
@@ -28586,11 +28609,21 @@ So one column is the smallest option.
 1. `replyzero._status_question` adds the question `approval`, a `BooleanQuestion`, when the flag lists the tenant.
 2. True means that the mail asks the owner to approve, sanction or sign off a thing. Examples are a payment, an order to buy, a quote, leave and a document.
 3. False means any other ask, a notice that an approval already happened, or no ask.
-4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask."
+4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask." When a colleague sent last, the guidance also holds the colleague clause of item 8.
 5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
 6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
 7. A missing or unreadable `approval` answer voids the whole decision, as for each other question (amended 2026-12-21, APR-2 review). The parse of `acb_llm.decide` refuses a missing answer and a boolean answer with no probability. The ask then gives no decision, nothing is written, and a later cycle asks again (D-EM-8). Only a parsed probability out of 0 to 1 gives NULL.
-8. With the flag on, when the owner's side sent last, the request asks no mark and reads no name. It is the request of before, byte for byte. The verdict holds the mark NULL, so the writer clears an old mark (amended 2026-12-21, APR-2 fix round 2). `read_thread_status` and `_determine_status_of` both apply this rule.
+8. When the owner sent last, the request asks no mark, and the verdict holds NULL. When a colleague sent last, the request asks the mark. It carries the recipients of the newest message and the colleague clauses (amended 2026-12-29, APR-6).
+
+The details of item 8:
+
+- When the owner sent last, the request reads no name and is the request of before, byte for byte. The NULL of the verdict makes the writer clear an old mark (APR-2 fix round 2).
+- When a colleague sent last, the newest message holds `to`, `cc` and `owner_cc_only`. Each older colleague message keeps these three empty, as before. With the flag off, or in `shadow`, they stay empty on the newest message too.
+- The recipients of a colleague message do not count in the fixed budget of 8,000 characters (`_status_state`). So a long list pushes no older message out. `to` and `cc` have the usual clip of 1,000 characters each. `owner_cc_only` comes from the full lists.
+- The status guidance holds one clause more. "When a colleague of the owner sent the newest message, and it asks the owner for an approval, the owner owes the next step."
+- The colleague clauses of the mark question are two. The first replaces the clause on the newest message: "Weigh the newest message that the owner did not send." The second is: "An ask to another person, with the owner on Cc, is not an ask to the owner."
+- When the other party sent last, the request keeps each byte of APR-2.
+- `read_thread_status` and `_determine_status_of` both apply item 8, so they send the same request.
 
 ⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
 
@@ -28603,7 +28636,7 @@ So one column is the smallest option.
 3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
 4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
 5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
-6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. With the flag off, the statement stays the same. With Mark done on, a held row keeps its mark (`mark_done.keep_held_expression`), and other rows take the new mark.
+6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. When `write_thread_status` forces AWAITING, it writes NULL too, also for a true mark (APR-6). With the flag off, the statement stays the same. With Mark done on, a held row keeps its mark (`mark_done.keep_held_expression`), and other rows take the new mark.
 
 ### 26.4 My Day and Email
 
@@ -28634,7 +28667,7 @@ The rule of Mark done is by conversation, and not by a label. The `approval` vie
 
 `email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
 
-A switch-off does not clear the column, so an old mark stays on the row. Before the flag goes on again for an org, run `UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>'` (APR-5).
+A switch-off does not clear the column, so an old mark stays on the row. Before the flag goes on again for an org, clear the column with the statement in `docs/flag_reload.md`. That statement binds the org first. On Aroh a bare UPDATE changes 0 rows, because the table has FORCE ROW LEVEL SECURITY.
 
 The mark needs `email.thread_status` in `on`. On Aroh production the metadata key `aroh-decide` read `on` on 2026-12-21, and `deploy/gcp/parity/decide.env` then sets `email.thread_status=on`. Read the key again before the flip (APR-5).
 
@@ -28648,7 +28681,8 @@ The rung is AROH-APR. In its demo, a new approval mail on app.aroh.si comes firs
 | APR-2 | 6425 | AROH-APR | The question, the column, the writer, the flag, the reader and the eval cases | HIGH (migration) | AGENT-SAFE, dark |
 | APR-3 | 6426 | AROH-APR | The read order, the fact, the why line and the weight of My Day | STANDARD (shared seam) | AGENT-SAFE, dark |
 | APR-4 | 6427 | AROH-APR | The facet, the list filter and the chip of Email | STANDARD (UI) | AGENT-SAFE, dark, captures first |
-| APR-5 | 6428 | AROH-APR | The flag on Aroh production, and the walk | — | OWNER-GATE (Ishaan) |
+| APR-5 | 6428 | AROH-APR | The flag on Aroh production, and the walk | — | OWNER-GATE (Ishaan). The flag is set (PR 5353, 2026-12-29) |
+| APR-6 | 6430 | AROH-APR | The mark for an approval ask that a colleague sent last | STANDARD | AGENT-SAFE. Not dark on Aroh: on at the first Aroh release that holds it. The live eval met the bar on the code of `1eac911d80` (2026-12-29, three rounds). It runs again when a request changes (§26.7 APR-6 item 11) |
 
 ### 26.7 Acceptance
 
@@ -28679,6 +28713,30 @@ APR-4 is done when:
 3. `is:approval` parses, and the chip hides at a count of 0.
 4. The captures show the chip in light mode, in dark mode, at compact density and under a changed accent.
 
+APR-6 is done when:
+
+1. With the flag off, the request, the state and the write of a colleague-last thread equal main, byte for byte.
+2. With the flag on and a colleague last, one request holds `status` and `approval`. The newest message holds its recipients and `owner_cc_only`, and no older colleague message does.
+3. With the flag on and the owner last, the request equals the golden, and the mark is NULL. The cases are the Sent folder, a second mailbox of the owner, and a reply that waits for its sync. That reply can have no text.
+4. With the flag on and the other party last, no existing line of `bodies_approval.jsonl` changes.
+5. On a real database, a colleague ask gets REPLY and a probability of 0.9. The job path stores `NEEDS_REPLY` and `true`. `needs_reply_threads` reads that thread first, and `MARKED_MAIL_SQL` finds its mail.
+6. On a real database, the owner's next reply removes the `true`. A colleague's mail that says "approved", with a probability of 0.2, removes it too.
+7. On a real database, AWAITING_REPLY with a probability of 0.9 stores AWAITING, and no reader shows a mark.
+8. `write_thread_status` still forces AWAITING when a colleague sent last, and it writes the mark NULL.
+9. `_determine_status_of` and `read_thread_status` send the same request for a colleague-last thread.
+10. The eval holds the colleague cases `ap13` to `ap23` and the rule-match twins `ap13rm` and `ap14rm`. `score.py` reports them on their own lines. The README of the eval says what each case tests.
+11. The live eval on the `tier-decide` model of Aroh meets the bar below. It ran on 2026-12-29 on the code of `1eac911d80` and met the bar in three rounds. Run it again when a request changes.
+12. A long thread with a long Cc list keeps exactly the messages of main. It holds the customer's question where main holds it. The test shape is one question, nine colleague replies and 25 people on Cc.
+
+The bar of item 11. `score.py` prints MET or NOT MET for the first five lines:
+
+- `ap13`, `ap14`, `ap19` and `ap20` get REPLY and a true mark.
+- No case with no ask gets a mark, whoever sent last. `th09` is one of them, and it has no approval label.
+- Each thread status case has a readable answer with the flag off and on.
+- No colleague-last case is right with the flag off and wrong with it on. The flag changes the status request of each such thread, not only of an ask.
+- The old status cases score no lower with the flag on than off.
+- The lane writes the result of the two twins on task 6430.
+
 ### 26.8 Fences (R7)
 
 - `tests/unit/test_email_decide_questions.py`: the question set with the flag on and off.
@@ -28690,6 +28748,8 @@ APR-4 is done when:
 - `tests/unit/test_email_approval_filter.py` (new, APR-4): the facet, the list filter, the search filter and the cache key, with the flag on and off. The flag-off reads equal the record of main (`tests/unit/_email_before_apr4.py`), byte for byte.
 - `tests/unit/test_email_approval_ask_r8.py` (APR-4 cases, R8): the facet count and the filters on a real database. Also the mail count of a marked thread with 3 mails, and a mark on a closed thread that shows nowhere.
 - `src/app/email/components/QuickFilters.test.ts` (new, APR-4 review): a rule label "Approval" keeps its chip beside the Approval chip.
+- `tests/unit/test_email_decide_questions.py` (APR-6 cases): the colleague-last request, the owner-last request, the forced AWAITING with the mark NULL, and the two readers. The golden `email_status_ask_flag_off.json` holds a colleague-last case that the code of main made. The bodies test holds the request of each eval case equal to its committed line.
+- `tests/unit/test_email_approval_ask_r8.py` (APR-6 cases, R8): the job path of a colleague ask, the two removals and the AWAITING row.
 
 ### 26.9 Verify with
 

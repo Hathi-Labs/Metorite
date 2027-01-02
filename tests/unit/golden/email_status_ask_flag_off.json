@@ -206,5 +206,952 @@
     }
    }
   }
+ },
+ "_about_from_rows": "Whole threads from their stored rows, made with the code of main b9615bfc78 before APR-6 (task 6430). `off` is the request with the flag off. `on` is the request of APR-2 with the flag on, kept only where it differs.",
+ "from_rows": {
+  "colleague_last": {
+   "input": {
+    "rows": [
+     {
+      "id": "m1",
+      "from_address": {
+       "name": "Kavya Rao",
+       "email": "kavya@sunrise-steel.example"
+      },
+      "to_addresses": [
+       {
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "body_text": "Dear Rohit, the revised quote is attached. The rate holds until Friday.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T10:00:00+05:30"
+     },
+     {
+      "id": "m2",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Suresh Pillai",
+        "email": "suresh@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Suresh, please check the rate against the last order.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T11:00:00+05:30"
+     },
+     {
+      "id": "m3",
+      "from_address": {
+       "name": "Meera Iyer",
+       "email": "owner@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Rohit Menon",
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Rohit, send me the final number when it is ready.",
+      "snippet": "",
+      "folder": "sent",
+      "received_at": "2026-12-20T12:00:00+05:30"
+     },
+     {
+      "id": "m4",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Meera Iyer",
+        "email": "owner@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "accounts@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T13:00:00+05:30"
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "self_addresses": [
+     "owner@example.in"
+    ],
+    "pending_reply": null
+   },
+   "off": {
+    "state": {
+     "thread": [
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "rohit@example.in",
+       "cc": "owner@example.in",
+       "owner_cc_only": true,
+       "date": "2026-12-20T10:00:00+05:30",
+       "subject": "Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Rohit, the revised quote is attached. The rate holds until Friday."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T11:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Suresh, please check the rate against the last order."
+      },
+      {
+       "side": "owner",
+       "from": "Meera Iyer",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T12:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Rohit, send me the final number when it is ready."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T13:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today."
+      }
+     ],
+     "earlier_messages_omitted": 0,
+     "last_message_side": "owner_organisation",
+     "mailbox_owner": {
+      "address": "owner@example.in",
+      "about": "Head of procurement at a steel trader."
+     }
+    },
+    "questions": {
+     "status": {
+      "type": "choice",
+      "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+      "criteria": {
+       "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+       "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+       "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable."
+      }
+     }
+    }
+   }
+  },
+  "owner_last_sent": {
+   "input": {
+    "rows": [
+     {
+      "id": "m1",
+      "from_address": {
+       "name": "Kavya Rao",
+       "email": "kavya@sunrise-steel.example"
+      },
+      "to_addresses": [
+       {
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "body_text": "Dear Rohit, the revised quote is attached. The rate holds until Friday.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T10:00:00+05:30"
+     },
+     {
+      "id": "m2",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Suresh Pillai",
+        "email": "suresh@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Suresh, please check the rate against the last order.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T11:00:00+05:30"
+     },
+     {
+      "id": "m3",
+      "from_address": {
+       "name": "Meera Iyer",
+       "email": "owner@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Rohit Menon",
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Rohit, send me the final number when it is ready.",
+      "snippet": "",
+      "folder": "sent",
+      "received_at": "2026-12-20T12:00:00+05:30"
+     },
+     {
+      "id": "m4",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Meera Iyer",
+        "email": "owner@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "accounts@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T13:00:00+05:30"
+     },
+     {
+      "id": "m5",
+      "from_address": {},
+      "to_addresses": [
+       {
+        "name": "Rohit Menon",
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "I will check it with finance today and come back to you.",
+      "snippet": "",
+      "folder": "sent",
+      "received_at": "2026-12-20T14:00:00+05:30"
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "self_addresses": [
+     "owner@example.in"
+    ],
+    "pending_reply": null
+   },
+   "off": {
+    "state": {
+     "thread": [
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "rohit@example.in",
+       "cc": "owner@example.in",
+       "owner_cc_only": true,
+       "date": "2026-12-20T10:00:00+05:30",
+       "subject": "Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Rohit, the revised quote is attached. The rate holds until Friday."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T11:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Suresh, please check the rate against the last order."
+      },
+      {
+       "side": "owner",
+       "from": "Meera Iyer",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T12:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Rohit, send me the final number when it is ready."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T13:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today."
+      },
+      {
+       "side": "owner",
+       "from": "?",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T14:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "I will check it with finance today and come back to you."
+      }
+     ],
+     "earlier_messages_omitted": 0,
+     "last_message_side": "owner",
+     "mailbox_owner": {
+      "address": "owner@example.in",
+      "about": "Head of procurement at a steel trader."
+     }
+    },
+    "questions": {
+     "status": {
+      "type": "choice",
+      "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+      "criteria": {
+       "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+       "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+       "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable."
+      }
+     }
+    }
+   }
+  },
+  "owner_last_second_mailbox": {
+   "input": {
+    "rows": [
+     {
+      "id": "m1",
+      "from_address": {
+       "name": "Kavya Rao",
+       "email": "kavya@sunrise-steel.example"
+      },
+      "to_addresses": [
+       {
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "body_text": "Dear Rohit, the revised quote is attached. The rate holds until Friday.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T10:00:00+05:30"
+     },
+     {
+      "id": "m2",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Suresh Pillai",
+        "email": "suresh@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Suresh, please check the rate against the last order.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T11:00:00+05:30"
+     },
+     {
+      "id": "m3",
+      "from_address": {
+       "name": "Meera Iyer",
+       "email": "owner@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Rohit Menon",
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Rohit, send me the final number when it is ready.",
+      "snippet": "",
+      "folder": "sent",
+      "received_at": "2026-12-20T12:00:00+05:30"
+     },
+     {
+      "id": "m4",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Meera Iyer",
+        "email": "owner@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "accounts@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T13:00:00+05:30"
+     },
+     {
+      "id": "m5",
+      "from_address": {
+       "name": "Meera Iyer",
+       "email": "meera@second.example"
+      },
+      "to_addresses": [
+       {
+        "name": "Rohit Menon",
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "name": "Meera Iyer",
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "I will check it with finance today and come back to you.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T14:00:00+05:30"
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "self_addresses": [
+     "owner@example.in",
+     "meera@second.example"
+    ],
+    "pending_reply": null
+   },
+   "off": {
+    "state": {
+     "thread": [
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "rohit@example.in",
+       "cc": "owner@example.in",
+       "owner_cc_only": true,
+       "date": "2026-12-20T10:00:00+05:30",
+       "subject": "Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Rohit, the revised quote is attached. The rate holds until Friday."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T11:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Suresh, please check the rate against the last order."
+      },
+      {
+       "side": "owner",
+       "from": "Meera Iyer",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T12:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Rohit, send me the final number when it is ready."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T13:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today."
+      },
+      {
+       "side": "owner",
+       "from": "Meera Iyer",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T14:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "I will check it with finance today and come back to you."
+      }
+     ],
+     "earlier_messages_omitted": 0,
+     "last_message_side": "owner",
+     "mailbox_owner": {
+      "address": "owner@example.in",
+      "about": "Head of procurement at a steel trader."
+     }
+    },
+    "questions": {
+     "status": {
+      "type": "choice",
+      "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+      "criteria": {
+       "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+       "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+       "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable."
+      }
+     }
+    }
+   }
+  },
+  "owner_reply_pending": {
+   "input": {
+    "rows": [
+     {
+      "id": "m1",
+      "from_address": {
+       "name": "Kavya Rao",
+       "email": "kavya@sunrise-steel.example"
+      },
+      "to_addresses": [
+       {
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "body_text": "Dear Rohit, the revised quote is attached. The rate holds until Friday.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T10:00:00+05:30"
+     },
+     {
+      "id": "m2",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Suresh Pillai",
+        "email": "suresh@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Suresh, please check the rate against the last order.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T11:00:00+05:30"
+     },
+     {
+      "id": "m3",
+      "from_address": {
+       "name": "Meera Iyer",
+       "email": "owner@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Rohit Menon",
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Rohit, send me the final number when it is ready.",
+      "snippet": "",
+      "folder": "sent",
+      "received_at": "2026-12-20T12:00:00+05:30"
+     },
+     {
+      "id": "m4",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Meera Iyer",
+        "email": "owner@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "accounts@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T13:00:00+05:30"
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "self_addresses": [
+     "owner@example.in"
+    ],
+    "pending_reply": [
+     "I will check it with finance today and come back to you.",
+     "Re: Quote for 40 tonnes of TMT bars"
+    ]
+   },
+   "off": {
+    "state": {
+     "thread": [
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "rohit@example.in",
+       "cc": "owner@example.in",
+       "owner_cc_only": true,
+       "date": "2026-12-20T10:00:00+05:30",
+       "subject": "Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Rohit, the revised quote is attached. The rate holds until Friday."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T11:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Suresh, please check the rate against the last order."
+      },
+      {
+       "side": "owner",
+       "from": "Meera Iyer",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T12:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Rohit, send me the final number when it is ready."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T13:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Meera, the final number is Rs 4.2 lakh. Please approve the order, so that I can book it today."
+      },
+      {
+       "side": "owner",
+       "from": "owner@example.in",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "I will check it with finance today and come back to you."
+      }
+     ],
+     "earlier_messages_omitted": 0,
+     "last_message_side": "owner",
+     "mailbox_owner": {
+      "address": "owner@example.in",
+      "about": "Head of procurement at a steel trader."
+     }
+    },
+    "questions": {
+     "status": {
+      "type": "choice",
+      "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+      "criteria": {
+       "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+       "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+       "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable."
+      }
+     }
+    }
+   }
+  },
+  "other_party_last": {
+   "input": {
+    "rows": [
+     {
+      "id": "m1",
+      "from_address": {
+       "name": "Kavya Rao",
+       "email": "kavya@sunrise-steel.example"
+      },
+      "to_addresses": [
+       {
+        "email": "rohit@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "body_text": "Dear Rohit, the revised quote is attached. The rate holds until Friday.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T10:00:00+05:30"
+     },
+     {
+      "id": "m2",
+      "from_address": {
+       "name": "Rohit Menon",
+       "email": "rohit@example.in"
+      },
+      "to_addresses": [
+       {
+        "name": "Suresh Pillai",
+        "email": "suresh@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "owner@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Suresh, please check the rate against the last order.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T11:00:00+05:30"
+     },
+     {
+      "id": "m5",
+      "from_address": {
+       "name": "Kavya Rao",
+       "email": "kavya@sunrise-steel.example"
+      },
+      "to_addresses": [
+       {
+        "name": "Meera Iyer",
+        "email": "owner@example.in"
+       }
+      ],
+      "cc_addresses": [
+       {
+        "email": "rohit@example.in"
+       }
+      ],
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "body_text": "Dear Meera, please approve the attached quote so that we can book the order.",
+      "snippet": "",
+      "folder": "inbox",
+      "received_at": "2026-12-20T14:00:00+05:30"
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "self_addresses": [
+     "owner@example.in"
+    ],
+    "pending_reply": null
+   },
+   "off": {
+    "state": {
+     "thread": [
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "rohit@example.in",
+       "cc": "owner@example.in",
+       "owner_cc_only": true,
+       "date": "2026-12-20T10:00:00+05:30",
+       "subject": "Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Rohit, the revised quote is attached. The rate holds until Friday."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T11:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Suresh, please check the rate against the last order."
+      },
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "Meera Iyer <owner@example.in>",
+       "cc": "rohit@example.in",
+       "owner_cc_only": false,
+       "date": "2026-12-20T14:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Meera, please approve the attached quote so that we can book the order."
+      }
+     ],
+     "earlier_messages_omitted": 0,
+     "last_message_side": "other_party",
+     "mailbox_owner": {
+      "address": "owner@example.in",
+      "about": "Head of procurement at a steel trader."
+     }
+    },
+    "questions": {
+     "status": {
+      "type": "choice",
+      "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+      "criteria": {
+       "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+       "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+       "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable.",
+       "FYI": "No reply needed. There are absolutely no questions, requests, or pending actions anywhere in the thread, and the owner RECEIVED the last message. A message where the owner is only on Cc (not in To) and isn't directly asked anything needs no reply."
+      }
+     }
+    }
+   },
+   "on": {
+    "state": {
+     "thread": [
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "rohit@example.in",
+       "cc": "owner@example.in",
+       "owner_cc_only": true,
+       "date": "2026-12-20T10:00:00+05:30",
+       "subject": "Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Rohit, the revised quote is attached. The rate holds until Friday."
+      },
+      {
+       "side": "owner_organisation",
+       "from": "Rohit Menon",
+       "to": "",
+       "cc": "",
+       "owner_cc_only": false,
+       "date": "2026-12-20T11:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Suresh, please check the rate against the last order."
+      },
+      {
+       "side": "other_party",
+       "from": "Kavya Rao",
+       "to": "Meera Iyer <owner@example.in>",
+       "cc": "rohit@example.in",
+       "owner_cc_only": false,
+       "date": "2026-12-20T14:00:00+05:30",
+       "subject": "Re: Quote for 40 tonnes of TMT bars",
+       "attachments": "",
+       "body": "Dear Meera, please approve the attached quote so that we can book the order."
+      }
+     ],
+     "earlier_messages_omitted": 0,
+     "last_message_side": "other_party",
+     "mailbox_owner": {
+      "address": "owner@example.in",
+      "about": "Head of procurement at a steel trader.",
+      "name": "Meera Iyer"
+     }
+    },
+    "questions": {
+     "status": {
+      "type": "choice",
+      "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.\n- A Cc message that names the owner and asks for an approval is a direct ask.",
+      "criteria": {
+       "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+       "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+       "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable.",
+       "FYI": "No reply needed. There are absolutely no questions, requests, or pending actions anywhere in the thread, and the owner RECEIVED the last message. A message where the owner is only on Cc (not in To) and isn't directly asked anything needs no reply."
+      }
+     },
+     "approval": {
+      "type": "boolean",
+      "instructions": "Does the thread in `thread` ask the mailbox owner to approve, sanction or sign off a thing?\nGuidance:\n- Weigh the newest message that is not from the owner's side.\n- A message where `owner_cc_only` is true counts when it names the owner (`mailbox_owner.name`) and asks the owner for an approval.\n- A notice that an approval already happened is not an ask.\n- A request for information, a meeting or a reply, with no approval in it, is not an approval ask.",
+      "criteria": {
+       "true": "The mail asks the owner to approve, sanction or sign off a thing, such as a payment, an order to buy, a quote, leave or a document.",
+       "false": "Any other ask, a notice that an approval already happened, or no ask."
+      }
+     }
+    }
+   }
+  }
  }
 }
