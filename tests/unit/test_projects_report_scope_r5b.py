@@ -40,8 +40,6 @@ from fastapi import HTTPException
 from gateway.routes.projects import reports as rep
 
 from tests.unit._projects_clone import module_clone
-
-# The R5a fixtures: one organization, two teams, a lead, and a real engine.
 from tests.unit.test_projects_report_scope_r5 import (  # noqa: F401
     _ladder,
     _needs_db,
@@ -52,6 +50,9 @@ from tests.unit.test_projects_report_scope_r5 import (  # noqa: F401
     seeded,
     wired,
 )
+
+# The R5a fixtures: one organization, two teams, a lead, and a real engine.
+from tests.unit.test_projects_report_sections_lockstep import LIVE_TEMPLATES
 
 # The R8 fixtures of test_projects_report_scope_r5 (imported above) connect to the clone named
 # "rep_scope_r5". That module makes it only while its own tests run, so this
@@ -87,13 +88,10 @@ def _status(fn: Any) -> tuple[int, str]:
 # ── Hermetic: the catalogue and the shape rule ──────────────────────────────
 
 
-def test_i_the_live_templates_are_exactly_six() -> None:
+def test_i_the_live_templates_are_exactly_the_pinned_ones() -> None:
     """(i)."""
     live = [k for k, t in rep.TEMPLATES.items() if t["available"]]
-    assert live == [
-        "team_pulse", "my_day", "weekly_delivery", "project_status",
-        "one_on_one", "data_hygiene",
-    ]
+    assert live == LIVE_TEMPLATES
 
 
 def test_t2_t6_and_t1_carry_the_spec_preset() -> None:
