@@ -29,7 +29,7 @@ import {
   sectionGroups,
   sectionName,
 } from "../lib/reportBuilder";
-import { SECTION_CLEAR_LINES, allClear, clearNote, sectionIsClear } from "../lib/sectionEmpty";
+import { PLAN_KEYS, SECTION_CLEAR_LINES, allClear, clearNote, sectionIsClear } from "../lib/sectionEmpty";
 import { SECTION_ICONS } from "../lib/sectionIcons";
 import { idleLine } from "./AnalyticsPanels";
 import {
@@ -350,8 +350,8 @@ describe("round 2, item 8: one name for each section", () => {
 
   it("each panel takes its card title from sectionName", () => {
     for (const { key } of REPORT_SECTIONS) {
-      // EM-13a, EM-13b: these two open with the answer, so they have no card title.
-      if (key === "milestones" || key === "all_projects") continue;
+      // EM-13: the sections of the plan open with the answer, so they have no card title.
+      if (PLAN_KEYS.includes(key)) continue;
       expect(PANELS, key).toContain(`title={sectionName("${key}")}`);
     }
   });

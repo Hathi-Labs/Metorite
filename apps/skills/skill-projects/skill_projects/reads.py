@@ -3120,9 +3120,10 @@ async def report_render(report_id: str) -> str:
 
 #: Section name → (the list key, the label key per row, the scalar keys).
 _REPORT_SECTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
-    # EM-13a, EM-13b. `milestone_report.plan_lines` prints the whole section.
+    # EM-13a, EM-13b, EM-13d. `milestone_report.plan_lines` prints the whole section.
     "all_projects": ("projects", "name", ("total",)),
     "milestones": ("milestones", "title", ("total", "met", "hidden")),
+    "date_moves": ("milestones", "title", ("total", "moved", "hidden")),
     "finished": ("projects", "name", ("total_completed", "total_cancelled", "median_hours")),
     "throughput": ("series", "week_start", ("completed", "cancelled", "median_hours", "measured")),
     # `people_total`: the route cuts the rows to 20, so the count says how

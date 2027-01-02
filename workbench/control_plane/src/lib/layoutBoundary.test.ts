@@ -274,12 +274,13 @@ describe("every report panel renders inside its own boundary (WS-27bm S12, WS-27
   // WS-27bn RA-2 adds `WhoDidTheWorkPanel`, which replaces `FinishedPanel`
   // in the Overview of one project. It gets its own boundary too. RA-4 adds
   // `AgentRunsPanel`.
-  it("renders the sixteen panels", () => {
+  it("renders the seventeen panels", () => {
     expect(panels.map((m) => m[1]).sort()).toEqual([
       "AgentRunsPanel",
       "AllProjectsPanel",
       "CapacityPanel",
       "ConflictsPanel",
+      "DateMovesPanel",
       "FinishedPanel",
       "HygienePanel",
       "LoadPanel",

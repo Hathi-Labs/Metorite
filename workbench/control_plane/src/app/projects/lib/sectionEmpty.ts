@@ -26,6 +26,7 @@ export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
   // EM-13a. The server says which case it is, so `clearLine` prints its answer.
   all_projects: "No open project here has a milestone.",
   milestones: "This project has no milestone yet.",
+  date_moves: "This project has no milestone yet.",
   finished: "Nothing finished in this period yet.",
   throughput: "No finished work to time yet.",
   outlook: "No open work to forecast.",
@@ -40,6 +41,9 @@ export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
   conflicts: "No conflicts. The plan lines up.",
   rebalance: "Nothing is at risk, and nobody is idle.",
 };
+
+/** The sections of the plan. Each one opens with the answer of the server. */
+export const PLAN_KEYS: readonly string[] = ["all_projects", "milestones", "date_moves"];
 
 function hides(section: unknown): boolean {
   const n = (section as { hidden_people?: unknown } | null)?.hidden_people;
@@ -60,6 +64,7 @@ export function sectionIsClear(key: string, section: unknown): boolean {
   switch (key) {
     case "all_projects":
     case "milestones":
+    case "date_moves":
       // EM-13a. `total` counts the hidden ones too, so a plan that the reader
       // cannot see is never "No milestones".
       return s.total === 0;
@@ -127,10 +132,10 @@ export function sectionIsClear(key: string, section: unknown): boolean {
 
 /**
  * The friendly line of a section, for a clear row or an email note. EM-13a:
- * for `milestones` and `all_projects` it is the answer of the server, as the chat says it.
+ * for the sections of the plan it is the answer of the server, as the chat says it.
  */
 export function clearLine(key: string, section?: unknown): string {
-  const own = key === "milestones" || key === "all_projects";
+  const own = PLAN_KEYS.includes(key);
   const answer = own ? (section as { answer?: unknown } | null | undefined)?.answer : null;
   if (typeof answer === "string" && answer) return answer;
   return SECTION_CLEAR_LINES[key] ?? "Nothing to show here.";

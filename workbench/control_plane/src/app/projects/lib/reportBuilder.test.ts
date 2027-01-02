@@ -164,6 +164,7 @@ describe("sections", () => {
     expect(REPORT_SECTIONS.map((s) => s.key)).toEqual([
       "all_projects",
       "milestones",
+      "date_moves",
       "finished",
       "throughput",
       "outlook",

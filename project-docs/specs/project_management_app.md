@@ -10337,6 +10337,8 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 **EM-13c.** A new report starts from a question. The parts fold under "Choose the parts yourself". It is behind the same flag. `projects_reports.md` §6.11 holds its contract.
 
+**EM-13d.** The report "Look back" shows how each milestone date moved over a period, and the facts of each move. It is behind the same flag. `projects_reports.md` §6.12 holds its contract.
+
 **Intent page.** `project-docs/research/projects_epics_milestones_2026-12/README.md` holds the owner's words and the mock. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
 **The one rule of this section.** A milestone is the Epic-type task that exists today, with a new name on the screen. The code, the store, the specs and the wire keep the word "epic". A person never reads it.
@@ -10619,6 +10621,7 @@ An archived project still answers this read, because it opens read-only.
 | **EM-13a** | 7352 | The plan in the status report (`projects_reports.md` §6.9). Built | HIGH, no migration, R8 | EM-3, EM-4, EM-6 |
 | **EM-13b** | 7353 | All projects on one picture, in Overview and as a report (`projects_reports.md` §6.10). Built | HIGH, no migration, R8 | EM-13a |
 | **EM-13c** | 7354 | A new report starts from a question (`projects_reports.md` §6.11). Built | STANDARD, browser only | EM-13b |
+| **EM-13d** | 7355 | The look back at the dates (`projects_reports.md` §6.12). Built | HIGH, no migration, R8 | EM-13a, EM-13c |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
 

@@ -1,8 +1,9 @@
 """How the chat says the report sections ``milestones`` (WS-39 EM-13a,
-``projects_reports.md`` §6.9) and ``all_projects`` (EM-13b, §6.10).
+``projects_reports.md`` §6.9), ``all_projects`` (EM-13b, §6.10) and
+``date_moves`` (EM-13d, §6.12).
 
-The gateway makes every word (``analytics_milestones.py`` and
-``analytics_all_projects.py``), so the chat, the
+The gateway makes every word (``analytics_milestones.py``,
+``analytics_all_projects.py`` and ``analytics_date_moves.py``), so the chat, the
 app, the email and the download say one thing. This module only prints it.
 
 ⚠️ A title and a name are text that a person wrote, and the answer, the summary
@@ -21,8 +22,9 @@ from acb_common.paging import first_names
 from skill_projects.client import data
 
 SECTION = "milestones"
-#: The two sections of the plan, each with the title of its first table.
-PLAN_SECTIONS = {SECTION: "Project status", "all_projects": "All projects"}
+#: The sections of the plan, each with the title of its first table.
+PLAN_SECTIONS = {SECTION: "Project status", "all_projects": "All projects",
+                 "date_moves": "Look back"}
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -44,11 +46,22 @@ def _state(row: dict[str, Any]) -> str:
 
 def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[str]], list[str]]]:
     """``(heading, columns, cells, lines of the server)`` for each part. Only
-    ``all_projects`` has a list of projects."""
+    ``all_projects`` has a list of projects, and only ``date_moves`` has moves."""
     if "projects" in section:
         yield ("Each project", ["Project", "State", "Where it stands", "Milestones"], [
             [_plain(r.get("name")), _state(r), _plain(r.get("answer")), _plain(r.get("progress"))]
             for r in _rows(section, "projects")], [_plain(x) for x in section.get("lines") or []])
+        return
+    if "moves" in section:
+        moves = _dict(section["moves"])
+        yield ("Each milestone", ["Milestone", "State now", "Date", "Change"], [
+            [_plain(r.get("title")), _state(r), _plain(r.get("due_words")),
+             _plain(r.get("change"))]
+            for r in _rows(section, "milestones")], [_plain(x) for x in section.get("lines") or []])
+        yield ("Each move", ["Milestone", "Move", "Detail", "Tasks"], [
+            [_plain(r.get("title")), f"{_plain(r.get('text'))}, {_plain(r.get('span'))}",
+             _plain(r.get("detail")), _plain(r.get("around"))]
+            for r in _rows(moves)], [_plain(x) for x in moves.get("lines") or []])
         return
     holds, changed, effort = (
         _dict(section.get(k)) for k in ("holds_up", "changed", "effort"))

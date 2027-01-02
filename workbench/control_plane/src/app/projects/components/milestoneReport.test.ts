@@ -172,7 +172,8 @@ describe("the builder tile", () => {
   it("shows only where the plan view is on", () => {
     expect(tiles()).not.toContain("milestones");
     expect(tiles(true)).toContain("milestones");
-    expect(tiles(true).filter((k) => k !== "milestones")).toEqual(tiles());
+    // EM-13d: `date_moves` shows where `milestones` does.
+    expect(tiles(true).filter((k) => k !== "milestones" && k !== "date_moves")).toEqual(tiles());
     expect([...tiles(true)].sort()).toEqual(
       // EM-13b: `all_projects` has its own switch.
       REPORT_SECTIONS.map((s) => s.key).filter((k) => k !== "all_projects").sort()

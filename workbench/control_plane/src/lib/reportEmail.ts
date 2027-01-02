@@ -111,6 +111,38 @@ export interface MilestoneReportWords {
   };
 }
 
+/** EM-13d. The words of the report section `date_moves`, all from the server. */
+export interface DateMovesWords {
+  total: number;
+  answer: string;
+  summary: string;
+  /** "28 Sep to 17 Dec". */
+  period: string;
+  milestones: {
+    title: string;
+    state: { code: string; word: string } | null;
+    due_words: string;
+    /** "Moved 15 days later, 20 Nov to 5 Dec." */
+    facts: string;
+  }[];
+  lines: string[];
+  moves: {
+    total: number;
+    rows: {
+      title: string;
+      /** "moved 15 days later". */
+      text: string;
+      /** "9 Nov, by Asha Rao". */
+      detail: string;
+      /** "20 Nov to 5 Dec". */
+      span: string;
+      /** "In the 7 days before: 2 tasks added.", or "". */
+      around: string;
+    }[];
+    lines: string[];
+  };
+}
+
 /** EM-13b. The words of the report section `all_projects`, all from the server. */
 export interface AllProjectsWords {
   /** The projects that have a milestone. Null when there are too many milestones to read. */
@@ -136,6 +168,8 @@ export interface RenderedReport {
   sections: {
     /** EM-13b. Opt-in: each project on one picture, the worst first. */
     all_projects?: AllProjectsWords;
+    /** EM-13d. Opt-in: how the milestone dates moved. */
+    date_moves?: DateMovesWords;
     /** EM-13a. Opt-in, for one project: the answer, then the plan. */
     milestones?: MilestoneReportWords;
     finished?: {
@@ -613,6 +647,50 @@ function milestoneParts(plan: MilestoneReportWords, maxRows: number): ReportPart
   ];
 }
 
+/** EM-13d. The names of the parts of `date_moves`, for the app and the email. */
+export const DATE_MOVES_PARTS = { each: "Each milestone", moves: "Each move" } as const;
+
+/**
+ * EM-13d. The section `date_moves` as words: the answer, one row for each
+ * milestone, then each move. An email draws no line, so it says the two dates.
+ */
+function dateMovesParts(back: DateMovesWords, maxRows: number): ReportPart[] {
+  const clear = clearNote("date_moves", back);
+  if (clear.length) {
+    return [{ head: { lead: sectionName("date_moves"), strong: true }, items: [], notes: clear }];
+  }
+  const part = (lead: string, rows: string[], lines: string[], extra?: string): ReportPart => ({
+    head: { lead, strong: true, extra },
+    items: rows.slice(0, maxRows),
+    notes: [...moreNote(rows.length, Math.min(rows.length, maxRows), "rows"), ...lines],
+  });
+  const { milestones, moves } = back;
+  return [
+    { head: { lead: back.answer, strong: true }, items: [], notes: back.summary ? [back.summary] : [] },
+    ...(milestones.length > 0 || back.lines.length > 0
+      ? [
+          part(
+            DATE_MOVES_PARTS.each,
+            milestones.map((m) => `${m.title}: ${m.facts}${m.state ? ` ${m.state.word} now.` : ""}`),
+            back.lines,
+          ),
+        ]
+      : []),
+    ...(moves.rows.length > 0
+      ? [
+          part(
+            DATE_MOVES_PARTS.moves,
+            moves.rows.map(
+              (m) => `${m.title} ${m.text}, ${m.span}. ${m.detail}.${m.around ? ` ${m.around}` : ""}`,
+            ),
+            moves.lines,
+            back.period,
+          ),
+        ]
+      : []),
+  ];
+}
+
 /**
  * The words of one rendered report, in order. It formats and never computes:
  * every number is the render route's.
@@ -636,6 +714,7 @@ export function reportLayout(
 
   if (sections.all_projects) parts.push(...allProjectsParts(sections.all_projects, maxRows));
   if (sections.milestones) parts.push(...milestoneParts(sections.milestones, maxRows));
+  if (sections.date_moves) parts.push(...dateMovesParts(sections.date_moves, maxRows));
 
   const fin = sections.finished;
   if (fin) {

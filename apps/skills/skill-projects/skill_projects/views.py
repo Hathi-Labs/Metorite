@@ -349,6 +349,16 @@ REPORT_CARD_SECTIONS: dict[str, dict[str, Any]] = {
             ("due_words", "Date"), ("progress", "Progress"),
         ],
     },
+    # EM-13d. How the dates moved. `plan_tables` draws its three tables.
+    "date_moves": {
+        "title": "How dates moved",
+        "stats": [("total", "Milestones"), ("moved", "Moved"), ("moves.total", "Moves")],
+        "rows": "milestones",
+        "columns": [
+            ("title", "Milestone"), ("state.word", "State now"),
+            ("due_words", "Date"), ("change", "Change"),
+        ],
+    },
     "finished": {
         "title": "What we finished",
         "stats": [("total_completed", "Finished"), ("total_cancelled", "Cancelled")],
@@ -641,7 +651,7 @@ def _card_tables(
     name: str, section: dict[str, Any], table: dict[str, Any] | None, rows_max: int,
 ) -> list[dict[str, Any]]:
     """The tables of a section: five for the plan (EM-13a), two for all projects
-    (EM-13b), else its one."""
+    (EM-13b), three for the look back (EM-13d), else its one."""
     if name in PLAN_SECTIONS:
         return plan_tables(section, rows_max, name)
     return [table] if table else []

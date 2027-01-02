@@ -177,6 +177,7 @@ export function writeFiltersOpen(storage: () => SmallStorage | null, open: boole
 export const BODY_ORDER: readonly string[] = [
   "all_projects",
   "milestones",
+  "date_moves",
   "finished",
   "throughput",
   "outlook",

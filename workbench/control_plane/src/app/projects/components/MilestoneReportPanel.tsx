@@ -44,7 +44,7 @@ export function useOpen(): (id: string) => void {
   return open ?? ((id) => window.location.assign(taskDeepLink({ id })));
 }
 
-function Part({
+export function Part({
   title,
   aside,
   hint,
@@ -81,7 +81,16 @@ export function Lines({ lines }: { lines: readonly string[] }) {
   ));
 }
 
-function Lane({ row, axis }: { row: Row; axis: PlanAxis }) {
+/** One milestone on the date axis. `was` names the faint mark of a moved date. */
+export function Lane({
+  row,
+  axis,
+  was = "First date",
+}: {
+  row: Pick<Row, "id" | "state" | "due_words" | "first_words">;
+  axis: PlanAxis;
+  was?: string;
+}) {
   const mark: LaneMark | null = axis.marks[row.id] ?? null;
   const accent = milestoneStateAccent(row.state?.code);
   const from = mark ? Math.min(mark.at, mark.first ?? mark.at) : 0;
@@ -101,7 +110,7 @@ function Lane({ row, axis }: { row: Row; axis: PlanAxis }) {
               <span
                 className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
                 style={{ left: `${mark.first}%` }}
-                title={`First date: ${row.first_words}`}
+                title={`${was}: ${row.first_words}`}
                 data-first
               >
                 <Icon
@@ -129,7 +138,7 @@ function Lane({ row, axis }: { row: Row; axis: PlanAxis }) {
             }
           >
             {row.due_words}
-            {row.first_words ? <span className="sr-only">, first {row.first_words}</span> : null}
+            {row.first_words ? <span className="sr-only">{`, ${was.toLowerCase()} ${row.first_words}`}</span> : null}
           </span>
         </>
       ) : (

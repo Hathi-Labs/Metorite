@@ -33,6 +33,12 @@ const CLEAR = {
     changed: { rows: [], hidden: 0, lines: [] },
     effort: { total: 0, hidden: 0, none: 0, line: "", rows: [], lines: [] },
   },
+  // WS-39 EM-13d. The same, for the look back.
+  date_moves: {
+    total: 0, moved: 0, hidden: 0, answer: "This project has no milestone yet.", summary: "",
+    from_on: null, to_on: null, period: "", milestones: [], lines: [],
+    moves: { total: 0, rows: [], lines: [] },
+  },
   finished: { projects: [], total_completed: 0, total_cancelled: 0 },
   throughput: { series: [{ week_start: "2026-09-21", completed: 0 }], median_hours: null, measured: 0 },
   outlook: { velocity: { verdict: "done", remaining_tasks: 0 }, plan: {} },

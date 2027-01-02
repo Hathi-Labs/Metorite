@@ -529,7 +529,19 @@ const ALL = (
     readFileSync(resolve(process.cwd(), "../../tests/fixtures/report_all_projects.json"), "utf-8"),
   ) as RenderedReportBody
 ).sections.all_projects!;
+// EM-13d: and `date_moves`.
+const BACK = (
+  JSON.parse(
+    readFileSync(resolve(process.cwd(), "../../tests/fixtures/report_date_moves.json"), "utf-8"),
+  ) as RenderedReportBody
+).sections.date_moves!;
 const SECTIONS: Required<Visual> = {
+  date_moves: {
+    ...BACK,
+    milestones: BACK.milestones.map((m, i) =>
+      i === 0 ? { ...m, change: "Moved 8501 days later", facts: "Moved 8501 days later." } : m,
+    ),
+  },
   all_projects: {
     ...ALL,
     projects: ALL.projects.map((p, i) =>
@@ -628,6 +640,7 @@ const SECTIONS: Required<Visual> = {
 };
 
 const SENTINEL: Record<keyof Visual, string> = {
+  date_moves: "8501",
   all_projects: "6901",
   milestones: "7001",
   finished: "7101",
@@ -683,6 +696,7 @@ function panelAndTable(markup: string): { panel: string; table: string } {
 }
 
 const PANEL_TITLE: Record<keyof Visual, string> = {
+  date_moves: "Each milestone",
   all_projects: "Each project",
   milestones: "The plan",
   finished: "What we finished",
@@ -703,18 +717,18 @@ const PANEL_TITLE: Record<keyof Visual, string> = {
 // ── (a) The render ───────────────────────────────────────────────────────────
 
 describe("RenderedBody draws each section as its panel, then its table", () => {
-  it("draws all fifteen panels and fifteen tables in one report", () => {
+  it("draws all sixteen panels and sixteen tables in one report", () => {
     const html = draw(SECTIONS);
     for (const title of Object.values(PANEL_TITLE)) {
       expect(html, title).toContain(title);
     }
-    expect(html.split(', as a table').length).toBe(16);
+    expect(html.split(', as a table').length).toBe(17);
     // §6.6 D item 5. Each card has one table button in its header.
-    expect(html.match(/aria-label="Show as a table"/g)?.length).toBe(15);
+    expect(html.match(/aria-label="Show as a table"/g)?.length).toBe(16);
     // The panel names its region, so a screen reader announces the title.
     // `all_projects` opens with its answer, so it has an `aria-label`.
-    // `milestones` has four named parts, and each other section is one region.
-    expect(html.match(/<section[^>]*aria-labelledby=/g)?.length).toBe(17);
+    // `milestones` has four named parts, `date_moves` has two, and each other section is one region.
+    expect(html.match(/<section[^>]*aria-labelledby=/g)?.length).toBe(19);
   });
 
   it("pulse draws one card a person: the load bar, the status and three focus tasks", () => {
@@ -896,7 +910,8 @@ describe("RenderedBody draws each section as its panel, then its table", () => {
   });
 
   it("drops the report's own section heading where a panel draws", () => {
-    const { milestones: _m, ...rest } = SECTIONS;
+    // These two have parts of their own, so each part has a heading.
+    const { milestones: _m, date_moves: _d, ...rest } = SECTIONS;
     expect(draw(rest)).not.toMatch(/<h4/);
   });
 
