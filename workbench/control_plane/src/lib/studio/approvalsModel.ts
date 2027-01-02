@@ -16,6 +16,7 @@
  *
  * Fences: `approvalsModel.test.ts` and `ApprovalDetail.test.ts`.
  */
+import { sentOf } from "./manifestDiff";
 
 /**
  * The most bytes of a manifest that the server stores: `MAX_MANIFEST_BYTES`
@@ -626,4 +627,19 @@ export function doneWords(
   return row.account_only
     ? `${app}, version ${row.version}: account approved. ${stillClosed(row) ? STILL_CLOSED : "The app can read with it now."}`
     : `${app}, version ${row.version}: ${state}.`;
+}
+
+/**
+ * BRAIN-10i. One sentence for each record type whose text goes to an outside AI service with this version, also when
+ * it went out before. No cap cuts the list. A field shows its key, as in "Objects and fields", because its author
+ * writes the label: the field `salary` can have the label "Title". A record type shows its label and its name.
+ */
+export function sentSentences(manifest: unknown): string[] {
+  const m = asRec(manifest);
+  const quoted = (s: string) => `"${clip(s).replace(/["\p{Pi}\p{Pf}\u201E\u2033\u2036\uFF02]/gu, "'")}"`;
+  return [...sentOf(m)].filter(([, keys]) => keys.size > 0).map(([name, keys]) => {
+    const label = clip(asRec(asList(m.objects).find((o) => asRec(o).name === name)).label ?? "").trim();
+    const which = label && label !== name ? `${quoted(label)} (${clip(name)})` : quoted(name);
+    return `The text of ${[...keys].map(quoted).join(", ")} in each record of ${which} goes to an outside AI service, so that search finds it by meaning.`;
+  });
 }
