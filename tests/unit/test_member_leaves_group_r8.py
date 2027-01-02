@@ -13,6 +13,7 @@ Mutations, each red here:
   ``test_a_member_who_removes_the_own_link_is_nobody_in_the_group``;
 * drop it from ``company._link``: ``test_an_address_that_moves_to_a_new_phone``;
 * drop it from ``inbound._activate``: ``test_a_new_link_of_the_same_phone``;
+* move it there before the refusals: ``test_a_refused_code_ends_no_match``;
 * take the turn after the lock of the code: ``test_a_new_link_and_a_removal_end``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
@@ -267,6 +268,26 @@ async def test_a_new_link_of_the_same_phone_leaves_no_old_match(
         assert await inbound._activate(db, row, BINA) == "linked"
     assert _matches(grp) == [CARL_LID]
     assert await _tag_by(grp, cid, "wa_id", BINA) == _email("ben")
+
+
+@pytest.mark.parametrize("door", ["bot", "company"])
+async def test_a_refused_code_ends_no_match(
+    grp: Any, phone_links: None, door: str,  # noqa: F811
+) -> None:
+    """Ben's code comes from the phone of Asha. No link changes, so nothing else does."""
+    cid = await _matched(grp)
+    before = (await _audience(grp, cid)).participants_version
+    code, row = _code_of(grp, "ben")
+    async with _as(grp) as db:
+        if door == "bot":
+            assert await inbound._activate(db, row, ASHA) == "other_person"
+        else:
+            assert await company.take(grp.a, {
+                "kind": "link", "device": DEVICE, "sender_id": ASHA_LID, "phone": ASHA,
+                "id": "3A7532", "forwarded": False, "text": f"Link me: {code}"},
+                datetime.now(UTC)) == (company.NONE, "link_other_person")
+    assert _matches(grp) == [BINA_LID, CARL_LID], "a refused code ended a match"
+    assert (await _audience(grp, cid)).participants_version == before
 
 
 @pytest.mark.parametrize("door", ["bot", "company"])

@@ -472,11 +472,10 @@ async def _activate(db: Any, row: Any, wa_id: str) -> str:
         # The function returns an active row only for this same phone.
         return "again"
 
-    # An older link of the phone can go below, with the WhatsApp id that it kept
-    # (task 7530). This comes before the lock of the code, as in a removal.
+    # Before the lock of the code, as in a removal (``people.before_unlink``).
     from gateway.team_channels import people
 
-    await people.before_unlink(db, str(row["member_email"]))
+    await people.take_turn(db)
 
     held = (await db.execute(
         text(_LOCK_PENDING_SQL), {"id": row["id"]},
@@ -513,6 +512,8 @@ async def _activate(db: Any, row: Any, wa_id: str) -> str:
         lk["is_current"] for lk in links if lk["organization_id"] != org
     )
     if same_org or company:
+        # The older link goes, with the WhatsApp id that it kept (task 7530).
+        await people.before_unlink(db, member)
         await db.execute(text(_REVOKE_SAME_ORG_SQL), {"org": org, "wa": wa_id})
     is_current = not current_elsewhere if same_org else not any(
         lk["is_current"] for lk in links
