@@ -43,7 +43,8 @@ export function useWhatsAppLinks() {
   return { view: data ? sectionView(data) : null, error, refresh };
 }
 
-/** `manage` adds Remove to each linked phone (Settings → Notifications, WN-3). */
+/** `manage` adds Remove to each linked phone (Settings → Notifications, WN-3). There the
+ *  list stands inside the card of its section, so it draws a divider and no box. */
 export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {}) {
   const view = useWhatsAppLinks().view ?? sectionView(null);
   const [leaving, setLeaving] = useState<LinkRow | null>(null);
@@ -90,7 +91,7 @@ export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {
   }
 
   return (
-    <section className={`border border-border p-3 ${manage ? "rounded-lg bg-card" : "rounded-xl"}`}>
+    <section className={manage ? "border-t border-border pt-3" : "rounded-xl border border-border p-3"}>
       <div className="flex items-center gap-2 text-xs font-medium text-foreground">
         <Icon name="MessageCircle" className="h-4 w-4" />
         Chat on WhatsApp

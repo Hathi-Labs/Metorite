@@ -13,6 +13,7 @@ import type { SectionView } from "@/app/people/lib/whatsappLink";
 import { WhatsAppLinkSection, useWhatsAppLinks } from "@/app/people/components/WhatsAppLinkSection";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { SectionCard } from "@/components/ui/SectionCard";
 import SelectButton from "@/components/ui/SelectButton";
 import { Switch } from "@/components/ui/Switch";
 import { productName } from "@/lib/brand";
@@ -27,13 +28,12 @@ import {
   type SettingsPatch,
 } from "@/lib/notificationSettings";
 
-const CARD = "rounded-lg border border-border bg-card";
-
 const LIMITS = Array.from({ length: MAX_LIMIT + 1 }, (_, n) => ({
   value: String(n),
   label: n === 0 ? "None" : `${n} a day`,
 }));
 
+/** The shared card of a settings page (task 7320), with the error line of its own saves. */
 function Section({ title, description, error, children }: {
   title: string;
   description?: string;
@@ -41,25 +41,24 @@ function Section({ title, description, error, children }: {
   children: ReactNode;
 }) {
   return (
-    <section className="space-y-3">
-      <div>
-        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-        {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
+    <SectionCard level={3} title={title} description={description}>
+      <div className="space-y-3">
+        {children}
+        {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       </div>
-      {children}
-      {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
-    </section>
+    </SectionCard>
   );
 }
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 p-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0">
       <div className="min-w-0 flex-1 basis-48">
         <p className="text-sm text-foreground">{label}</p>
         {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>
+      {/* It may shrink, so on a phone its own controls wrap and none goes past the card. */}
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
     </div>
   );
 }
@@ -138,7 +137,8 @@ export default function NotificationsPane({ settings }: { settings: Notification
         error={errorOf("whatsapp")}
       >
         {whatsapp.linked ? (
-          <div className={CARD}>
+          // A box of its own, so the row is the last one in it and takes no second gap.
+          <div>
             <Row
               label="Send me WhatsApp messages"
               hint={
@@ -173,8 +173,8 @@ export default function NotificationsPane({ settings }: { settings: Notification
         description="Your own reminders always come. My Day always shows everything."
         error={errorOf("channels")}
       >
-        <div className={`${CARD} divide-y divide-border`}>
-          <div className="flex items-center justify-end gap-4 px-3 py-2 text-xs text-muted-foreground" aria-hidden>
+        <div className="divide-y divide-border">
+          <div className="flex items-center justify-end gap-4 pb-2 text-xs text-muted-foreground" aria-hidden>
             <span className="w-16 text-center">WhatsApp</span>
             <span className="w-16 text-center">App</span>
           </div>
@@ -183,7 +183,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
             const set = (side: "whatsapp" | "app") => (on: boolean) =>
               save("channels", { channels: { [g.id]: withSwitch(channel, side, on) } });
             return (
-              <div key={g.id} className="flex items-center gap-4 p-3">
+              <div key={g.id} className="flex items-center gap-4 py-3 last:pb-0">
                 <div className="min-w-0 flex-1">
                   <p className="text-sm text-foreground">{g.label}</p>
                   <p className="text-xs text-muted-foreground">{g.hint}</p>
@@ -216,7 +216,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
       </Section>
 
       <Section title="How often and when" error={errorOf("when")}>
-        <div className={`${CARD} divide-y divide-border`}>
+        <div className="divide-y divide-border">
           <Row label="Interruptions" hint="The most in a day on each channel. Your brief and the alerts of your mail rules do not count.">
             {chosen.cap !== null ? reset("when", { cap: null }) : null}
             <SelectButton
@@ -251,7 +251,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
       </Section>
 
       <Section title="Morning brief" error={errorOf("brief")}>
-        <div className={`${CARD} divide-y divide-border`}>
+        <div className="divide-y divide-border">
           <Row label="Send me a brief" hint="One message with your day.">
             <Switch
               label="Send me a brief"
@@ -280,19 +280,17 @@ export default function NotificationsPane({ settings }: { settings: Notification
       </Section>
 
       <Section title="Privacy" error={errorOf("hide")}>
-        <div className={CARD}>
-          <Row
+        <Row
+          label="Hide details on WhatsApp"
+          hint="A message then says only that something needs you, with no names and no text."
+        >
+          <Switch
             label="Hide details on WhatsApp"
-            hint="A message then says only that something needs you, with no names and no text."
-          >
-            <Switch
-              label="Hide details on WhatsApp"
-              checked={now.hide}
-              disabled={busy !== null}
-              onChange={(hide) => save("hide", { hide })}
-            />
-          </Row>
-        </div>
+            checked={now.hide}
+            disabled={busy !== null}
+            onChange={(hide) => save("hide", { hide })}
+          />
+        </Row>
       </Section>
     </div>
   );
