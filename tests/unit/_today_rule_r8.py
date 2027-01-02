@@ -143,7 +143,7 @@ def one_thing(p: Any, org: str, email: str, on: date, tid: str | None) -> None:
         c.execute(text(
             "INSERT INTO calendar_day_state (user_id, day, one_thing_id, organization_id) "
             "VALUES (:u, :d, CAST(:t AS uuid), CAST(:o AS uuid)) "
-            "ON CONFLICT (user_id, day) DO UPDATE SET one_thing_id = EXCLUDED.one_thing_id"),
+            "ON CONFLICT (organization_id, user_id, day) DO UPDATE SET one_thing_id = EXCLUDED.one_thing_id"),
             {"u": email, "d": on, "t": tid, "o": org})
 
 

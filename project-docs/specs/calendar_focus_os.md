@@ -805,7 +805,7 @@ vocabulary are untouched.
 |---|---|---|
 | `gtd_items` | **the tasks themselves** — scheduling is fields on the task row | ⚠️ **re-points to `pm_tasks`** when D53's S3a lands |
 | `user_settings` | the member preference row. Its planning half is calendar (migrations 77, 78, 97, 98); its AI and capture half belongs to Tasks. Was `gtd_settings` until 2026-09-22 | **survives** D53's retirement (D53.6) |
-| `calendar_day_state` | per-member day state | **survives** |
+| `calendar_day_state` | per-member day state, one row for each organization, member and day (task 3915, migration 932) | **survives** |
 | `calendar_rollover_log` | roll-over audit (migration 78) | **survives** |
 
 So the calendar is a **third lens on the same rows** — Projects is the company board,

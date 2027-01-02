@@ -19,7 +19,7 @@
   "artifact_member": ["index"],
   "attachments": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
   "audit_event": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
-  "calendar_day_state": ["force_rls", "index", "not_null", "policy", "rls"],
+  "calendar_day_state": ["force_rls", "policy", "rls"],
   "calendar_rollover_log": ["force_rls", "index", "not_null", "policy", "rls"],
   "chat_message": ["force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
   "chat_session": ["column", "default", "force_rls", "foreign_key", "index", "not_null", "policy", "rls"],
