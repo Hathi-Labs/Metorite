@@ -343,6 +343,9 @@ describe("who writes the records, and the other settings of a record type", () =
     expect(lines(may(["clerk", mine, true]), may(["clerk", "all", true]))).toEqual(["changes what the role «clerk» can write in «Pay»", "changes who can see «Pay»"]);
     const hides = (hide: string[]) => pay({ access: [{ role: "clerk", read: "all", write: "all", hide }] });
     expect(lines(hides(["sum"]), hides([]))[0]).toBe("changes what the role «clerk» can write in «Pay»");
+    const shows = (reveal: unknown[]) => pay({ access: [{ role: "clerk", read: "all", write: "all", reveal }] });
+    expect(lines(shows([]), shows(["sum"]))).toContain("changes what the role «clerk» can write in «Pay»");
+    expect(lines(shows([{ toString: 1 }]), shows([{ toString: 2 }]))).not.toEqual([]);
     // Only the role App editor writes a record type with no `access`. Mutation: `writersOf` gives no EDITOR.
     expect(lines(may(["clerk", "all", true]), pay({}))).toEqual(["lets the role «App editor» write to «Pay»", "stops the role «clerk» from writing to «Pay»", "changes who can see «Pay»"]);
     expect(lines(pay({}), may(["clerk", "all", true])).slice(0, 2)).toEqual(["lets the role «clerk» write to «Pay»", "stops the role «App editor» from writing to «Pay»"]);

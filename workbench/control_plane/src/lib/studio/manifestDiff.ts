@@ -253,7 +253,7 @@ const moduleOf = (o?: Record<string, unknown>): string => cutName(str(o?.writer)
 const isFinal = (o?: Record<string, unknown>): boolean => o?.append_only === true;
 
 /** The names of a list, in one order. Another value stays as it is. */
-const names = (v: unknown): unknown => (Array.isArray(v) ? [...v].map(String).sort() : (v ?? []));
+const names = (v: unknown): unknown => (Array.isArray(v) ? v.map((k) => stableJson(k ?? null)).sort() : (v ?? []));
 
 /** The grants of `access` in one form, as `same_access` of `studio_access.py` compares them. Null for a broken list, which a publish refuses. */
 function grantsOf(access: unknown): Record<string, unknown>[] | null {
@@ -262,18 +262,18 @@ function grantsOf(access: unknown): Record<string, unknown>[] | null {
   if (!Array.isArray(access) || grants.length !== access.length || roles.size !== grants.length || roles.has("")) return null;
   if (grants.some((g) => g.write !== undefined && g.write !== null && g.write !== "all")) return null;
   const rows = (read: unknown) => (isObject(read) && typeof read.where === "string" ? { ...read, where: read.where.replace(/\s+/g, "") } : read);
-  return grants.map((g) => ({ ...g, read: rows(g.read), hide: names(g.hide), reveal: names(g.reveal) }))
+  return grants.map((g): Record<string, unknown> => ({ ...g, read: rows(g.read), hide: names(g.hide), reveal: names(g.reveal) }))
     .sort((x, y) => (str(x.role) < str(y.role) ? -1 : 1));
 }
 
 /**
- * What each role can write, as text: a role writes only the records that it reads, and no field that it does not see.
+ * What each role can write, as text: a role writes only the records that it reads, and no field that it does not see (`hide`, and a sensitive one with no `reveal`).
  * Only {@link EDITOR} writes a record type with no `access` (`scope_for` of `studio_access.py`). Null for a broken `access`.
  */
 function writersOf(o: Record<string, unknown>): Map<string, string> | null {
   if (o.access === undefined || o.access === null) return new Map([[EDITOR, ""]]);
   const grants = grantsOf(o.access);
-  return grants && new Map(grants.filter((g) => g.write === "all").map((g) => [str(g.role), stableJson([g.read ?? null, g.hide])]));
+  return grants && new Map(grants.filter((g) => g.write === "all").map((g) => [str(g.role), stableJson([g.read ?? null, g.hide, g.reveal])]));
 }
 
 /** The lines of the write right in `access` (C8a) of a record type that both versions hold. */
