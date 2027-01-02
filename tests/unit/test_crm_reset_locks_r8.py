@@ -28,7 +28,7 @@ from gateway.routes.crm import change_log, imports, merge, recycle, settings, ta
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.test_crm_merge_r8 import _merge, ms  # noqa: F401
+from tests.unit.test_crm_merge_r8 import _compare, _merge, ms  # noqa: F401
 from tests.unit.test_crm_product_r8 import _admin, _app_dsn
 from tests.unit.test_crm_recycle_r8 import _delete, _make, ns  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -81,6 +81,14 @@ async def _restore(p: Any, stop: Any) -> Act:
     return lambda: recycle.restore_record(entry, user=_admin(p.org_a))
 
 
+async def _merge_two(p: Any, stop: Any) -> Act:
+    kept, other = (_make(p, p.org_a, "crm_companies", name="Kite Works") for _ in range(2))
+    seen = (await _compare(p, p.org_a, "organizations", kept, other))["seen"]
+    stop(merge, "_two", lock=True)
+    body = merge.MergeIn(other=other, picks=[], seen=seen)
+    return lambda: merge.merge_records("organizations", kept, body, user=_admin(p.org_a))
+
+
 async def _undo_merge(p: Any, stop: Any) -> Act:
     kept, other = (_make(p, p.org_a, "crm_companies", name="Kite Works") for _ in range(2))
     change = (await _merge(p, p.org_a, "organizations", kept, other))["change_id"]
@@ -101,7 +109,7 @@ async def _end_stuck(p: Any, stop: Any) -> Act:
 
 
 ACTIONS = {"delete a tag": _delete_tag, "restore a record": _restore,
-           "undo a merge": _undo_merge, "write an import": _write_batch,
+           "merge two records": _merge_two, "undo a merge": _undo_merge, "write an import": _write_batch,
            "end an import that stands still": _end_stuck}
 
 
