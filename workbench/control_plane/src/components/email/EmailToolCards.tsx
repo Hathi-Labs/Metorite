@@ -706,6 +706,7 @@ function DraftResultCard({
 
   const save = async () => {
     if (!canAct) return;
+    setFailure("");
     setState("saving");
     try {
       await saveDraftText(acctId, targetId, body);
@@ -718,14 +719,18 @@ function DraftResultCard({
   // The send asks once, in the shared dialog, never the browser's
   // confirm box (UXD-3). Undo send (task 901) will replace the ask.
   const [asking, setAsking] = useState(false);
+  // Why the send failed, when the error says it (task 7413).
+  const [failure, setFailure] = useState("");
   const send = async () => {
     if (!canAct) return;
     setAsking(false);
+    setFailure("");
     setState("sending");
     try {
       // "saved": the save named no draft id to send, so it stays in Drafts.
       setState(await sendDraftReply(acctId, targetId, body));
-    } catch {
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : "");
       setState("error");
     }
   };
@@ -787,7 +792,7 @@ function DraftResultCard({
           </>
         )}
         {state === "error" && (
-          <span className="text-[10px] text-destructive">Something went wrong.</span>
+          <span className="text-[10px] text-destructive">{failure || "Something went wrong."}</span>
         )}
         {state === "stopped" && (
           <span role="alert" className="text-[11px] text-destructive">{REPLY_STOPPED}</span>

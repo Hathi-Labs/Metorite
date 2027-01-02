@@ -25,6 +25,7 @@ entry says ONE or THE, a second copy is a defect.
 - `lib/htmlPrefetch.ts`: `fetchMessageHtml` is the one fetch of a message's HTML. Fence: `lib/htmlPrefetch.test.ts`.
 - `lib/draftAutosave.ts`: the three composers import each rule from here, and none keeps a copy. Each autosave carries every recipient. Fence: `draftAutosave.test.ts`.
   - ⚠️ Read the draft id inside the save, never when you schedule it. Do not clear the timer in the cleanup again. Do not call `cancel` on a send.
+  - It holds one record of files for each draft, for the life of the page (task 7413). Each send asks `withUnsure` first. A send that replaces a continued draft asks `replaceNeedsWord`. Fence: `draftFilesOnce.test.ts`.
 - `lib/draftSave.ts`: the gateway owns the HTML of a Gmail-web draft. ⚠️ Keep the HTML read in its own effect, behind `needsHtmlRead`. Fence: `draftSave.test.ts`.
 - `lib/useDraftSession.ts`: ⚠️ an abort never falls back to `composeAssist`. `createDraftRounds` owns the rounds, and each composer ends its round before it shows other mail. Fences: `lib/useDraftSession.test.ts`, `e2e/email-draft-switch.spec.ts`.
 - `lib/composerSize.ts`: ⚠️ do not put `min-h-0` on the body wrapper or `overscroll-contain` on the textarea. Fence: `lib/composerSize.test.ts`.
