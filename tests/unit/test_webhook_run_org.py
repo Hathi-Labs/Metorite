@@ -6,6 +6,7 @@ signature works once, near its own time, and for the source that its body names.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -28,9 +29,11 @@ class Store:
 
     def __init__(self) -> None:
         self.keys: dict[str, int] = {}
-        self.down = False
+        self.down = self.silent = False
 
     async def set(self, key: Any, _value: str, *, nx: bool, ex: int) -> bool | None:
+        if self.silent:
+            await asyncio.sleep(30)
         if self.down:
             raise ConnectionError("no Redis")
         assert nx
@@ -178,3 +181,23 @@ def test_with_no_redis_nothing_starts(send, store) -> None:
     """Mutation: an outage of Redis lets the event in."""
     store.down = True
     assert send(ORG, {}, code=503)[1] == []
+
+
+def test_a_redis_that_does_not_answer_is_a_503(send, store, monkeypatch) -> None:
+    """Mutation: the claim has no time limit."""
+    monkeypatch.setattr(agent_routes, "_WEBHOOK_CLAIM_S", 0.05)
+    store.silent = True
+    assert send(ORG, {}, code=503)[1] == []
+
+
+def test_a_bound_tenant_claims_when_no_org_owns_the_file(send, store, monkeypatch) -> None:
+    """The workflows of a bound tenant can start then. Mutations: only the owner of the file
+    claims; the tenant goes before the owner."""
+    monkeypatch.setattr(agent_routes, "current_tenant", lambda: OTHER)
+    monkeypatch.setattr(agent_routes, "_load_dynamic_agents", lambda: [])
+    now = int(time.time())
+    said, _ = send("*", {}, sent=now)
+    assert said["workflow_runs"]
+    send("*", {}, sent=now, code=409)
+    send(ORG, {}, sent=now + 1)
+    assert [k.split(":")[1] for k in store.keys] == [OTHER, ORG]

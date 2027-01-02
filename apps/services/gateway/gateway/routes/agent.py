@@ -7590,6 +7590,8 @@ _TIMESTAMP_HEADER = "X-CC-Timestamp"
 _WEBHOOK_WINDOW_S = 300
 #: The Redis namespace of the signatures that a webhook used.
 _WEBHOOK_USED = "agent-webhook"
+#: How long the claim of a signature may wait for Redis, in seconds.
+_WEBHOOK_CLAIM_S = 3.0
 
 
 def _webhook_secret(source: str) -> str:
@@ -7661,20 +7663,26 @@ def verify_webhook_signature(
 async def _claim_webhook(organization_id: str, signature: str) -> None:
     """Use *signature* once, or raise: 409 the second time, 503 with no Redis.
 
-    Redis is down -> no run starts (fail closed), as for the nonce of an agent
-    write. The key lives longer than the window of the time."""
-    from acb_common import tenant_redis  # noqa: PLC0415
+    Redis is down, or it does not answer -> no run starts (fail closed), as for
+    the nonce of an agent write. The key lives longer than the window of the
+    time. ⚠️ A fault after the claim uses the signature up, so an event starts at
+    most once. The sender signs the event again with a new time."""
+    import asyncio
+
+    from acb_common import tenant_redis
 
     try:
-        with tenant_redis.organization_scope(organization_id):
-            fresh = await tenant_redis.get_tenant_redis().set(
-                tenant_redis.key(_WEBHOOK_USED, signature), "1",
-                nx=True, ex=2 * _WEBHOOK_WINDOW_S + 60,
-            )
+        async with asyncio.timeout(_WEBHOOK_CLAIM_S):
+            with tenant_redis.organization_scope(organization_id):
+                fresh = await tenant_redis.get_tenant_redis().set(
+                    tenant_redis.key(_WEBHOOK_USED, signature), "1",
+                    nx=True, ex=2 * _WEBHOOK_WINDOW_S + 60,
+                )
     except tenant_redis.OUTAGE_ERRORS as exc:
         _log.warning("webhook.claim_failed", error=type(exc).__name__)
         raise HTTPException(
-            status_code=503, detail="Webhooks are not available now. Send it again later.",
+            status_code=503,
+            detail="Webhooks are not available now. Sign the event again later, with a new time.",
             headers={"Retry-After": "2"},
         ) from None
     if not fresh:
