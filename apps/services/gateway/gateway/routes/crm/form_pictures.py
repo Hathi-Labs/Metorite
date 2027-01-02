@@ -138,6 +138,11 @@ async def _body(request: Request) -> bytes:
     return bytes(out)
 
 
+async def read_upload(request: Request) -> tuple[bytes, str | None]:
+    """The bytes of the picture in the body of *request*, and the name of its file."""
+    return await asyncio.to_thread(_decode, await _body(request))
+
+
 def _decode(raw: bytes) -> tuple[bytes, str | None]:
     """The bytes of the picture in a body and the name of its file, or a
     refusal."""
@@ -220,8 +225,10 @@ class _Turns:
 _TURNS = _Turns()
 
 
-async def make(data: bytes, org: str) -> Made:
-    """*data* of *org* as a stored picture. Raises a refusal with its words."""
+async def make(data: bytes, org: str, *, side: int = SIDE_MAX,
+               most: int = PICTURE_MAX) -> Made:
+    """*data* of *org* as a stored picture, at most *side* pixels long and *most*
+    bytes. Raises a refusal with its words."""
     if len(data) > UPLOAD_MAX:
         raise _refuse("picture_too_large", _TOO_LARGE)
     try:
@@ -240,8 +247,8 @@ async def make(data: bytes, org: str) -> Made:
         _TURNS.leave(org)
     try:
         answer, timed_out = await signature_image.run_worker(
-            signature_image.CAPTURE, data, max_bytes=UPLOAD_MAX, capture_side=SIDE_MAX,
-            max_output_bytes=PICTURE_MAX)
+            signature_image.CAPTURE, data, max_bytes=UPLOAD_MAX, capture_side=side,
+            max_output_bytes=most)
     except signature_image.SignatureImageError as exc:
         # busy, no_start or unavailable: this server, and not the picture.
         _log.warning("crm.form_pictures.no_child", reason=exc.code or "failed")
@@ -250,10 +257,11 @@ async def make(data: bytes, org: str) -> Made:
         _TURNS.give(org)
     if timed_out:
         raise _refuse("picture_invalid", _PIXELS)
-    return _made(*signature_image.read_answer(answer, kind=signature_image.CAPTURE))
+    name, value = signature_image.read_answer(answer, kind=signature_image.CAPTURE)
+    return _made(name, value, side=side, most=most)
 
 
-def _made(name: str, value: Any) -> Made:
+def _made(name: str, value: Any, *, side: int = SIDE_MAX, most: int = PICTURE_MAX) -> Made:
     """The picture of the child's answer. The parent trusts no field of a
     child that read hostile bytes."""
     if name != "ok":
@@ -265,8 +273,8 @@ def _made(name: str, value: Any) -> Made:
     except (binascii.Error, ValueError, TypeError):
         data = b""
     width, height = value.get("width"), value.get("height")
-    sides_ok = all(type(n) is int and 1 <= n <= SIDE_MAX for n in (width, height))
-    if not sides_ok or not 1 <= len(data) <= PICTURE_MAX or mime_of(data) is None:
+    sides_ok = all(type(n) is int and 1 <= n <= side for n in (width, height))
+    if not sides_ok or not 1 <= len(data) <= most or mime_of(data) is None:
         raise _refuse("picture_invalid", _BROKEN)
     return Made(data, width, height)
 
@@ -347,7 +355,7 @@ async def add_picture(request: Request,
         await _refuse_mirror(db)
     # No session is open while the child runs.
     org = str(current_tenant())
-    data, name = await asyncio.to_thread(_decode, await _body(request))
+    data, name = await read_upload(request)
     made = await make(data, org)
     async with _tenant_session() as db:
         await _refuse_mirror(db)

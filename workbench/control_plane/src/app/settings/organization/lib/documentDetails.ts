@@ -54,7 +54,7 @@ export interface DetailsDoc {
   premises: Premises[];
   payment: Record<string, string>;
   defaults: Record<string, string | number | null>;
-  /** Each column of a quote that an admin turns off: "show" or "hide" (OI-6b-1). */
+  /** The layout, and each column that an admin turns on or off: "show" or "hide" (OI-6b-1). */
   format: Record<string, string>;
   /** The mode, "none" or "gst", and the GSTIN that sells (OI-6b-4). */
   tax: Record<string, string>;
@@ -176,6 +176,11 @@ export const FIELDS: Record<Group, FieldText[]> = {
       name: "discount",
       label: "Discount column",
       help: "A quote that gives a discount still prints it, so that the amounts add up.",
+    },
+    {
+      name: "picture",
+      label: "Picture column",
+      help: "A small picture beside each product that has one. Add the pictures on the Products page of the CRM. A quote with very wide numbers leaves them out.",
     },
   ],
   tax: [
@@ -406,7 +411,7 @@ export function cleanDoc(doc: DetailsDoc): DetailsDoc {
     company: group("company") as Record<string, string>,
     payment: group("payment") as Record<string, string>,
     defaults: { ...defaults, currency: defaults.currency || "INR" },
-    format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || (k === "layout" ? LAYOUTS[0].value : SHOW)])),
+    format: Object.fromEntries(Object.entries(format).map(([k, v]) => [k, v || (k === "layout" ? LAYOUTS[0].value : k === "picture" ? HIDE : SHOW)])),
     // With no GST, nobody sells with it, so no old pick stays.
     tax: { mode, seller_gstin: mode === NO_GST ? "" : tax.seller_gstin },
     numbers: { prefix: numbers.prefix, start: numbers.start || "1" },

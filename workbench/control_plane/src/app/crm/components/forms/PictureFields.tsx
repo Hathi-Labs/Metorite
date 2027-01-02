@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { base64Of } from "../../lib/base64Of";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { ALT_MAX, CAPTION_MAX, pictureIssue } from "../../lib/forms/landing";
@@ -26,16 +27,6 @@ export const BESIDE_BUTTON = "Put it beside the headline";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const label = "block text-xs font-medium text-foreground";
-
-/** The file as base64, with no `data:` in front. */
-function base64Of(file: File): Promise<string> {
-  return new Promise((ok, no) => {
-    const reader = new FileReader();
-    reader.onload = () => ok(String(reader.result).split(",")[1] ?? "");
-    reader.onerror = () => no(new Error("That file could not be opened."));
-    reader.readAsDataURL(file);
-  });
-}
 
 /** The box that takes a picture file, by its button or by a drop. */
 export function PictureDrop({

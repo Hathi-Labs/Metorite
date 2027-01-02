@@ -10,15 +10,17 @@
  * and a search keeps the SKUs that hold its text.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { failureWords } from "@/lib/failureWords";
 
 import { CrmError, TRY_AGAIN } from "../lib/api";
+import { pictureIssue } from "../lib/forms/landing";
 import * as pr from "../lib/prices";
 import type { CatalogPage, CatalogProduct, Price, PriceProblem } from "../lib/prices";
 import { FileButton } from "./ImportCard";
@@ -327,6 +329,97 @@ export function TaxView({
   );
 }
 
+/** The picture of one product (OI-6b-5a, task 7496). The server makes it small, so the card shows what it keeps. */
+export function PictureView({
+  product,
+  busy,
+  error,
+  onFile,
+  onRemove,
+}: {
+  product: CatalogProduct;
+  busy: boolean;
+  error: string | null;
+  onFile: (file: File) => void;
+  onRemove: () => void;
+}) {
+  const picture = product.picture ?? null;
+  const [asked, setAsked] = useState(false);
+  // The id of the picture that did not load, so a new file gets a new try.
+  const [lost, setLost] = useState<string | null>(null);
+  // After a removal the button "Remove" is gone, so the focus goes to this part. A cancel gives it back to the button.
+  const part = useRef<HTMLDivElement>(null);
+  const focusAfter = useRef<HTMLDivElement | null>(null);
+  return (
+    <Card
+      title={`Picture of ${product.name}`}
+      note="One PNG or JPEG, 5 MB at most. We keep a small copy of it."
+      action={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <FileButton label={picture ? "Replace" : "Add a picture"} busy={busy} accept="image/png,image/jpeg" onFile={onFile} />
+          {picture && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                focusAfter.current = null;
+                setAsked(true);
+              }}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+      }
+    >
+      {error && (
+        <p className={STATE_ROW} role="alert">
+          <span className="text-destructive">{error}</span>
+        </p>
+      )}
+      <div ref={part} tabIndex={-1} className="rounded outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {picture ? (
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+            {lost === picture.id ? (
+              <span className="basis-full text-xs text-destructive" role="alert">
+                This picture did not load. Somebody can have changed it. Open the page again.
+              </span>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                key={picture.id}
+                alt={`Picture of ${product.name}`}
+                src={pr.pictureSrc(product.id, picture)}
+                onError={() => setLost(picture.id)}
+                className="h-24 w-24 shrink-0 rounded-lg border border-border bg-white object-contain p-1"
+              />
+            )}
+            <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{picture.name}</span>
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground">This product has no picture.</p>
+        )}
+      </div>
+      <ConfirmDialog
+        open={asked}
+        title="Remove this picture?"
+        subject={product.name}
+        body="Everybody in your company loses it. This cannot be undone."
+        confirmLabel="Remove picture"
+        icon="Trash2"
+        finalFocus={focusAfter}
+        onConfirm={() => {
+          focusAfter.current = part.current;
+          setAsked(false);
+          onRemove();
+        }}
+        onCancel={() => setAsked(false)}
+      />
+    </Card>
+  );
+}
+
 function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (f: File) => void; done: string | null; problems: PriceProblem[] }) {
   return (
     <Card
@@ -354,7 +447,7 @@ function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (
   );
 }
 
-/** *gst*: the member may set the GST fields (`quotes` of `GET /crm/mode`). */
+/** *gst*: the member may set the GST fields and the picture (`quotes` of `GET /crm/mode`). */
 export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -368,6 +461,7 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [tax, setTax] = useState<pr.TaxDraft | null>(null);
   const [taxError, setTaxError] = useState<string | null>(null);
+  const [pictureError, setPictureError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [problems, setProblems] = useState<PriceProblem[]>([]);
 
@@ -439,8 +533,10 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
 
   /** Put *got* in the list, and in the open product while it is still the open one. */
   const keepProduct = (got: CatalogProduct) => {
-    setPage((now) => now && { ...now, products: now.products.map((p) => (p.id === got.id ? got : p)) });
-    setProduct((now) => (now?.id === got.id ? got : now));
+    // The answer of a change names no picture, so the product keeps the one that it has.
+    const merged = (had: CatalogProduct) => ({ ...got, picture: had.picture });
+    setPage((now) => now && { ...now, products: now.products.map((p) => (p.id === got.id ? merged(p) : p)) });
+    setProduct((now) => (now?.id === got.id ? merged(now) : now));
   };
 
   const saveTax = async () => {
@@ -466,6 +562,31 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Change the picture of the open product with *work*. */
+  const changePicture = async (work: (id: string) => Promise<pr.ProductPicture | null>) => {
+    if (!product) return;
+    setBusy(true);
+    setPictureError(null);
+    try {
+      const { id } = product;
+      const picture = await work(id);
+      // Only the picture: a read can bring new values of the product while the file goes up.
+      const merged = (p: CatalogProduct) => (p.id === id ? { ...p, picture } : p);
+      setPage((now) => now && { ...now, products: now.products.map(merged) });
+      setProduct((now) => now && merged(now));
+    } catch (exc) {
+      setPictureError(failureWords(exc, TRY_AGAIN));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addPicture = (file: File) => {
+    const issue = pictureIssue(file);
+    if (issue) setPictureError(issue);
+    else void changePicture((id) => pr.setPicture(id, file));
   };
 
   const upload = async (file: File) => {
@@ -554,6 +675,7 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
                       setError(null);
                       setTax(null);
                       setTaxError(null);
+                      setPictureError(null);
                       if (p.id !== picked) setPrices(null);
                       setProduct(p);
                     }}
@@ -602,6 +724,16 @@ export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
             setTax(d);
           }}
           onSave={() => void saveTax()}
+        />
+      )}
+      {product && gst && (
+        <PictureView
+          key={product.id}
+          product={product}
+          busy={busy}
+          error={pictureError}
+          onFile={addPicture}
+          onRemove={() => void changePicture(pr.removePicture)}
         />
       )}
       {product && (

@@ -179,12 +179,12 @@ async def test_r8_the_gst_fields_of_a_product_change_and_an_old_quote_keeps_its_
     same = await _ok(qs, member, "GET", "/crm/products?limit=100")
     assert next(x for x in same["products"] if x["id"] == product) == row
 
-    # One field changes, and the other field stays.
+    # One field changes, and the other field stays. Only the list names the picture.
     r = await patch({"gst_rate": "5"})
     assert r.status_code == 200, r.text
     new = r.json()
     assert {k: v for k, v in new.items() if k not in ("updated_at", "gst_rate")} == {
-        k: v for k, v in row.items() if k not in ("updated_at", "gst_rate")}
+        k: v for k, v in row.items() if k not in ("updated_at", "gst_rate", "picture")}
     assert new["gst_rate"] == "5" and new["updated_at"] != row["updated_at"]
     # The old version is refused, and nothing changes.
     r = await patch({"hsn_sac": None})

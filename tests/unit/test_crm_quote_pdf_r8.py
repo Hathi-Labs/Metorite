@@ -236,6 +236,57 @@ async def test_r8_each_org_prints_its_own_columns(pq, app_engine) -> None:
     assert [w in b for w in ("HSN/SAC", "Discount", "Unit")] == [True] * 3
 
 
+def _picture_row(p: Any, org: str, product: str, pdf_colour: tuple[int, int, int]) -> None:
+    """The picture of a product, as the route stores it."""
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), False)
+    pix.set_rect(pix.irect, pdf_colour)
+    data = pix.tobytes("jpeg")
+    with p.admin_engine.begin() as c:
+        c.execute(sa_text(
+            "INSERT INTO studio_record_files (organization_id, package_id, object_id, record_id, "
+            "field_key, name, mime, size_bytes, content, created_by, source) "
+            "SELECT r.organization_id, o.package_id, r.object_id, r.id, 'picture', 'a.jpg', "
+            "'image/jpeg', :n, :d, 'rep@x.test', 'render' FROM studio_records r "
+            "JOIN studio_objects o ON o.id = r.object_id "
+            "WHERE r.id = CAST(:i AS uuid) AND r.organization_id = CAST(:o AS uuid)"),
+            {"n": len(data), "d": data, "i": product, "o": org})
+
+
+async def test_r8_a_page_prints_the_pictures_of_its_own_products(pq, app_engine, monkeypatch) -> None:
+    """Org A turns the column on, and org B does not. A failed read freezes nothing.
+    Mutations: the pictures of another org; the read after the commit."""
+    from gateway.routes.crm import product_pictures
+    from sqlalchemy.exc import OperationalError
+
+    made = {}
+    for org, colour in ((pq.org_a, (10, 200, 10)), (pq.org_b, (10, 10, 200))):
+        product = await _product(pq, org, "1250.50")
+        _picture_row(pq, org, product, colour)
+        made[org] = await _quote(pq, org, _make(pq, org, "crm_deals"), _item(product))
+    mine = _company("Kite", "27AAPFU0939F1ZV")
+    mine["format"].update(picture="show")
+    _details(pq, pq.org_a, mine)
+
+    async def lost(*_a: Any, **_k: Any) -> Any:
+        raise OperationalError("read", {}, Exception("gone"))
+
+    with monkeypatch.context() as m:
+        m.setattr(product_pictures.files_store, "field_bytes", lost)
+        await _no(pq, _member(pq.org_a), "POST", f"/crm/quotes/{made[pq.org_a]['id']}/pdf",
+                  _seen(made[pq.org_a]), 503, "pictures_unread")
+        # Org B has the column off, so nothing of it is read.
+        b = (await _pdf(pq, _member(pq.org_b), made[pq.org_b])).content
+    assert _when(pq, made[pq.org_a]["id"]) is None, "the quote stays open for changes"
+    a = (await _pdf(pq, _member(pq.org_a), made[pq.org_a])).content
+    colours = []
+    with pymupdf.open(stream=a, filetype="pdf") as doc:
+        for image in doc[0].get_images():
+            colours.append(pymupdf.Pixmap(doc, image[0]).pixel(5, 5)[:3])
+    assert len(colours) == 2, "the logo and one picture"
+    assert sum(c[1] > 150 and c[0] < 60 and c[2] < 60 for c in colours) == 1, colours
+    assert _colour(b)[2] > 150, "the logo of org B alone"
+
+
 async def test_r8_each_org_prints_its_own_seller(pq, app_engine) -> None:
     """Org A sells from its works in Karnataka. Org B has no GST on."""
     mine = _company("Kite", "27AAPFU0939F1ZV")

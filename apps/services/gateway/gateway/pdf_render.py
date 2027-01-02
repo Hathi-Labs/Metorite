@@ -1089,45 +1089,45 @@ def _record_text(value: Any, what: str, limit: int) -> str:
     return text[:limit]
 
 
-def _record_logo(raw: Any) -> bytes | None:
-    """The logo bytes when they are a PNG or a JPEG that decodes, else a refusal."""
+def _record_logo(raw: Any, what: str = "logo") -> bytes | None:
+    """The bytes of the image *what* when they are a PNG or a JPEG that decodes, else a refusal."""
     if raw is None:
         return None
     if not isinstance(raw, str):
-        raise PdfRenderError("The logo must be base64 text or empty.")
+        raise PdfRenderError(f"The {what} must be base64 text or empty.")
     if len(raw) > MAX_RECORD_LOGO_BYTES * 4 // 3 + 8:
-        raise PdfRenderError("The logo is larger than 128 KiB.", status=413)
+        raise PdfRenderError(f"The {what} is larger than 128 KiB.", status=413)
     try:
         data = base64.b64decode(raw, validate=True)
     except ValueError as exc:
-        raise PdfRenderError("The logo is not valid base64.") from exc
+        raise PdfRenderError(f"The {what} is not valid base64.") from exc
     if len(data) > MAX_RECORD_LOGO_BYTES:
-        raise PdfRenderError("The logo is larger than 128 KiB.", status=413)
+        raise PdfRenderError(f"The {what} is larger than 128 KiB.", status=413)
     from acb_common.image_probe import UnsupportedImage, probe_image
 
     try:
         info = probe_image(data)
     except UnsupportedImage as exc:
-        raise PdfRenderError("The logo must be a PNG or a JPEG image.") from exc
+        raise PdfRenderError(f"The {what} must be a PNG or a JPEG image.") from exc
     if info.mime not in ("image/png", "image/jpeg") or (
             info.mime == "image/jpeg" and not data.startswith(b"\xff\xd8\xff")):
-        raise PdfRenderError("The logo must be a PNG or a JPEG image.")
+        raise PdfRenderError(f"The {what} must be a PNG or a JPEG image.")
     if not (0 < info.width <= MAX_RECORD_LOGO_SIDE and 0 < info.height <= MAX_RECORD_LOGO_SIDE):
         raise PdfRenderError(
-            f"The logo is larger than {MAX_RECORD_LOGO_SIDE} pixels on a side.")
+            f"The {what} is larger than {MAX_RECORD_LOGO_SIDE} pixels on a side.")
     # MuPDF reads a cut file in silence, so the end of the file is checked.
     if not data.rstrip(b"\x00").endswith(
             b"IEND\xaeB`\x82" if info.mime == "image/png" else b"\xff\xd9"):
-        raise PdfRenderError("The logo image is damaged.")
+        raise PdfRenderError(f"The {what} image is damaged.")
     import pymupdf
 
     try:
         pix = pymupdf.Pixmap(data)
         ok = pix.width > 0 and pix.height > 0
     except Exception as exc:
-        raise PdfRenderError("The logo image is damaged.") from exc
+        raise PdfRenderError(f"The {what} image is damaged.") from exc
     if not ok:
-        raise PdfRenderError("The logo image is damaged.")
+        raise PdfRenderError(f"The {what} image is damaged.")
     return data
 
 
@@ -1578,18 +1578,25 @@ MAX_QUOTE_PAGES = 300
 #: The subtotal, the total, and two taxes for each of ten GST rates.
 MAX_QUOTE_TOTALS = 22
 #: The columns of the table, in their order. Each number is on the right.
-QUOTE_COLUMNS = ("no", "name", "hsn_sac", "qty", "unit", "price", "discount", "amount")
+QUOTE_COLUMNS = ("no", "picture", "name", "hsn_sac", "qty", "unit", "price", "discount", "amount")
 #: The columns that a quote can leave out. Its heads say which columns it has.
-_QUOTE_OPTIONAL = frozenset({"hsn_sac", "unit", "discount"})
+_QUOTE_OPTIONAL = frozenset({"picture", "hsn_sac", "unit", "discount"})
 _QUOTE_RIGHT = frozenset({"qty", "price", "discount", "amount"})
 #: The widest column of a code or a unit, in points. A longer one wraps.
 _QUOTE_CODE_WIDTH = 62.0
 #: The least width of the product name. With wide numbers, the numbers get smaller.
 _QUOTE_NAME_WIDTH = 150.0
+#: The room of the picture of a product, in points (OI-6b-5b). It makes a row as high as
+#: three lines of a name, so beside it a name needs less width.
+_QUOTE_PICTURE = 40.0
+_QUOTE_NAME_BESIDE = 100.0
+#: The most bytes of one picture on the page. A PNG of two colours can be a JPEG of four
+#: times its size, and 100 pictures stay under :data:`MAX_DOCUMENT_PDF_BYTES`.
+_QUOTE_PICTURE_BYTES = 64 * 1024
 _QUOTE_SIZES = (8.5, 8.0, 7.5, 7.0, 6.5, 6.0)
 #: The longest text of a quote. The longest one of a product name has 2,000.
 _QUOTE_CHARS = 4000
-_QUOTE_KEYS = frozenset({"format", "look", "title", "running", "logo", "seller", "facts",
+_QUOTE_KEYS = frozenset({"format", "look", "title", "running", "logo", "pictures", "seller", "facts",
                          "parties", "heads", "lines", "totals", "blocks"})
 
 
@@ -1622,7 +1629,43 @@ _SHAPED_PAD = 4.0
 def quote_source(quote: dict[str, Any]) -> str:
     """The JSON source of a quote, for ``render_pdf("document", ...)``. It only
     builds the JSON. :func:`document_to_pdf` checks it."""
-    return record_source(quote, layout="quote")
+    pictures = {key: base64.b64encode(data).decode("ascii")
+                for key, data in (quote.get("pictures") or {}).items()}
+    return record_source({**quote, "pictures": pictures}, layout="quote")
+
+
+def _quote_pictures(raw: Any, lines: list[dict[str, str]]) -> dict[str, bytes]:
+    """The pictures of the products, by the key that a line names. Each one is a PNG or a
+    JPEG that decodes, as the logo. A picture that no line names is a refusal, and so is a
+    line with a key of no picture. ⚠️ A PNG here has clear parts. MuPDF would write its
+    pixels again with little packing, so it becomes a JPEG on white."""
+    if not isinstance(raw, dict) or len(raw) > MAX_QUOTE_LINES:
+        raise PdfRenderError("The pictures of the quote are no list, or there are too many.")
+    if {x["picture"] for x in lines if x.get("picture")} != set(raw):
+        raise PdfRenderError("A line of the quote names no picture.")
+    import pymupdf
+
+    out: dict[str, bytes] = {}
+    for key, one in raw.items():
+        data = _record_logo(one, "picture of a product")
+        if data is None:
+            raise PdfRenderError("A picture of the quote is empty.")
+        if not data.startswith(b"\xff\xd8\xff"):
+            pix = pymupdf.Pixmap(data)
+            if pix.alpha:
+                # ``Pixmap(pix, 0)`` drops the clear parts and keeps what hides under them,
+                # so the page is drawn on white and read back.
+                sheet = pymupdf.open()
+                page = sheet.new_page(width=pix.width, height=pix.height)
+                page.insert_image(page.rect, pixmap=pix)
+                pix = page.get_pixmap(alpha=False)
+                sheet.close()
+            for quality in (88, 70, 50, 30, 10):
+                data = pix.tobytes("jpeg", jpg_quality=quality)
+                if len(data) <= _QUOTE_PICTURE_BYTES:
+                    break
+        out[key] = data
+    return out
 
 
 def _quote_words(raw: Any, keys: tuple[str, ...], what: str) -> dict[str, str]:
@@ -1646,7 +1689,7 @@ def _quote_keys(heads: Any) -> tuple[str, ...]:
 
 def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
     """Check the shape and the caps of a quote, and return clean text."""
-    if set(layout) - {"logo"} != _QUOTE_KEYS - {"logo"}:
+    if set(layout) - {"logo", "pictures"} != _QUOTE_KEYS - {"logo", "pictures"}:
         raise PdfRenderError("The quote does not have its keys.")
     if not isinstance(layout["look"], str) or layout["look"] not in QUOTE_LOOKS:
         raise PdfRenderError("The quote names no layout.")
@@ -1674,6 +1717,7 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
                               MAX_QUOTE_TOTALS),
         "blocks": _quote_list(layout["blocks"], ("title", "text"), "A block", 8),
         "logo": _record_logo(layout.get("logo")),
+        "pictures": _quote_pictures(layout.get("pictures", {}), lines),
     }
 
 
@@ -1694,6 +1738,19 @@ class _Words:
         return round(self.size * 1.38, 1)
 
 
+@dataclass(frozen=True)
+class _Picture:
+    """The picture of a line, in the row of its texts. An empty key draws nothing."""
+
+    x: float
+    side: float
+    key: str
+
+    @property
+    def lead(self) -> float:
+        return self.side if self.key else 0.0
+
+
 #: A part of a text that one page holds: its height, and what draws it at *y*.
 _Piece = tuple[float, Callable[[float], None]]
 
@@ -1707,8 +1764,12 @@ class _QuoteCanvas(_RecordCanvas):
     #: The room of the page number at the foot.
     FOOT = 58.0
 
-    def __init__(self, w: _Writer, running: str, look: _QuoteLook) -> None:
+    def __init__(self, w: _Writer, running: str, look: _QuoteLook,
+                 pictures: dict[str, bytes] | None = None) -> None:
         self.running, self.look = running, look
+        self.pictures = pictures or {}
+        #: The place of each picture in the file. A second line of a product uses it again.
+        self.drawn: dict[str, int] = {}
         #: What draws the head of the table, while the table runs.
         self.head: Callable[[], None] | None = None
         #: Where the first row of a new page starts.
@@ -1790,8 +1851,30 @@ class _QuoteCanvas(_RecordCanvas):
             lines.append(line)
         return lines
 
-    def pieces(self, t: _Words, first: float, rest: float) -> list[_Piece]:
+    def _picture(self, t: _Picture) -> list[_Piece]:
+        """The picture in the room of its column, whole and in its own shape."""
+        if not t.key:
+            return []
+        data = self.pictures[t.key]
+        pix = self.m.Pixmap(data)
+        scale = t.side / max(pix.width, pix.height)
+        wide, high = pix.width * scale, pix.height * scale
+
+        def draw(y: float) -> None:
+            x = t.x + (t.side - wide) / 2
+            box = self.m.Rect(x, y, x + wide, y + high)
+            old = self.drawn.get(t.key)
+            if old is None:
+                self.drawn[t.key] = self.page.insert_image(box, stream=data)
+            else:
+                self.page.insert_image(box, xref=old)
+
+        return [(high, draw)]
+
+    def pieces(self, t: _Words | _Picture, first: float, rest: float) -> list[_Piece]:
         """*t* cut in parts: the first one is at most *first* high, each other *rest*."""
+        if isinstance(t, _Picture):
+            return self._picture(t)
         if not t.text:
             return []
         if self.plain(t.text, t.bold):
@@ -1856,7 +1939,7 @@ class _QuoteCanvas(_RecordCanvas):
         high = sum(h for h, _ in self.pieces(t, rest, rest))
         return high if high < rest / 2 else 0.0
 
-    def row(self, *texts: _Words) -> None:
+    def row(self, *texts: _Words | _Picture) -> None:
         """The *texts* side by side, from the cursor. A low row stays on one page."""
         self.ensure(max(t.lead for t in texts))
         rest = self.bottom - self.top
@@ -1881,27 +1964,43 @@ class _QuoteCanvas(_RecordCanvas):
 
 def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str, tuple[float, float]]]:
     """The size of the text of the table, and the place and the width of each column. Each
-    number gets the room of the longest one, so none wraps and none meets the next."""
+    number gets the room of the longest one, so none wraps and none meets the next. The
+    pictures go when the names have too little room beside them in each size."""
+    keys = [k for k in q["heads"] if k != "picture"]
+    size, places = _quote_places(cv, q, keys, _QUOTE_NAME_WIDTH)
+    if places["name"][1] < _QUOTE_NAME_WIDTH / 2:
+        raise PdfRenderError("The numbers of the quote are too wide for a page.")
+    if "picture" in q["heads"]:
+        small, beside = _quote_places(cv, q, list(q["heads"]), _QUOTE_NAME_BESIDE)
+        if beside["name"][1] >= _QUOTE_NAME_BESIDE:
+            return small, beside
+    return size, places
+
+
+def _quote_places(cv: _QuoteCanvas, q: dict[str, Any], keys: list[str],
+                  least: float) -> tuple[float, dict[str, tuple[float, float]]]:
+    """The columns *keys* in the largest size that gives the name *least* points."""
     items = [x for x in q["lines"] if x["kind"] == "item"]
     largest = _QUOTE_SIZES[0] * cv.look.text
     for size in (largest, *(s for s in _QUOTE_SIZES if s < largest)):
         wide: dict[str, float] = {}
-        for key in q["heads"]:
+        for key in keys:
             if key == "name":
+                continue
+            if key == "picture":
+                wide[key] = _QUOTE_PICTURE
                 continue
             wide[key] = max([cv.fonts[True].text_length(q["heads"][key], fontsize=size),
                              *(cv.fonts[False].text_length(x[key], fontsize=size)
                                for x in items)]) + 1
             if key in ("hsn_sac", "unit"):
                 wide[key] = min(wide[key], _QUOTE_CODE_WIDTH)
-        gaps = 9.0 * (len(q["heads"]) - 1)
+        gaps = 9.0 * (len(keys) - 1)
         wide["name"] = cv.inner - gaps - sum(wide.values())
-        if wide["name"] >= _QUOTE_NAME_WIDTH:
+        if wide["name"] >= least:
             break
-    if wide["name"] < _QUOTE_NAME_WIDTH / 2:
-        raise PdfRenderError("The numbers of the quote are too wide for a page.")
     x, places = cv.MARGIN, {}
-    for key in q["heads"]:
+    for key in keys:
         places[key] = (x, wide[key])
         x += wide[key] + 9.0
     return size, places
@@ -1910,10 +2009,11 @@ def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str
 def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     c, (size, places) = cv.w.c, _quote_columns(cv, q)
 
-    def cells(row: dict[str, str], *, bold: bool = False) -> list[_Words]:
+    def cells(row: dict[str, str], *, bold: bool = False) -> list[_Words | _Picture]:
         name = 8.5 * cv.look.text
-        return [_Words(*places[k], row[k], c["fg"], size=size if k != "name" or bold else name,
-                       bold=bold, right=k in _QUOTE_RIGHT) for k in q["heads"]]
+        return [_Picture(*places[k], row[k]) if k == "picture" and not bold else
+                _Words(*places[k], row[k], c["fg"], size=size if k != "name" or bold else name,
+                       bold=bold, right=k in _QUOTE_RIGHT) for k in places]
 
     def head() -> None:
         # Drawn by hand: a head never asks for a new page.
@@ -1928,17 +2028,25 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         cv.skip(5)
 
     cv.skip(10)
-    cv.ensure(cv.room(70))
-    head()
-    cv.head = head
     name_x = places["name"][0]
     wide = cv.width - cv.MARGIN - name_x
+
+    def section(text: str) -> tuple[Any, float]:
+        t = cv.words(name_x, wide, text, c["fg"], size=9, bold=True)
+        return t, sum(h for h, _ in cv.pieces(t, 700, 700))
+
+    # A section that stands first stays with the head and its product, also when it is long.
+    picture = _QUOTE_PICTURE if "picture" in places else 0.0
+    opening = q["lines"][0] if q["lines"] else {"kind": ""}
+    cv.ensure(cv.room(70) + (section(opening["text"])[1] if opening["kind"] == "section" else 0.0))
+    head()
+    cv.head = head
     for line in q["lines"]:
         if line["kind"] == "section":
             # A section never ends a page: it keeps the room of its first line.
-            t = cv.words(name_x, wide, line["text"], c["fg"], size=9, bold=True)
-            high = sum(h for h, _ in cv.pieces(t, 700, 700))
-            cv.ensure(high + cv.room(40))
+            t, high = section(line["text"])
+            # A row with a picture needs the height of the picture.
+            cv.ensure(high + max(cv.room(40), picture + 4 + 5 * cv.look.gap))
             # Two sections in a row keep a white line between them.
             above = min(3.0, 5 * cv.look.gap - 1)
             cv.page.draw_rect(cv.m.Rect(cv.MARGIN, cv.y - above, cv.width - cv.MARGIN, cv.y + high + 3),
@@ -2038,7 +2146,7 @@ def _quote_to_pdf(layout: dict[str, Any]) -> bytes:
     q = _quote_clean(layout)
     w = _Writer()
     try:
-        cv = _QuoteCanvas(w, q["running"], QUOTE_LOOKS[q["look"]])
+        cv = _QuoteCanvas(w, q["running"], QUOTE_LOOKS[q["look"]], q["pictures"])
         _quote_head(cv, q)
         _quote_table(cv, q)
         _quote_foot(cv, q)
