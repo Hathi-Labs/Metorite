@@ -455,11 +455,11 @@ class TestTheSetIsTheReasonsTheCodePasses:
         passed, defects = _passed_reasons()
         assert defects == []
         # EA-19c writes flag_off: the revoke of all box tokens (spec §10.9
-        # question 5).
+        # question 5). EA-20c writes unused (spec §10.10).
         assert passed == set(agent_tokens.REVOKE_REASONS)
         spec = frozenset({
             "member", "admin", "replaced", "refresh_reuse", "code_replay",
-            "oauth_revoke", "approve_rollback", "flag_off"})
+            "oauth_revoke", "approve_rollback", "flag_off", "unused"})
         assert spec == agent_tokens.REVOKE_REASONS, "the set of §10.9 changed"
 
     def test_each_connection_revoke_statement_sets_the_reason(self):

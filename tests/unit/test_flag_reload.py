@@ -140,6 +140,22 @@ def test_agent_answer_stand_ins_orgs_reloads_and_its_reader_follows(env, monkeyp
     assert not answer_stand_ins_on("globex")
 
 
+def test_agent_unused_signin_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """EA-20: one org gets the end of unused agent sign-ins with no restart. The
+    reader takes a UUID and needs agent access, so it is not in the table below."""
+    from acb_auth.agent_oauth import unused_signins_allowed
+
+    org = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setenv("AGENT_ACCESS_ENABLED", "true")
+    monkeypatch.setenv("AGENT_ACCESS_ORGS", "*")
+    monkeypatch.setenv("AGENT_UNUSED_SIGNIN_ORGS", "")
+    get_settings.cache_clear()
+    assert not unused_signins_allowed(org)
+    env(**{**_START, "AGENT_UNUSED_SIGNIN_ORGS": org})
+    assert "AGENT_UNUSED_SIGNIN_ORGS" in fr.reload_flags().applied
+    assert unused_signins_allowed(org)
+
+
 def test_agent_notices_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-MCP SW-64, agent_coordination.md §3.11.1. The reload list holds the
     key, and the one reader sees a change with no restart."""

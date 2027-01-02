@@ -211,6 +211,23 @@ the route answers 404 and writes no row.
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_UNUSED_SIGNIN_ORGS` ends the agent sign-ins that nobody uses, for each
+org (`external_agent_access.md` §10.10, EA-20, task 7332). A sign-in with no use
+for 27 days gets one notice in the bell of its member. A sign-in that was never
+used gets it after 4 days. It ends 72 hours later at the earliest, and a use
+keeps it. `*` lists every org, and the default is empty.
+Off, the sweep opens no session for it, and the source `own_agents` reads
+`absent`.
+
+The sweep also needs `AGENT_RUN_SWEEP_ENABLED` and `AGENT_RUNS_ENABLED`. Its one
+reader is `acb_auth.agent_oauth.unused_signins_allowed`, and only the gateway
+reads it. A reload applies a change. An ended sign-in does not come back when the
+flag goes off. A notice counts for 4 days. When you turn the flag off and on
+again on the fourth day, a sign-in can end with a notice that the bell did not
+show all the time. So leave the flag off for more than 4 days, or do not turn it
+off. Run `scripts/agent_signin_report.py` before the flip. The flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
 write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
 and MCP-G28a, D209). The cap has two counters. The defaults are 120 write

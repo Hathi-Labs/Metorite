@@ -872,6 +872,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # WS-55 EA-20: AGENT_UNUSED_SIGNIN_ORGS ends the agent sign-ins that nobody
+    # uses. It removes access of a member, so only the owner writes it.
+    "AGENT_UNUSED_SIGNIN_ORGS",
     # WS-MCP MCAP-6a: AGENT_MACHINE_STATE_ORGS tells an org which of its
     # machines is down, so only the owner writes it.
     "AGENT_MACHINE_STATE_ORGS",

@@ -1254,6 +1254,14 @@ def lease_held_sql(alias: str) -> str:
     )
 
 
+def live_run_sql(alias: str) -> str:
+    """True in SQL while the run *alias* is open and its lease holds
+    (:func:`lease_held_sql`). EA-20a: a sign-in with such a run never counts as
+    unused (``agent_tokens.unused_signins_sql``)."""
+    opened = ", ".join(f"'{s}'" for s in AGENT_RUN_OPEN_STATUSES)
+    return f"({alias}.status IN ({opened}) AND {lease_held_sql(alias)})"
+
+
 def holder_free_sql(alias: str) -> str:
     """The SQL twin of :func:`holder_free` over the open run *alias*: its
     lease ended (:func:`lease_held_sql` fails), or its connection is revoked

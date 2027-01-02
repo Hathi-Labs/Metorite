@@ -268,7 +268,7 @@ The list shows a computer while it is in use, and for 30 minutes after. A new si
 
 The next call of the agent gets a sign-in error, and it cannot renew its sign-in. An admin with `integrations:manage` sees each agent connection of the organization in the same view, and can revoke any of them.
 
-Metorite also ends a connection that nobody uses for 90 days.
+A tool that nobody uses for 30 days must sign in again. Its old sign-in leaves the list after 90 days.
 
 ## The clients
 
