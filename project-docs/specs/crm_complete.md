@@ -1513,7 +1513,7 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 | 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-terms-339ae3a3`, dark |
 | 10j-3b | 7569 | The own words of a quote on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-terms-screen-b4d36678`, dark |
 | 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-template-store-ac28b32d`, dark |
-| 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
+| 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-templates-screen-c20c959a`, dark |
 
 **An optional line (10j-1).**
 - Only a product line can be optional. It has its own price and amount. It is in no subtotal, no tax, no place of supply and no total. `_sums` of `quotes.py` is the one place for the sums. `_tax_kept` and `_supply` leave it out of the place of supply.
@@ -1532,7 +1532,8 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - The bank details stay in the company details. A quote has no field for them.
 - A member who makes a next version of an old version gets the words of that version back. An admin wrote them, so no gate stops it.
 - The screen (10j-3b) shows the three words on a draft and on a downloaded quote. An empty one names the company details. An admin has a box for each, and another member reads the text.
-- "Keep what I typed" after a 409 keeps a new term of the other member, when this member did not change that term. The box says so.
+- "Keep what I typed" after a 409 keeps a new term of the other member, when this member did not change that term. The box names each such term.
+- An admin who loses the right keeps the boxes while one of them holds a changed word. So the admin can put the old word back and save the rest.
 - ⚠️ **Before the flip.** A gateway of before 10j-3 makes a next version with no own words. And no screen shows the words before 10j-3b. So `CRM_QUOTES_ORGS` stays off until both serve on production.
 
 **The templates (10j-4).**
@@ -1550,7 +1551,14 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - A note, a section and the own words can hold the name of a customer, and a template carries them to each customer. So the screen of 10j-5 shows them to the admin before the save.
 - The erase of a person does not read the templates. After such a request, an admin looks at each template, and deletes or replaces the one with the name. `GET /crm/quote-templates/{id}` gives an admin the lines and the words.
 
-**Fences:** `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_templates_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
+**The templates on the screen (10j-5).**
+- An open quote has "Save as a template" for an admin. The dialog takes a new name, or a template that the quote replaces. Unsaved changes ask for a save first.
+- The dialog shows each section, note and own word that goes along, and the days. No check finds a customer name, so the admin reads them.
+- The quotes of a deal have "From a template" when the company has a template. One press on a template makes and opens the quote. This path does not use `dry_run` or `seen`, as "Make a quote" does not.
+- A product that is gone shows by name, with "Make it without them". The press sends only the ids that the member saw.
+- CRM settings has the section "Quote templates" for an admin of a Native CRM. It reads, renames and deletes. An organization with the quotes off has no section and sends no request.
+
+**Fences:** `quoteTemplates.test.ts`, `recordQuotes.live.test.tsx`, `quoteStore.test.ts`, `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_templates_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

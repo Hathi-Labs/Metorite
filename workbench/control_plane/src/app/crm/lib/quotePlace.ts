@@ -46,8 +46,9 @@ export type Gate = () => "open" | "form" | "away";
  * Ask it as the member presses a control of *list*, the quotes on the Overview, and call the result
  * when the answer is there. Another tab and another deal take the list off the page.
  */
-export function openGate(list: Element | null): Gate {
-  const from = document.activeElement;
+export function openGate(list: Element | null, opener: Element | null = null): Gate {
+  // *opener*: the press was in a dialog, which gives the focus back to this control.
+  const from = opener ?? document.activeElement;
   return () => {
     if (!list?.isConnected) return "away";
     const card = list.closest(`[${RECORD_PAGE_ATTR}]`);

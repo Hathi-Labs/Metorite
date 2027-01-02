@@ -122,7 +122,9 @@ export type QuoteBody = {
  * second quote. It names no `valid_until`: the gateway fills it from the company details, and an
  * empty text would stop that.
  */
-export type NewQuote = { idem_key: string; currency: string; quote_date: string };
+export type NewQuote = { idem_key: string; currency: string; quote_date: string } & Partial<FromTemplate>;
+/** The template of a new quote, and the products of it that are gone and that the member goes without. */
+export type FromTemplate = { template_id: string; without_gone?: string[] };
 
 /** A new press. The day is the local day of the member, because the gateway knows UTC only. */
 export function newPress(currency: string, now: Date = new Date()): NewQuote {

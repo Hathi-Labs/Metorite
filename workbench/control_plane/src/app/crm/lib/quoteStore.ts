@@ -41,6 +41,7 @@ import {
   MAX_LINES,
   PARTY_KEYS,
   TERM_KEYS,
+  type FromTemplate,
   type LineBody,
   type NewQuote,
   type Party,
@@ -92,6 +93,8 @@ export type QuoteFormState = {
   /** The press of "Make a quote". `unsure`: no clear answer came, so "Try again" sends it again. */
   making: "idle" | "running" | "unsure" | "refused";
   makingText: string;
+  /** The template of the last press has products that are gone. The member can go on without these ids. */
+  without: FromTemplate | null;
   /** The quote that the list opens now. The list stays until the answer is there. */
   opening: string | null;
   /**
@@ -113,9 +116,9 @@ export type QuoteFormState = {
   invalidCount: number;
   /**
    * After a 409: the stored quote, the lines of the form that it does not have, and if this member saved it.
-   * `terms`: it has new terms that this member did not change here, so they stay (`termsOver`).
+   * `terms`: its new terms that this member did not change here, so each of them stays (`termsOver`).
    */
-  conflict: { current: Quote; gone: number; mine: boolean; terms: boolean } | null;
+  conflict: { current: Quote; gone: number; mine: boolean; terms: TermKey[] } | null;
   saving: boolean;
   unsure: boolean;
   /**
@@ -162,6 +165,7 @@ export const BAD_DISCOUNT = "Write a percentage from 0 to 100, with at most two 
 export const FIRST: QuoteFormState = {
   making: "idle",
   makingText: "",
+  without: null,
   opening: null,
   ready: null,
   openId: null,
@@ -302,9 +306,20 @@ export function isClear(error: unknown): error is CrmError {
   return error instanceof CrmError && (error.status < 500 || typeof error.detail?.code === "string");
 }
 
+/** The gateway reads the template after the key, so none of these comes for a key that made a quote. */
+const TEMPLATE_REFUSALS = ["template_not_found", "template_product_gone", "template_unreadable"];
+
+/** The press of *press* again without the products that *error* names, beside the ones of before. */
+function withoutGone(press: NewQuote, error: unknown): FromTemplate | null {
+  if (!press.template_id || !(error instanceof CrmError) || error.code !== "template_product_gone") return null;
+  const gone = (Array.isArray(error.detail?.products) ? error.detail.products : []) as { product_id?: unknown }[];
+  const ids = gone.flatMap((p) => (typeof p?.product_id === "string" ? [p.product_id] : []));
+  return ids.length ? { template_id: press.template_id, without_gone: [...new Set([...(press.without_gone ?? []), ...ids])] } : null;
+}
+
 /** This refusal proves that the key of the press made no quote. The gateway reads the key before the cap. */
 const madeNothing = (error: CrmError) =>
-  error.status === 422 || error.code === "too_many_quotes" || error.code === "idem_key_used";
+  error.status === 422 || ["too_many_quotes", "idem_key_used", ...TEMPLATE_REFUSALS].includes(error.code ?? "");
 
 /** What the member does next, when the gateway refused a press whose first answer got lost. */
 const doubtWords = (error: CrmError) =>
@@ -328,7 +343,7 @@ export type QuoteStore = {
    * A press of "Make a quote". It opens the new quote. A press while one runs does nothing, and
    * a press after no clear answer sends the same press again.
    */
-  make: (currency: string, gate?: Gate) => Promise<void>;
+  make: (currency: string, gate?: Gate, from?: FromTemplate) => Promise<void>;
   /** The same press again, after no clear answer. */
   makeAgain: (gate?: Gate) => Promise<void>;
   /** Read a quote and open it. *gate* says at the answer if the member still waits for it. *version* names it in words. */
@@ -421,9 +436,10 @@ export function createQuoteStore(dealId: string): QuoteStore {
     if (press === null || state.making === "running") return;
     if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT });
     const at = form;
-    set({ making: "running", makingText: "", told: "" });
+    const asked = press;
+    set({ making: "running", makingText: "", without: null, told: "" });
     try {
-      const quote = await api.makeQuote(dealId, press);
+      const quote = await api.makeQuote(dealId, asked);
       press = null;
       const may = form === at ? gate() : "away";
       if (may === "open") show(quote);
@@ -440,7 +456,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (refused) press = null;
       else if (!answered) doubt = true;
       listStays();
-      set({ making: refused ? "refused" : "unsure", makingText: words });
+      set({ making: refused ? "refused" : "unsure", makingText: words, without: refused ? withoutGone(asked, error) : null });
     } finally {
       changed();
     }
@@ -550,8 +566,8 @@ export function createQuoteStore(dealId: string): QuoteStore {
     if (current.replaced_by) throw refuse("blocked", replacedWords(current.replaced_by.version), { unsure: false });
     const gone = (state.draft?.lines ?? []).filter((l) => l.id !== null && !kept.has(l.id)).length;
     unanswered = [];
-    const [was, is, now] = [state.saved && termsOf(state.saved), termsOf(current), state.draft && termsOver(state.draft, current)];
-    const terms = TERM_KEYS.some((k) => is[k] !== was?.[k] && now?.[k] === is[k]);
+    const [was, is, typed] = [state.saved && termsOf(state.saved), termsOf(current), state.draft?.terms];
+    const terms = TERM_KEYS.filter((k) => is[k] !== was?.[k] && typed?.[k] === was?.[k]);
     throw refuse("conflict", CHANGED, { conflict: { current, gone, mine, terms }, unsure: false });
   };
 
@@ -654,10 +670,10 @@ export function createQuoteStore(dealId: string): QuoteStore {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    make: async (currency, gate) => {
+    make: async (currency, gate, from) => {
       if (state.making === "running") return;
       if (state.making !== "unsure" || press === null) {
-        press = api.newPress(currency);
+        press = { ...api.newPress(currency), ...from };
         doubt = false;
       }
       await send(gate);

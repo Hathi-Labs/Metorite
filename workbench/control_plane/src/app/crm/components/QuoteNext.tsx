@@ -35,7 +35,9 @@ import {
 } from "../lib/quoteNext";
 import { dayText, gstText, NO_PRICE, ONLY_OPTIONAL, OPTIONAL, sumText, TAX_LINE, TERM_KEYS, TERM_LABELS, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
 import type { QuoteStore } from "../lib/quoteStore";
+import { SAVE_TEMPLATE_FIRST } from "../lib/quoteTemplates";
 import { recordHref } from "../lib/recordTasks";
+import { SaveTemplate } from "./QuoteTemplates";
 
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 
@@ -50,9 +52,10 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
     }),
   );
   const state = useSyncExternalStore(next.subscribe, next.get, next.get);
-  const [asked, setAsked] = useState(false);
+  /** Why the press did nothing, while the quote has unsaved changes. */
+  const [asked, setAsked] = useState("");
   const press = (kind: "next" | "copy") => {
-    setAsked(dirty);
+    setAsked(dirty ? NEXT_SAVE_FIRST : "");
     if (!dirty) next.start(kind);
   };
   const newer = quote.replaced_by;
@@ -72,9 +75,10 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
         <Button variant="ghost" size="sm" icon="Copy" disabled={off} onClick={() => press("copy")}>
           Copy to a deal
         </Button>
+        <SaveTemplate quote={quote} dirty={dirty} off={off} onDirty={() => setAsked(SAVE_TEMPLATE_FIRST)} />
       </div>
       <p role="alert" className={asked && dirty ? "text-xs text-destructive" : "sr-only"}>
-        {asked && dirty ? NEXT_SAVE_FIRST : null}
+        {dirty ? asked : null}
       </p>
       {/* A lost answer outlives the dialog, so the member does not start over. */}
       <p role="alert" className={state.kind === null && state.words ? "break-words text-xs text-destructive" : "sr-only"}>

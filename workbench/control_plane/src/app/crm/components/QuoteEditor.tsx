@@ -68,6 +68,7 @@ import {
   type ItemLine,
   type PartyKey,
   type Quote,
+  type Terms,
   gstText,
 } from "../lib/quotes";
 import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, partOf, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
@@ -436,7 +437,7 @@ function QuoteForm({ store, state, saved, draft, dirty, admin, back }: {
 
           <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
           <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
-          {saved.terms ? <TermFields admin={admin} draft={draft} errors={errors} store={store} /> : null}
+          {saved.terms ? <TermFields admin={admin} saved={saved.terms} draft={draft} errors={errors} store={store} /> : null}
         </fieldset>
       </div>
 
@@ -460,8 +461,8 @@ function QuoteForm({ store, state, saved, draft, dirty, admin, back }: {
                   {dateTime(conflict.current.updated_at)}. What you typed here is still here, and it is not saved.
                 </p>
                 <p>
-                  If you keep what you typed, it replaces all of that version
-                  {conflict.terms ? ", but its new terms stay. You did not change them here." : "."}
+                  If you keep what you typed, it replaces all of that version.
+                  {conflict.terms.length > 0 ? ` These new terms of it stay: ${conflict.terms.map((k) => TERM_LABELS[k]).join(", ")}.` : ""}
                 </p>
                 {conflict.gone > 0 ? (
                   <p>
@@ -787,14 +788,15 @@ function PartyFields({ side, title, draft, errors, store }: {
 }
 
 /** The own words of the quote (10j-3). Another member reads them, because the PDF prints them. */
-function TermFields({ admin, draft, errors, store }: {
+function TermFields({ admin, saved, draft, errors, store }: {
   admin: boolean;
+  saved: Terms;
   draft: QuoteDraft;
   errors: Record<string, string>;
   store: QuoteStore;
 }) {
-  // An admin who lost the right keeps the boxes while one holds a refused word. So the message has its field.
-  const edits = admin || TERM_KEYS.some((k) => errors[`terms.${k}`]);
+  // An admin who lost the right keeps the boxes while one of them holds a changed word, and can put the old one back.
+  const edits = admin || TERM_KEYS.some((k) => errors[`terms.${k}`] || draft.terms[k] !== saved[k]);
   return (
     <section aria-labelledby="quote-terms" className="min-w-0 space-y-2 border-t border-border pt-3">
       <h4 id="quote-terms" className={HEAD}>

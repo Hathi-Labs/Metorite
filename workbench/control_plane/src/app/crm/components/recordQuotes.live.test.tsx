@@ -59,6 +59,7 @@ import { useQuotesFlag } from "../lib/useCrmMode";
 import { CONNECTION_DROPPED } from "@/lib/failureWords";
 import type { RecordTab } from "../lib/urlState";
 import { fieldNow, keepField, partOf } from "../lib/quotePlace";
+import { CHECK_WORDS, SAVE_AS, SAVE_TEMPLATE_FIRST, type Template } from "../lib/quoteTemplates";
 import { useDealQuotes } from "../lib/useDealQuotes";
 import QuoteEditor from "./QuoteEditor";
 import RecordQuotes from "./RecordQuotes";
@@ -106,6 +107,9 @@ let script: Reply[];
 let sent: { method: string; url: string; body: Record<string, unknown> | null }[];
 let answer: boolean;
 let confirm: ReturnType<typeof vi.fn>;
+/** The templates of the company. Each read of them answers at once, outside `sent` and `script`. */
+let templates: { templates: Template[]; can_edit: boolean };
+const PLAN: Template = { id: "t1", name: "Usual printer", item_count: 2, optional_count: 1, validity_days: 10, updated_at: "S1" };
 let deal = 0;
 let id: string;
 
@@ -220,6 +224,7 @@ function reloadAsks(): boolean {
 beforeEach(() => {
   id = `d${++deal}`;
   member.capabilities = [];
+  templates = { templates: [], can_edit: false };
   list = [];
   script = [];
   sent = [];
@@ -241,6 +246,7 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const other = full && method === "GET" ? otherRead(url) : undefined;
     if (other !== undefined) return new Response(JSON.stringify(other), { status: 200 });
+    if (method === "GET" && url.endsWith("/quote-templates")) return new Response(JSON.stringify(templates), { status: 200 });
     sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (method === "GET" && /\/deals\/[^/]+\/quotes$/.test(url)) return new Response(JSON.stringify({ quotes: list }), { status: 200 });
     const next = url.endsWith("/crm/mode") ? mode : script.shift();
@@ -808,6 +814,22 @@ describe("the own words of a quote", () => {
     expect([words()!.textContent.includes("Only an admin changes the terms."), box("warranty")!.getAttribute("aria-invalid")]).toEqual([true, "true"]);
   });
 
+  /** Mutations: the boxes go at the first key after the refusal; the box of a 409 says that every term stays. */
+  it("keeps the boxes of a changed word, and names each new term that stays", async () => {
+    member.capabilities = [ADMIN_CAPABILITY];
+    await openQuote(quote({ terms: TERMS }));
+    await act(async () => box("warranty")!.enter("One year"));
+    member.capabilities = [];
+    const theirs = quote({ updated_by: "ravi@example.com", updated_at: "T2", terms: { payment_terms: "All now", delivery_terms: "", warranty: "Two years" } });
+    script.push(CHANGED_409, { status: 200, body: theirs });
+    await press("Save quote");
+    expect(text()).toContain("it replaces all of that version. These new terms of it stay: Payment terms.");
+    await act(async () => box("warranty")!.enter("One yea"));
+    expect(box("warranty")).not.toBeNull();
+    await act(async () => box("warranty")!.enter(""));
+    expect(box("warranty")).toBeNull();
+  });
+
   it("shows nothing while the gateway does not know them", async () => {
     await openQuote();
     expect(words()).toBeNull();
@@ -816,6 +838,74 @@ describe("the own words of a quote", () => {
   it("stands on a downloaded quote too", async () => {
     await openQuote(quote({ issued_at: WHEN, terms: TERMS }));
     for (const part of [TERMS.payment_terms, `Warranty${COMPANY_TERMS}`]) expect(words()!.textContent).toContain(part);
+  });
+});
+
+describe("the templates", () => {
+  const picker = () => miniDocument.querySelector("[data-pick-template]");
+
+  it("starts a quote from a template in one press of it, and opens the quote", async () => {
+    templates.templates = [PLAN];
+    await draw();
+    await press("From a template");
+    expect(picker()!.textContent).toBe("Usual printer2 products, 1 optional · Valid for 10 days");
+    script.push({ status: 201, body: quote() });
+    await act(async () => picker()!.querySelector("button")!.press());
+    await settle();
+    expect(sent.find((s) => s.method === "POST")!.body).toMatchObject({ template_id: "t1", currency: "INR" });
+    expect([picker(), count("data-quote-form")]).toEqual([null, 1]);
+  });
+
+  it("shows no button with no template", async () => {
+    await draw();
+    expect(button("From a template")).toBeUndefined();
+  });
+
+  it("names a product that is gone, and goes on without it after a press", async () => {
+    templates.templates = [PLAN];
+    await draw();
+    await press("From a template");
+    script.push({ status: 409, body: { detail: { code: "template_product_gone", message: "Your CRM does not have these products now: Kite.", field: "without_gone", products: [{ product_id: "p9" }] } } });
+    await act(async () => picker()!.querySelector("button")!.press());
+    await settle();
+    expect(text()).toContain("Your CRM does not have these products now: Kite.");
+    script.push({ status: 201, body: quote() });
+    await press("Make it without them");
+    expect(sent.filter((s) => s.method === "POST").at(-1)!.body).toMatchObject({ template_id: "t1", without_gone: ["p9"] });
+    expect(count("data-quote-form")).toBe(1);
+  });
+
+  it("an admin saves a quote as one, and sees each word that can name the customer", async () => {
+    templates.can_edit = true;
+    await openQuote(quote({ terms: { payment_terms: "", delivery_terms: "", warranty: "One year for Asha." } }));
+    await press(SAVE_AS);
+    for (const words of [CHECK_WORDS, NOTE.text, "One year for Asha.", "Valid for 30 days"]) expect(modal()!.textContent).toContain(words);
+    await act(async () => miniDocument.querySelector('[id="quote-template-name"]')!.enter("Usual"));
+    script.push({ status: 201, body: PLAN });
+    await act(async () => void miniDocument.querySelector("[data-save-template]")!.dispatchEvent(new MiniEvent("submit")));
+    await settle();
+    expect(sent.find((s) => s.method === "POST")).toMatchObject({ url: "/api/crm/quote-templates", body: { name: "Usual", quote: { id: "q1", updated_at: quote().updated_at } } });
+    expect([modal(), [...toasts.values()].at(-1)!.title]).toEqual([null, "Template saved: Usual"]);
+  });
+
+  it("asks for a save of the quote first, and keeps the dialog with the words of a refusal", async () => {
+    templates.can_edit = true;
+    await openQuote();
+    await type(QTY, "5");
+    await press(SAVE_AS);
+    expect([modal(), text().includes(SAVE_TEMPLATE_FIRST)]).toEqual([null, true]);
+    await type(QTY, "3");
+    await press(SAVE_AS);
+    await act(async () => miniDocument.querySelector('[id="quote-template-name"]')!.enter("Usual"));
+    script.push({ status: 409, body: { detail: { code: "template_name_taken", message: "You have a template called Usual already.", field: "name" } } });
+    await act(async () => void miniDocument.querySelector("[data-save-template]")!.dispatchEvent(new MiniEvent("submit")));
+    await settle();
+    expect(modal()!.textContent).toContain("You have a template called Usual already.");
+  });
+
+  it("another member has no such act", async () => {
+    await openQuote();
+    expect(button(SAVE_AS)).toBeUndefined();
   });
 });
 
