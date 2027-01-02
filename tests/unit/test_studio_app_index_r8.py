@@ -22,6 +22,7 @@ Mutations that turn a case red:
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -314,3 +315,50 @@ def test_r8_a_slow_or_failed_read_gives_no_block_and_keeps_the_session(iworld, m
 
     out = f10._go(w, listed)
     assert [p["id"] for p in out["packages"]] == [mine] and "installed" not in out
+
+
+def test_r8_with_the_switch_on_an_installed_app_and_another_publisher_get_a_short_row(
+        iworld, monkeypatch) -> None:
+    """Task 7410. ``packages_store.version_publishers`` on the real tables. The name has more than 60
+    characters. Mutations: compare with ``apps.owner_email``, or read the publisher of an installed
+    app -> red."""
+    w = iworld
+    name = "Shared claims of each site, with the photos, the dates and the amounts"
+    shared = f10._go(w, lambda: f10._shared(w, name))
+    mine = f10._go(w, lambda: f10._own(w, vr.ANA_LOW, "My claims"))
+
+    def rows() -> dict[str, dict[str, Any]]:
+        got = _index(w, monkeypatch, vr.ANA)
+        found = [json.loads(line) for line in got.splitlines() if line.startswith("{")]
+        return {r["id"]: r for r in found if r["id"] in (shared, mine)}
+
+    def published(pid: str, by: str) -> None:
+        _sql(w, "UPDATE app_versions SET published_by = :by WHERE app_id = CAST(:i AS uuid)",
+             by=by, i=pid)
+
+    before = rows()
+    assert before[shared]["name"] == name and before[shared]["purpose"] == "Track expense claims."
+    monkeypatch.setattr(get_settings(), "studio_shared_text_ask_orgs", w.b, raising=False)
+    assert rows() == before, "another org is on the switch"
+    monkeypatch.setattr(get_settings(), "studio_shared_text_ask_orgs", w.a, raising=False)
+    on = rows()
+    assert on[mine] == before[mine]
+    assert on[shared] == {"id": shared, "name": name[:59].rstrip() + "…", "objects": ["claim"]}
+    published(shared, vr.ANA)   # the app of Owen, and Ana published the version
+    published(mine, vr.OWEN)    # the app of Ana, and Owen published the version
+    swapped = rows()
+    assert swapped[shared] == on[shared]
+    assert "purpose" not in swapped[mine] and swapped[mine]["name"] == "My claims"
+
+
+def test_r8_the_publishers_of_another_org_stay_out(iworld) -> None:
+    """Task 7410. The session of org B reads no version of org A."""
+    w = iworld
+    pid = f10._go(w, lambda: f10._shared(w, "Shared claims"))
+
+    async def read(org: str) -> Any:
+        async with tenant_session(org) as db:
+            return await packages_store.version_publishers(db, [(pid, 1), (pid, 9)])
+
+    assert f10._go(w, lambda: read(w.a)) == {(pid, 1): vr.OWEN.lower()}
+    assert f10._go(w, lambda: read(w.b)) == {}

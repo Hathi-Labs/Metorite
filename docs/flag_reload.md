@@ -3492,7 +3492,9 @@ and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SHARED_TEXT_ASK_ORGS` adds a card before a Studio write of the chat
 (`ai_studio_rows/SHARE-1c-5.md`, task 7316). For each listed org, a run that holds
-text of an app or a skill of another member shows the card first. `*` lists every
+text of an app or a skill of another member shows the card first. So does a run that
+holds text of a workflow or a code module of another member (task 7410). The switch
+also shortens the row of an app of another member in the app index of a chat turn. `*` lists every
 org, and the default is empty. Empty means that each tool acts as before. Its one
 reader is `acb_common.studio_flags.shared_text_ask_on`, and each decision asks it.
 A reload applies a change, and a flip is complete for each run that starts after

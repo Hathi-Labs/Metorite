@@ -193,11 +193,15 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
     installs: list[Any] | None = None
     asked = False
     try:
+        from acb_common.studio_flags import shared_text_ask_on
         from gateway.package_host import resolve
         from gateway.package_host.flags import package_host_allowed
         from gateway.studio import app_index
 
         host = bool(package_host_allowed(org))
+        # Task 7410: on the switch of the mark, an app of another member shows a short name and
+        # no purpose. The list of ``studio_package_get`` gives both, and it marks the run.
+        short = {"short_others": True} if shared_text_ask_on(org) else {}
         began = time.monotonic()
         async with db.begin_nested():
             old = await _capped(db, str(STATEMENT_MS))
@@ -205,7 +209,7 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
                 asked = True
                 installs = list(await resolve.visible_installs(db, viewer=member))
             owned, seen = await app_index.index_rows(
-                db, member, host=host, installs=installs)
+                db, member, host=host, installs=installs, **short)
             await _capped(db, old)  # a rollback of the SAVEPOINT restores it too
         text = render(owned, seen)
         if text:

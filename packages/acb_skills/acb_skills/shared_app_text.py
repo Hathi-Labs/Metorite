@@ -1,4 +1,4 @@
-"""The mark of a run that holds text of an app of another member (SHARE-1c-5).
+"""The mark of a run that holds text of an app or a workflow of another member (SHARE-1c-5).
 
 Spec: ``project-docs/specs/ai_studio_rows/SHARE-1c-5.md``.
 
@@ -8,6 +8,12 @@ a Studio write. ``studio_tools._must_ask`` reads the mark with
 the pack step, when the words of the member name such an app or a shared skill
 (``orchestrator._tool_injection``), and each read that gives text of such an app or
 skill: the Studio tools, the Custom App tools and the company search.
+
+Task 7410 adds the workflows and the code modules. A read that gives text of one that
+another member made marks the run: the ``studio_workflow_*`` tools, the workflow rows of
+``studio_list_actions``, the publish card, the runs of a record, the used-by list of
+``integrations_admin_tools``, the office activity of ``agent_registry_tools`` and the trio of
+``orchestrator.workflow_tools``. An unknown writer marks.
 
 **One object for each run.** The run binding (``write_artifact``) is an immutable
 mapping in a ContextVar, and each tool call runs in its own asyncio task. So a

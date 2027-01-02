@@ -109,6 +109,30 @@ def _run_reader() -> str:
         return ""
 
 
+def _mark_other(other: Any) -> None:
+    """Mark the run when the answer holds text of a workflow of another member (task 7410). The
+    mark is the one of ``acb_skills.shared_app_text``. A value other than False marks."""
+    if other is not False:
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()
+
+
+def _not_mine(owner: Any) -> bool:
+    """True when *owner* is not the verified member of the run, in lower case. An unknown owner
+    and a run with no member each give True."""
+    name = str(owner or "").strip().lower()
+    return not name or name != _run_member().strip().lower()
+
+
+def _named_owners(refusal: dict[str, Any]) -> list[Any]:
+    """The owner of each workflow that the error of a start names (task 7410), for the mark only.
+    The service puts them beside an error that names a workflow or its steps."""
+    if "owner_email" in refusal:
+        return [refusal["owner_email"]]
+    return list(refusal.get("owner_emails") or [])
+
+
 async def list_workflows(offset: int = 0) -> str:
     """List the published workflows you can trigger, with descriptions.
 
@@ -125,7 +149,10 @@ async def list_workflows(offset: int = 0) -> str:
         return "No published workflows exist yet."
     page = paged(rows, offset, WORKFLOWS_PAGE, default=WORKFLOWS_PAGE,
                  maximum=WORKFLOWS_PAGE, noun="workflows")
-    out = json.dumps(page.items, default=str)
+    _mark_other(any(_not_mine(r.get("owner_email")) for r in page.items))
+    # The owner is for the mark only. The model never reads the address.
+    out = json.dumps([{k: v for k, v in r.items() if k != "owner_email"} for r in page.items],
+                     default=str)
     return "\n".join((out, page.line)) if page.line else out
 
 
@@ -307,7 +334,9 @@ async def run_workflow(workflow: str, payload_json: str = "{}", wait_seconds: in
     if isinstance(started, str):
         return started
     if started.get("error"):
+        _mark_other(any(_not_mine(o) for o in _named_owners(started)))
         return f"Could not start workflow: {started['error']}"
+    _mark_other(_not_mine(started.get("owner_email")))
     run_id = str(started["run_id"])
     if wait_seconds <= 0:
         return (
@@ -324,7 +353,10 @@ async def get_workflow_run(run_id: str) -> str:
     org = _run_org()
     if not org:
         return NO_ORG
-    return _describe(await run_summary(run_id, organization_id=org, reader=_run_reader()))
+    summary = await run_summary(run_id, organization_id=org, reader=_run_reader())
+    if summary.get("status"):  # the lookup found a run
+        _mark_other(summary.get("other_member"))
+    return _describe(summary)
 
 
 async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:

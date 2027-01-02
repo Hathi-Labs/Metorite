@@ -43,6 +43,7 @@ from gateway.routes.workflows.core import (
     load_triggers,
     load_workflow_or_404,
     new_hook_token,
+    of_other_member,
     parse_jsonb,
     router,
     studio_write_on,
@@ -457,7 +458,9 @@ async def validate_workflow(
         retired_agents=retired_agent_names(),
         record_values=studio_write_on(getattr(row, "organization_id", None)),
     )
-    return {"ok": not issues, "issues": [i.as_dict() for i in issues]}
+    return {"ok": not issues, "issues": [i.as_dict() for i in issues],
+            "other_member": of_other_member(
+                getattr(row, "owner_email", None), getattr(user, "email", None))}
 
 
 def refuse_bad_pins(graph: Any) -> None:

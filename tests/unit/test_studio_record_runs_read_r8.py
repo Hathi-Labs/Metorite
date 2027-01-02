@@ -1021,6 +1021,27 @@ def test_r8_a_run_again_copies_no_more_than_the_member_may_read(w) -> None:
     assert _read_run(w, _run_again(w, owners, E1), OWNER_A) == short
 
 
+def test_r8_the_output_of_a_run_again_is_short_for_another_member(w) -> None:
+    """Task 7410. The stored input of the copy holds ``core.OTHER_INPUT``, and the output steps hold
+    ``{{trigger}}``. The owner of the app reads the whole output, and another member reads the short
+    one. Mutation: read ``row.trigger_payload`` in ``_cut_for`` with no ``_stored_input`` -> red."""
+    from gateway.routes.workflows.core import OTHER_INPUT
+
+    payload = {**_FULL, "package_id": w.pkg.id}
+    short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
+    again = _run_again(w, _stored_run(w, payload, by="event:studio", link=w.pkg.id), OWNER_A)
+    with w.admin_engine.connect() as c:
+        stored = c.execute(text("SELECT trigger_payload FROM workflow_runs WHERE id = "
+                                "CAST(:r AS uuid)"), {"r": again}).scalar_one()
+    assert stored == {**payload, OTHER_INPUT: True}
+    for email, wanted in ((OWNER_A, payload), (E1, short)):
+        run, _events = _read_all(w, again, email)
+        assert run["trigger_payload"] == wanted
+        assert wanted in run["output"] and {"text": "end", "deep": [wanted]} in run["output"]
+        assert OTHER_INPUT not in json.dumps(run)
+    assert _is_short(payload, run)
+
+
 @pytest.mark.parametrize("marks", [
     ("not_started",), ("no_card_since",), ("not_started", "told_at", "no_card_since")])
 def test_r8_a_mark_on_the_stored_payload_does_not_open_its_copies(w, marks) -> None:

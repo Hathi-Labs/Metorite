@@ -26,7 +26,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends
-from gateway.routes.workflows.core import _log, _tenant_session, router
+from gateway.routes.workflows.core import _log, _tenant_session, module_of_other_member, router
 from sqlalchemy import text
 
 DEFAULT_LIMIT = 20
@@ -40,6 +40,9 @@ class CatalogEntry:
     label: str
     description: str
     category: str = ""
+    #: The row of a module, for ``core.module_of_other_member`` (task 7410). The answer never
+    #: holds it.
+    row: Any = None
 
 
 # ── Entry collection (same live sources as catalog.py) ──────────────────────
@@ -130,7 +133,8 @@ async def _module_entries() -> list[CatalogEntry]:
             rows = (
                 await db.execute(
                     text(
-                        "SELECT id, name, description, status FROM workflow_modules "
+                        "SELECT id, name, description, status, created_by, provenance "
+                        "FROM workflow_modules "
                         "WHERE status != 'disabled'"
                     ),
                 )
@@ -145,6 +149,7 @@ async def _module_entries() -> list[CatalogEntry]:
             label=r.name,
             description=r.description or "",
             category=r.status,
+            row=r,
         )
         for r in rows
     ]
@@ -189,8 +194,12 @@ async def search_catalog(
     kinds: set[str] | None = None,
     limit: int = DEFAULT_LIMIT,
     extra_steps: Sequence[dict[str, str]] = (),
+    reader: str | None = None,
 ) -> dict[str, Any]:
     """Keyword search over the live capability catalog. Never raises.
+
+    With *reader*, the address of the session member, each module row says
+    ``other_member`` (task 7410). Without it, no row does.
 
     *extra_steps* are steps that only the palette of the editor asks for
     (``catalog.search_steps_for``, BRAIN-5c). The Copilot passes none."""
@@ -220,6 +229,8 @@ async def search_catalog(
                     "description": entry.description,
                     "category": entry.category,
                     "score": round(score, 3),
+                    **({"other_member": module_of_other_member(entry.row, reader)}
+                       if reader is not None and entry.kind == "module" else {}),
                 }
             )
     results.sort(key=lambda r: -r["score"])
@@ -250,4 +261,5 @@ async def catalog_search(
     if not q.strip():
         return {"query": q, "results": []}
     extra = search_steps_for(getattr(user, "organization_id", None)) if record_write else []
-    return await search_catalog(q.strip(), kinds=kind_set, limit=limit, extra_steps=extra)
+    return await search_catalog(q.strip(), kinds=kind_set, limit=limit, extra_steps=extra,
+                                reader=str(getattr(user, "email", None) or ""))

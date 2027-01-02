@@ -504,12 +504,12 @@ async def get_catalog(
             await db.execute(
                 text(
                     "SELECT id, name, description, input_schema, output_schema, "
-                    "status, updated_at FROM workflow_modules "
+                    "status, updated_at, created_by, provenance FROM workflow_modules "
                     "WHERE status != 'disabled' ORDER BY name"
                 ),
             )
         ).fetchall()
-    from gateway.routes.workflows.core import parse_jsonb
+    from gateway.routes.workflows.core import module_of_other_member, parse_jsonb
 
     org = getattr(user, "organization_id", None)
     # BRAIN-5c: off the flag, the key is absent, so the answer is as before. It
@@ -534,6 +534,7 @@ async def get_catalog(
                 "output_schema": parse_jsonb(m.output_schema, {}),
                 "status": m.status,
                 "updated_at": iso(m.updated_at),
+                "other_member": module_of_other_member(m, getattr(user, "email", None)),
             }
             for m in modules
         ],

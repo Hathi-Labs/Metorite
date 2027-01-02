@@ -509,3 +509,21 @@ def test_r8_no_email_goes_onto_the_wire(nworld):
         body = json.dumps(_answer(nworld, AMY, names)).lower()
         assert BOB.lower() not in body and AMY.lower() not in body, names
         assert "owner_email" not in body
+
+
+def test_r8_a_workflow_row_says_when_another_member_owns_it(nworld):
+    """Task 7410. A boolean for the member of the session, in lower case, and no address. The
+    other callers of ``catalog_rows`` send no member, so their rows hold no such key."""
+    for email, mine in ((AMY.upper(), "amy"), (BOB, "bob")):
+        rows = {r["id"]: r for r in _answer(nworld, email)["actions"] if r["source"] == "workflow"}
+        said = {who: rows[f"workflow:{wid}"]["other_member"] for who, wid in nworld.wf.items()}
+        assert said == {who: who != mine for who in nworld.wf}
+
+    async def plain():
+        token = bind_tenant(nworld.a)
+        try:
+            return await actions.catalog_rows(may_use=None)
+        finally:
+            release_tenant(token)
+
+    assert all("other_member" not in r for r in _go(nworld, plain) if r["source"] == "workflow")

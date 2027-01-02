@@ -961,6 +961,16 @@ async def _cost(member: str, days: Any) -> dict[str, Any]:
     return await _framed("AI COST", shown, "cost", _OFFICE_NOTE)
 
 
+def _mark_workflow_events(events: list[dict[str, Any]]) -> None:
+    """Mark the run when *events*, which go to the model, hold one of a workflow (task 7410). Its
+    ``agent`` is ``workflow:<name>``, and it names no owner."""
+    if any(e.get("kind") == "workflow" or str(e.get("agent") or "").startswith("workflow:")
+           for e in events):
+        from acb_skills.shared_app_text import mark_shared_app_text
+
+        mark_shared_app_text()
+
+
 async def _activity(member: str, offset: int, limit: int) -> dict[str, Any]:
     start, size, ask = prefix_limit(offset, limit, default=DEFAULT_ROWS, cap=ACTIVITY_CAP,
                                     maximum=MAX_ROWS)
@@ -974,6 +984,7 @@ async def _activity(member: str, offset: int, limit: int) -> dict[str, Any]:
     # newest first, so a next page goes further back.
     newest = [e for e in reversed(rows) if isinstance(e, dict)]
     page = prefix_page(newest, start, size, cap=ACTIVITY_CAP, asked=ask, noun="events")
+    _mark_workflow_events(page.items)
     return await _framed("OFFICE ACTIVITY", [_pick(e, _EVENT_FIELDS) for e in page.items],
                          "events", _OFFICE_NOTE, shown=len(page.items), page=page.line)
 

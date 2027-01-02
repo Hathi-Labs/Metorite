@@ -503,3 +503,145 @@ def test_r7_a_task_finished_after_the_run_failed_still_reads_cancelled(w) -> Non
     lena = _steps(w, LENA_A, w.org_a, run_id)
     assert [(s["state"], s["task_id"]) for s in ravi] == [("cancelled", None)]
     assert [(s["state"], s["task_id"]) for s in lena] == [("cancelled", str(task.id))]
+
+
+# ── Task 7410: the field other_member of each read ──────────────────────────
+
+
+def _own_start(w: Any, run_id: str, who: str) -> None:
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_runs SET started_by = :s WHERE id = CAST(:r AS uuid)"),
+                  {"s": who, "r": run_id})
+
+
+@pytest.mark.parametrize(("starter", "owner_reads", "steps"), [
+    (OWNER_A, False, False), (OWNER_A.upper(), False, False), (RAVI_A, True, False),
+    ("webhook", True, False)])
+def test_a_run_says_when_another_member_owns_or_started_it(w, starter, owner_reads, steps) -> None:
+    """The owner of the workflow reads her own run as hers. A run that another person or a hook
+    started says True. The steps follow the owner of the workflow. Each other member reads True. Mutation: read no owner in ``_RUNS_SQL`` -> red."""
+    run_id, _ = _paused(w, "Step in A")
+    _own_start(w, run_id, starter)
+    wid = w.wf["Step in A"][0]
+    for who, run_wanted, steps_wanted in ((OWNER_A, owner_reads, steps), (RAVI_A, True, True)):
+        listed = _get(w, who, w.org_a, f"/workflows/{wid}/runs")
+        one = _get(w, who, w.org_a, f"/workflows/runs/{run_id}")
+        read = _steps_r(w, who, w.org_a, run_id)
+        assert [r.status_code for r in (listed, one, read)] == [200, 200, 200]
+        (row,) = listed.json()
+        assert (row["id"], row["other_member"]) == (run_id, run_wanted)
+        assert one.json()["other_member"] is run_wanted
+        assert read.json()["other_member"] is steps_wanted
+        assert all("workflow_owner" not in r.text for r in (listed, one, read))
+
+
+def test_the_check_of_a_draft_says_who_reads_it(w) -> None:
+    from gateway.routes.workflows import crud
+
+    wid = w.wf["Step in A"][0]
+
+    async def check(who: str) -> Any:
+        token = bind_tenant(w.org_a)
+        try:
+            return await crud.validate_workflow(wid, user=UserContext(
+                email=who, role=UserRole.EMPLOYEE, organization_id=w.org_a,
+                access=build_access(["feature:workflows"])))
+        finally:
+            release_tenant(token)
+
+    assert _on_app_role(w, lambda: check(OWNER_A))["other_member"] is False
+    assert _on_app_role(w, lambda: check(RAVI_A))["other_member"] is True
+
+
+def test_the_catalog_and_its_search_say_who_made_a_module(w) -> None:
+    """The real reads of ``workflow_modules``. No answer holds the address of the maker."""
+    from gateway.routes.workflows import copilot
+
+    tag = uuid.uuid4().hex[:8]
+    names = {who: f"zsplit{i}{tag}" for i, who in enumerate((OWNER_A, LENA_A))}
+    with w.admin_engine.begin() as c:
+        for who, name in names.items():
+            c.execute(text(
+                "INSERT INTO workflow_modules (name, code, status, created_by, provenance, "
+                "organization_id) VALUES (:n, 'result = 1', 'ready', :by, "
+                "jsonb_build_object('saved_by', CAST(:by AS text)), CAST(:o AS uuid))"),
+                {"n": name, "by": who, "o": w.org_a})
+    try:
+        every = _get(w, OWNER_A, w.org_a, "/workflows/catalog")
+        said = {m["name"]: m["other_member"] for m in every.json()["modules"]}
+        assert {n: said[n] for n in names.values()} == {names[OWNER_A]: False, names[LENA_A]: True}
+        assert LENA_A not in every.text
+        for who, wanted in ((OWNER_A, False), (LENA_A, True)):
+            found = _get(w, OWNER_A, w.org_a, f"/workflows/catalog/search?q={names[who]}")
+            rows = [r for r in found.json()["results"] if r["label"] == names[who]]
+            assert [r["other_member"] for r in rows] == [wanted] and LENA_A not in found.text
+
+        async def context() -> Any:
+            from gateway.db import tenant_session
+
+            token = bind_tenant(w.org_a)
+            try:
+                async with tenant_session(w.org_a) as db:
+                    return await copilot._capability_context("split", db, OWNER_A)
+            finally:
+                release_tenant(token)
+
+        got = _on_app_role(w, context)
+        assert got["other_member"] is True
+        assert LENA_A not in json.dumps([got["modules"], got["shortlist"]], default=str)
+    finally:
+        with w.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM workflow_modules WHERE name = ANY(:n)"),
+                      {"n": list(names.values())})
+
+
+def test_a_save_of_a_module_names_its_member_and_keeps_the_rest(w) -> None:
+    """The real INSERT and UPDATE of ``modules.py``. Each save names its member and keeps the other
+    keys. Mutations: write no ``saved_by`` in ``update_module``, or replace the provenance -> red."""
+    from gateway.routes.workflows import modules
+
+    name = f"zsaved{uuid.uuid4().hex[:8]}"
+    code = "def run(inputs):\n    return inputs\n"
+
+    def as_member(who: str, call: Any) -> Any:
+        async def go() -> Any:
+            token = bind_tenant(w.org_a)
+            try:
+                return await call(UserContext(
+                    email=who, role=UserRole.EMPLOYEE, organization_id=w.org_a,
+                    access=build_access(["feature:workflows", "feature:studio"])))
+            finally:
+                release_tenant(token)
+
+        return _on_app_role(w, go)
+
+    made = as_member(OWNER_A, lambda u: modules.create_module(modules.ModuleSave(
+        name=name, code=code, status="ready", provenance={"prompt": "Keep me."}), user=u))
+    mid = made["id"]
+
+    def save(who: str) -> dict[str, Any]:
+        return as_member(who, lambda u: modules.update_module(
+            mid, modules.ModuleUpdate(description=f"Saved by {who[:3]}."), user=u))
+
+    def read() -> list[Any]:
+        """What the maker reads: the module, its row in the list, in the catalog and in the search."""
+        one = as_member(OWNER_A, lambda u: modules.get_module(mid, user=u))
+        listed = as_member(OWNER_A, lambda u: modules.list_modules(user=u))
+        every = _get(w, OWNER_A, w.org_a, "/workflows/catalog").json()["modules"]
+        found = _get(w, OWNER_A, w.org_a, f"/workflows/catalog/search?q={name}").json()["results"]
+        return [one["other_member"], *(r["other_member"] for r in listed if r["id"] == mid),
+                *(r["other_member"] for r in every if r["id"] == mid),
+                *(r["other_member"] for r in found if r["key"] == mid)]
+
+    try:
+        assert made["other_member"] is False and read() == [False] * 4
+        assert save(LENA_A)["provenance"] == {"prompt": "Keep me.", "saved_by": LENA_A}
+        assert read() == [True] * 4
+        assert save(OWNER_A)["provenance"] == {"prompt": "Keep me.", "saved_by": OWNER_A}
+        with w.admin_engine.begin() as c:
+            c.execute(text("UPDATE workflow_modules SET provenance = '{}' WHERE id = CAST(:i AS uuid)"),
+                      {"i": mid})
+        assert read() == [True] * 4
+    finally:
+        with w.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM workflow_modules WHERE name = :n"), {"n": name})

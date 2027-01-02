@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from acb_common.studio_manifest import parse_uses
@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 
 #: The most characters of a purpose. A longer one ends with an ellipsis.
 MAX_PURPOSE = 140
+#: Task 7410. The most characters of the name of an app that another member wrote, in the
+#: short form of :func:`index_rows`. A longer one ends with an ellipsis.
+MAX_OTHER_NAME = 60
 
 #: The verb that ``studio_record_list`` needs. An object with no list action
 #: gives a refusal there, so the index does not name it.
@@ -142,12 +145,33 @@ def index_row(app: InstalledApp, *, owned: bool) -> IndexRow | None:
         objects=_readable_objects(app.manifest), viewer=not owned)
 
 
+async def _shorter_others(
+    db: Any, who: str, owned: list[IndexRow], seen: list[IndexRow],
+) -> tuple[list[IndexRow], list[IndexRow]]:
+    """Task 7410. The rows, with no purpose and a short name for each app of *seen*, and for each
+    app of *owned* whose live version *who* did not publish. An unknown publisher counts as
+    another member. The id stays whole."""
+    by = await packages_store.version_publishers(db, [(r.id, r.version) for r in owned])
+
+    def short(row: IndexRow) -> IndexRow:
+        name = row.name if len(row.name) <= MAX_OTHER_NAME else (
+            row.name[:MAX_OTHER_NAME - 1].rstrip() + "…")
+        return replace(row, name=name, purpose="")
+
+    return ([r if by.get((r.id, r.version)) == who else short(r) for r in owned],
+            [short(r) for r in seen])
+
+
 async def index_rows(
     db: Any, member: str, *, host: bool, installs: Sequence[InstallRow] | None = None,
+    short_others: bool = False,
 ) -> tuple[list[IndexRow], list[IndexRow]]:
     """The rows of the apps of *member*, and of the apps installed for them.
     An archived package gives no row. A *member* that is not an address reads
-    nothing and runs no statement."""
+    nothing and runs no statement.
+
+    With *short_others*, the rows go through :func:`_shorter_others`. Only the index
+    block of a chat turn sends it, for an org on ``STUDIO_SHARED_TEXT_ASK_ORGS``."""
     from gateway.package_host import viewer
 
     who = (member or "").strip().lower()
@@ -156,7 +180,8 @@ async def index_rows(
     packages, installed = await live_apps(db, who, host=host, installs=installs)
     own = [viewer.version_app(str(p.id), p.live_version, p.manifest)
            for p in packages if p.status != "archived"]
-    return (
+    rows = (
         [r for a in own if a is not None and (r := index_row(a, owned=True)) is not None],
         [r for a in installed if (r := index_row(a, owned=False)) is not None],
     )
+    return await _shorter_others(db, who, *rows) if short_others else rows

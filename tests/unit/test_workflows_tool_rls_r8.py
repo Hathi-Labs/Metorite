@@ -628,3 +628,58 @@ def test_no_workflow_tool_takes_an_org_argument():
         for name in inspect.signature(fn).parameters:
             assert not any(k in name.lower() for k in ("org", "tenant")), (
                 fn.__name__, name)
+
+
+# ── Task 7410: the writer of a workflow and of a run, for the mark ───────────
+
+
+def test_the_service_names_the_owner_and_the_tool_does_not(promoted):
+    from gateway.routes.workflows import service
+    from orchestrator import workflow_tools
+
+    async def body():
+        rows = await service.list_published_workflows(organization_id=promoted.org_a)
+        target = await service.check_published_workflow("Only in A", organization_id=promoted.org_a)
+        return rows, target, await workflow_tools.list_workflows()
+
+    rows, _target, out = _as_run(promoted, promoted.org_a, body)
+    assert {r["owner_email"] for r in rows} == {"owner@a.wfrls.test"}
+    assert "owner_email" not in out and "@" not in out
+
+
+def test_an_error_that_names_a_workflow_carries_its_owner(promoted):
+    """Task 7410. The real read of ``_startable_workflow``."""
+    from gateway.routes.workflows import service
+
+    async def body():
+        return [await service.check_published_workflow(ref, organization_id=promoted.org_a)
+                for ref in ("Long wait in A", "no such workflow")]
+
+    wait, none = _as_run(promoted, promoted.org_a, body)
+    assert "wait node" in wait["error"] and wait["owner_email"] == "owner@a.wfrls.test"
+    assert set(none) == {"error"}
+
+
+def test_the_summary_of_a_run_says_when_another_member_wrote_it(promoted, cards):
+    """Only the owner who started the run reads False. A run of the agent door names no person."""
+    from gateway.routes.workflows import service
+    from orchestrator import workflow_tools
+
+    async def start():
+        return await workflow_tools.run_workflow("Only in A", "{}", wait_seconds=20)
+
+    out = _as_run(promoted, promoted.org_a, start)
+    run_id = out.split("Run ", 1)[1].split(" ", 1)[0]
+    owner = "owner@a.wfrls.test"
+
+    def said(reader: str) -> bool:
+        async def body():
+            return await service.run_summary(run_id, organization_id=promoted.org_a, reader=reader)
+
+        return _as_run(promoted, promoted.org_a, body)["other_member"]
+
+    assert said(owner) is True
+    with promoted.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_runs SET started_by = :s WHERE id = CAST(:r AS uuid)"),
+                  {"s": owner, "r": run_id})
+    assert [said(r) for r in (owner.upper(), "ben@a.wfrls.test", "")] == [False, True, True]
