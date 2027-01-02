@@ -749,6 +749,14 @@ async def test_the_signs_of_a_group_name_count(gw: Gateway, card: Card) -> None:
     assert out["ok"] is True, out
 
 
+async def test_an_address_never_names_a_group(gw: Gateway, card: Card) -> None:
+    gw.rooms[CID]["participants"].append(_person("group:ops", "member", "ops@par11b.test"))
+    with _main_chat():
+        out = await _pack("remove_from_chat", chat_id=CID, person="ops@par11b.test")
+    _refused(out, cr._NOT_IN_ROOM)
+    assert card.cards == [] and gw.writes() == []
+
+
 @pytest.mark.parametrize("person", ["org", "group:eng", "Everyone", "the whole organization",
                                     "GROUP:Eng", ""])
 async def test_a_group_or_the_organization_is_never_added(

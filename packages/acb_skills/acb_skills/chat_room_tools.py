@@ -755,11 +755,12 @@ def _in_room(room: dict[str, Any], text: str) -> tuple[dict[str, Any] | None, st
     parts = _parts(room)
     found = [p for p in parts if str(p.get("subject")).lower() == text.lower()]
     if not found:
-        # Signs count in the name of a group: "C#" is not "C++".
-        rooms = [p for p in parts if run_member_address(p.get("subject")) is None]
+        # Signs count in the name of a group: "C#" is not "C++". An address names no group.
+        rooms = [p for p in parts if str(p.get("subject")).lower().startswith("group:")
+                 or str(p.get("subject")).lower() == "org"]
         found = (_match([p for p in parts if p not in rooms], text, "subject", "displayName")
                  + [p for p in rooms if str(p.get("displayName") or "").strip().casefold()
-                    == text.casefold()])
+                    == text.casefold() and run_member_address(text) is None])
     if not found:
         return None, _NOT_IN_ROOM
     # Two near names come before the owner check, else an owner gives a false reason.
