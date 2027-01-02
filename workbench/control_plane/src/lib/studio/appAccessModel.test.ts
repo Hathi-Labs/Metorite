@@ -80,7 +80,13 @@ describe("what a role opens", () => {
     expect(sectionWords(crm, LABELS)).toEqual([CORE_LINE, "People with no role here do not see these records: Job. A role still decides what a person sees.",
       "Everyone who has the app sees these records: Material."]);
     expect(shownRoles(crm)).toEqual(["manager", "site_crew", "accountant"]);
-    expect(say("manager", crm)).toEqual(["Job: Can see. This role alone cannot change records."]);
+    // Mutation: do not read `core` in `objectWords` -> "This role alone cannot change records" hints at a role that can -> red.
+    expect(say("manager", crm)).toEqual(["Job: Can see."]);
+    expect(say("site_crew", crm)).toEqual([
+      "Job: Can see. This role alone does not show Margin and Price, and opens only the records where Site lead is the person with the role."]);
+    for (const core of [false, null]) expect(say("manager", { ...crm, core })).toEqual(["Job: Can see. This role alone cannot change records."]);
+    const moved = { ...crm, can: { manager: { job: { ...crm.can!.manager.job, changed: "write" as const } } } };
+    expect(say("manager", moved)).toEqual(["Job: Can see. A newer version of the app stops the changes now."]);
     // A person who holds the role still shows, so the owner can take it back.
     expect(shownRoles({ ...crm, map: { [EDITOR]: ["org"] } })).toContain(EDITOR);
   });

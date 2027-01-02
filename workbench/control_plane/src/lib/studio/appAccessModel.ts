@@ -226,8 +226,9 @@ const VERB_WORDS: readonly (readonly [string, string])[] = [["create", "add"], [
  * What the role `can` do with one object: the acts, then the limits in one sentence. Null when it opens nothing.
  * ⚠️ A person with two roles can do more than each role alone. So each limit speaks of this role alone, in the words of
  * the card of the chat (`studio_tools.py::_rol_opens`). A change goes in both.
+ * With `core`, no role changes a record, and {@link CORE_LINE} says so once. "This role alone cannot" then hints at another role that can.
  */
-function objectWords(name: string, one: RoleObject, labels: Labels): string | null {
+function objectWords(name: string, one: RoleObject, labels: Labels, core: boolean): string | null {
   const fields = labels.get(name)?.fields ?? new Map<string, string>();
   const who: { owner: false; can: MemberCan } = { owner: false, can: { [name]: one } };
   const words = (verbs: readonly string[]) => VERB_WORDS.filter(([verb]) => verbs.includes(verb)).map(([, word]) => word);
@@ -246,7 +247,7 @@ function objectWords(name: string, one: RoleObject, labels: Labels): string | nu
   ];
   const label = (key: string) => fields.get(key) ?? inWords(key);
   const limits = [
-    ...(acts.length === 0 && !within && !stopped ? ["cannot change records"] : []),
+    ...(acts.length === 0 && !within && !stopped && !core ? ["cannot change records"] : []),
     ...(reads && one.unread.length > 0 ? [`does not show ${andList(one.unread.map(label))}`] : []),
     ...(one.where ? [`opens only the records where ${label(one.where)} is the person with the role`] : []),
   ];
@@ -273,7 +274,7 @@ export function roleWords(role: string, answer: RolesAnswer, labels: Labels): Ro
     if (answer.changed?.includes(object)) continue;
     // Each role adds something to its own kind of object only. The section says who sees the open ones.
     if (about && about.restricted === (role === EDITOR)) continue;
-    const words = objectWords(object, one, labels);
+    const words = objectWords(object, one, labels, answer.core === true);
     if (words) rows.push({ object, label, words });
     else shut.push(label);
   }

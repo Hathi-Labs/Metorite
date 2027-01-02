@@ -18147,7 +18147,7 @@ def _rol_acts(verbs: list[str]) -> list[str]:
     return [word for verb, word in (("create", "add"), ("update", "change"), ("delete", "delete")) if verb in verbs]
 
 
-def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
+def _rol_opens(can: dict[str, Any], role: str, changed: list[str], core: bool = False) -> list[str]:
     """What *role* opens, one line for each kind of record with the same words.
 
     An object with no roles of its own opens for each person who has the app, and ``app
@@ -18160,7 +18160,10 @@ def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
     A person with two roles has the rights of both, and can have more than the two alone: one role
     writes the line, and the other one writes the record that holds it. So the limits stand in one
     sentence of "this role alone", and no line says what a person cannot do. ``objectWords`` of
-    ``appAccessModel.ts`` says each limit in the same words."""
+    ``appAccessModel.ts`` says each limit in the same words.
+
+    With *core*, no role changes a record of the app, and :data:`_ROL_CORE` says so once. Then no
+    line says it of one role, because that hints at another role that can."""
     from acb_common.studio_access import EDITOR
 
     def reads(one: dict[str, Any] | None) -> bool:
@@ -18182,7 +18185,7 @@ def _rol_opens(can: dict[str, Any], role: str, changed: list[str]) -> list[str]:
                       f"{_rol_words(inside['object'])}"])
         stopped = not acts and not more and one.get("changed") == "write"
         limits = [
-            *(["cannot change records"] if not acts and not more and not stopped else []),
+            *(["cannot change records"] if not acts and not more and not stopped and not core else []),
             *([f"does not show {_and_list([_rol_words(k) for k in one['unread']])}"]
               if reads(one) and one["unread"] else []),
             *([f"opens only the records where {_rol_words(one['where'])} is the person with the role"]
@@ -18277,13 +18280,14 @@ def _rol_rows(data: dict[str, Any], act: str, words: Iterable[str] = ()) -> list
     from acb_common.brand import product_name
 
     role, people, paused = data["role"], data["people"], data["paused"]
-    opens = _rol_opens(data["can"], role, data["changed"])
+    opens = _rol_opens(data["can"], role, data["changed"], data["core"])
     shows = [f"{_and_list([_rol_words(k) for k in keys])} in {_rol_words(name)}"
              for name, keys in sorted(data["reveals"].items()) if keys]
     writes = any(_rol_writes(one) for one in data["can"].get(role, {}).values())
     kinds = {p["kind"] for p in people}
     wide = kinds != {"person"}
-    sent = frozenset(w.strip().lower() for w in words)
+    # The server folds a team with the same grammar, so ``group: sales`` is ``group:sales``.
+    sent = frozenset(s for s in map(_install_scope, words) if s)
     # The check names the roles of a person. For a team it cannot know who in it has another role.
     others = any(who for name, who in data["role_map"].items() if name != role)
     rows = [
@@ -18448,7 +18452,7 @@ async def _rol_list(pid: str, scope: str, names: list[str], holders: bool = True
             continue
         # A role of the app can have the name ``app_editor``, so its name keeps the marks.
         row: dict[str, Any] = {"role": _rol_role(role), "send": role,
-                               "opens": _rol_opens(can, role, data["changed"])}
+                               "opens": _rol_opens(can, role, data["changed"], data["core"])}
         size += len(_approvals_text([row]))
         if holders:
             row["who"] = []
@@ -18669,13 +18673,13 @@ async def studio_app_people(
     if what not in PEOPLE_ACTS + ROLE_ACTS:
         return _refusal(_PPL_BAD_ACT)
     pid = _skill_path(package_id)
-    if pid is None:
+    if pid is None:  # Each act gets this text. It speaks of no change.
         return _refusal(_NO_PACKAGE_ID)
     raw = [people] if isinstance(people, str) else people or []
     names = [p.strip() for p in raw if isinstance(p, str) and p.strip()] if isinstance(raw, list) else []
     if not isinstance(raw, list) or len(names) != len(raw) or len(names) > MAX_PEOPLE_ASKED \
             or (not names and what not in ("list", "roles")):
-        return _refusal(_PPL_NO_PEOPLE)
+        return _refusal(_rol_as_read(_PPL_NO_PEOPLE) if what == "roles" else _PPL_NO_PEOPLE)
     try:
         if what in ROLE_ACTS:
             return await _rol_act(pid, what, names, role, scope)

@@ -605,15 +605,29 @@ async def test_with_the_flag_off_each_role_act_sends_nothing(rg, card, monkeypat
     assert _said(out) == text and rg.seen == [] and card.shown == []
 
 
+PEOPLE = "Send people: a list of 1 to 10 names or addresses that the member named."
+
+
 @pytest.mark.parametrize(("args", "text"), [
     (("give_role", ["Ana"]), st._ROL_NO_ROLE), (("take_role", ["Ana"], "  "), st._ROL_NO_ROLE),
     (("give_role", [], "rep"), st._PPL_NO_PEOPLE), (("give_role", ["Ana"] * 11, "rep"), st._PPL_NO_PEOPLE),
     (("give_role", ["Ana"], "rep", "ben@acme.test"), st._ROL_BAD_SCOPE),
+    (("give_role", ["Ana", " "], "rep"), f"{PEOPLE} Nothing changed."),
+    (("give_role", ["Ana"] * 11, "rep", "private"), f"{PEOPLE} Nothing changed."),
+    (("roles", ["Ana"] * 11, None, "private"), PEOPLE), (("roles", [""]), PEOPLE), (("roles", ["Ana", 7]), PEOPLE),
+    (("roles", {"a": 1}), PEOPLE),
     (("roles", None, None, "group:"), "scope is private, org or group:<team>, as the act roles gives it."),
 ])
 async def test_a_bad_role_call_sends_nothing(rg, card, args: tuple[Any, ...], text: str) -> None:
+    """A read changes nothing, so its refusal does not say so. Mutation: the same text for each act -> red."""
     out = await st.studio_app_people(PID, *args)
     assert _said(out) == text and rg.seen == [] and card.shown == []
+
+
+async def test_the_act_roles_with_a_bad_id_speaks_of_no_change(rg, card) -> None:
+    out = await st.studio_app_people("x", "roles")
+    assert _said(out) == "The package id must be a UUID. Call studio_package_get with no id for the list."
+    assert rg.seen == [] and card.shown == []
 
 
 @pytest.mark.parametrize(("said", "sent"), [
@@ -771,6 +785,25 @@ async def test_the_card_says_what_a_role_writes_inside_another_record(
     assert line == f"Opens 1: «cost line»: {words}"
 
 
+@pytest.mark.parametrize(("core", "one", "words"), [
+    (True, _one(["list"]), "can see."), (False, _one(["list"]), "can see. This role alone cannot change records."),
+    (True, _one(["list"], "done_by", ["cost"]), "can see. This role alone does not show «cost», and opens only the "
+     "records where «done by» is the person with the role."),
+    (True, _one(["list"], changed="write"), "can see. A newer version of the app stops the changes now.")])
+async def test_an_app_that_no_role_changes_does_not_say_it_of_one_role(
+        rg, card, core: bool, one: dict[str, Any], words: str) -> None:
+    """``_ROL_CORE`` says it once. "This role alone cannot" hints at another role that can. When only
+    one person is closed, another role can, so the limit stays. Mutation: do not read ``core`` -> red."""
+    rg.over, rg.rows = {"core": core, "can": {"rep": {"cost_line": one}}, "roles": ["rep"]}, [_row("Ana", core=True)]
+    await _give()
+    lines = card.shown[0]["context"].splitlines()
+    assert f"Opens 1: «cost line»: {words}" in lines
+    assert (f"Records: {st._ROL_CORE}" in lines) is core
+    rg.stored = {"rep": ["ana@acme.test"]}
+    out = await st.studio_app_people(PID, "roles", None, None, "private")
+    assert json.loads(out["app_roles"].splitlines()[1])[0]["roles"][0]["opens"] == [f"«cost line»: {words}"]
+
+
 async def test_a_limit_of_a_role_speaks_of_that_role_alone(rg, card) -> None:
     """A hand writes ``kid``. A clerk writes ``job`` and only reads ``kid``. A person with both writes
     ``kid`` inside ``job``, sees each record and sees ``cost``. So no line says what a person cannot do.
@@ -847,6 +880,7 @@ def test_a_team_shows_its_short_name_only_when_it_says_more(name: str | None, sl
 @pytest.mark.parametrize(("word", "subject", "line"), [
     ("Sales", "group:sales", "Team 1: «Sales». Gets"), ("group:sales", "group:sales", "Team 1: «Sales», «sales». Gets"),
     (" Group:Sales ", "group:sales", "Team 1: «Sales», «sales». Gets"),
+    ("group: sales", "group:sales", "Team 1: «Sales», «sales». Gets"),
     ("Sales", "group:sales-2", "Team 1: «Sales», «sales-2». Gets")])
 async def test_two_teams_with_one_name_stay_apart_on_a_card(rg, card, word: str, subject: str, line: str) -> None:
     """After a question about two teams with one name, the call names one by its short name. The card
