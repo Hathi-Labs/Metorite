@@ -92,8 +92,9 @@ def test_outlook_is_an_opt_in_section_in_the_declared_order() -> None:
     # RA-4 adds `agent_runs` after `waiting`, and RA-5 adds `quality` after
     # `agent_runs`. WS-39 EM-13a puts `milestones` first, because it holds the
     # answer. EM-13b puts `all_projects` before it, for the same reason.
+    # EM-13d puts `date_moves` after the two.
     declared = (
-        "all_projects", "milestones", "finished", "throughput", "outlook", "load",
+        "all_projects", "milestones", "date_moves", "finished", "throughput", "outlook", "load",
         "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts",
         "rebalance",
     )

@@ -57,6 +57,7 @@ import { personDisplayName, realName } from "@/lib/personName";
 export const REPORT_SECTIONS: readonly { key: string; label: string }[] = [
   { key: "all_projects", label: "All projects" },
   { key: "milestones", label: "Milestones" },
+  { key: "date_moves", label: "How dates moved" },
   { key: "finished", label: "What we finished" },
   { key: "throughput", label: "How long it took" },
   { key: "outlook", label: "Forecast" },
@@ -479,6 +480,7 @@ export function configFor(state: BuilderState): ReportConfig {
 export const NO_SUBJECT_SECTIONS: readonly string[] = [
   "all_projects",
   "milestones",
+  "date_moves",
   "outlook",
   "waiting",
   "agent_runs",
@@ -1135,6 +1137,7 @@ export function reportHeaderLine(parts: {
 const SECTION_GROUP_OF: Readonly<Record<string, string>> = {
   all_projects: "Where things stand",
   milestones: "Where things stand",
+  date_moves: "What happened",
   finished: "What happened",
   throughput: "What happened",
   outlook: "Where things stand",
@@ -1160,6 +1163,7 @@ const SECTION_GROUP_ORDER = ["What happened", "Where things stand", "Who needs h
  * report covers one project, because the server refuses or empties it anywhere
  * else. A report that already has it keeps its tile, so a member can turn it off.
  * EM-13b. `all_projects` shows by the same flag, and it needs no project.
+ * EM-13d. `date_moves` shows where `milestones` does.
  */
 export function sectionGroups(
   milestones = false,
@@ -1173,7 +1177,7 @@ export function sectionGroups(
     sections: REPORT_SECTIONS.filter(
       (s) =>
         SECTION_GROUP_OF[s.key] === label &&
-        (milestones || s.key !== "milestones") &&
+        (milestones || (s.key !== "milestones" && s.key !== "date_moves")) &&
         (allProjects || s.key !== "all_projects")
     ),
   }));

@@ -213,14 +213,17 @@ def test_the_template_asks_for_the_plan_only_with_the_flag(monkeypatch) -> None:
 
     monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
     off = of(ORG)
-    # EM-13b. Off, "All projects" waits. Its own test reads the two cards.
-    assert {k: v for k, v in off.items() if k != "portfolio_health"} == {
-        k: v for k, v in rep.TEMPLATES.items() if k != "portfolio_health"}
-    off.pop("portfolio_health")
+    # EM-13b, EM-13d. Off, these two wait. Their own tests read the cards.
+    waits = ("portfolio_health", "retrospective")
+    assert {k: v for k, v in off.items() if k not in waits} == {
+        k: v for k, v in rep.TEMPLATES.items() if k not in waits}
+    for key in waits:
+        off.pop(key)
     monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", ORG)
     on = of(ORG)
     assert on.pop("project_status") == {**off.pop("project_status"), "sections": ["milestones"]}
-    assert on.pop("portfolio_health") == rep.TEMPLATES["portfolio_health"]
+    for key in waits:
+        assert on.pop(key) == rep.TEMPLATES[key]
     assert on == off
     assert of(str(uuid.uuid4()))["project_status"]["sections"] == [
         "finished", "outlook", "stuck", "conflicts"]

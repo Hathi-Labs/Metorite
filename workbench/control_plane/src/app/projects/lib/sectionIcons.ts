@@ -11,6 +11,7 @@
 export const SECTION_ICONS: Readonly<Record<string, string>> = {
   all_projects: "ChartGantt",
   milestones: "Diamond",
+  date_moves: "History",
   finished: "CircleCheckBig",
   throughput: "Timer",
   outlook: "Telescope",

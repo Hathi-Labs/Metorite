@@ -13,7 +13,7 @@ import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import { type FinishedAct, announceFinishedHome } from "@/lib/finishedProject";
-import type { AllProjectsWords, MilestoneReportWords } from "@/lib/reportEmail";
+import type { AllProjectsWords, DateMovesWords, MilestoneReportWords } from "@/lib/reportEmail";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
 import type { AgentReadyFacts } from "./agentReady";
@@ -1748,6 +1748,34 @@ export interface MilestoneReport extends MilestoneReportWords {
 }
 
 /**
+ * EM-13d. The report section `date_moves` (`analytics_date_moves.py`): the planned
+ * date of each milestone over the period, and each move. The server makes every word.
+ */
+export interface DateMovesReport extends DateMovesWords {
+  moved: number;
+  hidden: number;
+  /** The first and the last day of the picture. Null with no milestone. */
+  from_on: string | null;
+  to_on: string | null;
+  milestones: (DateMovesWords["milestones"][number] & {
+    id: string;
+    task_number: number | null;
+    project_id: string;
+    moved: boolean;
+    due_on: string | null;
+    /** The date before the first move. Null when the two ends are one day. */
+    first_on: string | null;
+    first_words: string | null;
+    change: string;
+    /** The planned date on each day that it changed, and on the two ends. */
+    points: { on: string; due: string | null }[];
+  })[];
+  moves: DateMovesWords["moves"] & {
+    rows: (DateMovesWords["moves"]["rows"][number] & { milestone_id: string; on: string })[];
+  };
+}
+
+/**
  * EM-13b. The report section `all_projects` (`analytics_all_projects.py`): one
  * lane for each project, the worst first. The server makes every word.
  */
@@ -1778,6 +1806,8 @@ export interface RenderedReportBody {
   sections: {
     /** EM-13b. Opt-in: each project on one picture. */
     all_projects?: AllProjectsReport;
+    /** EM-13d. Opt-in: how the milestone dates moved. */
+    date_moves?: DateMovesReport;
     /** EM-13a. Opt-in, for one project: the answer, then the plan. */
     milestones?: MilestoneReport;
     finished?: {

@@ -125,6 +125,7 @@ import {
   hygienePanelData,
   loadPanelData,
   allProjectsPanelData,
+  dateMovesPanelData,
   milestonePanelData,
   outlookPanelData,
   pulsePanelData,
@@ -227,7 +228,7 @@ import {
   updatedLine,
   writeFiltersOpen,
 } from "../lib/overviewLive";
-import { allClear, clearLine, sectionIsClear } from "../lib/sectionEmpty";
+import { PLAN_KEYS, allClear, clearLine, sectionIsClear } from "../lib/sectionEmpty";
 import { sectionIcon } from "../lib/sectionIcons";
 import {
   AgentRunsPanel,
@@ -249,6 +250,7 @@ import {
   WhoDidTheWorkPanel,
 } from "./AnalyticsPanels";
 import { AllProjectsPanel, OpenProjectContext } from "./AllProjectsPanel";
+import { DateMovesPanel } from "./DateMovesPanel";
 import { ReportQuestions } from "./ReportQuestions";
 import { MilestoneReportPanel } from "./MilestoneReportPanel";
 import { ReportFileButtons } from "./ReportFileButtons";
@@ -665,13 +667,13 @@ export function RenderedBody({
 
       {noPlan ? <p className="text-xs text-muted-foreground">{noPlan}</p> : null}
 
-      {clear.clear && ["milestones", "all_projects"].includes(clear.keys.join()) ? (
+      {clear.clear && clear.keys.length === 1 && PLAN_KEYS.includes(clear.keys[0]) ? (
         // EM-13a. A report with no plan is not "All clear". The server says why.
         <EmptyState
           icon="Diamond"
           message={clearLine(
             clear.keys[0],
-            sections.all_projects ?? sections.milestones
+            sections.all_projects ?? sections.milestones ?? sections.date_moves
           )}
         />
       ) : clear.clear ? (
@@ -723,6 +725,37 @@ export function RenderedBody({
           >
             <LayoutBoundary layout="milestones">
               <MilestoneReportPanel data={milestonePanelData(sections.milestones)} />
+            </LayoutBoundary>
+          </SectionFrame>
+        ))}
+
+      {/* EM-13d. How the dates moved. The table says each line in words. */}
+      {sections.date_moves &&
+        cell(
+          "date_moves",
+          sectionIsClear("date_moves", sections.date_moves) ? (
+          <ClearRow sectionKey="date_moves" title="How dates moved" section={sections.date_moves} />
+        ) : (
+          <SectionFrame
+            sectionKey="date_moves"
+            fill={grid}
+            table={
+              <Table title="How dates moved" count={sections.date_moves.milestones.length}>
+                <ul className="space-y-0.5 text-xs">
+                  {sections.date_moves.milestones.map((m) => (
+                    <li key={m.id} className="break-words">
+                      <span className="font-medium text-foreground">{m.title}</span>
+                      <span className="text-muted-foreground">
+                        {` · ${m.facts}${m.state ? ` ${m.state.word} now.` : ""}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Table>
+            }
+          >
+            <LayoutBoundary layout="date_moves">
+              <DateMovesPanel data={dateMovesPanelData(sections.date_moves)} />
             </LayoutBoundary>
           </SectionFrame>
         ))}
@@ -2048,7 +2081,8 @@ export function ReportBuilder({
   const planTile =
     !inOverview &&
     !state.subject &&
-    (state.sections.includes("milestones") || (milestonesOn && state.projectId !== null));
+    (state.sections.some((k) => k === "milestones" || k === "date_moves") ||
+      (milestonesOn && state.projectId !== null));
   const allTile =
     !state.subject && (milestonesOn || (!inOverview && state.sections.includes("all_projects")));
 

@@ -21,6 +21,7 @@
 import type {
   AgentRunsReport,
   AllProjectsReport,
+  DateMovesReport,
   CapacityReport,
   ConflictsReport,
   FinishedReport,
@@ -147,6 +148,25 @@ export function allProjectsPanelData(
       ...p,
       milestones: asList<AllProjectsReport["projects"][number]["milestones"][number]>(p.milestones),
     })),
+  };
+}
+
+/** EM-13d. `date_moves` as `DateMovesPanel` takes it, with each list there. */
+export function dateMovesPanelData(
+  section: NonNullable<Sections["date_moves"]>
+): DateMovesReport {
+  return {
+    ...section,
+    lines: asList<string>(section.lines),
+    milestones: asList<DateMovesReport["milestones"][number]>(section.milestones).map((m) => ({
+      ...m,
+      points: asList<DateMovesReport["milestones"][number]["points"][number]>(m.points),
+    })),
+    moves: {
+      ...section.moves,
+      rows: asList<DateMovesReport["moves"]["rows"][number]>(section.moves?.rows),
+      lines: asList<string>(section.moves?.lines),
+    },
   };
 }
 

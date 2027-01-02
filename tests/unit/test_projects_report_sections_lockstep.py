@@ -269,8 +269,9 @@ def test_the_builder_knows_which_sections_ignore_the_period() -> None:
     # The sections that read the period, by name, so a change is seen.
     # WS-27bn RA-3: `waiting` reads it for the answer time.
     # WS-39 EM-13a: `milestones` reads it for the changes and the effort.
+    # EM-13d: `date_moves` is the moves of the period.
     assert [s for s in reports.SECTIONS if s not in free] == [
-        "milestones", "finished", "throughput", "waiting",
+        "milestones", "date_moves", "finished", "throughput", "waiting",
     ]
 
 
@@ -361,13 +362,14 @@ def test_project_status_is_live_in_sections_order() -> None:
     assert t5["scope_kinds"] == ["project"]
 
 
-def test_the_live_templates_are_exactly_the_pinned_seven() -> None:
+def test_the_live_templates_are_exactly_the_pinned_eight() -> None:
     """WS-27bn R3d makes T1 `team_pulse` live. R5b makes T2 `my_day` and
-    T6 `one_on_one` live. EM-13b makes T10 `portfolio_health` live."""
+    T6 `one_on_one` live. EM-13b makes T10 `portfolio_health` live,
+    and EM-13d makes T12 `retrospective` live."""
     live = [k for k, t in reports.TEMPLATES.items() if t["available"]]
     assert live == [
         "team_pulse", "my_day", "weekly_delivery", "project_status",
-        "one_on_one", "portfolio_health", "data_hygiene",
+        "one_on_one", "portfolio_health", "retrospective", "data_hygiene",
     ]
 
 

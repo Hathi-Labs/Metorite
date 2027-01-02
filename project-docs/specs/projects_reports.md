@@ -29,8 +29,9 @@ Phases 2 and 3 are not built.
 section, the answer sentence, and T5 with the plan). The flag is
 `PROJECTS_PLAN_VIEW_ORGS`. **EM-13b BUILT 2027-01-02** (task 7353, §6.10: the
 section `all_projects`, the picture in Overview, and T10). **EM-13c BUILT
-2027-01-02** (task 7354, §6.11: a new report starts from a question). EM-13d and
-EM-13e are not built.
+2027-01-02** (task 7354, §6.11: a new report starts from a question). **EM-13d
+BUILT 2027-01-02** (task 7355, §6.12: the section `date_moves`, and T12 "Look
+back"). EM-13e is not built.
 
 **R5f BUILT 2026-09-30** (one Reports app: the Analytics app joins Reports,
 and Overview is the landing screen, §9 Q14). **R5f repair round 1 BUILT
@@ -337,7 +338,7 @@ a ◐ template as "coming soon".
 | T9 | `stakeholder_update` | **Stakeholder update** | A short project summary to send outside the team | project | last 2 weeks | `finished`, `outlook`, with no per-person rows | ◐ |
 | T10 | `portfolio_health` | **All projects** | Which projects are late, and what comes next? | org | today | `all_projects` (§6.10) | ✅ with `PROJECTS_PLAN_VIEW_ORGS` on (EM-13b). Off: ◐ |
 | T11 | `focus_switching` | **Focus and switching** | Who is spread over too many projects? | team · org | this week | `conflicts` (`parallel_person` only), `load` | ◐ (it waits for a conflict-kind filter) |
-| T12 | `retrospective` | **Retrospective** | What slipped in the period, and why? | project | a closed period | `finished`, `throughput`, `changes` (slips only) | ◐ |
+| T12 | `retrospective` | **Look back** | Which dates moved, and when? | project | last 12 weeks | `date_moves` (§6.12) | ✅ with `PROJECTS_PLAN_VIEW_ORGS` on (EM-13d). Off: ◐ |
 | T13 | `data_hygiene` | **Data hygiene** | Which tasks make every other report wrong? | project · org | today | `hygiene` | ✅ (since R3c) |
 
 **T11 waits for a filter.** `conflicts_body` (`analytics_conflicts.py:366`)
@@ -1030,6 +1031,68 @@ and when the templates did not load. It also stays when the flag or the template
 arrive after the member changed a choice.
 
 **Fence.** `reportQuestions.test.ts`.
+
+### 6.12 The look back (EM-13d, owner, 2026-12-30)
+
+**The read, in one line.** A lead picks a project and a period, and sees which
+planned dates moved, by how much, and what else happened in that week.
+
+The section key is `date_moves`, and its name is "How dates moved". It is behind
+`PROJECTS_PLAN_VIEW_ORGS`. The template T12 "Look back" is this section alone, for
+one project, over 12 weeks with the current week. It has no table of its own. It
+reads the date changes that `pm_activities` holds already.
+
+**The order.**
+
+1. **The answer**, and one line under it with the counts.
+2. **Each milestone.** The day of the report goes across, and the planned date goes
+   up. So a line that steps up is a date that moved later. A gray line did
+   not move. The name and the date stand at the end of each line. On a narrow pane, each milestone has one lane with its date, and a dashed mark for
+   the date before it moved.
+3. **Each move**, the newest first: the milestone, how far, the day, the person
+   and the two dates. Under it stands the count of tasks that were added and
+   finished in the 7 days before the move.
+
+**Facts, and no cause.** No word of the section says why a date moved. The counts
+stand beside a move with their own days, and the reader decides.
+
+**What a move is.** A move goes from one day to another day. Two changes on one day
+are one move. A first date is not a move. A date that was taken away and set again
+to another day is one move, from the last day that it had. The size of a milestone
+is its net move: the last date against the date before the first move.
+
+**The rules of the answer.** `analytics_date_moves.answer_of` writes it. No model
+writes it.
+
+| # | When | The words |
+|---|---|---|
+| 1 | One or more moved | "“Opening” moved 31 days later, and 2 more milestones moved." It names the largest net move that the reader can see |
+| 2 | The named one came back | "“Permit” moved and came back to 20 Jan." |
+| 3 | Only hidden ones moved | "A milestone that you cannot see moved." |
+| 4 | None moved | "No milestone date moved in this period." |
+| 5 | None to show, and one has too many changes | "The report cannot show the moves of each milestone date." |
+
+**The reader decides.** A milestone that the reader cannot see is in the counts. It
+gives no name, no date, no day of a move and no id. A hidden task is in the two
+counts of a move. The names of people come as in §6.9.
+
+**The period** is the one of the report. A move before it or after it does not show.
+A milestone that was made after the period is not in the section. The dates are the
+ones of the last day of the period, and the state is the one of today.
+
+**The limits.** The picture draws 8 lines: the ones that moved the most, and then
+the ones that did not move. A line says how many more the table shows. The section
+shows 50 moves, and a line counts the rest. It reads 200 milestones, as §6.9 does.
+A milestone whose date changed more than 100 times is out, and a line says so.
+
+**With the flag off**, the section is an unknown word and T12 is "coming soon". A
+saved report that holds only this section opens with the classic parts.
+
+**Fences.** `test_projects_report_date_moves.py` (each rule, the flag, the chat),
+`test_projects_report_date_moves_r8.py` (two readers, two organizations, the
+period, the flag off, and five mutations), `dateMovesReport.test.ts` (the picture)
+and `reportEmailDateMoves.test.ts` (the email and the download). The last three
+read one fixture, and the R8 file holds its form equal to a real reply.
 
 ## 7. Data and privacy rules
 

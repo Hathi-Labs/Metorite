@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { filterOptions } from "@/components/ui/SelectButton";
 
+import { PLAN_KEYS } from "./sectionEmpty";
 import type { ProjectRow, ReportRow, ReportSubjects, ReportTemplate } from "./api";
 import {
   AS_OF_TODAY,
@@ -401,10 +402,8 @@ describe("(4) the sections sit under three labels, in SECTIONS order", () => {
       ["outlook", "load", "capacity", "stuck", "waiting", "agent_runs", "quality", "hygiene"],
       ["pulse", "conflicts", "rebalance"],
     ]);
-    // EM-13a, EM-13b: these two need the plan view, so they are not here by default.
-    const order = REPORT_SECTIONS.map((s) => s.key).filter(
-      (k) => k !== "milestones" && k !== "all_projects"
-    );
+    // EM-13: these need the plan view, so they are not here by default.
+    const order = REPORT_SECTIONS.map((s) => s.key).filter((k) => !PLAN_KEYS.includes(k));
     for (const g of groups) {
       const keys = g.sections.map((s) => s.key);
       expect(keys).toEqual(order.filter((k) => keys.includes(k)));

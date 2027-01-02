@@ -16,6 +16,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { LoadPanel, PulsePanel } from "../components/AnalyticsPanels";
+import { PLAN_KEYS } from "./sectionEmpty";
 import type { LoadReport, PulseReport } from "./api";
 import { FINISHED_HINT_LEAD, PANEL_HINTS } from "./panelHints";
 import { REPORT_SECTIONS } from "./reportBuilder";
@@ -36,8 +37,8 @@ describe("(4) one sentence for each section", () => {
   it("the panels read the hints and hold no copy", () => {
     for (const [key, hint] of Object.entries(PANEL_HINTS)) {
       if (key === "finished") continue;
-      // EM-13a, EM-13b: these two open with the answer, so they have no hint line.
-      if (key === "milestones" || key === "all_projects") continue;
+      // EM-13: the sections of the plan open with the answer, so they have no hint line.
+      if (PLAN_KEYS.includes(key)) continue;
       expect(panels).toContain(`PANEL_HINTS.${key}`);
       expect(panels).not.toContain(`"${hint}"`);
     }
