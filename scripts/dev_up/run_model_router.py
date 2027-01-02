@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import fnmatch
 import importlib.util
 import json
 import math
@@ -186,7 +187,11 @@ def keep_signatures_of_tiers(data: dict) -> str:
             return True
         if custom_llm_provider or not model:
             return False
-        return model in gemini or ("*" in gemini and model not in other)
+        if model in gemini or model in other:
+            return model in gemini
+        # A name that a pattern takes, such as "*" or "tier-*". When patterns of both match, it is no Gemini.
+        return (any(fnmatch.fnmatchcase(model, name) for name in gemini)
+                and not any(fnmatch.fnmatchcase(model, name) for name in other))
 
     utils._is_gemini_model = _is_gemini_model
     return "patched"

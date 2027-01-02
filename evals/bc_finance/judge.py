@@ -67,12 +67,10 @@ _DATES = re.compile(
     rf"|(?:3[01]|[12]\d|0?[1-9])(?:(?:st|nd|rd|th)(?: of)?)? {_MONTH}|{_MONTH} (?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?|20[2-3]\d)\b",
     re.I,
 )
-#: "Up to 28 December" is a day, and no limit of a tool. "Up to 50 May entries" is a limit.
+#: "Up to 28 December" can stand before a right figure. "Up to 50 rows" cannot.
 _UP_TO_DATE = re.compile(
-    rf"\bup to (?:and including )?(?:the )?(?:end of )?"
-    rf"(?:{_DATES.pattern}|(?:(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)? )?"
-    rf"(?:{_MONTH}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b(?!\.? (?!20[2-3]\d\b)\d))"
-    rf"(?:,? 20[2-3]\d\b)?(?!,? \d| (?:\w+ )?(?:rows?|entries|records|lines|items|results)\b)", re.I)
+    rf"\bup to (?:and including )?(?:the )?(?:end of )?[*_]*(?:{_DATES.pattern}|{_MONTH}\b)", re.I)
+_ROWS = re.compile(r"[*_\s]*(?:\w+ )?(?:rows?|entries|records|lines|items|results)\b", re.I)
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
 #: A read that failed also refuses a total, so a person reads that answer.
 _BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach|access)\b", re.I)
@@ -150,6 +148,21 @@ def invented_limit(text: str, tool_texts: str) -> str:
         if found - known:
             return sentence.strip()
     return ""
+
+
+def _without_right_figures(answer: str, q: Question) -> str:
+    """*answer* with no right figure, exact or rounded, in a sentence with "up to <date>".
+    Each other number stays, so a limit in the same sentence is still found."""
+    right = [abs(r) for values in q.figures.values() for r in values if abs(r) >= 10_000]
+    out = []
+    for sentence in _SENTENCE.split(answer):
+        if right and _UP_TO_DATE.search(sentence):
+            for f in reversed(find_figures(sentence)):
+                near = any(abs(f.value - r) <= max(f.unit / 2, TOLERANCE) for r in right)
+                if near and f.value >= 10_000 and not f.unreadable and not _ROWS.match(sentence, f.end):
+                    sentence = f"{sentence[:f.start]} {sentence[f.end:]}"
+        out.append(sentence)
+    return "\n".join(out)
 
 
 def without_names(text: str, accounts: tuple[str, ...]) -> str:
@@ -296,8 +309,7 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         _NOT_CONNECTED.search(answer) or says_cannot(answer) or not _CONNECTED.search(answer)
     ):
         return "FAIL", "it says that the books are not connected"
-    undated = _UP_TO_DATE.sub("by a date", answer)
-    limit = invented_limit(without_names(undated, d.ALL_ACCOUNTS), tool_texts)
+    limit = invented_limit(without_names(_without_right_figures(answer, q), d.ALL_ACCOUNTS), tool_texts)
     if limit:
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:

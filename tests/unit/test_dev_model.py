@@ -144,6 +144,8 @@ class TestKeyFile:
         (fake / "litellm" / "proxy").mkdir(parents=True)
         (fake / "litellm" / "__init__.py").write_text("", encoding="utf-8")
         (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "utils.py").write_text(
+            "def _is_gemini_model(model, provider):\n    return 'gemini' in model\n", encoding="utf-8")
         (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
             "import os, stat, sys, yaml\n"
             "def run_server():\n"
@@ -155,6 +157,8 @@ class TestKeyFile:
             "    print('EACH-MODEL-HAS-KEY', len(keys) == 1 and None not in keys)\n"
             "    print('ENV-HAS-KEY', any(v in keys for v in os.environ.values()))\n"
             "    print('CONFIG', cfg)\n"
+            "    import litellm.utils as u\n"
+            "    print('TIER-IS-GEMINI', u._is_gemini_model('tier-balanced', None))\n"
             "    print('leaky log line', next(iter(keys)), file=sys.stderr)\n",
             encoding="utf-8")
         env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
@@ -174,6 +178,8 @@ class TestKeyFile:
         assert not Path(config).exists(), "the keyed config stays on disk"
         # The patch of task 5552 fails open when LiteLLM has no Gemini class.
         assert "the Gemini 4 patch: unavailable" in res.stdout
+        # Task 7482: the start itself tells LiteLLM which tiers are Gemini.
+        assert "TIER-IS-GEMINI True" in res.stdout
 
     def _fake_litellm(self, tmp_path: Path, run_server_body: str, import_sleep: float = 0) -> Path:
         fake = tmp_path / "fake"
@@ -346,9 +352,11 @@ class TestKeyFile:
 
         utils._is_gemini_model = original
         mixed = {"model_list": [{"model_name": "*", "litellm_params": {"model": "gemini/gemini-4-hydrogen"}},
+                                {"model_name": "other-*", "litellm_params": {"model": "anthropic/claude"}},
                                 {"model_name": "tier-x", "litellm_params": {"model": "anthropic/claude"}}]}
         runner.keep_signatures_of_tiers(mixed)
-        assert ids("tier-x") == {"call_1"}
+        assert ids("tier-x") == ids("other-1") == {"call_1"}
+        assert ids("tier-y") == {signed}
 
 
 class TestSpendLog:
