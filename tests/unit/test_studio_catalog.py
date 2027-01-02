@@ -60,8 +60,10 @@ class _FakeDB:
         return _Result(self.rows)
 
 
-def _wf(name, variables=None):
-    return SimpleNamespace(id=uuid.uuid4(), name=name, variables=variables or {})
+def _wf(name, variables=None, owner_email=None):
+    """A row of ``actions._WORKFLOWS_SQL``, which reads ``owner_email`` too."""
+    return SimpleNamespace(id=uuid.uuid4(), name=name, variables=variables or {},
+                           owner_email=owner_email)
 
 
 @pytest.fixture
@@ -158,8 +160,9 @@ class TestTheRows:
         _open(monkeypatch, "*")
         db.rows = [_wf("One")]
         for row in _client().get(URL).json()["actions"]:
+            extra = {"other_member"} if row["source"] == "workflow" else set()
             assert set(row) == {"id", "title", "source", "class", "input_schema",
-                                "output_schema", "connection", "app", "tool"}
+                                "output_schema", "connection", "app", "tool"} | extra
             assert row["source"] in {"manifest", "integration", "workflow"}
             assert row["class"] in {"A", "B", "C"}
             assert row["output_schema"] is None
@@ -231,6 +234,19 @@ class TestTheRows:
         assert all(r["class"] == "B" for r in rows.values())
         # variables are start values, not an input schema (runner.py state["vars"]).
         assert all(r["input_schema"] is None for r in rows.values())
+
+    def test_a_workflow_row_says_if_another_member_owns_it(self, monkeypatch, db):
+        """Mutation: turn ``not _owns`` around, or give an unknown owner False → red."""
+        _open(monkeypatch, "*")
+        mine, theirs, unknown = (_wf("One", owner_email=" M@Example.test "),
+                                 _wf("Two", owner_email="n@example.test"), _wf("Three"))
+        db.rows = [mine, theirs, unknown]
+        answer = _client().get(URL)
+        said = {r["id"]: r["other_member"] for r in answer.json()["actions"]
+                if r["source"] == "workflow"}
+        assert said == {f"workflow:{mine.id}": False, f"workflow:{theirs.id}": True,
+                        f"workflow:{unknown.id}": True}
+        assert "n@example.test" not in answer.text
 
     def test_a_manifest_schema_is_the_door_args_schema(self, monkeypatch, db):
         from gateway.routes.agent_apps import args_schema
