@@ -10214,8 +10214,12 @@ each drop in the UI. An agent never drops the records of a live org.
      the row of `crm_settings`, then the tables. An action that locks a CRM
      row and then writes another one takes the settings row `FOR SHARE`
      first. These are a tag write, a restore, a merge and its Undo, and each
-     write of an import with its clean-up. Without it, the two can stop each
-     other (40P01). Fence: `test_crm_reset_locks_r8.py`.
+     write of an import with its clean-up. `core.load_row(lock=True)` does it
+     for each action that reads one row for its write, and the erase of the
+     bin does it too (task 7554). Without it, the two can stop each
+     other (40P01). Fence: `test_crm_reset_locks_r8.py`. **One limit:** an
+     organization with no `crm_settings` row has no such lock. Then the start
+     over can still answer 409 `crm_changed`, and nothing goes.
 
 7. **Words.** The hub and the dialog say what each action does in one
    sentence. "Disconnect" says that the records stay, and that they stop

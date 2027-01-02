@@ -24,7 +24,18 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
-from gateway.routes.crm import change_log, imports, merge, recycle, settings, tags
+from gateway.routes.crm import (
+    admin,
+    change_log,
+    core,
+    imports,
+    merge,
+    pipelines,
+    records,
+    recycle,
+    settings,
+    tags,
+)
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -108,9 +119,57 @@ async def _end_stuck(p: Any, stop: Any) -> Act:
     return lambda: imports._end_stuck(p.org_a)
 
 
+async def _delete_record(p: Any, stop: Any) -> Act:
+    lead = _make(p, p.org_a, "crm_leads", lead_name="Asha")
+    stop(core, "load_row", lock=True)
+    return lambda: records.delete_record(core.LEADS, lead, _admin(p.org_a))
+
+
+async def _edit_record(p: Any, stop: Any) -> Act:
+    """With ``If-Match``, the edit locks the record before its check."""
+    lead = _make(p, p.org_a, "crm_leads", lead_name="Asha")
+    at = _sql(p, "SELECT updated_at FROM crm_leads WHERE id = CAST(:l AS uuid) "
+                 "AND organization_id = CAST(:o AS uuid)", l=lead)[0].updated_at
+    stop(core, "load_row", lock=True)
+    return lambda: records.patch_record(
+        core.LEADS, lead, core.LeadIn(lead_name="Asha K"), _admin(p.org_a),
+        if_match=f'"{at.isoformat()}"')
+
+
+async def _delete_status(p: Any, stop: Any) -> Act:
+    status = _make(p, p.org_a, "crm_lead_statuses", name="Parked", type="open", position=9)
+    stop(admin, "load_row", lock=True)
+    return lambda: admin.delete_status("lead", status, user=_admin(p.org_a))
+
+
+async def _feed(p: Any, stop: Any) -> Act:
+    lead, deal = (_make(p, p.org_a, "crm_pipelines", name=f"The {k}s", kind=k, position=9)
+                  for k in ("lead", "deal"))
+    stop(pipelines, "load_row", lock=True)
+
+    async def act() -> None:
+        async with core._tenant_session() as db:
+            await pipelines.set_feed_in(db, _admin(p.org_a), lead, deal)
+
+    return act
+
+
+async def _erase(p: Any, stop: Any) -> Act:
+    """Two merges into one record. The erase of the second one then reads the first one."""
+    kept, one, two = (_make(p, p.org_a, "crm_companies", name=n) for n in ("Kite", "Kito", "Kita"))
+    for other in (one, two):
+        await _merge(p, p.org_a, "organizations", kept, other)
+    entry = _sql(p, "SELECT id FROM crm_deleted_records WHERE record_id = CAST(:r AS uuid) "
+                    "AND organization_id = CAST(:o AS uuid)", r=two)[0].id
+    stop(recycle, "_entry")
+    return lambda: recycle.erase_record(str(entry), user=_admin(p.org_a))
+
+
 ACTIONS = {"delete a tag": _delete_tag, "restore a record": _restore,
            "merge two records": _merge_two, "undo a merge": _undo_merge, "write an import": _write_batch,
-           "end an import that stands still": _end_stuck}
+           "end an import that stands still": _end_stuck, "delete a record": _delete_record,
+           "edit a record that did not change": _edit_record, "delete a status": _delete_status,
+           "feed a pipeline": _feed, "erase a merged record": _erase}
 
 
 async def _beside_a_start_over(
