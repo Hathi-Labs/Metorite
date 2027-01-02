@@ -182,8 +182,8 @@ async def _picks(p: Any, org: str, list_id: str, days: list[date]) -> list[Any]:
 
 
 async def test_r8_a_started_price_changes_only_its_last_day(pl, app_engine, monkeypatch) -> None:
-    """Mutations: no check of the start; a last day in the past; a delete of a started price;
-    an ended price that lives again."""
+    """Mutations: no check of the start; a last day in the past; a delete of a price of before
+    today; an ended price that lives again."""
     o = pl.org_a
     product = await _product(pl, o)
     made = (await _list(pl, o))["id"]
@@ -220,6 +220,64 @@ async def test_r8_a_started_price_changes_only_its_last_day(pl, app_engine, monk
     await _no(pl, _admin(o), "DELETE", path, None, 409, "rule_started")
     assert (await _picks(pl, o, made, [date(2027, 3, 21)]))[1][0] == 7500
     assert dict(_records(pl, o))[base["id"]] == stored[base["id"]]
+
+
+async def test_r8_a_wrong_price_of_today_changes_or_goes(pl, app_engine, monkeypatch) -> None:
+    """Else a typing mistake sells until midnight. Mutation: a start of today that is fixed."""
+    o = pl.org_a
+    product = await _product(pl, o)
+    made = (await _list(pl, o))["id"]
+    rule = await _rule(pl, o, made, product, "9.00", min_qty=100)
+    path = f"/crm/price-rules/{rule['id']}"
+    now = await _ok(pl, _admin(o), "PATCH", path,
+                    {"updated_at": rule["updated_at"], "amount": "900", "min_qty": "10"})
+    assert (now["amount"], now["min_qty"], now["valid_from"]) == ("900.00", "10", "2027-03-10")
+    await _ok(pl, _admin(o), "DELETE", path, None, 204)
+    assert len(_records(pl, o)) == 1, "only the list"
+
+
+async def test_r8_a_write_that_waits_over_midnight_changes_no_past_day(
+        pl, app_engine, monkeypatch) -> None:
+    """The day turns while the write waits for the lock. Mutation: a day that the route reads
+    before the lock."""
+    from gateway.studio import objects_store
+
+    o, after = pl.org_a, date(2027, 3, 11)
+    product = await _product(pl, o)
+    made = (await _list(pl, o))["id"]
+    rule = await _rule(pl, o, made, product)
+    before = _records(pl, o)
+    row, package = objects_store.lock_record, objects_store.lock_package
+
+    async def late_row(*a: Any, **k: Any) -> Any:
+        got = await row(*a, **k)
+        _today(monkeypatch, after)
+        return got
+
+    async def late_package(*a: Any, **k: Any) -> Any:
+        got = await package(*a, **k)
+        _today(monkeypatch, after)
+        return got
+
+    monkeypatch.setattr(objects_store, "lock_record", late_row)
+    monkeypatch.setattr(objects_store, "lock_package", late_package)
+    path = f"/crm/price-rules/{rule['id']}"
+    for method, body in (("PATCH", {"updated_at": rule["updated_at"], "amount": "1"}),
+                         ("DELETE", None)):
+        _today(monkeypatch, date(2027, 3, 10))
+        await _no(pl, _admin(o), method, path, body, 409, "rule_started")
+    assert _records(pl, o) == before
+    # A new price with no start day starts on the new day, and one of yesterday is refused.
+    _today(monkeypatch, date(2027, 3, 10))
+    assert (await _rule(pl, o, made, product, min_qty=5))["valid_from"] == "2027-03-11"
+    _today(monkeypatch, date(2027, 3, 10))
+    await _no(pl, _admin(o), "POST", f"{L}/{made}/rules", {
+        "product_id": product, "amount": "1", "currency": "INR", "min_qty": 6,
+        "valid_from": "2027-03-10"}, 422, "price_in_past")
+    sku = (await _ok(pl, _admin(o), "GET", "/crm/products"))["products"][0]["sku"]
+    _today(monkeypatch, date(2027, 3, 10))
+    r = await _file(pl, o, made, f"SKU,Price,Starts\n{sku},1,2027-03-10\n".encode())
+    assert (r.status_code, r.json()["detail"]["code"]) == (422, "rows_refused")
 
 
 async def test_r8_a_price_that_has_not_started_changes_and_goes(pl, app_engine) -> None:
@@ -278,6 +336,8 @@ async def test_r8_a_file_comes_in_all_or_nothing(pl, app_engine) -> None:
     assert len(_records(pl, o)) == 4
     assert await _ok(pl, _admin(o), "GET", f"/crm/prices?product={product}") == standard
     assert (await _file(pl, o, made, good.encode(), _member(o))).status_code == 403
+    odd = await _file(pl, o, made, f"SKU,Price,Slab\n{sku},80,100\n".encode())
+    assert (odd.status_code, odd.json()["detail"]["code"]) == (422, "columns_unknown")
     none = await _file(pl, o, made, b"SKU,Name\nA,x\n")
     assert none.json()["detail"]["code"] == "columns_missing"
 
@@ -299,6 +359,10 @@ async def test_r8_a_list_reads_in_pages_by_product(pl, app_engine, monkeypatch) 
     assert rest["next_offset"] is None and len(both) == 6
     assert [(r["product_id"], r["min_qty"]) for r in both] == [
         (p, q) for p in sorted((one, two)) for q in ("10", "200", "1000")]
+    assert (first["more"], rest["more"]) == (True, False)
+    monkeypatch.setattr(price_lists, "MAX_OFFSET", 3)
+    long = await _ok(pl, _member(o), "GET", f"{L}/{made}/rules")
+    assert (long["more"], long["next_offset"]) == (True, None)
     only = await _ok(pl, _member(o), "GET", f"{L}/{made}/rules?product={two}")
     assert {r["product_id"] for r in only["rules"]} == {two} and len(only["rules"]) == 3
 

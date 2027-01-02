@@ -1364,7 +1364,9 @@ quantity and dates (`crm_complete.md` §16, slice 10k-1). The org must also be o
 and `GET /crm/mode` says `price_lists` in Native mode. `*` lists every org, and the
 default is empty. Empty answers 404 on each of these routes. A flip back deletes no
 list. The gateway reads the list on each request, so a reload applies a change. The
-flip is `enforcement-flip`, and it comes after the one of `CRM_QUOTES_ORGS`.
+flip is `enforcement-flip`, and it comes after the one of `CRM_QUOTES_ORGS`. ⚠️ After the
+flip, no release before 10k-1 may serve. Such a gateway does not know the two objects, and
+it answers 503 on the products, the prices and the quotes of the organization.
 
 `CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
 (`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`

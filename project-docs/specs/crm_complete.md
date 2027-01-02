@@ -1591,8 +1591,11 @@ Each slice is dark behind `CRM_PRICE_LISTS_ORGS`, which also needs `CRM_QUOTES_O
 
 **The past never changes.**
 - A new price starts today or later.
-- A started price changes only its last day, to today or later, while it has not ended.
-- A price that has not started can change, and an admin can delete it. Without the delete, a price for the wrong product starts on its day.
+- A price that started before today changes only its last day, to today or later, while it has not ended.
+- On its start day and before, a price can change, and an admin can delete it. So a typing mistake does not sell until midnight. A quote keeps its own copy of the price.
+- A write reads the day after it holds the lock. So a write that waits over midnight changes no past day.
+
+**The file.** A heading that the import does not know refuses the file, and so does a second heading of one column. A quantity column that drops out would sell one piece at the price of a hundred.
 
 **Who does what.** Each CRM member reads the lists and their prices. Only an admin writes. A Mirror CRM reads, and each write is 409. Each write is a row of the Change history with no Undo. The chat has no tool for a list.
 

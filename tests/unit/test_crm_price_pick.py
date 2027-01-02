@@ -83,7 +83,7 @@ def test_the_range_holds_the_same_price_from_end_to_end() -> None:
 
 
 @pytest.mark.parametrize(("raw", "parts"), [
-    (None, 0), (0, 0), ("0", 0), (100, 100_000), ("2.5", 2500), (" 2.335 ", 2335)])
+    (None, 0), (0, 0), ("0", 0), ("00", 0), ("0.000", 0), (100, 100_000), ("2.5", 2500), (" 2.335 ", 2335)])
 def test_a_quantity_reads_to_thousandths(raw: Any, parts: int) -> None:
     assert price_lists._min_qty(raw) == parts
 
@@ -136,10 +136,28 @@ def test_a_file_gives_each_step_and_names_each_bad_row() -> None:
     assert (problems, missing) == ([], [])
     _, problems, _ = _plan(["SKU", "Price", "Min qty"], ["A", "90", "100"], ["A", "80", "100"],
                            ["A", "70", "1,000"], ["A", "70", "-5"], ["A", "70", "2.3355"],
-                           ["Z", "1", "1"])
-    assert [p.row for p in problems] == [3, 4, 5, 6, 7]
+                           ["Z", "1", "1"], ["A", "60", "10%"])
+    assert [p.row for p in problems] == [3, 4, 5, 6, 7, 8]
     assert "Row 2 has a price of this product, currency, quantity and day" in problems[0].reason
-    assert all("is not clear" in p.reason for p in problems[1:4])
+    assert all("is not clear" in p.reason for p in (*problems[1:4], problems[5]))
+
+
+@pytest.mark.parametrize("heads", [
+    ["SKU", "Price", "Slab"], ["SKU", "Price", "Order qty"], ["SKU", "Price", "Break"],
+    ["SKU", "Price", "Qty", "Min qty"], ["SKU", "Price", "Rate"], ["SKU", "Price", "Price (2)"]])
+def test_a_heading_that_the_import_does_not_know_refuses_the_file(heads: list[str]) -> None:
+    """⚠️ The bulk price of a dropped column would hold for one piece. Mutations: only the
+    unknown ones; only the repeated ones."""
+    with pytest.raises(HTTPException) as no:
+        price_lists._check_headings(heads)
+    assert no.value.detail["code"] == "columns_unknown"
+    assert heads[-1] in no.value.detail["message"]
+
+
+def test_the_usual_headings_of_a_price_file_pass() -> None:
+    for qty in ("From qty", "Minimum order quantity", "Min. quantity", "MOQ", "Quantity (from)"):
+        price_lists._check_headings(["SKU", "Product name", "Unit", "Price", qty, "Starts", "Ends"])
+        assert "min_qty" in table_file.match_headers([qty], price_lists.IMPORT_NAMES).values()
 
 
 def test_the_reader_of_the_standard_prices_ignores_a_quantity_column() -> None:
