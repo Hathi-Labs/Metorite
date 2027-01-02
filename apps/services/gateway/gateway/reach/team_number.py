@@ -17,8 +17,8 @@ before each send. It gives a row only when each of these is true now:
 
 The phone of the send is the phone of that row. No caller can give another one.
 
-**A path never changes.** A link with ``device_jid`` uses that device. A link
-with none uses the bot of Metorite (``whatsapp_channel``). With no healthy
+**The path of a link never changes.** A link with ``device_jid`` uses that device. A
+link with none uses the bot of Metorite (``whatsapp_channel``). With no healthy
 number, a send answers ``number_not_ready`` and goes nowhere.
 
 **One id, one send.** The id comes from the thing that is sent (:func:`send_id`),

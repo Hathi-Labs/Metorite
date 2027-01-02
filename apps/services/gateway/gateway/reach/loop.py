@@ -277,13 +277,13 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
         # the first open window sends them as free text. Its key ends in
         # ":tpl", so that free text is a new row (review of RE-2a, P2).
         logs = cards
-        if got.reason in ("send_retry", "number_not_ready", "day_limit"):
+        if got.reason in ("send_retry", "number_not_ready", "day_limit", "link_changed"):
             # A request stays open until it expires, and its key's bucket
             # lets a later pass try again (review of RE-5, P2-3). Only a send
             # that surely did not reach Meta, or a 429, is tried again. A
             # timeout may have delivered, so it is logged and never resent.
             # The number of a company that is down, or at its limit of the day,
-            # sent nothing either (WN-10).
+            # sent nothing either (WN-10), and so did a link that changed (WN-12).
             logs = [c for c in cards if not plan.is_request(c)]
         elif got.reason in ("no_consent", "read_failed"):
             # A STOP came between the plan and the send, or the read of the yes
