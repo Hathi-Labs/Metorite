@@ -22,7 +22,7 @@ import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
 import { type Rights, hiddenWords, hidesRecords, maySet, mayWrite, readOnlyWords } from "./memberCan";
 import {
-  detailFields, fieldSpecs, formFields, noBoardReason, objectBoardBlock, tableFields,
+  boardNext, detailFields, fieldSpecs, formFields, noBoardReason, objectBoardBlock, tableFields,
 } from "./packagePreview";
 import { coreColumnsOf, coreListOf, type CoreColumn } from "./coreColumns";
 import { isCoreRead } from "./doorVet";
@@ -439,7 +439,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     case "board": {
       const canUpdate = mayWrite(ctx, name, "update") && verbs[`object:${name}.update`] !== undefined;
       const node = objectBoardBlock(object, specs, computed, list, canUpdate, lens?.group ?? null, ctx.recordBase?.(name) ?? undefined);
-      return node ? { kind: "node", node } : problem(noBoardReason(specs));
+      return node ? { kind: "node", node } : problem(`${noBoardReason(specs)} ${boardNext(ctx.owner)}`);
     }
     case "detail":
       return { kind: "detail", fields: detailFields(shown), source: list };

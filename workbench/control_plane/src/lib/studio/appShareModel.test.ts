@@ -59,7 +59,7 @@ describe("a card of a share", () => {
     expect(say(open)).toContain("With the role Manager, this person can add or change some records, but cannot delete any.");
     for (const c of [closed, person(closed, { roles: [] }), person(closed, { hasStudio: false })]) {
       expect(say(c).join(" ")).not.toMatch(/nobody|only you/i);
-      expect(say(c)).toContain("This person cannot add, change or delete records in this app, because it reads CRM records, tasks or the records of another app.");
+      expect(say(c)).toContain("This person cannot add, change or delete records in this app, because it reads, or has read, records from outside the app.");
     }
   });
   it("a role that the person gets, with each right", () => {

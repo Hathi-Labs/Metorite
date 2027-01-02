@@ -224,7 +224,11 @@ describe("mapView: board", () => {
     const flat = { ...visit, fields: visit.fields.filter((f) => f.type !== "select") } as ObjectRow;
     const m = mapView(view({ id: "b", block: "board", object: "visit" }), ctx({ objects: [flat] }));
     expect(m).toMatchObject({ kind: "problem" });
-    expect((m as { reason: string }).reason).toMatch(/select field/);
+    const why = "A Board needs a list of choices, such as a status. These records have none.";
+    expect((m as { reason: string }).reason).toBe(`${why} Ask Mira to add such a list, then publish the app.`);
+    const can = { visit: { verbs: ["list", "get"], closed: [], unread: [], noNew: [] } };
+    const member = mapView(view({ id: "b", block: "board", object: "visit" }), ctx({ objects: [flat], owner: false, can }));
+    expect((member as { reason: string }).reason).toBe(`${why} The owner of the app can add such a list.`);
   });
 });
 
