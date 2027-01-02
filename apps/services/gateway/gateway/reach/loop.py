@@ -308,7 +308,7 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
                      reach: tuple[str | None, bool] | None = None,
                      record_empty: bool = False, own_act: bool = False,
                      mine: settings.Settings = settings.DEFAULT,
-                     on: date | None = None,
+                     on: date | None = None, row_day: date | None = None,
                      named: list[dict[str, Any]] | None = None) -> str:
     """Compose and send one brief. Answers what happened.
 
@@ -317,7 +317,8 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
     when it chose the template itself. *own_act* is True for ``POST
     /reach/brief`` only, and the loop never sets it (WN-1). Only the cards that may go on
     WhatsApp are in it (``plan.on_whatsapp``, D114.7), and only the groups that
-    the settings *mine* let through (WN-2). *on* is the local date of the brief.
+    the settings *mine* let through (WN-2). *on* is the local date of the brief, and
+    *row_day* is the date of its row, when that is another one (task 7319).
     *named* is as in :func:`_send`."""
     day = on or snap.local_date
     cards = [c for c in plan.on_whatsapp(snap.cards) if mine.whatsapp(c)]
@@ -339,7 +340,7 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
         sends = Template(template, plan.brief_params(name, cards, day, snap.now,
                                                      hide=mine.hide))
     return await _send(org, member, kind="brief", cards=plan.brief_items(cards),
-                       key=key, body=body, local_date=day,
+                       key=key, body=body, local_date=row_day or day,
                        template=sends, reach=reach, own_act=own_act, mine=mine,
                        named=named)
 
@@ -452,7 +453,8 @@ async def _brief_step(org: str, member: str, snap: Snapshot,
     # below would skip it with no mark.
     if await unattended.recover(org, BRIEF_JOB, key, full_key, now=snap.now):
         return "brief:unknown", "none"
-    if not await outbox.brief_planned(org, member, due, key):
+    since = settings.morning_start(mine, snap.day, due)
+    if not await outbox.brief_planned(org, member, due, key, since):
         template = flags.brief_template()
         if wa_id is None or is_open:
             # Free text, or the channel skips no_link, as before RE-2a.
@@ -469,7 +471,7 @@ async def _brief_step(org: str, member: str, snap: Snapshot,
             # templates about the same card (review of RE-2a, P2).
             return f"brief:{got}", "template" if got == "sent" else "none"
         return "brief:held", "none"
-    if is_open and await outbox.full_brief_due(org, member, due, full_key):
+    if is_open and await outbox.full_brief_due(org, member, due, full_key, since):
         if await unattended.state_of(org, BRIEF_JOB, key) in ("started", "unknown"):
             # The day's brief possibly reached the member, or its run has no
             # end yet, so the full brief does not follow it as a retry (AUTO-2).

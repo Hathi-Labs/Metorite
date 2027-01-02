@@ -1570,7 +1570,7 @@ the exception, because they belong to the link of one phone.
 | Quiet hours | From and to. The default follows `work_schedule` | `reach_prefs.quiet` | `reach_set_preferences` | WN-2, WN-3 |
 | Morning brief | On or off (§14) | `reach_prefs.brief` | `reach_set_preferences` | WN-2, WN-3 |
 | Day-end note | On or off (§14). No code sends this note today, so it has no setting | None | None | With its sender |
-| Brief time | A local time. The default follows `work_schedule` | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
+| Brief time | A local time. The default follows `work_schedule`. A brief that the member asks for before this time does not stop the one of the morning (task 7319) | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
 | Pause | §19.4 | `reach_prefs.paused_until` | The tool of NDG-6 | NDG-6 (task 7008) |
 | Hide details | On or off. The default is off (Q2) | `reach_prefs.hide` | `reach_set_preferences` | WN-2, WN-3 |
 | My number | Link, change or remove. `DELETE /me/whatsapp-link/{link_id}` removes the member's own link | `whatsapp_member_links` | None. The member does it in the app | WN-2, WN-3 |

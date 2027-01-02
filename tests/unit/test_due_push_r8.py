@@ -451,6 +451,15 @@ def test_r8_the_plan_reads_the_settings_of_another_spelling(world) -> None:
     assert len(_pushes(world, world.asha)) == 1
 
 
+def test_r8_the_member_list_reads_the_settings_once(world) -> None:
+    """Task 7319. A subquery for each member read the whole table each time, so a company
+    of 5,000 took seconds on each tick."""
+    with world.p.admin_engine.connect() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": str(world.p.org_b)})
+        shape = [r[0] for r in c.execute(text("EXPLAIN " + due_push._MEMBERS_SQL))]
+    assert shape and not [line for line in shape if "SubPlan" in line], shape
+
+
 def test_r8_no_brief_plans_no_push(world) -> None:
     _due(world, world.asha, "Call the Acme buyer", _ist(10, 12))
     _reach_prefs(world, world.asha, {"brief": False})
