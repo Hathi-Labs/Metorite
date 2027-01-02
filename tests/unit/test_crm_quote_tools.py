@@ -601,6 +601,20 @@ async def test_the_read_says_plainly_if_the_deal_has_a_quote(monkeypatch) -> Non
     assert await _M.crm_deal_quotes(DEAL_ID) == "The deal «Asha printers» has no quote."
 
 
+@pytest.mark.parametrize("more,words", [
+    ({"optional_count": 0}, "a draft: subtotal INR 3,751.50 (id="),
+    ({"optional_count": 1}, "subtotal INR 3,751.50. 1 optional line is not in this sum (id="),
+    ({"optional_count": 2, "state": "needs_price", "subtotal": None},
+     "so no subtotal yet. 2 optional lines are not in this sum (id="),
+    ({"optional_count": 1, "state": "empty", "subtotal": None},
+     "a draft: each product is optional, so no subtotal (id="),
+])
+async def test_the_read_names_the_lines_that_no_sum_holds(monkeypatch, more, words) -> None:
+    """CRX 10j-1. An older gateway sends no count, and the words stay as they were."""
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": [quote_row(1, **more)]}))
+    assert words in await _M.crm_deal_quotes(DEAL_ID)
+
+
 #: What a quote is that does not change now, and the words that say so.
 FIXED = [
     ({"issued_at": "2027-03-11T09:00:00+00:00"}, "downloaded, so it does not change now"),
