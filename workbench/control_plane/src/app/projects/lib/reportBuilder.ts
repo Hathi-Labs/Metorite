@@ -544,6 +544,14 @@ export function subjectSectionNote(
   return state.subject ? NO_SUBJECT_NOTE : null;
 }
 
+/** EM-13c. The chosen parts that the subject turns off, by name, or `null`. */
+export function blockedPartsNote(
+  state: Pick<BuilderState, "sections" | "subject">
+): string | null {
+  const off = orderedSections(state.sections).filter((k) => sectionBlockedBySubject(state, k));
+  return off.length ? `Off for a person or team: ${off.map(sectionName).join(", ")}.` : null;
+}
+
 /** The chip value of a subject: `person:<email>`, `team:<slug>`, or "". */
 export function subjectValue(subject: ReportSubject | null): string {
   if (!subject) return EVERYONE;
@@ -1345,4 +1353,39 @@ export function classicPartsLine(
 /** True when the address holds a key of a builder link. */
 export function linkPending(params: URLSearchParams): boolean {
   return REPORT_LINK_KEYS.some((k) => params.has(k));
+}
+
+// ── WS-39 EM-13c: a new report starts from a question ──────────────────────
+
+/** What the preview says before the member chose a question or a part. */
+export const QUESTION_PROMPT = "Choose a question to see the report.";
+
+/** The templates that a member can start from, in the order of the server. */
+export function reportQuestions(
+  templates: readonly ReportTemplate[] | null | undefined
+): ReportTemplate[] {
+  return (templates ?? []).filter((t) => t.available && Boolean(t.sections?.length));
+}
+
+/**
+ * Answer "What do you want to know?" with *template*. The parts, the period and
+ * the name of the template come in. What the member chose before stays when the
+ * question can use it: a typed name, a project, and a person or a team.
+ */
+export function withQuestion(state: BuilderState, template: ReportTemplate): BuilderState {
+  const next = builderStateFromTemplate(template, state.subjectTouched ? state.subject : null);
+  if (next === null) return state;
+  const keepsProject = template.scope_kinds.includes("project");
+  // A question about one person takes no team.
+  const wrongKind = template.requires_subject === "person" && next.subject?.kind !== "person";
+  const whole = wrongKind ? withSubject(next, null) : next;
+  return {
+    ...whole,
+    name: state.nameTouched ? state.name : whole.name,
+    nameTouched: state.nameTouched,
+    // "Everyone" is a choice too, so the next question does not put the team back.
+    subjectTouched: state.subjectTouched && (whole.subject !== null || state.subject === null),
+    projectId: keepsProject ? state.projectId : null,
+    includeSubtree: keepsProject ? state.includeSubtree : true,
+  };
 }

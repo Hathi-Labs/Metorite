@@ -142,11 +142,13 @@ import {
   MAX_REPORT_NAME,
   NEW_REPORT_NAME,
   OVERVIEW_NAME,
+  QUESTION_PROMPT,
   REPORT_LINK_KEYS,
   SAVED_PERIOD,
   SUBJECTS_FAILED,
   WHOLE_ORGANIZATION,
   asOfDay,
+  blockedPartsNote,
   builderName,
   builderStateFrom,
   builderStateFromLink,
@@ -178,6 +180,7 @@ import {
   railGroups,
   reportCardLine,
   reportHeaderLine,
+  reportQuestions,
   requiredSubject,
   saveAsReportState,
   saveRefusal,
@@ -200,6 +203,7 @@ import {
   templateLabel,
   toggleSection,
   withPeriod,
+  withQuestion,
   withSubject,
   yourReports,
 } from "../lib/reportBuilder";
@@ -245,6 +249,7 @@ import {
   WhoDidTheWorkPanel,
 } from "./AnalyticsPanels";
 import { AllProjectsPanel, OpenProjectContext } from "./AllProjectsPanel";
+import { ReportQuestions } from "./ReportQuestions";
 import { MilestoneReportPanel } from "./MilestoneReportPanel";
 import { ReportFileButtons } from "./ReportFileButtons";
 import SpaceSummary from "./SpaceSummary";
@@ -1548,8 +1553,11 @@ export function ReportBuilder({
   onNewReport,
   initialPreview = null,
   onDraft,
+  startBlank = false,
 }: {
   initial: BuilderState;
+  /** EM-13c. The button "New report": the member chose nothing yet. */
+  startBlank?: boolean;
   /** The saved report under edit, or `null` for a new one. */
   editing: ReportRow | null;
   roots: Parameters<typeof scopeOptions>[0];
@@ -1588,6 +1596,10 @@ export function ReportBuilder({
   const milestonesOn = flag.on;
   const flagWaits = inOverview && flag.waits;
   const [draft, setState] = useState<BuilderState>(initial);
+  /** EM-13c. True once the member, a link or Overview chose what to show. */
+  const [chosen, setChosen] = useState(!startBlank);
+  /** EM-13c. The fold of the parts. Open for a report that came with its own. */
+  const [partsOpen, setPartsOpen] = useState(!startBlank && initial.template === null);
   /** R5g round 1. The key of the choices now, for the guard of a late answer. */
   const keyRef = useRef("");
   // A ref, so a new callback on each render of the parent does not ask the
@@ -1682,9 +1694,19 @@ export function ReportBuilder({
   const people =
     needs === "person" ? allSubjects.filter((o) => o.group === "People") : allSubjects;
   const refusal = saveRefusal(state);
+  // EM-13c. A new report starts from a question, where the organization plans
+  // with milestones. An edit keeps the builder of before.
+  const questions = reportQuestions(templates);
+  const canAsk = !inOverview && !isEdit && milestonesOn && questions.length > 0;
+  // The flag and the templates can arrive after the builder opened. A member who
+  // changed a choice by then keeps the builder that they began with.
+  const [asking, setAsking] = useState(canAsk);
+  if (canAsk && !asking && draft === initial) setAsking(true);
+  const asks = canAsk && asking;
+  const questionPrompt = asks && !chosen ? QUESTION_PROMPT : null;
   const personPrompt = subjectPrompt(state, template, chipStatus === "failed");
   const projectPrompt = scopePrompt(state, template, isEdit);
-  const prompt = personPrompt ?? projectPrompt;
+  const prompt = questionPrompt ?? personPrompt ?? projectPrompt;
   const noPeriod = periodFree(state);
 
   // R5f rules 7 and 8. The strip and the table read the summary routes,
@@ -2030,40 +2052,83 @@ export function ReportBuilder({
   const allTile =
     !state.subject && (milestonesOn || (!inOverview && state.sections.includes("all_projects")));
 
+  /** §6.6 C. Tiles in three groups, each in SECTIONS order. The tooltip is the
+   *  panel's own sentence. */
+  const partTiles = (
+    <>
+      {sectionGroups(planTile, allTile).map((group) => (
+        <div key={group.label} className="space-y-1">
+          <p className="text-xs text-muted-foreground">{group.label}</p>
+          <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-1">
+            {sectionToggles(group.sections, "tile")}
+          </div>
+        </div>
+      ))}
+      {sectionNote && <p className="text-xs text-muted-foreground">{sectionNote}</p>}
+    </>
+  );
+  const whoShown = chipShown && (!asks || chosen);
+  const firstStep = asks ? 2 : 1;
   const controls = (
     <div className="space-y-3 rounded-xl border border-border bg-card p-3">
       <p className="text-sm font-semibold text-foreground">Build your report</p>
-      {chipShown && (
-        <Step n={1} label="Who is it about?">
+      {asks && (
+        <Step n={1} label="What do you want to know?">
+          <ReportQuestions
+            questions={questions}
+            value={state.template}
+            onChoose={(t) => {
+              setChosen(true);
+              setState((s) => withQuestion(s, t));
+            }}
+          />
+        </Step>
+      )}
+      {whoShown && (
+        <Step n={firstStep} label="Who is it about?">
           {subjectChip}
         </Step>
       )}
-      <Step n={chipShown ? 2 : 1} label="Which work?">
+      <Step n={firstStep + (whoShown ? 1 : 0)} label="Which work?">
         {workControl}
       </Step>
-      <Step n={chipShown ? 3 : 2} label="What time?">
+      <Step n={firstStep + (whoShown ? 2 : 1)} label="What time?">
         {timeControl}
       </Step>
 
       <div className="border-t border-border pt-3">
-      {/* `min-w-0`: a fieldset keeps a min-content width by default, and a
-          truncated tile then pushes the card wider than its column. */}
+      {asks ? (
+        <>
+        <CollapsibleSection
+          label="Choose the parts yourself"
+          heading="section"
+          count={chosen ? configFor(state).sections.length : null}
+          open={partsOpen}
+          onOpenChange={(open) => {
+            setPartsOpen(open);
+            // A member who opens the parts builds their own report.
+            if (open) setChosen(true);
+          }}
+        >
+          <div role="group" aria-label="What to include" className="min-w-0 space-y-2">
+            {partTiles}
+          </div>
+        </CollapsibleSection>
+        {/* A chosen part never goes off without a word, also in a closed fold. */}
+        {!partsOpen && blockedPartsNote(state) && (
+          <p className="mt-1 text-xs text-muted-foreground">{blockedPartsNote(state)}</p>
+        )}
+        </>
+      ) : (
+      /* `min-w-0`: a fieldset keeps a min-content width by default, and a
+          truncated tile then pushes the card wider than its column. */
       <fieldset className="min-w-0 space-y-2">
         <legend className="mb-1 text-sm font-semibold text-foreground">
           What to include
         </legend>
-        {/* §6.6 C. Tiles in three groups, each in SECTIONS order. The
-            tooltip is the panel's own sentence. */}
-        {sectionGroups(planTile, allTile).map((group) => (
-          <div key={group.label} className="space-y-1">
-            <p className="text-xs text-muted-foreground">{group.label}</p>
-            <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-1">
-              {sectionToggles(group.sections, "tile")}
-            </div>
-          </div>
-        ))}
-        {sectionNote && <p className="text-xs text-muted-foreground">{sectionNote}</p>}
+        {partTiles}
       </fieldset>
+      )}
       </div>
       {(otherSaveError || deleteError) && (
         <p className="text-xs text-destructive" role="alert">
@@ -2074,7 +2139,10 @@ export function ReportBuilder({
   );
 
   const previewBody = prompt ? (
-    <PreviewPrompt icon={personPrompt ? "User" : "FolderKanban"} text={prompt} />
+    <PreviewPrompt
+      icon={questionPrompt ? "MessageCircleQuestion" : personPrompt ? "User" : "FolderKanban"}
+      text={prompt}
+    />
   ) : currentError && chipPreviewError ? (
     <p className="text-xs text-muted-foreground">
       {inOverview
@@ -2209,7 +2277,7 @@ export function ReportBuilder({
         }
         actions={actions}
       />
-      {(state.template || editing) && (
+      {((state.template && !asks) || editing) && (
         <div className="flex flex-wrap items-center gap-2">
           {state.template && template && (
             <Badge tone="neutral" icon="FileText">
@@ -2909,7 +2977,7 @@ function RailList({
 /** What the right pane shows: a saved render, or the builder. */
 type Pane =
   | { kind: "view" }
-  | { kind: "new"; initial: BuilderState }
+  | { kind: "new"; initial: BuilderState; blank?: boolean }
   | { kind: "edit"; row: ReportRow };
 
 /**
@@ -3154,6 +3222,7 @@ export default function ReportsView({
             <ReportBuilder
               key={`new:${pane.initial.template ?? "blank"}:${subjectValue(pane.initial.subject)}:${pane.initial.projectId ?? ""}`}
               initial={pane.initial}
+              startBlank={pane.blank}
               editing={null}
               roots={roots}
               templates={templates}
@@ -3194,7 +3263,7 @@ export default function ReportsView({
                 onSaveAs={(state) =>
                   setPane({ kind: "new", initial: saveAsReportState(state) })
                 }
-                onNewReport={() => setPane({ kind: "new", initial: newBuilderState() })}
+                onNewReport={() => setPane({ kind: "new", initial: newBuilderState(), blank: true })}
                 onPreview={(preview, key, at) => {
                   setOverviewPreview({ key, body: preview, at });
                   setOverviewFinished(preview.sections.finished?.total_completed ?? null);

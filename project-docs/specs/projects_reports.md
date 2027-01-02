@@ -28,8 +28,9 @@ Phases 2 and 3 are not built.
 **EM-13a BUILT 2026-12-31, and on for each company with the release that carries it** (task 7352, §6.9: the `milestones`
 section, the answer sentence, and T5 with the plan). The flag is
 `PROJECTS_PLAN_VIEW_ORGS`. **EM-13b BUILT 2027-01-02** (task 7353, §6.10: the
-section `all_projects`, the picture in Overview, and T10). EM-13c to EM-13e are
-not built.
+section `all_projects`, the picture in Overview, and T10). **EM-13c BUILT
+2027-01-02** (task 7354, §6.11: a new report starts from a question). EM-13d and
+EM-13e are not built.
 
 **R5f BUILT 2026-09-30** (one Reports app: the Analytics app joins Reports,
 and Overview is the landing screen, §9 Q14). **R5f repair round 1 BUILT
@@ -986,6 +987,55 @@ chat), `test_projects_report_all_projects_r8.py` (two readers, two organizations
 the flag off, and five mutations), `allProjectsReport.test.ts` (the picture and
 Overview) and `reportEmailAllProjects.test.ts` (the email and the download). The
 last three read one fixture, and the R8 file holds its form equal to a real reply.
+
+### 6.11 A new report starts from a question (EM-13c, owner, 2026-12-30)
+
+**The read, in one line.** A member picks a question, and the report shows when it
+has what the question needs: a project, a person, or nothing more.
+
+It is behind `PROJECTS_PLAN_VIEW_ORGS`. It changes the browser only. The saved
+config, the routes and the chat stay as they are.
+
+**The steps of "Build your report", for a new report:**
+
+1. **What do you want to know?** One row for each live template of §4, in the
+   order of the server. A row shows the question, and the name under it. A
+   template that is "coming soon" has no row.
+2. **Who is it about?** It is not there before a choice, and not for a question that
+   takes no person and no team. A report with no question has it.
+3. **Which work?** and **What time?**, as in §6.6 B.
+4. **Choose the parts yourself**, a fold with the tiles of §6.6 C. Its count is
+   the number of parts in the report. It starts closed.
+
+**Before a choice.** When the questions are there, "New report" asks for no
+preview. The preview says "Choose a question to see the report.", and Save is off. To open the fold is a choice too:
+the report then has the default parts and no question.
+
+**A choice** brings the parts, the period and the name of the template. What the
+member chose before stays when the scope of the template (§4) holds it. That is a
+project, and a person, a team or "Everyone". Team pulse also
+keeps a person. A typed name always stays. Parts and a
+period that the member changed go, because they belong to the last question. A second click on the same question
+changes nothing.
+
+A person or a team can turn a chosen part off (§5). With the fold closed, the
+line that names the part stands under the fold.
+
+**The keyboard.** The list has one tab stop. The arrow keys move only the focus,
+and Space or Enter chooses. So a row on the way never drops the project.
+
+**A report that comes with a choice** skips the question prompt: one from the
+gallery, from a link, or from "Save as report" in Overview. It still asks for a
+project or a person that its question needs. The last one has no question, so its
+fold is open.
+
+**The builder of before stays** for an edit of a saved report, with the flag off,
+and when the templates did not load. It also stands while the flag or the templates
+load, with its preview. When they arrive, the question step replaces it, but only
+when the member changed no choice by then.
+
+**Fences.** `reportQuestions.test.ts` (the rules of a choice) and
+`e2e/projects-report-question.spec.ts` (the clicks, the preview requests and a late answer).
 
 ## 7. Data and privacy rules
 
