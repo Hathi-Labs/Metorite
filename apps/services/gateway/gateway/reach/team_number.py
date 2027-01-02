@@ -17,8 +17,8 @@ before each send. It gives a row only when each of these is true now:
 
 The phone of the send is the phone of that row. No caller can give another one.
 
-**A path never changes.** A link with ``device_jid`` uses that device. A link
-with none uses the bot of Metorite (``whatsapp_channel``). With no healthy
+**The path of a link never changes.** A link with ``device_jid`` uses that device. A
+link with none uses the bot of Metorite (``whatsapp_channel``). With no healthy
 number, a send answers ``number_not_ready`` and goes nowhere.
 
 **One id, one send.** The id comes from the thing that is sent (:func:`send_id`),
@@ -47,6 +47,8 @@ _log = get_logger("gateway.reach.team_number")
 NOT_READY = "number_not_ready"
 SENT = "sent"
 UNSURE = "unsure"
+#: The service did not run, so it surely sent nothing (WN-10b).
+RETRY = "send_retry"
 
 #: The refusals of the service that end by themselves, and the wait before the
 #: next try. The gap of a nudge is 20 seconds in the service.
@@ -171,6 +173,8 @@ async def _ask(org: str, wa_id: str, kind: str, message_id: str, body: str) -> s
         got = await wa_control.call("/v2/direct", {
             "to": wa_id, "id": message_id, "kind": kind, "text": body})
     except wa_control.ControlError as exc:
+        if exc.unreached:
+            return RETRY
         # No answer, or one that nobody can read: WhatsApp may have it.
         return UNSURE if exc.code in ("unavailable", "bad_answer") else NOT_READY
     except asyncio.CancelledError:

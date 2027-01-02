@@ -54,9 +54,17 @@ the spelling of the sign-in, and an agent reads with the lower case.
 * E6. ``A/agent_access_switch.py`` ``put_agent_access``: no ``_SET_ALL_SQL``,
   so the PUT writes its own spelling only.
   ``test_a_new_choice_in_one_spelling_wins_over_a_stale_one``.
+
+Task 7541, the lock order of the spelling rows:
+
+* E7. No ordered lock in ``put_agent_access``, or in ``A/members.py``
+  ``forget_member_profile`` or ``purge_member_rows``, or in the chat write of
+  ``apps`` of ``A/assistant_profile.py`` ``put_assistant_profile``. Each one turns its own case of
+  ``test_a_save_of_two_spellings_waits_and_does_not_deadlock`` red.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from pathlib import Path
@@ -390,6 +398,76 @@ class TestTheCaseOfTheAddress:
         assert await _read(world, CAPS) is False
         _set(world, None, email=CAPS, keep_other_spellings=True)
         assert await _read(world, CHOOSER) is True
+
+    @pytest.mark.parametrize("writer", ["switch", "removal", "purge", "voice"])
+    async def test_a_save_of_two_spellings_waits_and_does_not_deadlock(
+            self, live_app, monkeypatch, writer):
+        """Task 7541. The table holds the rows against the lock order, so an UPDATE
+        with no lock takes them the wrong way. A feed preference holds the first row
+        when the other write begins. Without the ordered lock, Postgres stops one."""
+        from gateway.db import tenant_session
+        from gateway.routes.admin import members
+        from gateway.routes.shell.prefs import _write
+
+        with live_app.admin.connect() as c:
+            first, second = c.execute(text(
+                "SELECT u FROM unnest(CAST(:us AS text[])) AS t(u) ORDER BY u"),
+                {"us": [CHOOSER, CAPS]}).scalars().all()
+        _set(live_app, NONE)
+        _set(live_app, True, email=second)
+        _set(live_app, True, email=first, keep_other_spellings=True)
+
+        async def has_an_owner(*a: Any, **kw: Any) -> None:
+            """This company has no owner, and that rule is not the subject here."""
+        monkeypatch.setattr(members, "assert_owner_survives", has_an_owner)
+
+        async def other() -> None:
+            if writer == "switch":
+                assert await _put_as(live_app, CAPS, False) == {"delete_enabled": False}
+                return
+            if writer == "voice":
+                r = await d._person(
+                    live_app, second, "PUT", "/auth/me/assistant-profile",
+                    {"key": "apps", "value": {"chat": {"voice_language": "hi-IN"}}},
+                    {"X-Profile-Via": "chat"})
+                assert r.status_code == 200, r.text
+                return
+            async with tenant_session(live_app.org) as db:
+                if writer == "removal":
+                    await members.forget_member_profile(db, CAPS)
+                    return
+                uid = (await db.execute(text("SELECT id FROM app_user WHERE lower(email) = "
+                                             "lower(:e)"), {"e": CHOOSER})).scalar_one()
+                deleted, _, _ = await members.purge_member_rows(
+                    db, live_app.org, {"id": str(uid), "email": CHOOSER}, actor_email=None)
+                assert deleted["member_settings"] == 2
+                # The other tests of this module still need the member.
+                await db.rollback()
+
+        async def waits(held: asyncio.Task[None]) -> None:
+            for _ in range(200):
+                with live_app.admin.connect() as c:
+                    if c.execute(text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE datname = "
+                            "current_database() AND wait_event_type = 'Lock' "
+                            "AND query LIKE '%user_settings%'")).scalar_one():
+                        return
+                if held.done():
+                    await held
+                await asyncio.sleep(0.05)
+            raise AssertionError("the other write never waited")
+
+        async def both() -> None:
+            async with tenant_session(live_app.org) as db:
+                await db.execute(text("SELECT 1 FROM user_settings WHERE user_id = :u "
+                                      "FOR UPDATE"), {"u": first})
+                held = asyncio.create_task(other())
+                await waits(held)
+                await _write(db, CHOOSER, "hide_push_details", True)
+            await held
+        await tw._in_scope(live_app, both)
+        want = writer != "switch"
+        assert [_stored(live_app, email=e) for e in (first, second)] == [want, want]
 
 
 # ── R8: migration 316 ───────────────────────────────────────────────────────

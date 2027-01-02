@@ -543,8 +543,37 @@ export function removeCopy(
   };
 }
 
-/** The form that a card fills in. The member types only the token. */
-export function cardForm(entry: McpCatalogEntry, variant: McpVariant, token: string): McpForm {
+/**
+ * The server address from the address of the member's own service, or null when it is no
+ * https address of a host. A page of the service is fine: only its host counts. A port is
+ * refused here too, because the gateway calls an MCP server on port 443 only.
+ */
+export function ownServerUrl(entry: McpCatalogEntry, typed: string): string | null {
+  const text = typed.trim();
+  if (!entry.own_address || !text || /\s/.test(text)) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port || !/[^.]\.[^.]/.test(url.hostname)) return null;
+  return `https://${url.hostname}${entry.own_address.path}`;
+}
+
+/** The line under the address field: the address that the add uses, or what to type. */
+export function ownAddressLine(entry: McpCatalogEntry, typed: string): string {
+  const url = ownServerUrl(entry, typed);
+  if (url) return `The server address is ${url}.`;
+  const own = entry.own_address;
+  if (!own) return "";
+  return typed.trim()
+    ? `Type the https address with no port, such as ${own.placeholder}.`
+    : `Type the address that you open in the browser. The server is at that address plus ${own.path}.`;
+}
+
+/** The form that a card fills in. The member types the token, and the address of an own service. */
+export function cardForm(entry: McpCatalogEntry, variant: McpVariant, token: string, address = ""): McpForm {
   const clean = token.trim();
   const prefix = entry.header?.prefix ?? "";
   // A pasted value that already holds the prefix keeps one copy of it.
@@ -558,7 +587,7 @@ export function cardForm(entry: McpCatalogEntry, variant: McpVariant, token: str
       ? `${entry.label} (${variant.label})`
       : entry.label,
     description: entry.line,
-    url: variant.url,
+    url: entry.own_address ? (ownServerUrl(entry, address) ?? "") : variant.url,
     headerName: entry.signin === "key" ? (entry.header?.name ?? "") : "",
     headerValue: entry.signin === "key" ? value : "",
   };
@@ -577,12 +606,21 @@ const NEXT_STEP: Record<string, string> = {
   too_large: "Ask the vendor for a smaller tool list.",
 };
 
+/** The codes that an address with no MCP server gives. */
+const NO_SERVER: ReadonlySet<string> = new Set(["not_mcp", "redirect", "connect_failed", "url_refused"]);
+
 /** The result line of a Test: what happened, then what to do next. */
-export function testOutcome(r: { ok: boolean; error: string | null; tools?: number | null }): string {
+export function testOutcome(
+  r: { ok: boolean; error: string | null; tools?: number | null },
+  entry: McpCatalogEntry | null = null,
+): string {
   if (r.ok) {
     return typeof r.tools === "number"
       ? `Connected. The server answered with ${r.tools} tool${r.tools === 1 ? "" : "s"}.`
       : "Connected. The server answered.";
+  }
+  if (entry?.own_address && NO_SERVER.has(r.error ?? "")) {
+    return `No MCP server answered at this address. Check the address. ${entry.own_address.needs}`;
   }
   return `${testMessage(r)} ${NEXT_STEP[r.error ?? ""] ?? "Check the settings, then try again."}`;
 }

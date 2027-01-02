@@ -667,7 +667,7 @@ function ProjectEvidenceBody({ event: e }: { event: ToolEvent }) {
   const result = e.result || "";
   if (e.status === "error") {
     return (
-      <div className="text-[11px] whitespace-pre-wrap text-destructive">
+      <div className="text-[11px] whitespace-pre-wrap text-muted-foreground">
         <FencedText text={forPeopleFenced(result) || "(no result)"} pills={false} />
       </div>
     );
@@ -960,7 +960,7 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
             : meta.icon;
   const heading =
     outcome === "failed"
-      ? `${meta.label} — failed`
+      ? `${meta.label} — didn't work`
       : maybe
         ? maybe.heading
         : outcome === "partial"
@@ -1202,7 +1202,7 @@ function BatchReceiptCard({ event: e }: { event: ToolEvent }) {
   // The header draws the count after the title ("Tasks created · 5"), in
   // both states, so the title does not carry it too.
   const heading =
-    outcome === "failed" ? `${meta.label} — failed`
+    outcome === "failed" ? `${meta.label} — didn't work`
       : outcome === "partial" && rows.length === 0 ? kind.maybe
       : outcome === "partial" ? `${meta.label} — stopped part way`
         : outcome === "cancelled" ? "Cancelled"

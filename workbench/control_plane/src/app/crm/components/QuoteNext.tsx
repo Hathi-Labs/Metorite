@@ -32,7 +32,7 @@ import {
   type NextState,
   type NextStore,
 } from "../lib/quoteNext";
-import { dayText, NO_PRICE, sumText, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
+import { dayText, gstText, NO_PRICE, sumText, TAX_LINE, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
 import type { QuoteStore } from "../lib/quoteStore";
 import { recordHref } from "../lib/recordTasks";
 
@@ -142,7 +142,7 @@ function NextDialog({ next, state, quote }: { next: NextStore; state: NextState;
         <p role="status" className={busy === "look" ? "text-xs text-muted-foreground" : "sr-only"}>
           {busy === "look" ? "Comparing the prices with today…" : null}
         </p>
-        {draft ? <Compare draft={draft} copy={copy} /> : null}
+        {draft ? <Compare draft={draft} copy={copy} taxed={Boolean(quote.tax?.total)} /> : null}
         <div className="flex flex-wrap items-center gap-2">
           {draft ? <Answers next={next} state={state} draft={draft} copy={copy} /> : null}
           {again ? (
@@ -183,7 +183,8 @@ function Answers({ next, state, draft, copy }: { next: NextStore; state: NextSta
   );
 }
 
-function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
+/** *taxed*: the open quote has a GST sum. */
+function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxed: boolean }) {
   const rows = differences(draft);
   const items = draft.old.lines.filter((l) => l.kind === "item").length;
   const same = items - rows.length;
@@ -200,7 +201,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}</p>
+        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}{draft.new.tax?.total ? ` The total with tax is ${withTax(draft.new)}.` : taxed ? " The new one has no GST sum today." : ""}</p>
       ) : (
         <>
           <p className="text-xs text-foreground">
@@ -217,6 +218,12 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
             old={sumText(draft.old.subtotal, draft.old.currency) || NO_PRICE}
             now={sumText(draft.new.subtotal, draft.new.currency) || "Waits for a price"}
           />
+          {draft.old.tax?.total || draft.new.tax?.total ? (
+            <>
+              <Sides label="Total with tax" old={withTax(draft.old)} now={withTax(draft.new)} />
+              <p className="text-[11px] text-muted-foreground">Both totals use the GST of today.</p>
+            </>
+          ) : null}
           {rows.some((r) => r.changed.includes("price")) ? (
             <p className="text-[11px] text-muted-foreground">An old price stays marked as old in the new quote. The customer does not see the mark.</p>
           ) : null}
@@ -226,12 +233,15 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
   );
 }
 
-const LABELS: Record<Changed, string> = { price: "Price for one", name: "Name", sku: "SKU", unit: "Unit", hsn_sac: "HSN" };
+const withTax = (side: DraftSide) => (side.tax?.total ? sumText(side.tax.total, side.currency) : TAX_LINE);
+
+const LABELS: Record<Changed, string> = { price: "Price for one", name: "Name", sku: "SKU", unit: "Unit", hsn_sac: "HSN", gst_bp: "GST rate" };
 
 function Row({ row, old, now }: { row: Difference; old: DraftSide; now: DraftSide }) {
   const value = (side: "old" | "now", what: Changed) => {
     const line = row[side];
     if (what === "price") return sumText(line.price, (side === "old" ? old : now).currency) || NO_PRICE;
+    if (what === "gst_bp") return gstText(line.gst_bp) || "None";
     return line[what] || "None";
   };
   return (

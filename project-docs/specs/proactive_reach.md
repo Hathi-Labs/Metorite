@@ -999,6 +999,10 @@ Fence: `test_reach_report_r8.py`.
 - **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 888
   adds the nullable column `stopped_at` (§20.3). Expand only. The window needs
   no `last_inbound_at`, because `whatsapp_bot_messages` holds the time.
+- **A purge deletes the nudges of the member** *(task 7246, 2027-01-01)*: each
+  row of `reach_outbox`, `reach_signal_log` and `reach_requests` that names them
+  in that org. So the nudge report of an old day can count fewer messages after a
+  purge. Fence: `tests/unit/test_member_purge_whatsapp_r8.py`.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three
@@ -1530,6 +1534,12 @@ Code trims the message and folds the case, and no model reads it. The member
 gets one fixed reply. A longer text that holds the word changes nothing. A
 forwarded message changes nothing, because another person wrote it.
 
+**The end of a number never undoes a no (WN-12, task 7472).** The number of a
+company can end, by a ban, a logout or a new pairing. Reach then goes back to an
+older link of the member. A no on the ended link that is newer than the yes of the
+older link still holds, and the member gets no nudge. A new yes counts again.
+`consent.binding_yes_sql` holds the rule. Fence: `test_wa_direct_r8.py`.
+
 **What Meta asks.** Read on 2026-12-29.
 
 - The WhatsApp Business Messaging Policy (last updated 2026-01-01,
@@ -1663,7 +1673,8 @@ fence with the word "new" is advisory until its slice builds it.
   number. The admin sees linked, invited or not linked, and no choice of a member.
 - **The number of the company (WN-10) opens the invite too**, with no bot. A link with
   that number counts as linked only while the company still has the same device. After
-  a new pairing each member links again, and an admin can invite them again. The limit
+  a new pairing, a logout or a ban, each member links again, and an admin can invite
+  them again (WN-12). The limit
   of one invite in 7 days still counts.
 
 ### 20.8 What replaces the open RE rows

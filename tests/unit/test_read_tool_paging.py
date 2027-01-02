@@ -326,6 +326,15 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/studio_tools.py::_frame_lines::names[:MAX_OUTLINE_PAGES_SHOWN]":
         "No page is lost: the Pages line of the outline names four pages, says 'and N more', and "
         "gives the total in the same line. The manifest keeps every page (STU-AF-8a).",
+    "packages/acb_skills/acb_skills/studio_writer_tools.py::_everyone_of::exc.rows[:MAX_KEPT_SHOWN]":
+        "The people and groups that fit one name, and more counts the rest. Nothing is written, "
+        "and the admin then sends the address (J7-CHAT).",
+    "packages/acb_skills/acb_skills/studio_writer_tools.py::_by_name::sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS]":
+        "The words of one typed name, not rows: the four longest go to the directory, and each "
+        "word must still fit the name that comes back (J7-CHAT).",
+    "packages/acb_skills/acb_skills/studio_writer_tools.py::_rows::now.writers[:MAX_KEPT_SHOWN]":
+        "No name is lost: the card names 20 of the kept list, says 'and N more', and gives the "
+        "total. The write keeps each name (J7-CHAT).",
     "packages/acb_skills/acb_skills/org_facts_tools.py::verified_lines::' '.join(_member_words().split())[:MATCH_WORDS_MAX]":
         "One string, not rows: the member's own words, cut to MATCH_WORDS_MAX characters before "
         "the match call. No row is behind the cut (SEM-8).",
@@ -419,7 +428,9 @@ ALLOWED: dict[str, str] = {
 #: BRAIN-2 (task 6534) added three: the names of linked records and the options of
 #: a select, each with a count of the rest, and the text of one record (115).
 #: Task 4894 added one: the agent's question on an answer card, one string (116).
-ALLOWED_CEILING = 116
+#: J7-CHAT (task 5031) added three: the fits of one name, the kept list on a card, and the
+#: words of a typed name. The real count of ALLOWED is then 117.
+ALLOWED_CEILING = 117
 
 
 def _stringy(node: ast.AST) -> bool:

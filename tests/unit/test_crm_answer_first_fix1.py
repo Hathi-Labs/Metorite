@@ -314,12 +314,6 @@ KNOWN_UNPURGED: dict[str, str] = {
     "my_day_judgments": "WS-58, before CRM-Q33",
     "pm_agent_runs": "WS-55, before CRM-Q33",
     "pm_task_personal": "WS-39, before CRM-Q33",
-    "reach_outbox": "reach, before CRM-Q33",
-    "reach_requests": "reach, before CRM-Q33",
-    "reach_signal_log": "reach, before CRM-Q33",
-    "whatsapp_bot_messages": "WS-47, before CRM-Q33",
-    "whatsapp_member_links": "WS-47, before CRM-Q33",
-    "whatsapp_pending_acts": "WS-47, before CRM-Q33",
 }
 
 

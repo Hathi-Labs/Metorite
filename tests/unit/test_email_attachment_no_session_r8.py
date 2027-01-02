@@ -47,7 +47,7 @@ from gateway.routes.email.transport import send as snd
 from sqlalchemy import text
 
 from tests.unit import _miq_mail_files as h
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_session
 from tests.unit.test_email_attachment_cache_tenancy import _BytesRedis
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -495,8 +495,7 @@ def save(post, monkeypatch):
     async def _draft_session(*_a: Any, **_k: Any):
         yield SimpleNamespace(provider=w.drafts, owner_email=w.owner)
 
-    monkeypatch.setattr(drafting, "provider_session", _draft_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _draft_session)
 
     async def _save(*, who: str | None = None, **fields: Any) -> Any:
         async with h.as_app(w.p, w.org):

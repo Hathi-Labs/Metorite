@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 from acb_common import member_actions as ma
 
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_sender, put_session
 from tests.unit._draft_send_lock import draft_lock_answer
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -380,7 +380,7 @@ def _patch_draft_send(monkeypatch: pytest.MonkeyPatch, db: _SeamDb,
     _flag(monkeypatch, ORG)
     monkeypatch.setattr(d, "_tenant_session", bind_db(db))
     monkeypatch.setattr(d, "_assert_account_owner", AsyncMock())
-    monkeypatch.setattr(d, "provider_session", provider_session)
+    put_session(monkeypatch, provider_session)
     monkeypatch.setattr(d, "signature_forms", AsyncMock(return_value=d._NO_FORMS))
     # The chat checks of ``expect`` read the provider text and the files.
     # Each has its own fence. Here they pass.

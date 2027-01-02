@@ -221,6 +221,93 @@ async def test_r8_a_second_download_gives_the_same_page(pq, app_engine) -> None:
     assert "Osprey Private Limited" in text and "3,470.14" in text
 
 
+async def test_r8_each_org_prints_its_own_columns(pq, app_engine) -> None:
+    """Org A turns two columns off. Mutation: the format of another org."""
+    made = {}
+    for org in (pq.org_a, pq.org_b):
+        made[org] = await _quote(
+            pq, org, _make(pq, org, "crm_deals"), _item(await _product(pq, org, "1250.50")))
+    mine = _company("Kite", "27AAPFU0939F1ZV")
+    mine["format"].update(hsn_sac="hide", discount="hide")
+    _details(pq, pq.org_a, mine)
+    a = _text((await _pdf(pq, _member(pq.org_a), made[pq.org_a])).content)
+    b = _text((await _pdf(pq, _member(pq.org_b), made[pq.org_b])).content)
+    assert [w in a for w in ("HSN/SAC", "Discount", "Unit")] == [False, False, True]
+    assert [w in b for w in ("HSN/SAC", "Discount", "Unit")] == [True] * 3
+
+
+def _picture_row(p: Any, org: str, product: str, pdf_colour: tuple[int, int, int]) -> None:
+    """The picture of a product, as the route stores it."""
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), False)
+    pix.set_rect(pix.irect, pdf_colour)
+    data = pix.tobytes("jpeg")
+    with p.admin_engine.begin() as c:
+        c.execute(sa_text(
+            "INSERT INTO studio_record_files (organization_id, package_id, object_id, record_id, "
+            "field_key, name, mime, size_bytes, content, created_by, source) "
+            "SELECT r.organization_id, o.package_id, r.object_id, r.id, 'picture', 'a.jpg', "
+            "'image/jpeg', :n, :d, 'rep@x.test', 'render' FROM studio_records r "
+            "JOIN studio_objects o ON o.id = r.object_id "
+            "WHERE r.id = CAST(:i AS uuid) AND r.organization_id = CAST(:o AS uuid)"),
+            {"n": len(data), "d": data, "i": product, "o": org})
+
+
+async def test_r8_a_page_prints_the_pictures_of_its_own_products(pq, app_engine, monkeypatch) -> None:
+    """Org A turns the column on, and org B does not. A failed read freezes nothing.
+    Mutations: the pictures of another org; the read after the commit."""
+    from gateway.routes.crm import product_pictures
+    from sqlalchemy.exc import OperationalError
+
+    made = {}
+    for org, colour in ((pq.org_a, (10, 200, 10)), (pq.org_b, (10, 10, 200))):
+        product = await _product(pq, org, "1250.50")
+        _picture_row(pq, org, product, colour)
+        made[org] = await _quote(pq, org, _make(pq, org, "crm_deals"), _item(product))
+    mine = _company("Kite", "27AAPFU0939F1ZV")
+    mine["format"].update(picture="show")
+    _details(pq, pq.org_a, mine)
+
+    async def lost(*_a: Any, **_k: Any) -> Any:
+        raise OperationalError("read", {}, Exception("gone"))
+
+    with monkeypatch.context() as m:
+        m.setattr(product_pictures.files_store, "field_bytes", lost)
+        await _no(pq, _member(pq.org_a), "POST", f"/crm/quotes/{made[pq.org_a]['id']}/pdf",
+                  _seen(made[pq.org_a]), 503, "pictures_unread")
+        # Org B has the column off, so nothing of it is read.
+        b = (await _pdf(pq, _member(pq.org_b), made[pq.org_b])).content
+    assert _when(pq, made[pq.org_a]["id"]) is None, "the quote stays open for changes"
+    a = (await _pdf(pq, _member(pq.org_a), made[pq.org_a])).content
+    colours = []
+    with pymupdf.open(stream=a, filetype="pdf") as doc:
+        for image in doc[0].get_images():
+            colours.append(pymupdf.Pixmap(doc, image[0]).pixel(5, 5)[:3])
+    assert len(colours) == 2, "the logo and one picture"
+    assert sum(c[1] > 150 and c[0] < 60 and c[2] < 60 for c in colours) == 1, colours
+    assert _colour(b)[2] > 150, "the logo of org B alone"
+
+
+async def test_r8_each_org_prints_its_own_seller(pq, app_engine) -> None:
+    """Org A sells from its works in Karnataka. Org B has no GST on."""
+    mine = _company("Kite", "27AAPFU0939F1ZV")
+    mine["premises"] = [{"name": "Works", "address": "9 Works Road", "state": "KA",
+                         "gstin": "29AAPFU0939F1ZR"}]
+    mine["tax"].update(mode="gst", seller_gstin="29AAPFU0939F1ZR")
+    _details(pq, pq.org_a, mine)
+    blank = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
+    said = {}
+    for org in (pq.org_a, pq.org_b):
+        quote = await _quote(pq, org, _make(pq, org, "crm_deals"),
+                             _item(await _product(pq, org, "1250.50")),
+                             bill_to={**blank, "name": "Asha", "state_code": "MH"})
+        said[org] = _text((await _pdf(pq, _member(org), quote)).content)
+    a, b = said[pq.org_a], said[pq.org_b]
+    for word in ("9 Works Road", "GSTIN 29AAPFU0939F1ZR", "Place of supply", "Tax as applicable"):
+        assert word in a, word
+    assert "27AAPFU0939F1ZV" not in a and "1 Kite Road" not in a
+    assert "GSTIN 29AAGCB7383J1Z4" in b and "1 Heron Road" in b and "Place of supply" not in b
+
+
 # ── 3. The money ────────────────────────────────────────────────────────────
 
 
@@ -307,8 +394,9 @@ async def test_r8_a_write_during_the_layout_drops_the_page(
     admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
     quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a, "100.00")))
     path, real, layout = f"/crm/quotes/{quote['id']}", pdf_render._run_child, asyncio.Event()
-    # The download opens the first session of ``quotes``, and the write opens the second one.
-    held, waits = _hold(pq, monkeypatch, *((records, 1) if act == "bin" else (quotes, 2)))
+    # The download opens the first session of ``quotes`` and the one of its number (OI-6b-3).
+    # The write opens the third one.
+    held, waits = _hold(pq, monkeypatch, *((records, 1) if act == "bin" else (quotes, 3)))
 
     async def slow(*args: Any) -> bytes:
         layout.set()
@@ -362,7 +450,7 @@ async def test_r8_a_write_that_waits_for_the_download(pq, app_engine, monkeypatc
     admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
     quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a)))
     path = f"/crm/quotes/{quote['id']}"
-    held, waits = _hold(pq, monkeypatch, quotes, 2)
+    held, waits = _hold(pq, monkeypatch, quotes, 3)
     write = {"save": ("PUT", path, _save(quote)), "delete": ("DELETE", path, None),
              "bin": ("DELETE", f"/crm/deals/{deal}", None)}[act]
     pdf, late = await _together(pq, admin, [("POST", f"{path}/pdf", _seen(quote)), write],
@@ -390,7 +478,7 @@ async def test_r8_two_first_downloads_give_one_time(pq, app_engine, monkeypatch)
     call = ("POST", f"/crm/quotes/{quote['id']}/pdf", _seen(quote))
     names, real = iter(range(9)), quotes._issue
     monkeypatch.setattr(quotes, "actor", lambda user: f"rep{next(names)}@opm1b-r8.test")
-    held, waits = _hold(pq, monkeypatch, quotes, 2)
+    held, waits = _hold(pq, monkeypatch, quotes, 3)
     times: list[Any] = []
 
     async def last(db: Any, *args: Any) -> None:
@@ -544,11 +632,18 @@ async def test_r8_each_refusal_says_what_to_do_and_sets_nothing(
         await refused(good, 409, "company_details_missing")
     _details(pq, o, {"company": "KiteACCOUNT"})
     await refused(good, 503, "company_details_unread")
+    assert "Contact support" in answers[-1] and "Try again" not in answers[-1]
+    gone = _company("Kite", "27AAPFU0939F1ZV")
+    gone["tax"].update(mode="gst", seller_gstin="29AAGCB7383J1Z4")
+    _details(pq, o, gone)
+    await refused(good, 503, "company_details_unread")
+    assert "An admin corrects it" in answers[-1] and "29AAGCB" not in answers[-1]
     _details(pq, o, _company("Kite", "27AAPFU0939F1ZV"))
     with monkeypatch.context() as broken:
         broken.setattr(document_details, "_READ_SQL",
                        "SELECT 'KiteACCOUNT' FROM no_such_table WHERE :key = ''")
         await refused(good, 503, "company_details_unread")
+        assert "Try again" in answers[-1]
     with monkeypatch.context() as off:
         off.setattr(get_settings(), "org_document_details_orgs", pq.org_b, raising=False)
         await refused(good, 409, "company_details_off")
@@ -568,14 +663,16 @@ async def test_r8_the_name_of_the_file_is_the_buyer_and_the_version(pq, app_engi
     deal = _make(pq, pq.org_a, "crm_deals", name='Deal "A"/B\r\nX-Bad: 1')
     product = await _product(pq, pq.org_a)
     for buyer, name in (
-            ("आशा ट्रेडर्स", "Quote आशा ट्रेडर्स version 1 DRAFT.pdf"),
-            ('A"b\\c/d:e', "Quote A_b_c_d e version 2 DRAFT.pdf"),
-            ("", "Quote Deal _A__B X-Bad 1 version 3 DRAFT.pdf")):
+            ("आशा ट्रेडर्स", "Quote {} आशा ट्रेडर्स version 1 DRAFT.pdf"),
+            ('A"b\\c/d:e', "Quote {} A_b_c_d e version 2 DRAFT.pdf"),
+            ("", "Quote {} Deal _A__B X-Bad 1 version 3 DRAFT.pdf")):
         quote = await _quote(pq, pq.org_a, deal, _item(product), bill_to={"name": buyer})
         r = await _pdf(pq, _member(pq.org_a), quote)
+        number = _run(pq, "SELECT number FROM crm_quote_numbers WHERE deal_id = "
+                          "CAST(:d AS uuid)", d=deal)[0][0]
         said = r.headers["content-disposition"]
         assert said.startswith("attachment; ") and "\r" not in said and "x-bad" not in r.headers
-        assert unquote(said.split("filename*=UTF-8''")[1]) == name
+        assert unquote(said.split("filename*=UTF-8''")[1]) == name.format(number)
         assert (r.headers["x-content-type-options"], r.headers["cache-control"]) == (
             "nosniff", "no-store")
 

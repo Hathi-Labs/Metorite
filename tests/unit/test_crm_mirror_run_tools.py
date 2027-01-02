@@ -136,7 +136,7 @@ async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     before = _names(agents)
     assert "crm_apply_setup" in before
     assert {"crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"} <= before
-    assert {"crm_deal_quotes", "crm_make_quote"} <= before
+    assert {"crm_deal_quotes", "crm_make_quote", "crm_set_product_tax"} <= before
     await ti._drop_mirror_record_writes(agents)
     assert _names(agents) == before
 
@@ -217,7 +217,7 @@ def test_each_record_write_of_the_manifest_leaves_a_mirror_run() -> None:
 def test_the_dropped_set_keeps_log_activity() -> None:
     # CRX 10f-1 (task 6199): the two price writes are dark, so they have their own test
     # above (test_a_mirror_run_lacks_the_price_writes_and_keeps_the_reads).
-    assert frozenset(_WRITES) | {"crm_add_price", "crm_change_price", "crm_make_quote"} == ti.MIRROR_RECORD_WRITES
+    assert frozenset(_WRITES) | {"crm_add_price", "crm_change_price", "crm_make_quote", "crm_set_product_tax"} == ti.MIRROR_RECORD_WRITES
     assert "log_activity" not in ti.MIRROR_RECORD_WRITES
     assert Path(crm_tools.__file__).name == "crm_tools.py"
 
@@ -272,8 +272,8 @@ async def test_a_mirror_run_lacks_the_price_writes_and_keeps_the_reads(monkeypat
     monkeypatch.setattr(ti, "_crm_prices_open", lambda: True)
     monkeypatch.setattr(ti, "_crm_quotes_open", lambda: True)  # CRX 10g-4: the same rule
     agents = _M.build_agents()
-    assert {"crm_add_price", "crm_change_price", "crm_make_quote"} <= _names(agents), "non-vacuity"
+    assert {"crm_add_price", "crm_change_price", "crm_make_quote", "crm_set_product_tax"} <= _names(agents), "non-vacuity"
     await ti._drop_mirror_record_writes(agents)
     held = _names(agents)
-    assert not {"crm_add_price", "crm_change_price", "crm_make_quote"} & held
+    assert not {"crm_add_price", "crm_change_price", "crm_make_quote", "crm_set_product_tax"} & held
     assert {"crm_list_products", "crm_list_prices", "crm_deal_quotes"} <= held

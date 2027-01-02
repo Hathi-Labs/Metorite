@@ -183,7 +183,7 @@ gateway reads them.
   ``CRM_ORGS``. It acts only where the prices and the products are on too, because a
   line takes its price from there. An empty list allows no organization: each quote
   path answers 404, and ``GET /crm/mode`` leaves out ``quotes``. The stored rows
-  stay. :func:`quotes_allowed` is the one check. Its flip is gate
+  stay. It also opens the GST rate and the HSN code of a product (10f-3, task 7511). :func:`quotes_allowed` is the one check. Its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_quotes_r8.py``.
 * ``CRM_RECYCLE_BIN_ORGS`` — the organization ids with a Recycle bin of the CRM
   (CRX rung 6d, task 6114, ``crm_complete.md`` §12). The grammar is the one of
@@ -1165,6 +1165,26 @@ def quotes_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_quotes_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_quote_tax_orgs() -> frozenset[str]:
+    """The organization ids whose quotes keep their tax (CRX 10g-6c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_quote_tax_orgs or ""))
+
+
+def quote_tax_allowed(organization_id: str | None) -> bool:
+    """True when a write of a quote of this org keeps the state that sells and the place of
+    supply (CRX 10g-6c, task 7509).
+
+    It needs the quotes (:func:`quotes_allowed`) AND a place on ``CRM_QUOTE_TAX_ORGS``, or
+    ``*`` there. A write and a first download ask it. A quote that has a tax keeps it after
+    a flip back, until the next save, and no first page prints that tax. It reads the settings and nothing else, so a SIGHUP reload applies
+    a flip (``docs/flag_reload.md``)."""
+    if not quotes_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_quote_tax_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

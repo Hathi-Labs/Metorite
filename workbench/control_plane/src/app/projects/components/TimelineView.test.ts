@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskRow } from "../lib/api";
 import { fromDayKey } from "../lib/calendar";
 import { LABEL_INSIDE_PX, PX_PER_DAY, windowFor } from "../lib/timeline";
-import { TimelineView } from "./TimelineView";
+import { bandCountTitle, leftColFor, TimelineView } from "./TimelineView";
 
 const at = (key: string) => {
   const d = fromDayKey(key);
@@ -248,5 +248,20 @@ describe("TimelineView", () => {
     const html = draw({ tasks: [LONG, orphan], links: [], undated: 0 });
     expect(html).toContain('title="Subtask of #12 Ship v2"');
     expect(html.split("Subtask of").length - 1).toBe(1);
+  });
+});
+
+describe("the task column", () => {
+  it("is 340 px wide, and about a third of a narrow timeline", () => {
+    expect([0, 640, 1200].map(leftColFor)).toEqual([340, 340, 340]);
+    expect(leftColFor(390)).toBe(140);
+    expect(leftColFor(256)).toBe(112);
+  });
+});
+
+describe("the count of a band", () => {
+  it("names the group, and says no milestone as a fact", () => {
+    expect(bandCountTitle({ count: 1, label: "Design" })).toBe("1 task in Design");
+    expect(bandCountTitle({ count: 3, label: "No milestone" })).toBe("3 tasks with no milestone");
   });
 });

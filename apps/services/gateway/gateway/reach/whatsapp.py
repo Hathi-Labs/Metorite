@@ -50,15 +50,23 @@ _log = get_logger("reach.whatsapp")
 WINDOW_HOURS = 23.5
 
 #: A link of the number of the company (WN-10) counts only while the flag of that
-#: number holds the org. With it off, the link is as if it was not there, and
-#: nothing goes through the bot for it.
+#: number holds the org and the company has that device (``consent.usable_sql``).
+#: Else the link is as if it was not there, and nothing goes through the bot for it.
+#: An older link of the member with the bot then counts, with its own phone and yes.
 _LINK_SQL = (
-    "SELECT wa_id, device_jid FROM whatsapp_member_links "
-    "WHERE organization_id = CAST(:org AS uuid) "
-    "AND lower(member_email) = lower(:m) "
-    "AND status = 'active' AND is_current AND wa_id IS NOT NULL "
-    "AND (device_jid IS NULL OR CAST(:team AS boolean)) "
-    "ORDER BY linked_at DESC NULLS LAST LIMIT 1"
+    "SELECT l.wa_id, l.device_jid FROM whatsapp_member_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND lower(l.member_email) = lower(:m) "
+    "AND l.status = 'active' AND l.is_current AND l.wa_id IS NOT NULL "
+    f"AND {consent.usable_sql('l')} "
+    "ORDER BY l.linked_at DESC NULLS LAST LIMIT 1"
+)
+
+#: The member holds a link with a number of the company, in any state of its device.
+_COMPANY_LINK_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM whatsapp_member_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND lower(member_email) = lower(:m) "
+    "AND status = 'active' AND is_current AND device_jid IS NOT NULL)"
 )
 
 #: The member's display name in this org, for the greeting of a template.
@@ -122,8 +130,9 @@ async def reach_state(org: str, member: str) -> tuple[str | None, bool]:
 
 async def number_waits(org: str, member: str) -> bool | None:
     """True when the member linked with the number of the company, and that number
-    cannot send now (WN-10). A request then waits. None when the member has no link
-    with that number. A failed read is True."""
+    cannot send now (WN-10). A request then waits, also when that number is gone and
+    the member has no other link: it goes after a new link, or it expires (WN-12).
+    None when Reach uses no link with a number of the company. A failed read is True."""
     from gateway.reach import team_number
     from gateway.team_channels.flags import team_number_allowed
 
@@ -131,7 +140,12 @@ async def number_waits(org: str, member: str) -> bool | None:
         return None
     try:
         found = await _linked(org, member)
-        if found is None or found[1] is None:
+        if found is None:
+            async with tenant_session(org) as db:
+                held = (await db.execute(text(_COMPANY_LINK_SQL),
+                                         {"org": org, "m": member})).scalar()
+            return True if held is True else None
+        if found[1] is None:
             return None
         number = await team_number.read(org)
     except Exception as exc:
@@ -268,9 +282,13 @@ async def _by_company(org: str, member: str, planned: str | None, **kw: Any) -> 
         return Delivery("failed", reason="read_failed")
     if found is not None and found[1] is not None:
         return await _deliver_company(org, member, found[0], found[1], **kw)
-    if found is None or (planned is not None and planned != found[0]):
-        # The link changed after the loop read it. No other number takes over.
-        return Delivery("skipped", reason="no_link")
+    if found is None:
+        waits = await number_waits(org, member)
+        return Delivery("skipped", reason="number_not_ready" if waits else "no_link")
+    if planned is not None and planned != found[0]:
+        # The link changed after the loop read it. No other number takes over this
+        # send, and a request stays open for the next pass.
+        return Delivery("skipped", reason="link_changed")
     return found[0]
 
 
@@ -281,7 +299,7 @@ async def _deliver_company(org: str, member: str, wa_id: str, device: str, *, ki
 
     ``team_number.send`` reads the member, the link, the yes and the health of the
     number right before the send. With no healthy number the item stays in the app
-    channels, and never goes through the bot."""
+    channels, and this send never goes through the bot."""
     from gateway.reach import team_number
 
     if not own_act:
@@ -301,10 +319,13 @@ async def _deliver_company(org: str, member: str, wa_id: str, device: str, *, ki
     reason = {team_number.UNSURE: "send_unsure", "busy": "send_retry",
               "too_soon": "send_retry"}.get(code, code)
     _log.info("reach.whatsapp.not_sent", kind=kind, reason=reason)
-    # An unsure send may have arrived, so a reply to it must find its row (WN-4).
+    # An unsure send may have arrived, so a reply to it must find its row (WN-4). Its
+    # regime says that the whole text may have gone, so no full brief follows (WN-10b).
+    unsure = reason == "send_unsure"
     return Delivery("failed" if reason in ("send_unsure", "send_retry", "read_failed")
                     else "skipped", reason=reason,
-                    provider_message_id=out if reason == "send_unsure" else None)
+                    regime="free_text" if unsure else None,
+                    provider_message_id=out if unsure else None)
 
 
 async def _record(org: str, member: str, wa_id: str, out_id: str | None, body: str,

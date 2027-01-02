@@ -641,6 +641,22 @@ async def test_a_push_over_a_limit_names_the_size_the_limit_and_the_files(edge):
     assert "SECRET" not in json.dumps(result)
 
 
+@pytest.mark.parametrize("change,repair", [
+    ({}, "Make the files smaller, then push again."),
+    ({"bytes": 9, "files": 2001}, "Remove some files, then push again."),
+    ({"files": 2001}, "Remove some files and make the files smaller, then push again."),
+    # The manifest has no file count, so its two counts say nothing here.
+    ({"part": "manifest", "files": 2001}, "Make the files smaller, then push again."),
+])
+async def test_a_push_over_a_limit_names_the_repair_of_that_limit(edge, change, repair):
+    """Mutation: give each limit the one repair "Make the files smaller" -> red."""
+    edge.gateway.answers[("POST", "/studio/packages/tree")] = (422, {"detail": {
+        "code": "limit_exceeded", "message": "x", "limit": {**LIMIT, **change}, "errors": []}})
+    result = await _tool("studio_push", {"new_name": "Visits", "files": {"app.json": "{}"},
+                                         "idempotency_key": KEY})
+    assert _text(result).split(". ")[-1] == repair
+
+
 @pytest.mark.parametrize("limit", [
     None, {}, {**LIMIT, "part": "SECRET"}, {**LIMIT, "bytes": "SECRET"}, {**LIMIT, "files": True}])
 async def test_a_limit_in_another_shape_keeps_the_fixed_text(edge, limit):

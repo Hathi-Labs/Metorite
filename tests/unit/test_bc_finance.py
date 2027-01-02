@@ -28,7 +28,7 @@ SPRING = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"
 
 @pytest.fixture
 def fake():
-    bc = FakeBc(strict_or=True)
+    bc = FakeBc()
     bc.services.add("VendorLedgerEntries")
     bc.start()
     yield bc

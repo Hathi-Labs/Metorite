@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
-import { dayText, discountBp, discountText, newPress, quoteCurrency, rowLine, STATE_OPTIONS, sumText } from "./quotes";
+import { dayText, discountBp, discountText, newPress, quoteCurrency, rowLine, STATE_OPTIONS, sumText, taxLabel, taxWhy, type Quote, type TaxReason } from "./quotes";
 
 describe("the discount", () => {
   it.each([
@@ -76,4 +76,45 @@ it("never works out a sum", () => {
       file === "lib/quotes.ts" ? ["amount"] : [],
     );
   }
+});
+
+describe("why a quote has no tax sum", () => {
+  const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
+  const line = (hsn_sac: string | null) => ({ kind: "item", hsn_sac }) as Quote["lines"][number];
+  const quote = (reason: TaxReason | null, more: Partial<Quote> = {}) =>
+    ({ tax: { off: false, reason, place_state: null, rows: [], amount: null, total: null }, state: "priced", bill_to: NONE, ship_to: NONE, lines: [line("8485")], ...more }) as Quote;
+
+  it("has words for each reason of the gateway", () => {
+    const code = readFileSync(join(process.cwd(), "../../apps/services/gateway/gateway/routes/crm/quote_tax.py"), "utf8");
+    const names = code.match(/^REASONS = \(([^)]+)\)/m)![1].split(",").map((n) => n.trim());
+    const reasons = names.map((n) => code.match(new RegExp(`^${n} = "(\\w+)"`, "m"))![1]);
+    expect(reasons).toHaveLength(8);
+    const said = reasons.map((r) => taxWhy(quote(r as TaxReason)));
+    expect(said.every((w) => w.length > 10)).toBe(true);
+    expect(new Set(said).size).toBe(8);
+  });
+
+  it("names the cause of no place, the worst one first", () => {
+    const south = { ...NONE, state_code: "KA" };
+    expect(taxWhy(quote("no_place"))).toContain("no state of the buyer");
+    expect(taxWhy(quote("no_place", { bill_to: south, lines: [line("8485"), line(null)] }))).toContain("no HSN code");
+    expect(taxWhy(quote("no_place", { bill_to: south, lines: [line(null), line("998713")] }))).toContain("is a service");
+    expect(taxWhy(quote("no_place", { bill_to: south, ship_to: { ...south, state_code: "MH" } }))).toContain("do not settle");
+  });
+
+  it("says nothing with a sum, with no tax, with no product, and for a reason of a later gateway", () => {
+    expect(taxWhy(quote(null))).toBe("");
+    expect(taxWhy({ ...quote(null), tax: undefined })).toBe("");
+    expect(taxWhy(quote("needs_price", { state: "empty", lines: [] }))).toBe("");
+    expect(taxWhy(quote("new_reason" as TaxReason))).toBe("");
+  });
+
+  it("tells nobody to change a quote that does not change", () => {
+    expect(taxWhy(quote("no_rate"))).toContain("save");
+    expect(taxWhy(quote("no_rate"), true)).toBe("A product has no GST rate.");
+  });
+
+  it("names a tax with its rate and its value", () => {
+    expect(taxLabel({ name: "CGST", rate: "0.125", value: "4720.64", amount: "5.90" }, "INR")).toMatch(/^CGST 0\.125% on .*4,720\.64$/);
+  });
 });

@@ -2303,6 +2303,8 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     "crm_add_price", "crm_change_price",
     # CRX 10g-4 (task 7297): and the quotes, so the make is 409 `mirror_mode_quote`.
     "crm_make_quote",
+    # CRX 10g-7 (task 7538): and the GST rate of a product, 409 `mirror_mode_create`.
+    "crm_set_product_tax",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2356,7 +2358,8 @@ def _crm_prices_open() -> bool:
 
 #: The CRM tools that ``CRM_QUOTES_ORGS`` keeps out of a run (CRX 10g-4, task 7297). An org
 #: off the list gets 404 from the routes, so a flag-off run is the run of before.
-QUOTE_TOOLS: frozenset[str] = frozenset({"crm_deal_quotes", "crm_make_quote"})
+QUOTE_TOOLS: frozenset[str] = frozenset({
+    "crm_deal_quotes", "crm_make_quote", "crm_set_product_tax"})
 
 
 def _crm_quotes_open() -> bool:
@@ -2846,6 +2849,9 @@ def _add_build_tool(
 def _whatsapp_withheld() -> frozenset[str]:
     """The tools a WhatsApp run does not get, or nothing outside one (WAC-10a).
 
+    A run on the number of a company is plain text, with no ``whatsapp_run``. Its
+    channel says ``whatsapp``, so it loses the same tools (WN-10b).
+
     ``bot_run`` opens ``acb_skills.whatsapp_ui.whatsapp_run`` around the run,
     and a nested run copies the context, so the answer holds for every agent
     of that run.
@@ -2859,10 +2865,6 @@ def _whatsapp_withheld() -> frozenset[str]:
     except ImportError:
         return frozenset()
     run = current_run()
-    out = WITHHELD_TOOLS if run is not None else frozenset()
-    # FILES-5a: the member can send a file, so the run gets its readers.
-    if getattr(run, "files", False) is True:
-        out -= FILE_READER_TOOLS
     # WS-63 PZ-6a fix round 1: a WhatsApp run of an org with its writes off
     # holds no profile write. Its scope rule says that it cannot change
     # data from WhatsApp, and the tools agree. `resolve_person` stays.
@@ -2871,6 +2873,10 @@ def _whatsapp_withheld() -> frozenset[str]:
         channel,
         channel_writes,
     )
+    out = WITHHELD_TOOLS if run is not None or channel() == "whatsapp" else frozenset()
+    # FILES-5a: the member can send a file, so the run gets its readers.
+    if getattr(run, "files", False) is True:
+        out -= FILE_READER_TOOLS
     wa_off = (run is not None and not getattr(run, "writes", False)) or (
         channel() == "whatsapp" and not channel_writes())
     return out | WRITE_TOOL_NAMES if wa_off else out

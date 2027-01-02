@@ -234,6 +234,54 @@ def test_the_tools_list_stays_small():
     assert size < 5000, size  # brief rule 8: about 6 KB for all 9 tools
 
 
+#: The one tool with no input. A wrong name there can lose no filter.
+NO_INPUT = {"status"}
+NO_MAF = "agent_framework is part of Metorite, not of the connector"
+
+
+def _tools() -> list:
+    return asyncio.run(build_read_server(FakeReader(), ONE).list_tools())
+
+
+@pytest.mark.parametrize("tool", sorted(t.name for t in _tools() if t.name not in NO_INPUT))
+def test_a_wrong_input_name_is_refused_before_any_read(tool):
+    """Task 7279. The bridge dropped an unknown name, so a read with a filter became a read of all."""
+    schema = next(t.inputSchema for t in _tools() if t.name == tool)
+    right = {n: 5 if p["type"] == "integer" else "2026-04-01" for n, p in schema["properties"].items()
+             if n in schema.get("required", [])}
+    reader = FakeReader()
+    text = _err(_call(reader, ONE, tool, {**right, "customer": "Alpha"}))
+    assert text == f"An input name is wrong. The inputs are: {', '.join(schema['properties'])}."
+    assert reader.sent == []
+    # Metorite refuses it too, before the program sees the call.
+    pytest.importorskip("agent_framework", reason=NO_MAF)
+    from agent_framework._tools import _validate_arguments_against_schema
+
+    with pytest.raises(TypeError, match="Unexpected argument"):
+        _validate_arguments_against_schema(
+            arguments={**right, "customer": "Alpha"}, schema=schema, tool_name=tool)
+
+
+def test_only_status_has_no_input():
+    assert {t.name for t in _tools() if not t.inputSchema.get("properties")} == NO_INPUT
+
+
+def test_metorite_shows_the_tools_directly():
+    """Metorite hides the tools of a server behind loaders above ``SERVER_SCHEMA_TOKENS``. It puts
+    the connector name before each tool name, so the test uses the longest name that it accepts."""
+    pytest.importorskip("agent_framework", reason=NO_MAF)
+    from agent_framework import FunctionTool
+    from orchestrator._maf_mcp import DIRECT_TOOLS_MAX, SERVER_SCHEMA_TOKENS, schema_tokens
+
+    tools = _tools()
+    cost = schema_tokens([
+        FunctionTool(name=f"{'t' * 50}_{t.name}", description=t.description, input_model=t.inputSchema)
+        for t in tools
+    ])
+    assert 300 < cost <= SERVER_SCHEMA_TOKENS, cost
+    assert len(tools) <= DIRECT_TOOLS_MAX
+
+
 # --- TLR-6: the ledger list -------------------------------------------------------------
 
 

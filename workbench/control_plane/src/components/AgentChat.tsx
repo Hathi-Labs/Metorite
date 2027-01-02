@@ -58,6 +58,7 @@ import { DELETE_EARLIER_ANSWER } from "@/lib/replyCard";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import AskPin from "@/components/AskPin";
 import { scrollToEnd } from "@/lib/scrollWithin";
+import { CardWaitsContext } from "@/lib/cardWaits";
 import { HITL_TARGET, PIN_LEAD, pendingAsk, waitingTargets } from "@/lib/askPin";
 import { receiptHome, textSegments } from "@/lib/receiptPlace";
 import { ANSWERED_BY_YOU_TEXT, ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
@@ -3527,6 +3528,7 @@ export default function AgentChat({
   });
 
   return (
+    <CardWaitsContext.Provider value={cardWaits}>
     <CodingTrailContext.Provider value={codingTrail}>
     <div className="flex h-full bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
     <div className="flex flex-col h-full flex-1 min-w-0 bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
@@ -4387,5 +4389,6 @@ export default function AgentChat({
     )}
     </div>
     </CodingTrailContext.Provider>
+    </CardWaitsContext.Provider>
   );
 }

@@ -158,8 +158,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "giver": { label: "Questions for" },
   "goal": { label: "Goal" },
   "group by": { label: "Group by", kind: "words" },
+  // CRX 10g-7 (task 7538): the card of `crm_set_product_tax`.
+  "gst rate": { label: "GST rate" },
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
   "health": { label: "Health", kind: "words" },
+  "hsn or sac code": { label: "HSN or SAC code" },
   "icon": { label: "Icon" },
   // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
   "if you approve": { label: "If you approve" },
@@ -254,6 +257,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "person": { label: "Person" },
   // SHARE-3a-3b: one row for each person of a share or an unshare of a Studio app.
   "Person N": { label: "Person", plural: "People" },
+  // J7-CHAT: one row for each group of a change of who can write code.
+  "Group N": { label: "Group", plural: "Groups" },
+  // SHARE-1c-3b: the card of a role in a Studio app, with what the role opens.
+  "Team N": { label: "Team", plural: "Teams" },
+  "Opens N": { label: "Opens", plural: "Opens" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
   // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,
@@ -353,6 +361,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "timezone": { label: "Time zone" },
   "title": { label: "Title" },
   "to": { label: "To", kind: "task" },
+  "total with tax": { label: "Total with tax" },
   "type": { label: "Type", kind: "words" },
   "under": { label: "Under", kind: "project" },
   "undo": { label: "Undo" },

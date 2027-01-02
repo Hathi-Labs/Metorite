@@ -1499,16 +1499,40 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-people": {
         "label": "AI Studio app sharing",
         "summary": (
-            "List who can use a Studio app of the member, or share or unshare it with people."
+            "List who can use a Studio app of the member, share or unshare it with people, or "
+            "give or take a role in it."
         ),
         "description": (
             "A tool pack: the one tool that reads who can use an app of the member, and shares "
-            "or unshares it with named people of the organization. Each share and each unshare "
-            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "or unshares it with named people of the organization. It also gives or takes a role "
+            "in the app, where roles are open. Each change shows one card first, and no message goes out. A run loads a pack only where tool "
             "packs are on, so until then this switch has no effect."
         ),
         "tools": (
             "studio_app_people",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU J7-CHAT (task 5031): the tool of an admin that reads and changes who writes code,
+    # and pauses or resumes all code. A pack of the same owner, after studio-people and before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: only the owner's
+    # pack list turns it on. Fence: test_studio_code_writers_tool.py.
+    "studio-writers": {
+        "label": "AI Studio code writers",
+        "summary": (
+            "Read or change who can write code in AI Studio, or pause and resume all code."
+        ),
+        "description": (
+            "A tool pack: the one tool that lets an admin read and change who can write code in "
+            "AI Studio, and pause or resume code for the organization. Each change shows one card "
+            "first. A run loads a pack only where tool packs are on, so until then this switch has "
+            "no effect."
+        ),
+        "tools": (
+            "studio_code_writers",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -2023,17 +2047,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # and CRM_PRODUCTS_ORGS that already has ``crm-records``.
     "crm-quotes": {
         "label": "CRM quotes",
-        "summary": "See if a deal has a quote, and make a draft quote for it.",
+        "summary": "See or make the quotes of a deal, and set the GST rate of a product.",
         "description": (
-            "A tool pack: the CRM Assistant's two tools for the quotes of a deal. One "
+            "A tool pack: the CRM Assistant's three tools for the quotes of a deal. One "
             "reads them. One makes a draft from products and quantities, with the "
-            "prices of the CRM, and it asks the member first. A run loads a pack only "
+            "prices of the CRM. One sets the GST rate and the HSN code of a product. "
+            "Each write asks the member first. A run loads a pack only "
             "where tool packs are on, and this one only for a company on the quotes "
             "switch."
         ),
         "tools": (
             "crm_deal_quotes",
             "crm_make_quote",
+            "crm_set_product_tax",
         ),
         "owner": "crm-assistant",
         "core": False,

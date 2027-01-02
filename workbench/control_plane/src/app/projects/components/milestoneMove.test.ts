@@ -131,15 +131,59 @@ describe("the Undo of a drag, through the hook", () => {
     expect(fake.move).toHaveBeenCalledWith("t1", "m9", expect.anything());
   });
 
+  it("ends a step that was refused, so no Ctrl+Z is lost on it", async () => {
+    const step = () => fake.entries[0] as { undo: () => Promise<void>; redo: () => Promise<void>; spent: () => boolean };
+    const drag = async () => {
+      fake.entries.length = 0;
+      fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m9", updated_at: "u0" });
+      const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+      await move(card, "m1");
+      fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m1", updated_at: "u1" });
+    };
+    // Another person moved the task: the Undo is refused.
+    await drag();
+    fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m5", updated_at: "u8" });
+    expect(step().spent()).toBe(false);
+    await step().undo();
+    expect(step().spent()).toBe(true);
+
+    // The Undo goes through, and then another person moves the task.
+    await drag();
+    await step().undo();
+    expect(step().spent()).toBe(false);
+    fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m5", updated_at: "u8" });
+    await step().redo();
+    expect(step().spent()).toBe(true);
+  });
+
+  it("reads the board again after a Redo with no sure answer, and keeps the step", async () => {
+    const changed = vi.fn();
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), changed)).now();
+    await move(card, "m1");
+    const step = fake.entries[0] as { undo: () => Promise<void>; redo: () => Promise<void>; spent: () => boolean };
+    fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m1", updated_at: "u1" });
+    // The Undo reads the task again after its move, for the Redo.
+    fake.move.mockImplementation(async () => {
+      fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m9", updated_at: "u2" });
+      return { updated_at: "u2" };
+    });
+    await step.undo();
+    fake.apply.mockRejectedValue(new TypeError("Failed to fetch"));
+    changed.mockClear();
+    await expect(step.redo()).rejects.toThrow("The answer did not arrive");
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(step.spent()).toBe(false);
+  });
+
   it("says a fault, offers Undo again and keeps the step, on Ctrl+Z too", async () => {
     const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
     await move(card, "m1", { status_id: "s1" });
     fake.task.mockRejectedValue(new Error("Failed to fetch"));
 
     // Ctrl+Z calls the step itself, with no toast button in front of it.
-    await expect(entry().undo()).rejects.toThrow("Failed to fetch");
+    await expect(entry().undo()).rejects.toThrow("The connection dropped");
     const after = fake.toasts[1] as Toasted;
-    expect(after.title).toBe("Nothing was undone. Failed to fetch");
+    expect(after.title).toBe("Nothing was undone. The connection dropped. Try again.");
     expect(after.action).toBeDefined();
   });
 
@@ -198,7 +242,7 @@ describe("Ctrl+Shift+Z after the Undo of a drag, through the hook", () => {
     await step.redo();
     expect(fake.apply).toHaveBeenCalledTimes(1);
     expect(fake.toasts.at(-1)?.title).toBe(
-      "Somebody changed “Paint” after the Undo, so it was not done again.",
+      "“Paint” changed after the Undo, so it was not done again.",
     );
   });
 });

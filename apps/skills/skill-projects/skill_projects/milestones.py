@@ -80,6 +80,7 @@ from skill_projects.writes import (
     _task,
     _vocab,
     agent_assignee_refusal_as_text,
+    is_team_space,
 )
 
 #: The caps of the plan door (``plan_apply.MAX_*``). The card says each refusal
@@ -671,8 +672,11 @@ async def _save(plan: _Plan, pid: str, project: str, owners: dict[str, str]) -> 
                 f"{p.get('name')} ({p['email']})" if p.get("name") else str(p["email"])
                 for p in asked.people if p.get("email"))
             if not await _confirm(
-                title="Let these people join the project?" if len(people) > 1
-                else "Let this person join the project?",
+                # This press also saves the plan, and the park line of a reply
+                # names the act by the title of its last card.
+                title="Save this plan and let these people join the project?"
+                if len(people) > 1
+                else "Save this plan and let this person join the project?",
                 detail=f"They have a task in the plan and cannot open {data(project[:120])} yet.",
                 context=_fields_block({"joins the project": data(named),
                                        "project": data(project)}),
@@ -824,9 +828,21 @@ async def _propose(into_project_id: str, milestones: str, tasks: str) -> str:
     pid, _ = await _project_ref(into_project_id)
     node = await get(f"/projects/nodes/{pid}")
     project = _line(node.get("name"))
+    # The door refuses both, so the member never sees a card for them.
+    if str(node.get("kind") or "") == "folder":
+        raise _Stop(f"{data(project)} is a folder. A folder holds projects, not tasks. "
+                    f"Pick a project inside it. {NOTHING}")
+    if is_team_space(node):
+        raise _Stop(f"{data(project)} is a space. A space holds projects, not tasks. "
+                    f"Pick a project inside it. {NOTHING}")
     view = (await get(f"/projects/nodes/{pid}/plan")) or {}
     if view.get("archived"):
         raise _Stop(f"{data(project)} is archived. Restore it first. {NOTHING}")
+    # A personal tree has no milestone type, except one made by hand.
+    if (node.get("personal") and any(not m.milestone_id for m in plan.milestones)
+            and not any(row.get("is_epic") for row in await _vocab(pid, "types"))):
+        raise _Stop(f"{data(project)} is a personal project, and it holds no milestones. "
+                    f"Make the milestone in a team project. {NOTHING}")
     await _check_against(plan, pid, view)
     owners: dict[str, str] = {}
     for row in plan.new_rows:

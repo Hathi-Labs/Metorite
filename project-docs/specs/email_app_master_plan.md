@@ -3701,7 +3701,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). 🔨 Slice 4e (an unsubscribe and the filters of a sender) is BUILT on branch `em-t4a4-4e` (task 599, 2027-01-01). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). ✅ Slice 4e (an unsubscribe and the filters of a sender) is MERGED (#5596, `5b00de8ab4`, 2027-01-01). 🔨 Slice 4d (one mail to many, the post of a team channel) is BUILT on branch `em-t4a4-4d` (task 599, 2027-01-01). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
@@ -3713,9 +3713,9 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | ✅ Merged |
 | 4c-2 | The reply draft of the chat: `_upsert_reply_draft`, and the SAVE step of its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft` | ✅ Merged |
 | 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | ✅ Merged |
-| 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
-| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | 🔨 Built |
-| 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
+| 4d | `send_plain_to_many_as_owner`, with the seam of `channel_post`: `adapters.ReadySend` and `adapters.finish_send` | ✅ Merged |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | ✅ Merged |
+| 5 | `send_draft_endpoint`, with a stored claim (`draft_claim.py`, table `email_draft_sends`) and its crash rule | 🔨 Built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
 
@@ -3784,7 +3784,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - A new block stores the row. It runs right after the provider answered and before the token store, because the token store can wait 35 seconds.
 - `_save_turn` puts two saves of one draft in turn, in the process. The gateway runs one process. The turn covers the read, the provider call and the store, and it holds no session.
 - A save waits 10 seconds at most for its turn. Then it goes on with no turn, as each save did before. No save gets a new error.
-- `_html_to_keep` keeps its form with `db` for slice 5. It calls the part with no `db` that the save uses. Slice 4c-2 removed `_update_provider_draft`, which had the same form.
+- `_html_to_keep` kept its form with `db` until slice 5. It calls the part with no `db` that the save uses. Slice 4c-2 removed `_update_provider_draft`, which had the same form.
 
 **The crash rule of slice 4b.** The provider write comes first, and the row follows in one new block.
 
@@ -4019,6 +4019,101 @@ uv run pytest -q -rs tests/unit/test_email_sender_filter_no_session_r8.py \
   tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
 uv run ruff check tests/unit/test_email_sender_filter_no_session_r8.py \
   tests/unit/test_email_draft_reply_no_session_r8.py
+```
+
+**Slice 4d, as built (2027-01-01).** The post of a workflow to an email channel holds no session while the mailbox signs in and sends. It has no migration and no new flag. The step runs only for an organization in `TEAM_CHANNELS_ORGS`.
+
+- **Two steps.** `adapters.send_to_channel` makes each check on the session of its caller. The email adapter loads the mailbox there too, and it returns a `ReadySend`. `channel_post._deliver` closes the session, and then it calls `adapters.finish_send`.
+- **One choice of the mailbox.** No read after the checks chooses a mailbox. So the mail goes from the one that passed the check of a private mailbox, also when it becomes shared a moment later.
+- **Three guards at the send.** A `ReadySend` runs only while the org of its channel is the bound tenant. It runs one time only. The adapter reads the flag again before the sign-in.
+- **The first step alone is no send.** Its result has `sent=False` and the reason `not_delivered`. So a caller that forgets the second step never reports a mail.
+- An adapter that sends at once still returns None, and nothing changes for it. The path of a linked WhatsApp group does not change either.
+
+**The crash rule of a post.** The ledger row `sending` commits before the checks, as before. A raise or a cancel after it gives `unsure`, and nothing sends again.
+
+- A cancel between the two steps gives `unsure` too, and no mail went. So does a failed commit of the checks.
+- A process that stops after the claim leaves the row `sending`. That row and an `unsure` row both count toward the cap of the day.
+- A token store that fails after the send leaves the row `sent`. Before, the row was `unsure`, although the mail went.
+- A token store can wait for 35 seconds, and the step has 90 seconds. A slow send and a slow store together can pass that limit. The row is then `unsure`, although the mail went. A cancel waits for the token store, so the row can stay `sending` for 35 seconds more.
+
+**Slice 4d accepts when.** The tests are in `test_team_channel_email_adapter_r8.py`, `test_workflow_channel_post_r8.py` and `test_team_channel_structure.py`.
+
+1. R8, through the whole run: the sign-in and the send see zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good send, after a failed one and after a refused sign-in. A failed store changes no answer.
+3. R8: a failed sign-in gives `send_not_started:sign_in_failed`, and nothing goes.
+4. R8: a drop or a cancel during the send gives `unsure`, with one send.
+5. R8: a second run of one send, and two runs at one time, send one mail. The first step alone sends nothing.
+6. R8: with no bound tenant, or with another org bound, nothing signs in and nothing goes. A mailbox that changes between the steps never sends as another one.
+7. R8: `partial_refused:<n>` stays `sent`, and the result keeps the references that the check removed.
+8. Structure: one function calls `finish_send`, after the session block. One adapter makes a `ReadySend`, and it has no other return.
+
+**Slice 4d does not do this.** The answer in a linked WhatsApp group (`wa_answer.deliver_checked`) still holds its session while the link service answers. That service is on the same box. A pause of the channel after the checks does not stop a send that started, as before.
+
+**Verify with** (slice 4d, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_team_channel_email_adapter_r8.py \
+  tests/unit/test_team_channel_structure.py tests/unit/test_team_channel_read_scope_r8.py \
+  tests/unit/test_team_channel_outsider_pause_r8.py \
+  tests/unit/test_workflow_channel_post*.py tests/unit/test_wa_trial_transport.py \
+  tests/unit/test_email_sent_mark.py tests/unit/test_crm_thank_you_send.py \
+  tests/unit/test_crm_thank_you_send_r8.py tests/unit/test_email_provider_401_retry.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+```
+
+**Slice 5, as built (2027-01-01).** `POST /email/drafts/send` holds no session while a mail provider answers. It has a migration, `email_draft_sends`, and no flag. It also closes the send half of task 7266. Before, the route held one transaction through the sign-in, the live read, the signing update and the send. An advisory lock of that transaction kept a second send out, so the session could not close.
+
+- **The claim.** One row of `email_draft_sends` is one send of one draft. `draft_claim.claim_draft_send` writes it in the session of the checks. The key holds the organization, because `draft_id` comes from a request. The table has no foreign key to the mail, because the sync can delete the draft row during its send.
+- **The claim is read before the draft row.** A send that ends deletes both in one commit. In the other order, a second send could read the row and then find no claim, and the mail would go twice.
+- **The advisory lock stays.** It makes the claim step serial. It also stops a send while a gateway of before slice 5 still sends the same draft.
+- **The stage step.** `DraftClaim.start_sending` writes `sending` and the id of the provider draft, just before the provider call. A send that lost its claim finds no row with its token. It answers 409 and sends nothing.
+- **After the send.** One short session deletes the draft row and the claim, and it writes the act record. It runs before the token store, which can wait.
+- **The signed HTML.** The route reads the HTML of the row in the first session. Only a Gmail draft with no HTML in its row is read from Gmail, with no session open.
+
+**The crash rule of slice 5.** The age of a claim counts from its last stage, on the clock of the database.
+
+| The claim that a send finds | The answer |
+|---|---|
+| None | It claims the draft and sends |
+| `checking` or `sending`, younger than 180 seconds | 409, "This draft is sending now" |
+| `checking`, older | Nothing went. The new send takes the claim over |
+| `sending` and older, or `unsure`, and the draft row still names the provider draft of the claim | The new send takes over. Gmail and Outlook refuse a draft that went |
+| The same, with no provider draft (IMAP) or with another one on the row | 409, "This draft may have gone out already. Check Sent." The claim becomes `warned` |
+| `warned`, younger than 5 seconds | The same 409, because this is a double click |
+| `warned`, older | The member read the warning. The new send takes over |
+
+- A fault before the send deletes the claim, and so does a cancel there.
+- A fault of the send deletes the claim only when it proves that no mail went: a refusal of the gateway, a 4xx answer, or a refusal of the mail server. `draft_claim.nothing_went` holds the rule. Each other fault sets `unsure`.
+- 🔴 A cancel during the send writes nothing. The SMTP send runs in a thread, and a cancel does not stop it. So the mail can still go, and the claim stays `sending`.
+- A save does not clear a claim, because the composer saves before each send.
+- A scheduled send never uses up the warning, and it never sends after one. No member reads its answer or presses again at that time. Its row fails, and the list tells the member to check Sent.
+- No member is locked out. The longest wait is 180 seconds, and the warning costs one more press.
+
+**Known limits of slice 5, as before it.** An Outlook save can land between the checks and the send. A Discard of an IMAP draft does not stop a send that runs. All IMAP drafts of one mailbox share one row, so a draft that is saved during a send uses the row of that send.
+
+**One new limit of IMAP.** That shared row also shares its claim. A send ends with no clear answer, and the member then writes another mail in the same mailbox. That mail meets the claim of the first one. It waits for up to 180 seconds, or it needs one more press after the warning. A scheduled mail that meets the claim does not go: its row fails, and the list says so. Nothing is lost.
+
+**One limit of the first release.** Aroh runs the old and the new gateway beside each other for about one minute. The old one does not read the claim. An IMAP draft can go twice when the member presses Send in both, in that minute. Gmail and Outlook refuse the second one.
+
+**Slice 5 accepts when.** The tests are in `test_email_draft_send_no_session_r8.py` and `test_email_draft_claim.py`.
+
+1. R8: each provider step of a Gmail, an Outlook and an IMAP send sees zero connections out of the pool. Two companion tests prove that the fence can fail.
+2. R8: two sends at one time, and six, send one mail.
+3. R8: each row of the crash rule gives its answer, for Gmail, Outlook and IMAP.
+4. R8: a cancel and each fault leave the claim that the rule names.
+5. R8: a database that fails after the send gives "sent", and the claim then guards the draft.
+6. R8: each refusal keeps its status and its text, and it leaves no claim. Two organizations with one draft id do not meet.
+7. Structure: no session block of the route holds a provider call, and no caller calls the route inside a session.
+
+**Verify with** (slice 5, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_draft_send_no_session_r8.py \
+  tests/unit/test_email_draft_claim.py tests/unit/test_email_draft_save_no_session_r8.py \
+  tests/unit/test_late_card_send.py tests/unit/test_late_card_send_r8.py \
+  tests/unit/test_sent_anyway_r8.py tests/unit/test_email_send_later.py
 ```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
@@ -12255,7 +12350,7 @@ found a P0 or a P1. This round closes the four items below.
   send and a forward have 112 seconds from the request, and the provider gets only the time that is left (`send_by`). A signed
   draft has 60 seconds for its write. After that, the member reads that the mail was not sent.
 - **A slow save.** `PUT drafts` ends after 100 seconds. It holds no database connection
-  during that time (EM-T4a-4 slice 4b). A draft send still holds one, and task 7266 owns that.
+  during that time (EM-T4a-4 slice 4b). A draft send holds none since slice 5 (task 7266).
 - **The load.** `mail_work` builds and reads two mails with files at once in the process.
 - **A pasted file.** `MAX_REFERENCED_BYTES` has the same 18,000,000 bytes, and one test compares
   both. The gateway counts picked and pasted files of one request together. Workspace files stay out.
@@ -12271,6 +12366,36 @@ found a P0 or a P1. This round closes the four items below.
   replaces the whole draft, so the gateway still reads the files from Google and sends them back.
 - **Fences:** `tests/unit/test_email_18mb_mail.py`, `draftAutosave.test.ts` (`email-pick-limit` and
   `email-autosave-no-files`) and `postTimeout.test.ts`.
+
+**As built, task 7413: each composer keeps a record of the files of a draft.**
+It extends the record of task 4965. `draftAutosave.ts` holds each rule, and the three composers call it.
+
+- **The record.** Each composer calls `filesTried` before it awaits the save of a send. It calls
+  `filesSaved` after a good answer, and `filesAfterFailure` after a failure.
+- **The life of a record.** `draftAutosave.ts` keeps one entry for each draft in the memory of the
+  page. The key is the mailbox and the draft. An entry holds file keys only, with no file content and
+  no mail text. Each composer calls `withUnsure` before the save of a send.
+- **The end of an entry.** A good save, a delete of the draft, or a send ends it. `onAccountLeave` ends
+  all entries when the page leaves its account.
+- **The send.** `filesForSave` gives the plan. ComposePanel and EmailDetail can write a new draft, and
+  they delete the old one after the send. The DraftCard keeps its one draft.
+- **The stop that asks for the file again** (`DRAFT_HOLDS_REMOVED_FILE`). It comes when the plan is
+  `refuse`, or when the DraftCard has a plan that is not `no`. `api.sendDraft` asks the record too.
+- **The stop before a replace** (`DRAFT_MAY_HOLD_FILES`). A Send stops once for each continued draft
+  that gives way, and the next Send goes (`replaceNeedsWord`). A press in the 1.5 seconds after a stop
+  stops again (`STOP_READ_MS`). The check runs at the press, and again after the send waited for a
+  running save. When the composer is not on screen after that wait, the page shows the words.
+- **A change of From.** A continued draft stays until the mail went out, or until a Discard
+  (`takeStale`). When the member closes the composer first, each mailbox keeps its draft.
+- **The line about stored files.** The DraftCard, the inline reply and the full composer show it above
+  Send, with the names that the page holds (`DraftFilesNote`, `storedFilesToTell`). It is no stop. An
+  IMAP mailbox shows no line.
+- **A refusal that wrote nothing.** After a 422, and after a 413 of Gmail, the record of before comes
+  back (`nothingLanded`).
+- **The pop-out.** The full composer gets the files of the reply and their record. When the plan is
+  `refuse`, the reply stays open and says why.
+- **Further cases:** task 7464.
+- **Fences:** `draftFilesOnce.test.ts`.
 
 **As built, EM-G3c-2 (2026-10-05, branch `email-g3c2-composer`).** The build follows items 10 to
 14. It changes the UI only: no gateway file, no migration, no flag and no SQL text. The build found
@@ -15310,7 +15435,8 @@ images go too, or come back as plain files.
   failed read at the send.
 - **D-G3a-f7-6a (B1, orchestrator, 2026-10-12). The read runs inside the session that the route
   holds.** Since EM-T4a-4 slice 4b (2026-12-29), this binds the signed send only. A draft save
-  reads the HTML with no session open. The read runs INSIDE the `_tenant_session` block of `upsert_draft` (`drafting.py:2377`,
+  reads the HTML with no session open. Since slice 5, the signed send reads it with none open
+  too, so this decision binds no route now. The record of before: the read runs INSIDE the `_tenant_session` block of `upsert_draft` (`drafting.py:2377`,
   block at `:2389`) and of `send_draft_endpoint` (`:2568`, block at `:2577`). `update_draft` runs
   there today too. *Reason:* EM-T4 owns the I/O inside these blocks, and to restructure the two
   routes is a non-goal. The earlier promise "no session across that read (§14.4.2)" is withdrawn.
@@ -24159,7 +24285,9 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    `sent`, before it takes the answer. `POST /email/drafts/send` takes
    `pg_try_advisory_xact_lock` on the draft id before it reads the row. A second send of
    the same draft gets 409 and calls no provider. The lock is of the transaction, because
-   `_commit_draft_move` writes the row from a second session. The tool `send_draft`
+   `_commit_draft_move` writes the row from a second session. Since EM-T4a-4 slice 5 the
+   lock covers the checks only, and the stored claim of `draft_claim.py` guards the
+   provider call ("Slice 5, as built"). The tool `send_draft`
    reads that 409 as "This draft is being sent now. Nothing else was sent.", and never
    as a draft that changed (review P2-c).
 9. **The words.** A 200 carries `card: {action, at}`. Each refusal is a 409 with

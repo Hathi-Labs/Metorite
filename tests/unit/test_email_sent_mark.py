@@ -29,7 +29,7 @@ from gateway.routes.email.transport import sent_mark
 from gateway.routes.email.transport.send import SendEmailRequest
 
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_sender, put_session
 
 TO = ["Kim@Contoso.test"]
 CC = ["lee@contoso.test"]
@@ -256,7 +256,7 @@ async def _draft_send(monkeypatch, redis: F.FakeRedis | None) -> list[dict[str, 
 
     monkeypatch.setattr(d, "_tenant_session", session)
     monkeypatch.setattr(d, "_assert_account_owner", nothing)
-    monkeypatch.setattr(d, "provider_session", provider_session)
+    put_session(monkeypatch, provider_session)
     monkeypatch.setattr(d, "signature_forms", forms)
     monkeypatch.setattr(d, "draft_form", lambda *_a, **_k: "")
     await d.send_draft_endpoint(
@@ -286,7 +286,7 @@ async def test_with_the_flag_off_the_draft_send_touches_no_mark(flag, monkeypatc
 @pytest.mark.parametrize("fn,first_slow_step", [
     (fwd.forward_email, "signature_forms("),
     (snd.send_plain_as_owner, "_tenant_session("),
-    (snd.send_plain_to_many_as_owner, "provider_session("),
+    (snd.send_plain_to_many_as_owner, "signed_in_provider("),
     (snd.send_email, "_bodies_of("),
     (d.send_draft_endpoint, "check_draft_files("),
 ], ids=["forward", "plain_one", "plain_many", "send", "draft"])

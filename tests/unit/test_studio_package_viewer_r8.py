@@ -1678,6 +1678,12 @@ def test_r8_can_says_which_lines_take_a_new_line_and_which_keys_they_close(lworl
                 assert can[child]["closed"] == door["refused"][child], (role, child)
     assert got["clerk"][0]["job"]["no_new"] == ["parts"]
     assert got["clerk"][0]["part"]["closed"] == ["code", "price"]
+    # SHARE-1c-3b: ``inside`` says what a save of the job writes of each line.
+    both, old = ({"object": "job", "verbs": v} for v in (["create", "update"], ["update"]))
+    assert {(r, c): got[r][0][c].get("inside") for r in got for c in ("part", "kid", "job")} == {
+        ("clerk", "part"): old, ("clerk", "kid"): both, ("clerk", "job"): None,
+        ("chief", "part"): both, ("chief", "kid"): both, ("chief", "job"): None,
+        ("mate", "part"): None, ("mate", "kid"): both, ("mate", "job"): None}
     assert got["chief"][1] == {"no_new": [], "refused": {"part": [], "kid": []}}
 
 

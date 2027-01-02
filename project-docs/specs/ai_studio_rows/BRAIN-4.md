@@ -62,7 +62,7 @@ An owner can name a member on an org or group install (`run_as`). A run of the a
 
 - Share, unshare, uninstall and the sidebar pin. Rows [SHARE-3a](SHARE-3a.md) and [SHARE-3b](SHARE-3b.md) hold them.
 - The choice of the run-as member, and a consent for each version.
-- The code right. Task 5031 holds answer (b), but [J7](J7.md) says that no chat tool writes it. Amend J7 first.
+- The code right. [J7](J7.md), section J7-CHAT, holds it (task 5031).
 - The CSV import. Its route takes only a direct click of a person, so it needs its own design.
 - The step label of the tool in the chat, and the refresh of an open Studio page after a restore. Both are frontend files.
 

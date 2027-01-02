@@ -124,6 +124,47 @@ UPDATE whatsapp_member_links
 RETURNING id::text AS id
 """
 
+_STILL_MEMBER_SQL = """
+SELECT 1 FROM app_user
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(email) = lower(:email)
+   AND status = 'active'
+"""
+
+NOT_A_MEMBER_DETAIL = "Only an active member can link a phone."
+
+#: Every link and every open code of one member, in the bound org only (task 7415).
+#: A code that links the phone at the same moment is revoked too: the lock waits
+#: for that row and reads it again. The open code comes first, because a redemption
+#: locks the code and then the active link. So the two never wait for each other.
+_LOCK_MEMBER_LINKS_SQL = """
+SELECT id FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = lower(:email)
+   AND status IN ('pending', 'active')
+ ORDER BY (status = 'pending') DESC, id
+   FOR UPDATE
+"""
+
+_HAS_LINK_SQL = """
+SELECT 1 FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = lower(:email)
+   AND status IN ('pending', 'active')
+ LIMIT 1
+"""
+
+#: It writes no stop, because the member said no to nothing. A revoked link gives
+#: no nudge, and a new link starts with no yes.
+_UNLINK_MEMBER_SQL = """
+UPDATE whatsapp_member_links
+   SET status = 'revoked', revoked_at = now(), is_current = false
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(member_email) = lower(:email)
+   AND status IN ('pending', 'active')
+RETURNING id::text AS id
+"""
+
 _INSERT_PENDING_SQL = f"""
 INSERT INTO whatsapp_member_links
        (organization_id, member_email, status, code_hash, code_expires_at)
@@ -140,7 +181,7 @@ SELECT l.id::text              AS id,
        l.organization_id::text AS organization_id,
        o.display_name          AS organization_name,
        l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id,
-       {consent.yes_sql("l")} AS nudges
+       {consent.binding_yes_sql("l")} AS nudges
   FROM whatsapp_member_links l
   JOIN organization o ON o.id = l.organization_id
  WHERE l.organization_id = CAST(:org AS uuid)
@@ -149,6 +190,25 @@ SELECT l.id::text              AS id,
         OR (l.status = 'pending' AND l.code_expires_at > now()))
  ORDER BY l.created_at DESC
 """
+
+
+async def has_link(db: Any, org_id: str, email: str) -> bool:
+    """True when the address holds a link or an open code in this org. An invite
+    asks this first. So an invite of a new person takes no lock."""
+    return (await db.execute(text(_HAS_LINK_SQL), {
+        "org": org_id, "email": (email or "").strip().lower()})).first() is not None
+
+
+async def unlink_member(db: Any, org_id: str, email: str) -> int:
+    """Unlink each phone of a member who leaves, in the caller's transaction.
+
+    The caller is ``members.unlink_whatsapp``, the one helper of each door that
+    removes a member. A link of the same phone in another org stays."""
+    addr = (email or "").strip().lower()
+    await db.execute(text(_LOCK_SQL), {"org": org_id, "email": addr})
+    await db.execute(text(_LOCK_MEMBER_LINKS_SQL), {"org": org_id, "email": addr})
+    gone = (await db.execute(text(_UNLINK_MEMBER_SQL), {"org": org_id, "email": addr})).all()
+    return len(gone)
 
 
 def new_code() -> str:
@@ -280,7 +340,8 @@ async def get_whatsapp_link(
     number = await number_of(org)
     async with tenant_session() as db:
         rows = (
-            await db.execute(text(_MY_LINKS_SQL), {"org": org, "email": email})
+            await db.execute(text(_MY_LINKS_SQL), {
+                "org": org, "email": email, "team": team_number_allowed(org)})
         ).mappings().all()
     return LinkState(
         enabled=number is not None,
@@ -305,6 +366,10 @@ async def issue_whatsapp_link_code(
     code = new_code()
     async with tenant_session() as db:
         await db.execute(text(_LOCK_SQL), {"org": org, "email": email})
+        # Under the lock, so a removal or a purge that came first is seen here.
+        if (await db.execute(
+                text(_STILL_MEMBER_SQL), {"org": org, "email": email})).first() is None:
+            raise HTTPException(status_code=403, detail=NOT_A_MEMBER_DETAIL)
         issued = (await db.execute(
             text(_ISSUED_LAST_HOUR_SQL), {"org": org, "email": email},
         )).scalar_one()
@@ -381,13 +446,18 @@ async def remove_whatsapp_link(
 
     A link of another member and a link of another org both answer 404, with the
     same words as an id that does not exist."""
+    from gateway.team_channels import people
+
     email = _member(user)
     org = _open_org()
     async with tenant_session() as db:
+        # The link is also the proof of who a person in a group is (task 7530).
+        await people.before_unlink(db, email)
         await db.execute(text(_LOCK_SQL), {"org": org, "email": email})
         gone = (await db.execute(text(_REMOVE_SQL), {
             "id": str(link_id), "org": org, "email": email})).first()
-    if gone is None:
-        raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
+        if gone is None:
+            # Inside the session, so a 404 also keeps each match as it was.
+            raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
     _log.info("whatsapp_channel.link_removed", organization_id=org, link_id=gone[0])
     _audit(email=email, org=org, link_id=gone[0], action="removed", payload={"via": "app"})

@@ -181,10 +181,14 @@ and of each member (table ``crm_business_rules``), and the hold and the
 confirm of a rule from the chat. An org outside ``CRM_ANSWER_FIRST_ORGS``
 gets 404 ``rules_off``.
 
-``products.py`` is WS-OPS OPM-1b — ``GET`` and ``POST /crm/products``, the
+``products.py`` is WS-OPS OPM-1b — ``GET`` and ``POST /crm/products``, and the
+``PATCH`` of the GST rate and the HSN code of one (``CRM_QUOTES_ORGS``), the
 catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
+
+``product_pictures.py`` is OI-6b-5a (task 7496) — ``PUT``, ``GET`` and ``DELETE
+/crm/products/{id}/picture``, one small picture of a product (``CRM_QUOTES_ORGS``).
 
 ``prices.py`` is CRX rung 10f-1 (task 6199) — ``/crm/prices``, the price of a
 catalog product in a currency from a day, and the import of a price list. A
@@ -375,6 +379,7 @@ from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
 from gateway.routes.crm import places as _places  # noqa: F401
 from gateway.routes.crm import prices as _prices  # noqa: F401
+from gateway.routes.crm import product_pictures as _product_pictures  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401

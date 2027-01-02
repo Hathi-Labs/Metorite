@@ -15,6 +15,9 @@
  * 2026-12-10: the file was written again from the components of origin/main at 851161116d (no change
  * of MessageBubble or its imports since e917218197). The only change is the time under a finished
  * turn, which is now a mark: CI runs in UTC, and the first copy held "05:30 am" (IST).
+ *
+ * 2027-01-01 (task 6982): the file was written again. Only the words of a failed step changed: "failed"
+ * is now "didn't work", the header says "1 step didn't work", and a screen reader hears it once.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createElement, type ReactElement } from "react";

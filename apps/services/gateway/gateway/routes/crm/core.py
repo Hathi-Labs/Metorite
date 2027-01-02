@@ -2873,11 +2873,18 @@ async def load_row(
     Undo of a change, CRM-M1). ``share=True`` reads it ``FOR SHARE``: the row stays
     until the commit, and other readers go on (a quote of a deal, CRX 10g-1). An id that is not a UUID names no row, so it
     is None and the caller answers 404, not a 500 from the cast (task 2313:
-    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id)."""
+    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id).
+
+    ⚠️ ``lock=True`` holds the settings row of the CRM first (tasks 7491 and 7554), as the
+    start over does. The write that follows asks for that row in :func:`assert_writable`, and
+    without it each can hold what the other wants (40P01). An organization with no settings
+    row has no such lock. Fence: ``test_crm_reset_locks_r8.py``."""
     try:
         UUID(str(record_id))
     except ValueError:
         return None
+    if lock:
+        await is_mirror_mode(db, current_tenant(), lock=True)
     return (await db.execute(
         text(
             f"SELECT * FROM {table} WHERE id = CAST(:id AS uuid)"
@@ -3083,7 +3090,8 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 #: table. The catalog product is a Studio record of the system package
 #: ``crm``. In Mirror mode Zoho owns the products: the sync mirrors its
 #: ``Products`` module into ``crm_module_records``. So a new product is made in
-#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
+#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``. The PATCH of its
+#: tax fields (CRX 10f-3) passes ``creating=True`` too, so it gets the same 409.
 CATALOG_PRODUCT = "studio:crm.product"
 #: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
 #: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
@@ -3186,9 +3194,15 @@ def _conflict(code: str, message: str, **extra: Any) -> HTTPException:
     )
 
 
-async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
-    """409 ``code`` when the organization is in Mirror mode. For whole routes."""
-    if await is_mirror_mode(db, current_tenant()):
+async def refuse_in_mirror_mode(
+    db: Any, code: str, message: str, *, lock: bool = False,
+) -> None:
+    """409 ``code`` when the organization is in Mirror mode. For whole routes.
+
+    ⚠️ ``lock=True`` is for a route that locks a CRM row and then writes another one (task
+    7491). It holds the settings row first, as the start over does. Without it, each can hold
+    what the other wants (40P01). Fence: ``test_crm_reset_locks_r8.py``."""
+    if await is_mirror_mode(db, current_tenant(), lock=lock):
         raise _conflict(code, message)
 
 
@@ -3262,7 +3276,8 @@ async def assert_writable(
     * a write to a row with ``ext_source`` set: 409 ``mirrored_record``;
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
     * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
-      ``mirror_mode_create``. Only a create of it is guarded;
+      ``mirror_mode_create``. A change of it or of its price passes ``creating=True``
+      too, so it gets the same answer;
     * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
       CRX-1a): 409 ``mirror_mode_module``;
     * a write to a quote (:data:`CRM_QUOTES`, CRX 10g-1): 409 ``mirror_mode_quote``;
@@ -4274,6 +4289,9 @@ RESET_KEEPS: tuple[str, ...] = (
     "crm_form_pictures",
     # CRM-FORMS WF-3c (task 6092): the old versions of those forms.
     "crm_form_versions",
+    # OI-6b-3 (task 7495): the numbers of the quotes. ⚠️ The highest one is the counter, and
+    # a customer holds the old pages. So no number of a quote ever comes twice.
+    "crm_quote_numbers",
 )
 
 

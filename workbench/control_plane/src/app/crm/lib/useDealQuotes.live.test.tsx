@@ -34,7 +34,7 @@ vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
 const QUOTE: Quote = {
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09",
+  id: "q1", deal_id: "d1", number: null, version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09",
   issued_at: null, replaced_by: null, state: "empty",
   subtotal: null, item_count: 0, updated_by: "asha@example.com", updated_at: "T1", bill_to: NONE, ship_to: NONE,
   lines: [{ id: "n", kind: "note", text: "Installation is included." }],

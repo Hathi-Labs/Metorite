@@ -1602,7 +1602,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | (k) The text of the program at the attach (LNK-3c build) | Built (LNK-OPEN-k, task 5800, 2026-12-09). The owner accepted the design on task 5797 (answer 5211849a, 2026-12-09) | Rule d marks the session after a tool call and after the index of the list loader. At the attach, the run also reads the program's `instructions` and its tool descriptions. The brief and the schemas carry them to the model with no mark. Decide if the attach of a `link` row marks the session too. A server with few tools shows its tools directly (`_maf_mcp._choose_disclosure`), so this text reaches the model before the first link call. Then MCP-NC1 could run a write of another server with no card. The run mark of SBX-20c does not close this, because the MCP gate reads only the session mark. Built: the attach of a `link` row marks the chat session before its text reaches the model (`_maf_mcp._mark_link_attach`). A row with no durable mark does not attach, and a URL row takes no mark. Fence: `test_connector_link_injection.py` |
 | (l) The Studio live read of a `link` row (LNK-3c build) | The board | `mcp_tools.call_read_tool` serves a preview of a page, not a chat, so rule d does not bind it. If a model ever reads that answer, it needs the frame and a mark. The owner or the board checks this row before `LINK_CONNECTOR_ORGS` serves rung 2. **Built (LNK-OPEN-l, task 5801, 2026-12-09).** The answer goes to the HTTP reply of the door only, and `shape_result` cleans it. No model reads it, so it needs no frame and no mark. `tests/unit/test_studio_live_read_no_model.py` fails when a model path names `call_read_tool`, or when its set of callers changes. The owner accepted this on task 5797 (answer 5211849a, 2026-12-09) |
 | (m) The email effects of the link mark (LNK-3c review) | **Built (LNK-OPEN-m, task 5802, 2026-12-09).** The owner accepted the design on task 5797 (answer 5211849a, 2026-12-09) | Rule d uses the one `egress-mark` key, so for the life of the mark (`egress.MARK_TTL_S`, 400 days) the chat also takes each effect of the email mark. `save_memory` answers `MAIL_STORE_WRITE_REFUSED` ("This chat holds text from email"). A delegated run is held with `EGRESS_HELD_MAIL_ANSWER`. `EGRESS_CALL_TOO_LONG_TEXT` names the email assistant. `run_holds_mail` skips the memory extraction, Graphiti and the trace body, and the past-chat search drops the chat. The direction is safe, but the reason that the model gives the member is false. Pointers: `acb_skills/egress.py` (`run_holds_mail`, `MAIL_STORE_WRITE_REFUSED`, `EGRESS_CALL_TOO_LONG_TEXT`, `EGRESS_HELD_MAIL_ANSWER`), `orchestrator/_tool_injection.py` (`_run_holds_mail_here`), `orchestrator/executor.py`, `gateway/main.py`, `routes/agent.py`, `gateway/chat_fold.py` (`_run_holds_mail`) and `gateway/chat_search.py` (`marked_sessions`). LNK-OPEN-m keeps the one key and each effect. The Redis value of the key now holds the source of the mark, `email` or `program`, and a program mark writes only where no mark is, so email wins. An old value `"1"` reads as email. The three texts and the held answer now name a connected program for a program mark. Follow-up LNK-OPEN-m2 (task 5809) gives a program form to the held-run note, the held pack texts, `held_param_refusal` and two WhatsApp texts. It also gives one to the web card detail, the Copilot withheld reason and `cut_refusal`. Fence: `test_connector_link_injection.py` |
-| (n) The wait of each chat turn for the program (task 7228) | Built dark, behind `MCP_LINK_LAZY_ORGS` (default empty) | The attach sends four messages, and each one waits for the one before it. With the flag on, a `link` row attaches from the answers of an earlier live connect of the same org, and sends nothing. The first call of one of its tools connects, reads the live list, and then goes to the gate. A tool with another schema or other hints does not run. The first turn after a restart, and after 12 hours, attaches live. After a changed tool, each turn attaches live for 1 hour. Fence: `test_mcp_link_lazy.py` |
+| (n) The wait of each chat turn for the program (task 7228) | Built dark, behind `MCP_LINK_LAZY_ORGS` (default empty) | The attach sends four messages, and each one waits for the one before it. With the flag on, a `link` row attaches from the answers of an earlier live connect of the same org, and sends nothing. The first call of one of its tools connects, reads the live list, and then goes to the gate. A tool with another schema or other hints does not run. The first turn after a restart, and after 12 hours, attaches live. After a changed tool, each turn attaches live for 1 hour. A Stop during that first connect ends it, sends no call and closes what it opened (task 7539). Fence: `test_mcp_link_lazy.py` |
 
 #### 3.8.13 The program on the customer's machine (owner, 2026-11-18)
 
@@ -1874,7 +1874,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 | Tool | Inputs | Reads | Filter | Rows | Output of each row |
 |---|---|---|---|---|---|
 | `bc_companies` | none | API `companies` | The allow-list | All allowed | `name`, `display_name`, and `open: true`. The answer also has `mode`, `bc_version` and `program_version` |
-| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | `contains(displayName,'<q>') or startswith(number,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
+| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | With `query`, two reads: `startswith(number,'<q>')`, then `contains(displayName,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
 | `bc_vendors` | `company`, `query`, `limit` | API `vendors` | As `bc_customers` | `limit` | `number`, `name`, `balance`, `currency`, `blocked` |
 | `bc_items` | `company`, `query`, `limit` | API `items` | As `bc_customers` | `limit` | `number`, `name`, `inventory`, `unit_price`, `unit_cost`, `base_unit` |
 | `bc_gl_entries` | `company`, `from_date` and `to_date`, or `document_no`. Optional: `accounts` (a list, 20 at most), `after` | API `generalLedgerEntries` | `postingDate` in the range, `documentNumber eq '<d>'`, and `accountNumber eq '<a>'` joined by `or` | 200 | `entry`, `date`, `document_type`, `document_no`, `account`, `description`, `debit`, `credit` |
@@ -1931,9 +1931,12 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
 
+**The query of a list tool (task 7240).** BC refuses an `or` over two fields, so `bc_customers`, `bc_vendors` and `bc_items` read two times. The rows of the number come first. A row that both reads find comes one time. `limit` holds for the sum, and `more` is true when a read or the sum is cut. A text of more than 20 characters is longer than a number, so it reads the names only. That a real BC accepts both filters is to confirm with the recorder, which sends a query to each tool. Fence: `test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields`. The fake server of the tests refuses such an `or` too.
+
 **A wrong or blank input (BC-FIX R1).** Both could turn a read of one customer into a read of all, so both are refused.
 
 - Each schema says `additionalProperties: false`. Metorite then refuses an input name that the schema does not have, and the program refuses it too. Without that line, both drop the name in silence.
+- The Tally tools have the same line since task 7279. Only `status` and `bc_companies` have no input, so a wrong name there is dropped and can lose no filter. Fence: `test_a_wrong_input_name_is_refused_before_any_read`.
 - A text input with nothing in it is refused. A blank `company` and an empty `query` count as not given.
 - An empty list in `accounts` is refused too.
 - Metorite refuses the call before the program sees it. The model then gets a short error with no input name, and it must read the schema again. Only a direct call gets the list of right names.
@@ -2041,7 +2044,7 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 | BC-FIX R1 | 7227 | HIGH | One document by its number, `bc_totals`, `bc_document_lines`, the cursor, the cut reason and the list of accounts | `tally_bridge/bc/`, `tools/base.py`, `recorder/`, the fake, this file | A day with 500 orders gives the exact sum with `complete: true`. A number gives one row. A cut list with `after` gives each row once. Each request is a GET | `test_bc_finance.py`, `test_bc_tools.py`, `test_bc_fixtures.py` | `bc_enabled` |
 | BC-OP-BJ4 | 5907 | LOW | Bjain's OData port is 1095. The default stays 7048 | `tests/unit/test_bc_settings.py`, `tests/unit/test_bc_setup.py`, `tests/unit/test_bc_reader.py`, this file | The settings, the setup save and the reader work on port 1095. The note hides for 1095 | The `test_bjain_port_1095_*` cases | None |
 
-**The go-live walk (task 7229).** A connector goes live for a customer only after a walk on production passes. A person asks 5 real questions in chat. The customer or a named person checks each figure in the books program. Each figure must be equal, or the chat must say that its figure is a part, and why. The checklist is on task 5610. **Advisory.** `evals/bc_finance` (its README) asks 17 such questions against invented books before the walk.
+**The go-live walk (task 7229).** A connector goes live for a customer only after a walk on production passes. A person asks 5 real questions in chat. The customer or a named person checks each figure in the books program. Each figure must be equal, or the chat must say that its figure is a part, and why. The checklist is on task 5610. **Advisory.** `evals/bc_finance` (its README) asks 20 such questions against invented books before the walk.
 
 **The daily count of answers (task 7239).** The box counts each call of a local connector by one word: whole, cut, a failure kind, or other. It is off unless `CONNECTOR_HEALTH_ORGS` names the org. It keeps no text. A day with no count reads "not measured", never zero. `not_connected` counts each agent run that left a connector out, and it also needs `CONNECTED_SYSTEMS_ORGS`. A connector that attached from memory (`MCP_LINK_LAZY_ORGS`) counts there when its late connect fails, once for each run. That count does not need `CONNECTED_SYSTEMS_ORGS` (task 7327, `test_connector_health_lazy.py`). The sender and the console block come after the usage work of task 7054. Fence: `tests/unit/test_connector_health.py`.
 
@@ -2680,8 +2683,22 @@ readers.
 
 Each URL comes from the vendor's own current page. An entry that no vendor page
 backs does not ship. A vendor that accepts only its own listed clients does not
-ship either, because the connect would always fail. A URL that is made per
-customer does not ship in v1.
+ship either, because the connect would always fail.
+
+**An address of each customer (task 7128).** The server of Odoo is at the address of the
+customer's own Odoo plus `/mcp`. Such an entry has the field `own_address`:
+`{label, placeholder, path, needs}`. Its variant has an empty `url`. The panel asks for the
+address, takes its https host with no port and adds `path`. `needs` names the minimum version, and the
+panel shows it again when no MCP server answers. An entry with a key inside its URL still
+does not ship.
+
+**What AI discovery offers (task 7128).** `POST /integrations/discover` returns no key that
+`POST /integrations/custom` refuses. Both use `env_guard`. The labels of the other keys go in
+`not_saved`, and the window names them. The prompt asks for the address too, because the
+window can name only what the model lists. A service with no other key goes to `left_out`.
+When no service is left, the answer is a 422 that names the MCP way. The window also shows `chat_use`, because no chat path reads a saved
+custom API. Fences: `test_integrations_discover_routed.py`, `test_connector_list.py`,
+`catalog.test.ts` and `catalogViews.test.tsx`.
 
 **GitHub.** The GitHub MCP address is on `githubcopilot.com`. The AI vendor
 fence (D90, `test_no_direct_ai_vendor_calls_web.py`) refuses that host in a web

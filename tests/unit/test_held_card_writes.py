@@ -156,6 +156,8 @@ OFF_CRM = frozenset({
     "crm_add_price", "crm_change_price",
     # CRX 10g-4 (task 7297): no owner decision keeps the make of a quote.
     "crm_make_quote",
+    # CRX 10g-7 (task 7538): no owner decision keeps the GST rate of a product.
+    "crm_set_product_tax",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

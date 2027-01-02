@@ -52,6 +52,9 @@ class _Result:
     def all(self) -> list[dict[str, Any]]:
         return self._rows
 
+    def first(self) -> dict[str, Any] | None:
+        return self._rows[0] if self._rows else None
+
     def one(self) -> dict[str, Any]:
         assert len(self._rows) == 1
         return self._rows[0]
@@ -86,6 +89,8 @@ class _FakeDb:
             }])
         if sql.lstrip().startswith("SELECT count(*) FROM whatsapp_member_links"):
             return _Result([], scalar=self.issued)
+        if sql.lstrip().startswith("SELECT 1 FROM app_user"):
+            return _Result([{"one": 1}])
         if "FROM whatsapp_member_links l" in sql:
             return _Result(self.links)
         if sql.lstrip().startswith("UPDATE whatsapp_member_links"):
@@ -189,10 +194,11 @@ def test_the_post_revokes_the_earlier_pending_code_first(channel: _FakeDb) -> No
     _client().post("/me/whatsapp-link/code")
 
     kinds = [sql.lstrip().split()[0] for sql, _ in channel.calls]
-    # The lock, the WAC-2 count of codes in the last hour, the revoke, the insert.
-    assert kinds == ["SELECT", "SELECT", "UPDATE", "INSERT"], kinds
-    lock, count, revoke, _ = channel.calls
+    # The lock, the check of the member (task 7246), the WAC-2 count of codes in the last hour, the revoke, the insert.
+    assert kinds == ["SELECT", "SELECT", "SELECT", "UPDATE", "INSERT"], kinds
+    lock, member, count, revoke, _ = channel.calls
     assert "pg_advisory_xact_lock" in lock[0]
+    assert "FROM app_user" in member[0] and "status = 'active'" in member[0]
     assert "count(*)" in count[0] and "interval '1 hour'" in count[0]
     assert "status = 'pending'" in revoke[0] and "'revoked'" in revoke[0]
     assert revoke[1] == {"org": ORG_A, "email": "alice@fracktal.in"}
@@ -225,7 +231,7 @@ def test_the_eleventh_code_in_an_hour_answers_429_and_writes_nothing(
     assert res.status_code == 429
     assert res.json()["detail"] == link.TOO_MANY_DETAIL
     kinds = [sql.lstrip().split()[0] for sql, _ in channel.calls]
-    assert kinds == ["SELECT", "SELECT"], "the route wrote after the limit"
+    assert kinds == ["SELECT"] * 3, "the route wrote after the limit"
     assert channel.audits == []
 
 
@@ -341,7 +347,7 @@ def test_the_get_reads_only_the_session_member_in_the_bound_org(
         "nudges": True,
     }]
     (sql, params), = channel.calls
-    assert params == {"org": ORG_A, "email": "alice@fracktal.in"}
+    assert params == {"org": ORG_A, "email": "alice@fracktal.in", "team": False}
     assert "l.member_email = :email" in sql
 
 

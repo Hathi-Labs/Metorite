@@ -138,7 +138,7 @@ def test_a_limit_is_not_an_outage() -> None:
 
 
 def test_moved_work_keeps_the_machine_down_until_the_last_agent_moved() -> None:
-    """"Move its work" ends one run at a time. The count goes down, and the
+    """A release on the card ends one run at a time. The count goes down, and the
     machine stays down while one agent is still open on it."""
     moved = run("a", status="abandoned", ended_at=T0 + 45 * MIN)
     one_left = m.decide(facts(moved, run("b")), T0 + 50 * MIN)

@@ -75,6 +75,9 @@ Each command accepts `--json`.
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
+| `foreman status` | Shows in one look what runs here, the link to Metorite and what needs a person. It is for a server with no screen. |
+| `foreman pause` or `foreman resume` | Starts no new agent here, or takes new agents again. Agents that run go on. It is the switch of `foreman watch --off` and `--on`. |
+| `foreman log [--tail N]` | Shows the last lines of the watcher, oldest first. The default is 40 lines. |
 | `foreman uninstall` | Removes the service, the desktop entries, both tokens and the program. Only a person can do this. |
 | `foreman service install`, `uninstall` or `status` | Starts `foreman watch` when you sign in, removes that start, or shows it. Only a person can install it. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |

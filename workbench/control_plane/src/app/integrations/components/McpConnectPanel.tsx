@@ -33,6 +33,8 @@ import {
   SIGNIN_OFF,
   cardForm,
   freeVariant,
+  ownAddressLine,
+  ownServerUrl,
   removeCopy,
   serverName,
   testOutcome,
@@ -60,6 +62,7 @@ export function McpConnectForm({
   variantId,
   name,
   token,
+  address = "",
   alwaysConfirm,
   busy,
   off,
@@ -70,6 +73,7 @@ export function McpConnectForm({
   onVariant,
   onName,
   onToken,
+  onAddress,
   onAlwaysConfirm,
   onAgree,
   onCancel,
@@ -79,6 +83,8 @@ export function McpConnectForm({
   variantId: string;
   name: string;
   token: string;
+  /** The address of the member's own service, for an entry with `own_address`. */
+  address?: string;
   alwaysConfirm: boolean;
   busy: boolean;
   /** The sign-in of this provider is off for the org. */
@@ -91,6 +97,7 @@ export function McpConnectForm({
   onVariant: (id: string) => void;
   onName: (next: string) => void;
   onToken: (next: string) => void;
+  onAddress?: (next: string) => void;
   onAlwaysConfirm: (next: boolean) => void;
   onAgree: (name: string | null) => void;
   onCancel: () => void;
@@ -100,11 +107,13 @@ export function McpConnectForm({
   const variant = entry.variants.find((v) => v.id === variantId) ?? entry.variants[0];
   const replaces = replacedServer(name, existingNames ?? []);
   const header = entry.header;
+  const own = entry.own_address;
   const blocked =
     off ||
     checking ||
     !name.trim() ||
     (entry.signin === "key" && !token.trim()) ||
+    (own !== undefined && ownServerUrl(entry, address) === null) ||
     addServerBlocked({
       headerName: header?.name ?? "",
       headerValue: token,
@@ -123,6 +132,7 @@ export function McpConnectForm({
       }}
     >
       <p className="break-words text-xs text-muted-foreground">{SIGNIN_LINE[entry.signin]}</p>
+      {own ? <p className="break-words text-xs text-foreground">{own.needs}</p> : null}
       {entry.note ? <p className="break-words text-xs text-foreground">{entry.note}</p> : null}
       {entry.variants.length > 1 ? (
         <div className="flex flex-col gap-1">
@@ -141,13 +151,27 @@ export function McpConnectForm({
       <Field label="Name" hint="The assistant sees this name. Use small letters, digits and hyphens.">
         <Input value={name} onChange={(e) => onName(e.target.value)} disabled={busy} spellCheck={false} />
       </Field>
-      <div className="flex flex-col gap-1" data-address="">
-        <span className="text-xs text-muted-foreground">Address</span>
-        <span className="break-all rounded-lg bg-secondary px-3 py-2 text-xs text-foreground">{variant.url}</span>
-        <span className="text-[11px] text-muted-foreground">
-          The vendor page names this address. Checked on {entry.checked}.
-        </span>
-      </div>
+      {own ? (
+        <Field label={own.label} hint={ownAddressLine(entry, address)}>
+          <Input
+            type="url"
+            inputMode="url"
+            value={address}
+            placeholder={own.placeholder}
+            onChange={(e) => onAddress?.(e.target.value)}
+            disabled={busy}
+            spellCheck={false}
+          />
+        </Field>
+      ) : (
+        <div className="flex flex-col gap-1" data-address="">
+          <span className="text-xs text-muted-foreground">Address</span>
+          <span className="break-all rounded-lg bg-secondary px-3 py-2 text-xs text-foreground">{variant.url}</span>
+          <span className="text-[11px] text-muted-foreground">
+            The vendor page names this address. Checked on {entry.checked}.
+          </span>
+        </div>
+      )}
       {header ? (
         <div className="flex flex-col gap-1">
           <label htmlFor={`${base}-token`} className="text-xs text-muted-foreground">
@@ -217,6 +241,7 @@ export function McpConnectResult({
   busy,
   onDone,
   onBack,
+  backLabel = "Change the token",
   onRetest = null,
   onRemove,
   card = null,
@@ -229,6 +254,7 @@ export function McpConnectResult({
   busy: boolean;
   onDone: () => void;
   onBack: (() => void) | null;
+  backLabel?: string;
   onRetest?: (() => void) | null;
   onRemove: () => void;
 }) {
@@ -258,7 +284,7 @@ export function McpConnectResult({
         ) : null}
         {!result.ok && onBack ? (
           <Button variant="secondary" size="sm" disabled={busy} onClick={onBack}>
-            Change the token
+            {backLabel}
           </Button>
         ) : null}
         {!result.ok && onRetest ? (
@@ -299,6 +325,7 @@ export default function McpConnectPanel({
   const [variantId, setVariantId] = useState(() => freeVariant(entry, existingNames ?? []).id);
   const [name, setName] = useState(() => serverName(entry, freeVariant(entry, existingNames ?? [])));
   const [token, setToken] = useState("");
+  const [address, setAddress] = useState("");
   const [alwaysConfirm, setAlwaysConfirm] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [off, setOff] = useState(false);
@@ -343,7 +370,7 @@ export default function McpConnectPanel({
 
   async function submit() {
     const variant = entry.variants.find((v) => v.id === variantId) ?? entry.variants[0];
-    let form = { ...cardForm(entry, variant, token), name: name.trim() };
+    let form = { ...cardForm(entry, variant, token, address), name: name.trim() };
     if (alwaysConfirm !== null) form = tickFormSwitch(form, "always_confirm", alwaysConfirm);
     setBusy(true);
     setError(null);
@@ -384,7 +411,7 @@ export default function McpConnectPanel({
       }));
       if (test.ok) setToken("");
       onTested(added, test.ok);
-      setResult({ ok: test.ok, text: testOutcome(test), rowId: replaced ? null : (row?.id ?? null) });
+      setResult({ ok: test.ok, text: testOutcome(test, entry), rowId: replaced ? null : (row?.id ?? null) });
       return;
     }
     if (row?.can_connect) {
@@ -453,6 +480,7 @@ export default function McpConnectPanel({
             busy={busy}
             onDone={onClose}
             onBack={entry.signin === "key" ? () => setResult(null) : null}
+            backLabel={entry.own_address ? "Change the address or the token" : undefined}
             onRetest={entry.signin === "key" ? () => void retest() : null}
             onRemove={() => setConfirmRemove(true)}
             card={card}
@@ -464,6 +492,7 @@ export default function McpConnectPanel({
             variantId={variantId}
             name={name}
             token={token}
+            address={address}
             alwaysConfirm={alwaysConfirm ?? false}
             busy={busy}
             off={off}
@@ -474,6 +503,7 @@ export default function McpConnectPanel({
             onVariant={pickVariant}
             onName={setName}
             onToken={setToken}
+            onAddress={setAddress}
             onAlwaysConfirm={setAlwaysConfirm}
             onAgree={setAgreed}
             onCancel={onClose}

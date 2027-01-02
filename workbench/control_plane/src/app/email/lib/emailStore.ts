@@ -14,7 +14,7 @@ import {
 } from "./searchFilters";
 import { QUICK_ACTIONS, MOCK_ACCOUNTS, MOCK_EMAILS, MOCK_FOLDERS } from "./mockData";
 import { splitTrailingQuote } from "./quoting";
-import type { DraftHandOver } from "./draftAutosave";
+import type { DraftHandOver, StoredFiles } from "./draftAutosave";
 import { disconnectFailureText, type DisconnectOutcome, type ProviderAvailability } from "./connect";
 import { nextDefaultAfter } from "./mailboxSettings";
 import { isHtmlUnavailable } from "./draftSave";
@@ -573,6 +573,8 @@ interface EmailState {
      *  promise settles after the drain of the reply, so the composer opens
      *  at once (EM-G3c-3 item 6). */
     handOver?: Promise<DraftHandOver>;
+    /** The files that the draft of the pop-out holds (task 7413). */
+    storedFiles?: StoredFiles;
     quote?: string;
     replyToMessageId?: string;
     // The LOCAL message id being replied to, so the popped-out composer's
@@ -590,7 +592,8 @@ interface EmailState {
      *  to Send, and Send tries again (UXD-2). */
     sendError?: string;
   } | null;
-  /** A message queued to send, shown with an "Undo" toast until the timer fires. */
+  /** The newest message queued to send, shown with an "Undo" toast until its
+   *  timer fires. An older one that still waits shows again after it. */
   pendingSend: api.SendEmailParams | null;
   /** A prompt handed from the Assistant's "Fix" flow to the AI chat panel, which
    *  consumes it into its input on the next render then clears it. */
@@ -676,7 +679,7 @@ interface EmailState {
   setSearchFilters: (filters: SearchFilter[]) => void;
   /** Drop the text AND the pills, returning to the plain folder list. */
   clearSearch: () => void;
-  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; kind?: MailKind; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
+  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; kind?: MailKind; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; storedFiles?: StoredFiles; quote?: string; replyToMessageId?: string; messageId?: string; attachments?: api.SendAttachment[]; artifacts?: api.ArtifactAttachmentRef[]; sendError?: string }) => void;
   closeCompose: () => void;
   hydrateEmail: (email: Email) => void;
   /** "Captured to Tasks" toast state (email → My Tasks inbox). */
@@ -751,7 +754,8 @@ interface EmailState {
   /** Snooze a conversation until `until` (ISO), or bring it back now (until=null).
    *  Optimistically drops it from the current view, then reconciles. */
   snoozeEmail: (id: string, until: string | null) => Promise<void>;
-  sendEmail: (params: api.SendEmailParams) => Promise<void>;
+  /** `onNotSent` runs when this message does not go: Undo, or a failed send. */
+  sendEmail: (params: api.SendEmailParams, onNotSent?: () => void) => Promise<void>;
   undoSend: () => void;
   /** Create or update a draft (provider + local mirror); returns the saved
    *  draft, with the `html` answer of a Gmail save (EM-G3a-f7). */
@@ -858,8 +862,26 @@ function searchViewKey(s: EmailState): string {
 }
 
 let _debounceTimer: ReturnType<typeof setTimeout> | undefined;
-/** Pending "Undo send" timer — fires the real send after the undo window. */
-let _sendTimer: ReturnType<typeof setTimeout> | undefined;
+/** The sends in their undo window, oldest first. Each one has its own timer, so
+ *  a second send never replaces the first (task 7505). `pendingSend` shows the
+ *  newest one. */
+type WaitingSend = {
+  params: api.SendEmailParams;
+  onNotSent?: () => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+let _waitingSends: WaitingSend[] = [];
+const newestWaiting = (): api.SendEmailParams | null =>
+  _waitingSends[_waitingSends.length - 1]?.params ?? null;
+/** The send that still waits with this same mail. A second press of Send can
+ *  come before the page draws the closed composer, and that mail goes one time. */
+const waitingTwin = (p: api.SendEmailParams): WaitingSend | undefined =>
+  _waitingSends.find((w) => w.params.subject === p.subject
+    && w.params.bodyText === p.bodyText
+    && JSON.stringify(w.params) === JSON.stringify(p));
+/** Messages that did not go, that Drafts refused, and that an open composer
+ *  hides. Each one opens when the composer closes, so its text is never lost. */
+const _unsavedSends: { params: api.SendEmailParams; reason: string }[] = [];
 /** Cooperative stop flag for the Assistant "Test/Run on all" sweep. Kept at
  *  module scope so it survives TestTab unmounting (run continues in the store). */
 let _stopTestRun = false;
@@ -907,6 +929,61 @@ function reopenDefaults(p: api.SendEmailParams) {
     attachments: p.attachments,
     artifacts: p.artifacts,
   };
+}
+
+/** Say what became of a message that did not go. Another send that works reads
+ *  the list, and a read clears `error`, so the notice keeps the words until the
+ *  member closes it. A notice that is still open keeps its words too: each
+ *  message has its own sentence, also when two have the same words. An error
+ *  of another act stays beside the notice. */
+function keepNotice(text: string): void {
+  useEmailStore.setState((s) => {
+    const open = s.sentDraftNotice;
+    const all = open ? `${open} ${text}` : text;
+    return { error: s.error && s.error !== open ? s.error : all, sentDraftNotice: all };
+  });
+}
+
+/** Keep a message that did not go in Drafts, because the composer cannot take
+ *  it. The draft takes no reply id yet (task 7517). When Drafts refuses, the
+ *  composer shows the message. */
+async function keepInDrafts(p: api.SendEmailParams, reason?: string): Promise<void> {
+  const why = reason ? `${reason}. ` : "";
+  try {
+    await api.saveDraft({
+      accountId: p.accountId,
+      to: p.to,
+      cc: p.cc ?? [],
+      bcc: p.bcc ?? [],
+      subject: p.subject,
+      body: p.bodyText,
+      // No reply id, so the save names what the mail is.
+      kind: sentKind(p),
+      attachments: p.attachments,
+      artifacts: p.artifacts,
+    });
+    keepNotice(`${why}The message is in Drafts.`);
+  } catch {
+    const text = `${why}The message could not be saved.`;
+    _unsavedSends.push({ params: p, reason: text });
+    keepNotice(text);
+    showUnsavedSend();
+  }
+}
+
+/** Open the composer with the next message that Drafts refused. An open
+ *  composer keeps its own text, and its close runs this again. */
+function showUnsavedSend(): void {
+  if (useEmailStore.getState().composeOpen) return;
+  const next = _unsavedSends.shift();
+  if (!next) return;
+  useEmailStore.setState({
+    composeOpen: true,
+    composeDraftId: null,
+    // `unsavedEdit`: no copy of this text exists, so the composer saves it.
+    composeDefaults: {
+      ...reopenDefaults(next.params), unsavedEdit: true, sendError: next.reason },
+  });
 }
 
 /** The set of pooled mailbox ids, as one key. A read that started under
@@ -2280,7 +2357,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     }
   },
 
-  sendEmail: async (params) => {
+  sendEmail: async (params, onNotSent) => {
     // Optimistically close the composer and hold the message for a few seconds
     // so it can be undone before it actually leaves.
     set({
@@ -2290,15 +2367,27 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       pendingSend: params,
       error: null,
     });
-    if (_sendTimer) clearTimeout(_sendTimer);
-    _sendTimer = setTimeout(async () => {
-      const p = get().pendingSend;
-      if (!p) return;
-      set({ pendingSend: null });
+    const twin = waitingTwin(params);
+    if (twin) {
+      // The mail waits already. Its Undo or its failure tells both callers.
+      const first = twin.onNotSent;
+      twin.onNotSent = () => {
+        first?.();
+        onNotSent?.();
+      };
+      set({ pendingSend: newestWaiting() });
+      return;
+    }
+    const p = params;
+    const wait = { params: p, onNotSent } as WaitingSend;
+    wait.timer = setTimeout(async () => {
+      _waitingSends = _waitingSends.filter((w) => w !== wait);
+      set({ pendingSend: newestWaiting() });
       try {
         await api.sendEmail(p);
         get().fetchEmails(); // surface the sent item
       } catch (err: any) {
+        wait.onNotSent?.();
         // The composer closed before the send, so a failure must give the
         // message back. Else the member's text is lost (UXD-2).
         const reason = err?.message || "Failed to send email";
@@ -2313,44 +2402,34 @@ export const useEmailStore = create<EmailState>((set, get) => ({
           return;
         }
         // The member opened another message in the wait, or the message has
-        // Bcc. Do not overwrite the composer: keep the failed one in Drafts. The draft takes no reply id:
-        // a send can carry the provider's id, and the draft wants ours.
-        try {
-          await api.saveDraft({
-            accountId: p.accountId,
-            to: p.to,
-            cc: p.cc ?? [],
-            bcc: p.bcc ?? [],
-            subject: p.subject,
-            body: p.bodyText,
-            // No reply id, so the save names what the mail is.
-            kind: sentKind(p),
-            attachments: p.attachments,
-            artifacts: p.artifacts,
-          });
-          set({ error: `${reason}. The message is in Drafts.` });
-        } catch {
-          set({ error: `${reason}. The message could not be saved.` });
-        }
+        // Bcc. Do not overwrite the composer: keep the failed one in Drafts.
+        await keepInDrafts(p, reason);
       }
     }, UNDO_SEND_MS);
+    _waitingSends.push(wait);
   },
 
   undoSend: () => {
-    if (_sendTimer) {
-      clearTimeout(_sendTimer);
-      _sendTimer = undefined;
+    // The toast shows the newest send, so Undo takes that one. An older one
+    // that still waits shows next, with its own Undo.
+    const undone = _waitingSends.pop();
+    if (undone) clearTimeout(undone.timer);
+    set({ pendingSend: newestWaiting() });
+    if (!undone) return;
+    undone.onNotSent?.();
+    const p = undone.params;
+    if (get().composeOpen) {
+      // The composer reads its defaults only when it opens, so it cannot show
+      // this message. Drafts keeps it, and the open message stays.
+      void keepInDrafts(p);
+      return;
     }
-    const p = get().pendingSend;
-    set({ pendingSend: null });
     // Reopen the composer with the FULL message so it can be edited and re-sent.
     // p.bodyText is the combined body (new text + quoted chain); split it back so
     // the editable box holds only what the user wrote and the quote stays out of
     // reach (matching how the composer keeps them separate). Cc, attachments and
     // artifacts are restored too — dropping them was a silent data loss.
-    if (p) {
-      set({ composeOpen: true, composeDraftId: null, composeDefaults: reopenDefaults(p) });
-    }
+    set({ composeOpen: true, composeDraftId: null, composeDefaults: reopenDefaults(p) });
   },
 
   saveDraft: async (params) => {
@@ -2700,4 +2779,13 @@ useEmailStore.subscribe((state, prev) => {
   if (state.emails === prev.emails || _keepPatches) return;
   const pruned = prunePatches(state.messagePatches, state.emails);
   if (pruned !== state.messagePatches) useEmailStore.setState({ messagePatches: pruned });
+});
+
+// A message that Drafts refused opens when the composer closes (task 7505).
+// The timer lets the panel see the close first: it reads its defaults only at
+// an open.
+useEmailStore.subscribe((s, prev) => {
+  if (prev.composeOpen && !s.composeOpen && _unsavedSends.length) {
+    setTimeout(showUnsavedSend, 0);
+  }
 });

@@ -74,7 +74,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 _M = load_agent_module("crm_assistant_quote_tools")
 
 ORG = "00000000-0000-0000-0000-00000000bbbb"
-TOOLS = ("crm_deal_quotes", "crm_make_quote")
+TOOLS = ("crm_deal_quotes", "crm_make_quote", "crm_set_product_tax")
 PATH = f"/crm/deals/{DEAL_ID}/quotes"
 THREE = [{"product": "PRN-1", "quantity": "3"}]
 TWO_DEALS = [{**DEAL, "name": "Asha printers"},
@@ -182,6 +182,41 @@ async def test_one_card_holds_the_numbers_of_the_crm_and_one_write_follows(monke
         "idem_key", "currency", "quote_date", "lines", "dry_run"}
     assert cards[0]["fenced"] is True
     assert "quote 2" in out and "INR 3,751.50" in out and "Nothing went to a customer" in out
+
+
+#: The tax that the CRM worked out (CRX 10g-6c), and one with no sum.
+TAXED = {"off": False, "reason": None, "amount": "675.28", "total": "4426.78", "rows": [
+    {"name": name, "rate": "9", "value": "3751.50", "amount": "337.64"} for name in ("CGST", "SGST")]}
+NO_SUM = {"off": False, "reason": "no_place", "amount": None, "total": None, "rows": []}
+
+
+async def test_the_read_and_the_card_give_the_tax_and_the_total_of_the_crm(monkeypatch) -> None:
+    """Mutations: the card keeps "as applicable"; the title names the subtotal as the sum."""
+    rows = [quote_row(2, tax=TAXED), quote_row(1, tax=NO_SUM)]
+    said = ("subtotal INR 3,751.50, CGST 9% INR 337.64, SGST 9% INR 337.64, "
+            "total INR 4,426.78 with tax")
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": rows}),
+             look=lambda c: (200, {"made": None, "draft": {**draft_of(c["json"]), "tax": TAXED}}),
+             make=lambda _c: (201, quote_row(3, tax=TAXED)))
+    out = await _M.crm_deal_quotes(DEAL_ID)
+    assert f"a draft: {said}" in out
+    assert "a draft: subtotal INR 3,751.50, tax as applicable (id=" in out
+    assert said in await _M.crm_make_quote(DEAL_ID, THREE)
+    card = _card(cards[0])
+    for words in ("subtotal: INR 3,751.50", "tax: CGST 9% INR 337.64, SGST 9% INR 337.64",
+                  "total with tax: INR 4,426.78", "INR 4,426.78 with tax · draft quote"):
+        assert words in card, words
+    assert "as applicable" not in card.split("quotes on this deal")[0]
+
+
+async def test_each_quote_says_its_number(monkeypatch) -> None:
+    """OI-6b-3. Mutation: the chat reads the version alone, so two deals look the same."""
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": [
+        quote_row(2, number="KM-0142"), quote_row(1)]}))
+    out = await _M.crm_deal_quotes(DEAL_ID)
+    assert "- quote «KM-0142», version 2 of 10 Mar 2027" in out
+    assert "- quote 1 of 10 Mar 2027" in out and "None" not in out
 
 
 async def test_a_no_makes_nothing(monkeypatch) -> None:
@@ -711,7 +746,7 @@ async def test_a_run_of_an_org_off_the_flag_loses_the_tools(monkeypatch) -> None
     monkeypatch.setattr(ti, "_crm_quotes_open", lambda: True)
     kept, dropped = await ti._drop_pack_mirror_writes(list(pool), [], held=False)
     assert set(TOOLS) <= {t.__name__ for t in kept} and not set(TOOLS) & set(dropped)
-    # The CRM assistant's own run loses the two in the same way.
+    # The CRM assistant's own run loses them in the same way.
     for is_open in (False, True):
         monkeypatch.setattr(ti, "_crm_quotes_open", lambda got=is_open: got)
         agent = SimpleNamespace(tools=list(pool))
@@ -745,7 +780,7 @@ def test_off_the_flag_the_cue_changes_no_turn(box, monkeypatch) -> None:
     assert now == [chosen(w) for w in asks]
 
 
-def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
+def test_the_pack_holds_the_three_tools_and_the_manifest_names_them() -> None:
     from acb_common.app_manifests.crm import CRM
     from acb_skills import skill_packs as skp
     from acb_skills.skill_families import SKILL_FAMILIES
@@ -950,7 +985,7 @@ async def test_r8_a_draft_has_the_shape_of_the_fake(qs, app_engine) -> None:
 
 @_DB_GATE
 @pytest.mark.parametrize("change", ["price", "price_gone", "name", "sku", "unit", "hsn_sac",
-                                    "deal", "company", "valid_until"])
+                                    "gst_rate", "deal", "company", "valid_until"])
 async def test_r8_a_change_while_the_card_waits_makes_nothing(
         usual, app_engine, monkeypatch, change) -> None:
     """Each stored value of the hash. Mutations: the create drops the check of ``seen``;
@@ -968,8 +1003,8 @@ async def test_r8_a_change_while_the_card_waits_makes_nothing(
         elif change == "price_gone":
             assert _run(qs, "DELETE FROM studio_records WHERE data->'product'->>'id' = :x "
                             "RETURNING id", x=at["p"])
-        elif change in ("name", "sku", "unit", "hsn_sac"):
-            word = {"unit": "KGS", "hsn_sac": "9999"}.get(change, "Another")
+        elif change in ("name", "sku", "unit", "hsn_sac", "gst_rate"):
+            word = {"unit": "KGS", "hsn_sac": "9999", "gst_rate": "5"}.get(change, "Another")
             assert _run(qs, "UPDATE studio_records SET data = data || jsonb_build_object("
                             "CAST(:k AS text), CAST(:v AS text)) WHERE id = CAST(:x AS uuid) "
                             "RETURNING id", k=change, v=word, x=at["p"])

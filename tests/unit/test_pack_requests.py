@@ -195,6 +195,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # CRX 10g-4 (task 7297): the quotes of a deal.
     "crm_deal_quotes": ("does the Acme deal have a quote?",),
     "crm_make_quote": ("make a quote for 3 printers for the Acme deal",),
+    "crm_set_product_tax": ("set the GST rate of PRN-1 to 18%", "the HSN code of the printer is 8485"),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --
@@ -483,7 +484,14 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # SHARE-3a-3b (task 6701): the people of an app, in the dark pack studio-people.
     "studio_app_people": ("who can use my claims app?",
                           "share the leave app with Ana",
-                          "stop sharing my claims app with Ben"),
+                          "stop sharing my claims app with Ben",
+                          # SHARE-1c-3b (task 6698): the roles of the people in an app.
+                          "give Ana the role clerk in my claims app",
+                          "which roles does my claims app have?"),
+    # J7-CHAT (task 5031): who writes code, in the dark pack studio-writers.
+    "studio_code_writers": ("who can write code?",
+                            "let Ana write code",
+                            "pause all code"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

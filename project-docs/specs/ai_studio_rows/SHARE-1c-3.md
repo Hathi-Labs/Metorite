@@ -8,6 +8,8 @@ Gate: AGENT-SAFE. Each part names its own gate. Verified against code on 2026-12
 
 ## What
 
+🔨 **BUILT, dark (2027-01-01).** Both parts are built. The `TOOL_PACKS` line and the flip of `STUDIO_APP_ROLES_ORGS` are left, and they are OWNER-GATE.
+
 **The chat twin of the tab "What they can do" (task 6698).** The audit of 2026-12-31 split this row in two. Build from the parts.
 
 - [SHARE-1c-3a](SHARE-1c-3a.md): the check of a role change. It is the server half.

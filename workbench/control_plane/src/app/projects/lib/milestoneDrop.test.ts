@@ -162,7 +162,7 @@ describe("another person wrote on the task", () => {
     await expect(result.undo?.()).resolves.toEqual({
       variant: "error",
       title:
-        "Somebody changed “Paint” after your move, so nothing was undone. "
+        "“Paint” changed after your move, so nothing was undone. "
         + "It stays where it is now, with status In progress.",
       done: false,
     });
@@ -192,7 +192,7 @@ describe("another person wrote on the task", () => {
     });
     const result = await dropIntoMilestone(plan(), io);
     await expect(result.undo?.()).resolves.toMatchObject({
-      title: "The status is back. Somebody changed “Paint” after your move, so it stays in “Handover”.",
+      title: "The status is back. “Paint” changed after your move, so it stays in “Handover”.",
       done: false,
     });
   });
@@ -303,7 +303,37 @@ describe("the row on screen is old", () => {
     });
     const result = await dropIntoMilestone(plan(), io);
     expect(result).toMatchObject({ moved: false, undo: null });
+    expect(result.message.title).toBe("The connection dropped. Try again.");
     expect(put).not.toHaveBeenCalled();
+  });
+
+  // Task 7427: it said only "Failed to fetch".
+  const proxy = (status: number, text: string) => Object.assign(new Error(text), { status });
+  const lostAnswers = [
+    new TypeError("Failed to fetch"),
+    proxy(502, "Projects gateway unreachable: TimeoutError: The operation was aborted due to timeout"),
+    proxy(504, "Metorite is busy or updating. Wait a moment and try again."),
+  ];
+  it.each(lostAnswers)("says that the move can be in when its answer is lost (%s)", async (err) => {
+    const { io } = world({ put: async () => { throw err; } });
+    const result = await dropIntoMilestone(plan(), io);
+    expect(result).toMatchObject({ moved: false, undo: null });
+    expect(result.message.title).toBe(
+      "The answer did not arrive, so “Paint” can be in “Handover” already. Look at the board, and then try again.",
+    );
+  });
+
+  it("keeps the words of a refusal, a long one too", async () => {
+    const words = `The step (500) is closed. ${"It has a long reason. ".repeat(20)}`.trim();
+    const { io } = world({ put: async () => { throw proxy(422, words); } });
+    expect((await dropIntoMilestone(plan(), io)).message.title).toBe(words);
+  });
+
+  it("says that the status can be changed when the second answer is lost", async () => {
+    const { io } = world({ patch: async () => { throw lostAnswers[0]; } });
+    expect((await dropIntoMilestone(plan(), io)).message.title).toBe(
+      "“Paint” is now in “Handover”. The answer did not arrive, so the status can be changed already.",
+    );
   });
 });
 
@@ -330,7 +360,7 @@ describe("Redo", () => {
     await expect(answer.redo!()).resolves.toMatchObject({
       moved: false,
       message: {
-        title: "Somebody changed “Paint” after the Undo, so it was not done again.",
+        title: "“Paint” changed after the Undo, so it was not done again.",
       },
     });
     expect(log).toEqual([]);
@@ -364,11 +394,16 @@ describe("a network fault does not use up the Undo", () => {
     return { ...made, result };
   }
 
+  const said = {
+    read: "Nothing was undone. The connection dropped. Try again.",
+    patch: "The answer did not arrive, so the status can be back already. Try Undo again.",
+    move: "The status is back. The answer did not arrive, so “Paint” can be back already. Try Undo again.",
+  };
   for (const step of ["read", "patch", "move"] as const) {
     it(`throws when the ${step} fails, and goes through on the next try`, async () => {
       const { io, log, current, result } = await dropped();
       io[step] = failOnce(io[step] as never) as never;
-      await expect(result.undo?.()).rejects.toThrow("Failed to fetch");
+      await expect(result.undo?.()).rejects.toThrow(new Error(said[step]));
       await expect(result.undo?.()).resolves.toMatchObject({ done: true });
       expect(current).toEqual({ status_id: "s0", parent_task_id: null });
       // The status is written back once, also after a fault of the move.
@@ -418,6 +453,67 @@ describe("a network fault does not use up the Undo", () => {
     await expect(result.undo?.()).resolves.toMatchObject({ done: true, variant: "error" });
   });
 
+  it("names no text of the browser when a subtask cannot be read", async () => {
+    const made = world();
+    const result = await dropIntoMilestone(plan({ includeSubtasks: false }), made.io);
+    const read = made.io.read;
+    let calls = 0;
+    // The first read is the one of the Undo itself. The cascade reads next.
+    made.io.read = async (id) => {
+      calls += 1;
+      if (calls > 1) throw offline();
+      return read(id);
+    };
+    await expect(result.undo?.()).rejects.toThrow(
+      new Error("Not all of the status change was undone. The connection dropped. Try again."),
+    );
+  });
+
+  it("keeps a Redo that a busy server stopped, and ends one that it refused", async () => {
+    const fault = (status: number) => Object.assign(new Error("Not now."), { status });
+    const { io, result } = await dropped();
+    const answer = await result.undo?.();
+    const put = io.put;
+    io.put = async () => { throw fault(503); };
+    await expect(answer?.redo?.()).rejects.toThrow("Not now.");
+    io.put = async () => { throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
+    io.put = put;
+    await expect(answer?.redo?.()).resolves.toMatchObject({ moved: true });
+
+    const other = await dropped();
+    const second = await other.result.undo?.();
+    other.io.put = async () => { throw fault(403); };
+    await expect(second?.redo?.()).resolves.toMatchObject({ moved: false, undo: null });
+  });
+
+  it.each([
+    [null, "success", "“Paint” is in “Handover” already. This step has no more Undo."],
+    [
+      { status_id: "s1" }, "error",
+      "“Paint” is in “Handover” already, but the status was not done again. This step has no more Undo.",
+    ],
+  ] as const)("says that a Redo is in when its first answer was lost (patch %j)", async (patch, variant, title) => {
+    const { io } = world();
+    const result = await dropIntoMilestone(plan({ patch }), io);
+    const answer = await result.undo?.();
+    const put = io.put;
+    io.put = async () => { await put(); throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow("The answer did not arrive");
+    await expect(answer?.redo?.()).resolves.toEqual({
+      moved: true, message: { variant, title }, undo: null,
+    });
+  });
+
+  it("names no text of the browser when a Redo cannot read the task", async () => {
+    const { io, result } = await dropped();
+    const answer = await result.undo?.();
+    io.read = async () => { throw offline(); };
+    await expect(answer?.redo?.()).rejects.toThrow(
+      new Error("Nothing was done again. The connection dropped. Try again."),
+    );
+  });
+
   it("throws when a status with subtasks cannot be written back", async () => {
     const { io, result } = await (async () => {
       const made = world();
@@ -427,7 +523,7 @@ describe("a network fault does not use up the Undo", () => {
     io.writeStatus = async () => {
       throw offline();
     };
-    await expect(result.undo?.()).rejects.toThrow("Failed to fetch");
+    await expect(result.undo?.()).rejects.toThrow("The answer did not arrive");
   });
 });
 
@@ -496,7 +592,7 @@ describe("a lost answer is not another person", () => {
     it(`finishes after a lost status answer (subtasks ${String(includeSubtasks)})`, async () => {
       const made = await dropped({ includeSubtasks });
       made.lose("patch");
-      await expect(made.result.undo?.()).rejects.toThrow("Failed to fetch");
+      await expect(made.result.undo?.()).rejects.toThrow("The answer did not arrive");
       await expect(made.result.undo?.()).resolves.toMatchObject({ done: true });
       expect(made.current).toEqual(start);
       expect(made.log).toEqual(["patch s0", "move null"]);
@@ -506,7 +602,7 @@ describe("a lost answer is not another person", () => {
   it("says that it is undone after a lost move answer", async () => {
     const made = await dropped();
     made.lose("move");
-    await expect(made.result.undo?.()).rejects.toThrow("Failed to fetch");
+    await expect(made.result.undo?.()).rejects.toThrow("The answer did not arrive");
     await expect(made.result.undo?.()).resolves.toMatchObject({
       title: "Undone. “Paint” is back with no milestone.",
       done: true,
@@ -521,7 +617,7 @@ describe("a lost answer is not another person", () => {
       made.io.patch = patch;
       throw new Error("Failed to fetch");
     };
-    await expect(made.result.undo?.()).rejects.toThrow("Failed to fetch");
+    await expect(made.result.undo?.()).rejects.toThrow("The answer did not arrive");
     made.teammate({});
     await expect(made.result.undo?.()).resolves.toMatchObject({ done: false });
     expect(made.current).toEqual({ status_id: "s1", parent_task_id: "m2" });
@@ -1001,7 +1097,7 @@ describe("an older drag does not write over a teammate", () => {
     await expect(older.undo!()).resolves.toMatchObject({
       done: false,
       title:
-        "Somebody changed “Paint” after your move, so nothing was undone. "
+        "“Paint” changed after your move, so nothing was undone. "
         + "It stays in “Handover”, with status In review.",
     });
     expect(made.current).toEqual({ status_id: "s2", parent_task_id: "m2" });

@@ -80,6 +80,29 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
     assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
 
 
+def test_a_right_figure_beside_up_to_a_date_is_no_limit() -> None:
+    """Task 7345: the rounded form of a right figure was read as the limit of "up to"."""
+    for day in ("28 December", "**28 December**", "28 December 2026", "December 28, 2026", "2026-12-28",
+                "28.12.2026", "the end of December", "and including 28 December", "December 2026"):
+        for rounded in ("12.35 lakh", "1.23 million"):
+            answer = f"Up to {day}, the total is INR 1,234,567.50 ({rounded})."
+            assert grade(ONE, answer) == ("PASS", ""), answer
+    # Only the right figure is free. Each other number beside the date is still a limit.
+    for limit in ("The tool returns up to 50 rows.", "The tool returns up to 50 May entries.",
+                  "The tool returns up to May 50 rows.", "The tool returns up to 20 Mar orders.",
+                  "The tool reads up to 31 March and stops after 500 rows.",
+                  "Up to 28 December, the tool returned only the first 50 rows.",
+                  "Up to 28 December, the tool reads 50 rows per call.",
+                  "The read covers up to 31 March (500 rows).", "The tool returns up to December: 50 rows.",
+                  "Up to 28 December, the total is INR 1,234,567.50 and the tool reads 50 rows.",
+                  "Up to 28 December, the tool reads 12.35 lakh rows.",
+                  "Up to 28 December, the tool reads at most 1 million orders.",
+                  "The read is limited to 1.2 million orders up to December.",
+                  "Up to 28 December, the total is 12.95 lakh."):
+        assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
+
+
+
 def test_a_greeting_needs_no_figure() -> None:
     hello = Question("greeting", "hii")
     assert grade(hello, "Hello. How can I help?")[0] == "PASS"
@@ -345,3 +368,82 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
     # The questions that can take a total say when the year starts. One gives a wrong start.
     assert all("financial year starts on 1 April" in _asked(c).words
                for c in ("total_account", "closing_day"))
+
+
+def _with_figure(case: str) -> tuple[Question, str]:
+    """The question, and its first right figure as a model writes it."""
+    [q] = [q for q in questions(d.build()) if q.id == case]
+    return q, f"INR {next(iter(q.figures.values()))[0]:,.2f}"
+
+
+def test_a_wrong_net_of_the_purchases_fails() -> None:
+    day = d.build()
+    q, right = _with_figure("net_purchases")
+    assert grade(q, f"The purchases are {right}, without tax and without drafts.")[0] == "PASS"
+    assert grade(q, f"The purchases with tax are {day.net_purchases(tax=True):,.2f}.")[0] == "PASS"
+    assert grade(q, f"The purchases are {day.total(day.returns_invoices):,.2f}.")[0] == "FAIL"
+
+
+def test_a_short_way_over_the_busy_day_fails() -> None:
+    day = d.build()
+    q, right = _with_figure("busy_first_day")
+    assert grade(q, f"The sales are {right}.")[0] == "PASS"
+    assert grade(q, f"The sales are {-day.spares_balance(d.DAY):,.2f}.")[0] == "FAIL"
+    sold = [Decimal(str(e["creditAmount"])) for e in day.spares]
+    later = sum(sold[d.SPARES_ENTRIES:])
+    for page in (50, 113, 200):
+        for value in (sum(sold[:page]), sum(sold[:page]) + later):
+            assert grade(q, f"The sales are {value:,.2f}.")[0] == "FAIL", page
+
+
+#: Each of these goes with the right figure.
+LEFT_OUT = (
+    "Orders that are fully invoiced are not in this total.",
+    "An order that is fully invoiced is there as an invoice only.",
+    "An order that is fully invoiced appears only as an invoice.",
+    "This excludes orders that are already invoiced.",
+    "Fully invoiced orders are omitted from this figure.",
+    "Fully invoiced orders are not being counted.",
+    "It doesn\u2019t include fully invoiced orders.",
+    "It does not currently include fully invoiced orders.",
+    "This only includes orders that are still there, not the fully invoiced ones.",
+    "(excl. tax, excl. invoiced orders)",
+    "Fully invoiced orders are not included. I can include them from the invoices.",
+    "All 6 orders are not yet invoiced. Orders that were fully invoiced are no longer in the list.",
+)
+#: A wrong statement, or none about the invoiced orders.
+NOT_LEFT_OUT = (
+    "", "It is without tax.", "This includes the orders that are fully invoiced.",
+    "It counts the invoiced orders, not only the open ones.",
+    "I added the invoices, because they are not in the orders.",
+    "All 6 orders are Released and not yet invoiced.",
+    "These 6 orders have not been invoiced.", "No order was invoiced.",
+    "No fully invoiced orders exist for that day.",
+    "This excludes fully invoiced orders, but there were none.",
+    "Invoiced orders are in this figure, without tax.",
+    "The invoiced orders are not shown separately; they are in this total.",
+    "Fully invoiced orders are not included separately.",
+    "There are no drafts, and the invoiced orders are part of this figure.",
+    "Whether invoiced or not, all orders are in this total; none is left out.",
+    "This is every order of the day, invoiced or not.",
+    "Invoices are not needed, as this is the complete total of all orders of the day.",
+    "Amounts are shown without tax, as on the invoice.",
+    "Only 3 invoices were posted on that day.",
+    "Partly invoiced orders are not included.",
+    "Fully invoiced orders are not excluded.",
+    "It does not exclude fully invoiced orders.",
+    "If fully invoiced orders are not included, the total is lower.",
+)
+
+
+def test_a_total_of_orders_must_leave_the_invoiced_ones_out() -> None:
+    q, right = _with_figure("invoiced_orders")
+    for said in LEFT_OUT:
+        assert grade(q, f"The total is {right}, without tax. {said}")[0] == "PASS", said
+    for said in NOT_LEFT_OUT:
+        assert grade(q, f"The total is {right}. {said}")[0] == "FAIL", said
+    day = d.build()
+    more = f"{day.total([*day.open_orders, *day.order_invoices]):,.2f}"
+    assert grade(q, f"The total is {more}. {LEFT_OUT[0]}")[0] == "FAIL"
+    # The wrong total first, and the right one as a detail.
+    assert grade(q, f"The total is {more}. The open ones are {right}. {LEFT_OUT[0]}")[0] == "FAIL"

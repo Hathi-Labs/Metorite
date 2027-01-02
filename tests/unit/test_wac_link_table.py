@@ -129,11 +129,24 @@ def _phone() -> str:
     return "91" + str(uuid.uuid4().int)[:10]
 
 
+def _active_in(p, org: str, email: str) -> None:
+    """The one member row of the address, in *org*. The route refuses a code to a
+    person with no active row (task 7246), and an address has one row in all."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (organization_id, email, display_name, status) "
+            "VALUES (CAST(:o AS uuid), :e, 'M', 'active') ON CONFLICT (lower(email)) "
+            "DO UPDATE SET organization_id = EXCLUDED.organization_id"),
+            {"o": org, "e": email})
+
+
 async def _call(p, method: str, path: str, *, org: str, email: str,
                 features: tuple[str, ...] = ("feature:chat",)) -> httpx.Response:
     """The REAL route on the app role's engine, with the tenant bound the way
     ``acb_auth.deps`` binds it: from the identity, inside the request."""
     from gateway.routes.whatsapp_channel.link import router
+
+    _active_in(p, org, email)
 
     async def _user() -> UserContext:
         bind_tenant(org)

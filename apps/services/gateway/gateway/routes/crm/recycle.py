@@ -1021,7 +1021,7 @@ async def restore_in(
 
 
 async def _restore(db: Any, entry_id: str, user: UserContext, merge: bool) -> RestoreOut:
-    await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
+    await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR, lock=True)
     entry = await _entry(db, entry_id)
     who = actor(user).lower()
     if not user.has_permission(ADMIN_PERMISSION) and (
@@ -1138,6 +1138,8 @@ async def erase_record(
         # In turn with a merge and with its Undo, so `pass_on` reads the last state.
         from gateway.routes.crm.imports import _TURN_SQL
 
+        # The settings row first, as the start over takes it (task 7554).
+        await is_mirror_mode(db, _org(), lock=True)
         await db.execute(text(_TURN_SQL), {"key": f"crm:import:{_org()}"})
         entry = await _entry(db, entry_id)
         if entry.merged is not None:

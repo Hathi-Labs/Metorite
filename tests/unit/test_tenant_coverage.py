@@ -718,11 +718,11 @@ def test_the_crm_tag_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_quotes", "crm_quote_lines"])
+@pytest.mark.parametrize("table", ["crm_quotes", "crm_quote_lines", "crm_quote_numbers"])
 def test_the_crm_quote_tables_are_tenant_scoped(table: str) -> None:
     """CRX 10g-1 (task 7089, ``crm_complete.md`` §16). A quote holds the prices and the
-    buyer of one organization. Neither table may be exempt, and the committed policy
-    phase must carry both (R5). Mutation: remove one from ``generated/04``, and this
+    buyer of one organization. No table may be exempt, and the committed policy
+    phase must carry each (R5). Mutation: remove one from ``generated/04``, and this
     fails."""
     gen = _generator()
     assert table in gen.discover_tables()
@@ -1797,3 +1797,15 @@ def test_the_org_group_table_is_tenant_scoped() -> None:
     sql = migration.read_text(encoding="utf-8")
     assert "ALTER TABLE org_group FORCE  ROW LEVEL SECURITY" in sql
     assert "CREATE POLICY org_group_tenant_isolation ON org_group" in sql
+
+
+def test_the_email_draft_sends_table_is_tenant_scoped() -> None:
+    """Task 599 slice 5. ``email_draft_sends`` holds the claim of one send of a
+    draft. It must never be exempt, and the committed phases must carry it (R5)."""
+    gen = _generator()
+    assert "email_draft_sends" in gen.discover_tables()
+    assert "email_draft_sends" not in gen.EXEMPT
+    assert "email_draft_sends" not in gen.HOMONYM_BLOCKED
+    generated = _REPO / "infra" / "postgres" / "generated"
+    for phase in ("01_add_columns", "02_backfill", "03_constraints", "04_policies"):
+        assert "email_draft_sends" in (generated / f"{phase}.sql").read_text(encoding="utf-8")

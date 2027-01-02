@@ -467,7 +467,8 @@ def test_every_crm_card_answers_a_steer_apart_from_its_decline():
     # 58: a whole CRM setup and the Undo of one (CRM-SET SET-1a, task 6263).
     # 59: the rename of a pipeline (CRM-M2j, task 6102).
     # 60: the make of a draft quote (CRX 10g-4, task 7297).
-    assert len(cards) == 60, [fn.name for fn in cards]
+    # 61: the GST rate of a product (CRX 10g-7, task 7538).
+    assert len(cards) == 61, [fn.name for fn in cards]
     for fn in cards:
         declines = [n for n in ast.walk(fn) if isinstance(n, ast.If)
                     and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)

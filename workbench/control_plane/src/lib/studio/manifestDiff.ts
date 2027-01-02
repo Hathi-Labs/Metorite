@@ -44,7 +44,7 @@ export interface Change {
 }
 
 export const MAX_NAME = 36;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/gu;
 
 /** A name for a line: no hidden characters, no « or », one line, at most 36 characters. One parameter: callers map it. */
 export const cleanName = (raw: unknown): string => cutName(raw, MAX_NAME);
@@ -192,7 +192,7 @@ function fieldLines(kind: ListKind, one: Keys, other: Keys, m: Record<string, un
  * BRAIN-10f. The fields whose text goes to the vendor of the embeddings, for the search by meaning. The twin of
  * `opted_in` of `gateway/studio/record_vectors.py`: the record type also stands in `shell.search`.
  */
-function sentOf(m: Record<string, unknown> | null): Keys {
+export function sentOf(m: Record<string, unknown> | null): Keys {
   const shell = isObject(m?.shell) ? m.shell : {};
   const listed = new Set(Array.isArray(shell.search) ? shell.search : []);
   const out = new Map<string, Set<string>>();
