@@ -25,14 +25,16 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
 from gateway.db import tenant_session
-from gateway.reach import outbox
+from gateway.reach import outbox, settings
 from gateway.reach import whatsapp as channel
+from gateway.routes.shell.state import Day
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -297,36 +299,25 @@ class TestCatchUpReads:
             # Org B sees no template brief of org A.
             assert not await outbox.full_brief_due(p.org_b, A, day, f"brief:other-{TAG}")
 
-    @pytest.mark.parametrize(("regime", "dom"), [("free_text", 3), ("template", 4)])
+    @pytest.mark.parametrize("regime", ["free_text", "template"])
     async def test_a_brief_asked_for_at_0010_is_not_the_one_of_0800(
-            self, promoted, regime, dom):  # noqa: F811
-        """Task 7319, on the real SQL. Each read sees only a brief of the morning."""
-        p, day = promoted, date(2026, 11, dom)
-        night = datetime(2026, 11, dom, 0, 10, tzinfo=UTC)
-        eight = datetime(2026, 11, dom, 8, 0, tzinfo=UTC)
-        who, key = A, f"brief:night-{regime}-{TAG}"
-        async with _as_member(p, p.org_a):
-            row = await outbox.plan(p.org_a, who, kind="brief", signal_ids=[],
-                                    key=f"brief-now:{regime}-{TAG}", body="b", local_date=day)
-            await outbox.finish(p.org_a, str(row), state="sent", regime=regime)
-            with p.admin_engine.begin() as c:
-                c.execute(text("UPDATE reach_outbox SET created_at = :t "
-                               "WHERE id = CAST(:i AS uuid)"), {"t": night, "i": row})
-            for since, seen in ((eight, False), (night, True), (None, True)):
-                assert await outbox.brief_planned(p.org_a, who, day, key, since=since) is seen
+            self, promoted, regime):  # noqa: F811
+        """Task 7319, on the real SQL. The same brief at 08:01 is the one of the day."""
+        day = date(2026, 11, 3 if regime == "template" else 5)
+        mine = settings.parse({"brief_at": "08:00"})
+        key = f"brief:night-{regime}-{TAG}"
+        async with _as_member(promoted, promoted.org_a):
+            for hour, minute, counts in ((0, 10, False), (8, 1, True)):
+                now = datetime(day.year, day.month, day.day, hour, minute, tzinfo=UTC)
+                row = await outbox.plan(
+                    promoted.org_a, A, kind="brief", signal_ids=[], body="b",
+                    key=f"brief-now:{regime}-{hour}-{TAG}",
+                    local_date=settings.brief_row_day(mine, Day(ZoneInfo("UTC"), 9, 18), now))
+                await outbox.finish(promoted.org_a, str(row), state="sent", regime=regime)
+                assert await outbox.brief_planned(promoted.org_a, A, day, key) is counts
                 assert await outbox.full_brief_due(
-                    p.org_a, who, day, f"{key}:full", since=since) is (
-                        seen and regime == "template")
-            # A brief of the loop counts at any time, by its key or as a sent one.
-            own = await outbox.plan(p.org_a, who, kind="brief", signal_ids=[], key=key,
-                                    body="b", local_date=day)
-            await outbox.finish(p.org_a, str(own), state="sent", regime="template")
-            with p.admin_engine.begin() as c:
-                c.execute(text("UPDATE reach_outbox SET created_at = :t "
-                               "WHERE id = CAST(:i AS uuid)"), {"t": night, "i": own})
-            for k in (key, "brief:other"):
-                assert await outbox.brief_planned(p.org_a, who, day, k, since=eight)
-            assert await outbox.full_brief_due(p.org_a, who, day, f"{key}:full", since=eight)
+                    promoted.org_a, A, day, f"{key}:full") is (
+                        counts and regime == "template")
 
     async def test_a_free_text_brief_needs_no_full_brief(self, promoted):  # noqa: F811
         p = promoted

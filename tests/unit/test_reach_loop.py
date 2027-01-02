@@ -117,21 +117,16 @@ class FakeOutbox:
                    and r["member"] == member and r["created_at"] >= since
                    and r["key"].startswith("urgent:"))
 
-    @staticmethod
-    def _counts(r, since):  # ``outbox._SINCE``
-        return not r["key"].startswith(f"{outbox.BY_HAND}:") or r["created_at"] >= since
-
-    async def brief_planned(self, org, member, local_date, key, *, since):
+    async def brief_planned(self, org, member, local_date, key):
         return any(r["kind"] == "brief" and r["local_date"] == local_date
-                   and r["member"] == member and (r["key"] == key or (
-                       r["state"] == "sent" and self._counts(r, since)))
+                   and r["member"] == member and (r["key"] == key or r["state"] == "sent")
                    for r in self.rows)
 
 
-    async def full_brief_due(self, org, member, local_date, key, *, since):
+    async def full_brief_due(self, org, member, local_date, key):
         sent_template = any(
             r["kind"] == "brief" and r["local_date"] == local_date and r["member"] == member
-            and self._counts(r, since) and ((r["state"] == "sent" and r.get("regime") == "template")
+            and ((r["state"] == "sent" and r.get("regime") == "template")
                  or (r["state"] == "failed" and not (
                      r["reason"] == "send_unsure" and r.get("regime") == "free_text")))
             for r in self.rows)

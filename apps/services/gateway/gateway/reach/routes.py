@@ -115,11 +115,12 @@ async def reach_brief_now(user: UserContext = Depends(get_current_user)) -> dict
         return {"state": "skipped", "reason": "read_incomplete"}
     # One brief for each minute at most: a double click sends once.
     minute = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")
-    key = plan.dedupe_key(outbox.BY_HAND, email, [minute])
+    key = plan.dedupe_key("brief-now", email, [minute])
     mine = await settings.of(org, email)
     return result_body(await loop.send_brief(
         org, email, snap, key=key, template=flags.brief_template(), own_act=True,
-        mine=mine, on=settings.brief_day(mine, snap.day, snap.now)))
+        mine=mine, on=settings.brief_day(mine, snap.day, snap.now),
+        row_day=settings.brief_row_day(mine, snap.day, snap.now)))
 
 
 def result_body(outcome: str) -> dict[str, Any]:
