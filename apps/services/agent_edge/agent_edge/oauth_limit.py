@@ -121,38 +121,47 @@ def _due(event: str) -> bool:
     return True
 
 
-def _remember(count: Count, seconds: int) -> None:
-    """Note that the shared counter refuses *count* for *seconds* (rule 5)."""
+def _remember(count: Count, seconds: int,
+              memo: dict[tuple[str, str], float] | None = None) -> None:
+    """Note that the shared counter refuses *count* for *seconds* (rule 5).
+
+    *memo* is the memo of another door (``door_count``). The default is the one
+    of the OAuth routes."""
+    memo = _refused if memo is None else memo
     key = (count.action, count.addr)
-    _refused.pop(key, None)  # a new entry goes to the end of the order
-    while len(_refused) >= MEMO_MAX:
-        del _refused[next(iter(_refused))]
-    _refused[key] = time.monotonic() + seconds
+    memo.pop(key, None)  # a new entry goes to the end of the order
+    while len(memo) >= MEMO_MAX:
+        del memo[next(iter(memo))]
+    memo[key] = time.monotonic() + seconds
 
 
-def _remembered(counts: tuple[Count, ...]) -> int:
-    """The seconds that the memo still refuses one of *counts*, else 0."""
+def _remembered(counts: tuple[Count, ...],
+                memo: dict[tuple[str, str], float] | None = None) -> int:
+    """The seconds that *memo* still refuses one of *counts*, else 0."""
+    memo = _refused if memo is None else memo
     now = time.monotonic()
     wait = 0
     for count in counts:
-        until = _refused.get((count.action, count.addr))
+        until = memo.get((count.action, count.addr))
         if until is None:
             continue
         if until <= now:
-            _refused.pop((count.action, count.addr), None)
+            memo.pop((count.action, count.addr), None)
             continue
         # The small step keeps a whole number whole after the float sum.
         wait = max(wait, math.ceil(until - now - 1e-6), 1)
     return wait
 
 
-def source_of(request: Request) -> tuple[str, str | None]:
+def source_of(request: Request, door_id: str | None = None) -> tuple[str, str | None]:
     """The hash of the source of *request*, and the hash of its IPv6 site or
-    ``None`` (rules 2 and 7). ``oauth_turn`` uses the same two."""
+    ``None`` (rules 2 and 7). ``oauth_turn`` uses the same two.
+    ``door_count`` passes its own *door_id*, so the hashes differ."""
+    door = DOOR_ID if door_id is None else door_id
     address = (request.client.host if request.client else "") or NO_ADDRESS
     site = door_limiter.normalize_site(address)
-    return (door_limiter.address_hash(DOOR_ID, address),
-            None if site is None else door_limiter.address_hash(DOOR_ID, site))
+    return (door_limiter.address_hash(door, address),
+            None if site is None else door_limiter.address_hash(door, site))
 
 
 def _counts_of(route: str, source: str, site: str | None) -> tuple[Count, ...]:

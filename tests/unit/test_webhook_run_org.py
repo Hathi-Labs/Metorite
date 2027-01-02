@@ -17,6 +17,7 @@ import pytest
 from acb_common import get_settings, tenant_redis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from gateway import signed_webhook
 from gateway.routes import agent as agent_routes
 
 ORG = "0b6f1f0a-6c1e-4d0e-9a3b-2f1d5c7e8a01"
@@ -147,7 +148,7 @@ def test_a_captured_request_starts_no_second_run(send, prefix: str) -> None:
 def test_a_used_signature_outlives_its_window(send, store) -> None:
     """A time five minutes ahead stays good for ten. Mutation: a claim of five minutes."""
     send(ORG, {}, sent=int(time.time()) + 290)
-    assert [ex > 2 * agent_routes._WEBHOOK_WINDOW_S for ex in store.keys.values()] == [True]
+    assert [ex > 2 * signed_webhook.WINDOW_S for ex in store.keys.values()] == [True]
     assert next(iter(store.keys)).startswith(f"cc:{ORG}:")
 
 
@@ -171,6 +172,12 @@ def test_the_signature_covers_the_time(send) -> None:
     assert send(ORG, {}, sent=now - 200, header=now, code=401)[1] == []
 
 
+def test_an_event_type_that_is_no_text_is_refused(send, store) -> None:
+    """Half of a pair of code units (task 7556). Mutation: no check, and the answer is a 500."""
+    _, runs = send(ORG, {}, event_type="deal\ud800", code=422)
+    assert (runs, store.keys) == ([], {})
+
+
 def test_an_event_of_another_source_is_refused(send, store) -> None:
     """One secret serves both here. Mutation: no check of the source."""
     _, runs = send(ORG, {}, source="email", code=400)
@@ -185,7 +192,7 @@ def test_with_no_redis_nothing_starts(send, store) -> None:
 
 def test_a_redis_that_does_not_answer_is_a_503(send, store, monkeypatch) -> None:
     """Mutation: the claim has no time limit."""
-    monkeypatch.setattr(agent_routes, "_WEBHOOK_CLAIM_S", 0.05)
+    monkeypatch.setattr(signed_webhook, "CLAIM_S", 0.05)
     store.silent = True
     assert send(ORG, {}, code=503)[1] == []
 
