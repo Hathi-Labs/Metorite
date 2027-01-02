@@ -3715,7 +3715,8 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | ✅ Merged |
 | 5 | `send_draft_endpoint`, with a stored claim (`draft_claim.py`, table `email_draft_sends`) and its crash rule | ✅ Merged |
 | 6 | Three small sends: `digest.send_digest`, `notes/dispatch._dispatch_email` and `tasks/invite_reply._send` | 🔨 Built |
-| 7 | The rule routes of `runner.py`: "Process past emails", the Apply of one mail, retry, approve and undo (item 3 below). `_reconcile_labels_bg` too, if it still holds its rows | Open |
+| 7 | The rule routes of `runner.py`: "Process past emails", the Apply of one mail, retry, approve and undo (item 3 below). `_reconcile_labels_bg` too, which still holds its rows. Also `core.hydrate_message_body`, the last user of `provider_session` | Open |
+| 8 | Three calls that the review of slice 6 found: "Load older" (`transport/folders.py`), the second block of the Fix route (`actions.correct_applied_labels`) and `_tag_thread_task_category` (`tasks/capture_email.py`) | Open |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
 
@@ -3969,12 +3970,13 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_email_draft_reply_created.py
 ```
 
-**Slice 6, as built (2027-01-02).** Three sends outside the composer hold no session while the mailbox signs in and sends. They are "send the digest now", the mail or the draft of a meeting note, and the reply to a mailed invite. A scan of each use of `provider_session` on `main` found them after slice 5. The slice has no migration and no flag.
+**Slice 6, as built (2027-01-02).** Three sends outside the composer hold no session while the mailbox signs in and sends. They are "send the digest now", the mail or the draft of a meeting note, and the reply to a mailed invite. A scan of each use of `provider_session` on `main` found them after slice 5. That scan does not see a route that loads the provider itself. Row 8 names those. The slice has no migration and no flag.
 
 - **The same seam.** Each one loads the mailbox with its owner in a short session, closes it, and uses `core.signed_in_provider`.
 - **A token store that fails after the send changes no answer.** Before, the reply to an invite then said that the result was unknown, although the mail had gone.
-- **The stamp of the digest comes after the send.** It tries once more when the pool gave no connection. When it fails, the answer is "sent" with `recorded: false`, and the scheduled digest of that day can still go.
-- **The answers do not change.** A refused sign-in is 502 for the digest, `needs_reconnect` for an invite, and an error on the row for a note. The claim rule of a note stays (task 4778).
+- **The stamp of the digest comes after the send.** It tries once more when the pool gave no connection. When it fails, the answer is "sent" with `recorded: false`, and the scheduled digest of that day can still go. The field is for the log and the tests. No screen reads it.
+- **One limit stays.** A scheduled digest that is due between the send and the stamp also goes, as before. The token store can now lengthen that time by 35 seconds at most.
+- **The answers do not change.** A refused sign-in is 502 for the digest and `needs_reconnect` for an invite. For a note the row shows "Email account authentication failed", without the class name in front. The claim rule of a note stays (task 4778).
 
 **Slice 6 accepts when.** The tests are in `tests/unit/test_email_small_sends_no_session_r8.py`.
 

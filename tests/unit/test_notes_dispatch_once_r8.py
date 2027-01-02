@@ -53,7 +53,7 @@ Fences (R7):
 * ``notes-approve-all-dispatches`` (A1): approve-all sends each qualifying
   item once, stores ``created``, and a second approve-all sends nothing.
 * ``notes-dispatch-persists-rotated-creds`` (P1): the real
-  ``provider_session`` persists rotated credentials of the mailbox, in the
+  ``signed_in_provider`` persists rotated credentials of the mailbox, in the
   bound tenant, after a click sends.
 
 Run (a PRIVATE ladder database)::
@@ -688,7 +688,7 @@ class _Store:
 async def test_p1_a_click_persists_the_rotated_credentials_in_its_tenant(
     promoted, monkeypatch,  # noqa: F811
 ):
-    """The real ``provider_session``: its mailbox read and the persist of the
+    """The real ``signed_in_provider``: the mailbox read and the persist of the
     rotated token both run in the bound session of org B."""
     import gateway.routes.email.core as email_core
 

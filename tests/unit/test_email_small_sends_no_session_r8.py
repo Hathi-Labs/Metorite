@@ -221,14 +221,17 @@ async def test_r8_the_fence_can_fail(w, name) -> None:
 @pytest.mark.parametrize("name", ACTS)
 async def test_r8_no_sign_in_answers_as_before(w, name, answer) -> None:
     w.sender.signs_in, w.mail.dirty = answer, True
-    with pytest.raises((HTTPException, ProviderSignInUnchecked)) as err:
+    with pytest.raises((
+            HTTPException, ProviderSignInUnchecked, dispatch.DispatchError)) as err:
         await _run(w, name)
     if name == "digest":
         assert (err.value.status_code, err.value.detail) == (502, "Provider auth failed")
     elif name == "invite":
         assert (err.value.status_code, err.value.detail) == (409, "needs_reconnect")
     elif answer is False:
-        assert (err.value.status_code, err.value.detail) == (401, core.SIGN_IN_REFUSED)
+        # The meeting page shows this text on the row.
+        assert type(err.value) is dispatch.DispatchError
+        assert str(err.value) == core.SIGN_IN_REFUSED
     else:
         assert err.value is answer
     # A note claim that did not start to send is given back, so a retry works.
@@ -282,7 +285,7 @@ async def test_r8_a_busy_pool_after_the_send_still_stamps_the_digest(w) -> None:
 
 
 async def test_r8_a_cancel_in_the_token_store_keeps_the_ref_of_a_note(w) -> None:
-    """The dispatch reads ``done`` after any end, and the mail has gone."""
+    """The mail has gone, so ``done`` names it before the token store starts."""
     w.mail.dirty = True
 
     async def _stop(*_a: Any, **_k: Any) -> None:

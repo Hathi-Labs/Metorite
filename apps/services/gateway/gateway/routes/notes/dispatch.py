@@ -623,6 +623,7 @@ async def _dispatch_email(
 
     from gateway.routes.email.core import (
         SIGN_IN_REFUSED,
+        SignInRefused,
         _provider_for_account,
         signed_in_provider,
     )
@@ -655,58 +656,61 @@ async def _dispatch_email(
         # WS-17 SG-2 (D-EM-66): the resolver gives the signature of new mail.
         signature = await resolve_signature(db, account_id, "new")
 
-    async with signed_in_provider(
-            provider, store, account_id, refused=SIGN_IN_REFUSED):
-        if recipient and check.sendable and draft and not draft_only:
-            body_text, body_html = build_signed_bodies(
-                signature, draft["body"], None
-            )
-            # Review round 1 (task 4778, HRD-20): from here on, any
-            # raise can follow a send that landed. `_settle` then keeps
-            # the claim and never releases it.
+    try:
+        async with signed_in_provider(
+                provider, store, account_id, refused=SIGN_IN_REFUSED):
+            if recipient and check.sendable and draft and not draft_only:
+                body_text, body_html = build_signed_bodies(
+                    signature, draft["body"], None
+                )
+                # Review round 1 (task 4778, HRD-20): from here on, any
+                # raise can follow a send that landed. `_settle` then keeps
+                # the claim and never releases it.
+                if done is not None:
+                    done["sending"] = True
+                msg_id = await provider.send_message(
+                    to=[recipient],
+                    subject=draft["subject"],
+                    body_text=body_text,
+                    body_html=body_html,
+                )
+                ref = f"sent:{msg_id}"
+            else:
+                # No safe recipient (or the drafter failed), an address that
+                # is not an attendee (task 4778), or a background dispatch
+                # (task 4728): leave a provider draft in the mailbox for the
+                # user to finish and send. Subject/body fall back to the
+                # commitment itself.
+                why = (
+                    "the address came from the meeting notes and is not an "
+                    "attendee of the meeting, so nothing was sent. Check the "
+                    "address before you send."
+                    if recipient and not check.sendable else
+                    "the recipient could not be determined automatically, so "
+                    "nothing was sent."
+                )
+                subject = (draft or {}).get(
+                    "subject", f"Follow-up: {action.description[:120]}"
+                )
+                body = (draft or {}).get("body") or (
+                    f"{action.description}\n\n"
+                    f"(Draft created from the meeting "
+                    f"'{meeting.title or 'Untitled meeting'}' — {why})"
+                )
+                body_text, body_html = build_signed_bodies(signature, body, None)
+                draft_id = await provider.create_draft(
+                    to=[recipient] if recipient else [],
+                    subject=subject,
+                    body_text=body_text,
+                    body_html=body_html,
+                )
+                ref = f"draft:{draft_id}"
+            # Task 4778: the outside act happened. Say so before the
+            # token store, which comes when the block ends.
             if done is not None:
-                done["sending"] = True
-            msg_id = await provider.send_message(
-                to=[recipient],
-                subject=draft["subject"],
-                body_text=body_text,
-                body_html=body_html,
-            )
-            ref = f"sent:{msg_id}"
-        else:
-            # No safe recipient (or the drafter failed), an address that
-            # is not an attendee (task 4778), or a background dispatch
-            # (task 4728): leave a provider draft in the mailbox for the
-            # user to finish and send. Subject/body fall back to the
-            # commitment itself.
-            why = (
-                "the address came from the meeting notes and is not an "
-                "attendee of the meeting, so nothing was sent. Check the "
-                "address before you send."
-                if recipient and not check.sendable else
-                "the recipient could not be determined automatically, so "
-                "nothing was sent."
-            )
-            subject = (draft or {}).get(
-                "subject", f"Follow-up: {action.description[:120]}"
-            )
-            body = (draft or {}).get("body") or (
-                f"{action.description}\n\n"
-                f"(Draft created from the meeting "
-                f"'{meeting.title or 'Untitled meeting'}' — {why})"
-            )
-            body_text, body_html = build_signed_bodies(signature, body, None)
-            draft_id = await provider.create_draft(
-                to=[recipient] if recipient else [],
-                subject=subject,
-                body_text=body_text,
-                body_html=body_html,
-            )
-            ref = f"draft:{draft_id}"
-        # Task 4778: the outside act happened. Say so before the
-        # token store, which comes when the block ends.
-        if done is not None:
-            done["ref"] = ref
+                done["ref"] = ref
+    except SignInRefused:  # nothing went: the row names the reason
+        raise DispatchError(SIGN_IN_REFUSED) from None
     return ref
 
 
