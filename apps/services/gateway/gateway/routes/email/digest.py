@@ -594,9 +594,9 @@ async def _digest_commitments(
 
 def _due_day(due: datetime, zone: Any) -> Any:
     """The local date of *due*, in the mailbox owner's zone."""
-    from gateway.routes.projects.due_day import local_date
+    from gateway.routes.projects.due_day import day_of
 
-    return local_date(zone, due)
+    return day_of(zone, due)
 
 
 def _overdue(due: datetime | None, zone: Any, at: datetime) -> bool:
