@@ -878,9 +878,9 @@ BINARY_POOL_MAX_CONNECTIONS = 4
 
 #: The third pool, for long blocking reads (H-201c). The live activity feed
 #: holds an ``XREAD BLOCK 15000`` open for each viewer. On the main pool of
-#: that time (16), a few open feeds take every connection, and each other caller then
-#: gets "Too many connections". This pool keeps those reads apart. It is the
-#: SAME wrapper over it, so the key discipline is identical.
+#: that time (16), a few open feeds took every connection, and each other
+#: caller then got "Too many connections". This pool keeps those reads apart.
+#: It is the SAME wrapper over it, so the key discipline is identical.
 _BLOCKING_POOL: Any = None
 
 #: Connection ceiling of the blocking pool. One connection for each open feed.

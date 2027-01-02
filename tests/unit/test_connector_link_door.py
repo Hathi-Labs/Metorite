@@ -1265,7 +1265,7 @@ def _under_door_slots(fn: Any, call: Any) -> bool:
 
 
 def test_the_door_takes_8_slots_of_the_main_pool() -> None:
-    """The main pool of the wrapper holds 16, and the edge MCP path shares it."""
+    """The main pool has a ceiling, and the edge MCP path shares it."""
     assert link.DOOR_REDIS_SLOTS == 8
 
 

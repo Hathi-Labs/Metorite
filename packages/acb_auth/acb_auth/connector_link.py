@@ -146,8 +146,8 @@ HEALTH_FRESH_S = 60
 #: (LNK-4a, row (i) of §3.8.12). The main pool of the tenant wrapper has a
 #: ceiling (``tenant_redis.POOL_MAX_CONNECTIONS``) and refuses one more at
 #: once, and the MCP path of the edge shares it. So the door takes a part of
-#: it, and an act waits for a slot in place of a refusal. The idiom of ``LINK_REDIS_SLOTS`` of the
-#: gateway (``gateway/connections/link_transport.py``).
+#: it, and an act waits for a slot in place of a refusal. The idiom of
+#: ``LINK_REDIS_SLOTS`` of the gateway (``gateway/connections/link_transport.py``).
 DOOR_REDIS_SLOTS = 8
 #: The longest wait of a door act for a slot (LNK-4a repair 2). In the normal
 #: case a slot comes free in milliseconds. Only a hung Redis, which holds

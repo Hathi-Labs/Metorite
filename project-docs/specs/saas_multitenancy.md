@@ -2600,7 +2600,7 @@ constructed without one **refuses to run** rather than defaulting.
 >    (47 sites). The class `b` keys stay raw: `cc:instance`, `cc:instances`,
 >    `cc:instance-runs`, `cc:instance-sweep`, `cc:ctrl-ack` and `cc:runowner`. Each key goes
 >    through `TenantRedis(await _get_client())`, the relay pool of 64. Do not use
->    `get_tenant_redis()`: its pool of 16 is too small for one pub/sub and one XREAD BLOCK
+>    `get_tenant_redis()`: its main pool is too small for one pub/sub and one XREAD BLOCK
 >    for each live run.
 > 2. There is no dual read of the old keys (the rule of this ticket). ⚠️ A run CAN live
 >    across the release. The drain (`routes/drain.py`) skips each run that waits on a person,

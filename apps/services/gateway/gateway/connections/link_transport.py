@@ -69,9 +69,10 @@ REPLY_STEP_S = 0.2
 #: The most Redis acts of the link that one gateway process runs at once. The
 #: main pool of the tenant wrapper has a ceiling
 #: (``tenant_redis.POOL_MAX_CONNECTIONS``) and refuses one more at once, and
-#: the rest of the gateway shares it. So the link takes a part of it, and a call waits for a slot in place of a refusal. An act takes
-#: well under a millisecond, so 8 slots serve thousands of acts each second
-#: (the LNK-3b measurement, §3.8.5).
+#: the rest of the gateway shares it. So the link takes a part of it, and a
+#: call waits for a slot in place of a refusal. An act takes well under a
+#: millisecond, so 8 slots serve thousands of acts each second (the LNK-3b
+#: measurement, §3.8.5).
 LINK_REDIS_SLOTS = 8
 _SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary())
