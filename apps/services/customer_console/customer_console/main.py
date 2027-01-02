@@ -8371,6 +8371,8 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # The purge takes `usage_days.lock_use` first, so no push comes after it.
     "usage_person_day",
     "usage_report",
+    # Migration 058 (USG-3). The days of which somebody was refused.
+    "usage_refused_day",
     # Migration 057 (USG-6). Counts of closed keys. They go with the customer.
     "usage_health_day",
     "usage_health_report",
@@ -18212,6 +18214,9 @@ class ActivePeople(BaseModel):
     #: The days of this window from ``since`` to today with no report. None: no
     #: day is measured.
     unmeasured: int | None
+    #: A deleted or a refused person can be missing in ``people``. It never says who or
+    #: how many.
+    at_least: bool
 
 
 class ActiveDay(BaseModel):
@@ -18230,6 +18235,7 @@ class ActiveModule(BaseModel):
     visits: int
     #: The part of all minutes, 0 to 1. None when there are no minutes.
     share: float | None
+    at_least: bool
 
 
 class ActiveAct(BaseModel):
@@ -18237,6 +18243,7 @@ class ActiveAct(BaseModel):
     act: str
     people: int | None
     count: int
+    at_least: bool
 
 
 class ActiveUseView(BaseModel):

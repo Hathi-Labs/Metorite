@@ -1066,6 +1066,10 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # from `app_user` too.
     _PersonRows("usage_minutes", "usage_minute", "user_id = CAST(:uid AS uuid)"),
     _PersonRows("usage_days", "usage_day", "user_id = CAST(:uid AS uuid)"),
+    # USG-3 (§5.3): what the box sent of the member to the Console. The forget
+    # row stays (`purge_member_rows`), until the Console deleted its copy.
+    _PersonRows("usage_push_marks", "usage_push_mark", "user_id = CAST(:uid AS uuid)"),
+    _PersonRows("usage_push_members", "usage_push_member", "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
     # so an address matches exactly the person's own rows.
@@ -1806,6 +1810,15 @@ async def purge_member_rows(
     # must commit with the delete that owes it.
     plans = await read_teardown_plans(db, MemberScope(addr))
     await db.execute(text(RECORD_MEMBER_PURGES_SQL), {"email": addr})
+    # USG-3 (operator_usage_analytics.md §5.3): the Console must forget the
+    # member too, when the box ever sent a row. It reads the evidence, so it
+    # comes before the deletes. It comes after the plans, because more than the
+    # cap of mailboxes refuses the purge before any write.
+    # The lock order for the usage rows: the lock of the totals job, then
+    # `app_user` (FOR UPDATE), then the deletes of the usage rows below. The
+    # push job also takes `app_user` before the usage rows.
+    from gateway import usage_push
+    await usage_push.record_forget(db, uid, addr)
 
     # Count everything BEFORE anything is deleted — including the kept
     # side, which is the half that makes the report legible.

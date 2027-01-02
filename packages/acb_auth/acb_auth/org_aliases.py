@@ -12,7 +12,8 @@ These readers share this map, and none keeps a copy
 * the bootstrap sweep (``console_resolve.bootstrap_placed_orgs``);
 * the three member doors of the operator (``gateway/routes/operator.py``);
 * the join by domain, which reads the map in the other direction
-  (:func:`console_slug_for_org`, SGN-4b).
+  (:func:`console_slug_for_org`, SGN-4b);
+* the push of module use, with the same function (``gateway/usage_push.py``, USG-3).
 
 🔴 The purge, the rename and the form doors must never read it. A purge by an
 alias would be a second name for a destructive act. Fence:

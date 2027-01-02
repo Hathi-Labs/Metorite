@@ -80,7 +80,7 @@ describe("the Usage tab", () => {
   it("says it when more people used AI than were active, and when a call has no person", () => {
     const real = (people: number) => ({
       windowDays: 30, tracking: "on" as const, since: "2026-10-01", lastDay: "2026-12-28", unmeasuredDays: 0, minutes: 0,
-      active: [1, 7, 30].map((days) => ({ days, people, before: people, unmeasured: 0 })), days: [], modules: [], acts: [],
+      active: [1, 7, 30].map((days) => ({ days, people, before: people, unmeasured: 0, atLeast: false })), days: [], modules: [], acts: [],
     });
     const with_ = (people: number) => words(renderToStaticMarkup(createElement(Usage, {
       slug: "kite", use: { value: USE, error: null }, active: { value: real(people), error: null }, range: rangeFrom({}, NOW), now: NOW,

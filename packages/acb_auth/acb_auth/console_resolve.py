@@ -196,6 +196,9 @@ __all__ = [
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
     "ConsoleTicketUnavailable",
+    "ConsoleUsageNoAnswer",
+    "ConsoleUsageRefused",
+    "ConsoleUsageUnavailable",
     "DomainJoinResult",
     "ReconcileSummary",
     "ResolveDecision",
@@ -206,6 +209,7 @@ __all__ = [
     "create_order_on_console",
     "decide_on_console",
     "embeddings_on_console",
+    "forget_usage_on_console",
     "images_on_console",
     "invalidate",
     "invite_member_on_console",
@@ -213,6 +217,7 @@ __all__ = [
     "join_by_domain_on_console",
     "provider_health_on_console",
     "provision_org_on_console",
+    "push_usage_days_on_console",
     "read_order_on_console",
     "reconcile",
     "redeem_code_on_console",
@@ -1386,6 +1391,98 @@ async def run_spend_on_console(
         {"actor_email": actor_email, "run_id": run_id},
         unavailable=ConsoleBillingUnavailable,
     )
+
+
+# ── The usage doors (USG-3, operator_usage_analytics.md §5.3) ───────────────
+#
+# The gateway half of `POST /registry/usage/days` and `/forget`, on the same
+# deployment key and the same transport. The one caller is
+# `gateway/usage_push.py`, a job. Neither door allocates a seat.
+#
+# ⚠️ Unlike the member doors, the body names the ORG. The caller finds the slug
+# from the tenant row and the server map (`org_aliases`), never from a request,
+# and the Console takes it only when this deployment serves that org.
+
+#: The two doors of the record of module use.
+USAGE_DAYS_DOOR = "/registry/usage/days"
+USAGE_FORGET_DOOR = "/registry/usage/forget"
+
+#: One day of 500 people is one write. The job worker waits on it, so it is short.
+#: It limits the WHOLE call. httpx limits each phase only, so a Console that drips
+#: bytes would hold the call for longer.
+_USAGE_TIMEOUT_SECONDS = 10.0
+
+
+class ConsoleUsageUnavailable(Exception):
+    """The Console did not take a usage call: the box is not wired, the network
+    failed, or the status is not 200. The message is our own word, an HTTP status
+    or the class of an error. It holds no address and no text of the answer."""
+
+
+class ConsoleUsageRefused(ConsoleUsageUnavailable):
+    """HTTP 413 or 422: the Console refused this body. Another body can still pass."""
+
+
+class ConsoleUsageNoAnswer(ConsoleUsageUnavailable):
+    """The network failed, or the limit of the call passed. The Console can still
+    commit the call after this."""
+
+
+async def _post_usage(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if not is_wired():
+        raise ConsoleUsageUnavailable("unwired")
+    try:
+        async with asyncio.timeout(_USAGE_TIMEOUT_SECONDS):
+            status, body = await _post_deployment_door(
+                endpoint, payload, unavailable=ConsoleUsageUnavailable,
+                timeout=_USAGE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        raise ConsoleUsageNoAnswer("TimeoutError") from None
+    except ConsoleUsageUnavailable as exc:
+        cause = exc.__cause__
+        if cause is None:
+            raise  # Ours: an HTTP status.
+        # The text of a transport error can echo a request. Keep the class.
+        raise ConsoleUsageNoAnswer(type(cause).__name__) from None
+    if status in (413, 422):
+        raise ConsoleUsageRefused(f"HTTP {status}")
+    if status != 200:
+        raise ConsoleUsageUnavailable(f"HTTP {status}")
+    return body
+
+
+async def push_usage_days_on_console(
+    *, org_slug: str, day: date, people: list[dict[str, Any]], not_measured: bool = False,
+) -> list[int]:
+    """Replace the usage rows of each of *people* for one India day.
+
+    Each person is ``{email, department, role, rows}``, 500 at most. The answer
+    is the positions in *people* that the Console dropped, because they have no
+    membership there. Raises :class:`ConsoleUsageUnavailable` for each other
+    answer, and for a 200 that names no legal positions: the caller must not
+    mark a person whose rows the Console may not hold.
+
+    *not_measured* goes with no people. It takes back the mark of a measured day.
+    """
+    payload: dict[str, Any] = {"org_slug": org_slug, "day": day.isoformat(), "people": people}
+    if not_measured:
+        payload["not_measured"] = True
+    body = await _post_usage(USAGE_DAYS_DOOR, payload)
+    dropped = body.get("dropped")
+    if not isinstance(dropped, list) or not all(
+            type(at) is int and 0 <= at < len(people) for at in dropped):
+        raise ConsoleUsageUnavailable("a 200 with no legal positions")
+    return dropped
+
+
+async def forget_usage_on_console(*, org_slug: str, emails: list[str]) -> None:
+    """Delete each named usage row of *emails* in the org, 100 at most. It
+    returns only after a 200 with exactly ``{"forgotten": true}``. A proxy can
+    answer 200 with a page of its own, and that proves nothing. Raises
+    :class:`ConsoleUsageUnavailable`."""
+    body = await _post_usage(USAGE_FORGET_DOOR, {"org_slug": org_slug, "emails": emails})
+    if list(body) != ["forgotten"] or body["forgotten"] is not True:
+        raise ConsoleUsageUnavailable("a 200 that does not say forgotten")
 
 
 # ── The sandbox meter doors (SBX-7b, agent_sandbox.md §12.9) ────────────────

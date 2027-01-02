@@ -746,6 +746,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.usage_totals_skipped", error=type(exc).__name__)
     try:
+        # The push of those totals to the Console, and the forget of a purged
+        # person, register at import (USG-3, gateway/usage_push.py). Dark: the
+        # push needs USAGE_PUSH_ORGS. Its own try, as above.
+        from gateway import usage_push as _usage_push  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.usage_push_skipped", error=type(exc).__name__)
+    try:
         # The stub of `align.check` registers at import (WS-ALN ALN-1,
         # gateway/align/check.py). Its own try, for the reason above.
         from gateway.align import check as _align_check  # noqa: F401

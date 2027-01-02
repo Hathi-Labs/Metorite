@@ -1093,6 +1093,15 @@ class _FakeDB:
         if "FROM package_install" in s and "run_as_consented_at IS NOT NULL" in s:
             return _Rows([])
 
+        # USG-3: the forget of the Console. The fake holds no member that was sent,
+        # so no row is due. `test_usage_push_r8.py` proves it on Postgres (R8).
+        if s.startswith("SELECT pg_advisory_xact_lock(hashtextextended('usage_totals:'"):
+            return _Rows([])
+        if s.startswith("SELECT id FROM app_user") and s.endswith("FOR UPDATE"):
+            return _Rows([{"id": p["uid"]}])
+        if s.startswith("INSERT INTO usage_forget"):
+            return _Rows([])
+
         raise AssertionError(f"unhandled SQL in fake: {s}")
 
 

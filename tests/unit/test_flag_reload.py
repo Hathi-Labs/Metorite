@@ -457,6 +457,7 @@ _READERS = {
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "USAGE_PRESENCE_ORGS": ("gateway.usage_presence", "presence_allowed"),
+    "USAGE_PUSH_ORGS": ("gateway.usage_push", "push_allowed"),
     "WAITING_CHAT_ORGS": ("acb_skills.home_tools", "waiting_view_on"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),

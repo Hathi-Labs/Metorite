@@ -242,11 +242,13 @@ def test_the_migration_replays_and_keeps_the_rows(eng, box):
     one = box.org()
     who = one.member()
     assert box.push(one, {who: [module()]}).status_code == 200
-    [path] = [p for p in ladder() if p.endswith("_usage_days.sql")]
+    _not_measured(box, one)
+    paths = [p for p in ladder() if p.endswith(("_usage_days.sql", "_usage_refused_day.sql"))]
+    assert len(paths) == 2
     with eng.begin() as conn:
-        for _ in range(2):
+        for path in paths * 2:
             conn.exec_driver_sql(pathlib.Path(path).read_text(encoding="utf-8"))
-    assert len(one.held()) == 1
+    assert len(one.held()) == 1 and _refused_days(eng, one) == [TODAY]
 
 
 @pytest.mark.parametrize("change", [
@@ -724,14 +726,16 @@ def _purge(client, one: Org):
                        json={"org_slug": one.slug, "confirm": one.slug, "reason": "a test"})
 
 
-def test_a_purge_deletes_the_named_rows_and_keeps_the_totals(client, box):
+def test_a_purge_deletes_the_named_rows_and_keeps_the_totals(client, eng, box):
     one, other = box.org(status="deleted"), box.org()
     for org in (one, other):
         box.push(org, {org.member(): [module()]})
+        _not_measured(box, org)
     totals = (one.totals(), one.active())
     r = _purge(client, one)
     assert r.status_code == 200 and r.json()["deleted"]["usage_person_day"] == 1
-    assert r.json()["deleted"]["usage_report"] == 1
+    assert r.json()["deleted"]["usage_report"] == r.json()["deleted"]["usage_refused_day"] == 1
+    assert (_refused_days(eng, one), _refused_days(eng, other)) == ([], [TODAY])
     assert not one.held() and other.held() and (one.totals(), one.active()) == totals
     assert any("usage_company_day" in k for k in r.json()["kept"])
     assert any("usage_company_active" in k for k in r.json()["kept"])
@@ -833,7 +837,8 @@ def test_the_sweep_takes_the_rows_of_a_customer_that_is_gone(eng, box):
     one, gone = box.org(), str(uuid.uuid4())
     box.push(one, {one.member(): [module()]})
     kept = (one.held(), one.totals(), one.active())
-    tables = (*TABLES, "usage_company_active", "usage_report")
+    _not_measured(box, one)
+    tables = (*TABLES, "usage_company_active", "usage_report", "usage_refused_day")
     with eng.begin() as conn:
         for table in tables:
             columns = ", ".join(conn.execute(text(
@@ -920,7 +925,7 @@ def test_a_customer_with_no_push_has_no_figure_and_never_0(box, read):
     assert read(box.org()) == {
         "windowDays": 30, "tracking": "never", "since": None, "lastDay": None,
         "unmeasuredDays": None, "minutes": None,
-        "active": [{"days": n, "people": None, "before": None, "unmeasured": None} for n in (1, 7, 30)],
+        "active": [{"days": n, "people": None, "before": None, "unmeasured": None, "at_least": False} for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": []}
 
 
@@ -950,7 +955,7 @@ def test_a_push_marks_only_its_own_day(eng, box, read):
     box.push(one, {who: [module("email")]}, TODAY - timedelta(days=9))
     got = read(one)
     assert (got["tracking"], got["lastDay"]) == ("stopped", "2026-12-25")
-    assert got["active"][0] == {"days": 1, "people": None, "before": None, "unmeasured": 1}
+    assert got["active"][0] == {"days": 1, "people": None, "before": None, "unmeasured": 1, "at_least": False}
 
 
 @pytest.mark.parametrize("back, word", [(0, "on"), (1, "on"), (2, "stopped")])
@@ -959,6 +964,12 @@ def test_a_new_report_of_an_old_day_is_not_on(box, read, back, word):
     one = box.org()
     box.push(one, {"stranger@x.example": [module()]}, TODAY - timedelta(days=back))
     assert read(one)["tracking"] == word
+
+
+def _refused_days(eng, one: Org) -> list[date]:
+    with eng.connect() as conn:
+        return list(conn.execute(text("SELECT day FROM usage_refused_day WHERE organization_id = :o "
+                                      "ORDER BY day"), {"o": one.id}).scalars())
 
 
 def _not_measured(box, one, day=TODAY):
@@ -980,6 +991,43 @@ def test_a_day_that_is_not_measured_reads_as_null_and_never_0(box, read):
     box.push(one, {one.member(): [module()]})
     got = read(one)
     assert got["days"][-1]["people"] == 1 and got["unmeasuredDays"] == 0
+
+
+@pytest.mark.parametrize("later", ["report", "dropped", "staff", "cleared"])
+def test_a_push_that_stores_nobody_leaves_a_refused_day_null(eng, box, read, later):
+    """The Console answers 200 and stores nobody. The day stays refused for ever."""
+    one = box.org()
+    box.report(one, range(3))
+    yesterday = TODAY - timedelta(days=1)
+    who = one.member()
+    if later == "cleared":
+        box.push(one, {who: [module()]}, yesterday)
+    if later == "staff":
+        staff(eng, who)
+    assert _not_measured(box, one, yesterday).status_code == 200
+    use = {"report": {}, "dropped": {"stranger@x.example": [module()]},
+           "staff": {who: [module()]}, "cleared": {who: []}}[later]
+    for _ in range(2):
+        assert box.push(one, use, yesterday).status_code == 200
+        assert [d["people"] for d in read(one)["days"]] == [0, None, 0]
+    box.push(one, {one.member(): [module()]}, yesterday)
+    assert [d["people"] for d in read(one)["days"]] == [0, 1, 0]
+
+
+def test_a_person_who_becomes_staff_empties_an_old_refused_day_to_null(eng, box, read):
+    """Of the customer of the push only."""
+    one, other = box.org(), box.org()
+    old = TODAY - timedelta(days=2)
+    who = one.member()
+    for org in (one, other):
+        box.report(org, range(4))
+        _not_measured(box, org, old)
+    box.push(one, {who: [module()]}, old)
+    box.push(other, {other.member(): [module()]}, old)
+    staff(eng, who)
+    box.report(one, range(1))
+    assert [d["people"] for d in read(one)["days"]] == [0, None, 0, 0]
+    assert [d["people"] for d in read(other)["days"]] == [0, 1, 0, 0]
 
 
 def test_a_day_with_an_accepted_person_stays_measured(box, read):
@@ -1018,8 +1066,8 @@ def test_tracking_off_for_10_days_does_not_read_as_0(eng, box, read, monkeypatch
     by_day = {(TODAY - date.fromisoformat(d["day"])).days: d["people"] for d in got["days"]}
     assert by_day == {n: None if 4 < n < 15 else int(n in (18, 3)) for n in range(21)}
     assert (got["tracking"], got["unmeasuredDays"]) == ("on", 10)
-    assert got["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0}, {"days": 7, "people": 1, "before": None, "unmeasured": 2},
-                             {"days": 30, "people": 1, "before": None, "unmeasured": 10}]
+    assert got["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0, "at_least": False}, {"days": 7, "people": 1, "before": None, "unmeasured": 2, "at_least": False},
+                             {"days": 30, "people": 1, "before": None, "unmeasured": 10, "at_least": False}]
     assert read(one, days=5)["unmeasuredDays"] == 0
 
 
@@ -1050,8 +1098,8 @@ def test_the_active_people_and_the_period_before(box, read):
     got = read(one)
     assert (got["tracking"], got["unmeasuredDays"]) == ("on", 0)
     # The 30 days before start before the first report, so they are not known.
-    assert got["active"] == [{"days": 1, "people": 1, "before": 2, "unmeasured": 0}, {"days": 7, "people": 2, "before": 1, "unmeasured": 0},
-                             {"days": 30, "people": 3, "before": None, "unmeasured": 0}]
+    assert got["active"] == [{"days": 1, "people": 1, "before": 2, "unmeasured": 0, "at_least": False}, {"days": 7, "people": 2, "before": 1, "unmeasured": 0, "at_least": False},
+                             {"days": 30, "people": 3, "before": None, "unmeasured": 0, "at_least": False}]
     assert (got["since"], got["lastDay"]) == ("2026-11-23", "2026-12-28")
     assert len(got["days"]) == 30 and got["days"][-1] == {"day": "2026-12-28", "people": 1}
     assert {d["day"]: d["people"] for d in got["days"] if d["people"]} == {
@@ -1067,7 +1115,7 @@ def test_the_30_days_before_are_known_when_the_record_is_old_enough(eng, box, re
         conn.execute(text("INSERT INTO usage_report SELECT :o, CAST(:d AS date) - i, now() "
                           "FROM generate_series(0, 59) i ON CONFLICT DO NOTHING"),
                      {"o": one.id, "d": TODAY})
-    assert read(one)["active"][2] == {"days": 30, "people": 0, "before": 1, "unmeasured": 0}
+    assert read(one)["active"][2] == {"days": 30, "people": 0, "before": 1, "unmeasured": 0, "at_least": False}
 
 
 def test_the_modules_and_the_acts_of_a_period(box, read):
@@ -1080,9 +1128,9 @@ def test_the_modules_and_the_acts_of_a_period(box, read):
     got = read(one, days=7)
     assert got["windowDays"] == 7 and got["minutes"] == 100
     assert got["modules"] == [
-        {"module": "crm", "people": 2, "minutes": 90, "visits": 4, "share": 0.9},
-        {"module": "custom-app", "people": 1, "minutes": 10, "visits": 2, "share": 0.1}]
-    assert got["acts"] == [{"act": "app_made", "people": 1, "count": 3}]
+        {"module": "crm", "people": 2, "minutes": 90, "visits": 4, "share": 0.9, "at_least": False},
+        {"module": "custom-app", "people": 1, "minutes": 10, "visits": 2, "share": 0.1, "at_least": False}]
+    assert got["acts"] == [{"act": "app_made", "people": 1, "count": 3, "at_least": False}]
     old = read(one, **{"from": "2026-12-01", "to": "2026-12-10"})
     assert [m["module"] for m in old["modules"]] == ["email"] and old["windowDays"] == 10
     assert [(d["day"], d["people"]) for d in old["days"]] == [
@@ -1104,7 +1152,10 @@ def test_a_forgotten_person_leaves_no_module_with_0_people(box, read):
     box.push(one, {who: [module()]})
     before = read(one)
     box.forget(one, who)
-    assert read(one) == before
+    after = read(one)
+    assert before["modules"][0].pop("at_least") is False
+    assert after["modules"][0].pop("at_least") is True
+    assert after == before
 
 
 def test_the_people_of_a_module_are_not_known_before_13_months(eng, box, read):
@@ -1114,7 +1165,8 @@ def test_the_people_of_a_module_are_not_known_before_13_months(eng, box, read):
     with eng.begin() as conn:
         conn.execute(text("INSERT INTO usage_report VALUES (:o, '2025-03-03', now())"), {"o": one.id})
     got = read(one, **{"from": "2025-01-01", "to": "2025-12-01"})
-    assert got["modules"] == [{"module": "crm", "people": None, "minutes": 5, "visits": 1, "share": 1.0}]
+    assert got["modules"] == [{"module": "crm", "people": None, "minutes": 5, "visits": 1, "share": 1.0,
+                               "at_least": False}]
 
 
 def test_a_clean_start_counts_from_its_day_and_keeps_the_rows(eng, box):
@@ -1156,17 +1208,17 @@ def test_no_day_before_the_start_date_shows_until_older_is_asked(eng, box, read)
     box.push(one, {old: [module("email", 1, 40)]}, TODAY - timedelta(days=4))
     box.push(one, {new: [module("crm", 2, 5)]}, TODAY - timedelta(days=3))
     whole = read(one)
-    assert whole["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0}, {"days": 7, "people": 2, "before": 1, "unmeasured": 0},
-                               {"days": 30, "people": 2, "before": None, "unmeasured": 0}]
+    assert whole["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0, "at_least": False}, {"days": 7, "people": 2, "before": 1, "unmeasured": 0, "at_least": False},
+                               {"days": 30, "people": 2, "before": None, "unmeasured": 0, "at_least": False}]
     _start(eng, one, 3)
     got = read(one)
     assert (got["since"], got["lastDay"], got["unmeasuredDays"]) == ("2026-12-25", "2026-12-28", 0)
     # The start is in the middle of the 7 days. The first day counts too.
-    assert got["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0}, {"days": 7, "people": 1, "before": None, "unmeasured": 0},
-                             {"days": 30, "people": 1, "before": None, "unmeasured": 0}]
+    assert got["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0, "at_least": False}, {"days": 7, "people": 1, "before": None, "unmeasured": 0, "at_least": False},
+                             {"days": 30, "people": 1, "before": None, "unmeasured": 0, "at_least": False}]
     assert [(d["day"], d["people"]) for d in got["days"]] == [
         ("2026-12-25", 1), ("2026-12-26", 0), ("2026-12-27", 0), ("2026-12-28", 0)]
-    assert got["modules"] == [{"module": "crm", "people": 1, "minutes": 5, "visits": 2, "share": 1.0}]
+    assert got["modules"] == [{"module": "crm", "people": 1, "minutes": 5, "visits": 2, "share": 1.0, "at_least": False}]
     assert (got["minutes"], got["acts"], got["tracking"]) == (5, [], "on")
     past = read(one, **{"from": "2026-12-15", "to": "2026-12-20"})
     assert (past["days"], past["modules"], past["acts"], past["minutes"]) == ([], [], [], None)
@@ -1234,6 +1286,106 @@ def test_after_a_forget_30_days_are_never_under_7_days(eng, box, read):
     assert [f["people"] for f in read(one)["active"]] == [0, 2, 2]
 
 
+def _at_least(got: dict) -> tuple[list, dict, dict]:
+    return ([f["at_least"] for f in got["active"]],
+            {m["module"]: m["at_least"] for m in got["modules"]},
+            {a["act"]: a["at_least"] for a in got["acts"]})
+
+
+@pytest.mark.parametrize(("event", "back", "low"), [
+    ("forget", 1, True), ("forget", 5, False), ("staff", 1, False), ("drop", 1, False),
+    ("none", 1, False),
+])
+def test_a_count_says_when_a_deleted_person_can_be_missing(eng, box, read, event, back, low):
+    """The start date cuts the windows of 7 and 30 days at 3 days ago. The window of 1
+    day is whole. A person who used other keys only changes nothing for the crm."""
+    one = box.org()
+    stays, goes, other = one.member(), one.member(), one.member()
+    box.report(one, range(10))
+    day = TODAY - timedelta(days=back)
+    box.push(one, {stays: [module(), act()], goes: [module(), act()],
+                   other: [module("tasks"), act("workflow_made")]}, day)
+    box.push(one, {stays: [module(), module("tasks"), act(), act("workflow_made")]})
+    _start(eng, one, 3)
+    if event == "forget":
+        assert box.forget(one, goes).status_code == 200
+    elif event == "staff":
+        staff(eng, goes)
+    elif event == "drop":
+        one.leave(goes)
+        assert box.push(one, {goes: [module()]}, day).json() == {"dropped": [0]}
+    period = {"from": (TODAY - timedelta(days=3)).isoformat(), "to": TODAY.isoformat()}
+    assert _at_least(read(one, **period)) == (
+        [False, low, low], {"crm": low, "tasks": False}, {"app_made": low, "workflow_made": False})
+    # With the older records no window is cut, and the period holds the forget.
+    windows, modules, acts = _at_least(read(one, older=True))
+    gone = event == "forget"
+    assert windows == [False] * 3
+    assert modules == {"crm": gone, "tasks": False}
+    assert acts == {"app_made": gone, "workflow_made": False}
+
+
+@pytest.mark.parametrize(("back", "low", "here"), [
+    # The windows of 1, 7 and 30 days, and the period of 7 days.
+    (0, [True, True, True], True), (3, [False, True, True], True),
+    (10, [False, False, True], False), (34, [False, False, False], False),
+])
+def test_a_refused_day_makes_each_count_of_it_at_least(box, read, back, low, here):
+    """The Console refused somebody on a day, so that person is in no total. The totals
+    equal the named rows, and still a person is missing."""
+    one, other = box.org(), box.org()
+    who = one.member()
+    box.report(one, range(12))
+    box.push(one, {who: [module(), act()]})
+    box.push(other, {other.member(): [module(), act()]})
+    _not_measured(box, one, TODAY - timedelta(days=back))
+    windows, modules, acts = _at_least(read(one, days=7))
+    assert (windows, modules, acts) == (low, {"crm": here}, {"app_made": here})
+    assert _at_least(read(other)) == ([False] * 3, {"crm": False}, {"app_made": False})
+
+
+def test_a_refused_day_before_the_start_date_counts_only_with_the_older_records(eng, box, read):
+    one = box.org()
+    who = one.member()
+    box.report(one, range(12))
+    box.push(one, {who: [module()]})
+    _not_measured(box, one, TODAY - timedelta(days=5))
+    _start(eng, one, 3)
+    assert _at_least(read(one)) == ([False] * 3, {"crm": False}, {})
+    assert _at_least(read(one, older=True)) == ([False, True, True], {"crm": True}, {})
+
+
+def test_two_apps_of_one_person_do_not_hide_a_deleted_person(box, read):
+    """A key with an app has one row for each app, so the rows are not the people."""
+    one = box.org()
+    stays, goes = one.member(), one.member()
+    two = [module("custom-app", app=APP), module("custom-app", app=str(uuid.UUID(int=8))),
+           act("app_shared", app=APP), act("app_shared")]
+    box.push(one, {stays: two, goes: two})
+    for low in (False, True):
+        _windows, modules, acts = _at_least(read(one))
+        assert (modules, acts) == ({"custom-app": low}, {"app_shared": low})
+        box.forget(one, goes)
+
+
+def test_a_day_before_the_named_rows_has_no_count_and_no_at_least(eng, box, read):
+    """The sweep deleted the rows, and that is no forget."""
+    from customer_console import main
+
+    one = box.org()
+    box.push(one, {one.member(): [module()]})
+    _not_measured(box, one)
+    old = date(2025, 3, 3)
+    _age(eng, one, old)
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO usage_report VALUES (:o, :d, now())"), {"o": one.id, "d": old})
+        conn.execute(text("UPDATE usage_refused_day SET day = :d WHERE organization_id = :o"),
+                     {"o": one.id, "d": old})
+    main._sweep_usage_days_once()
+    [got] = read(one, **{"from": "2025-01-01", "to": "2025-12-01"})["modules"]
+    assert not one.held() and (got["people"], got["at_least"]) == (None, False)
+
+
 def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
     """The operator can choose tomorrow. The box still reports, so ``tracking`` says
     ``on``. Nothing counts yet, so each figure is unknown. ``never`` would say that
@@ -1244,7 +1396,7 @@ def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
     _start(eng, one, -1)
     assert read(one) == {
         "windowDays": 30, "tracking": "on", "since": None, "lastDay": None, "unmeasuredDays": None,
-        "minutes": None, "active": [{"days": n, "people": None, "before": None, "unmeasured": None} for n in (1, 7, 30)],
+        "minutes": None, "active": [{"days": n, "people": None, "before": None, "unmeasured": None, "at_least": False} for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": []}
     assert read(one, older=True) == whole and whole["active"][0]["people"] == 1
 

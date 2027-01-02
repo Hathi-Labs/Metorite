@@ -106,3 +106,14 @@ def test_an_outside_agent_reaches_two_act_routes_only() -> None:
     }
     for key in ("app_made", "app_published", "app_shared"):
         assert "'via'" in usage_totals.ACT_SOURCES[key]
+
+
+def test_a_dispatched_run_reaches_no_act_route() -> None:
+    """USG-3: the act of an agent that a person gave a task in Projects does not
+    count for the person. The run gate gives such a run a 404 on each route that
+    is not on its list, and the list holds no route of an act source. A new act
+    route of a run must first write ``via``."""
+    from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES
+
+    assert len(RUN_ALLOWED_ROUTES) > 10
+    assert [p for _m, p in RUN_ALLOWED_ROUTES if p.startswith(_ACT_ROUTES)] == []

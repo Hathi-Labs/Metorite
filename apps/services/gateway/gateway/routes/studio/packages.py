@@ -1212,8 +1212,10 @@ async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], 
 
 async def _audit_create(user: UserContext, package: store.Package, encoded: str) -> None:
     """The audit row of a package that :func:`_create_checked` made. ``via`` names
-    the outside agent that made it, as the publish row does (USG-2)."""
-    via = _agent_via(user)
+    the outside agent that made it, as the publish row does (USG-2). It names the
+    agent of a dispatched run of Projects as ``dispatch:<agent>`` (USG-3). Today the
+    run gate gives such a run a 404 here, so the stamp is for a route that opens."""
+    via = _agent_via(user) or (f"dispatch:{user.run_agent}" if user.run_agent else "")
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",

@@ -284,6 +284,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # USG-2 (operator_usage_analytics.md §8): the orgs whose use of the modules is
     # recorded by person. The privacy notice comes first, so only the operator writes it.
     "USAGE_PRESENCE_ORGS",
+    # USG-3 (operator_usage_analytics.md §8): the orgs whose totals by person go to
+    # the Customer Console. Only the operator writes it, for the same reason.
+    "USAGE_PUSH_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",

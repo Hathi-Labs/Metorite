@@ -576,6 +576,22 @@ _THE_OPERATOR_DOOR_CALLER = "apps/services/gateway/gateway/routes/operator.py"
 #: ``test_the_join_touches_only_its_door`` narrows both.
 _THE_JOIN_CALLER = "packages/acb_auth/acb_auth/domain_join.py"
 _THE_JOIN_PRESS = "apps/services/gateway/gateway/routes/signin_join.py"
+
+#: ⚠️ **The TWENTY-SECOND entry — the push of module use, USG-3, task 7036,
+#: 2026-12-28 — and the argument.**
+#:
+#: ``gateway/usage_push.py`` sends the daily totals of each member, and the
+#: forget of a purged one (``operator_usage_analytics.md`` §5.3). It **allocates
+#: no seat** and never touches ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The totals live on the box, and our staff read
+#: them on the Console. Every arrow runs from the box to the Console, through the
+#: ONE Console client.
+#:
+#: 📌 It is not a route. The org is the one that the job worker binds, and the
+#: slug comes from the tenant row and the server map (R5). The entry is NARROWED
+#: by ``test_the_usage_push_touches_only_its_doors``.
+_THE_USAGE_PUSH_CALLER = "apps/services/gateway/gateway/usage_push.py"
 _ALLOWED_CALLERS = (
     _THE_JOIN_CALLER,
     _THE_JOIN_PRESS,
@@ -601,7 +617,15 @@ _ALLOWED_CALLERS = (
     _THE_SPEECH_GATE_CALLER,
     _THE_LANDING_CALLER,
     _THE_OPERATOR_DOOR_CALLER,
+    _THE_USAGE_PUSH_CALLER,
 )
+
+#: The ONLY names ``usage_push.py`` may read from ``console_resolve``: its two
+#: doors and their outage type (USG-3).
+_USAGE_PUSH_ALLOWED_NAMES = frozenset({
+    "push_usage_days_on_console", "forget_usage_on_console", "ConsoleUsageNoAnswer",
+    "ConsoleUsageRefused", "ConsoleUsageUnavailable",
+})
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
 #: the run spend client and its outage type (AUTO-8b-2d).
@@ -878,6 +902,13 @@ def test_the_vendor_alert_touches_only_its_read() -> None:
         f"{sorted((used | imported) - _PROVIDER_ALERT_ALLOWED_NAMES)} from "
         f"console_resolve, beyond {sorted(_PROVIDER_ALERT_ALLOWED_NAMES)}"
     )
+
+
+def test_the_usage_push_touches_only_its_doors() -> None:
+    """The list admits the FILE. This admits only the two doors of USG-3 and their
+    three outage types, so a later edit cannot reach a seat write or the resolve."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_USAGE_PUSH_CALLER))
+    assert (used | imported) == _USAGE_PUSH_ALLOWED_NAMES
 
 
 def test_the_sandbox_meter_touches_only_its_doors() -> None:

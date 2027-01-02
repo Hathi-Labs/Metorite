@@ -4,10 +4,9 @@
 
 **Status: ACTIVE, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Epic task **7032**, spec task 7033. Decision **D279**. Ishaan
-approved the plan and the build on 2026-12-28. USG-1, the Console half of USG-3,
-the cards of USG-3 (task 7063) and the Console half of USG-6 (task 7054) are built
-and dark. The board holds the
-state of each slice.
+approved the plan and the build on 2026-12-28. USG-1, USG-2, USG-3, the cards of
+USG-3 (task 7063) and the Console half of USG-6 (task 7054) are built and dark. The
+board holds the state of each slice.
 
 **This file owns** the record of module use, its daily totals, the push to the
 Console, and the Usage pages of the operator console.
@@ -206,6 +205,12 @@ organization with no presence row gets no act.
 `via`. It reaches no route of the other six acts. A test holds that list of
 routes closed.
 
+**An agent of Projects.** A run that a person gives to an agent reaches no route
+of an act. The run gate (`gw/routes/projects/run_gate.py`) answers 404 there, and
+a test holds its list closed. A workflow that an agent starts has the
+`trigger_kind` `api`, so it does not count. The audit row of a new app also names
+such a run, as `dispatch:<agent>` in `via`.
+
 **Two acts have no key.** An app that a person opens is a visit of `custom-app`,
 because no table records the open of a Studio app. A shared file has no key,
 because no code writes `artifact_shares`.
@@ -214,8 +219,6 @@ because no code writes `artifact_shares`.
 
 - A row that a person deletes before the totals run is not counted.
 - An app from before USG-2 has no `via`, so it counts as made by a person.
-- A run that a person gives to an agent in Projects writes no `via`. Its acts
-  count for that person. `PROJECTS_AGENT_DISPATCH` is off, and USG-3 repairs it.
 - The floor is a day. An act of the first day counts, also from before the flag.
 - `app_shared` also counts a change of a role. It misses an install for everyone.
 - `app_published` counts a press of Publish, also when a review waits.
@@ -360,6 +363,13 @@ only. So the hook asks `queue.seen_key` first. The box needs `JOB_QUEUE` on. It 
 job gives the minute to the module with the earliest `at`. The other module
 keeps its visit.
 
+**The cost of the acts.** `app_audit` has no index on the organization and the
+time, on purpose. It was measured on 2026-12-28 with 300,000 rows of 20
+organizations. With the index on the organization that production has, each of
+the two reads takes 3 ms. With the new index, each takes 0.2 ms. The new index
+holds 12 MB, and each action of each app pays for it. The job runs once an hour,
+so 6 ms is cheap. Measure again when one organization holds 1 million rows.
+
 A prune hook deletes `usage_minute` rows after 30 days and `usage_day` rows
 after 60 days. `gw/failures/sync.py` is the pattern for the three parts. It is
 not a push to the Console.
@@ -371,21 +381,104 @@ not a push to the Console.
 
 The box calls the Console, and the Console never calls the box. One job kind,
 `usage_push`, does the forgets and then the pushes of one org. It holds one
-advisory lock for each org, so the two never run at the same time.
+advisory lock for each org, so the two never run at the same time. The lock is in
+a transaction that does nothing else, because the pooler allows no session lock.
+
+**The job.** The seed hook makes one job for each org and hour, 2 minutes after
+the totals. The job has one try, so a Console that is down costs one call. The
+marks hold what is left, and the next hour goes on.
+
+**The time.** A whole call has 10 s, also when the Console drips bytes. No new
+call starts 30 s after the start of the run, and no batch after 20 s. So the calls of one job end within
+40 s, the forgets included. Our own database statements add to this, and the
+worker cancels a job at 240 s.
+
+**The turns.** No answer is a network error or the end of the 10 s. An HTTP
+status is an answer.
+
+- An org whose call got no answer waits alone for the next UTC hour. The other
+  orgs go on.
+- When two different orgs in a row get no answer, the box makes no usage call for
+  any org for 10 minutes. So a dead Console costs the worker about 20 s in 10
+  minutes, whatever the number of orgs.
+- For 2 minutes after the pause, the org that waited longest goes first. So no
+  org starves behind orgs that never get an answer.
+- A job that must wait calls nothing. It queues one job for that time, and only
+  one such job for each org is live. A forget waits in the same way.
+- The turns are in the memory of the process, so a restart forgets them.
+
+**The report.** An accepted push says that its own day is measured, and no other
+day. So a run sends one push for today (India) with `people: []` when all of these
+are true. It names nobody.
+
+- The push flag is on, and the capture is on (`USAGE_PRESENCE_ORGS`).
+- The run had no accepted push for today.
+- The Console knows of each refusal of today (see below).
+
+With the capture off, a report would make the Console show 0 people for a day that
+nobody measured. After a refusal that the Console knows, a report changes nothing. A
+pause and a failed forget send none.
+
+**A refused day.** Somebody was active, and the Console refused the content. So the
+day must never read 0. The body has one optional field, `not_measured`, which is false
+by default.
+
+- The box writes the day in `usage_push_refused` (`organization_id`, `day`, `told`)
+  when a part stays refused after the split. It does so also when the run ends with a
+  half that it did not send, or when a purge took a person of a half before the send.
+  The row names nobody.
+- It sends `{org_slug, day, people: [], not_measured: true}` for each day that is not
+  told. After a 200 it sets `told`. Until then each later run tries again.
+- The row stays, and nothing ends a refusal. It goes when the day leaves the 34 days.
+- The Console keeps the day in `usage_refused_day`. Only the Console knows whom it
+  stored. A person with no membership, our staff and an empty push store nobody, and
+  each gets a 200. §5.4 holds the rule.
+- With `not_measured` and people the Console answers 422.
+
+**How long a false 0 can stay.** After a completed run, a day can read 0 for a person
+whom the box did not send again yet:
+
+- A person who joins on the Console after a drop: until the next India day.
+- A person who is invited again after a purge: 1 to 2 hours, until the forget ends.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
-`user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
-the Console accepted.
+`user_id`, `day`, `digest` and
+`refused_on`. The digest is the SHA-256 of the sorted rows that
+the Console accepted or refused.
 
 - The job looks at the last 34 India days only. It deletes each older mark.
 - It sends a person and day when the digest differs. A person with a mark and no
   rows now is sent with `rows: []`, and that clears the day in the Console.
-- It writes a mark only after a 200, and never for a person that the Console
-  dropped. So a person whose membership comes later is sent again.
+- A mark holds the last content that the Console took or refused. There is none for
+  a person that the Console dropped. The column `usage_push_member.dropped_on` holds
+  the India day of the drop, and no address. The job tries that person again on the
+  next India day.
+- **413 and 422 refuse the content.** The job sends the two halves of the batch, down
+  to one person, so one bad person holds back only that person. It goes level by level,
+  so a run that ends early keeps each half that was accepted. A run makes 40
+  halvings at most, with two calls each. Each day gets an equal part of what the
+  newer days left, and one at least, so the bad people of one day stop no other day.
+- **Known limit:** a run marks nobody when its time ends before a half is accepted.
+  Each later run then starts the same split again. Example: 500 people, one bad person
+  in each quarter, and 3 s for each call. In a test, 8 runs marked nobody. The day
+  reads as null, and a faster Console or a repair of the bad content ends it.
+- **Accepted limit:** the box can stop after a refused batch and before its halves, or
+  between the two halves. The day then shows a number that is too low until the next run. It
+  stays only when a purge takes a refused person before that run. That needs both within
+  about 1 hour.
+- The content that stays refused gets the India day in `usage_push_mark.refused_on`.
+  The same content goes again once on each later India day, while the day is in the
+  34 days. So a repair of the Console heals the days. New content goes at once.
+- The other batches and days go on. The job writes one log line for each part that
+  stays refused, with the org, the number of people and the status. The run fails at
+  the end, with the count.
+- **408 and 503 say "later".** They stop the run of this org, and the next run sends
+  the same content. They pause no other org. Each other failure stops the run too.
 
 **Who was ever sent.** The table `usage_push_member` holds `organization_id` and
-`user_id`. The job writes and commits the row before the first send of that
-person. The row stays until the person goes. It is the evidence for a forget.
+`user_id`, and `dropped_on` from above. The job writes and commits the row before
+the first send of that person. The row stays until the person goes. It is the
+evidence for a forget.
 
 **The door:** `POST /registry/usage/days`, on the deployment key, capability
 `serve`. The operator arm is refused.
@@ -417,7 +510,8 @@ person. The row stays until the person goes. It is the evidence for a forget.
   the mark of the day. The mark stays when the day has a total, because somebody was accepted.
   With people it gets 422.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
-  a slug from a request.
+  a slug from a request. An org whose own slug is the alias of another org sends
+  nothing (`console_slug_for_org`).
 - **No text of an address gives 422.** An address that names nobody goes in
   `dropped`, also an empty one and one that Postgres cannot hold. A forget of it
   answers 200. If not, one bad address stops the pushes of that customer. A second
@@ -442,7 +536,9 @@ does so in the transaction of the purge, before the deletes. So a purge that
 rolls back leaves no forget. The purge first locks the `app_user` row with `FOR
 UPDATE`, and then it reads `usage_push_member`. So the job cannot add the person
 between the read and the delete. A person who was never sent
-gets no row, so no address stays for nothing.
+gets no row, so no address stays for nothing. The purge takes the lock of the
+totals job before the person row. If not, the two could wait for each other. So
+the order is the totals lock, then `app_user`, then the usage rows.
 
 - The job sends it to `POST /registry/usage/forget`, also when the push flag is
   off. The seed hook makes the job when a row waits.
@@ -450,28 +546,34 @@ gets no row, so no address stays for nothing.
   of placement is the rule of the push.
 - The Console deletes each `usage_person_day` row of that person in that org,
   and answers `{"forgotten": true}`, also when there is none. Company totals stay.
+  Each other body with a 200 is a failure.
 - The Console asks no flag for a forget. It also works for a customer that is
   suspended, cancelled or deleted, and while its app is switched off. The push of
   an app that is off gets the 404.
 - **What remains.** When a customer moves to another box, or its placement is gone,
   the old box gets 404. The named rows then stay until 13 months, or until the purge
   of the customer.
-- The box sends each forget twice, the second one 1 hour later or more. The door
-  takes the same forget many times. So a push that was in flight leaves no row.
-- The job deletes the row only after a 200. **A forget that fails stops the
-  pushes of that org.** If not, a later forget would delete new rows of a person
-  who was invited again.
+- **The job sends each forget two times or more.** A push that ended with no
+  answer on the box can still commit in the Console, after the first forget. So
+  each run sends each row that waits. The job deletes the row only after a 200 to
+  a send at least 1 hour after `created_at`, on the database clock. The delete
+  checks the hour again, because a new purge can come during the call.
+- A row that waits stops each push of that ADDRESS. So a person who is invited
+  again waits for the second forget. The other people of the org go on.
+- **A forget that fails stops the pushes of that org.** It goes again in
+  the next run after each status, also after a 413 or a 422. If not, a later forget
+  would delete new rows of a person who was invited again.
 - A row that waits more than 1 day gives an error log line each day, with the
   org and the age, and no address. The row goes after 13 months at the latest,
   because the Console holds no named row by then.
 
-**The three tenant tables of the push** have FORCE RLS. `usage_push_mark` and
+**The four tenant tables of the push** have FORCE RLS. `usage_push_mark` and
 `usage_push_member` cascade from `app_user` and go in `_PURGE_DELETES`.
-`usage_forget` has no key to `app_user`, because it outlives the person. It goes
-with the organization.
+`usage_forget` has no key to `app_user`, because it outlives the person. It and
+`usage_push_refused` go with the organization.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
-`usage_person_day` and `usage_report`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
+`usage_person_day`, `usage_report` and `usage_refused_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
 The two doors and the purge take one advisory lock for each customer. So a push
 that comes after a purge gets 404, and no two wait for each other. The two company
 tables name nobody. They stay as long as the row of the purged customer, with no end
@@ -485,6 +587,7 @@ date.
 | `usage_company_day` | org, day, kind, key: people, count, minutes | Kept |
 | `usage_company_active` | org, day: active in 1, 7 and 30 days | Kept |
 | `usage_report` | org, day: the last moment of a report | Until the purge of the customer. The sweep leaves it |
+| `usage_refused_day` | org, day: the Console refused somebody | Until the purge of the customer |
 
 Our own staff are out of each count, also a person who becomes staff later. The
 stored totals still count that person until the next push of the customer. When the
@@ -501,10 +604,11 @@ counts in their windows. So a day with no push has its counts.
 
 **The size of a push.** Measured on 2026-12-29 on a real Postgres, with 500 people
 of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
-2,268,000 named rows. The box waits 10 s. The read of the tab takes 1.5 s there.
+2,268,000 named rows. The box waits 10 s. The read of the tab for 90 days
+of 500 such people takes 2.8 s, and of 50 people 0.4 s.
 
 **A push never slows an AI call.** Each AI call takes the row of the customer `FOR
-UPDATE`. So a push holds no lock on that row, and the four tables have no foreign
+UPDATE`. So a push holds no lock on that row, and the five tables have no foreign
 key to `organization`. New code that deletes or moves a customer must delete or move
 their rows too. The daily sweep also deletes the rows of a customer that is gone.
 
@@ -513,7 +617,12 @@ of `usage_report` for its own day, and for no other day. A push with `people: []
 legal, and it touches no total. The box sends one for today each hour while its
 capture is on. So a customer with nobody active and a customer with tracking off do
 not look alike. With the capture off and the push on, `tracking` is `stopped` after
-26 hours. A day whose batch got a 422 loses its mark, so it reads as null and never 0.
+26 hours. 
+**A refused day never reads 0.** `not_measured` writes the day in `usage_refused_day`.
+At the end of each push and each `not_measured`, a day of that table with no total has
+no row in `usage_report`. So it reads as null, and a day with a total reads its number.
+The rule covers all days of the customer, because a person who becomes our staff can
+empty an old day. A repaired person with no rows also leaves the day null.
 
 **The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
 
@@ -526,6 +635,7 @@ not look alike. With the capture off and the push on, `tracking` is `stopped` af
 | `days` | The active people of each day of the period. Null when the day is not measured |
 | `minutes`, `modules` | All minutes. For each module: people, minutes, visits, share |
 | `acts` | For each act: people and count |
+| `at_least` | On each entry of `active`, `modules` and `acts`. True when `people` can be too low, for one of two reasons. A person was deleted: the stored totals have more people than the named rows, our staff included. That leaves a whole window of `active` exact. Or the days hold one of `usage_refused_day`: somebody was active and not counted. That one stays, also after a repair. False when `people` is null. It never says who or how many |
 
 A count is null when its window has no measured day, and never 0. With some days
 missing it stays a number, and `unmeasuredDays` says how many. The window before is
@@ -673,6 +783,15 @@ one, and it can turn a day that is not measured into 0. Look for such a customer
 before each switch, and before a customer with the switch on gets a second box. A switch there needs
 a box in the four tables of 051 and the two of 057 first.
 
+⚠️ **The two planes must mean one company** (advisory, task 7039). The box trusts equal
+slugs. Before `USAGE_PUSH_ORGS` takes an org, it must have a `console_mirrored_at` or an
+alias in `GATEWAY_OPERATOR_ORG_ALIASES`. With neither, a person compares the company on
+the box with the customer of that slug on the Console.
+
+- Never use `*` in this flag. It also takes each later company, which nobody compared.
+- After a purge or a new use of a slug, take the org out of the flag and compare again.
+  The stamp does not expire.
+
 | Flag | Where | What it opens |
 |---|---|---|
 | `OPERATOR_USAGE` | Console | The Usage reads and the push door. Off, they answer 404 `usage_off`, the tab is absent and the Console stores nothing. The forget door and the 13 months work also when it is off |
@@ -744,9 +863,10 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 ### USG-3
 
 **Files.** `infra/customer_console/051_usage_days.sql`, one migration in `infra/postgres/`
-(`usage_push_mark`, `usage_push_member`, `usage_forget`), `cc/usage_days.py` (new),
-`cc/main.py` (two doors, one read and the sweeper), `cc/operator_roles.py` (one
-row), `oc/lib/activeUse.ts` (the types and the words of the read), `gw/usage_push.py`,
+(`usage_push_mark`, `usage_push_member`, `usage_forget`, `usage_push_refused`),
+`cc/usage_days.py` (new), `cc/main.py` (two doors, one read and the sweeper),
+`cc/operator_roles.py` (one row), `oc/lib/activeUse.ts` (the types and the words of
+the read), `gw/usage_push.py`,
 `packages/acb_auth/acb_auth/console_resolve.py` (two client functions),
 `gw/routes/admin/members.py` (the forget row), `Usage.tsx`.
 
@@ -850,9 +970,19 @@ Each rule is advisory until its slice builds the test.
 | The read of the tab holds no person, and "not known" is never 0 | the same file, and `oc/lib/activeUse.test.ts` | USG-3 |
 | An act from before the membership does not count | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A person whose rows fall to none is cleared | `tests/unit/test_usage_push_r8.py` | USG-3 |
-| A dropped person has no mark, and is sent again | the same file | USG-3 |
+| A dropped person has no mark, and is sent again once a day | the same file | USG-3 |
+| Refused content (413, 422) stops no other person, and goes again once a day | the same file | USG-3 |
 | A forget that fails stops the pushes of the org | the same file | USG-3 |
-| A person who was never sent leaves no address | the same file | USG-3 |
+| A forget that waits stops the pushes of its address only | the same file | USG-3 |
+| A push that the Console ends late does not outlive the forget | the same file | USG-3 |
+| A job in the pause comes back at its end, and nothing is lost | the same file | USG-3 |
+| Seven dead orgs do not starve a healthy one, in any order | the same file, and `tests/unit/test_usage_push.py` | USG-3 |
+| A dead Console costs the worker at most 30 s in 10 minutes | `tests/unit/test_usage_push.py` | USG-3 |
+| A refused day never reads 0. It reads null until somebody is counted | `tests/unit/test_usage_push_r8.py`, `tests/unit/test_usage_days_r8.py` | USG-3 |
+| A run with no push of today reports in, but not with the capture off | `tests/unit/test_usage_push_r8.py` | USG-3 |
+| A Console that drips bytes holds one call for 10 s at most | `tests/unit/test_usage_push.py` | USG-3 |
+| Only `{"forgotten": true}` says that a person is forgotten | the same file | USG-3 |
+| A person who was never sent leaves no address | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A purged person has no named row in the Console, also after a push in flight | the same file | USG-3 |
 | A purge and a first send at the same time leave a forget row | the same file | USG-3 |
 | A purge that rolls back leaves no forget row | the same file | USG-3 |

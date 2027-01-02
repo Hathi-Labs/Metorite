@@ -3736,6 +3736,24 @@ The one reader is `gateway.usage_presence.presence_allowed`. A reload applies a
 change. A tab that read "off" records again after its next page load. The flip is
 OWNER-ONLY, because the rows name people. The privacy notice of §9 comes first.
 
+`USAGE_PUSH_ORGS` sends the daily totals of each person to the Customer Console
+(`operator_usage_analytics.md` §5.3, USG-3). One job for each listed org and hour
+sends the people and days that changed. The box calls the Console, on its
+deployment key. So the box needs `JOB_QUEUE`, `CUSTOMER_CONSOLE_URL` and
+`CUSTOMER_CONSOLE_DEPLOYMENT_KEY`.
+
+`*` lists every org for this flag, and the default is empty. Empty means that no
+totals go. Write the id of the tenant org, never a slug. List the ids, and do not
+use `*`. An org that the Console does not serve fails each hour with 404. There is
+nothing to send until `USAGE_PRESENCE_ORGS` holds the org too.
+
+⚠️ The forget of a purged person does not read the flag. The Console holds the
+rows of that person until the forget, so the job sends it when the flag is off.
+
+The one reader is `gateway.usage_push.push_allowed`. A reload applies a change. A
+flip off keeps the marks, so a later flip on sends the changes only. The flip is
+OWNER-ONLY, because it moves named people to another plane.
+
 `USER_TOOL_DISABLED_ORGS` is the off switch of the `tools` target of the
 sandbox broker (`agent_sandbox.md` §12.7, SBX-6a). It is a deny list, and it
 opens nothing. The `tools` target still needs `tools:<org>` in

@@ -1335,10 +1335,12 @@ def test_the_seat_waiting_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE seat_waiting FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["usage_minute", "usage_day"])
+@pytest.mark.parametrize("table", [
+    "usage_minute", "usage_day", "usage_push_mark", "usage_push_member", "usage_forget",
+    "usage_push_refused"])
 def test_the_usage_tables_are_tenant_scoped(table: str) -> None:
-    """USG-2 (``operator_usage_analytics.md`` §5). A row names a member of one
-    organization and a module that they used. The table may not be exempt, and
+    """USG-2 and USG-3 (``operator_usage_analytics.md`` §5). A row names a member
+    of one organization, and what they used or what the box sent of them. The table may not be exempt, and
     the committed policy phase must carry it (R5)."""
     gen = _generator()
     assert table in gen.discover_tables()

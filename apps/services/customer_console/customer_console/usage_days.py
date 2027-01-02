@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/operator_usage_analytics.md`` §4.3, §5.3, §5.4 and §6.
 This module is the ONE writer of ``usage_person_day``, ``usage_company_day``,
-``usage_company_active`` and ``usage_report``. The two doors and the read are in ``main.py``.
+``usage_company_active``, ``usage_report`` and ``usage_refused_day``. The two doors and the read are in ``main.py``.
 
 **The lock.** :func:`lock_use` is an advisory lock for each customer, until the
 commit. The two doors and the purge of the customer take it, so they run one after
@@ -14,8 +14,12 @@ and then this lock, and a door never takes the row, so no two wait for each othe
 **A day is measured when the box reported on it.** Each accepted push marks its own
 day in ``usage_report``, and no other day, also a push with no people. The box sends
 one of those for today each hour while it counts. So 0 people and no tracking are not
-the same, and a late push of an old day is no sign that the box counts today. When the
-Console refused a batch, the box takes the mark of that day away (:func:`unmark`).
+the same, and a late push of an old day is no sign that the box counts today.
+
+**A refused day never reads 0.** When the Console refused somebody, the box says so
+(:func:`unmark`), and ``usage_refused_day`` keeps the day. Only this side knows who was
+stored: a person with no membership, one of our staff and an empty push store nobody.
+So each push and each :func:`unmark` ends with :func:`_no_false_0`.
 
 **The totals follow the change.** A push takes the old rows of its people out of
 the two company tables and puts the new ones in. It does not count the day again
@@ -455,22 +459,33 @@ def push(
         for row in people[at].rows
     ]
     _replace(conn, org_id=org_id, day=day, ids=ids, rows=rows)
+    _no_false_0(conn, org_id=org_id)
     return [at for at in range(len(people)) if at not in found]
 
 
 def unmark(conn: Connection, *, org_id: str, day: date) -> None:
-    """*day* is not measured, so the read shows None and never 0 for it.
+    """The Console refused somebody of *day*. So the read shows the people who were
+    stored, and None when there is nobody. It stays so (:func:`_no_false_0`)."""
+    conn.execute(
+        text("INSERT INTO usage_refused_day (organization_id, day) VALUES (:org, :day) "
+             "ON CONFLICT DO NOTHING"), {"org": org_id, "day": day})
+    _drop_staff(conn, org_id=org_id)
+    _no_false_0(conn, org_id=org_id)
 
-    ⚠️ A day with a total keeps its mark, because somebody was accepted. It reads the
+
+def _no_false_0(conn: Connection, *, org_id: str) -> None:
+    """Take the mark of each refused day with no total away.
+
+    ⚠️ Of all days, because :func:`_drop_staff` can empty an old one. It reads the
     totals and not the named rows, which a forget deletes.
     """
-    _drop_staff(conn, org_id=org_id)
     conn.execute(
         text(
-            "DELETE FROM usage_report WHERE organization_id = :org AND day = :day "
-            "AND NOT EXISTS (SELECT 1 FROM usage_company_day "
-            "WHERE organization_id = :org AND day = :day)"
-        ), {"org": org_id, "day": day})
+            "DELETE FROM usage_report r USING usage_refused_day f "
+            "WHERE r.organization_id = :org AND f.organization_id = :org AND f.day = r.day "
+            "AND NOT EXISTS (SELECT 1 FROM usage_company_day d "
+            "WHERE d.organization_id = :org AND d.day = r.day)"
+        ), {"org": org_id})
 
 
 def _drop_staff(conn: Connection, *, org_id: str) -> None:
@@ -587,7 +602,7 @@ def sweep_batch(conn: Connection) -> int:
 def sweep_orphans(conn: Connection) -> int:
     """Delete each row of a customer that has no row in ``organization``.
 
-    The four tables have no foreign key to it (051). No code of ours deletes a
+    The five tables have no foreign key to it (051, 058). No code of ours deletes a
     customer, so this finds nothing until a person or new code does.
     """
     return sum(
@@ -597,7 +612,8 @@ def sweep_orphans(conn: Connection) -> int:
                 "(SELECT 1 FROM organization o WHERE o.id = t.organization_id)"
             )  # the name is a literal of the line below
         ).rowcount
-        for table in ("usage_person_day", "usage_company_day", "usage_company_active", "usage_report")
+        for table in ("usage_person_day", "usage_company_day", "usage_company_active",
+                      "usage_report", "usage_refused_day")
     )
 
 
@@ -605,18 +621,29 @@ def sweep_orphans(conn: Connection) -> int:
 
 #: The people of a module or an act over the period. ⚠️ A person whom somebody
 #: forgot is in the totals only. So the count is never under the busiest day.
+#: ``at_least``: the totals hold more people than the named rows, our staff included. A
+#: forget did that, so the count over the period can be too low. A total of a day is
+#: never under its named rows, so the sum over the days says the same as each day.
+#: ⚠️ A person has one row of a key and day, so ``named`` counts the rows. Only a key of
+#: ``APP_ID_KEYS`` has more, one for each app (a CHECK of 051).
 _KEYS_SQL = f"""
 SELECT t.kind, t.key, t.count, t.minutes,
-       CASE WHEN CAST(:first AS date) >= CAST(:today AS date) - interval '{NAMED_LIFE}'
-            THEN GREATEST(t.busiest, COALESCE(p.people, 0)) END AS people
-FROM (SELECT kind, key, max(people) AS busiest, sum(count) AS count, sum(minutes) AS minutes
+       CASE WHEN r.known THEN GREATEST(t.busiest, COALESCE(p.people, 0)) END AS people,
+       r.known AND t.people_days > COALESCE(p.named, 0) AS at_least
+FROM (SELECT kind, key, max(people) AS busiest, sum(people) AS people_days,
+             sum(count) AS count, sum(minutes) AS minutes
       FROM usage_company_day
       WHERE organization_id = :org AND day BETWEEN :first AND :last GROUP BY kind, key) t
-LEFT JOIN (SELECT u.kind, u.key, count(DISTINCT u.user_identity_id) AS people
+LEFT JOIN (SELECT u.kind, u.key,
+                  count(DISTINCT u.user_identity_id)
+                      FILTER (WHERE u.user_identity_id <> ALL({_STAFF_IDS})) AS people,
+                  count(*) FILTER (WHERE u.key <> ALL(:app_keys))
+                  + count(DISTINCT (u.day, u.user_identity_id))
+                      FILTER (WHERE u.key = ANY(:app_keys)) AS named
            FROM usage_person_day u
            WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
-             AND u.user_identity_id <> ALL({_STAFF_IDS})
            GROUP BY u.kind, u.key) p USING (kind, key)
+CROSS JOIN (SELECT CAST(:first AS date) >= CAST(:today AS date) - interval '{NAMED_LIFE}' AS known) r
 """
 
 
@@ -634,6 +661,10 @@ def active_use(
 
     ⚠️ The window before is there only when each day of both windows is measured. If
     not, the page would show a growth or a fall that did not happen.
+
+    ``at_least`` is true when ``people`` can be too low. A forget does that, but not to a
+    whole window, because its stored count keeps the person. A day of
+    ``usage_refused_day`` does it to each figure: somebody was active and not counted.
 
     The figures of 1, 7 and 30 days always end today. The lists hold *first* to
     *last*. *begins* is the clean start of a customer (task 7048).
@@ -653,12 +684,18 @@ def active_use(
     out: dict[str, Any] = {
         "tracking": {None: "never", True: "on", False: "stopped"}[report.on_time],
         "since": report.first, "last_day": report.last, "unmeasured": None, "minutes": None,
-        "active": [{"days": n, "people": None, "before": None, "unmeasured": None}
+        "active": [{"days": n, "people": None, "before": None, "unmeasured": None, "at_least": False}
                    for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": [],
     }
     if report.first is None:
         return out
+    refused = set(conn.execute(
+        text("SELECT day FROM usage_refused_day WHERE organization_id = :org "
+             "AND day BETWEEN :floor AND :now"),
+        {"org": org_id, "floor": floor, "now": now}).scalars())
+    # Of the days that the page asked for, also before the first measured one.
+    refused_here = any(first <= d <= last for d in refused)
     first, last = max(first, report.first), min(last, now)
     measured = set(conn.execute(
         text("SELECT day FROM usage_report WHERE organization_id = :org AND day >= :from"),
@@ -679,6 +716,8 @@ def active_use(
         return {now - timedelta(days=i) for i in range(n)}
 
     shorter = 0
+    # Each window that the start date cuts has the same days: from it to today.
+    since_start: tuple[int, bool] | None = None
     for figure in out["active"]:
         n = figure["days"]
         # Today counts here until its first report.
@@ -686,10 +725,14 @@ def active_use(
         if not window(n) & measured:
             continue
         cut = begins is not None and begins > now - timedelta(days=n - 1)
-        figure["people"] = (
+        if cut:
+            since_start = since_start or _people_since(conn, org_id=org_id, first=begins, last=now)
             # A longer window holds the shorter one, also after a forget.
-            max(shorter, _people_since(conn, org_id=org_id, first=begins, last=now)) if cut
-            else people(now, n))
+            figure["people"] = max(shorter, since_start[0])
+            figure["at_least"] = since_start[1]
+        else:
+            figure["people"] = people(now, n)
+        figure["at_least"] = figure["at_least"] or bool(window(n) & refused)
         shorter = figure["people"]
         if window(2 * n) <= measured:
             figure["before"] = people(now - timedelta(days=n), n)
@@ -700,30 +743,48 @@ def active_use(
     if out["unmeasured"] == len(period):
         return out
     keys = conn.execute(
-        text(_KEYS_SQL), {"org": org_id, "first": first, "last": last, "today": now}).all()
+        text(_KEYS_SQL), {"org": org_id, "first": first, "last": last, "today": now,
+                          "app_keys": sorted(usage_keys.APP_ID_KEYS)}).all()
     total = out["minutes"] = sum(int(k.minutes) for k in keys)
     for k in sorted(keys, key=lambda k: (-k.minutes, -k.count, k.key)):
+        at_least = k.people is not None and (k.at_least or refused_here)
         if k.kind == "module":
             out["modules"].append({
                 "module": k.key, "people": k.people, "minutes": int(k.minutes), "visits": int(k.count),
-                "share": round(int(k.minutes) / total, 4) if total else None})
+                "share": round(int(k.minutes) / total, 4) if total else None,
+                "at_least": at_least})
         else:
-            out["acts"].append({"act": k.key, "people": k.people, "count": int(k.count)})
+            out["acts"].append({"act": k.key, "people": k.people, "count": int(k.count),
+                                "at_least": at_least})
     return out
 
 
-def _people_since(conn: Connection, *, org_id: str, first: date | None, last: date) -> int:
-    """The different people from the named rows. For a window that a clean start
-    cuts, because the stored counts are of whole windows.
+def _people_since(
+    conn: Connection, *, org_id: str, first: date | None, last: date
+) -> tuple[int, bool]:
+    """The different people from the named rows, and if a forget can make that too low.
+    For a window that a clean start cuts, because the stored counts are of whole windows.
 
     ⚠️ A person whom somebody forgot is in the stored counts only. So the figure is
-    never under the busiest day, the same rule as :data:`_KEYS_SQL`.
+    never under the busiest day, and a day with more stored people than named ones says
+    that somebody is missing. The same rules as :data:`_KEYS_SQL`.
     """
-    return conn.execute(
+    row = conn.execute(
         text(
-            "SELECT GREATEST((SELECT count(DISTINCT user_identity_id) FROM usage_person_day "
-            "WHERE organization_id = :org AND day BETWEEN :first AND :last "
-            f"AND user_identity_id <> ALL({_STAFF_IDS})), "
-            "(SELECT COALESCE(max(active_1), 0) FROM usage_company_active "
-            "WHERE organization_id = :org AND day BETWEEN :first AND :last))"
-        ), {"org": org_id, "first": first, "last": last}).scalar_one()
+            f"""
+            WITH named AS MATERIALIZED (
+                SELECT day, user_identity_id AS id FROM usage_person_day
+                WHERE organization_id = :org AND day BETWEEN :first AND :last
+                GROUP BY day, user_identity_id
+            ), per_day AS MATERIALIZED (
+                SELECT day, count(*) AS people FROM named GROUP BY day
+            )
+            SELECT GREATEST((SELECT count(DISTINCT id) FROM named WHERE id <> ALL({_STAFF_IDS})),
+                            COALESCE(max(a.active_1), 0)) AS people,
+                   COALESCE(bool_or(a.active_1 > COALESCE(n.people, 0)), false) AS at_least
+            FROM usage_company_active a
+            LEFT JOIN per_day n USING (day)
+            WHERE a.organization_id = :org AND a.day BETWEEN :first AND :last
+            """  # the fragment is a literal
+        ), {"org": org_id, "first": first, "last": last}).one()
+    return row.people, row.at_least

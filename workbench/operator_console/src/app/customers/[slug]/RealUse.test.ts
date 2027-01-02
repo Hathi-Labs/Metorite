@@ -14,14 +14,14 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }))
 const NOW = new Date("2026-12-28T06:00:00Z");
 const USE: ActiveUse = {
   windowDays: 30, tracking: "on", since: "2026-10-01", lastDay: "2026-12-28", unmeasuredDays: 0, minutes: 120,
-  active: [{ days: 1, people: 4, before: 6, unmeasured: 0 }, { days: 7, people: 9, before: 7, unmeasured: 0 }, { days: 30, people: 12, before: 12, unmeasured: 0 }],
+  active: [{ days: 1, people: 4, before: 6, unmeasured: 0, atLeast: false }, { days: 7, people: 9, before: 7, unmeasured: 0, atLeast: false }, { days: 30, people: 12, before: 12, unmeasured: 0, atLeast: false }],
   days: [{ day: "2026-12-27", people: 0 }, { day: "2026-12-28", people: 4 }],
-  modules: [{ module: "chat", people: 4, minutes: 119, visits: 30, share: 0.9917 }, { module: "crm", people: null, minutes: 1, visits: 1, share: 0.0083 }],
-  acts: [{ act: "app_made", people: 2, count: 5 }],
+  modules: [{ module: "chat", people: 4, minutes: 119, visits: 30, share: 0.9917, atLeast: false }, { module: "crm", people: null, minutes: 1, visits: 1, share: 0.0083, atLeast: false }],
+  acts: [{ act: "app_made", people: 2, count: 5, atLeast: false }],
 };
 const NONE: Partial<ActiveUse> = {
   since: null, lastDay: null, unmeasuredDays: null, minutes: null, days: [], modules: [], acts: [],
-  active: [1, 7, 30].map((days) => ({ days, people: null, before: null, unmeasured: null })),
+  active: [1, 7, 30].map((days) => ({ days, people: null, before: null, unmeasured: null, atLeast: false })),
 };
 const draw = (use: { value: ActiveUse; error: null } | { value: null; error: string }, countsFrom: string | null = null, range = {}) =>
   renderToStaticMarkup(createElement(RealUse, { use, range: rangeFrom(range, NOW), now: NOW, countsFrom }));
@@ -66,7 +66,7 @@ describe("the real-use cards", () => {
   it("🔴 a count that stopped says since when, and a figure with no record is no 0", () => {
     const text = words(ok({
       tracking: "stopped", lastDay: "2026-12-20", unmeasuredDays: 8,
-      active: [{ days: 1, people: null, before: null, unmeasured: 1 }, { days: 7, people: null, before: null, unmeasured: 7 }, { days: 30, people: 12, before: null, unmeasured: 8 }],
+      active: [{ days: 1, people: null, before: null, unmeasured: 1, atLeast: false }, { days: 7, people: null, before: null, unmeasured: 7, atLeast: false }, { days: 30, people: 12, before: null, unmeasured: 8, atLeast: false }],
     }));
     expect(text).toContain("Real use Not measured since 20 Dec");
     expect(text).toContain("Active today Not measured Active in 7 days Not measured Active in 30 days 12 8 days not measured Active people per day 8 days not measured");
@@ -90,14 +90,14 @@ describe("the real-use cards", () => {
     expect(words(draw({ value: null, error: "The Console answered 500." }))).toBe("Real use Real use did not load. Try again");
   });
   it("🔴 a day that is not over has no change", () => {
-    const today = (before: number | null) => words(ok({ active: [{ days: 1, people: 4, before, unmeasured: 0 }, ...USE.active.slice(1)] })).split("Active in 7")[0];
+    const today = (before: number | null) => words(ok({ active: [{ days: 1, people: 4, before, unmeasured: 0, atLeast: false }, ...USE.active.slice(1)] })).split("Active in 7")[0];
     expect(today(9)).toBe("Real use Active today 4 So far today ");
     expect(today(null)).toBe(today(9));
   });
   it("🔴 a figure says how many of its days are not measured, for each period", () => {
     const [one, , month] = USE.active;
     // The box sent nothing for 20 days. The last 7 days hold no gap.
-    const active = [one, { days: 7, people: 9, before: null, unmeasured: 0 }, { ...month, people: 5, before: null, unmeasured: 20 }];
+    const active = [one, { days: 7, people: 9, before: null, unmeasured: 0, atLeast: false }, { ...month, people: 5, before: null, unmeasured: 20, atLeast: false }];
     const week = words(ok({ active }, null, { range: "7d" }));
     expect(week).toContain("Active in 7 days 9 Active in 30 days 5 20 days not measured");
     expect(week).toMatch(/^Real use Active today/);
@@ -109,7 +109,7 @@ describe("the real-use cards", () => {
   it("does not warn for today alone, before its first report", () => {
     const night = {
       unmeasuredDays: 1, days: [{ day: "2026-12-27", people: 3 }, { day: "2026-12-28", people: null }],
-      active: [{ days: 1, people: null, before: null, unmeasured: 1 }, ...[7, 30].map((days) => ({ days, people: 9, before: null, unmeasured: 1 }))],
+      active: [{ days: 1, people: null, before: null, unmeasured: 1, atLeast: false }, ...[7, 30].map((days) => ({ days, people: 9, before: null, unmeasured: 1, atLeast: false }))],
     };
     expect(words(ok(night))).toContain("Real use Active today Not measured Active in 7 days 9 Active in 30 days 9 Active people");
     // A lost day of a month that ended is a gap, also just after midnight.
@@ -123,9 +123,9 @@ describe("the real-use cards", () => {
     expect(stopped).toContain("Active in 7 days 9 1 day not measured");
     expect(stopped).toMatch(/Active people per day 1 day not measured/);
     // One lost day before today, and today too.
-    expect(words(ok({ ...night, active: night.active.map((a) => ({ ...a, unmeasured: a.days === 1 ? 1 : 2 })) }))).toContain("Active in 7 days 9 2 days not measured");
+    expect(words(ok({ ...night, active: night.active.map((a) => ({ ...a, unmeasured: a.days === 1 ? 1 : 2, atLeast: false })) }))).toContain("Active in 7 days 9 2 days not measured");
     // One lost day, and today has its report.
-    expect(words(ok({ active: [USE.active[0], { days: 7, people: 9, before: null, unmeasured: 1 }, USE.active[2]] }))).toContain("Active in 7 days 9 1 day not measured");
+    expect(words(ok({ active: [USE.active[0], { days: 7, people: 9, before: null, unmeasured: 1, atLeast: false }, USE.active[2]] }))).toContain("Active in 7 days 9 1 day not measured");
   });
   it("🔴 says that the figures end today, when the period does not", () => {
     expect(words(ok({}, null, { range: "last-month" }))).toContain("Active in 7 days to today 9");
@@ -138,7 +138,7 @@ describe("the real-use cards", () => {
   it("🔴 the line of more AI than real use names its window and both counts, and a gap never makes it", () => {
     const ai = (people7: number | null, people30: number | null) => ({ people: 1, people7, people30, knownFrom: null, days: [], modules: [] });
     const real = (people: number | null, unmeasured: number | null, since = "2026-10-01") => ({
-      ...USE, since, active: [USE.active[0], { days: 7, people, before: null, unmeasured }, { days: 30, people: 12, before: 12, unmeasured: 0 }],
+      ...USE, since, active: [USE.active[0], { days: 7, people, before: null, unmeasured, atLeast: false }, { days: 30, people: 12, before: 12, unmeasured: 0, atLeast: false }],
     });
     const line = (use: ActiveUse, a: ReturnType<typeof ai>) => aiAboveWords(use, a, NOW);
     const tail = " AI use is an estimate, and real use can be an hour late.";

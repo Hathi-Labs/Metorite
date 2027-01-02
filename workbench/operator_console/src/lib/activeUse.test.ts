@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 import { activeUsePath, actWords, changeOf, hasRecord, minutesWords, readActiveUse, shareWords, type ActiveUse } from "./activeUse";
 import { rangeFrom } from "./range";
 
-const USE: ActiveUse = {
+/** The answer of a Console from before `at_least`. */
+const USE = {
   windowDays: 30, tracking: "on", since: "2026-11-23", lastDay: "2026-12-28", unmeasuredDays: 1, minutes: 100,
   active: [{ days: 1, people: 1, before: 2, unmeasured: 0 }, { days: 7, people: 2, before: 1, unmeasured: 0 },
     { days: 30, people: 3, before: null, unmeasured: 1 }],
@@ -18,7 +19,7 @@ const USE: ActiveUse = {
     { module: "chat", people: null, minutes: 10, visits: 1, share: null }],
   acts: [{ act: "app_made", people: 1, count: 3 }],
 };
-const NONE: ActiveUse = {
+const NONE = {
   windowDays: 30, tracking: "never", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
   active: [1, 7, 30].map((days) => ({ days, people: null, before: null, unmeasured: null })), days: [], modules: [], acts: [],
 };
@@ -33,10 +34,23 @@ describe("the call", () => {
 });
 
 describe("the answer", () => {
+  const read = (body: unknown): ActiveUse => readActiveUse(body) as ActiveUse;
   it("is taken as it is, also with no record", () => {
-    expect(readActiveUse(USE)).toBe(USE);
-    expect(readActiveUse(NONE)).toBe(NONE);
-    expect([hasRecord(USE), hasRecord(NONE)]).toEqual([true, false]);
+    expect(readActiveUse(USE)).toMatchObject(USE);
+    expect(readActiveUse(NONE)).toMatchObject(NONE);
+    expect([hasRecord(read(USE)), hasRecord(read(NONE))]).toEqual([true, false]);
+  });
+  it("a count can be too low after a delete, and only the Console says so", () => {
+    const flags = (use: ActiveUse) => [use.active, use.modules, use.acts].map((l) => l.map((e) => e.atLeast));
+    expect(flags(read(USE))).toEqual([[false, false, false], [false, false], [false]]);
+    const got = read({
+      ...USE,
+      active: USE.active.map((a) => ({ ...a, at_least: a.days === 30 })),
+      modules: USE.modules.map((m) => ({ ...m, at_least: m.module === "crm" })),
+      acts: USE.acts.map((a) => ({ ...a, at_least: "yes" })),
+    });
+    expect(flags(got)).toEqual([[false, false, true], [true, false], [false]]);
+    expect(got.acts[0]).toEqual({ act: "app_made", people: 1, count: 3, atLeast: false });
   });
   it("🔴 a wrong or missing count is no answer, and never a 0", () => {
     const wrong: unknown[] = [

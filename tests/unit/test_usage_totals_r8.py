@@ -255,7 +255,7 @@ async def test_the_rows_that_are_not_the_act_do_not_count(w, on) -> None:
         "VALUES ('usg', :e, :t, CAST(:org AS uuid)) RETURNING CAST(id AS text) AS id"),
         e=ana["email"], t=old)[0]["id"]
     _run_row(w, ana, flow, ana["email"], at(10), mode="safe")
-    for trigger in ("schedule", "event", "webhook"):
+    for trigger in ("schedule", "event", "webhook", "api"):
         _run_row(w, ana, flow, ana["email"], at(10), trigger=trigger)
     await _compute(w)
     assert w.totals(ana, "act") == []

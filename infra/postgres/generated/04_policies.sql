@@ -1881,6 +1881,34 @@ CREATE POLICY usage_day_tenant_isolation ON usage_day
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE usage_push_mark ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_push_mark FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_push_mark_tenant_isolation ON usage_push_mark;
+CREATE POLICY usage_push_mark_tenant_isolation ON usage_push_mark
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE usage_push_member ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_push_member FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_push_member_tenant_isolation ON usage_push_member;
+CREATE POLICY usage_push_member_tenant_isolation ON usage_push_member
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE usage_forget ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_forget FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_forget_tenant_isolation ON usage_forget;
+CREATE POLICY usage_forget_tenant_isolation ON usage_forget
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE usage_push_refused ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_push_refused FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_push_refused_tenant_isolation ON usage_push_refused;
+CREATE POLICY usage_push_refused_tenant_isolation ON usage_push_refused
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_skills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_skills FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_skills_tenant_isolation ON studio_skills;
