@@ -10,7 +10,8 @@ Mutations (R7). Each one turns the named tests red:
 * Put the ``signed_in_provider`` block inside the session above it: ``no_session``.
 * Drop the ``once_more`` of the stamp, or its ``except``: ``after_the_send``.
 * Set ``done["ref"]`` after the block of the sign-in: ``a_cancel_in_the_token_store``.
-* Load with no owner: ``another_member``.
+* Load with no owner in ``invite_reply``: ``another_member``. The digest and the
+  note refuse before that load.
 
 Run: ``uv run pytest tests/unit/test_email_small_sends_no_session_r8.py -q``
 """

@@ -363,6 +363,7 @@ async def test_the_two_request_digests_ask_with_no_session(world, monkeypatch) -
         digest_mod.DigestSendRequest(account_id=_ACC), user=_user())
     assert shown["brief"] == "Reply to Ada first."
     assert sent == {"sent": True, "to": _ME}
+    assert asks == [0, 0]
     _assert_no_session_across_io(world, asks)
     assert world.state["most"] == 1
 
