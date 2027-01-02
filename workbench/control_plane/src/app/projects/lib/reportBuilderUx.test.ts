@@ -403,7 +403,10 @@ describe("(4) the sections sit under three labels, in SECTIONS order", () => {
       ["pulse", "conflicts", "rebalance"],
     ]);
     // EM-13: these need the plan view, so they are not here by default.
-    const order = REPORT_SECTIONS.map((s) => s.key).filter((k) => !PLAN_KEYS.includes(k));
+    // EM-13e: the client update stands alone, so it has no tile.
+    const order = REPORT_SECTIONS.map((s) => s.key).filter(
+      (k) => !PLAN_KEYS.includes(k) && k !== "client_update"
+    );
     for (const g of groups) {
       const keys = g.sections.map((s) => s.key);
       expect(keys).toEqual(order.filter((k) => keys.includes(k)));

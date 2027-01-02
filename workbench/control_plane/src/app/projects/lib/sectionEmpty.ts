@@ -27,6 +27,7 @@ export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
   all_projects: "No open project here has a milestone.",
   milestones: "This project has no milestone yet.",
   date_moves: "This project has no milestone yet.",
+  client_update: "There is nothing to show yet.",
   finished: "Nothing finished in this period yet.",
   throughput: "No finished work to time yet.",
   outlook: "No open work to forecast.",

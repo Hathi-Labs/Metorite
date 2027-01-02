@@ -31,7 +31,8 @@ section, the answer sentence, and T5 with the plan). The flag is
 section `all_projects`, the picture in Overview, and T10). **EM-13c BUILT
 2027-01-02** (task 7354, §6.11: a new report starts from a question). **EM-13d
 BUILT 2027-01-02** (task 7355, §6.12: the section `date_moves`, and T12 "Look
-back"). EM-13e is not built.
+back"). **EM-13e BUILT 2027-01-02** (task 7356, §6.13: the section
+`client_update`, and T9 "Client update").
 
 **R5f BUILT 2026-09-30** (one Reports app: the Analytics app joins Reports,
 and Overview is the landing screen, §9 Q14). **R5f repair round 1 BUILT
@@ -335,7 +336,7 @@ a ◐ template as "coming soon".
 | T6 | `one_on_one` | **1:1 prep** | How is this person doing over a month? | person | last 4 weeks | `finished`, `throughput`, `pulse` (its waiting items show on the reader's own row, Q6) | ✅ (since R5b, §7.1 limits who may open it) |
 | T7 | `exceptions` | **Exceptions** | What is wrong right now, and nothing else? | any | today | `stuck`, `conflicts`, `hygiene` (only the high rows) | ◐ |
 | T8 | `capacity_outlook` | **Capacity outlook** | Do we have the people for the next weeks? | team · org | next 2 to 6 weeks | `capacity` (it carries absences), `outlook` | ◐ |
-| T9 | `stakeholder_update` | **Stakeholder update** | A short project summary to send outside the team | project | last 2 weeks | `finished`, `outlook`, with no per-person rows | ◐ |
+| T9 | `stakeholder_update` | **Client update** | What can I tell the client? | project | last 2 weeks | `client_update` (§6.13) | ✅ with `PROJECTS_PLAN_VIEW_ORGS` on (EM-13e). Off: ◐ |
 | T10 | `portfolio_health` | **All projects** | Which projects are late, and what comes next? | org | today | `all_projects` (§6.10) | ✅ with `PROJECTS_PLAN_VIEW_ORGS` on (EM-13b). Off: ◐ |
 | T11 | `focus_switching` | **Focus and switching** | Who is spread over too many projects? | team · org | this week | `conflicts` (`parallel_person` only), `load` | ◐ (it waits for a conflict-kind filter) |
 | T12 | `retrospective` | **Look back** | Which dates moved, and when? | project | last 12 weeks | `date_moves` (§6.12) | ✅ with `PROJECTS_PLAN_VIEW_ORGS` on (EM-13d). Off: ◐ |
@@ -1105,6 +1106,68 @@ saved report that holds only this section opens with the classic parts.
 period, the flag off, and six mutations), `dateMovesReport.test.ts` (the picture)
 and `reportEmailDateMoves.test.ts` (the email and the download). All but the R8
 file read one fixture, and the R8 file holds its form equal to a real reply.
+
+### 6.13 The client update (EM-13e, owner, 2026-12-30)
+
+**The read, in one line.** A lead writes two short texts, sees the page that the
+client gets, and copies it or downloads it.
+
+The section key is `client_update`, and its name is "Client update". It is behind
+`PROJECTS_PLAN_VIEW_ORGS`. The template T9 is this section alone, for one project,
+over 2 weeks with the current week.
+
+⚠️ **This text can leave the company.** So the section is a list of what may go out.
+`analytics_client_update.CLIENT_KEYS` names each key:
+
+| Key | What it holds | Who writes it |
+|---|---|---|
+| `project`, `period` | The name of the project, and the days | The server |
+| `answer` | What is done, what is past its date, what comes next | Fixed rules, `answer_of` |
+| `done` | The milestones that were done in the period, each with its day | The server |
+| `next` | The open milestones with a date, the ones past their date first | The server |
+| `note`, `ask` | What happened, and what the client must do | A person |
+
+It holds no name of a person, no task, no count of tasks, no state word of the team,
+no description and no id. The title of a milestone goes out as the team wrote it,
+and a line on the page tells the author to read the titles first.
+
+**No model writes the texts.** They are `client_note` and `client_ask` in the config
+of the report, with at most 2000 characters each. The builder asks for them under
+"What do you want to tell the client?". The chat can save a client update, and it
+has no parameter for a text.
+
+**For you only.** The key `for_you` tells the author what the update leaves out: a
+date that moved, a milestone at risk, a milestone with no date, and the count of the
+ones that the author cannot see. The app shows these lines outside the page. The
+chat prints them last, under "For you only, never for the client". The type
+`ClientUpdateWords` in `reportEmail.ts` does not name the key, so no copy and no file
+can print it. A report that the chat keeps leaves the lines out too.
+
+**The rules of the answer.** In this order: what was done in the period, what is past
+its date, and what comes next. A date that passed is never left out. When each
+milestone is done, the answer says only that.
+
+**What you see is what goes out.** The page, "Copy text", the Markdown file and the PDF
+are drawings of one `reportLayout`. So the author sees each word that leaves.
+
+**It stands alone.** The server refuses a report that holds `client_update` and another
+section, because each other section can name a person or a task. The builder offers no
+tile for it, and it hides the parts for it. A project with no milestone gets an empty
+update that says why. With the flag off, a saved update keeps its texts and has no
+plan. The classic parts never stand in for it.
+
+**It sends nothing.** The server refuses a schedule for it, and it refuses to turn a
+report with a schedule into one. `sendReportEmail` refuses it too.
+
+**The reader decides.** A milestone that the author cannot see is not in the update.
+
+**The limits.** Each list shows 20 milestones, and a line counts the rest. The section
+reads 200 milestones, and a line of `for_you` counts the ones past that.
+
+**Fences.** `test_projects_report_client_update.py` (each rule, each other section, the
+texts, the chat), `test_projects_report_client_update_r8.py` (two readers, two
+organizations, the words that must not go out, the schedule, the flag off, and five
+mutations) and `clientUpdate.test.ts` (the page, the copy, the files and the builder).
 
 ## 7. Data and privacy rules
 

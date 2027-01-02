@@ -19,6 +19,7 @@ import { reportLayout } from "@/lib/reportEmail";
 import type { RenderedReportBody } from "../lib/api";
 import { REBALANCE_HR_HINT } from "../lib/hrHints";
 import {
+  CLIENT_UPDATE,
   initialShownKey,
   linkStep,
   MAX_REPORT_NAME,
@@ -351,14 +352,16 @@ describe("round 2, item 8: one name for each section", () => {
   it("each panel takes its card title from sectionName", () => {
     for (const { key } of REPORT_SECTIONS) {
       // EM-13: the sections of the plan open with the answer, so they have no card title.
-      if (PLAN_KEYS.includes(key)) continue;
+      // The client update has the name of the report as its title.
+      if (PLAN_KEYS.includes(key) || key === CLIENT_UPDATE) continue;
       expect(PANELS, key).toContain(`title={sectionName("${key}")}`);
     }
   });
 
   it("each clear row and each table in RenderedBody says the same name", () => {
     for (const { key, label } of REPORT_SECTIONS) {
-      expect(VIEW, key).toContain(`<ClearRow sectionKey="${key}" title="${label}"`);
+      // EM-13e. A client update is a page of its own, and it has no clear row.
+      if (key !== CLIENT_UPDATE) expect(VIEW, key).toContain(`<ClearRow sectionKey="${key}" title="${label}"`);
       expect(sectionName(key)).toBe(label);
     }
     for (const title of VIEW.matchAll(/<Table title="([^"]+)"/g)) {

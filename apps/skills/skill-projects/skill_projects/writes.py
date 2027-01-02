@@ -5381,12 +5381,13 @@ async def update_project(
 #: `tests/unit/test_projects_report_sections_lockstep.py`. `outlook`,
 #: `capacity`, `pulse`, `waiting`, `agent_runs`, `quality`, `hygiene`,
 #: `conflicts` and `rebalance` are opt-in: a report carries one only when the
-#: member asks. EM-13: `milestones`, `all_projects` and `date_moves` are opt-in
+#: member asks. EM-13: `milestones`, `all_projects`, `date_moves` and
+#: `client_update` are opt-in
 #: too, and :func:`report_sections` holds them back while the plan view is off.
 REPORT_SECTIONS = (
     "all_projects", "milestones", "date_moves", "finished", "throughput", "outlook",
     "load", "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality",
-    "hygiene", "conflicts", "rebalance",
+    "hygiene", "conflicts", "rebalance", "client_update",
 )
 
 
@@ -5458,7 +5459,8 @@ async def report_save(
     weeks. Where the org plans with milestones, "milestones" is a section of
     one project: the answer, the plan and what holds it up. "all_projects" is each
     project on one date picture, the worst first. "date_moves" is how the milestone dates of one project
-    moved. Render it
+    moved. "client_update" is what a client may read of one project. It stands
+    alone, and the member writes its note in the Reports app. Render it
     with report_render. Delivery and schedules stay in the Reports app."""
     label = str(name or "").strip()
     asked = [s.strip().lower() for s in _split(sections)]

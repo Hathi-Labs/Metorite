@@ -52,9 +52,10 @@ SUBJECT_KINDS: tuple[str, ...] = ("person", "team")
 #: RA-5 adds `quality`: it reads the pull requests and the rework of a whole
 #: scope, and it never ranks a person. EM-13a adds `milestones`: the plan is
 #: one project's, and a person or a team has none. EM-13b adds `all_projects`
-#: for the same reason, and EM-13d adds `date_moves`.
+#: for the same reason, EM-13d adds `date_moves`, and EM-13e adds `client_update`.
 NO_SUBJECT_SECTIONS: tuple[str, ...] = (
     "all_projects", "milestones", "date_moves", "outlook", "waiting", "agent_runs", "quality", "hygiene",
+    "client_update",
 )
 NO_SUBJECT_REASON = "not available for a person or team scope"
 

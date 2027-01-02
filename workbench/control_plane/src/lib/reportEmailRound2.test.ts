@@ -39,6 +39,11 @@ const CLEAR = {
     from_on: null, to_on: null, period: "", milestones: [], lines: [],
     moves: { total: 0, rows: [], lines: [] },
   },
+  // WS-39 EM-13e. No milestone, and nobody wrote a text.
+  client_update: {
+    project: "", period: "", answer: "", done: { rows: [], lines: [] }, next: { rows: [], lines: [] },
+    note: "", ask: "", for_you: ["This project has no milestone yet."],
+  },
   finished: { projects: [], total_completed: 0, total_cancelled: 0 },
   throughput: { series: [{ week_start: "2026-09-21", completed: 0 }], median_hours: null, measured: 0 },
   outlook: { velocity: { verdict: "done", remaining_tasks: 0 }, plan: {} },

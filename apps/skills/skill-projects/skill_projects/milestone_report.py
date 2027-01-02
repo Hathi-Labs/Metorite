@@ -1,9 +1,10 @@
 """How the chat says the report sections ``milestones`` (WS-39 EM-13a,
-``projects_reports.md`` §6.9), ``all_projects`` (EM-13b, §6.10) and
-``date_moves`` (EM-13d, §6.12).
+``projects_reports.md`` §6.9), ``all_projects`` (EM-13b, §6.10),
+``date_moves`` (EM-13d, §6.12) and ``client_update`` (EM-13e, §6.13).
 
 The gateway makes every word (``analytics_milestones.py``,
-``analytics_all_projects.py`` and ``analytics_date_moves.py``), so the chat, the
+``analytics_all_projects.py``, ``analytics_date_moves.py`` and
+``analytics_client_update.py``), so the chat, the
 app, the email and the download say one thing. This module only prints it.
 
 ⚠️ A title and a name are text that a person wrote, and the answer, the summary
@@ -24,7 +25,10 @@ from skill_projects.client import data
 SECTION = "milestones"
 #: The sections of the plan, each with the title of its first table.
 PLAN_SECTIONS = {SECTION: "Project status", "all_projects": "All projects",
-                 "date_moves": "Look back"}
+                 "date_moves": "Look back", "client_update": "Client update"}
+
+#: EM-13e. The heading of the lines that the client must not get.
+FOR_YOU = "For you only, never for the client"
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -44,9 +48,32 @@ def _state(row: dict[str, Any]) -> str:
     return _plain(_dict(row.get("state")).get("word"))
 
 
+def _client_parts(
+    section: dict[str, Any],
+) -> Iterable[tuple[str, list[str], list[list[str]], list[str]]]:
+    """EM-13e. The update to a client. An empty part is not there."""
+    for key, title in (("done", "Done"), ("next", "Coming next")):
+        part = _dict(section.get(key))
+        if _rows(part):
+            yield (title, ["Milestone", "When"], [
+                [_plain(r.get("title")), _plain(r.get("when"))] for r in _rows(part)],
+                [_plain(x) for x in part.get("lines") or []])
+    for key, title in (("note", "A note from us"), ("ask", "What we need from you")):
+        said = [_plain(x) for x in str(section.get(key) or "").splitlines() if x.strip()]
+        if said:
+            yield (title, ["Text"], [[x] for x in said], [])
+    hints = [_plain(x) for x in section.get("for_you") or []]
+    if hints:
+        # A hint holds the title of a milestone, so it is a fenced row.
+        yield (FOR_YOU, ["Hint"], [[x] for x in hints], [])
+
+
 def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[str]], list[str]]]:
     """``(heading, columns, cells, lines of the server)`` for each part. Only
     ``all_projects`` has a list of projects, and only ``date_moves`` has moves."""
+    if "for_you" in section:
+        yield from _client_parts(section)
+        return
     if "projects" in section:
         yield ("Each project", ["Project", "State", "Where it stands", "Milestones"], [
             [_plain(r.get("name")), _state(r), _plain(r.get("answer")), _plain(r.get("progress"))]
@@ -87,14 +114,16 @@ def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[
 
 def _bare(section: dict[str, Any]) -> bool:
     """True when the server sent only its answer."""
-    return not (_rows(section, "milestones") or _rows(section, "projects")
-                or section.get("hidden"))
+    return "for_you" not in section and not (_rows(section, "milestones") or _rows(section, "projects")
+                                             or section.get("hidden"))
 
 
 def plan_lines(section: dict[str, Any], name: str = SECTION) -> list[str]:
     """The section for the model: the answer first, then each part. It prints
     each row. The gateway caps the parts and says what it left out."""
-    out = [f"{name}:", f"  answer: {data(section.get('answer'))}"]
+    out = [f"{name}:"]
+    if section.get("answer") or "for_you" not in section:
+        out.append(f"  answer: {data(section.get('answer'))}")
     if section.get("summary"):
         out.append(f"  summary: {data(section['summary'])}")
     if _bare(section):
@@ -134,4 +163,4 @@ def plan_tables(
     return [t for t in out if t["rows"]]
 
 
-__all__ = ["PLAN_SECTIONS", "SECTION", "plan_lines", "plan_tables", "table_lines"]
+__all__ = ["FOR_YOU", "PLAN_SECTIONS", "SECTION", "plan_lines", "plan_tables", "table_lines"]

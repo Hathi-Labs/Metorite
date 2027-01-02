@@ -71,6 +71,7 @@ export const REPORT_SECTIONS: readonly { key: string; label: string }[] = [
   { key: "hygiene", label: "Data hygiene" },
   { key: "conflicts", label: "Where the plan conflicts" },
   { key: "rebalance", label: "Who could help" },
+  { key: "client_update", label: "Client update" },
 ];
 
 /** The one name of a section (§6.6 C). An unknown key names itself. */
@@ -93,6 +94,12 @@ export const DEFAULT_REPORT_SECTIONS: readonly string[] = [
 /** `reports.py` `MAX_NAME`. The server refuses a longer name with 422. */
 export const MAX_REPORT_NAME = 120;
 
+/** EM-13e. The section that a client reads. `analytics_client_update.py` `SECTION`. */
+export const CLIENT_UPDATE = "client_update";
+
+/** EM-13e. `analytics_client_update.py` `MAX_TEXT`, for each text to the client. */
+export const MAX_CLIENT_TEXT = 2000;
+
 /**
  * The name a new custom report starts with. The member can change it. A
  * report from a template starts with the template's name (R5b-1 repair).
@@ -114,6 +121,8 @@ export interface PeriodOption {
 export const PERIODS: readonly PeriodOption[] = [
   { key: "last_week", label: "Last week", weeks: 1, skip_current_week: true },
   { key: "this_week", label: "This week", weeks: 1, skip_current_week: false },
+  // EM-13e. The period of the client update.
+  { key: "last_2_weeks", label: "The last 2 weeks", weeks: 2, skip_current_week: false },
   {
     key: "last_4_weeks",
     label: "The last 4 weeks",
@@ -204,6 +213,9 @@ export interface BuilderState {
    * subject.
    */
   subjectTouched: boolean;
+  /** EM-13e. What a person writes for the client. Other reports do not send them. */
+  clientNote: string;
+  clientAsk: string;
 }
 
 /** A new report: the server's defaults, for the whole organization. */
@@ -219,6 +231,8 @@ export function newBuilderState(): BuilderState {
     subject: null,
     nameTouched: false,
     subjectTouched: false,
+    clientNote: "",
+    clientAsk: "",
   };
 }
 
@@ -331,6 +345,8 @@ export function builderStateFrom(row: ReportRow): BuilderState {
     // The UX pass. A saved name and a saved subject are choices already.
     nameTouched: true,
     subjectTouched: true,
+    clientNote: row.config.client_note ?? "",
+    clientAsk: row.config.client_ask ?? "",
   };
 }
 
@@ -451,6 +467,11 @@ export function withPeriod(state: BuilderState, key: string): BuilderState {
   return { ...state, weeks: hit.weeks, skipCurrentWeek: hit.skip_current_week };
 }
 
+/** EM-13e. True for a report that a client reads. It has no parts to choose. */
+export function isClientUpdate({ sections }: { sections: readonly string[] }): boolean {
+  return sections.includes(CLIENT_UPDATE);
+}
+
 /**
  * The FULL config. PATCH replaces `config` on the server, so the builder
  * always sends every field, never a part.
@@ -467,6 +488,11 @@ export function configFor(state: BuilderState): ReportConfig {
   if (state.template) config.template = state.template;
   // WS-27bn R5b. The same rule for the subject. No subject sends no key.
   if (state.subject) config.subject = state.subject;
+  // EM-13e. An empty text sends no key, as the server stores it.
+  if (isClientUpdate(config)) {
+    if (state.clientNote.trim()) config.client_note = state.clientNote.trim();
+    if (state.clientAsk.trim()) config.client_ask = state.clientAsk.trim();
+  }
   return config;
 }
 
@@ -486,6 +512,7 @@ export const NO_SUBJECT_SECTIONS: readonly string[] = [
   "agent_runs",
   "quality",
   "hygiene",
+  "client_update",
 ];
 
 /** The line under the sections when a subject turns sections off. */
@@ -1151,6 +1178,7 @@ const SECTION_GROUP_OF: Readonly<Record<string, string>> = {
   pulse: "Who needs help",
   conflicts: "Who needs help",
   rebalance: "Who needs help",
+  client_update: "Where things stand",
 };
 
 const SECTION_GROUP_ORDER = ["What happened", "Where things stand", "Who needs help"];
@@ -1177,6 +1205,8 @@ export function sectionGroups(
     sections: REPORT_SECTIONS.filter(
       (s) =>
         SECTION_GROUP_OF[s.key] === label &&
+        // EM-13e. The client update stands alone, so a question gives it, and no tile.
+        s.key !== CLIENT_UPDATE &&
         (milestones || (s.key !== "milestones" && s.key !== "date_moves")) &&
         (allProjects || s.key !== "all_projects")
     ),
@@ -1391,5 +1421,7 @@ export function withQuestion(state: BuilderState, template: ReportTemplate): Bui
     subjectTouched: state.subjectTouched && (whole.subject !== null || state.subject === null),
     projectId: keepsProject ? state.projectId : null,
     includeSubtree: keepsProject ? state.includeSubtree : true,
+    clientNote: state.clientNote,
+    clientAsk: state.clientAsk,
   };
 }

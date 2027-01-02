@@ -191,6 +191,7 @@ export const BODY_ORDER: readonly string[] = [
   "hygiene",
   "conflicts",
   "rebalance",
+  "client_update",
 ];
 
 /**

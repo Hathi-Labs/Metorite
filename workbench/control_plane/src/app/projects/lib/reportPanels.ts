@@ -23,6 +23,7 @@ import type {
   AllProjectsReport,
   DateMovesReport,
   CapacityReport,
+  ClientUpdateReport,
   ConflictsReport,
   FinishedReport,
   HygieneReport,
@@ -167,6 +168,22 @@ export function dateMovesPanelData(
       rows: asList<DateMovesReport["moves"]["rows"][number]>(section.moves?.rows),
       lines: asList<string>(section.moves?.lines),
     },
+  };
+}
+
+/** EM-13e. `client_update` as `ClientUpdatePanel` takes it, with each list there. */
+export function clientUpdatePanelData(
+  section: NonNullable<Sections["client_update"]>
+): ClientUpdateReport {
+  const list = (part: ClientUpdateReport["done"] | undefined): ClientUpdateReport["done"] => ({
+    rows: asList<ClientUpdateReport["done"]["rows"][number]>(part?.rows),
+    lines: asList<string>(part?.lines),
+  });
+  return {
+    ...section,
+    done: list(section.done),
+    next: list(section.next),
+    for_you: asList<string>(section.for_you),
   };
 }
 

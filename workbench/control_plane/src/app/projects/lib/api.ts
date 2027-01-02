@@ -13,7 +13,12 @@ import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import { type FinishedAct, announceFinishedHome } from "@/lib/finishedProject";
-import type { AllProjectsWords, DateMovesWords, MilestoneReportWords } from "@/lib/reportEmail";
+import type {
+  AllProjectsWords,
+  ClientUpdateWords,
+  DateMovesWords,
+  MilestoneReportWords,
+} from "@/lib/reportEmail";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
 import type { AgentReadyFacts } from "./agentReady";
@@ -1647,6 +1652,9 @@ export interface ReportConfig {
    * removes the subject.
    */
   subject?: ReportSubject;
+  /** EM-13e. What a person wrote for the client. Only `client_update` prints them. */
+  client_note?: string;
+  client_ask?: string;
 }
 
 /** WS-27bn R5a — `config.subject`. The server checks it on each save. */
@@ -1778,6 +1786,14 @@ export interface DateMovesReport extends DateMovesWords {
 }
 
 /**
+ * EM-13e. The report section `client_update` (`analytics_client_update.py`): what a
+ * client may read, and `for_you`, the lines that only the author may read.
+ */
+export interface ClientUpdateReport extends ClientUpdateWords {
+  for_you: string[];
+}
+
+/**
  * EM-13b. The report section `all_projects` (`analytics_all_projects.py`): one
  * lane for each project, the worst first. The server makes every word.
  */
@@ -1810,6 +1826,8 @@ export interface RenderedReportBody {
     all_projects?: AllProjectsReport;
     /** EM-13d. Opt-in: how the milestone dates moved. */
     date_moves?: DateMovesReport;
+    /** EM-13e. What a client may read. It stands alone in a report. */
+    client_update?: ClientUpdateReport;
     /** EM-13a. Opt-in, for one project: the answer, then the plan. */
     milestones?: MilestoneReport;
     finished?: {

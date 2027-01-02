@@ -53,7 +53,7 @@ import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import Input from "@/components/ui/Input";
+import Input, { Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import { ProjectSelect } from "./ProjectSelect";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
@@ -125,6 +125,7 @@ import {
   hygienePanelData,
   loadPanelData,
   allProjectsPanelData,
+  clientUpdatePanelData,
   dateMovesPanelData,
   milestonePanelData,
   outlookPanelData,
@@ -161,7 +162,9 @@ import {
   deleteShown,
   editTitle,
   errorChip,
+  MAX_CLIENT_TEXT,
   hiddenTeamHint,
+  isClientUpdate,
   homeEmptyLine,
   newBuilderState,
   overviewAsks,
@@ -250,6 +253,7 @@ import {
   WhoDidTheWorkPanel,
 } from "./AnalyticsPanels";
 import { AllProjectsPanel, OpenProjectContext } from "./AllProjectsPanel";
+import { ClientUpdatePanel } from "./ClientUpdatePanel";
 import { DateMovesPanel } from "./DateMovesPanel";
 import { ReportQuestions } from "./ReportQuestions";
 import { MilestoneReportPanel } from "./MilestoneReportPanel";
@@ -609,6 +613,21 @@ export function RenderedBody({
       </LayoutBoundary>
     </SectionFrame>
   );
+
+  // EM-13e. The client reads this page, so it has its own header and no tile, and
+  // nothing else of the report stands beside it.
+  if (sections.client_update) {
+    return (
+      <div className="max-w-3xl">
+        <LayoutBoundary layout="client_update">
+          <ClientUpdatePanel
+            data={clientUpdatePanelData(sections.client_update)}
+            body={{ ...body, sections: { client_update: clientUpdatePanelData(sections.client_update) } }}
+          />
+        </LayoutBoundary>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">
@@ -2101,6 +2120,34 @@ export function ReportBuilder({
       {sectionNote && <p className="text-xs text-muted-foreground">{sectionNote}</p>}
     </>
   );
+  const forClient = isClientUpdate(state);
+  const clientTexts = (
+    <div className="space-y-2">
+      {(
+        [
+          ["clientNote", "Your note", "What happened, in your words"],
+          ["clientAsk", "What you need from them", "One line for each thing"],
+        ] as const
+      ).map(([key, label, placeholder]) => (
+        <label key={key} className="block space-y-1 text-xs text-muted-foreground">
+          <span>{label}</span>
+          <Textarea
+            rows={4}
+            maxLength={MAX_CLIENT_TEXT}
+            value={state[key]}
+            placeholder={placeholder}
+            onChange={(e) => {
+              const value = e.target.value;
+              setState((s) => ({ ...s, [key]: value }));
+            }}
+          />
+        </label>
+      ))}
+      <p className="text-xs text-muted-foreground">
+        Only you write these. Metorite sends nothing: copy the update or download it.
+      </p>
+    </div>
+  );
   const whoShown = chipShown && (!asks || chosen);
   const firstStep = asks ? 2 : 1;
   const controls = (
@@ -2130,8 +2177,15 @@ export function ReportBuilder({
         {timeControl}
       </Step>
 
-      <div className="border-t border-border pt-3">
-      {asks ? (
+      {forClient && (
+        <Step n={firstStep + (whoShown ? 3 : 2)} label="What do you want to tell the client?">
+          {clientTexts}
+        </Step>
+      )}
+
+      {/* EM-13e. The client update stands alone, so it has no parts to choose. */}
+      <div className={forClient ? "hidden" : "border-t border-border pt-3"}>
+      {forClient ? null : asks ? (
         <>
         <CollapsibleSection
           label="Choose the parts yourself"
