@@ -37,6 +37,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 # The catalog, the app role and the binding, shared rather than copied.
+from tests.unit._reach_members import add_members, drop_members
 from tests.unit.test_email_keep_separate import (  # noqa: F401  (fixtures used by name)
     _DB_GATE,
     _as_member,
@@ -68,6 +69,7 @@ def _wipe(p) -> None:
 @pytest.fixture(autouse=True)
 def _clean_rows(promoted):  # noqa: F811
     _wipe(promoted)
+    add_members(promoted, {A: promoted.org_a, B: promoted.org_b})
     yield
     _wipe(promoted)
 
@@ -344,6 +346,7 @@ class TestCatchUpReads:
 
     async def test_the_display_name_is_read_in_its_org(self, promoted):  # noqa: F811
         p = promoted
+        drop_members(p, A, B)
         with p.admin_engine.begin() as c:
             c.execute(text(
                 "INSERT INTO app_user (email, display_name, organization_id, status) "

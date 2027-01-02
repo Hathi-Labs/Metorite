@@ -1,4 +1,4 @@
-"""Task 7246, R8: a purge deletes the phone and the nudges of a member, on a REAL
+"""Tasks 7246 and 7531, R8: a purge deletes the phone and the nudges of a member, on a REAL
 Postgres with two organizations (``whatsapp_assistant_channel.md`` §5.3).
 
 The REAL body of the purge runs as the non-privileged app role, with RLS forced. The
@@ -10,15 +10,22 @@ Mutations, each red here:
 * drop one of the six entries of ``_PURGE_DELETES``:
   ``test_a_purge_deletes_the_phone_and_the_nudges_of_the_member``;
 * drop the org from one clause:
-  ``test_each_clause_keeps_the_other_org_without_rls``.
+  ``test_each_clause_keeps_the_other_org_without_rls``;
+* drop ``outbox.STILL_HERE`` from one of the five inserts:
+  ``test_a_nudge_after_or_during_a_purge_leaves_no_row``, the case of that insert;
+* drop the ``FOR UPDATE`` of the member from ``purge_member_rows``:
+  ``test_a_purge_waits_for_a_nudge_that_runs``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,6 +34,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from gateway.reach import outbox, requests
 from gateway.routes.admin import members as admin
 from sqlalchemy import text
 
@@ -162,3 +170,89 @@ def test_each_clause_keeps_the_other_org_without_rls(world: Any, table: str) -> 
     assert _left(world, world.a, LEAVER)[table] == 0
     assert _left(world, world.b, LEAVER)[table] == 1
     assert _left(world, world.a, STAYS)[table] == 1
+
+
+# ── A nudge and a purge at the same moment (task 7531) ──────────────────────
+
+async def _push(org: str, *, note: bool = False) -> None:
+    async with tenant_session(org) as db:
+        await _push_on(db, note=note)
+
+
+async def _push_on(db: Any, *, note: bool = False) -> None:
+    row = {"kind": "interrupt", "signal_ids": ["tasks:y"], "key": uuid.uuid4().hex,
+           "body": "interrupt", "local_date": date(2027, 1, 2)}
+    if note:
+        await outbox.note_push(db, LEAVER, reason="baseline", **row)
+    else:
+        await outbox.plan_push(db, LEAVER, **row)
+
+
+#: Each way that Reach adds a row, and the table.
+WRITERS = {
+    "log": ("reach_signal_log", lambda o: outbox.log(
+        o, LEAVER, [("tasks:y", uuid.uuid4().hex)], "sent")),
+    "plan": ("reach_outbox", lambda o: outbox.plan(
+        o, LEAVER, kind="interrupt", signal_ids=["tasks:y"], key=uuid.uuid4().hex,
+        body="Your task is due", local_date=date(2027, 1, 2),
+        cards=[{"id": "tasks:y", "kind": "due", "fp": "1"}])),
+    "push": ("reach_outbox", _push),
+    "note": ("reach_outbox", lambda o: _push(o, note=True)),
+    "request": ("reach_requests", lambda o: requests.tell_me(
+        o, LEAVER, source="workflow", title="Look", requested_by=STAYS)),
+}
+
+
+@contextlib.asynccontextmanager
+async def _bound(w: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    async def _an_owner_stays(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(admin, "assert_owner_survives", _an_owner_stays)
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(w.a)
+        try:
+            yield
+        finally:
+            release_tenant(token)
+
+
+async def _purge(w: Any, db: Any) -> None:
+    member = await admin.get_member(db, w.a, LEAVER)
+    await admin.purge_member_rows(db, w.a, member, actor_email=STAYS)
+
+
+@pytest.mark.parametrize("writer", list(WRITERS))
+async def test_a_nudge_after_or_during_a_purge_leaves_no_row(
+    world: Any, monkeypatch: pytest.MonkeyPatch, writer: str,
+) -> None:
+    """The pass of the member read that they are here, and the purge came then."""
+    table, write = WRITERS[writer]
+    async with _bound(world, monkeypatch):
+        await write(world.a)
+        assert _left(world, world.a, LEAVER)[table] == 2, "a member who is here gets the row"
+        async with tenant_session(world.a) as db:
+            await _purge(world, db)
+            # The purge is not committed. The nudge does not wait for it.
+            await asyncio.wait_for(write(world.a), 5)
+        assert _left(world, world.a, LEAVER) == NONE
+        await write(world.a)
+    assert _left(world, world.a, LEAVER) == NONE
+
+
+async def test_a_purge_waits_for_a_nudge_that_runs(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The nudge wrote its row and did not commit. The purge cannot see that row yet."""
+    async def _whole() -> None:
+        async with tenant_session(world.a) as db:
+            await _purge(world, db)
+
+    async with _bound(world, monkeypatch):
+        async with tenant_session(world.a) as db:
+            await _push_on(db)
+            purge = asyncio.create_task(_whole())
+            await asyncio.sleep(1)
+            assert not purge.done(), "the purge did not wait"
+        await asyncio.wait_for(purge, 20)
+    assert _left(world, world.a, LEAVER) == NONE

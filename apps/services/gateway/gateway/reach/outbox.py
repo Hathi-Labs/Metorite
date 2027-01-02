@@ -48,6 +48,18 @@ from sqlalchemy import text
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
+#: The source of each row that Reach adds: one row when the org still has the member
+#: ``:m``, and none after a purge (task 7531). The lock holds until the commit, so a
+#: purge waits for this write and then deletes it. A purge that runs now holds the
+#: member already. Then ``SKIP LOCKED`` adds nothing, and no nudge waits for a purge.
+#: Only a purge and a sign-in hold that row. ``members.purge_member_rows`` is the
+#: other half.
+STILL_HERE = (
+    "FROM (SELECT 1 FROM app_user "
+    f"WHERE organization_id = {_BOUND_ORG} AND lower(email) = lower(CAST(:m AS text)) "
+    "LIMIT 1 FOR KEY SHARE SKIP LOCKED) still_here"
+)
+
 _LOGGED_SQL = (
     "SELECT signal_id, fingerprint FROM reach_signal_log "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m"
@@ -127,8 +139,8 @@ _AGAIN_DUE_SQL = (
 
 _LOG_SQL = (
     "INSERT INTO reach_signal_log (organization_id, member_email, signal_id, "
-    f"fingerprint, outcome, outbox_id, rule_id) VALUES ({_BOUND_ORG}, :m, :s, :f, :o, "
-    "CAST(:ob AS uuid), :r) "
+    f"fingerprint, outcome, outbox_id, rule_id) SELECT {_BOUND_ORG}, CAST(:m AS text), "
+    f":s, :f, :o, CAST(:ob AS uuid), :r {STILL_HERE} "
     "ON CONFLICT (organization_id, member_email, signal_id, fingerprint) DO NOTHING"
 )
 
@@ -152,9 +164,9 @@ _RATE_SQL = (
 
 _PLAN_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date, cards) VALUES "
-    f"({_BOUND_ORG}, :m, 'whatsapp', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d, CAST(:cards AS jsonb)) "
+    "signal_ids, dedupe_key, body, state, local_date, cards) SELECT "
+    f"{_BOUND_ORG}, CAST(:m AS text), 'whatsapp', :k, CAST(:ids AS text[]), :key, :body, "
+    f"'planned', CAST(:d AS date), CAST(:cards AS jsonb) {STILL_HERE} "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -200,9 +212,9 @@ _HELD = (
 
 _PLAN_PUSH_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date, not_before) VALUES "
-    f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d, :nb) "
+    "signal_ids, dedupe_key, body, state, local_date, not_before) SELECT "
+    f"{_BOUND_ORG}, CAST(:m AS text), 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
+    f"'planned', CAST(:d AS date), CAST(:nb AS timestamptz) {STILL_HERE} "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -240,9 +252,10 @@ _KNOWN_KEYS_SQL = (
 #: A card that sends nothing, so that no later pass plans it.
 _NOTE_PUSH_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, reason, local_date) VALUES "
-    f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
-    "'skipped', :r, :d) ON CONFLICT (organization_id, dedupe_key) DO NOTHING"
+    "signal_ids, dedupe_key, body, state, reason, local_date) SELECT "
+    f"{_BOUND_ORG}, CAST(:m AS text), 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
+    f"'skipped', :r, CAST(:d AS date) {STILL_HERE} "
+    "ON CONFLICT (organization_id, dedupe_key) DO NOTHING"
 )
 
 #: The row of the first pass of a member. ``local_date`` is the day of the last
@@ -589,7 +602,7 @@ async def plan(org: str, member: str, *, kind: str, signal_ids: list[str],
                key: str, body: str, local_date: date | None,
                cards: list[dict[str, str]] | None = None) -> str | None:
     """Insert one planned message. Answers its id, or None when the key
-    already exists, so a plan sends once. *cards* is what LATER moves
+    already exists, so a plan sends once. None also after a purge of the member. *cards* is what LATER moves
     (``plan.stored_cards``)."""
     async with tenant_session(org) as db:
         row = (await db.execute(text(_PLAN_SQL), {
@@ -832,7 +845,8 @@ async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], k
                     not_before: datetime | None = None) -> str | None:
     """Insert one planned web push on *db*, the caller's own session of the
     bound tenant, in the caller's transaction. Answers its id, or None when
-    the key already exists, so one step plans one push. With *not_before* the
+    the key already exists, so one step plans one push. None also after a purge
+    of the member. With *not_before* the
     push waits until then, and its age starts there (task 7002)."""
     row = (await db.execute(text(_PLAN_PUSH_SQL), {
         "m": member, "k": kind, "ids": signal_ids, "key": key, "body": body,
