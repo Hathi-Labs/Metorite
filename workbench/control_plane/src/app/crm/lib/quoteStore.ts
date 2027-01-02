@@ -40,12 +40,16 @@ import {
   discountText,
   MAX_LINES,
   PARTY_KEYS,
+  TERM_KEYS,
+  type FromTemplate,
   type LineBody,
   type NewQuote,
   type Party,
   type PartyKey,
   type Quote,
   type QuoteBody,
+  type TermKey,
+  type Terms,
 } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -78,6 +82,8 @@ export type QuoteDraft = {
   ship_to: Party;
   /** The member turned the tax sum off. It counts only for a quote that has a `tax`. */
   tax_off: boolean;
+  /** The own words of the quote. They count only for a quote that has `terms`. */
+  terms: Terms;
   lines: LineDraft[];
 };
 
@@ -87,6 +93,11 @@ export type QuoteFormState = {
   /** The press of "Make a quote". `unsure`: no clear answer came, so "Try again" sends it again. */
   making: "idle" | "running" | "unsure" | "refused";
   makingText: string;
+  /**
+   * The template of the last press has products that are gone. The screen shows each of these names, and
+   * the member can go on with `from`, which leaves them out.
+   */
+  gone: { from: FromTemplate; names: string[] } | null;
   /** The quote that the list opens now. The list stays until the answer is there. */
   opening: string | null;
   /**
@@ -106,8 +117,11 @@ export type QuoteFormState = {
   refusalText: string;
   /** It goes up at each refused field, so the form moves the focus to it. */
   invalidCount: number;
-  /** After a 409: the stored quote, the lines of the form that it does not have, and if this member saved it. */
-  conflict: { current: Quote; gone: number; mine: boolean } | null;
+  /**
+   * After a 409: the stored quote, the lines of the form that it does not have, and if this member saved it.
+   * `terms`: its new terms that this member did not change here, so each of them stays (`termsOver`).
+   */
+  conflict: { current: Quote; gone: number; mine: boolean; terms: TermKey[] } | null;
   saving: boolean;
   unsure: boolean;
   /**
@@ -154,6 +168,7 @@ export const BAD_DISCOUNT = "Write a percentage from 0 to 100, with at most two 
 export const FIRST: QuoteFormState = {
   making: "idle",
   makingText: "",
+  gone: null,
   opening: null,
   ready: null,
   openId: null,
@@ -178,6 +193,8 @@ const newKey = () => `line${++last}`;
 const party = (from: Partial<Party> | undefined): Party =>
   Object.fromEntries(PARTY_KEYS.map((k) => [k, from?.[k] ?? ""])) as Party;
 
+const termsOf = (quote: Quote): Terms => Object.fromEntries(TERM_KEYS.map((k) => [k, quote.terms?.[k] ?? ""])) as Terms;
+
 /** The form of a stored quote. A line keeps the key that *keys* gives it, so the focus stays in it. */
 export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft {
   return {
@@ -187,6 +204,7 @@ export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft 
     bill_to: party(quote.bill_to),
     ship_to: party(quote.ship_to),
     tax_off: quote.tax?.off ?? false,
+    terms: termsOf(quote),
     lines: quote.lines.map((line, n) => {
       const base = { ...BLANK_LINE, key: keys[n] ?? newKey(), id: line.id, kind: line.kind };
       if (line.kind !== "item") return { ...base, text: line.text };
@@ -223,6 +241,7 @@ const plain = (d: QuoteDraft) =>
     d.quote_date,
     d.valid_until,
     d.tax_off,
+    TERM_KEYS.map((k) => d.terms[k]),
     PARTY_KEYS.map((k) => [d.bill_to[k], d.ship_to[k]]),
     d.lines.map((l) => [l.id, l.kind, l.kind === "item" ? [l.product_id, l.qty, discountBp(l.discount) ?? l.discount, l.today, l.optional] : l.text]),
   ]);
@@ -249,6 +268,7 @@ export function holds(quote: Quote, sent: QuoteDraft): boolean {
     same(got.bill_to, sent.bill_to) &&
     same(got.ship_to, sent.ship_to) &&
     (!quote.tax || got.tax_off === sent.tax_off) &&
+    (!quote.terms || TERM_KEYS.every((k) => loose(got.terms[k]) === loose(sent.terms[k]))) &&
     got.lines.length === sent.lines.length &&
     got.lines.every((a, n) => {
       const b = sent.lines[n];
@@ -267,6 +287,7 @@ function bodyOf(saved: Quote, draft: QuoteDraft): QuoteBody {
     bill_to: draft.bill_to,
     ship_to: draft.ship_to,
     ...(saved.tax ? { tax_off: draft.tax_off } : {}),
+    ...(saved.terms ? { terms: draft.terms } : {}),
     lines: draft.lines.map((l): LineBody => {
       const id = l.id === null ? {} : { id: l.id };
       if (l.kind !== "item") return { ...id, kind: l.kind, text: l.text };
@@ -288,9 +309,27 @@ export function isClear(error: unknown): error is CrmError {
   return error instanceof CrmError && (error.status < 500 || typeof error.detail?.code === "string");
 }
 
+export const TEMPLATE_GONE = "Your CRM does not have these products of the template now:";
+const GONE_NO_NAME = "A product with no name";
+/** The gateway reads the template after the key, so none of these comes for a key that made a quote. */
+const TEMPLATE_REFUSALS = ["template_not_found", "template_product_gone", "template_unreadable"];
+
+/** What *error* says about products that are gone: the next press, which keeps the ids of before, and the names. */
+function goneOf(press: NewQuote, error: unknown): QuoteFormState["gone"] {
+  if (!press.template_id || !(error instanceof CrmError) || error.code !== "template_product_gone") return null;
+  const said = (Array.isArray(error.detail?.products) ? error.detail.products : []) as { product_id?: unknown; sku?: unknown; name?: unknown }[];
+  const gone = said.filter((p): p is { product_id: string; sku?: string; name?: string } => typeof p?.product_id === "string");
+  if (!gone.length) return null;
+  return {
+    from: { template_id: press.template_id, without_gone: [...new Set([...(press.without_gone ?? []), ...gone.map((p) => p.product_id)])] },
+    names: gone.map((p) => p.name || p.sku || GONE_NO_NAME),
+  };
+}
+
 /** This refusal proves that the key of the press made no quote. The gateway reads the key before the cap. */
-const madeNothing = (error: CrmError) =>
-  error.status === 422 || error.code === "too_many_quotes" || error.code === "idem_key_used";
+const madeNothing = (error: CrmError, press: NewQuote) =>
+  // A gateway of before the templates refuses the body itself, and it does not look for the key.
+  (error.status === 422 && !(press.template_id && !error.code)) || ["too_many_quotes", "idem_key_used", ...TEMPLATE_REFUSALS].includes(error.code ?? "");
 
 /** What the member does next, when the gateway refused a press whose first answer got lost. */
 const doubtWords = (error: CrmError) =>
@@ -314,7 +353,7 @@ export type QuoteStore = {
    * A press of "Make a quote". It opens the new quote. A press while one runs does nothing, and
    * a press after no clear answer sends the same press again.
    */
-  make: (currency: string, gate?: Gate) => Promise<void>;
+  make: (currency: string, gate?: Gate, from?: FromTemplate) => Promise<void>;
   /** The same press again, after no clear answer. */
   makeAgain: (gate?: Gate) => Promise<void>;
   /** Read a quote and open it. *gate* says at the answer if the member still waits for it. *version* names it in words. */
@@ -336,6 +375,8 @@ export type QuoteStore = {
   setDay: (name: "quote_date" | "valid_until", value: string) => void;
   setParty: (side: "bill_to" | "ship_to", name: PartyKey, value: string) => void;
   setTaxOff: (off: boolean) => void;
+  /** Only an admin does this. The gateway refuses it from another member. */
+  setTerm: (name: TermKey, value: string) => void;
   setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today" | "optional">>) => void;
   /** Add a line at the end. It gives the key of the line, or null when the quote is full. */
   addItem: (product: CatalogProduct) => string | null;
@@ -391,10 +432,13 @@ export function createQuoteStore(dealId: string): QuoteStore {
     form++;
     unanswered = [];
     // A press with no clear answer stays, so the list still offers "Try again".
-    const waits = press === null ? {} : { making: state.making, makingText: state.makingText };
+    const waits = press === null ? {} : { ...making() };
     const ready = state.ready?.id === quote.id ? null : state.ready;
     set({ ...FIRST, ...waits, ...keep(), loads: state.loads, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
   };
+
+  /** The last press of "Make a quote" has its own life beside the form. */
+  const making = () => ({ making: state.making, makingText: state.makingText, gone: state.gone });
 
   /** A press of "Make a quote" ended with no form, so the member sees the list. An open quote hides it still. */
   const listStays = () => {
@@ -403,11 +447,12 @@ export function createQuoteStore(dealId: string): QuoteStore {
 
   const send = async (gate: Gate = () => "open") => {
     if (press === null || state.making === "running") return;
-    if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT });
+    if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT, gone: null });
     const at = form;
-    set({ making: "running", makingText: "", told: "" });
+    const asked = press;
+    set({ making: "running", makingText: "", gone: null, told: "" });
     try {
-      const quote = await api.makeQuote(dealId, press);
+      const quote = await api.makeQuote(dealId, asked);
       press = null;
       const may = form === at ? gate() : "away";
       if (may === "open") show(quote);
@@ -418,13 +463,14 @@ export function createQuoteStore(dealId: string): QuoteStore {
     } catch (error) {
       // A refusal below 500 ends the press. After anything else, the quote can be there.
       const answered = isClear(error) && error.status !== 408;
-      const refused = error instanceof CrmError && error.status < 500 && error.status !== 408 && (!doubt || madeNothing(error));
+      const refused = error instanceof CrmError && error.status < 500 && error.status !== 408 && (!doubt || madeNothing(error, asked));
       // One sentence only: "it was not made" and "it may be there" do not stand together.
-      const words = !answered ? api.MAKE_UNSURE : refused || !doubt ? failureWords(error, api.MAKE_FAILED) : doubtWords(error);
+      const gone = refused ? goneOf(asked, error) : null;
+      const words = gone ? TEMPLATE_GONE : !answered ? api.MAKE_UNSURE : refused || !doubt ? failureWords(error, api.MAKE_FAILED) : doubtWords(error);
       if (refused) press = null;
       else if (!answered) doubt = true;
       listStays();
-      set({ making: refused ? "refused" : "unsure", makingText: words });
+      set({ making: refused ? "refused" : "unsure", makingText: words, gone });
     } finally {
       changed();
     }
@@ -471,6 +517,17 @@ export function createQuoteStore(dealId: string): QuoteStore {
   const taxOff = (now: QuoteDraft, quote: Quote) => (state.saved?.tax ? now.tax_off : draftOf(quote).tax_off);
 
   /**
+   * The terms of the form over *quote*. A word that the member did not change here is the one of *quote*. Most members
+   * may not change a term, so their old words would stop the save.
+   */
+  const termsOver = (now: QuoteDraft, quote: Quote): Terms => {
+    const [was, is] = [state.saved && termsOf(state.saved), termsOf(quote)];
+    return Object.fromEntries(TERM_KEYS.map((k) => [k, !state.saved?.terms || now.terms[k] === was?.[k] ? is[k] : now.terms[k]])) as Terms;
+  };
+  /** A form of a gateway that gave no mark holds no choice, so the stored mark stays. */
+  const markOver = (line: LineDraft, stored: boolean | undefined) => (state.saved?.optional_count === undefined ? stored ?? false : line.optional);
+
+  /**
    * The save of *sent* is in the gateway as *quote*. Words that came during the save stay. True:
    * a product line lost its stored price, because an Undo put it back after that save went out.
    */
@@ -485,11 +542,12 @@ export function createQuoteStore(dealId: string): QuoteStore {
         : {
             ...now,
             tax_off: taxOff(now, quote),
+            terms: state.saved?.terms ? now.terms : clean.terms,
             lines: now.lines.map((l) => {
               const is = stored.get(l.key);
               // The gateway refuses the id of a line that it dropped. Such a line goes in as a new one.
               if (!is) return l.id === null ? l : { ...l, id: null, today: false };
-              return { ...l, id: is.id, name: is.name, sku: is.sku, unit: is.unit, today: l.today && !asked.has(l.key) };
+              return { ...l, id: is.id, name: is.name, sku: is.sku, unit: is.unit, today: l.today && !asked.has(l.key), optional: markOver(l, is.optional) };
             }),
           };
     const renewed = now.lines.some((l) => l.kind === "item" && l.id !== null && !stored.has(l.key));
@@ -522,7 +580,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     if (current.replaced_by) throw refuse("blocked", replacedWords(current.replaced_by.version), { unsure: false });
     const gone = (state.draft?.lines ?? []).filter((l) => l.id !== null && !kept.has(l.id)).length;
     unanswered = [];
-    throw refuse("conflict", CHANGED, { conflict: { current, gone, mine }, unsure: false });
+    const [was, is, typed] = [state.saved && termsOf(state.saved), termsOf(current), state.draft?.terms];
+    const terms = TERM_KEYS.filter((k) => is[k] !== was?.[k] && typed?.[k] === was?.[k]);
+    throw refuse("conflict", CHANGED, { conflict: { current, gone, mine, terms }, unsure: false });
   };
 
   const save = async (): Promise<void> => {
@@ -624,10 +684,10 @@ export function createQuoteStore(dealId: string): QuoteStore {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    make: async (currency, gate) => {
+    make: async (currency, gate, from) => {
       if (state.making === "running") return;
       if (state.making !== "unsure" || press === null) {
-        press = api.newPress(currency);
+        press = { ...api.newPress(currency), ...from };
         doubt = false;
       }
       await send(gate);
@@ -650,7 +710,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (state.opening === id) return;
       const at = ++form;
       // An editor that failed to load reads again in its place. The list stays until the answer.
-      set({ ...FIRST, ...keep(), making: state.making, makingText: state.makingText, ready: state.ready, opening: id, openId: state.openId });
+      set({ ...FIRST, ...keep(), ...making(), ready: state.ready, opening: id, openId: state.openId });
       const wait = (version: number | null, failed: string | null, form: boolean) => {
         unseen = false;
         set({ opening: null, ready: { id, version, made: state.ready?.id === id && state.ready.made, form, failed } });
@@ -681,7 +741,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       form++;
       closed = state.openId;
       unanswered = [];
-      set({ ...FIRST, ...keep(), making: state.making, makingText: state.makingText, ready: state.ready });
+      set({ ...FIRST, ...keep(), ...making(), ready: state.ready });
       // The list is back on the screen, with the words in it.
       unseen = false;
       changed();
@@ -699,6 +759,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     },
     setTaxOff: (off) => {
       if (state.draft) edit({ ...state.draft, tax_off: off }, () => false);
+    },
+    setTerm: (name, value) => {
+      if (state.draft) edit({ ...state.draft, terms: { ...state.draft.terms, [name]: value } }, (p) => p === `terms.${name}`);
     },
     setLine: (key, patch) => {
       if (!state.draft) return;
@@ -750,8 +813,13 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (!conflict || !draft) return;
       const kept = new Map(conflict.current.lines.map((l) => [l.id, l]));
       // The gateway refuses the id of a line that they removed. It goes in as a new line.
-      const lines = draft.lines.map((l) => (l.id !== null && !kept.has(l.id) ? { ...l, id: null, today: false } : l));
-      set({ saved: conflict.current, draft: { ...draft, tax_off: taxOff(draft, conflict.current), lines }, conflict: null });
+      const lines = draft.lines.map((l) => {
+        const is = l.id === null ? undefined : kept.get(l.id);
+        if (l.id !== null && !is) return { ...l, id: null, today: false };
+        return is?.kind === "item" ? { ...l, optional: markOver(l, is.optional) } : l;
+      });
+      const over = { tax_off: taxOff(draft, conflict.current), terms: termsOver(draft, conflict.current) };
+      set({ saved: conflict.current, draft: { ...draft, ...over, lines }, conflict: null });
       await save();
     },
     takeTheirs: () => {
@@ -764,7 +832,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
         if (form !== own || state.draft !== after || state.saving || state.download.running) return false;
         form++;
         // A press of "Make a quote" can end meanwhile, so its state is not of that moment.
-        set({ ...before, making: state.making, makingText: state.makingText });
+        set({ ...before, ...making() });
         return true;
       };
     },

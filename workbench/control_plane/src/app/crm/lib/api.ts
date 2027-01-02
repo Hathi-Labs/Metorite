@@ -982,6 +982,8 @@ export type CrmModeBody = {
    * Each other CRM leaves it out.
    */
   quotes?: boolean;
+  /** CRX 10j-5 (task 7565): a Mirror CRM on the quotes flag. An admin can still delete the quote templates of before. */
+  quotes_kept?: boolean;
   /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.

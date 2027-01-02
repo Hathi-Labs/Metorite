@@ -129,7 +129,9 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         # CRM-FORMS WF-4 LP-3: the pictures of the pages of those forms.
         "crm_form_pictures",
         # OI-6b-3: the numbers of the quotes, so no number ever comes twice.
-        "crm_quote_numbers")
+        "crm_quote_numbers",
+        # CRX 10j-4: a template is a set-up of the business.
+        "crm_quote_templates")
 ALL = EMPTIED + KEPT
 
 
@@ -359,6 +361,11 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
         c.execute(text(
             "INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
             "(CAST(:o AS uuid), gen_random_uuid(), 1, '0001')"), o)
+        # CRX 10j-4: a quote template. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_quote_templates (organization_id, name, name_fold, lines, "
+            "created_by, updated_by) VALUES (CAST(:o AS uuid), 'Usual', 'usual', '[]'::jsonb, "
+            "'a@x.test', 'a@x.test')"), o)
         # CRX 10b: an owner rule of the default lead list. The start over takes it.
         c.execute(text(
             "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) "

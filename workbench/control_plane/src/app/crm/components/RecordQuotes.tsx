@@ -43,9 +43,11 @@ import {
   WITH_TAX,
   type QuoteRow,
 } from "../lib/quotes";
+import { useTemplates, type Template } from "../lib/quoteTemplates";
 import { moveFocus, openGate, type Gate } from "../lib/quotePlace";
 import type { QuoteFormState } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
+import { PickTemplate } from "./QuoteTemplates";
 
 export default function RecordQuotes({ quotes, currency }: {
   quotes: DealQuotes;
@@ -54,6 +56,7 @@ export default function RecordQuotes({ quotes, currency }: {
 }) {
   const toast = useToast();
   const { store, state, rows, failed, refresh } = quotes;
+  const templates = useTemplates();
   const [asked, setAsked] = useState<QuoteRow | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -97,6 +100,13 @@ export default function RecordQuotes({ quotes, currency }: {
         ready={state.ready}
         told={state.told}
         onMake={(gate) => void store.make(currency, gate)}
+        templates={templates.data?.templates}
+        onPick={(template, gate) =>
+          // A refusal can say that the list is old.
+          void store.make(currency, gate, { template_id: template.id }).then(() => store.get().making === "refused" && templates.refresh())
+        }
+        gone={state.gone?.names}
+        onWithout={(gate) => void store.make(currency, gate, state.gone!.from)}
         onAgain={(gate) => void store.makeAgain(gate)}
         onOpen={(id, gate, version) => void store.open(id, gate, version)}
         onDelete={setAsked}
@@ -134,6 +144,10 @@ export function RecordQuotesView({
   ready = null,
   told = "",
   takeBack,
+  templates = [],
+  onPick,
+  gone,
+  onWithout,
   onMake,
   onAgain,
   onOpen,
@@ -149,6 +163,11 @@ export function RecordQuotesView({
   opening?: QuoteFormState["opening"];
   ready?: QuoteFormState["ready"];
   told?: string;
+  templates?: readonly Template[];
+  onPick?: (template: Template, gate: Gate) => void;
+  /** The names of the products of the template that are gone. The member can go on without them. */
+  gone?: readonly string[];
+  onWithout?: (gate: Gate) => void;
   onMake: (gate: Gate) => void;
   onAgain: (gate: Gate) => void;
   onOpen: (id: string, gate: Gate, version: number | null) => void;
@@ -166,21 +185,39 @@ export function RecordQuotesView({
   }, []);
   return (
     <section ref={box} className="border-t border-border px-4 py-3" aria-label="Quotes" data-record-quotes="">
-      <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
+      <div className="mb-2 flex min-h-6 flex-wrap items-center justify-between gap-x-2">
         <h3 className="text-[10px] uppercase tracking-wide text-muted-foreground">Quotes</h3>
         {/* After a lost answer, only "Try again" stays. A new press could make a second quote. */}
         {making !== "unsure" ? (
-          <Button variant="ghost" size="sm" icon="Plus" data-quotes-make="" loading={making === "running"} onClick={() => onMake(openGate(box.current))}>
-            Make a quote
-          </Button>
+          <div className="flex flex-wrap items-center">
+            {onPick && templates.length > 0 ? (
+              <PickTemplate templates={templates} disabled={making === "running"} onPick={(t, opener) => onPick(t, openGate(box.current, opener))} />
+            ) : null}
+            <Button variant="ghost" size="sm" icon="Plus" data-quotes-make="" loading={making === "running"} onClick={() => onMake(openGate(box.current))}>
+              Make a quote
+            </Button>
+          </div>
         ) : null}
       </div>
       {makingText ? (
         <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
           <span className="min-w-0 break-words">{makingText}</span>
+          {gone?.length ? (
+            <ul className="w-full list-disc pl-4" data-quotes-gone="">
+              {gone.map((name, n) => (
+                <li key={n} className="break-words">
+                  <bdi>{name}</bdi>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {making === "unsure" ? (
             <Button variant="secondary" size="sm" onClick={() => onAgain(openGate(box.current))}>
               Try again
+            </Button>
+          ) : gone?.length && onWithout ? (
+            <Button variant="secondary" size="sm" onClick={() => onWithout(openGate(box.current))}>
+              Make it without them
             </Button>
           ) : null}
         </div>

@@ -105,6 +105,9 @@ LOGGED: dict[str, str] = {
     # pipeline (team). Undo puts the old values back.
     "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage value in one pipeline (team); Undo puts it back",
+    "POST /crm/quote-templates": "a new quote template (team); no Undo reverses it",
+    "PATCH /crm/quote-templates/{template_id}": "a quote template renamed or replaced (team)",
+    "DELETE /crm/quote-templates/{template_id}": "a quote template delete (team)",
     "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
     "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
     # CRM-SET SET-1c (task 6267): a custom field (company). ``field_studio.create_field_in``
@@ -293,7 +296,8 @@ def test_the_start_over_keeps_the_history() -> None:
 
 #: The areas that no Undo of the history reverses. Each row of them says
 #: ``reversible: false`` (task 3971 adds two, and CRM-M10-UX-7a adds ``form``).
-NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form", "module"})
+NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form", "module",
+                            "quote_template"})
 
 
 def test_each_area_has_an_undo_except_the_setup() -> None:

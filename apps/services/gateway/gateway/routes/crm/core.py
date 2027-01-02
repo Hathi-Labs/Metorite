@@ -4292,6 +4292,9 @@ RESET_KEEPS: tuple[str, ...] = (
     # OI-6b-3 (task 7495): the numbers of the quotes. ⚠️ The highest one is the counter, and
     # a customer holds the old pages. So no number of a quote ever comes twice.
     "crm_quote_numbers",
+    # CRX 10j-4 (task 7564): a template is a set-up of the business. It names products, and
+    # the start over deletes no product.
+    "crm_quote_templates",
 )
 
 
