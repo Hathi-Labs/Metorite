@@ -1,5 +1,5 @@
 -- ============================================================================
--- 935_email_draft_sends.sql — the claim of one send of a saved draft.
+-- 938_email_draft_sends.sql — the claim of one send of a saved draft.
 --
 -- What: one new table, `email_draft_sends`. One row is one send of one draft
 --       that runs now, or one whose end is not known. A send that ends, or

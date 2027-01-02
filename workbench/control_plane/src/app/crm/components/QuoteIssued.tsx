@@ -32,17 +32,19 @@ import {
   NO_PRICE,
   OLD_PRICE,
   REPLACED,
+  quoteTitle,
   replacedText,
+  SAVE_AGAIN,
   SAVE_FIRST,
   STATE_OPTIONS,
   sumText,
-  TAX_LINE,
   type Party,
   type Quote,
   type QuoteLine,
 } from "../lib/quotes";
 import type { QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import QuoteNext from "./QuoteNext";
+import QuoteTotals from "./QuoteTotals";
 
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 
@@ -58,7 +60,7 @@ export function DownloadButton({ store, state }: { store: QuoteStore; state: Quo
 }
 
 /** What a download does, or why there is no file. */
-export function DownloadWords({ store, state, dirty }: { store: QuoteStore; state: QuoteFormState; dirty: boolean }) {
+export function DownloadWords({ store, state, dirty, again }: { store: QuoteStore; state: QuoteFormState; dirty: boolean; again?: () => void }) {
   const { running, words, mend } = state.download;
   const why = words === SAVE_FIRST && !dirty ? "" : words;
   return (
@@ -82,6 +84,12 @@ export function DownloadWords({ store, state, dirty }: { store: QuoteStore; stat
           {running ? "Loading…" : LOAD_NEW}
         </Button>
       ) : null}
+      {/* Save is off on a form with no change, so the mend has its own button. The mark beside Save says a failure. */}
+      {why && mend === "save" && !dirty && again ? (
+        <Button variant="secondary" size="sm" className="mt-1" disabled={state.saving} onClick={again}>
+          {SAVE_AGAIN}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -100,7 +108,7 @@ export default function QuoteIssued({ store, state, quote, back }: {
           <div className="-ml-2">{back}</div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 tabIndex={-1} data-quote-title="" className="cc-link rounded text-sm font-semibold text-foreground outline-none">
-              Quote, version {quote.version}
+              {quoteTitle(quote)}
             </h3>
             <Badge tone="neutral" size="sm">
               {newer ? REPLACED : DOWNLOADED}
@@ -128,13 +136,7 @@ export default function QuoteIssued({ store, state, quote, back }: {
             ))}
           </ol>
         </section>
-        <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-xs font-medium text-foreground">Subtotal</span>
-            <span className="break-words text-right text-sm font-semibold tabular-nums text-foreground">{sumText(quote.subtotal, quote.currency) || NO_PRICE}</span>
-          </div>
-          <p className="text-right text-[11px] text-muted-foreground">{TAX_LINE}</p>
-        </section>
+        <QuoteTotals quote={quote} />
         <Address title="Invoice address" party={quote.bill_to} />
         <Address title="Delivery address" party={quote.ship_to} />
       </div>

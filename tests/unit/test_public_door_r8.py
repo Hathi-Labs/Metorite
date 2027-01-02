@@ -441,17 +441,20 @@ class TestTwoProcessesShareTheCount:
         org, door = str(uuid.uuid4()), str(uuid.uuid4())
         addr = door_limiter.address_hash(door, "192.0.2.44")
         windows = (door_limiter.Window("minute", 60, 10),)
+        # 10 s into the next minute. A fixed time goes red when the calendar
+        # passes it: Redis then drops each key at once (task 7291).
+        at = (time.time() // 60 + 1) * 60 + 10
         try:
             # The first client takes all 10 posts. The second client has
             # counted nothing in its own process, so only the shared Redis
             # count can refuse its first post.
             first = [await door_limiter.take(
                 org, door, "submit", addr, windows, client=TenantRedis(one),
-                now=1_800_000_010.0) for _ in range(10)]
+                now=at) for _ in range(10)]
             assert [v.allowed for v in first] == [True] * 10
             second = await door_limiter.take(
                 org, door, "submit", addr, windows, client=TenantRedis(two),
-                now=1_800_000_010.0)
+                now=at)
             assert second.allowed is False and second.retry_after == 50
             # The count is in Redis, and the second client reads it there.
             with tenant_redis.organization_scope(org):

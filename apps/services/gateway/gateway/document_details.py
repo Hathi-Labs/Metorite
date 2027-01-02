@@ -24,8 +24,9 @@ lock and an ``If-Match`` time.
    the default on a fault, and an empty form that is saved wipes the details.
 3. No HTTP route gives the details to a member who is not an admin. The one
    route file is ``routes/document_details.py``. The PDF route of a quote calls
-   :func:`printable_details` in this process. One number leaves the module:
-   :func:`usual_validity_days` gives the day that a new quote ends, and nothing else.
+   :func:`printable_details` in this process. Two facts reach a member: the day that a
+   new quote ends (:func:`usual_validity_days`), and the state of the GSTIN that sells,
+   which a quote keeps for its tax (``quotes._seller_now``).
 
 **The write.** :func:`save_details` takes the whole document. ``if_match`` is the
 ``updated_at`` of the read that the admin edits, and None means "the read found
@@ -101,11 +102,13 @@ class FieldSpec:
     lines: bool = False
     #: The one of these words that the field holds. The first is the default.
     picks: tuple[str, ...] = ()
+    #: What the field holds when nobody set it, for a field with no picks.
+    usual: str = ""
 
     @property
     def default(self) -> str:
         """What the field holds when nobody set it."""
-        return self.picks[0] if self.picks else ""
+        return self.picks[0] if self.picks else self.usual
 
 
 COMPANY_FIELDS = (
@@ -138,9 +141,13 @@ DEFAULTS_FIELDS = (
     FieldSpec("signatory_name", "Name of the signatory", 120),
 )
 SHOW, HIDE = "show", "hide"
-#: The columns of a quote that an admin turns off. The other columns always print.
-#: :func:`_stored` writes the group only when a column is off.
+#: The layouts of a quote. ``pdf_render.QUOTE_LOOKS`` holds the sizes of each one.
+LAYOUTS = ("standard", "compact", "spacious")
+#: The layout of a quote, and the columns that an admin turns off. The other columns always
+#: print. :func:`_stored` writes the group only while a column is off or the layout is not
+#: the usual one.
 FORMAT_FIELDS = (
+    FieldSpec("layout", "Layout of a quote", 10, picks=LAYOUTS),
     FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),
     FieldSpec("unit", "Unit column", 4, picks=(SHOW, HIDE)),
     FieldSpec("discount", "Discount column", 4, picks=(SHOW, HIDE)),
@@ -152,6 +159,12 @@ TAX_FIELDS = (
     FieldSpec("mode", "GST on quotes", 4, picks=(NO_GST, CHARGE_GST)),
     FieldSpec("seller_gstin", "GSTIN that sells", 15),
 )
+#: The number series of the quotes (OI-6b-3). ``start`` is text, as each field of a group is.
+#: ``routes/crm/quotes.py`` gives the numbers, and the details never hold the last one.
+NUMBER_FIELDS = (
+    FieldSpec("prefix", "Start of the number", 10),
+    FieldSpec("start", "First number", 6, usual="1"),
+)
 #: The one number field. It sits in ``defaults`` and it is an int or null.
 VALIDITY = FieldSpec("validity_days", "Validity", 3)
 
@@ -161,15 +174,20 @@ GROUPS: dict[str, tuple[FieldSpec, ...]] = {
     "defaults": DEFAULTS_FIELDS,
     "format": FORMAT_FIELDS,
     "tax": TAX_FIELDS,
+    "numbers": NUMBER_FIELDS,
 }
 #: The groups that came after OI-6a. ⚠️ An older process raises :class:`DetailsCorrupt`
 #: for a group that it does not know, so :func:`_stored` leaves a usual one out.
-_LATER = ("format", "tax")
+_LATER = ("format", "tax", "numbers")
 
 #: A code that a person can type with spaces, hyphens or small letters.
 _CODES = frozenset({"gstin", "pan", "ifsc", "seller_gstin"})
 _PAN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
 _IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
+#: ⚠️ A prefix never ends with a digit. So two different numbers of a company never read the
+#: same after a change of the prefix: "A1" + "0002" and "A" + "10002".
+_PREFIX = re.compile(r"[A-Za-z0-9/-]*[A-Za-z/-]")
+_START = re.compile(r"[1-9][0-9]{0,5}")
 
 GSTIN_WORDS = ("This is not a valid GSTIN. A GSTIN has 15 letters and digits, "
                "such as 27AAPFU0939F1ZV. Copy it from your GST certificate.")
@@ -177,6 +195,10 @@ PAN_WORDS = ("This is not a valid PAN. A PAN has 5 letters, 4 digits and 1 lette
              "such as AAPFU0939F.")
 IFSC_WORDS = ("This is not a valid IFSC. An IFSC has 4 letters, a zero and 6 letters "
               "or digits, such as SBIN0001234.")
+
+PREFIX_WORDS = ("Use letters, digits, - and / only, and do not end with a digit. "
+                "Such as KM- or QTN/26-27/.")
+START_WORDS = "Enter a whole number from 1 to 999999."
 
 #: Marks that change how a printed line reads and that a person cannot see: the
 #: direction overrides, the zero-width space, the word joiner and the BOM. The
@@ -222,6 +244,11 @@ class DetailsShape(ValueError):
 
 class DetailsCorrupt(RuntimeError):
     """The stored value does not have the shape of the details."""
+
+
+class SellerGone(DetailsCorrupt):
+    """The stored value is readable, and the GSTIN that sells has no place in it. An admin
+    can repair it in the form. For each other :class:`DetailsCorrupt` the form is shut."""
 
 
 class DetailsStale(RuntimeError):
@@ -285,6 +312,8 @@ def _clean(spec: FieldSpec, raw: str) -> str:
     if spec.name in _CODES:
         value = value.replace(" ", "").replace("-", "")
         value = value.upper() if value.isascii() else value
+    if spec.name == "start" and value.isascii() and value.isdigit():
+        value = value.lstrip("0") or "0"
     return value
 
 
@@ -302,6 +331,10 @@ def _code_problem(spec: FieldSpec, value: str) -> str | None:
         return GSTIN_WORDS
     if spec.name == "pan" and not _PAN.fullmatch(value):
         return PAN_WORDS
+    if spec.name == "prefix" and not _PREFIX.fullmatch(value):
+        return PREFIX_WORDS
+    if spec.name == "start" and not _START.fullmatch(value):
+        return START_WORDS
     if spec.name == "ifsc" and not _IFSC.fullmatch(value):
         return IFSC_WORDS
     if spec.picks and value not in spec.picks:
@@ -501,9 +534,13 @@ async def read_details(db: Any) -> Details:
 
 def _stored(doc: Mapping[str, Any]) -> str:
     """The JSON of the row. It leaves each group of :data:`_LATER` out while it holds
-    the usual values, so an older process can read the row after a rollback."""
+    the usual values, so an older process can read the row after a rollback. The layout
+    came after the columns (OI-6b-2), so the usual one is not in the group either."""
     usual = empty_doc()
-    return json.dumps({k: v for k, v in doc.items() if k not in _LATER or v != usual[k]})
+    kept = {k: v for k, v in doc.items() if k not in _LATER or v != usual[k]}
+    if "format" in kept and kept["format"]["layout"] == LAYOUTS[0]:
+        kept["format"] = {k: v for k, v in kept["format"].items() if k != "layout"}
+    return json.dumps(kept)
 
 
 def _same_time(stored: str | None, expected: datetime) -> bool:
@@ -547,7 +584,7 @@ def _saved(doc: dict[str, Any], row: Any) -> Details:
 
 
 async def printable_details(db: Any) -> dict[str, Any]:
-    """The details that a document prints, for a route that makes a PDF. It adds
+    """The details that a document prints, for a PDF and for the tax of a quote. It adds
     ``state_name`` to each premises, and it leaves out who saved them. It raises
     on a fault, so a document never prints with an empty bank by mistake. It raises too
     when the GSTIN that sells has no place, so a document never names another seller.
@@ -556,7 +593,7 @@ async def printable_details(db: Any) -> dict[str, Any]:
     may make a quote, and only an admin reads the bank details on their own."""
     doc = (await read_details(db)).doc
     if _tax_problem(doc) is not None:
-        raise DetailsCorrupt("the GSTIN that sells has no place in the stored details")
+        raise SellerGone("the GSTIN that sells has no place in the stored details")
     premises = [{**one, "state_name": STATE_NAME.get(one["state"], "")}
                 for one in doc["premises"]]
     return {**doc, "premises": premises}

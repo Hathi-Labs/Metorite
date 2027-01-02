@@ -18,6 +18,10 @@ label, its prefix and its length differ.
 end: a transfer that broke needs no new link. It holds no right. The door reads
 the connection again, and the gateway runs each check of the read again.
 
+**A second kind of link.** :func:`seal` and :func:`open_seal` hold the form of a
+link with no record. ``studio_download_link`` uses them too, with its own prefix
+and label (STU-CAP-2 slice B2).
+
 **No secret in a log.** This module logs nothing.
 """
 from __future__ import annotations
@@ -39,10 +43,36 @@ PREFIX = "mdl_"
 
 _LABEL = b"agent-studio-file-link-v1"
 _IDS = 5
-_HEAD_BYTES = _IDS * 16 + 4
+_END_BYTES = 4
 _TAG_BYTES = 18
-#: 102 bytes are 136 base64url characters, with no padding.
-_SHAPE = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]{136}")
+
+
+def seal(signing_key: str, named: bytes, ends: int, *, prefix: str, label: bytes) -> str:
+    """A link with no record: *prefix* and the base64url of *named*, the end
+    time *ends* and the tag of the two under *label*. The length of *named* must
+    make a text with no padding (:func:`open_seal`)."""
+    head = named + ends.to_bytes(_END_BYTES, "big")
+    raw = head + link_tag(signing_key, label, head)[:_TAG_BYTES]
+    return prefix + base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def open_seal(link: object, keys: Iterable[str], *, prefix: str, label: bytes,
+              size: int) -> bytes | None:
+    """The *size* bytes that :func:`seal` signed into *link*, or ``None`` for one
+    that none of *keys* made under *label* and for one past its end. The tag is
+    checked before a byte is read."""
+    chars = (size + _END_BYTES + _TAG_BYTES) * 4 // 3
+    if (not isinstance(link, str) or not link.startswith(prefix)
+            or re.fullmatch(rf"[A-Za-z0-9_-]{{{chars}}}", link[len(prefix):]) is None):
+        return None
+    raw = base64.urlsafe_b64decode(link[len(prefix):])
+    head, tag = raw[:-_TAG_BYTES], raw[-_TAG_BYTES:]
+    if not any(hmac.compare_digest(link_tag(key, label, head)[:_TAG_BYTES], tag)
+               for key in keys):
+        return None
+    if int.from_bytes(head[size:], "big") <= time.time():
+        return None
+    return head[:size]
 
 
 @dataclass(frozen=True)
@@ -59,24 +89,17 @@ class FileLink:
 def new_link(signing_key: str, what: FileLink, ends: int) -> str:
     """The link of *what*, which ends at *ends* in Unix seconds. *signing_key*
     is the one of the edge."""
-    head = b"".join(uuid.UUID(v).bytes for v in astuple(what)) + ends.to_bytes(4, "big")
-    raw = head + link_tag(signing_key, _LABEL, head)[:_TAG_BYTES]
-    return PREFIX + base64.urlsafe_b64encode(raw).decode("ascii")
+    return seal(signing_key, b"".join(uuid.UUID(v).bytes for v in astuple(what)), ends,
+                prefix=PREFIX, label=_LABEL)
 
 
 def read_link(link: object, keys: Iterable[str]) -> FileLink | None:
     """What *link* opens, or ``None`` for one that none of *keys* made and for
     one past its end. The tag is checked before an id is read."""
-    if not isinstance(link, str) or _SHAPE.fullmatch(link) is None:
+    named = open_seal(link, keys, prefix=PREFIX, label=_LABEL, size=_IDS * 16)
+    if named is None:
         return None
-    raw = base64.urlsafe_b64decode(link[len(PREFIX):])
-    head, tag = raw[:_HEAD_BYTES], raw[_HEAD_BYTES:]
-    if not any(hmac.compare_digest(link_tag(key, _LABEL, head)[:_TAG_BYTES], tag)
-               for key in keys):
-        return None
-    if int.from_bytes(head[_IDS * 16:], "big") <= time.time():
-        return None
-    return FileLink(*(str(uuid.UUID(bytes=head[i * 16:(i + 1) * 16])) for i in range(_IDS)))
+    return FileLink(*(str(uuid.UUID(bytes=named[i * 16:(i + 1) * 16])) for i in range(_IDS)))
 
 
-__all__ = ["LINK_TTL_S", "PREFIX", "FileLink", "new_link", "read_link"]
+__all__ = ["LINK_TTL_S", "PREFIX", "FileLink", "new_link", "open_seal", "read_link", "seal"]

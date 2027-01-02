@@ -52,7 +52,7 @@ import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 import { answerLeave, askToLeave, mountQuestion, onUnsaved, questionOpen, takeBackLeave } from "@/lib/accountQuestion";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
-import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
+import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_AGAIN, SAVE_FOR_SUMS, TAX_ON, type Quote } from "../lib/quotes";
 import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
 import { CONNECTION_DROPPED } from "@/lib/failureWords";
@@ -71,10 +71,15 @@ const LINE = {
 };
 const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
+  id: "q1", deal_id: "d1", number: null, version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
   subtotal: "3470.14", item_count: 1, updated_by: "asha@example.com", updated_at: "2027-03-10T10:00:00+00:00",
   bill_to: NONE, ship_to: NONE, lines: [LINE, NOTE], ...more,
 });
+const NO_TAX = { off: false, reason: null, place_state: null, rows: [], amount: null, total: null };
+const TAXED = {
+  ...NO_TAX, place_state: "MH", amount: "624.62", total: "4094.76",
+  rows: ["CGST", "SGST"].map((name) => ({ name, rate: "9", value: "3470.14", amount: "312.31" })),
+};
 const NEEDS = quote({ state: "needs_price", subtotal: null, lines: [{ ...LINE, price: null, price_day: null, amount: null, needs_price: true }] });
 
 // A busy box draws the card slowly. A test that hangs still ends.
@@ -278,6 +283,85 @@ it("draws nothing and sends nothing off the flag", async () => {
   await settle();
   expect(full ? count("data-record-quotes") : text()).toEqual(full ? 0 : "");
   expect(sent).toEqual([]);
+});
+
+it("shows each tax and the total, and the tick takes the sum away", async () => {
+  await openQuote(quote({ tax: TAXED }));
+  expect(text()).toMatch(/CGST 9% on .*3,470\.14.*312\.31.*SGST 9%.*Total.*4,094\.76/);
+  expect(text()).not.toContain("Tax as applicable");
+  const sum = (label: string) => miniDocument.querySelectorAll("span").find((s) => s.textContent === label)!.parentNode!.textContent;
+  expect(sum("Total")).toMatch(/4,094\.76/);
+  const look = (amount: RegExp) => miniDocument.querySelectorAll("span").find((s) => amount.test(s.textContent))!.getAttribute("class");
+  expect([look(/^₹\s?4,094\.76$/), look(/^₹\s?3,470\.14$/)].map((c) => c!.includes("font-semibold"))).toEqual([true, false]);
+  const tick = () => miniDocument.querySelectorAll("input").find((i) => i.getAttribute("type") === "checkbox")!;
+  expect(tick().closest("label")!.textContent).toContain(TAX_ON);
+  await act(async () => tick().press());
+  expect(text()).toMatch(/TotalWas .*4,094\.76/);
+  expect(text()).toContain(SAVE_FOR_SUMS);
+  script.push({ status: 200, body: quote({ tax: { ...NO_TAX, off: true, reason: "off" }, updated_at: "T2" }) });
+  await press("Save quote");
+  expect(sent.find((s) => s.method === "PUT")!.body).toMatchObject({ tax_off: true });
+  expect(text()).toContain("Tax as applicable");
+  expect(text()).toContain("The GST is turned off on this quote.");
+  expect(text()).not.toContain("4,094.76");
+});
+
+it("names no tax and sends no tax choice while the gateway keeps none", async () => {
+  await openQuote();
+  expect(text()).toContain("Tax as applicable");
+  expect(text()).not.toContain(TAX_ON);
+  await type("Quantity of Kite printer, in NOS", "4");
+  script.push({ status: 200, body: quote({ updated_at: "T2" }) });
+  await press("Save quote");
+  expect(sent.find((s) => s.method === "PUT")!.body).not.toHaveProperty("tax_off");
+});
+
+it("saves the same quote again after a change of the GST settings", async () => {
+  await openQuote(quote({ tax: TAXED }));
+  script.push({ status: 409, body: { detail: { code: "quote_tax_changed", message: "The GST settings changed.", field: null } } });
+  await press("Download");
+  expect(text()).toContain("The GST settings changed.");
+  script.push({ status: 200, body: quote({ tax: { ...TAXED, total: "3883.10" }, updated_at: "T2" }) });
+  await press(SAVE_AGAIN);
+  expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
+  expect(text()).toContain("3,883.10");
+  expect(text()).not.toContain("The GST settings changed.");
+  expect(button(SAVE_AGAIN)).toBeUndefined();
+});
+
+it("works the GST out with one press, after an admin turned it on", async () => {
+  await openQuote(quote({ tax: { ...NO_TAX, reason: "no_seller" } }));
+  expect(button("Save quote")!.disabled).toBe(true);
+  script.push({ status: 200, body: quote({ tax: TAXED, updated_at: "T2" }) });
+  await press(SAVE_AGAIN);
+  expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
+  expect(text()).toMatch(/Total.*4,094\.76/);
+  expect(button(SAVE_AGAIN)).toBeUndefined();
+});
+
+it("has no tick on a quote that is not in INR", async () => {
+  await openQuote(quote({ currency: "USD", tax: { ...NO_TAX, reason: "other_currency" } }));
+  expect(text()).toContain("The GST works for a quote in INR only.");
+  expect(text()).not.toContain(TAX_ON);
+});
+
+it("offers no second save for a downloaded quote, and no tick", async () => {
+  await openQuote(quote({ tax: TAXED, issued_at: "2027-03-11T10:00:00+00:00" }));
+  expect(text()).toMatch(/Total.*4,094\.76/);
+  expect(text()).not.toContain(TAX_ON);
+  script.push({ status: 409, body: { detail: { code: "quote_tax_changed", message: "Make the next version.", field: null } } });
+  await press("Download");
+  expect(text()).toContain("Make the next version.");
+  expect(button(SAVE_AGAIN)).toBeUndefined();
+});
+
+it("says in the list that a sum holds the tax", async () => {
+  list = [quote({ tax: TAXED }), quote({ id: "q2", version: 2, tax: { ...NO_TAX, reason: "no_place" } })];
+  await draw();
+  const rows = ["q1", "q2"].map((q) => miniDocument.querySelector(`[data-quote-row="${q}"]`)!.textContent);
+  expect(rows[0]).toMatch(/4,094\.76 with tax/);
+  expect(rows[1]).toContain("3,470.14");
+  expect(rows[1]).not.toContain("with tax");
 });
 
 it("makes one quote for a double press, and opens it", async () => {
@@ -718,6 +802,23 @@ it("asks before the record closes, a reload and a change of account, and not wit
   await press("Save quote");
   expect(sent).toHaveLength(before);
   expect(text()).toContain("This browser moved to another account.");
+});
+
+it("a downloaded quote has its number in the title", async () => {
+  await openQuote(quote({ number: "KM-0142", version: 2, issued_at: WHEN }));
+  expect(document.querySelector("[data-quote-title]")?.textContent).toContain("Quote KM-0142, version 2");
+});
+
+/** Mutations: the title or the row with no number; the word "null" before the first download. */
+it("shows the number of a quote in its title and in the list", async () => {
+  await openQuote(quote({ number: "KM-0142", version: 2 }));
+  expect(text()).toContain("Quote KM-0142, version 2");
+  list = [quote({ number: "KM-0142", version: 2, issued_at: WHEN }), quote({ id: "q0" })];
+  await press("All quotes");
+  await settle();
+  expect(text()).toContain("KM-0142, version 2");
+  expect(text()).toContain("Version 1");
+  expect(text()).not.toContain("null");
 });
 
 it("goes back to the list, and lists each quote with its version, date, state and subtotal", async () => {
@@ -1352,6 +1453,25 @@ describe("the next version", () => {
     expect([modal(), text().includes("Quote, version 2"), / · Old price(?! of)/.test(text())]).toEqual([null, true, true]);
     expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
   });
+
+  /** Mutations: no row with the totals; the subtotal in place of the total. */
+  it("compares the two totals with tax", async () => {
+    await openQuote(quote({ tax: TAXED }));
+    const draft = next();
+    script.push(looks({ ...draft, old: { ...draft.old, tax: TAXED }, new: { ...draft.new, tax: { ...TAXED, total: "4584.30" } } }));
+    await press("Make the next version");
+    expect(modal()!.textContent).toMatch(/Total with tax, old₹\s?4,094\.76Total with tax, today₹\s?4,584\.30/);
+    expect(modal()!.textContent).toContain("Both totals use the GST of today.");
+  });
+
+  it.each([[TAXED, "The total with tax is ₹4,094.76."], [{ ...NO_TAX, reason: "no_seller" as const }, "The new one has no GST sum today."]])(
+    "says the total of a version with the same prices", async (tax, words) => {
+      await openQuote(quote({ tax: TAXED }));
+      const draft = next({ asks: false, notes: [{ changed: [], gone: false }, { changed: [], gone: false }] });
+      script.push(looks({ ...draft, new: { ...draft.new, tax } }));
+      await press("Make the next version");
+      expect(modal()!.textContent).toContain(words);
+    });
 
   it("asks for a save first, and sends nothing", async () => {
     await openQuote();

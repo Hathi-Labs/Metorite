@@ -1096,6 +1096,138 @@ def test_a_destructive_tool_runs_with_no_card_for_a_member_end_to_end(monkeypatc
 
 
 @pytest.mark.usefixtures("_a_tenant")
+def test_a_stop_during_a_call_logs_stopped_before_the_run_ends_end_to_end(monkeypatch):
+    """Task 7411: the real ``run_agent_stream`` and a server that did the write and
+    holds its answer. A Stop cancels the task of the run, as ``stream_relay`` does.
+    The call logged ``error`` up to 30 s later, because nothing cancelled it. The
+    lines are read when the run ends, before ``asyncio.run`` cancels what is left."""
+    import threading
+    import time
+
+    lines: list[str] = []
+    at_end: list[list[str]] = []
+    answered: list[str] = []
+    real_log = _maf_mcp.log_mcp_call
+
+    def _log_call(**kw: Any) -> None:
+        lines.append(f"{kw['tool']}:{kw['outcome']}")
+        real_log(**kw)
+
+    async def _note(server: str) -> None:
+        answered.append(server)
+
+    monkeypatch.setattr(_maf_mcp, "log_mcp_call", _log_call)
+    monkeypatch.setattr(_maf_mcp, "note_server_answer", _note)
+    with local_mcp_server(slow_s=4) as srv:
+        model = ScriptedModel([
+            tool_turn("probe-srv_slow_write", '{"text": "w"}'), text_turn("done"),
+        ])
+        real_stream = executor.run_agent_stream
+
+        async def _stoppable(*args: Any, **kw: Any) -> Any:
+            run = asyncio.current_task()
+            loop = asyncio.get_running_loop()
+            assert run is not None
+            run.add_done_callback(lambda _t: at_end.append(list(lines)))
+
+            def _stop_when_the_write_ran() -> None:
+                deadline = time.monotonic() + 30
+                while not srv.calls and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                loop.call_soon_threadsafe(run.cancel)
+
+            threading.Thread(target=_stop_when_the_write_ran, daemon=True).start()
+            async for line in real_stream(*args, **kw):
+                yield line
+
+        monkeypatch.setattr(executor, "run_agent_stream", _stoppable)
+        with pytest.raises(asyncio.CancelledError):
+            _drive(monkeypatch, srv, model, payload=_a_member(monkeypatch))
+    assert srv.calls == ["slow:w"]
+    assert at_end == [["slow_write:stopped"]] and lines == at_end[0]
+    assert answered == []
+
+
+@pytest.mark.usefixtures("_a_tenant")
+def test_a_stop_during_the_late_connect_sends_no_call_end_to_end(monkeypatch):
+    """Task 7539: the real ``run_agent_stream`` and a local connector that attached
+    from its kept answers. The first call makes the live connect, and the Stop comes
+    while that connect waits. The write then still ran, and its session stayed open.
+    The server here has a URL, and the guard calls it a ``link`` row."""
+    from acb_common import get_settings
+    from acb_skills import egress
+    from orchestrator import _mcp_link_lazy
+
+    lines: list[str] = []
+    at_end: list[tuple[list[str], list[bool]]] = []
+    clients: list[Any] = []
+    stop_at: dict[str, Any] = {"run": None}
+    real_log = _maf_mcp.log_mcp_call
+
+    def _log_call(**kw: Any) -> None:
+        lines.append(f"{kw['tool']}:{kw['outcome']}")
+        real_log(**kw)
+
+    async def _client_for(server: Any, **_kw: Any) -> Any:
+        client = await outbound_guard.mcp_client(server.url)
+        if stop_at["run"] is not None:
+            clients.append(client)
+            send = client.send
+
+            async def _slow(request: Any, **kw: Any) -> Any:
+                if stop_at["run"] is not None:  # the first request of the late connect
+                    asyncio.get_running_loop().call_later(0.1, stop_at["run"].cancel)
+                    stop_at["run"] = None
+                    await asyncio.sleep(1.5)
+                return await send(request, **kw)
+
+            client.send = _slow
+        return client
+
+    async def _answer_with(value: bool) -> bool:
+        return value
+
+    # No Redis here: the mark of an outside answer would ask a card.
+    monkeypatch.setattr(egress, "mark_untrusted_answer", lambda *_a, **_k: _answer_with(True))
+    monkeypatch.setattr(egress, "session_is_marked", lambda *_a, **_k: _answer_with(False))
+    monkeypatch.setattr(_maf_mcp, "log_mcp_call", _log_call)
+    monkeypatch.setattr(_mcp_link_lazy, "_KEPT", {})
+    monkeypatch.setattr(_mcp_link_lazy, "_CHANGED", {})
+    monkeypatch.setattr(get_settings(), "mcp_link_lazy_orgs", "*", raising=False)
+    monkeypatch.setattr(outbound_guard, "is_link_server", lambda _s: True)
+    monkeypatch.setattr(outbound_guard, "url_for", lambda s: s.url)
+    monkeypatch.setattr(outbound_guard, "client_for", _client_for)
+    with local_mcp_server() as srv:
+        _drive(monkeypatch, srv, ScriptedModel([text_turn("hello")]),
+               payload=_a_member(monkeypatch))
+        assert _mcp_link_lazy._KEPT, "the first run kept no answers"
+        real_stream = executor.run_agent_stream
+
+        async def _stoppable(*args: Any, **kw: Any) -> Any:
+            run = asyncio.current_task()
+            assert run is not None
+            stop_at["run"] = run
+            stream = real_stream(*args, **kw)
+            try:
+                async for line in stream:
+                    yield line
+            except asyncio.CancelledError:
+                await asyncio.sleep(2.5)  # longer than the connect would take
+                at_end.append((list(lines), [c.is_closed for c in clients]))
+                raise
+
+        monkeypatch.setattr(executor, "run_agent_stream", _stoppable)
+        model = ScriptedModel([
+            tool_turn("probe-srv_delete_record", '{"record_id": "r-9"}'), text_turn("done"),
+        ])
+        with pytest.raises(asyncio.CancelledError):
+            _drive(monkeypatch, srv, model, payload=_a_member(monkeypatch))
+    assert srv.calls == [], "the write ran after the Stop"
+    # The client of the kept attach, and the client of the live connect.
+    assert at_end == [(["delete_record:stopped"], [True, True])]
+
+
+@pytest.mark.usefixtures("_a_tenant")
 def test_a_claimed_member_that_is_not_verified_keeps_mcp_confirm_end_to_end(monkeypatch):
     """A39, F2 of the MCP-NC1 review. A service caller can put a member in the
     body (``user_email``) with no session. The access check finds that member,
@@ -1189,7 +1321,6 @@ def _a_session_member(monkeypatch: pytest.MonkeyPatch, email: str) -> None:
     """The REAL ``_integration_authorizer``, over an active member that the
     access read finds. Only the database read is replaced."""
     import acb_auth
-
     from acb_auth import build_access
 
     access = build_access(["integrations:use:*"])

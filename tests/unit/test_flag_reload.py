@@ -426,6 +426,7 @@ _READERS = {
     "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
+    "STUDIO_LARGE_PUSH_ORGS": ("acb_auth.agent_oauth", "studio_large_push_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_LOGO_ORGS": ("gateway.routes.studio.flags", "logo_allowed"),
     "STUDIO_MCP_PUBLISH_ORGS": ("gateway.routes.studio.flags", "mcp_publish_allowed"),
@@ -488,6 +489,7 @@ _NEEDS = {
     ),
     # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
     "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
+    "STUDIO_LARGE_PUSH_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
     "STUDIO_DATA_MIGRATE_ORGS": ("STUDIO_DATA_HANDOVER_ORGS", "STUDIO_MCP_PUBLISH_ORGS",
                                  "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),

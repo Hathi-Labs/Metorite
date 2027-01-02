@@ -181,7 +181,8 @@ and of each member (table ``crm_business_rules``), and the hold and the
 confirm of a rule from the chat. An org outside ``CRM_ANSWER_FIRST_ORGS``
 gets 404 ``rules_off``.
 
-``products.py`` is WS-OPS OPM-1b — ``GET`` and ``POST /crm/products``, the
+``products.py`` is WS-OPS OPM-1b — ``GET`` and ``POST /crm/products``, and the
+``PATCH`` of the GST rate and the HSN code of one (``CRM_QUOTES_ORGS``), the
 catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.

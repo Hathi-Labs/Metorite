@@ -143,7 +143,7 @@ MCP_CODES = frozenset({
 # with the only form its value may have. A field that is not here goes, and so
 # does a value of another form.
 MCP_CALL_FIELDS = {
-    "outcome": re.compile(r"ok|error|timeout|refused|card_approved|card_denied|card_refused"),
+    "outcome": re.compile(r"ok|error|timeout|refused|card_approved|card_denied|card_refused|stopped"),
     "kind": re.compile(r"mcp|api"),
     "source": re.compile(r"chat|job"),
     "ms": re.compile(r"[0-9]{1,9}"),

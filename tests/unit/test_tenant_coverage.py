@@ -718,11 +718,11 @@ def test_the_crm_tag_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_quotes", "crm_quote_lines"])
+@pytest.mark.parametrize("table", ["crm_quotes", "crm_quote_lines", "crm_quote_numbers"])
 def test_the_crm_quote_tables_are_tenant_scoped(table: str) -> None:
     """CRX 10g-1 (task 7089, ``crm_complete.md`` §16). A quote holds the prices and the
-    buyer of one organization. Neither table may be exempt, and the committed policy
-    phase must carry both (R5). Mutation: remove one from ``generated/04``, and this
+    buyer of one organization. No table may be exempt, and the committed policy
+    phase must carry each (R5). Mutation: remove one from ``generated/04``, and this
     fails."""
     gen = _generator()
     assert table in gen.discover_tables()

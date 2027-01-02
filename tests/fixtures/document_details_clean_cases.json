@@ -2,6 +2,27 @@
   "_about": "OI-6a (task 7092): how the gateway cleans the company details before it stores them. `fields` holds one field each: `raw` is what the form sends and `clean` is what the row keeps, and each other field is empty. `premises` holds the whole list. pytest drives `clean_doc` of gateway/document_details.py, and vitest drives `cleanDoc` of documentDetails.ts. Each invisible character is a JSON escape.",
   "fields": [
     {
+      "name": "an empty first number is 1",
+      "group": "numbers",
+      "field": "start",
+      "raw": " ",
+      "clean": "1"
+    },
+    {
+      "name": "a first number loses its zeros",
+      "group": "numbers",
+      "field": "start",
+      "raw": " 0142 ",
+      "clean": "142"
+    },
+    {
+      "name": "the start of a number keeps its letters and marks",
+      "group": "numbers",
+      "field": "prefix",
+      "raw": " Qtn/26-27/ ",
+      "clean": "Qtn/26-27/"
+    },
+    {
       "name": "an empty currency is the default",
       "group": "defaults",
       "field": "currency",
@@ -21,6 +42,13 @@
       "field": "seller_gstin",
       "raw": "27AAPFU0939F1ZV",
       "clean": ""
+    },
+    {
+      "name": "an empty layout is the standard one",
+      "group": "format",
+      "field": "layout",
+      "raw": " ",
+      "clean": "standard"
     },
     {
       "name": "an empty column shows",

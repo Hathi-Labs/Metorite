@@ -1364,6 +1364,8 @@ slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
 Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+⚠️ It also lets each CRM member set the GST rate and the HSN code of a product, on the
+Products tab (`PATCH /crm/products/{id}`, slice 10f-3).
 The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
 The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
 has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.
@@ -1372,6 +1374,17 @@ Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks i
 so a reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`. The owner approves the flip first (D218). Name organizations,
 and do not write `*`. A company that still makes its quotes in Odoo stays off.
+
+`CRM_QUOTE_TAX_ORGS` makes each quote keep the state that sells and the place of supply
+(`crm_complete.md` §16, slice 10g-6c). The org must also be on `CRM_QUOTES_ORGS`. A tax
+sum needs GST on in the company details too (`ORG_DOCUMENT_DETAILS_ORGS`). Then the
+answer of a quote holds `tax`. `*` lists every org, and the default is empty.
+⚠️ A write and a first download read it. A quote that was there before the flip gets its
+tax at its next save. After a flip back, a quote keeps its tax until its next save. Its
+first download then asks for that save. A downloaded quote keeps its tax.
+
+Its one reader is `gateway.routes.crm.flags.quote_tax_allowed`. A reload applies a
+change. The flip is `enforcement-flip`, and an accountant checks the tax rule first.
 
 `CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
 §12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
@@ -3247,6 +3260,25 @@ the card lists the raw terms, as before. The approve card does not change.
 Its one reader is `acb_common.studio_flags.install_words_on`, and each install
 card asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`STUDIO_LARGE_PUSH_ORGS` lets an outside agent check, push and pull a whole
+Studio app as one zip (`ai_studio.md` §6.9, STU-CAP-2 slices B1 and B2). For each
+listed org, `studio_push` and `studio_check` of the MCP edge take `zip`, and
+`studio_pull` takes `as_zip`. `POST /files/studio-app` takes a zip, and
+`GET /files/studio-app` gives one. `*` lists every org, and the default is
+empty. Empty means that the three tools show the schemas of before and the two
+doors answer 404. An organization off the list gets 403 at each door.
+
+The one reader is `acb_auth.agent_oauth.studio_large_push_allowed`, which also
+needs `STUDIO_MCP_PUBLISH_ORGS`. The edge reads both keys from its own env, so
+`flag_flip.py` refuses a flip while the two files hold different
+`STUDIO_MCP_PUBLISH_ORGS` values. That check compares the files only. So open
+publishing for the organization first, as a step of the flip.
+
+The gateway reads
+the flag for one text only: the app kit names the zip push and the zip pull to a listed org. A
+reload applies a change to the gateway, and `flag_flip.py` restarts the edge. The
+flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives it.
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a

@@ -80,7 +80,7 @@ def _whole(rows: Any) -> dict[str, Any]:
     """The value of each org. A row leaves the columns of a quote and the tax out
     while they are the usual ones, so those fill that gap."""
     stored = {str(o): v if isinstance(v, dict) else json.loads(v) for o, v in rows}
-    usual = {k: store.empty_doc()[k] for k in ("format", "tax")}
+    usual = {k: store.empty_doc()[k] for k in ("format", "tax", "numbers")}
     assert all(v.get(k) != usual[k] for v in stored.values() for k in usual)
     return {o: {**usual, **v} for o, v in stored.items()}
 

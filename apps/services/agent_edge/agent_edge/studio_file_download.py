@@ -87,9 +87,10 @@ class _FileResponse(StreamingResponse):
     """A stream that gives back what *held* holds when the send ends in any
     way: the last chunk, a client that stops, the time limit or a cancel."""
 
-    def __init__(self, held: contextlib.AsyncExitStack, content: Any, **kw: Any) -> None:
+    def __init__(self, held: contextlib.AsyncExitStack, content: Any,
+                 ids: dict[str, Any], **kw: Any) -> None:
         super().__init__(content, **kw)
-        self._held = held
+        self._held, self._ids = held, ids
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         try:
@@ -98,9 +99,22 @@ class _FileResponse(StreamingResponse):
         except Exception as exc:  # the class only: a message can echo a value
             # The status is out. The server cuts the connection, because the
             # body is shorter than its declared length.
-            _log.warning("agent_edge.studio_file_cut", error=type(exc).__name__)
+            _log.warning("agent_edge.studio_file_cut", error=type(exc).__name__, **self._ids)
         finally:
             await self._held.aclose()
+
+
+def file_out(held: contextlib.AsyncExitStack, content: Any, length: int,
+             media_type: str = "application/octet-stream", *, ids: dict[str, Any]) -> Response:
+    """The answer of a download door: the *length* bytes of *content*, which no
+    client opens as a page. *held* goes back when the send ends in any way, and
+    :data:`SEND_TIMEOUT_S` limits the send. ``studio_app_download`` uses it too, so
+    the log line of a cut send names the door and the app in *ids*."""
+    return _FileResponse(
+        held, content, ids, media_type=media_type,
+        headers={**door.NO_STORE, "Content-Length": str(length),
+                 "Content-Disposition": "attachment",
+                 "X-Content-Type-Options": "nosniff"})
 
 
 def _refusal(status: int) -> door._Refused:
@@ -143,11 +157,8 @@ async def _serve(request: Request) -> Response:
         if not (length.isascii() and length.isdigit()):
             raise door._busy()
         # One type for each file, so no client opens a file of a member as a page.
-        return _FileResponse(
-            stack.pop_all(), answer.aiter_raw(), media_type="application/octet-stream",
-            headers={**door.NO_STORE, "Content-Length": length,
-                     "Content-Disposition": "attachment",
-                     "X-Content-Type-Options": "nosniff"})
+        return file_out(stack.pop_all(), answer.aiter_raw(), int(length),
+                        ids={"door": "studio_backup", "package_id": what.package_id})
 
 
 async def download(request: Request) -> Response:
@@ -167,4 +178,4 @@ async def download(request: Request) -> Response:
 
 __all__ = ["PATH", "SENDS_AT_ONCE", "SENDS_PER_CONNECTION", "SENDS_PER_ORG", "SEND_TIMEOUT_S",
            "TEXT_BUSY_SENDS", "TEXT_CONNECTION_OFF", "TEXT_GONE", "TEXT_LINK_BAD",
-           "TEXT_LOST", "TEXT_NO_QUERY", "TEXT_WITHHELD", "download", "slots_free"]
+           "TEXT_LOST", "TEXT_NO_QUERY", "TEXT_WITHHELD", "download", "file_out", "slots_free"]
