@@ -419,6 +419,7 @@ function RemoveDialog({
     <ConfirmDialog
       open
       title={copy.title}
+      subject={copy.subject}
       body={`${member.email} ${copy.effect}`}
       icon="UserMinus"
       size="md"
@@ -554,7 +555,7 @@ function PurgeDialog({
       </p>
 
       <label className="mt-4 mb-1 block text-[11px] font-medium text-muted-foreground">
-        Type <span className="font-mono text-foreground">{member.email}</span>{" "}
+        Type <span className="break-all font-mono text-foreground">{member.email}</span>{" "}
         to confirm
       </label>
       <Input

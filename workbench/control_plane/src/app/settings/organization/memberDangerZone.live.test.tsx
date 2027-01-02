@@ -156,7 +156,7 @@ it("asks before it suspends", async () => {
   await press("Danger zone");
   await press("Suspend");
   expect(calls).toEqual([]);
-  expect(miniDocument.body.textContent).toContain("Suspend dana?");
+  expect(miniDocument.body.textContent).toContain("Suspend this member?");
   await press("Suspend");
   expect(calls).toEqual([
     { url: "/api/admin/members/dana%40example.com", method: "PATCH", body: JSON.stringify({ status: "suspended" }) },

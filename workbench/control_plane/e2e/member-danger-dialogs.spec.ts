@@ -1,15 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * The two dialogs of the Danger zone on a short phone (task 4642). The title and
- * both buttons show on open, Escape closes, and Tab stays inside. `vitest` has no
+ * The dialogs of the Danger zone on a short phone (task 4642). The title and
+ * both buttons show on open, no text is cut, Escape closes, and Tab stays inside. `vitest` has no
  * layout here, so these facts live in this file. Everything under `/api/**` is a stub.
  */
 
-const EMAIL = "a-long-name-without-a-space.anantharamakrishnan@northwind-industries.example";
+// No hyphen: a browser may break a line there, and then a label with no wrap rule still fits.
+const EMAIL = "anantharamakrishnan.venkatasubramanian.of.the.plant@northwindindustries.example";
 const NAME = "Anantharamakrishnan Venkatasubramanian of Northwind Industries";
 
-async function open(page: Page, status: "active" | "removed") {
+async function open(page: Page, status: "active" | "invited" | "removed") {
   const writes: string[] = [];
   await page.route("**/api/**", async (route) => {
     const request = route.request();
@@ -27,7 +28,7 @@ async function open(page: Page, status: "active" | "removed") {
         features: [], agents: [], integrations: [], capabilities: [], overrides: [] } });
     }
     if (path.endsWith("/seal-preview")) return route.fulfill({ json: null });
-    return route.fulfill({ json: request.method() === "GET" ? [] : {} });
+    return route.fulfill({ json: request.method() === "GET" ? [] : { deleted: {}, kept: {} } });
   });
   await page.setViewportSize({ width: 390, height: 667 });
   await page.goto(`/settings/members/${encodeURIComponent(EMAIL)}`);
@@ -37,7 +38,9 @@ async function open(page: Page, status: "active" | "removed") {
 
 const ACTS = [
   { status: "removed", act: "Delete permanently", title: "Delete permanently?" },
-  { status: "active", act: "Remove", title: /^Remove / },
+  { status: "active", act: "Remove", title: "Remove this member?" },
+  { status: "active", act: "Suspend", title: "Suspend this member?" },
+  { status: "invited", act: "Revoke invite", title: "Revoke this invite?" },
 ] as const;
 
 for (const { status, act, title } of ACTS) {
@@ -50,8 +53,13 @@ for (const { status, act, title } of ACTS) {
     const cancel = dialog.getByRole("button", { name: "Cancel", exact: true }).last();
     const confirm = dialog.getByRole("button", { name: act, exact: true });
     for (const part of [heading, cancel, confirm]) await expect(part).toBeInViewport({ ratio: 1 });
-    // Enter on open must not do the act.
-    await expect(cancel).toBeFocused();
+    // Enter on open must not do the act. Suspend can be undone, so it keeps the usual focus.
+    if (act !== "Suspend") await expect(cancel).toBeFocused();
+    // The whole name shows, and no line of the dialog is wider than its box.
+    await expect(dialog.getByText(NAME)).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate((d) =>
+      [...d.querySelectorAll("*")].filter((e) => !e.matches(".sr-only, input") && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+    )).toEqual([]);
 
     // Tab goes round inside the dialog.
     for (let i = 0; i < 8; i++) {
