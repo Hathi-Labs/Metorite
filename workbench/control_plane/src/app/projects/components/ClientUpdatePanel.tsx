@@ -60,10 +60,12 @@ export function ClientUpdatePanel({
             size="sm"
             icon={state === "done" ? "Check" : "Copy"}
             onClick={copy}
-            title="Copy the update as text"
           >
-            <span role="status">{COPY[state]}</span>
+            {COPY[state]}
           </Button>
+          <span role="status" className="sr-only">
+            {state === "idle" ? "" : COPY[state]}
+          </span>
         </header>
         {layout.parts.map((part, i) => (
           <section key={`${i}-${part.head.lead}`} className="space-y-1 text-sm text-foreground">

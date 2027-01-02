@@ -1167,7 +1167,9 @@ reads 200 milestones, and a line of `for_you` counts the ones past that.
 **Fences.** `test_projects_report_client_update.py` (each rule, each other section, the
 texts, the chat), `test_projects_report_client_update_r8.py` (two readers, two
 organizations, the words that must not go out, the schedule, the flag off, and five
-mutations) and `clientUpdate.test.ts` (the page, the copy, the files and the builder).
+mutations), `clientUpdate.test.ts` (the page, the copy, the files and the builder) and
+`e2e/projects-report-client-update.spec.ts` (the texts reach the preview, and the
+clipboard holds only the page of the client).
 
 ## 7. Data and privacy rules
 

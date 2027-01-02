@@ -2129,7 +2129,7 @@ export function ReportBuilder({
           ["clientAsk", "What you need from them", "One line for each thing"],
         ] as const
       ).map(([key, label, placeholder]) => (
-        <label key={key} className="block space-y-1 text-xs text-muted-foreground">
+        <label key={key} className="flex flex-col gap-1.5 text-xs text-muted-foreground">
           <span>{label}</span>
           <Textarea
             rows={4}
