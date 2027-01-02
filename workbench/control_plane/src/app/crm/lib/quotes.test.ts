@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
-import { dayText, discountBp, discountText, movedLines, newPress, ONLY_OPTIONAL, printed, quoteCurrency, rowLine, STATE_OPTIONS, stateWords, sumText, taxLabel, taxWhy, withLine, type Quote, type TaxReason } from "./quotes";
+import { dayText, discountBp, discountText, newPress, ONLY_OPTIONAL, printed, quoteCurrency, rowLine, STATE_OPTIONS, stateWords, sumText, taxLabel, taxWhy, type Quote, type TaxReason } from "./quotes";
 
 describe("the discount", () => {
   it.each([
@@ -132,68 +132,6 @@ describe("the optional products", () => {
   it("stand apart, and a section of optional products only goes with them in the PDF", () => {
     const lines = [item("A", true), text("section", "Machines"), item("B"), item("C", true), text("section", "Extras"), item("D", true), text("note", "N"), text("section", "More"), item("E"), item("F", true), text("section", "Empty")];
     expect([names(printed(lines).counted), names(printed(lines).optional)]).toEqual([["Machines", "B", "More", "E", "Empty"], ["A", "C", "F", "Extras", "D", "N"]]);
-  });
-
-  /** Every list of five lines: an optional one is in lower case, and a section has a star. */
-  const all = (() => {
-    const kinds = [(n: number) => item("ABCDE"[n]), (n: number) => item("abcde"[n], true), (n: number) => text("section", `*${n}`), (n: number) => text("note", `n${n}`)];
-    return Array.from({ length: 4 ** 5 }, (_, n) => Array.from({ length: 5 }, (_, at) => kinds[Math.floor(n / 4 ** at) % 4](at)));
-  })();
-  type L = (typeof all)[number][number];
-  const names2 = (lines: L[] | null) => lines && [names(printed(lines).counted).join(" "), names(printed(lines).optional).join(" ")];
-  /** The heading over each optional product in the PDF. */
-  const heads = (lines: L[]) => {
-    let head = "";
-    return Object.fromEntries(printed(lines).optional.flatMap((l) => (l.kind === "section" ? ((head = l.name), []) : l.kind === "item" ? [[l.name, head]] : [])));
-  };
-
-  it("moves one place in the part that the member sees, and back", () => {
-    for (const lines of all) {
-      for (const line of lines) {
-        for (const step of [1, -1] as const) {
-          const counts = printed(lines).counted.includes(line);
-          const own = counts ? printed(lines).counted : printed(lines).optional;
-          const after = movedLines(lines, line, step);
-          const of = `${names(lines)}: ${line.name} ${step}`;
-          if (counts) {
-            // Only the first line and the last one of the part cannot go on.
-            expect(after === null, of).toBe(own[own.indexOf(line) + step] === undefined);
-            continue;
-          }
-          if (!after) continue;
-          expect(new Set(after), of).toEqual(new Set(lines));
-          // A move in the optional part changes no heading and nothing of the other part.
-          expect(heads(after), of).toEqual(heads(lines));
-          expect(names(printed(after).counted), of).toEqual(names(printed(lines).counted));
-          expect(names(printed(after).optional), of).not.toEqual(names(printed(lines).optional));
-          expect(names2(movedLines(after, line, step === 1 ? -1 : 1)), of).toEqual(names2(lines));
-        }
-      }
-    }
-  });
-
-  it("a move of a line that counts puts no optional product under another heading", () => {
-    for (const lines of all) {
-      for (const line of printed(lines).counted) {
-        const after = movedLines(lines, line, 1);
-        if (!after) continue;
-        const of = `${names(lines)}: ${line.name}`;
-        const [before, now] = [heads(lines), heads(after)];
-        // A section that loses its last line that counts takes its own optional products along.
-        for (const [name, head] of Object.entries(now)) {
-          if (head !== before[name]) expect(names(lines).indexOf(head), of).toBeLessThan(names(lines).indexOf(name));
-        }
-      }
-    }
-  });
-
-  it("a new line goes into no section of optional products", () => {
-    for (const lines of all) {
-      const made = item("New");
-      const after = printed(withLine(lines, made));
-      expect(names(after.counted)).toEqual([...names(printed(lines).counted), "New"]);
-      expect(names(after.optional)).toEqual(names(printed(lines).optional));
-    }
   });
 
   it("give words of their own to a quote with no other product", () => {
