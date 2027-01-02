@@ -868,6 +868,24 @@ test("Ask an agent on a card sends one start", async ({ page }) => {
   expect(starts[0].body).toMatchObject({ connection_id: "c1", body: "Write the notes." });
 });
 
+test("the Ask an agent dialog keeps the typed words when the window crosses the phone width", async ({ page }) => {
+  test.setTimeout(120_000);
+  // Task 7417. Mutation: one of the two returns of the page drops the key `overlays`.
+  await boardStub(page);
+  const card = cardOf(page, BOARD_B.title);
+  await card.hover();
+  await card.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Ask an agent…" }).click();
+  const box = page.locator("[data-ask-agent-dialog]").getByRole("textbox");
+  await box.fill("Write the notes.");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("[data-phone-nav-bar]")).toHaveCount(1);
+  await expect(box).toHaveValue("Write the notes.");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator("[data-phone-nav-bar]")).toHaveCount(0);
+  await expect(box).toHaveValue("Write the notes.");
+});
+
 test("the bulk bar asks for each selected task, with its own key, and a 409 shows on its row", async ({ page }) => {
   test.setTimeout(120_000);
   // The FIRST task answers 409, so a loop that stops at a refusal skips the second.

@@ -76,17 +76,27 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
     return asyncio.run(go())
 
 
+def _whole(rows: Any) -> dict[str, Any]:
+    """The value of each org. A row leaves the columns of a quote and the tax out
+    while they are the usual ones, so those fill that gap."""
+    stored = {str(o): v if isinstance(v, dict) else json.loads(v) for o, v in rows}
+    usual = {k: store.empty_doc()[k] for k in ("format", "tax", "numbers")}
+    assert all(v.get(k) != usual[k] for v in stored.values() for k in usual)
+    return {o: {**usual, **v} for o, v in stored.items()}
+
+
 def _rows(world: Any) -> dict[str, Any]:
     """The stored value of each org, read as the owner of the tables."""
     with world.p.admin_engine.connect() as c:
         rows = c.execute(text(
             "SELECT CAST(organization_id AS text), value FROM org_settings WHERE key = :k"),
             {"k": store.SETTING_KEY}).all()
-    return {o: v if isinstance(v, dict) else json.loads(v) for o, v in rows}
+    return _whole(rows)
 
 
-def _user(org: str, *grants: str) -> UserContext:
-    return UserContext(email=f"asha@{org[:8]}.test", role=UserRole.EMPLOYEE, organization_id=org,
+def _user(org: str, *grants: str, email: str | None = None) -> UserContext:
+    return UserContext(email=email or f"asha@{org[:8]}.test", role=UserRole.EMPLOYEE,
+                       organization_id=org,
                        access=build_access(list(grants) or ["admin:settings:manage"]))
 
 
@@ -112,10 +122,13 @@ async def _get(org: str) -> dict[str, Any]:
         return await routes.get_document_details(user=_user(org))
 
 
-async def _put(org: str, doc: Any, token: str | None = None) -> dict[str, Any]:
+async def _put(org: str, doc: Any, token: str | None = None, *, form: str | None = None,
+               email: str | None = None) -> dict[str, Any]:
+    """A save on a session of *org*. *form* is the org that the page read, if another."""
     async with _bound(org):
         return await routes.put_document_details(
-            request=_Request(doc), user=_user(org), if_match=token)
+            request=_Request(doc), user=_user(org, email=email), if_match=token,
+            expected_org=form or org)
 
 
 def _with_account(number: str, **groups: Any) -> dict[str, Any]:
@@ -161,6 +174,48 @@ def test_r8_a_session_of_one_org_cannot_reach_the_row_of_the_other(world: Any) -
     assert _rows(world) == {world.a: _with_account(ACCOUNT_A)}
 
 
+def test_r8_a_save_names_the_org_of_its_form(world: Any) -> None:
+    """Task 7249. One person is an admin of both orgs. The gateway takes a form only on
+    a session of its own org. Turn 1 starts with no row, and turn 2 with one in each org."""
+    who = "asha@both.test"
+
+    async def turn(token: str | None) -> HTTPException:
+        with pytest.raises(HTTPException) as got:
+            await _put(world.b, _with_account(ACCOUNT_A), token, form=world.a, email=who)
+        return got.value
+
+    async def first() -> Any:
+        form = await _get(world.a)
+        return form, await turn(form["updated_at"])
+
+    form, refused = _run(world, first)
+    assert form["organization_id"] == world.a and form["updated_at"] is None
+    assert refused.status_code == 409 and refused.detail["code"] == "other_organization"
+    assert _rows(world) == {} and world.audits == []
+
+    async def second() -> Any:
+        await _put(world.a, _doc(), email=who)
+        theirs = await _put(world.b, _with_account(ACCOUNT_B), email=who)
+        world.audits.clear()
+        mine = (await _get(world.a))["updated_at"]
+        return [await turn(token) for token in (mine, theirs["updated_at"], None)]
+
+    for error in _run(world, second):
+        assert error.status_code == 409
+        assert set(error.detail) == {"code", "message"}  # no details of B
+        assert ACCOUNT_B not in repr(error.detail)
+    assert _rows(world) == {world.a: _doc(), world.b: _with_account(ACCOUNT_B)}
+    assert world.audits == []
+
+    # Back in A, the same form saves.
+    async def back() -> Any:
+        return await _put(world.a, _with_account(ACCOUNT_A), (await _get(world.a))["updated_at"],
+                          email=who)
+
+    _run(world, back)
+    assert _rows(world) == {world.a: _with_account(ACCOUNT_A), world.b: _with_account(ACCOUNT_B)}
+
+
 class _SyncDB:
     """The store on a plain connection of the owner of the tables."""
 
@@ -192,9 +247,9 @@ def test_r8_each_statement_names_the_bound_org_without_rls(world: Any) -> None:
             stamp = store.datetime.fromisoformat(first.details.updated_at)
             asyncio.run(store.save_details(
                 db, doc=_with_account(ACCOUNT_B + "9"), by="b@b.test", if_match=stamp))
-            rows = {str(o): v for o, v in c.execute(text(
+            rows = _whole(c.execute(text(
                 "SELECT organization_id, value FROM org_settings WHERE key = :k"),
-                {"k": store.SETTING_KEY}).all()}
+                {"k": store.SETTING_KEY}).all())
         finally:
             tx.rollback()
     assert before == store.Details()

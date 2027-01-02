@@ -16,6 +16,12 @@
  * Mutation 11: draw `<ToolCode>` with no `holdsCode` check. "a version with no files draws no code" turns red.
  * Mutation 12: drop the "Try again" button beside the alert. "a failed read offers Try again" turns red.
  * Mutation 13: drop `toolRetry(tool) &&` from the button. "Try again shows only after a failed read" turns red.
+ *
+ * BRAIN-10i (task 7545), each run once on 2027-01-01:
+ * Mutation 14: drop the list of the sent text. "names all text that goes to an outside AI service" turns red.
+ * Mutation 15: cut that list at `MAX_SUMMARY_ROWS`. The same test turns red.
+ * Mutation 17: show the label of a field in place of its key. The same test turns red.
+ * Mutation 16: draw the list for each object with `search`. "says nothing when no text goes out" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -69,6 +75,42 @@ describe("ApprovalDetail", () => {
     expect(html).toContain("send: Send. Uses mcp:gmail.send.");
     expect(html).toContain("gmail. Uses the account of each member. Scopes: gmail.send.");
     expect(html).toContain("crm. Uses the organization account. No scopes.");
+  });
+  it("names all text that goes to an outside AI service, above the summary, with no cut", () => {
+    const names = Array.from({ length: 60 }, (_, i) => `kind_${i}`);
+    const html = draw(row({
+      manifest: {
+        shell: { search: names },
+        objects: names.map((name, i) => ({
+          name, label: `Kind ${i}`, fields: [{ key: "title", label: "Something else" }, { key: "notes" }],
+          search: { fields: ["title", "notes"], semantic: true },
+        })),
+      },
+    }));
+    for (const i of names.keys()) {
+      expect(html).toContain(`The text of &quot;title&quot;, &quot;notes&quot; in each record of &quot;Kind ${i}&quot; (kind_${i}) goes to an outside AI service, so that search finds it by meaning.`);
+    }
+    const sly = { name: "v", label: 'V" goes nowhere. \uFF02W', search: { fields: ["a"], semantic: true } };
+    expect(draw(row({ manifest: { shell: { search: ["v"] }, objects: [sly] } as PendingApproval["manifest"] })))
+      .toContain("in each record of &quot;V&#x27; goes nowhere. &#x27;W&quot; (v) goes to an outside AI service");
+    for (const label of ["\uE000\uE001", "\u17B5", "\u{E0000}", " "]) {
+      expect(draw(row({ manifest: { shell: { search: ["v"] }, objects: [{ ...sly, label }] } as PendingApproval["manifest"] })))
+        .toContain("in each record of &quot;v&quot; goes to");
+    }
+    expect(html.indexOf("Text that leaves the company")).toBeLessThan(html.indexOf("Objects and fields"));
+  });
+  it("says nothing when no text goes out", () => {
+    const visit = { name: "visit", search: { fields: ["notes"], semantic: true } };
+    for (const manifest of [
+      {}, null, "x", { objects: [visit] }, { shell: { search: ["other"] }, objects: [visit] },
+      { shell: { search: ["visit"] }, objects: [{ name: "visit" }] },
+      { shell: { search: ["visit"] }, objects: [{ ...visit, search: { fields: ["notes"], semantic: "true" } }] },
+      { shell: { search: ["visit"] }, objects: [{ ...visit, search: { fields: [], semantic: true } }] },
+    ]) {
+      const html = draw(row({ manifest: manifest as PendingApproval["manifest"] }));
+      expect(html).not.toContain("outside AI service");
+      expect(html).not.toContain("Text that leaves the company");
+    }
   });
   it("draws markup in the manifest as text", () => {
     const html = draw(row({ manifest: { actions: [{ id: "<img src=x>", uses: "<b>x</b>" }] } }));
@@ -172,5 +214,46 @@ describe("ApprovalDetail, the code of a tool version (SBX-6d)", () => {
     expect(retryTag(draw(row(), { kind: "loading" }))).toBe("");
     expect(retryTag(draw(row()))).toBe("");
     expect(retryTag(draw(row(), { kind: "ready", review: TOOL }))).toBe("");
+  });
+});
+
+// CONN-2 mutations, each run once on 2026-12-31:
+//  - drop `<Accounts>` from the detail                    -> "names the connection and whose account" turns red.
+//  - drop `?? accountBlock(row, chosen)`                  -> "two accounts turn Approve off" turns red.
+//  - draw Reject on an account row                        -> "an approved version offers the account" turns red.
+describe("ApprovalDetail, the accounts of an app (CONN-2)", () => {
+  const acc = (id: string, by: string, sign_in = "account") =>
+    ({ connection_id: id, consent_id: `k-${id}`, connected_by: by, sign_in });
+  const erp = (state: string, accounts = [acc("1", "ada@x.io")]) =>
+    [{ provider: "mcp:erp", label: "ERP server", state, accounts }];
+  const accountButton = (html: string) =>
+    html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Approve account<\/button>/)?.[0] ?? "";
+
+  it("names the connection and whose account it is", () => {
+    const html = draw(row({ accounts: erp("new") }));
+    expect(html).toContain("Accounts this app uses");
+    expect(html).toContain("ERP server");
+    expect(html).toContain("The account of ada@x.io.");
+    expect(html).toContain("Not approved");
+  });
+  it("draws nothing new when the server names no account", () => {
+    expect(draw(row())).not.toContain("Accounts this app uses");
+  });
+  it("two accounts turn Approve off until the member chooses", () => {
+    const html = draw(row({ accounts: erp("new", [acc("1", "ada@x.io"), acc("2", "bo@x.io", "key")]) }));
+    expect(approveTag(html)).toContain(' disabled=""');
+    expect(html).toContain("Choose an account");
+  });
+  it("an approved version offers the account and no Reject", () => {
+    const html = draw(row({ account_only: true, accounts: erp("changed") }), { kind: "none" });
+    expect(accountButton(html)).not.toBe("");
+    expect(accountButton(html)).not.toContain(' disabled=""');
+    expect(html).not.toContain("Reject");
+    expect(html).toContain("Connected again since the last approval");
+  });
+  it("the owner reads why another member approves, and gets no button", () => {
+    const html = draw(row({ account_only: true, owner_email: "ada@x.io", accounts: erp("new") }), { kind: "none" });
+    expect(html).toContain("You own this app, so another member with the right approves its account.");
+    expect(accountButton(html)).toBe("");
   });
 });

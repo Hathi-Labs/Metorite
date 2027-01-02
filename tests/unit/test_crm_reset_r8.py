@@ -102,6 +102,8 @@ EMPTIED = (
     "crm_lead_assign_rules",
     # CRX 6d: the bin holds deleted records of the old account.
     "crm_deleted_records",
+    # BRAIN-12b: the ids of its old merges.
+    "crm_merged_ids",
     # CRX 9c: a target names the pipelines and the owners of the old setup.
     "crm_targets",
 )
@@ -125,7 +127,9 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         # The submissions go first in the clean-up, because each names its form.
         "crm_form_submissions", "crm_forms",
         # CRM-FORMS WF-4 LP-3: the pictures of the pages of those forms.
-        "crm_form_pictures")
+        "crm_form_pictures",
+        # OI-6b-3: the numbers of the quotes, so no number ever comes twice.
+        "crm_quote_numbers")
 ALL = EMPTIED + KEPT
 
 
@@ -351,6 +355,10 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "gen_random_uuid(), gen_random_uuid(), 1, 'INR', DATE '2026-12-30', 'a@x.test', "
             "'a@x.test') RETURNING id) INSERT INTO crm_quote_lines (organization_id, quote_id, "
             "position, kind, text) SELECT CAST(:o AS uuid), id, 0, 'note', 'Hello' FROM q"), o)
+        # OI-6b-3: the number of a quote. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
+            "(CAST(:o AS uuid), gen_random_uuid(), 1, '0001')"), o)
         # CRX 10b: an owner rule of the default lead list. The start over takes it.
         c.execute(text(
             "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) "
@@ -359,6 +367,9 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
             "deleted_by, record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', "
             "'a@x.test', '{}'::jsonb)"), o)
+        c.execute(text(
+            "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) "
+            "VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), gen_random_uuid(), now())"), o)
         c.execute(text(
             "INSERT INTO crm_targets (organization_id, period_kind, period_start, amount, "
             "currency, created_by, updated_by) VALUES (CAST(:o AS uuid), 'month', "
@@ -542,6 +553,14 @@ def test_both_start_overs_delete_the_plans_before_the_rules() -> None:
     for name, tables in (("RESET_TABLES", RESET_TABLES), ("_RESET_DELETES", _RESET_DELETES)):
         assert tables.index("crm_mapping_plans") < tables.index("crm_field_rules"), (
             f"{name} deletes the rules before the plans")
+
+
+def test_the_start_over_empties_the_bin_before_its_old_merges() -> None:
+    """BRAIN-12b. The daily cleanup locks the bin first and writes the ids second. In the
+    other order, a cleanup beside a start over leaves new ids behind."""
+    from gateway.routes.crm.core import RESET_TABLES
+
+    assert RESET_TABLES.index("crm_deleted_records") < RESET_TABLES.index("crm_merged_ids")
 
 
 # ── Done when 1: the reset ───────────────────────────────────────────────────
@@ -1100,6 +1119,79 @@ async def test_the_reset_takes_the_connect_lock_first(x0, app_engine) -> None:  
     r = await task
     assert waited, "the reset did not take the connect lock"
     assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("path", ["cleanup", "erase"])
+async def test_the_reset_beside_a_clean_up_of_the_bin_never_deadlocks(
+    x0, app_engine, monkeypatch, path,  # noqa: F811
+) -> None:
+    """Task 7428, made on purpose. The daily cleanup, or an erase, holds the bin row of an
+    old deal. A start over runs until it waits on a lock. Then the other one removes the
+    tags and the quote of that deal.
+
+    With the bin after the tags in ``RESET_TABLES``, the start over already holds the tags
+    and the quote while it waits on the bin. So each holds what the other wants (40P01).
+
+    Task 7554: an erase holds the settings row first, so the start over waits there, before
+    it holds a table. The cleanup holds no settings row, and it proves the table order."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm import recycle, settings
+
+    _assert_non_priv(app_engine)
+    _seed_both(x0)
+    o = {"o": x0.org_a, "age": "31 days" if path == "cleanup" else "1 day"}
+    with x0.admin_engine.begin() as c:
+        entry, deal = map(str, c.execute(text(
+            "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+            "deleted_by, record, deleted_at) VALUES (CAST(:o AS uuid), 'deals', "
+            "gen_random_uuid(), 'Old', 'a@x.test', '{}'::jsonb, now() - CAST(:age AS interval)) "
+            "RETURNING id, record_id"), o).one())
+        for table, column in (("crm_record_tags", "record_id"), ("crm_quotes", "deal_id")):
+            assert c.execute(text(
+                f"UPDATE {table} SET {column} = CAST(:d AS uuid) "
+                "WHERE organization_id = CAST(:o AS uuid)"), {**o, "d": deal}).rowcount == 1
+    before_b = _counts(x0, x0.org_b)
+    holds, go_on, forget = asyncio.Event(), asyncio.Event(), recycle._forget_rest
+
+    async def late(db: Any, org: str | None, slug: str, ids: list[str]) -> None:
+        if slug == "deals":  # the bin rows are locked now
+            holds.set()
+            await go_on.wait()
+        await forget(db, org, slug, ids)
+
+    monkeypatch.setattr(recycle, "_forget_rest", late)
+
+    waited = False
+    waits_on = ("DELETE FROM crm_deleted_records%" if path == "cleanup"
+                else "%FROM crm_settings%FOR UPDATE%")
+    async with tenant_engine_scope(_app_dsn(x0)):  # one engine for both
+        token = bind_tenant(x0.org_a)
+        try:
+            admin = _admin(x0.org_a)
+            cleaning = asyncio.create_task(
+                recycle.clean_up(x0.org_a) if path == "cleanup"
+                else recycle.erase_record(entry, admin))
+            await asyncio.wait_for(holds.wait(), 30)
+            reset = asyncio.create_task(
+                settings._start_over(mode=None, org=x0.org_a, user=admin))
+            for _ in range(300):
+                await asyncio.sleep(0.05)
+                waited = bool(_q(x0, "SELECT 1 FROM pg_stat_activity WHERE datname = "
+                                     "current_database() AND wait_event_type = 'Lock' AND "
+                                     f"query LIKE '{waits_on}'"))
+                if waited or reset.done():
+                    break
+            go_on.set()
+            cleaned, removed = await asyncio.gather(cleaning, reset, return_exceptions=True)
+        finally:
+            release_tenant(token)
+    assert waited, f"the start over did not wait on {waits_on}"
+    assert not isinstance(cleaned, BaseException), f"the clean-up deadlocked: {cleaned!r}"
+    assert not isinstance(removed, BaseException), f"the start over deadlocked: {removed!r}"
+    assert removed["deals"] == DEALS
+    after = _counts(x0, x0.org_a)
+    assert {t: after[t] for t in EMPTIED} == dict.fromkeys(EMPTIED, 0)
+    assert _counts(x0, x0.org_b) == before_b
 
 
 async def test_a_deadlock_in_the_reset_is_409(x0, app_engine, monkeypatch) -> None:  # noqa: F811

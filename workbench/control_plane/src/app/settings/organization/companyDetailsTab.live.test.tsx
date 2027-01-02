@@ -48,10 +48,10 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import OrganizationAdmin from "./OrganizationAdmin";
 import { WAITING_HOLD_MS } from "./lib/seatWaiting";
 import { MOVED_ON, REFUSED } from "./CompanyDetailsTab";
-import { FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, type DetailsDoc, type Group } from "./lib/documentDetails";
+import { ACCOUNT_CHANGED, EXPECTED_ORG, FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, type DetailsDoc, type Group } from "./lib/documentDetails";
 
 const RIGHTS = ["admin:members:read", "admin:settings:manage"];
-let access: { email: string; is_admin: boolean; capabilities: string[] };
+let access: { email: string; is_admin: boolean; capabilities: string[]; organization: { id?: string; display_name?: string } };
 
 const empty = (group: Group) => Object.fromEntries(FIELDS[group].map((f) => [f.name, ""]));
 const DOC: DetailsDoc = {
@@ -62,10 +62,15 @@ const DOC: DetailsDoc = {
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
+  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show", picture: "hide" },
+  tax: { mode: "none", seller_gstin: "" },
+  numbers: { prefix: "", start: "1" },
 };
 const T1 = "2026-12-01T10:00:00+00:00";
 const T2 = "2026-12-02T10:00:00+00:00";
+const ORG = "11111111-1111-4111-8111-111111111111";
 const reply = (details: DetailsDoc, at = T1) => ({
+  organization_id: ORG,
   details,
   updated_by: "asha@example.com",
   updated_at: at,
@@ -85,7 +90,7 @@ let script: { status: number; body: unknown }[];
 let hold: Promise<void> | undefined;
 /** The answer of the usage check, which draws the Usage tab. */
 let usage: () => Promise<Response>;
-let sent: { method: string; ifMatch: string | undefined; body: DetailsDoc }[];
+let sent: { method: string; ifMatch: string | undefined; org: string | undefined; body: DetailsDoc }[];
 
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); });
 const text = () => miniDocument.body.textContent;
@@ -139,7 +144,7 @@ async function ctrlZ() {
 const reloadAsks = () => onWindow(new MiniEvent("beforeunload")).defaultPrevented;
 
 beforeEach(() => {
-  access = { email: "admin@example.com", is_admin: true, capabilities: RIGHTS };
+  access = { email: "admin@example.com", is_admin: true, capabilities: RIGHTS, organization: { id: ORG } };
   sent = [];
   hold = undefined;
   toasts = new Map();
@@ -149,7 +154,7 @@ beforeEach(() => {
     if (url !== "/api/settings/document-details") return new Response("[]", { status: 200 });
     if (init?.method === "PUT") {
       const headers = init.headers as Record<string, string>;
-      sent.push({ method: "PUT", ifMatch: headers["If-Match"], body: JSON.parse(String(init.body)) });
+      sent.push({ method: "PUT", ifMatch: headers["If-Match"], org: headers[EXPECTED_ORG], body: JSON.parse(String(init.body)) });
     }
     const next = script.shift();
     if (!next) throw new Error("no reply is scripted");
@@ -170,6 +175,74 @@ it("draws the form, both premises and no Invite button", async () => {
   expect(text()).toContain("Premises 2");
   expect(text()).toContain("Last saved by asha@example.com");
   expect(button("Invite")).toBeUndefined();
+  expect(button("Save details")!.disabled).toBe(true);
+});
+
+it("turns GST on, picks who sells, and shows a refusal beside the pick", async () => {
+  const gone = { detail: { code: "bad_fields", errors: [{ field: "tax.seller_gstin", message: "Choose another one." }] } };
+  await open({ status: 200, body: reply(DOC) }, { status: 422, body: gone });
+  expect(miniDocument.getElementById("details-tax-seller_gstin")).toBeNull();
+  await act(async () => named("GST on quotes").press());
+  expect(named("GST on quotes").getAttribute("aria-checked")).toBe("true");
+  // Two GSTINs, so the admin picks.
+  expect(text()).toContain("Choose a GSTIN");
+  await submit();
+  expect(sent.at(-1)!.body.tax).toEqual({ mode: "gst", seller_gstin: "" });
+  expect(text()).toContain("Choose another one.");
+  expect(field("details-tax-seller_gstin").getAttribute("aria-invalid")).toBe("true");
+});
+
+it("shows a pick that is not in the form any more", async () => {
+  const on = { ...DOC, tax: { mode: "gst", seller_gstin: "29AAPFU0939F1ZR" } };
+  await open({ status: 200, body: reply(on) });
+  expect(text()).toContain("29AAPFU0939F1ZR - Bengaluru office");
+  await press("Remove Premises 2");
+  expect(text()).toContain("29AAPFU0939F1ZR - not in this form now");
+});
+
+it("one GSTIN needs no pick", async () => {
+  await open({ status: 200, body: reply({ ...DOC, premises: [DOC.premises[1]] }) }, { status: 503, body: {} });
+  await act(async () => named("GST on quotes").press());
+  await submit();
+  expect(sent.at(-1)!.body.tax).toEqual({ mode: "gst", seller_gstin: "29AAPFU0939F1ZR" });
+});
+
+it("picks a layout of a quote and saves it, and the columns stay", async () => {
+  const compact = { ...DOC, format: { ...DOC.format, layout: "compact" } };
+  await open({ status: 200, body: reply(DOC) }, { status: 200, body: reply(compact, T2) });
+  const control = () => miniDocument.getElementById("details-format-layout")!;
+  expect(control().textContent).toContain("Standard");
+  await act(async () => control().press());
+  await act(async () => { miniDocument.querySelectorAll('[role="option"]').find((o) => o.textContent.startsWith("Compact"))!.press(); });
+  await submit();
+  expect(sent.at(-1)!.body.format).toEqual(compact.format);
+  expect(control().textContent).toContain("Compact");
+});
+
+/** Mutations: the group stays out of the save; the message of a bad prefix goes nowhere. */
+it("saves the number series, and shows why a prefix is refused", async () => {
+  const bad = { detail: { code: "details_invalid", message: "x", errors: [{ field: "numbers.prefix", label: "Start of the number", message: "Do not end with a digit." }] } };
+  const numbers = { prefix: "KM-", start: "142" };
+  await open({ status: 200, body: reply(DOC) }, { status: 422, body: bad }, { status: 200, body: reply({ ...DOC, numbers }, T2) });
+  await type("details-numbers-prefix", "KM1");
+  await submit();
+  expect(text()).toContain("Do not end with a digit.");
+  await type("details-numbers-prefix", "KM-");
+  await type("details-numbers-start", "142");
+  await submit();
+  expect(sent.at(-1)!.body.numbers).toEqual(numbers);
+});
+
+it("turns a column of a quote off and saves it", async () => {
+  const off = { ...DOC, format: { ...DOC.format, hsn_sac: "hide" } };
+  await open({ status: 200, body: reply(DOC) }, { status: 200, body: reply(off, T2) });
+  const control = () => named("HSN/SAC column");
+  expect(control().getAttribute("aria-checked")).toBe("true");
+  await act(async () => control().press());
+  expect(control().getAttribute("aria-checked")).toBe("false");
+  await submit();
+  expect(sent.at(-1)!.body.format).toEqual(off.format);
+  expect(control().getAttribute("aria-checked")).toBe("false");
   expect(button("Save details")!.disabled).toBe(true);
 });
 
@@ -377,6 +450,129 @@ it("an offer of Undo goes away with the tab", async () => {
   expect(text()).not.toContain("Premises 2");
 });
 
+// Task 7249. Mutation: drop the `onScreen` check of `useOfferUndo` -> red.
+it("each offer of Undo stays on this tab", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 503, body: { detail: { code: "gateway_unreachable" } } });
+  await submit();
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  script.push({ status: 200, body: reply(DOC) });
+  await press("Discard changes");
+  await press("Email");
+  answer();
+  await settle();
+  expect(text()).toContain("the email tab");
+  expect(toasts.size).toBe(0);
+  // Ctrl+Z on the other tab has nothing of this form to put back.
+  await ctrlZ();
+  await press("Company details");
+  expect(field("details-company-phone").value).toBe("");
+});
+
+// Mutation: ask whether the tab that started the discard is gone -> red.
+it("a slow discard still offers Undo when the admin is back on the tab", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 503, body: { detail: { code: "gateway_unreachable" } } });
+  await submit();
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  script.push({ status: 200, body: reply(DOC) });
+  await press("Discard changes");
+  await press("Email");
+  await press("Company details");
+  answer();
+  await settle();
+  expect(field("details-company-phone").value).toBe("");
+  await pressUndo();
+  expect(field("details-company-phone").value).toBe("12");
+  await press("Discard changes");
+  expect(toasts.size).toBe(1);
+  await press("Email");
+  expect(toasts.size).toBe(0);
+});
+
+// Mutation: read before the page knows its organization, or only once -> red.
+it("draws only the details of the organization that the page shows", async () => {
+  const other = "22222222-2222-4222-8222-222222222222";
+  const show = async (organization: { id?: string }) => {
+    access = { ...access, organization };
+    await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
+    await settle();
+  };
+  access = { ...access, organization: {} };
+  await open({ status: 200, body: reply(DOC) });
+  expect(script).toHaveLength(1); // no read yet
+  await show({ id: other });
+  expect(script).toHaveLength(0);
+  expect(tabs()).not.toContain("Company details");
+  script.push({ status: 200, body: reply(DOC) });
+  await show({ id: ORG });
+  expect(tabs()).toContain("Company details");
+  // The page moves on, and the text stays in the form of the first organization.
+  await type("details-company-phone", "12");
+  await show({ id: other });
+  expect(script).toHaveLength(0);
+  expect(field("details-company-phone").value).toBe("12");
+  script.push({ status: 409, body: { detail: { code: "other_organization", message: "m" } } });
+  await submit();
+  expect(sent.at(-1)!.org).toBe(ORG);
+});
+
+/** The page shows another organization, or none for a moment, while the first read runs. */
+async function duringTheRead(then: string | undefined, ...replies: { status: number; body: unknown }[]) {
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  await open(...replies);
+  const show = async (id?: string) => {
+    access = { ...access, organization: { id } };
+    await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
+    await settle();
+  };
+  await show(then);
+  answer();
+  await settle();
+  return show;
+}
+const OTHER = "22222222-2222-4222-8222-222222222222";
+const ofOther = { status: 200, body: { ...reply(DOC), organization_id: OTHER } };
+
+// Mutation: read again although the first answer drew the form -> red.
+it("reads once when the first answer is of the organization that the page shows by then", async () => {
+  await duringTheRead(OTHER, ofOther, ofOther);
+  expect(tabs()).toContain("Company details");
+  expect(script).toHaveLength(1);
+});
+
+// Mutation: drop the loop of the first read -> red.
+it("reads again when the page moved on and the first answer drew nothing", async () => {
+  await duringTheRead(OTHER, { status: 200, body: reply(DOC) }, ofOther);
+  expect(tabs()).toContain("Company details");
+  expect(script).toHaveLength(0);
+});
+
+it("reads again when the organization of the page comes back", async () => {
+  const show = await duringTheRead(undefined, { status: 200, body: reply(DOC) }, { status: 200, body: reply(DOC) });
+  expect(tabs()).not.toContain("Company details");
+  await show(ORG);
+  expect(tabs()).toContain("Company details");
+});
+
+it("a save after the account changed keeps the text, says so, and offers no Try again", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 409, body: { detail: { code: "other_organization", message: "m" } } });
+  await submit();
+  expect(sent.map((s) => s.org)).toEqual([ORG]);
+  expect(text()).toContain(ACCOUNT_CHANGED);
+  expect(field("details-company-phone").value).toBe("12");
+  expect(button("Try again")).toBeUndefined();
+  // The text is still at risk, so a reload still asks.
+  expect(reloadAsks()).toBe(true);
+});
+
 it("a save keeps the focus in the field of a premises", async () => {
   await open({ status: 200, body: reply(DOC) });
   const address = named("Address");
@@ -423,7 +619,7 @@ it("brings the open tab into view", async () => {
 it("still asks before a reload when the session ends, and the page hides the form", async () => {
   await open({ status: 200, body: reply(DOC) });
   await type("details-company-phone", "12");
-  access = { email: "", is_admin: false, capabilities: [] };
+  access = { email: "", is_admin: false, capabilities: [], organization: {} };
   await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
   await settle();
   expect(text()).toContain("Organisation is admin-only");

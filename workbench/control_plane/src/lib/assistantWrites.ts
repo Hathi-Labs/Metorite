@@ -26,6 +26,9 @@
  * Pure and DOM-guarded, so the node-env vitest holds it.
  */
 
+import { TEAM_PATH } from "@/app/settings/organization/lib/whatsappTeam";
+import { linkChanged } from "@/lib/notificationSettings";
+import { PAUSE_PATH } from "@/lib/shell/pauseRules";
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
 import { placementOf } from "@/lib/chatPlacement";
 import { invalidate } from "@/lib/dataCache";
@@ -120,6 +123,10 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_publish_form_changes", "crm_restore_form",
   // CRX 10f-1 (task 6199): a price of a catalog product.
   "crm_add_price", "crm_change_price",
+  // CRX 10g-4 (task 7297): a draft quote of a deal.
+  "crm_make_quote",
+  // CRX 10g-7 (task 7538): the GST rate and the code of a product.
+  "crm_set_product_tax",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
@@ -221,6 +228,13 @@ export const APPS_WITH_WRITE_TOOLS: readonly LiveApp[] = [
 
 /** Raise the event for one finished write. Returns the apps it named. */
 export function announceAssistantWrite(toolName: string): LiveApp[] {
+  // NDG-6: the member paused or resumed the nudges in the chat, so the chat
+  // header reads the pause again. It changes no app.
+  if (bareToolName(toolName) === "pause_nudges") invalidate(PAUSE_PATH);
+  // WN-3: the settings and the linked phones of Settings → Notifications.
+  if (bareToolName(toolName) === "reach_set_preferences") linkChanged();
+  // WN-6: an admin invited members to WhatsApp, on the Members tab of Organisation.
+  if (bareToolName(toolName) === "invite_to_whatsapp") invalidate(TEAM_PATH);
   const apps = appsForWrite(toolName);
   if (apps.length === 0) return apps;
   // STU-B2c-2c: a record write of Mira changes a request of the approval store.

@@ -4272,7 +4272,8 @@ a widening.
 **C · H3 (RLS promotion) is a hard prerequisite for EXECUTING MT-1j against a real second
 organization — and blocks neither building nor R8-testing it.** *Why:* provisioning org #2
 before promotion produces a second tenant with **no database-level isolation** —
-`infra/postgres/generated/04_policies.sql` has never been replayed, and
+`infra/postgres/generated/04_policies.sql` had not been replayed on 2026-08-19 (`scripts/dev_up.sh` now says that
+production applied the promotion once), and
 `tests/unit/test_tenancy_boundary.py:126`'s `BASELINE_UNSCOPED` names **114** tables that
 carry no `organization_id` at all (measured 2026-08-19). A scratch database can apply the
 generated phases inside the fixture, so the build and its fences are unblocked today.
@@ -4392,6 +4393,64 @@ line. That suite asserts its own membership
 than a mention — slice 2's box records why the weaker check is not a check.
 
 ---
+
+#### MT-1j-v0 · The cross-organization route smoke (task 2899)
+
+**Intent:** a signed-in member of one organization never sees data of another one, on any route.
+
+`tests/unit/test_cross_org_route_smoke_r8.py` signs in as two owners, one for each of two organizations. It
+sends a real request to each GET route that needs no input, and a new route enters by itself. It leaves out the
+public routes, the API document and the paths of `EXCLUDED`, and its report names them. The database is a promoted scratch catalog, read as a role that RLS binds.
+
+- **ISOLATED** is the only proof: both organizations see their own seeded marker, and no seeded marker of the
+  other is in the default answer.
+- **LEAK** fails the test on each route.
+- An empty, refused or broken answer proves nothing. The report names it, and it does not count as a pass.
+- `MUST_PROVE` lists the routes that must stay ISOLATED.
+
+**What it does not prove:**
+
+- the catalog of production,
+- a route with an id that MT-1j-v1 does not cover, an optional query value, a write, a stream or a background job,
+- a count or a total, a changed value, or a foreign row of a table with no marker,
+- what a member who is not the owner sees.
+
+Many routes also name the organization in their SQL, so ISOLATED does not test RLS alone. Task 572 owns the full smoke. The list of tables whose tenancy the migrations do not make is
+`tests/unit/tenancy_ladder_gap.json` (task 608).
+
+**Left:** more seeded tables, so that more routes get a proof. The run against a real second organization on
+production is an owner act (work_plan §6).
+
+#### MT-1j-v1 · The same smoke for routes that take an id (task 7443) · AGENT-SAFE
+
+**Intent:** a member who has an id of another organization gets the same answer as for an id that exists nowhere.
+
+It is in the same test file and the same sweep. The table `IDS` gives each organization a project, a task, an app, a
+run, an agent, a person, a member and a mailbox. It also gives a lead, a contact, a company, a deal, an activity, a
+form and a quote of the CRM. The CRM flags are on in the test, but for the mirror and the cutover. A GET route whose only input is one of these ids gets three requests
+in each direction: the own id, an id of the other organization, and an id that exists nowhere.
+
+**Done when:**
+
+1. Each GET route has one place: called, excluded with a reason, no seeded id, or needs another input. The counts add
+   up, and a stale entry of `IDS` or `EXCLUDED` fails.
+2. A route reads **LEAK**, at any status, in two cases. A marker of the other organization is in one of the three
+   answers. The own answer counts too, because it can hold a list from a wider query. Or the answer for the foreign id
+   differs from the answer for the unknown id, in status or text, after the sent id is taken out. LEAK fails the test
+   on each route. A request with no answer at all reads ERROR.
+3. A route reads **ISOLATED** only when the own id gives a 200 that differs from the answer for the unknown id. All
+   other results are in the report, and they are no proof.
+4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.
+5. A sweep that the time limit cuts fails.
+6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
+7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route reads LEAK when its read of that table names
+   no organization. With RLS on again it reads ISOLATED.
+
+**Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
+`scripts/dev_db.sh`. A skip is not a pass.
+
+**What it does not prove:** a route that is behind a flag that is off, a chat session or a thread, a route that
+streams or calls the outside, and a member who is not the owner.
 
 ### MT-2 … MT-5 — scoped, not yet dispatchable
 

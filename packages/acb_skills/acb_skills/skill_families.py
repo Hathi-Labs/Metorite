@@ -1050,6 +1050,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "close_cycle",
             "create_cycle",
             "cycle_detail",
+            # LOG-6: the same reason as project_history.
+            "find_deleted_work",
             "list_cycles",
             "plan_cycle",
             # LOG-1: the other Projects packs are full. One tool more in them
@@ -1497,16 +1499,40 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-people": {
         "label": "AI Studio app sharing",
         "summary": (
-            "List who can use a Studio app of the member, or share or unshare it with people."
+            "List who can use a Studio app of the member, share or unshare it with people, or "
+            "give or take a role in it."
         ),
         "description": (
             "A tool pack: the one tool that reads who can use an app of the member, and shares "
-            "or unshares it with named people of the organization. Each share and each unshare "
-            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "or unshares it with named people of the organization. It also gives or takes a role "
+            "in the app, where roles are open. Each change shows one card first, and no message goes out. A run loads a pack only where tool "
             "packs are on, so until then this switch has no effect."
         ),
         "tools": (
             "studio_app_people",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU J7-CHAT (task 5031): the tool of an admin that reads and changes who writes code,
+    # and pauses or resumes all code. A pack of the same owner, after studio-people and before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: only the owner's
+    # pack list turns it on. Fence: test_studio_code_writers_tool.py.
+    "studio-writers": {
+        "label": "AI Studio code writers",
+        "summary": (
+            "Read or change who can write code in AI Studio, or pause and resume all code."
+        ),
+        "description": (
+            "A tool pack: the one tool that lets an admin read and change who can write code in "
+            "AI Studio, and pause or resume code for the organization. Each change shows one card "
+            "first. A run loads a pack only where tool packs are on, so until then this switch has "
+            "no effect."
+        ),
+        "tools": (
+            "studio_code_writers",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1891,7 +1917,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "to load when a turn asks about the agents of the organization. Each tool "
             "calls the routes as the member. The tools change the skills, the display "
             "name and the avatar of an agent, and register, pull or remove an agent, each "
-            "on one card. They reject, clear for a new try, delete or dismiss a row of "
+            "on one card. One tool sets a machine aside, on one card. They reject, clear for a new try, delete or dismiss a row of "
             "the self-mutation queue, each on one card. No tool approves a commit or reads "
             "a diff. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
@@ -1907,6 +1933,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",
+            "agent_registry_set_machine_in_use",
             "agent_registry_register",
             "agent_registry_pull",
             "agent_registry_remove",
@@ -2008,6 +2035,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_change_price",
             "crm_list_prices",
             "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX 10g-4 (task 7297): the two tools of the quotes of a deal. A dark pack, as
+    # ``crm-prices`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_QUOTES_ORGS, CRM_PRICES_ORGS
+    # and CRM_PRODUCTS_ORGS that already has ``crm-records``.
+    "crm-quotes": {
+        "label": "CRM quotes",
+        "summary": "See or make the quotes of a deal, and set the GST rate of a product.",
+        "description": (
+            "A tool pack: the CRM Assistant's three tools for the quotes of a deal. One "
+            "reads them. One makes a draft from products and quantities, with the "
+            "prices of the CRM. One sets the GST rate and the HSN code of a product. "
+            "Each write asks the member first. A run loads a pack only "
+            "where tool packs are on, and this one only for a company on the quotes "
+            "switch."
+        ),
+        "tools": (
+            "crm_deal_quotes",
+            "crm_make_quote",
+            "crm_set_product_tax",
         ),
         "owner": "crm-assistant",
         "core": False,
@@ -2195,6 +2247,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "on the Connect WhatsApp switch."
         ),
         "tools": ("whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # FO-71b (whatsapp_assistant_channel.md §19.3, task 6764): what Mira answers in a linked
+    # group, for an admin. Two reads, and three writes that each show one card. A pack of its
+    # own, so that it is hidden for an org off TEAM_CHATS_REPLY_ORGS (tool_packs.hidden_packs)
+    # while whatsapp-groups is live. Fence: test_whatsapp_answer_tools.py.
+    "whatsapp-answers": {
+        "label": "Mira in WhatsApp groups",
+        "summary": (
+            "For an admin: let Mira answer in a linked WhatsApp group, pause her, choose what "
+            "she may share there, and say who each person is."
+        ),
+        "description": (
+            "A tool pack: what Mira answers in a linked WhatsApp group, for the main assistant "
+            "to load when an admin asks for it. The admin turns the answers on or off, picks "
+            "what she may share, pauses them, and says who each person of a group is. Each "
+            "change shows one card first, and the route checks the admin right. A run loads a "
+            "pack only where tool packs are on, and this one only for a company on the switch "
+            "of the answers."
+        ),
+        "tools": ("whatsapp_answers", "set_whatsapp_answers", "pause_whatsapp_answers",
+                  "whatsapp_people", "say_who_is"),
         "owner": "org-admin",
         "core": False,
         "scope_governed": True,

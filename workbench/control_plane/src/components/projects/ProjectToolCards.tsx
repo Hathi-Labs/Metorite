@@ -26,16 +26,17 @@ import ShowMore from "@/components/ui/ShowMore";
 import Button from "@/components/ui/Button";
 import FencedText from "@/components/FencedText";
 import AppIcon from "@/components/Icon";
-import EntityPill from "@/components/ui/EntityPill";
+import EntityPill, { PillNavigateContext } from "@/components/ui/EntityPill";
 import Readout from "@/components/Readout";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import { renderTemplate } from "@/components/genUITemplates";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useContext, useEffect } from "react";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { ToolCardShell } from "@/components/ToolCardShell";
 import { placementOf } from "@/lib/chatPlacement";
 import { parseDatasetTable } from "@/lib/datasetTable";
+import { shouldIntercept } from "@/lib/controlLink";
 import { unfenced } from "@/lib/fencedText";
 import { useDismissedToolCards, dismissToolCard } from "@/lib/dismissedTools";
 import { StatusChip } from "@/components/StatusChip";
@@ -47,6 +48,8 @@ import { ALREADY_HEAD, readReminderReceipt } from "@/lib/reminderReceipt";
 import ReminderReceiptCard from "./ReminderReceiptCard";
 import { glassToneFrame } from "@/components/glassCard";
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
+import { memberText } from "@/lib/memberWords";
+import { useMilestoneProbe } from "@/app/projects/lib/milestoneProbe";
 import { cardOutcomeOf, memberLineOf, NOT_DONE_AT_CARD } from "@/lib/cardOutcomes";
 import { DISPOSITION_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
@@ -101,6 +104,7 @@ const INFO_META: Record<string, { icon: string; label: string }> = {
   // WS-39 LP-1a: the updates of a project, newest first.
   list_project_updates: { icon: "Megaphone", label: "Project updates" },
   project_history: { icon: "ScrollText", label: "Project history" },
+  find_deleted_work: { icon: "Trash2", label: "Deleted work" },
   // WS-39 SP-5a: the cycles of a project, and one cycle.
   list_cycles: { icon: "Calendar", label: "Cycles" },
   cycle_detail: { icon: "Calendar", label: "Cycle" },
@@ -478,10 +482,46 @@ export { parseTaskRows, type ProjectTaskRow } from "@/lib/projectToolRows";
 
 // ── Navigation ────────────────────────────────────────────────────────────────
 
-/** Open a task in the Projects app by its deep link (`?task=<id>`). */
+/** The deep link of a task in the Projects app. */
+const taskLink = (id: string) => `/projects?task=${encodeURIComponent(id)}`;
+
+/**
+ * Open a task in the Projects app by its deep link (`?task=<id>`). The phone's
+ * assistant folds first, as for `ReceiptLink`.
+ */
 function useOpenTask() {
   const router = useRouter();
-  return (id: string) => router.push(`/projects?task=${encodeURIComponent(id)}`);
+  const before = useContext(PillNavigateContext);
+  return (id: string) => {
+    before?.(taskLink(id));
+    router.push(taskLink(id));
+  };
+}
+
+/**
+ * The link under a receipt. The phone's assistant is a full-screen sheet over
+ * the page, so the dock folds it first (`PillNavigateContext`), as it does for
+ * a task pill. A modified click opens a tab and leaves the sheet as it is. On
+ * a touch screen the link is at least 40 px tall.
+ */
+function ReceiptLink({ href, label }: { href: string; label: string }) {
+  const before = useContext(PillNavigateContext);
+  return (
+    <div className="mt-1">
+      <Button
+        variant="text"
+        size="none"
+        icon="ExternalLink"
+        href={href}
+        onClick={(event) => {
+          if (shouldIntercept(event)) before?.(href);
+        }}
+        className="gap-1 text-[10px] pointer-coarse:min-h-[40px]"
+      >
+        {label}
+      </Button>
+    </div>
+  );
 }
 
 // ── Cards ─────────────────────────────────────────────────────────────────────
@@ -627,7 +667,7 @@ function ProjectEvidenceBody({ event: e }: { event: ToolEvent }) {
   const result = e.result || "";
   if (e.status === "error") {
     return (
-      <div className="text-[11px] whitespace-pre-wrap text-destructive">
+      <div className="text-[11px] whitespace-pre-wrap text-muted-foreground">
         <FencedText text={forPeopleFenced(result) || "(no result)"} pills={false} />
       </div>
     );
@@ -857,6 +897,23 @@ export function receiptIdOf(result: string): string {
 }
 
 /**
+ * The writes of this card whose receipt can say "may or may not be saved"
+ * (an `unknown:` line and no id). The result text then speaks to the MODEL, so
+ * the member reads the two texts here (EM-5, as `BatchKind.maybe` does).
+ */
+const MAYBE_WRITES: Readonly<Record<string, { heading: string; next: string; open: string }>> = {
+  propose_plan: {
+    heading: "The plan may have been created",
+    next: "The answer did not arrive. Open the plan to check before you try again.",
+    open: "Open the plan",
+  },
+};
+
+/** The `link:` line of a plan receipt (`milestones._plan_link`), or "". Only the Plan view of a project passes. */
+const planLinkOf = (result: string): string =>
+  result.match(/^\s*link:\s*(\/projects\?project=[0-9a-f-]{36}&view=plan)\s*$/m)?.[1] ?? "";
+
+/**
  * The receipt for a class B or class C write. Four states, each with its own
  * tone from the theme's tokens (`toneFor`): done (success, or warning for a
  * guarded act), refused by the tool in prose (muted), cancelled at the card
@@ -865,9 +922,16 @@ export function receiptIdOf(result: string): string {
  * receipt after it.
  */
 function ActionResultCard({ event: e }: { event: ToolEvent }) {
-  const meta = ACTION_META[e.name] ?? { icon: "Wrench", label: genericLabel(e.name) };
-  const result = (e.result || "").trim();
-  const outcome = classifyActionResult(result, e.status, e.name);
+  const stored = ACTION_META[e.name] ?? { icon: "Wrench", label: genericLabel(e.name) };
+  // EM-3 — the one card that writes "epic" takes the word of the org.
+  const milestones = useMilestoneProbe(e.name === "set_epic_contract");
+  const meta = { ...stored, label: memberText(stored.label, milestones) };
+  const said = (e.result || "").trim();
+  const outcome = classifyActionResult(said, e.status, e.name);
+  // A write that may have landed: the text is for the model, so the card draws its own.
+  const maybe = outcome === "partial" && !receiptIdOf(said) ? MAYBE_WRITES[e.name] : undefined;
+  const result = maybe ? maybe.next : said;
+  const checkLink = maybe ? planLinkOf(said) : "";
   useEffect(() => {
     if ((outcome === "done" || outcome === "partial") && isFreshReceipt(e)) announceChange(e.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `endedAt` is read once, at the transition to done
@@ -881,7 +945,6 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `endedAt` is read once, at the transition to done
   }, [outcome, e.id]);
   const rowId = rowIdOf(result);
-  const openTask = useOpenTask();
   // HRD-7: a card outcome shows its head only. Its next step is for the model.
   const detail = forPeopleFenced(memberLineOf(result));
   const tone = toneFor(outcome, e.name);
@@ -897,8 +960,10 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
             : meta.icon;
   const heading =
     outcome === "failed"
-      ? `${meta.label} — failed`
-      : outcome === "partial"
+      ? `${meta.label} — didn't work`
+      : maybe
+        ? maybe.heading
+        : outcome === "partial"
         ? `${meta.label} — stopped part way`
         : outcome === "cancelled"
         ? "Cancelled"
@@ -917,8 +982,10 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   // A receipt whose whole body is one short line draws it on the title row:
   // "Not done  Nothing was created." is one row, not two. A card outcome
   // (HRD-7) is a sentence or two, so it draws under the title: on a phone, a
-  // line beside the title cut "Cancelled" to "Ca…".
-  const aside = tasks.length === 0 && !linkOut && oneLine(detail) && cardOutcomeOf(result) === null ? detail : "";
+  // line beside the title cut "Cancelled" to "Ca…". The long titles ("… stopped
+  // part way", "… failed", "The plan may have been created") take a row too.
+  const longTitle = outcome === "partial" || outcome === "failed";
+  const aside = tasks.length === 0 && !linkOut && !longTitle && oneLine(detail) && cardOutcomeOf(result) === null ? detail : "";
   // A receipt is a card of the transcript: its arrival rolls up the long
   // cards above it (`components/RollupCard.tsx`). It is short, so it draws
   // no toggle of its own. Its title row is the header (`header="own"`).
@@ -936,7 +1003,7 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
       header="own"
     >
     <div className={`rounded-lg border px-2.5 py-2 ${tone} ${glassToneFrame(tone)}`}>
-      <RollupHeader aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
+      <RollupHeader wholeTitle aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
       <RollupBody>
         {tasks.length > 0 ? (
           <>
@@ -959,19 +1026,8 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
             </div>
           )
         )}
-        {linkOut && (
-          <div className="mt-1">
-            <Button
-              variant="text"
-              size="none"
-              icon="ExternalLink"
-              onClick={() => openTask(rowId)}
-              className="gap-1 text-[10px]"
-            >
-              Open in Projects
-            </Button>
-          </div>
-        )}
+        {maybe && checkLink && <ReceiptLink href={checkLink} label={maybe.open} />}
+        {linkOut && <ReceiptLink href={taskLink(rowId)} label="Open in Projects" />}
       </RollupBody>
     </div>
     </RollupCard>
@@ -1146,7 +1202,7 @@ function BatchReceiptCard({ event: e }: { event: ToolEvent }) {
   // The header draws the count after the title ("Tasks created · 5"), in
   // both states, so the title does not carry it too.
   const heading =
-    outcome === "failed" ? `${meta.label} — failed`
+    outcome === "failed" ? `${meta.label} — didn't work`
       : outcome === "partial" && rows.length === 0 ? kind.maybe
       : outcome === "partial" ? `${meta.label} — stopped part way`
         : outcome === "cancelled" ? "Cancelled"
@@ -1175,7 +1231,7 @@ function BatchReceiptCard({ event: e }: { event: ToolEvent }) {
       header="own"
     >
     <div className={`rounded-lg border px-2.5 py-2 ${toneFor(outcome, e.name)} ${glassToneFrame(toneFor(outcome, e.name))}`}>
-      <RollupHeader aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
+      <RollupHeader wholeTitle aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
       <RollupBody>
           {head && !aside && (outcome !== "done" || rows.length === 0) && (
             <div className="mt-0.5 text-[10px] text-muted-foreground whitespace-pre-wrap">

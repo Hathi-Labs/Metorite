@@ -1,19 +1,25 @@
 /**
  * OI-6a (task 7092): the store of the company details form.
  *
- * The six rules of `documentDetails.ts`. All the values here are invented.
+ * The seven rules of `documentDetails.ts`. All the values here are invented.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
 import {
+  ACCOUNT_CHANGED,
   CHANGED_BY_OTHER,
+  DISCARD_ACCOUNT_CHANGED,
   DISCARD_UNREAD,
+  EXPECTED_ORG,
   FIELDS,
   FIX_FIELDS,
   FORM_CLOSED,
+  LAYOUTS,
   NOT_A_NUMBER,
   NO_RIGHT,
   SAVE_FAILED,
@@ -24,6 +30,7 @@ import {
   createDetailsStore,
   isDirty,
   readSaved,
+  sellersOf,
   type DetailsDoc,
   type DetailsStore,
   type Group,
@@ -39,6 +46,9 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
+  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show", picture: "hide" },
+  tax: { mode: "none", seller_gstin: "" },
+  numbers: { prefix: "", start: "1" },
   ...over,
 });
 
@@ -52,7 +62,10 @@ const CHOICES = {
 };
 const T1 = "2026-12-01T10:00:00+00:00";
 const T2 = "2026-12-02T10:00:00+00:00";
-const answer = (details: DetailsDoc, at = T1) => ({
+const ORG_A = "11111111-1111-4111-8111-111111111111";
+const ORG_B = "22222222-2222-4222-8222-222222222222";
+const answer = (details: DetailsDoc, at = T1, org = ORG_A) => ({
+  organization_id: org,
   details,
   updated_by: "asha@example.com",
   updated_at: at,
@@ -63,8 +76,10 @@ type Reply = { status: number; body: unknown } | Error;
 
 /** A store on a scripted fetch. Each call takes the next reply. */
 function make(...replies: Reply[]) {
+  /** True after the page left its account. */
+  const page: { left: boolean; shows: string | null } = { left: false, shows: ORG_A };
   const calls: { method: string; headers: Record<string, string>; body: DetailsDoc | null }[] = [];
-  const store = createDetailsStore(async (_url, init) => {
+  const store = createDetailsStore(() => page.shows, async (_url, init) => {
     calls.push({
       method: init?.method ?? "GET",
       headers: (init?.headers ?? {}) as Record<string, string>,
@@ -73,13 +88,108 @@ function make(...replies: Reply[]) {
     const reply = replies.shift();
     if (!reply || reply instanceof Error) throw reply ?? new Error("no reply is scripted");
     return new Response(JSON.stringify(reply.body), { status: reply.status });
-  });
-  return { store, calls, replies };
+  }, () => page.left);
+  return { store, calls, replies, page };
 }
 const ok = (details = doc(), at = T1): Reply => ({ status: 200, body: answer(details, at) });
 const refusal = (status: number, code: string, more: object = {}): Reply => ({
   status,
   body: { detail: { code, message: "words of the gateway", ...more } },
+});
+
+it("offers the layouts of the gateway, in its order", () => {
+  const code = readFileSync(`${process.cwd()}/../../apps/services/gateway/gateway/document_details.py`, "utf8");
+  const names = code.match(/^LAYOUTS = \(([^)]+)\)/m)![1].match(/"(\w+)"/g)!.map((n) => n.slice(1, -1));
+  expect(LAYOUTS.map((l) => l.value)).toEqual(names);
+});
+
+describe("the columns of a quote", () => {
+  const off = (...names: string[]) =>
+    doc({ format: { ...doc().format, ...Object.fromEntries(names.map((n) => [n, "hide"])) } });
+
+  it("an edit counts as a change, goes out, and stays after the save", async () => {
+    const { store, calls } = make(ok(), ok(off("unit"), T2));
+    await store.load();
+    store.setField("format", "unit", "hide");
+    expect(isDirty(store.get())).toBe(true);
+    await store.save();
+    expect(calls[1].body?.format).toEqual(off("unit").format);
+    expect(store.get().draft.format.unit).toBe("hide");
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("a 412 names the column that the other admin changed", async () => {
+    const theirs = { ...answer(off("discount"), T2) };
+    const { store } = make(ok(), refusal(412, "precondition_failed", { current: theirs }));
+    await store.load();
+    store.setField("format", "unit", "hide");
+    await expect(store.save()).rejects.toThrow(CHANGED_BY_OTHER);
+    expect(store.get().conflict?.changed).toEqual(["Discount column"]);
+    expect(store.get().draft.format.unit).toBe("hide");
+    store.takeTheirs();
+    expect(store.get().draft.format).toEqual(off("discount").format);
+  });
+
+  it("an answer with no columns is a fault, so a save never sends a form without them", async () => {
+    const { format: _gone, ...rest } = doc();
+    expect(readSaved(answer(rest as DetailsDoc))).toBeNull();
+  });
+});
+
+describe("the GSTIN that sells", () => {
+  const MH = "27AAPFU0939F1ZV";
+  const KA = "29AAPFU0939F1ZR";
+
+  it("names each GSTIN once, with the place that prints", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("company", "gstin", " 27 aapfu-0939 f1zv");
+    expect(sellersOf(store.get().draft)).toEqual([
+      // The registered address is empty, so the premises with the same GSTIN prints.
+      { gstin: MH, place: "Pune factory" },
+      { gstin: KA, place: "Bengaluru office" },
+    ]);
+    // A hidden mark alone is no address, as in the gateway.
+    store.setField("company", "registered_address", "\u200b");
+    expect(sellersOf(store.get().draft)[0].place).toBe("Pune factory");
+    store.setField("company", "registered_address", "1 Mill Road");
+    expect(sellersOf(store.get().draft)[0]).toEqual({ gstin: MH, place: "Registered address" });
+  });
+
+  it("an edit of a GSTIN clears the message of the one that sells", async () => {
+    const bad = refusal(422, "bad_fields", { errors: [{ field: "tax.seller_gstin", message: "gone" }] });
+    const { store } = make(ok(), bad, bad, bad, bad, bad, bad);
+    await store.load();
+    store.setField("tax", "mode", "gst");
+    const key = store.get().draft.premises[0].key;
+    const gone = store.removePremises(store.get().draft.premises[1].key);
+    for (const repair of [
+      () => store.setPremises(key, "gstin", KA),
+      () => store.setField("company", "gstin", KA),
+      () => store.setPremises(key, "address", "9 New Road"),
+      () => store.setField("company", "registered_address", "9 New Road"),
+      () => gone.undo(),
+      () => store.setField("tax", "mode", "none"),
+    ]) {
+      await expect(store.save()).rejects.toThrow(FIX_FIELDS);
+      expect(store.get().errors["tax.seller_gstin"]).toBe("gone");
+      repair();
+      expect(store.get().errors).toEqual({});
+      expect(store.get().refusal).toBeNull();
+    }
+  });
+});
+
+describe("GST on and off again", () => {
+  it("is no change, and the old pick is not saved", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("tax", "mode", "gst");
+    store.setField("tax", "seller_gstin", "27AAPFU0939F1ZV");
+    expect(isDirty(store.get())).toBe(true);
+    store.setField("tax", "mode", "none");
+    expect(isDirty(store.get())).toBe(false);
+  });
 });
 
 describe("the first read", () => {
@@ -110,6 +220,7 @@ describe("the first read", () => {
 
   it.each([
     ["no details", {}],
+    ["no organization", { ...answer(doc()), organization_id: undefined }],
     ["details with no groups", { details: {} }],
     ["a field that is missing", { ...answer(doc({ company: { legal_name: "X" } })) }],
   ])("a 200 with %s is a fault, and not an empty form", async (_name, body) => {
@@ -329,6 +440,9 @@ describe("a 412 on the own save of this page", () => {
       premises: [],
       payment: empty("payment"),
       defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
+      format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show", picture: "hide" },
+      tax: { mode: "none", seller_gstin: "" },
+  numbers: { prefix: "", start: "1" },
       ...over,
     });
     expect(cases.fields.length).toBeGreaterThan(10);
@@ -602,6 +716,146 @@ describe("a 412: someone else saved", () => {
     expect(store.get().draft.company.phone).toBe("99");
     expect(isDirty(store.get())).toBe(false);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("the account changes under the form (task 7249)", () => {
+  const okOfB = (at = T2): Reply => ({
+    status: 200,
+    body: answer(doc({ company: { ...doc().company, legal_name: "Other Company" } }), at, ORG_B),
+  });
+  const elsewhere = () => refusal(409, "other_organization");
+  /** The typed text is there, the form is the one of A, and no detail of B shows. */
+  const stillMine = (store: DetailsStore, words: string) => {
+    expect(store.get()).toMatchObject({ phase: "ready", refusal: "account", refusalText: words, saving: false, conflict: null });
+    expect(store.get().draft.company).toMatchObject({ phone: "12", legal_name: "Kite & Co. Private Limited" });
+    expect(isDirty(store.get())).toBe(true);
+    expect(JSON.stringify(store.get())).not.toContain("Other Company");
+  };
+  async function typed() {
+    const made = make(ok());
+    await made.store.load();
+    made.store.setField("company", "phone", "12");
+    return made;
+  }
+
+  it("each save names the organization of the read, also Keep mine and a save after Undo", async () => {
+    const { store, calls, replies } = await typed();
+    replies.push(refusal(412, "precondition_failed", { current: answer(doc({ payment: { ...empty("payment"), upi: "a@b" } }), T2) }));
+    await expect(store.save()).rejects.toThrow(CHANGED_BY_OTHER);
+    replies.push(ok(doc(), "T3"));
+    await store.keepMine();
+    const step = store.removePremises(store.get().draft.premises[0].key);
+    step.undo();
+    store.setField("company", "phone", "13");
+    replies.push(ok(doc(), "T4"));
+    await store.save();
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(3);
+    for (const put of puts) expect(put.headers[EXPECTED_ORG]).toBe(ORG_A);
+  });
+
+  // Mutation: let the 409 fall through to `lost` -> red.
+  it("a 409 keeps the text, says so, and sends nothing by itself", async () => {
+    const { store, calls, replies } = await typed();
+    replies.push(elsewhere());
+    await expect(store.save()).rejects.toThrow(ACCOUNT_CHANGED);
+    stillMine(store, ACCOUNT_CHANGED);
+    expect(store.get().unsure).toBe(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("another 409 is no clear answer, and not a change of the account", async () => {
+    const { store, replies } = await typed();
+    replies.push(refusal(409, "x"));
+    await expect(store.save()).rejects.toThrow(SAVE_UNSURE);
+  });
+
+  // Mutation: set the organization at each read -> red.
+  it("a later read of another organization changes nothing under unsaved text", async () => {
+    const { store, calls, replies } = await typed();
+    replies.push(okOfB());
+    await store.load();
+    stillMine(store, ACCOUNT_CHANGED);
+    // The next save still names A, so the gateway refuses it.
+    replies.push(elsewhere());
+    await expect(store.save()).rejects.toThrow(ACCOUNT_CHANGED);
+    expect(calls.at(-1)?.headers[EXPECTED_ORG]).toBe(ORG_A);
+  });
+
+  it("a discard that reads first never shows the details of another organization", async () => {
+    const { store, calls, replies } = await typed();
+    replies.push(new TypeError("fetch failed"));
+    await expect(store.save()).rejects.toThrow(SAVE_UNSURE);
+    replies.push(okOfB());
+    await expect(store.discard()).rejects.toThrow(DISCARD_ACCOUNT_CHANGED);
+    stillMine(store, DISCARD_ACCOUNT_CHANGED);
+    replies.push(elsewhere());
+    await expect(store.save()).rejects.toThrow(ACCOUNT_CHANGED);
+    expect(calls.at(-1)?.headers[EXPECTED_ORG]).toBe(ORG_A);
+  });
+
+  it("sends nothing after the page left its account", async () => {
+    const { store, calls, page } = await typed();
+    page.left = true;
+    await expect(store.save()).rejects.toThrow(ACCOUNT_CHANGED);
+    await store.load();
+    stillMine(store, ACCOUNT_CHANGED);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("sends no second save when the page leaves during the first one", async () => {
+    const { store, calls, replies, page } = await typed();
+    replies.push(new TypeError("fetch failed"));
+    await expect(store.save()).rejects.toThrow(SAVE_UNSURE);
+    const landed = doc({ company: { ...doc().company, phone: "12" } });
+    store.setField("company", "email", "a@example.com");
+    replies.push(refusal(412, "precondition_failed", { current: answer(landed, T2) }));
+    const saving = store.save();
+    page.left = true;
+    await expect(saving).rejects.toThrow(ACCOUNT_CHANGED);
+    expect(calls).toHaveLength(3);
+    expect(store.get().draft.company.email).toBe("a@example.com");
+  });
+
+  // Mutation: compare the first read with nothing -> red.
+  it("the first read fills the form only with the organization that the page shows", async () => {
+    const { store, page, replies } = make(okOfB());
+    await store.load();
+    expect(store.get()).toMatchObject({ phase: "hidden", saved: null, reading: false });
+    expect(JSON.stringify(store.get())).not.toContain("Other Company");
+    page.shows = null;
+    replies.push(ok());
+    await store.load();
+    expect(store.get().saved).toBeNull();
+    page.shows = ORG_B;
+    replies.push(okOfB());
+    await store.load();
+    expect(store.get()).toMatchObject({ phase: "ready", saved: { doc: { company: { legal_name: "Other Company" } } } });
+  });
+
+  // Mutation: give the store a `left` that is always false -> red.
+  it("by default it hears that the page left its account", async () => {
+    const fetched = vi.fn(async () => new Response("{}", { status: 500 }));
+    const store = createDetailsStore(() => ORG_A, fetched);
+    leaveAccount();
+    try {
+      await store.load();
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      resetAccountLeft();
+    }
+    await store.load();
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+
+  it("the first read draws nothing when the page left before the answer", async () => {
+    const { store, page } = make(ok());
+    const reading = store.load();
+    page.left = true;
+    await reading;
+    expect(store.get()).toMatchObject({ phase: "hidden", saved: null, reading: false });
   });
 });
 

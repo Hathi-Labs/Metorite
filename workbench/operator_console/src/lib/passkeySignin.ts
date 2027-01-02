@@ -292,8 +292,8 @@ export function newPasskey(body: Record<string, unknown>) {
   return { credential: body.credential, ...(label && !bad ? { label } : {}) };
 }
 
-/** The JSON body, or an empty one. Anybody can post here, so it stops at the
- *  limit of the Console and never fills the memory. */
+/** The JSON body, or an empty one. A body over the limit of the Console reads as
+ *  empty. */
 export async function readSmall(request: Request, limit = 16_384): Promise<Record<string, unknown>> {
   if (!request.body) return {};
   const parts: Uint8Array[] = [];

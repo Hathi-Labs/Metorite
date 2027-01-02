@@ -1253,21 +1253,27 @@ def _registry_tenant() -> str | None:
     return org or None
 
 
-def _agents_file_owner(organization_id: str | None) -> bool:
-    """True when *organization_id* owns the deployment ``agents.json``.
+def _agents_file_org() -> str | None:
+    """The one org that owns the deployment ``agents.json``, or ``None``.
 
     Task 2956. Only a registry operator org could write the file
     (``_require_registry_operator``), so its entries are data of that org.
     The file has one owner only when ``AGENT_REGISTRY_ORGS`` names exactly
-    one org. With ``*``, with several orgs or with none, no org owns it, and
-    no tenant reads or imports it (fail closed).
+    one org. With ``*``, with several orgs or with none, no org owns it
+    (fail closed).
+    """
+    allowed = _registry_orgs()
+    return next(iter(allowed)) if len(allowed) == 1 and "*" not in allowed else None
+
+
+def _agents_file_owner(organization_id: str | None) -> bool:
+    """True when *organization_id* owns the deployment ``agents.json``.
+
+    No other tenant reads or imports the file (task 2956).
     """
     if not organization_id:
         return False
-    allowed = _registry_orgs()
-    return len(allowed) == 1 and "*" not in allowed and (
-        organization_id.strip().lower() in allowed
-    )
+    return organization_id.strip().lower() == _agents_file_org()
 
 
 _FILE_NOT_SERVED_LOGGED = False
@@ -7578,6 +7584,14 @@ async def _git_push_with_rebase(
 
 
 _SIGNATURE_HEADER = "X-CC-Signature"
+#: The time of the sender, in whole seconds since 1970. The signature covers it.
+_TIMESTAMP_HEADER = "X-CC-Timestamp"
+#: How far the time of a webhook may be from ours, in seconds.
+_WEBHOOK_WINDOW_S = 300
+#: The Redis namespace of the signatures that a webhook used.
+_WEBHOOK_USED = "agent-webhook"
+#: How long the claim of a signature may wait for Redis, in seconds.
+_WEBHOOK_CLAIM_S = 3.0
 
 
 def _webhook_secret(source: str) -> str:
@@ -7594,8 +7608,15 @@ def _webhook_secret(source: str) -> str:
     )
 
 
-def verify_webhook_signature(source: str, body: bytes, presented: str | None) -> None:
-    """HMAC-SHA256 over the raw body, or raise.
+def verify_webhook_signature(
+    source: str, body: bytes, presented: str | None, sent_at: str | None,
+) -> str:
+    """HMAC-SHA256 over ``<time>.<raw body>``, or raise. Gives back the signature.
+
+    The time is in :data:`_TIMESTAMP_HEADER`, and it may be
+    :data:`_WEBHOOK_WINDOW_S` from ours (task 7476). So a request that somebody
+    captured works for some minutes only, and :func:`_claim_webhook` refuses it
+    in those minutes.
 
     Unlike the bridge/bot-token checks elsewhere in the gateway, this one
     **fails closed when unconfigured**. Those endpoints receive data; this one
@@ -7615,17 +7636,61 @@ def verify_webhook_signature(source: str, body: bytes, presented: str | None) ->
             status_code=503,
             detail=(
                 "Agent webhooks are not configured. Set AGENT_WEBHOOK_SECRET "
-                f"(or AGENT_WEBHOOK_SECRET_{source.upper()}) and sign the "
-                f"request body with HMAC-SHA256 in {_SIGNATURE_HEADER}."
+                f"(or AGENT_WEBHOOK_SECRET_{source.upper()}). Send the time in "
+                f"{_TIMESTAMP_HEADER}, and the HMAC-SHA256 of '<time>.<body>' "
+                f"in {_SIGNATURE_HEADER}."
             ),
         )
 
     supplied = (presented or "").strip()
     if supplied.startswith("sha256="):
         supplied = supplied[len("sha256="):]
-    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    if not supplied or not hmac.compare_digest(expected, supplied):
+    stamp = (sent_at or "").strip()
+    signed = stamp.encode() + b"." + body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode(), supplied.encode()):
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+    if not re.fullmatch(r"[0-9]{1,12}", stamp) or (
+        abs(time.time() - int(stamp)) > _WEBHOOK_WINDOW_S
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail=f"{_TIMESTAMP_HEADER} must be the time now, in seconds since 1970.",
+        )
+    return expected
+
+
+async def _claim_webhook(organization_id: str, signature: str) -> None:
+    """Use *signature* once, or raise: 409 the second time, 503 with no Redis.
+
+    Redis is down, or it does not answer -> no run starts (fail closed), as for
+    the nonce of an agent write. The key lives longer than the window of the
+    time. ⚠️ One signature starts an event at most once, and a fault after the
+    claim uses it up. The sender then signs the event again with a new time, so
+    an event whose answer got lost can start twice."""
+    import asyncio
+
+    from acb_common import tenant_redis
+
+    try:
+        async with asyncio.timeout(_WEBHOOK_CLAIM_S):
+            with tenant_redis.organization_scope(organization_id):
+                fresh = await tenant_redis.get_tenant_redis().set(
+                    tenant_redis.key(_WEBHOOK_USED, signature), "1",
+                    nx=True, ex=2 * _WEBHOOK_WINDOW_S + 60,
+                )
+    except tenant_redis.OUTAGE_ERRORS as exc:
+        _log.warning("webhook.claim_failed", error=type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Webhooks are not available now. Sign the event again later, with a new time.",
+            headers={"Retry-After": "2"},
+        ) from None
+    if not fresh:
+        raise HTTPException(
+            status_code=409,
+            detail="This webhook was used already. Sign each event again with a new time.",
+        )
 
 
 def _webhook_run_payload(
@@ -7636,11 +7701,15 @@ def _webhook_run_payload(
     🔴 The HMAC proves the sender holds the shared secret. It does not prove
     a person. The executor binds the run's member from ``user_email`` or
     ``user_id``, so the sender's claim of one would name the member without
-    proof. This function removes both keys. The trust level of a webhook run
-    is memberless (H-152). Fence: ``tests/unit/test_webhook_run_memberless.py``.
+    proof. The trust level of a webhook run is memberless (H-152).
+
+    ⚠️ So the words of the sender stand under ONE key, ``event_data``, which the
+    executor reads only as the text of the event (task 7476). Never spread them:
+    the executor also reads ``system_context``, ``memory_context``, ``messages``,
+    ``mode`` and more from this level. Fence:
+    ``tests/unit/test_webhook_run_memberless.py``.
     """
-    clean = {k: v for k, v in payload.items() if k not in _IDENTITY_CLAIMS}
-    return {**clean, "source": source, "event_type": event_type}
+    return {"source": source, "event_type": event_type, "event_data": payload}
 
 
 @router.post("/webhook/{source}", status_code=status.HTTP_202_ACCEPTED)
@@ -7650,6 +7719,7 @@ async def receive_webhook(
     background_tasks: BackgroundTasks,
     request: Request,
     x_cc_signature: str | None = Header(default=None, alias=_SIGNATURE_HEADER),
+    x_cc_timestamp: str | None = Header(default=None, alias=_TIMESTAMP_HEADER),
 ) -> dict[str, Any]:
     """Receive a signed webhook from an external source and route it to an agent.
 
@@ -7661,7 +7731,8 @@ async def receive_webhook(
     A valid signature IS the authorization here: it proves the platform's own
     secret produced the request, which is the same trust level as the internal
     service token. There is no member to resolve, so no per-agent check
-    applies — which is exactly why the signature has to be mandatory.
+    applies — which is exactly why the signature has to be mandatory. One
+    signature starts the work of one event, once (:func:`_claim_webhook`).
 
     Routing logic:
     1. Look up (source, event_type) in ``_WEBHOOK_ROUTES`` for static MAF agents.
@@ -7669,8 +7740,23 @@ async def receive_webhook(
        a matching ``webhook_routes`` entry.
     3. Dispatch to the MAF executor (the sole agent execution runtime; the
        Copilot SDK is used only for self-mutation containers).
+
+    **The organization of the run** (task 6833). Both routing tables belong to
+    the deployment, so the run is of the one org that owns ``agents.json``
+    (:func:`_agents_file_org`). With no such org, no agent starts. The org
+    never comes from the event (R5), because the signature proves a shared
+    secret and not a tenant.
     """
-    verify_webhook_signature(source, await request.body(), x_cc_signature)
+    signature = verify_webhook_signature(
+        source, await request.body(), x_cc_signature, x_cc_timestamp)
+    # One secret can serve several sources, so the signed body names its own.
+    if event.source != source:
+        raise HTTPException(
+            status_code=400, detail="The source of the event is not the source of the address.")
+    org = _agents_file_org()
+    # With neither of the two, no agent and no workflow can start.
+    if claim_org := org or current_tenant():
+        await _claim_webhook(claim_org, signature)
 
     agent_name: str | None = _WEBHOOK_ROUTES.get((source, event.event_type))
     agent_runtime = "maf"  # default for static routes — MAF executor (WBS 0.7)
@@ -7723,6 +7809,20 @@ async def receive_webhook(
             "known_routes": [f"{s}/{et}" for s, et in _WEBHOOK_ROUTES],
         }
 
+    if org is None:
+        _log.warning(
+            "webhook.no_organization",
+            source=source,
+            event_type=event.event_type,
+            agent=agent_name,
+        )
+        return {
+            "status": "no_organization",
+            "source": source,
+            "event_type": event.event_type,
+            "workflow_runs": workflow_runs,
+        }
+
     run_id = str(uuid.uuid4())
 
     # MAF is the sole agent execution runtime (Copilot SDK is mutation-only).
@@ -7734,6 +7834,7 @@ async def receive_webhook(
                 agent_name,
                 _webhook_run_payload(source, event.event_type, event.payload),
                 run_id=run_id,
+                organization_id=org,
             )
         except Exception as exc:  # noqa: BLE001
             _log.error(

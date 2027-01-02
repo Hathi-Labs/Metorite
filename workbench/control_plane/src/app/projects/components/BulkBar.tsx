@@ -98,6 +98,8 @@ interface Props {
    * selection past `MAX_BULK_ASK` and says why, so the button stays on.
    */
   onAskAgent?: () => void;
+  /** EM-3 — open the milestone picker for the selection. Absent = not offered. */
+  onPutInMilestone?: () => void;
   /** See TaskBoard's prop of the same name. */
   personLabels?: ReadonlyMap<string, string>;
   /** The last outcome sentence, or null. */
@@ -121,6 +123,7 @@ export function BulkBar({
   onAction,
   onMerge,
   onAskAgent,
+  onPutInMilestone,
   personLabels,
   onMove,
   notice,
@@ -133,7 +136,10 @@ export function BulkBar({
     setDraft((current) => ({ ...current, ...patch }));
 
   return (
-    <div className="border-b border-border bg-muted px-3 py-2">
+    // `overflow-y-auto` lets the bar shrink to the room that `<main>` has left,
+    // and scroll inside itself. `<main>` does not scroll, so on a small screen
+    // the last buttons stood below its edge (7501).
+    <div className="overflow-y-auto border-b border-border bg-muted px-3 py-2" data-bulk-bar>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="primary">{count} selected</Badge>
         {subtaskSummary ? (
@@ -151,6 +157,18 @@ export function BulkBar({
             onClick={onMove}
           >
             Move to project…
+          </Button>
+        ) : null}
+
+        {onPutInMilestone ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="Diamond"
+            disabled={busy}
+            onClick={onPutInMilestone}
+          >
+            Put in a milestone
           </Button>
         ) : null}
 
@@ -205,7 +223,9 @@ export function BulkBar({
             wraps. Left loose on the row, "Remove tags…" wrapped away from
             "Add tags…" and landed under the assignee fields, where it reads
             as a fourth unrelated box. Grouping costs one div and keeps the
-            two halves of one idea on one line at every width.
+            two halves of one idea on one line. A pair splits only when
+            the bar is narrower than the pair: a tablet beside the two
+            side bars (7501).
 
             ⚠️ **These were four free-text boxes** until 2026-09-20. Owner
             direction: a selection should suggest as you type, the way the
@@ -221,7 +241,7 @@ export function BulkBar({
             same field a person could type into, and free text still works —
             the server accepts any non-empty string, and a picker that
             refuses what the API accepts is a UI inventing a rule. */}
-        <div className="flex items-start gap-1">
+        <div className="flex flex-wrap items-start gap-1">
           <PeopleField
             personLabels={personLabels}
             label="Assign to…"
@@ -238,7 +258,7 @@ export function BulkBar({
             onChange={(next) => set({ assigneeRemove: next })}
           />
         </div>
-        <div className="flex items-start gap-1">
+        <div className="flex flex-wrap items-start gap-1">
           <div className="w-36">
             <TagPicker
               compact
@@ -266,8 +286,11 @@ export function BulkBar({
         {/* `ml-auto` pins the two actions to the trailing edge, so the button
             that WRITES is always in the same place no matter how the row
             above it wrapped. A confirm button that moves with the window is
-            one people learn to hunt for. */}
-        <div className="ml-auto flex items-center gap-2">
+            one people learn to hunt for.
+
+            ⚠️ It wraps too. The group is wider than a phone, and with no wrap
+            the page cut Restore, Delete and Clear at the right edge (7501). */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <Button
             size="sm"
             loading={busy}

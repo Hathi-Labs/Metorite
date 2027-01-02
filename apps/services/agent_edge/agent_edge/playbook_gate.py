@@ -5,6 +5,11 @@ flag too. Each door of the edge that serves a topic reads through here: the
 resources, the tool ``read_playbook`` and the playbook prompts. To a refused
 organization a gated topic does not exist, and the index does not name it.
 
+CONN-1 (task 7421): one PART of the topic ``studio-app`` needs a flag too, the
+part "Read from a connected server". The topic stays, and the part is absent
+while ``connection_reads_on`` refuses the organization. CONN-3 (task 7440): the
+part "Read from an API connection" needs ``api_reads_on``.
+
 The caller checks ``playbook_orgs`` for the door itself. The organization comes
 from the token row, never from request input.
 
@@ -17,7 +22,9 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from acb_auth import agent_oauth
+from acb_common.studio_flags import api_reads_on, connection_reads_on
 from acb_playbook import Topic, load_all
+from acb_playbook.kit_zip import STUDIO_APP_TOPIC, with_zip_push
 
 #: ``{slug: the reader of its second flag}``.
 GATED: dict[str, Callable[[object], bool]] = {
@@ -37,8 +44,10 @@ def is_open(slug: str, organization_id: object) -> bool:
 
 def topics(organization_id: object) -> list[Topic]:
     """Every topic that the organization sees. The index loses the line of each
-    topic that it does not see."""
-    found = load_all()
+    topic that it does not see. STU-CAP-2 slice B1: the topic ``studio-app``
+    names the zip push and the zip pull only for ``studio_large_push_allowed``."""
+    found = load_all(connections=connection_reads_on(organization_id),
+                     apis=api_reads_on(organization_id))
     hidden = {t.slug for t in found if not is_open(t.slug, organization_id)}
     marks = tuple(f"- `{slug}`" for slug in hidden)
     out = []
@@ -48,6 +57,8 @@ def topics(organization_id: object) -> list[Topic]:
         if t.slug == "index" and marks:
             body = "\n".join(line for line in t.body.split("\n") if not line.startswith(marks))
             t = replace(t, body=body)
+        if t.slug == STUDIO_APP_TOPIC and agent_oauth.studio_large_push_allowed(organization_id):
+            t = replace(t, body=with_zip_push(t.body))
         out.append(t)
     return out
 

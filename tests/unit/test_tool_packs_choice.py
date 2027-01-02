@@ -68,7 +68,7 @@ ALL = frozenset({"email", "email-setup"})
 #: TC-3b: less the pack of the team chats, for ``TEAM_CHATS_ORGS`` is empty here.
 #: MAPS-1b-i: less the pack of the map card, for ``MAPS_ORGS`` is empty here.
 EVERY = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
-                                      tp.WA_GROUPS_PACK}
+                                      tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK}
 EMAIL_TOOLS = frozenset(sf.SKILL_FAMILIES["email"]["tools"]) - {"narrow_and_read"}
 SETUP_TOOLS = frozenset(sf.SKILL_FAMILIES["email-setup"]["tools"])
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
@@ -861,7 +861,7 @@ async def test_only_the_members_own_web_chat_of_the_orchestrator_reads_packs(
     if why == "eligible":
         assert task is not None
         turn, allowed = await task
-        assert turn.stored and turn.turn == 1 and allowed == EVERY - {"crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", *tp.CRM_SETUP_PACKS}
+        assert turn.stored and turn.turn == 1 and allowed == EVERY - {"crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes", *tp.CRM_SETUP_PACKS}
         assert _pack_calls(store), "the eligible run read the state"
     else:
         assert task is None
@@ -1358,7 +1358,7 @@ async def test_the_surface_changes_no_guard_of_the_pack_read(
         if why == "eligible":
             assert task is not None
             turn, allowed = await task
-            assert turn.surface == "email" and allowed == EVERY - {"crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", *tp.CRM_SETUP_PACKS}
+            assert turn.surface == "email" and allowed == EVERY - {"crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes", *tp.CRM_SETUP_PACKS}
         else:
             assert task is None
             assert _pack_calls(store) == []
@@ -1581,22 +1581,24 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
     # BRAIN-4a (task 6662): studio-history, the saved versions, sits after studio-logo.
     # SHARE-3a-3b (task 6701): studio-people, the share with people, sits after studio-history.
+    # J7-CHAT (task 5031): studio-writers, who writes code, sits after studio-people.
     # FORGE-W4: projects-agents, the coding agents, follows projects-waiting.
     # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
     # STU-MAPS MAPS-1b-i (task 6256): maps, the map card, comes next.
-    # TC-WA-3b (task 6231): whatsapp-groups is last of all.
-    assert list(tp.PACKS)[-48:] == [
+    # TC-WA-3b (task 6231): whatsapp-groups comes next, and whatsapp-answers (task 6764) is last of all.
+    assert list(tp.PACKS)[-51:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "projects-agents", "calendar-day", "mail-tasks", "calendar-day-state",
         "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art",
-        "studio-history", "studio-people", "studio-share",
+        "studio-history", "studio-people", "studio-writers", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "team-chats", "chat-threads",
-        "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+        "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
         "crm-setup", "crm-mapping", "crm-sync", "crm-more",
-        "maps", "whatsapp-groups"]  # CRX-1b, CRX 4f, MAPS-1b-i, TC-WA-3b: the dark packs are last
+        "maps", "whatsapp-groups",
+        "whatsapp-answers"]  # CRX-1b, CRX 4f, MAPS-1b-i, TC-WA-3b, task 6764: the dark packs are last
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
     # and the email pack stays.

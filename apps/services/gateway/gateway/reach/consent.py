@@ -20,6 +20,10 @@ with no time, or older than the link, changes nothing.
 link starts with no yes. A STOP of a phone reaches each active link of it, in
 every organization. Each write runs in ``tenant_session(org)`` (R5).
 
+**The end of a link never undoes a no** (WN-12, :func:`binding_yes_sql`). Reach can
+go back to an older link of the member when the number of the company is gone. A no
+that the member said on the gone link, after the yes of the older one, still holds.
+
 Fences: ``tests/unit/test_reach_consent.py`` (database-free) and
 ``tests/unit/test_reach_consent_r8.py`` (R8, two orgs).
 """
@@ -46,20 +50,68 @@ def yes_sql(alias: str = "") -> str:
             f"OR {p}stopped_at < {p}opted_in_at))")
 
 
+def usable_sql(alias: str) -> str:
+    """The SQL test of a link whose number is still there (WN-12). *alias* is the
+    table alias, a constant of the caller, and ``:team`` is the flag of the number of
+    the company. A link with the bot of Metorite passes: the flags of the bot are not
+    read here. A link with the number of the company passes only when the flag holds
+    the org, and the company still has that device. After a ban, a logout, a Disconnect
+    or a new pairing, each member links again. A short loss of the line
+    (``disconnected``) ends no link.
+
+    The ONE rule for the link that Reach picks, for the link that a yes goes to and
+    for "linked" on the page of the admin."""
+    return (f"({alias}.device_jid IS NULL OR (CAST(:team AS boolean) AND EXISTS ("
+            "SELECT 1 FROM team_chat_wa_devices d "
+            f"WHERE d.organization_id = {alias}.organization_id "
+            f"AND d.device_jid = {alias}.device_jid "
+            "AND d.state NOT IN ('logged_out', 'banned'))))")
+
+
+def _gone_links_sql(alias: str) -> str:
+    """The other links of the member of *alias* on a phone whose company number is gone.
+
+    The no belongs to the phone. So each link of that phone counts that does not work
+    now: the one with the gone number, one that the member removed or linked again, and
+    the link with the bot that the company link ended. A link that still works is not
+    one of them: a STOP to the bot never stops a link with the number of the company,
+    and the reverse (``team_chats.md`` §7.12.8). A phone that never had a gone number
+    is not read either, so a member who uses only the bot sees no change."""
+    return ("FROM whatsapp_member_links gone "
+            f"WHERE gone.organization_id = {alias}.organization_id "
+            f"AND lower(gone.member_email) = lower({alias}.member_email) "
+            f"AND gone.id <> {alias}.id "
+            f"AND (gone.status = 'revoked' OR (gone.status = 'active' "
+            f"AND NOT {usable_sql('gone')})) "
+            "AND EXISTS (SELECT 1 FROM whatsapp_member_links ended "
+            "WHERE ended.organization_id = gone.organization_id "
+            "AND lower(ended.member_email) = lower(gone.member_email) "
+            "AND ended.wa_id = gone.wa_id AND ended.device_jid IS NOT NULL "
+            f"AND NOT {usable_sql('ended')})")
+
+
+def binding_yes_sql(alias: str) -> str:
+    """The SQL test of a yes that Reach may act on: :func:`yes_sql`, and no later no
+    on another phone whose company number is gone. It needs ``:team``, as :func:`usable_sql` does."""
+    return (f"({yes_sql(alias)} AND NOT EXISTS (SELECT 1 {_gone_links_sql(alias)} "
+            f"AND gone.stopped_at >= {alias}.opted_in_at))")
+
+
 #: The link that Reach sends to. ``reach/whatsapp.py`` ``_LINK_SQL`` picks it the
 #: same way, and here the phone is given.
 _CONSENTED_SQL = (
-    f"SELECT {yes_sql()} FROM whatsapp_member_links "
-    "WHERE organization_id = CAST(:org AS uuid) "
-    "AND lower(member_email) = lower(:m) AND wa_id = :wa "
-    "AND status = 'active' AND is_current"
+    f"SELECT {binding_yes_sql('l')} FROM whatsapp_member_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND lower(l.member_email) = lower(:m) AND l.wa_id = :wa "
+    "AND l.status = 'active' AND l.is_current"
 )
 
 _STOPPED_SQL = (
-    "SELECT stopped_at FROM whatsapp_member_links "
-    "WHERE organization_id = CAST(:org AS uuid) "
-    "AND lower(member_email) = lower(:m) AND wa_id = :wa "
-    "AND status = 'active' AND is_current"
+    f"SELECT GREATEST(l.stopped_at, (SELECT max(gone.stopped_at) {_gone_links_sql('l')})) "
+    "FROM whatsapp_member_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND lower(l.member_email) = lower(:m) AND l.wa_id = :wa "
+    "AND l.status = 'active' AND l.is_current"
 )
 
 #: The members whose LAST no falls on a day. A link in any state counts, because
@@ -92,13 +144,16 @@ _START_PHONE_SQL = (
     f"RETURNING id::text AS id, member_email, {yes_sql()} AS yes"
 )
 
-#: The app route. The clock is the database's on both sides.
+#: The app route. The clock is the database's on both sides. The link is the one that
+#: Reach sends to (``whatsapp._LINK_SQL``), by the same :func:`usable_sql`. So a yes
+#: never goes to the phone of a link that ended.
 _MEMBER_YES_SQL = (
     "UPDATE whatsapp_member_links SET opted_in_at = GREATEST(opted_in_at, now()) "
-    "WHERE id = (SELECT id FROM whatsapp_member_links "
-    "WHERE organization_id = CAST(:org AS uuid) "
-    "AND lower(member_email) = lower(:m) AND status = 'active' AND is_current "
-    "AND wa_id IS NOT NULL ORDER BY linked_at DESC NULLS LAST LIMIT 1) "
+    "WHERE id = (SELECT l.id FROM whatsapp_member_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND lower(l.member_email) = lower(:m) AND l.status = 'active' AND l.is_current "
+    f"AND l.wa_id IS NOT NULL AND {usable_sql('l')} "
+    "ORDER BY l.linked_at DESC NULLS LAST LIMIT 1) "
     f"RETURNING id::text AS id, member_email, {yes_sql()} AS yes"
 )
 
@@ -119,21 +174,29 @@ class Changed:
     yes: bool
 
 
+def _team(org: str) -> bool:
+    """The flag of the number of the company, for ``:team``."""
+    from gateway.team_channels.flags import team_number_allowed
+
+    return team_number_allowed(org)
+
+
 async def consented(org: str, member: str, wa_id: str) -> bool:
     """True when *member* said yes to nudges on this linked phone. Raises when
     the read fails, so a caller never reads a fault as a yes."""
     async with tenant_session(org) as db:
-        row = (await db.execute(text(_CONSENTED_SQL),
-                                {"org": org, "m": member, "wa": wa_id})).first()
+        row = (await db.execute(text(_CONSENTED_SQL), {
+            "org": org, "m": member, "wa": wa_id, "team": _team(org)})).first()
     return row is not None and row[0] is True
 
 
 async def stopped_at(org: str, member: str, wa_id: str) -> datetime | None:
-    """When *member* last said no on this linked phone, or None. The loop closes
+    """When *member* last said no on this linked phone, or on a link whose number is
+    gone. None when there is no such no. The loop closes
     each request from before that time. Raises when the read fails."""
     async with tenant_session(org) as db:
-        row = (await db.execute(text(_STOPPED_SQL),
-                                {"org": org, "m": member, "wa": wa_id})).first()
+        row = (await db.execute(text(_STOPPED_SQL), {
+            "org": org, "m": member, "wa": wa_id, "team": _team(org)})).first()
     return row[0] if row is not None else None
 
 
@@ -180,8 +243,12 @@ async def member_says(org: str, member: str, yes: bool) -> Changed:
     """The app route: the yes or the no of the signed-in member, for their own
     links in *org*. A yes goes to the link that Reach sends to. A no goes to
     each active link."""
-    return await _change(_MEMBER_YES_SQL if yes else _MEMBER_NO_SQL, org, {"m": member},
-                         said="yes" if yes else "no", via="app")
+    from gateway.team_channels.flags import team_number_allowed
+
+    if yes:
+        return await _change(_MEMBER_YES_SQL, org, {
+            "m": member, "team": team_number_allowed(org)}, said="yes", via="app")
+    return await _change(_MEMBER_NO_SQL, org, {"m": member}, said="no", via="app")
 
 
 def _audit(*, org: str, email: str, link_id: str, said: str, via: str) -> None:

@@ -49,6 +49,10 @@ Run::
   ``test_the_undo_keeps_an_access_that_somebody_gave_again``.
 * M12. ``A`` ``_undo_members``: a person with no grant goes in ``members_kept``
   -> ``test_the_undo_does_not_name_a_person_whose_access_is_gone``.
+* M13. ``A`` ``_undo_in``: ``_touched`` before ``_lock_tasks`` ->
+  ``test_the_undo_sees_a_write_that_was_still_open_when_it_began``.
+* M14. ``A`` ``_TOUCHED_SQL``: no ``l.created_at > :since``, or no
+  ``a.deleted_at IS NULL`` -> ``test_an_old_link_and_a_deleted_comment_keep_no_task``.
 """
 
 from __future__ import annotations
@@ -413,7 +417,8 @@ class TestTheApply:
             assert loose.importance == 0 and b.importance is None
             assert got["moved"] == [{
                 "id": old, "task_number": _task(w, old).task_number, "title": "Old work",
-                "milestone_id": milestone["id"], "moved_from": None}]
+                "milestone_id": milestone["id"], "moved_from": None,
+                "version": _task(w, old).updated_at.isoformat()}]
             assert str(_task(w, old).parent_task_id) == milestone["id"]
             # The numbers are one block of the space.
             assert sorted(t.task_number for t in (top, a, b, loose)) == list(
@@ -597,6 +602,8 @@ class TestTheApply:
                 ({"milestone_id": mid, "tasks": [{"task_id": away}]}, "another project"),
                 ({"milestone_id": mid, "tasks": [{"task_id": below}]}, "another project"),
                 ({"milestone_id": mid, "tasks": [{"task_id": shelf}]}, "archived"),
+                # Task 7325: nor does a new task wait on an archived one.
+                ({"name": "N", "tasks": [_t("a", shelf)]}, "Shelf is archived"),
                 ({"name": "N", "tasks": [{"task_id": mid}]}, "never sits in a milestone"),
             ):
                 no = await _apply(call, w.alice, at.id, milestones=[milestone])
@@ -695,6 +702,14 @@ class TestTheApply:
                 assert no.status_code == 422, no.text
                 assert _why(no)["message"] == plan_apply.NO_TYPE_TEXT
                 assert _counter(w, at.id) == number
+                # A personal tree has no such type by design, so the words do
+                # not send the member to support. The owner of the ROOT counts:
+                # an old project in the tree can have no owner of its own.
+                own = "UPDATE pm_projects SET personal_owner = :p WHERE id = CAST(:i AS uuid)"
+                _exec(w, own, p=w.alice.email, i=at.space)
+                mine = await _apply(call, w.alice, at.id, milestones=[{"name": "M"}])
+                assert (mine.status_code, _why(mine)["message"]) == (422, plan_apply.PERSONAL_TEXT)
+                _exec(w, own, p=None, i=at.space)
                 # The oldest type of the team takes the place.
                 _exec(w, "INSERT INTO pm_task_types (organization_id, project_id, name, icon,"
                          " is_default, is_system, is_epic)"
@@ -979,6 +994,61 @@ class TestTheUndo:
             assert {str(_task(w, tid).parent_task_id) for tid in kept} == {mid}
             assert _task(w, a).archived_at is None and _task(w, mid).archived_at is None
 
+    async def test_the_undo_sees_a_write_that_was_still_open_when_it_began(self, w):
+        """An assign holds the row of the task and is not committed. The undo
+        waits for the row, and only then reads who wrote on the task."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            made = await _ok(call, w.alice, at.id, tasks=[_t("a"), _t("b")])
+            a, b = (t["id"] for t in made["tasks"])
+            with w.eng.connect() as held:
+                held.execute(text("UPDATE pm_tasks SET updated_at = clock_timestamp()"
+                                  " WHERE id = CAST(:t AS uuid)"), {"t": a})
+                held.execute(text(
+                    "INSERT INTO pm_activities (organization_id, type, task_id, created_by)"
+                    " VALUES (:o, 'assignment', CAST(:t AS uuid), :by)"),
+                    {"o": w.org_a, "t": a, "by": w.bob.email})
+                pid = held.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                undo = asyncio.create_task(_undo(call, w.alice, made["plan_id"]))
+                waits: list[Any] = []
+                try:
+                    for _ in range(600):
+                        await asyncio.sleep(0.05)
+                        waits = _all(w, "SELECT query FROM pg_stat_activity"
+                                        " WHERE :p = ANY(pg_blocking_pids(pid))", p=pid)
+                        if waits or undo.done():
+                            break
+                    assert [("FROM pm_tasks" in r.query, "FOR UPDATE" in r.query)
+                            for r in waits] == [(True, True)], "the undo waits for the row"
+                    held.commit()
+                finally:
+                    held.rollback()
+                    got = (await undo).json()
+            assert [(x["id"], x["reason"]) for x in got["left"]] == [(a, "changed")], got
+            assert [t["id"] for t in got["archived"]] == [b]
+            assert _task(w, a).archived_at is None
+
+    async def test_an_old_link_and_a_deleted_comment_keep_no_task(self, w):
+        """Only what stands now and came after the plan keeps a task."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            old, other = [await _add(call, w.alice, at.id, n) for n in ("Old", "Other")]
+            linked = await call(w.bob, "POST", f"/tasks/{other}/links",
+                                {"target_task_id": old, "link_type": "relates_to"})
+            assert linked.status_code == 201, linked.text
+            made = await _ok(call, w.alice, at.id, milestones=[{"name": "Launch", "tasks": [
+                _t("a"), {"task_id": old}]}])
+            a = made["tasks"][0]["id"]
+            said = await call(w.bob, "POST", f"/tasks/{a}/comments", {"body": "Oops."})
+            assert said.status_code == 201, said.text
+            gone = await call(w.bob, "DELETE", f"/comments/{said.json()['id']}")
+            assert gone.status_code in (200, 204), gone.text
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert got["left"] == [], got
+            assert [t["id"] for t in got["restored"]] == [old]
+            assert a in {t["id"] for t in got["archived"]}
+            assert _task(w, old).parent_task_id is None
+
     async def test_the_undo_leaves_a_milestone_whose_contract_somebody_edited(self, w):
         async with _session(w) as call:
             at = await _place(call, w)
@@ -1211,8 +1281,8 @@ class TestTheRead:
             assert got["milestones"][1]["project_name"] == "Website content"
             assert [t["title"] for t in got["tasks"]] == ["Task y", "Task s", "Task z"]
             assert (got["tasks_total"], got["milestones_total"], got["next_cursor"]) == (3, 4, None)
-            # EM-6 adds the state and the word.
-            assert not {"state", "label"} & set(late)
+            # EM-6. `test_milestone_state_r8.py` holds each state and each line.
+            assert set(late["state"]) == {"code", "word", "line"}
             alone = await self._plan(call, w.alice, sub)
             assert [m["title"] for m in alone["milestones"]] == ["In the sub"]
 

@@ -26,7 +26,10 @@ def git(cwd, *args):
 
 @pytest.fixture
 def box(tmp_path, monkeypatch):
-    """An origin with a job script, and a checkout of it that is one commit old."""
+    """An origin with a job script, and a checkout of it that is one commit old.
+
+    ``run_job`` lowers the priority of its own process, and nothing can raise it again. Here
+    that process is the test run, so ``lowered`` records the call (task 7462)."""
     origin, repo = tmp_path / "origin", tmp_path / "Metorite"
     (origin / "scripts" / "home_server").mkdir(parents=True)
     (origin / "scripts" / "home_server" / "maint.py").write_bytes(SCRIPT.read_bytes())
@@ -51,7 +54,12 @@ def box(tmp_path, monkeypatch):
     mod.origin = origin
     mod.log_of = lambda n: (mod.STATE / n).read_text(encoding="utf-8")
     monkeypatch.setattr(mod.time, "sleep", lambda s: None)
-    return mod
+    mod.lowered = []
+    monkeypatch.setattr(mod, "low_priority", lambda: mod.lowered.append(True))
+    nice = []
+    monkeypatch.setattr(os, "nice", nice.append, raising=False)  # Windows has none
+    yield mod
+    assert nice == [], "a test lowers the priority of the whole test run"
 
 
 def test_a_run_uses_the_code_of_origin_main_and_not_the_checkout(box):
@@ -95,6 +103,16 @@ def test_an_error_of_the_runner_leaves_a_line(box, monkeypatch):
     assert [r[4].split(":")[0] for r in box.runs()] == ["error"]
 
 
+def test_a_job_starts_after_the_run_lowered_its_priority(box, monkeypatch):
+    def job(argv, limit_s, log):
+        log.write_text("", encoding="utf-8")
+        return "ok" if box.lowered == [True] else "the priority was not lowered first"
+
+    monkeypatch.setattr(box, "start_job", job)
+    assert box.run_job("reaper", False, "a" * 40) == 0
+    assert box.runs()[-1][4] == "ok"
+
+
 def test_a_broken_runner_on_main_leaves_a_line(box):
     (box.origin / "scripts" / "home_server" / "maint.py").write_text("raise RuntimeError\n", encoding="utf-8")
     git(box.origin, "commit", "-q", "-am", "broken")
@@ -119,7 +137,6 @@ def test_one_copy_of_a_job_runs_at_a_time(box, monkeypatch):
 @pytest.mark.parametrize("codes", [[75], [0, 75], [0, 0, 0, 0, 75], [1]])
 def test_the_sweep_never_runs_in_a_freeze_or_into_one(box, monkeypatch, codes):
     monkeypatch.setattr(box, "start_job", lambda *a: pytest.fail("it ran in a freeze"))
-    monkeypatch.setattr(box, "low_priority", lambda: None)
     real, seen = subprocess.run, []
 
     def run(argv, **kw):
@@ -205,6 +222,36 @@ def test_enable_needs_a_good_dry_run_first(box, monkeypatch):
     box.record(box.utc(), "reaper", "dry", "ok", "")
     assert box.main(["enable", "reaper"]) == 0
     assert calls == [("enable", "--now", "metorite-maint-reaper.timer")]
+
+
+def test_a_run_can_name_its_repo(box, monkeypatch, tmp_path):
+    """The command of a Windows task names it, because a task has no variable of a shell."""
+    seen = []
+    monkeypatch.setattr(box, "boot", lambda job, dry: seen.append((job, dry, box.REPO, box.child_env()["METORITE_REPO"])) or 0)
+    was = box.REPO
+    assert box.main(["run", "sweep", "--dry"]) == 0
+    assert box.main(["run", "sweep", "--repo", str(tmp_path)]) == 0
+    assert seen == [("sweep", True, was, str(was)), ("sweep", False, tmp_path, str(tmp_path))]
+
+
+def test_windows_has_two_jobs_and_reads_its_scheduled_task(box, monkeypatch, capsys):
+    monkeypatch.setattr(box, "WINDOWS", True)
+    assert set(box.jobs()) == {"sweep", "stalled"}
+    answer = [0, b""]
+    monkeypatch.setattr(box.subprocess, "run", lambda argv, **kw: box.subprocess.CompletedProcess(argv, *answer))
+    on = "<Task><Settings><Enabled>{}</Enabled></Settings></Task>"
+    for text, want in ((on.format("true"), True), (on.format("false"), False), ("<Task/>", True)):
+        for coding in ("utf-8", "utf-16"):  # schtasks writes one or the other
+            answer[1] = text.encode(coding)
+            assert box.is_on("sweep") is want
+    answer[0] = 1
+    assert not box.is_on("sweep")
+    for args in (["install"], ["enable", "sweep"], ["disable", "sweep"]):
+        assert box.main(args) == 2
+    assert box.main(["ready", "sweep"]) == 2
+    box.record(box.utc(), "sweep", "dry", "ok", "")
+    assert box.main(["ready", "sweep"]) == 0
+    assert "laptop_maint.ps1" in capsys.readouterr().err
 
 
 def test_install_takes_all_files_from_origin_main_or_none(box, monkeypatch):

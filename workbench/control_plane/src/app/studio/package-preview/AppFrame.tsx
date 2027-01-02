@@ -104,7 +104,7 @@ import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railMod
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
 import { hidesRecords, linesOf, readOnlyWords, seesNothing, writesAny } from "@/lib/studio/memberCan";
-import { type DeclaredAction, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
+import { type DeclaredAction, type PackageDetail, readsCompany, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
 import { liveScreenVersion } from "@/lib/studio/screenFiles";
@@ -150,11 +150,12 @@ const drawsOutside = (page: PageModel, views: PackageDetail["views"], actions: r
   });
 
 /**
- * Does the app declare a read or a change of CRM or project data, or a read of what another app exports (BRAIN-9b)? A
- * code screen of it works with no role of this app. The server asks the same of the reads (`studio_manifest.outside_reads`).
+ * Does the app declare a read or a change of CRM or project data, a read of what another app exports (BRAIN-9b), or a
+ * read of a connection of the company (CONN-1 and CONN-3, only while the org reads connections)? A code screen of it works with no role of
+ * this app. The server asks the same of the reads (`studio_manifest.outside_reads`, `package_host/viewer.py`).
  */
-const usesOutside = (actions: readonly DeclaredAction[]): boolean =>
-  actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses));
+const usesOutside = (actions: readonly DeclaredAction[], connections: boolean | undefined): boolean =>
+  actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses) || (connections === true && readsCompany(a)));
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
 function Rethrow({ error }: { error: unknown }): never {
@@ -381,12 +382,12 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     const objectOf = (page: string) => {
       const p = asked.pages.find((x) => x.id === page);
       // SHARE-1g-2: a code screen can show what no role of the app opens, such as CRM deals. So its page stays in the rail.
-      return p && !(controls.can && usesOutside(controls.actions) && drawsOutside(p, detail.views, controls.actions)) ? pageObject(p, detail.views, controls.actions) : null;
+      return p && !(controls.can && usesOutside(controls.actions, detail.connectionReads) && drawsOutside(p, detail.views, controls.actions)) ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
     const reads = controls.can ? (name: string) => !hidesRecords(controls, name, detail.objects) : undefined;
     return visibleRail(railFor(asked.pages, detail.nav), { owner: controls.owner, objects, objectOf, ...(reads ? { reads } : {}) });
-  }, [asked.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls]);
+  }, [asked.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, detail.connectionReads, controls]);
   // Task 6781: with no page in the address, the app opens on the first row of its menu (`landingPage`).
   const [first, setFirst] = useState<{ pkg: string; page: string | null }>({ pkg, page: null });
   const landing = landingPage(asked.pages, detail.nav, sections, pageParam, first.pkg === pkg ? first.page : null, !!controls.can);
@@ -836,7 +837,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
   const words = readOnlyWords({ ...controls, objects: detail.objects });
   // SHARE-1g-2: a code screen of outside data works with no role of the app, so the bar does not say "you cannot see".
-  const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions) && drawsOutside(built.page, detail.views, controls.actions);
+  const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions, detail.connectionReads) && drawsOutside(built.page, detail.views, controls.actions);
   const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;

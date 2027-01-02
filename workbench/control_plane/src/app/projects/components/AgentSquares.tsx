@@ -14,6 +14,8 @@ import {
   lensMark,
   lensWord,
   sessionLine,
+  sessionWord,
+  stoppedCount,
   subWords,
 } from "../lib/agentLenses";
 import { SQUARES_MAX } from "../lib/agentScale";
@@ -26,7 +28,7 @@ export const STARTED_DIRECTLY_TIP = "Sessions that a person started, not an orch
 /** What the tip of a square says. */
 export function squareTip(s: LensSession, nowMs: number): string {
   const when = relativeTime(s.lastAt, nowMs);
-  return [`${s.name} · ${lensWord(s.state)}${when ? ` · ${when}` : ""}`, sessionLine(s, nowMs), subWords(s.subs)]
+  return [`${s.name} · ${sessionWord(s)}${when ? ` · ${when}` : ""}`, sessionLine(s, nowMs), subWords(s.subs)]
     .filter(Boolean)
     .join("\n");
 }
@@ -93,7 +95,7 @@ export function Squares({
             ? {
                 role: "button",
                 tabIndex: -1,
-                "aria-label": `${s.name}. ${lensWord(s.state)}.`,
+                "aria-label": `${s.name}. ${sessionWord(s)}.`,
                 onClick: (event: React.MouseEvent) => {
                   event.stopPropagation();
                   onPick(s);
@@ -163,6 +165,7 @@ export function TileCounts({ counts }: { counts: LensCounts }) {
   if (counts.failed > 0) parts.push([`${counts.failed} failed`, "text-destructive"]);
   if (counts.working > 0) parts.push([`${counts.working} working`, ""]);
   if (counts.waiting > 0) parts.push([`${counts.waiting} waiting`, ""]);
+  if (counts.stopped) parts.push([stoppedCount(counts.stopped), ""]);
   if (rest > 0) parts.push([`${rest} idle or done`, ""]);
   return (
     <span className="flex min-w-0 flex-wrap gap-x-2 text-[11px] text-muted-foreground">

@@ -42,6 +42,7 @@ beforeEach(() => {
     composeDefaults: null,
     pendingSend: null,
     error: null,
+    sentDraftNotice: null,
   });
 });
 

@@ -159,6 +159,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # H-363: the read credential of the agent clones. Only the operator sets it.
     "GITHUB_READ_TOKEN",
     "ENABLE_INSTRUMENTATION", "CI",
+    # GitHub Actions sets it on a runner. The Windows installer test of the daily sweep reads it.
+    "GITHUB_ACTIONS",
     # WS-45 (D90): the agents that the tier policy covers. It moves what an
     # organization pays, so only the operator writes it (ai_tier_routing.md).
     "AI_TIER_ROUTING",
@@ -401,6 +403,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # APP-4b: FOREMAN_UPDATE_ON opens the public update files of the Foreman on
+    # the agent edge, and FOREMAN_DIST_DIR names their folder. A wrong folder
+    # serves files to the public, so only the owner writes them.
+    "FOREMAN_UPDATE_ON", "FOREMAN_DIST_DIR",
     # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
     # download. The owner writes it, as for LINK_DOWNLOAD_ON.
     "LINK_DOWNLOAD_MACOS_ON",
@@ -623,6 +629,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # org. A tenant must not open it for another org, so only the operator
     # writes it.
     "PROJECTS_HISTORY_ORGS",
+    # WS-39 LOG-6: PROJECTS_DELETED_LOOKUP_ORGS opens the lookup of deleted work
+    # for the admins of an org. Only the operator writes it.
+    "PROJECTS_DELETED_LOOKUP_ORGS",
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
@@ -714,6 +723,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
+    # WN-10 (task 7171): WHATSAPP_TEAM_NUMBER_ORGS lets the number of a company
+    # write to its team, and WhatsApp can block it. Only the owner writes it.
+    "WHATSAPP_TEAM_NUMBER_ORGS",
     # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
     # sends to the bot number, and a model reads them. A speech service gets the
     # voice notes (FILES-5b). Only the owner writes it.
@@ -731,6 +743,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # that another Studio app of the org exports. A tenant must not open it for
     # another org, so only the operator writes it.
     "STUDIO_APP_EXPORTS_ORGS",
+    # WS-STU SHARE-1c-5 (task 7316): STUDIO_SHARED_TEXT_ASK_ORGS adds a card
+    # before a Studio write of the chat. It changes when a member is asked, so
+    # only the operator writes it.
+    "STUDIO_SHARED_TEXT_ASK_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -841,6 +857,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ready, for each member of an org. A tenant must not change it for another
     # org, so only the owner writes it.
     "FORGE_READY_ORGS",
+    # SRV-5a: FORGE_LOG_ORGS lets the text of an agent session leave its
+    # machine, for each org whose admin agrees. A tenant must not open it for
+    # another org, so only the owner writes it.
+    "FORGE_LOG_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.
@@ -852,6 +872,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # WS-MCP MCAP-6a: AGENT_MACHINE_STATE_ORGS tells an org which of its
+    # machines is down, so only the owner writes it.
+    "AGENT_MACHINE_STATE_ORGS",
     # FORGE-W10b: AGENT_ACCOUNT_PRIVACY_ORGS hides the accounts of a machine
     # from each caller who is not the person of that machine. It changes what
     # an admin of an org sees, so only the owner writes it.
@@ -944,6 +967,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # NDG-4 (task 7006): the capture rig of e2e/item-chat.spec.ts. Only a local
+    # capture run sets it. It names the folder for the captures.
+    "ITEM_CHAT_SHOTS",
     # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "PUBLISH_CARD_SHOTS",
@@ -1004,8 +1030,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs, and the task that gets the comment of stalled.py. A tenant must never save these.
-    "METORITE_DEADLINE", "MAINT_TASK_ID",
+    # its jobs, the task that gets the comment of stalled.py, the switch of leftovers.py
+    # for a machine where one person uses Docker, and the folder of Foreman that it reads.
+    # A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID", "MAINT_DOCKER_ALONE", "FOREMAN_HOME",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",
@@ -1085,7 +1113,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
+    "PATH", "HOME", "USER", "LOGNAME", "SUDO_USER", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
     "PS4", "SHELLOPTS", "CDPATH", "GLOBIGNORE", "POSIXLY_CORRECT",
     "EPOCHREALTIME",

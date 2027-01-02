@@ -337,7 +337,7 @@ describe("the rail renders the agent's steps from a recorded stream", () => {
       // The chevron is an icon of the set since 2026-10-13, not a ▾ glyph.
       "Asked Email assistant done",
       "Ran a script in the sandbox python summarise.py outputs/po.csv done",
-      "Created a task failed failed",
+      "Created a task didn&#x27;t work",
       "Writing report.md outputs/report.md running",
     ]);
   });

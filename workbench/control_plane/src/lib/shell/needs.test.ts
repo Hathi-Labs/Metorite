@@ -128,11 +128,12 @@ describe("readFeed", () => {
   });
 
   it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 14)).toEqual([
+    expect(KIND_ORDER.slice(3, 15)).toEqual([
       "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "connection_attention",
-      "server_down", "due_today", "notification", "form_record", "needs_reply",
+      "server_down", "due_today", "notification", "form_record", "whatsapp_invite",
+      "needs_reply",
     ]);
-    expect(KIND_ORDER[13]).toBe("needs_reply");
+    expect(KIND_ORDER[14]).toBe("needs_reply");
   });
 
   // CRM-FORMS S8. Mutation: take `form_record` out of KIND_ORDER, and `isItem` drops the row while the bell
@@ -460,6 +461,26 @@ describe("the carrier's limit (MD-2b)", () => {
       release();
     }
     expect(calls).toEqual([]);
+  });
+
+  it("keeps the other carrier when one of two leaves, in each order (NDG-4)", async () => {
+    const { calls } = stub({ count: 0, items: [], sources: {} });
+    const day = readFeed({ count: 1, items: [item({})], sources: {} });
+    const chat = readFeed({ count: 2, items: [item({})], sources: {} });
+    for (const first of [day, chat]) {
+      const second = first === day ? chat : day;
+      const leaveFirst = carryNeeds(async () => first);
+      const leaveSecond = carryNeeds(async () => second);
+      leaveSecond();
+      await expect(fetchNeeds()).resolves.toBe(first);
+      const again = carryNeeds(async () => second);
+      leaveFirst();
+      await expect(fetchNeeds()).resolves.toBe(second);
+      again();
+    }
+    expect(calls).toEqual([]);
+    await fetchNeeds();
+    expect(calls).toHaveLength(1);
   });
 
   it("reads the needs route at once when the carrier throws", async () => {

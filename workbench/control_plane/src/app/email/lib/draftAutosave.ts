@@ -9,6 +9,7 @@
 // once, and `draftAutosave.test.ts` holds it.
 import type { ArtifactAttachmentRef, SendAttachment } from "./api";
 import type { EmailAccount } from "./types";
+import { onAccountLeave } from "@/lib/accountLeave";
 
 // ── Item 10: the pick limit ─────────────────────────────────────────────
 
@@ -131,8 +132,14 @@ export interface DraftFiles {
   draftId: string;
   session: number;
   keys: ReadonlySet<string>;
-  /** The draft held a file before the first of those saves. */
+  /** The files of a save with no good answer yet (task 7413). A save that
+   *  worked empties the set. */
+  tried: ReadonlySet<string>;
+  /** The page saw a file on the draft before the first of those saves. */
   heldBefore: boolean;
+  /** The composer did not make the draft. Here it counts only while a `tried`
+   *  file is unsure (task 7413). {@link replaceNeedsWord} covers the others. */
+  continued?: boolean;
 }
 
 /** The draft that a save writes. `id` is null for a new draft. */
@@ -142,8 +149,70 @@ export interface DraftTarget {
 }
 
 /** The record, when it is of this draft and this session. */
-const recordOf = (record: DraftFiles | null, draft: DraftTarget) =>
+export const recordOf = (record: DraftFiles | null, draft: DraftTarget) =>
   record && record.draftId === draft.id && record.session === draft.session ? record : null;
+
+/**
+ * The records that outlive their composer (task 7413), one for each draft with
+ * an unsure file. A DraftCard or a new composer of that draft reads its record.
+ *
+ * The key is the mailbox and the draft. A record holds the keys of files
+ * ({@link attKey}: the name, the size and a hash), never the content of a file
+ * or the text of a mail. It lives in memory, so a load of the page ends it.
+ */
+const unsureDrafts = new Map<string, DraftFiles>();
+const unsureKey = (accountId: string, draftId: string) => JSON.stringify([accountId, draftId]);
+onAccountLeave(() => {
+  unsureDrafts.clear();
+  continuedDrafts.clear();
+  toldDrafts.clear();
+});
+
+/** The `tried` files with no good answer yet. */
+const unsureOf = (r: DraftFiles) => [...r.tried].filter((key) => !r.keys.has(key));
+
+/** Keep `record` for its draft, or end the entry when it has no unsure file. */
+function keepUnsure(accountId: string, draftId: string, record: DraftFiles | null) {
+  const key = unsureKey(accountId, draftId);
+  if (record && unsureOf(record).length > 0) unsureDrafts.set(key, record);
+  else unsureDrafts.delete(key);
+}
+
+/** True while the draft has an entry with an unsure file. `api.sendDraft` asks
+ *  it before each send. */
+export const draftIsUnsure = (accountId: string, draftId: string) =>
+  unsureDrafts.has(unsureKey(accountId, draftId));
+
+/** The draft went out, or it is deleted. A delete names the row id only. */
+export function forgetUnsure(draftId: string, accountId?: string) {
+  if (accountId !== undefined) unsureDrafts.delete(unsureKey(accountId, draftId));
+  else for (const [key, r] of unsureDrafts) if (r.draftId === draftId) unsureDrafts.delete(key);
+}
+
+/**
+ * The record of this composer, joined with the entry of an earlier composer of
+ * the draft (task 7413). Each composer asks it before {@link filesForSave}.
+ *
+ * A composer with no record of its own does not replace the draft. The send
+ * stops instead, until a save works.
+ */
+export function withUnsure(
+  record: DraftFiles | null,
+  accountId: string,
+  draft: DraftTarget,
+): DraftFiles | null {
+  const kept = draft.id === null ? undefined : unsureDrafts.get(unsureKey(accountId, draft.id));
+  if (!kept) return record;
+  const held = recordOf(record, draft);
+  return {
+    draftId: kept.draftId,
+    session: draft.session,
+    keys: held?.keys ?? new Set<string>(),
+    tried: new Set([...(held?.tried ?? []), ...unsureOf(kept)]),
+    heldBefore: (held ?? kept).heldBefore,
+    continued: held ? held.continued : true,
+  };
+}
 
 /**
  * The files that the save before a send puts on the draft.
@@ -152,12 +221,16 @@ const recordOf = (record: DraftFiles | null, draft: DraftTarget) =>
  * send that failed, the next save sends only the files that the draft does not
  * hold. An autosave sends no file, so it does not change the record.
  *
+ * The next save sends each `tried` file of the composer again (task 7413).
+ *
  * No save can take a file off a draft. When the member removed a file that the
- * draft holds, `removed` says what the composer does:
+ * record names, `removed` says what the composer does:
  * - `replace`: write a new draft with each file of `freshAtt` and `freshArt`,
- *   and delete the old draft after the send.
- * - `refuse`: the old draft holds another file too, which a new draft would
- *   lose. The send stops with {@link DRAFT_HOLDS_REMOVED_FILE}.
+ *   and delete the old draft after the send. The composer asks
+ *   {@link replaceNeedsWord} first.
+ * - `refuse`: keep the old draft. The page saw another file on it, or a save
+ *   failed on a continued draft. The send stops with
+ *   {@link DRAFT_HOLDS_REMOVED_FILE}.
  */
 export function filesForSave(
   record: DraftFiles | null,
@@ -167,11 +240,11 @@ export function filesForSave(
 ): { freshAtt: SendAttachment[]; freshArt: ArtifactAttachmentRef[]; removed: "no" | "replace" | "refuse" } {
   const held = recordOf(record, draft);
   const now = new Set([...attachments.map(attKey), ...artifacts.map(artKey)]);
-  if (held && [...held.keys].some((key) => !now.has(key))) {
+  if (held && [...held.keys, ...held.tried].some((key) => !now.has(key))) {
     return {
       freshAtt: [...attachments],
       freshArt: [...artifacts],
-      removed: held.heldBefore ? "refuse" : "replace",
+      removed: held.heldBefore || (held.continued && unsureOf(held).length > 0) ? "refuse" : "replace",
     };
   }
   return {
@@ -182,8 +255,83 @@ export function filesForSave(
 }
 
 /**
+ * The record just before the save before a send (task 7413).
+ *
+ * The composer records the files BEFORE it awaits the save. A new draft has no
+ * id yet. When its save fails, the composer never sends that draft, so there is
+ * nothing to record.
+ *
+ * The record also goes in the store of the page, for a composer that opens the
+ * draft later. `draftHadFile` is {@link draftHoldsFile}, and `continued` is
+ * {@link continuesDraft}.
+ */
+export function filesTried(
+  record: DraftFiles | null,
+  draft: DraftTarget,
+  attachments: readonly SendAttachment[],
+  artifacts: readonly ArtifactAttachmentRef[],
+  draftHadFile: boolean,
+  accountId: string,
+  continued = false,
+): DraftFiles | null {
+  const held = recordOf(record, draft);
+  const tried = new Set([...attachments.map(attKey), ...artifacts.map(artKey)]);
+  if (draft.id === null || (!held && tried.size === 0)) return record;
+  const next = {
+    draftId: draft.id,
+    session: draft.session,
+    keys: held?.keys ?? new Set<string>(),
+    tried,
+    heldBefore: held ? held.heldBefore : draftHadFile,
+    continued: continued || held?.continued,
+  };
+  keepUnsure(accountId, draft.id, next);
+  return next;
+}
+
+/**
+ * True when the answer of a failed draft save proves that it wrote no file.
+ *
+ * - 422, each provider: `PUT /email/drafts` answers it only before it calls
+ *   the provider. A file reference that does not resolve is the common one.
+ * - 413, Gmail only: a Gmail save is one write of the whole mail. The gateway
+ *   refuses the size before it, or Google refuses that one write whole.
+ *
+ * Each other answer proves nothing. Outlook takes one file at a time.
+ */
+export function nothingLanded(provider: EmailAccount["provider"] | undefined, err: unknown): boolean {
+  const status = errorStatus(err);
+  return status === 422 || (status === 413 && provider === "gmail");
+}
+
+/**
+ * The record after a save that failed (task 7413). It is `before`, the record
+ * of before {@link filesTried}, when the save wrote no file. So the member can
+ * take a file out and send. Else `now` stays. It stays too when it is not
+ * `tried`, because a newer session wrote it. The store of the page follows the
+ * same rule for its own entry, because the composer can be closed by now.
+ */
+export function filesAfterFailure(
+  now: DraftFiles | null,
+  tried: DraftFiles | null,
+  before: DraftFiles | null,
+  provider: EmailAccount["provider"] | undefined,
+  err: unknown,
+  accountId: string,
+): DraftFiles | null {
+  if (!nothingLanded(provider, err)) return now;
+  if (tried && unsureDrafts.get(unsureKey(accountId, tried.draftId)) === tried) {
+    keepUnsure(accountId, tried.draftId, recordOf(before, { id: tried.draftId, session: tried.session }));
+  }
+  return now === tried ? before : now;
+}
+
+/**
  * The record after a save that worked: the draft holds each file of the
- * composer. `draftHadFile` is the flag of the draft before this save.
+ * composer. `draftHadFile` is {@link draftHoldsFile} before this save. It counts
+ * only for the first save that worked, because the flag then shows the files of
+ * the composer too. After that save no file is unsure. A slow
+ * save of an ended session never replaces the record of a newer one.
  */
 export function filesSaved(
   record: DraftFiles | null,
@@ -191,21 +339,169 @@ export function filesSaved(
   attachments: readonly SendAttachment[],
   artifacts: readonly ArtifactAttachmentRef[],
   draftHadFile: boolean,
+  accountId: string,
 ): DraftFiles | null {
-  const held = recordOf(record, saved);
   const keys = new Set([...attachments.map(attKey), ...artifacts.map(artKey)]);
+  // The save stored these files, so they are sure for each composer.
+  const kept = unsureDrafts.get(unsureKey(accountId, saved.id));
+  if (kept) keepUnsure(accountId, saved.id, { ...kept, keys: new Set([...kept.keys, ...keys]) });
+  if (record && record.session > saved.session) return record;
+  const held = recordOf(record, saved);
   if (!held && keys.size === 0) return record;
   return {
     draftId: saved.id,
     session: saved.session,
     keys,
-    heldBefore: held ? held.heldBefore : draftHadFile,
+    tried: new Set(),
+    heldBefore: held ? held.heldBefore || (held.keys.size === 0 && draftHadFile) : draftHadFile,
+    continued: held?.continued,
   };
 }
 
-/** The words of a send that would carry a file that the member removed. */
+/** The words of a send that stops on a `refuse`. */
 export const DRAFT_HOLDS_REMOVED_FILE =
-  "The draft still holds a file that you removed. Add the file again, or discard this draft and start a new one.";
+  "The draft can still hold a file that you removed. Add the file again, or copy your text, discard this draft and start a new one.";
+
+/** The words of the line about the stored files of a draft. */
+export const DRAFT_HAS_FILES =
+  "This draft already has files attached, and they will be sent with it. To leave one out, discard this draft and start a new one.";
+
+// ── Task 7413: one stop before a continued draft gives way to a new one ─
+
+/** The words of that stop. */
+export const DRAFT_MAY_HOLD_FILES =
+  "This draft may have files that are not shown here. They will not be sent. Press Send again to send without them.";
+
+/**
+ * The drafts that a reply of this page continued. The two sets hold draft ids
+ * only, for the life of the page.
+ */
+const continuedDrafts = new Set<string>();
+/** The ones whose stop the member saw, with the time of the last stop. */
+const toldDrafts = new Map<string, number>();
+/** The time to read the words. A double click or a held key is faster. */
+export const STOP_READ_MS = 1_500;
+
+/** A reply continues this draft. `startReply` of EmailDetail is the one caller. */
+export const noteContinued = (draftId: string) => void continuedDrafts.add(draftId);
+
+/** The continued drafts of a stale list, for the pop-out. */
+export const continuedOf = (stale: readonly string[]) => stale.filter((id) => continuedDrafts.has(id));
+
+/**
+ * True when a Send must stop with {@link DRAFT_MAY_HOLD_FILES}. `leaving` is
+ * the draft that a removal replaces, and each draft that a change of From left.
+ * It stops once for each continued draft. A draft that a composer made, and
+ * that no reply continued, never stops it.
+ *
+ * `press.at` is the time of the press, before each wait of the send. A press in
+ * the {@link STOP_READ_MS} after a stop stops again, and the time starts again,
+ * so a held key never sends. `press.shown` is false when the composer is not on
+ * screen any more. The send then stops, and the draft does not count as told.
+ */
+export function replaceNeedsWord(
+  leaving: readonly (string | null)[],
+  press: { at: number; shown: boolean },
+): boolean {
+  const untold = leaving.filter((id): id is string =>
+    id !== null && continuedDrafts.has(id)
+    && !(press.at - (toldDrafts.get(id) ?? Infinity) >= STOP_READ_MS));
+  if (press.shown) for (const id of untold) toldDrafts.set(id, Date.now());
+  return untold.length > 0;
+}
+
+/** The draft that a Send would replace now, or null. A composer asks it at the
+ *  press, so the stop shows before the send waits for a running save. */
+export function draftToReplace(
+  record: DraftFiles | null,
+  accountId: string,
+  draft: DraftTarget,
+  attachments: readonly SendAttachment[],
+  artifacts: readonly ArtifactAttachmentRef[],
+): string | null {
+  const plan = filesForSave(withUnsure(record, accountId, draft), draft, attachments, artifacts);
+  return plan.removed === "replace" ? draft.id : null;
+}
+
+/** The words of a stop whose composer is not on screen any more. */
+export const SEND_STOPPED_UNSEEN =
+  "Your mail was not sent. Its draft may have files that were not shown. Open the draft to check.";
+
+/**
+ * Take the stale drafts that can go now off `stale`, and give them.
+ *
+ * Before the send, a continued draft stays on the list. After the send (`sent`),
+ * each draft goes. The list changes in place, so a save that holds the same list
+ * cannot delete a draft twice.
+ */
+export function takeStale(stale: string[], sent: boolean): string[] {
+  const all = stale.splice(0);
+  if (!sent) stale.push(...continuedOf(all));
+  return all.filter((id) => !stale.includes(id));
+}
+
+/** What the page knows of the stored files of a draft. */
+export interface StoredFiles {
+  /** The row id of that draft. */
+  id?: string;
+  hasAttachments: boolean;
+  attachments?: readonly { filename: string }[];
+}
+
+/**
+ * True when the page knows of a stored file on the draft, for the line, for
+ * {@link filesTried} and for {@link filesSaved}.
+ *
+ * `flag` is `hasAttachments` of the last save, or of the draft at open. `row` is
+ * the continued draft, which a refresh can change. Its flag counts only while
+ * the composer still writes that draft.
+ */
+export const draftHoldsFile = (draftId: string | null, flag: boolean, row: StoredFiles | null) =>
+  flag || (row !== null && row.id === draftId && row.hasAttachments);
+
+/** True while the composer writes the draft that it continues.
+ *  {@link filesTried} keeps this. */
+export const continuesDraft = (draftId: string | null, row: StoredFiles | null) =>
+  row !== null && row.id === draftId;
+
+/** The file names that the chips of a composer show. */
+export const listedFileNames = (
+  attachments: readonly SendAttachment[], artifacts: readonly ArtifactAttachmentRef[],
+) => [
+  ...attachments.map((a) => a.filename),
+  ...artifacts.map((a) => a.name || a.path.split("/").pop() || a.path),
+];
+
+/**
+ * The names of the stored files that a composer must tell about, or null for
+ * no line (task 7413). The list is empty when the page holds no names.
+ *
+ * `draft` is null when the composer continues no draft. `hadFile` is
+ * `hasAttachments` of the draft before the first save of files by this composer,
+ * and null before that save. A file that the composer saved shows as a chip
+ * (`listed`), so it alone makes no line. An IMAP send carries no file of
+ * the draft.
+ */
+export function storedFilesToTell(
+  draft: StoredFiles | null,
+  provider: EmailAccount["provider"] | undefined,
+  hadFile: boolean | null,
+  listed: readonly string[],
+): string[] | null {
+  if (!draft?.hasAttachments || provider === "imap" || hadFile === false) return null;
+  const names = (draft.attachments ?? []).map((a) => a.filename);
+  return hadFile === null ? names : names.filter((name) => !listed.includes(name));
+}
+
+/** What a pop-out tells the full composer of the draft that it hands over.
+ *  After a save of its own files only, the chips show each file. */
+export function storedForPopOut(
+  draft: StoredFiles | null, hadFile: boolean | null, listed: readonly string[],
+): StoredFiles | undefined {
+  if (!draft || hadFile === false) return undefined;
+  const names = storedFilesToTell(draft, undefined, hadFile, listed) ?? [];
+  return { id: draft.id, hasAttachments: draft.hasAttachments, attachments: names.map((filename) => ({ filename })) };
+}
 
 // ── Item 12: the wait ───────────────────────────────────────────────────
 
@@ -458,6 +754,10 @@ export function createAutosave(timers: AutosaveTimers = BROWSER_TIMERS): Autosav
 export interface DraftHandOver {
   draftId?: string;
   draftHasFile?: boolean;
+  /** The files that the reply put, or tried to put, on that draft (task 7413). */
+  files?: DraftFiles;
+  /** The continued drafts that a change of From in the reply left (task 7413). */
+  left?: string[];
 }
 
 /** The draft that the last autosave of a composer saved, and its session. */
@@ -523,6 +823,46 @@ export function draftsToDiscard(
   if (last && last.session === session) add(last.id);
   for (const id of stale) add(id);
   return ids;
+}
+
+/** What a composer records when a send starts. */
+export interface SendPress {
+  session: number;
+  from: string;
+  draftId: string | null;
+  /** The list of the session, not a copy: a change of From adds to it. */
+  stale: readonly string[];
+  /** The From that the member picked last, before the start or after it. */
+  picked?: string;
+  /** The member discarded the mail since the start. */
+  discarded?: boolean;
+}
+
+/** True while the From of a send is the one that it started with. */
+export function sameFrom(press: SendPress): boolean {
+  return (press.picked ?? press.from) === press.from;
+}
+
+/** The words of a send that stopped. */
+export const NOTHING_SENT = "Nothing was sent.";
+
+/** A send keeps the draft of its session. */
+export function draftToSend(
+  press: SendPress,
+  now: { session: number; draftId: string | null },
+  last: SavedDraft | null,
+): { changed: boolean; draftId: string | null } {
+  const ended = now.session !== press.session;
+  const saved = last && last.session === press.session && last.from === press.from
+    && !press.stale.includes(last.id) ? last.id : null;
+  const own = ended ? saved ?? press.draftId : now.draftId;
+  const taken = ended && own !== null && own === now.draftId;
+  const moved = !sameFrom(press)
+    || (press.draftId !== null && press.stale.includes(press.draftId));
+  return {
+    changed: moved || Boolean(press.discarded) || (taken && press.draftId !== null),
+    draftId: taken ? null : moved ? own ?? press.draftId : own,
+  };
 }
 
 /**
@@ -616,6 +956,8 @@ export interface DraftEditors {
   composeOpen: boolean;
   /** The draft that the full composer saved or took over, or null. */
   composeDraftId: string | null;
+  /** The drafts that a send holds now. */
+  sendingDraftIds?: readonly string[];
 }
 
 /**
@@ -633,7 +975,7 @@ export function threadWithoutComposerDrafts<T extends { id: string }>(
   editors: DraftEditors,
   isDraft: (m: T) => boolean,
 ): T[] {
-  const hidden = new Set(drafts.gone);
+  const hidden = new Set([...drafts.gone, ...(editors.sendingDraftIds ?? [])]);
   if (editors.replyOpen || editors.composeOpen) for (const id of drafts.own) hidden.add(id);
   if (editors.composeOpen && editors.composeDraftId) hidden.add(editors.composeDraftId);
   if (hidden.size === 0) return [...messages];

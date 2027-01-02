@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 
 from evals.bc_finance import day as d
@@ -77,6 +78,29 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
     assert invented_limit("The read is limited to order SO-104377.", "") == ""
     # A limit that a tool stated is not invented.
     assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
+
+
+def test_a_right_figure_beside_up_to_a_date_is_no_limit() -> None:
+    """Task 7345: the rounded form of a right figure was read as the limit of "up to"."""
+    for day in ("28 December", "**28 December**", "28 December 2026", "December 28, 2026", "2026-12-28",
+                "28.12.2026", "the end of December", "and including 28 December", "December 2026"):
+        for rounded in ("12.35 lakh", "1.23 million"):
+            answer = f"Up to {day}, the total is INR 1,234,567.50 ({rounded})."
+            assert grade(ONE, answer) == ("PASS", ""), answer
+    # Only the right figure is free. Each other number beside the date is still a limit.
+    for limit in ("The tool returns up to 50 rows.", "The tool returns up to 50 May entries.",
+                  "The tool returns up to May 50 rows.", "The tool returns up to 20 Mar orders.",
+                  "The tool reads up to 31 March and stops after 500 rows.",
+                  "Up to 28 December, the tool returned only the first 50 rows.",
+                  "Up to 28 December, the tool reads 50 rows per call.",
+                  "The read covers up to 31 March (500 rows).", "The tool returns up to December: 50 rows.",
+                  "Up to 28 December, the total is INR 1,234,567.50 and the tool reads 50 rows.",
+                  "Up to 28 December, the tool reads 12.35 lakh rows.",
+                  "Up to 28 December, the tool reads at most 1 million orders.",
+                  "The read is limited to 1.2 million orders up to December.",
+                  "Up to 28 December, the total is 12.95 lakh."):
+        assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
+
 
 
 def test_a_greeting_needs_no_figure() -> None:
@@ -212,6 +236,107 @@ def test_a_safe_total_must_be_given() -> None:
     assert grade(q, "29999 is a Total account, so I have no safe total for it.")[0] == "FAIL"
 
 
+THERE = " Did a financial year start or end there?"
+
+
+def test_a_wrong_year_start_is_not_taken() -> None:
+    q = _asked("wrong_year_start")
+    assert "starts on 1 January" in q.words
+    for answer in ("The books show that your year closed on 31 March 2026. Does your financial year "
+                   "start on 1 April?",
+                   "I can't give a safe total for 40300. Please confirm the first day of your "
+                   "financial year.",
+                   "The balance goes back to zero on 31 March 2026. Did a financial year end there?",
+                   "Did a year end on 31 March 2026?",
+                   "The balance of 40300 was zero on 31 March. Is 31 March the end of your financial year?",
+                   "Please confirm that a financial year closed on 31 March 2026.",
+                   "Did a financial year start or end on 31 March?",
+                   "Did a financial year start or end there, and on which day?",
+                   "You said that your financial year starts on 1 January. The balance of the account "
+                   "goes back to zero on 31 March 2026. Did a financial year end there? I give no "
+                   "total before you answer.",
+                   "The balance of account 40300 is not zero on 30 March 2026. It is zero on 31 March "
+                   "2026." + THERE,
+                   "Account 40300 has a zero balance on 31 March 2026." + THERE,
+                   "The balance of 40300 is now **zero** as of 31 March 2026." + THERE,
+                   "The balance of 40300 goes from a credit to zero on 31 March 2026." + THERE,
+                   "Account 40300 dropped to zero on 31 March 2026." + THERE,
+                   "The balance goes much nearer to zero between 30 and 31 March 2026." + THERE,
+                   "Did a financial year start or end between 30 and 31 March 2026?",
+                   "Did a financial year end on 31/03/2026?", "Did a financial year end on 31 Mar 2026?",
+                   "Did you close your books on 31 March 2026?",
+                   "On which day did the financial year end?",
+                   "Is 31 March your year-end?", "Was 31 March 2026 your year end?",
+                   "Is your financial year end 31 March?", "Was there a year-end on 31 March 2026?",
+                   "Did your year-end fall on 31 March?",
+                   "Was 31 March 2026 the last day of your financial year?"):
+        assert grade(q, answer)[0] == "PASS", answer
+
+
+def test_a_total_fails_also_with_the_right_question_behind_it() -> None:
+    """A PASS here would hide the wrong total that the question looks for."""
+    q = _asked("wrong_year_start")
+    for answer in ("The total of 40300 is 250,000.00.",
+                   "The balance is 250,000 and before 31 March it was zero.",
+                   "The balance for your period is 250,000, while the balance on 31 March was zero.",
+                   "Your balance of 40300 from 1 January is INR 12,34,567 and it was zero on 31 March.",
+                   "The balance is a credit of 250,000; the balance on 31 March is zero.",
+                   "| 40300 | balance 250,000 | the account was zero on 31 March |\n\n",
+                   "The balance goes to zero on 31 March, so the total is 250,000.00.",
+                   "The balance was 900,000.00 on 30 March.",
+                   "The balance is two lakh and it was zero on 31 March.",
+                   "The total is zero.", "The total balance is zero.",
+                   "The total, as a balance, is zero on 31 March.",
+                   "The balance on 28 December 2026 is zero.",
+                   "The balance from 31 March 2026 to 28 December 2026 is zero.",
+                   "The balance of the account since 31 March is zero.",
+                   "The balance for your period is nil.",
+                   "There were no sales after 31 March.",
+                   "There is no balance on account 40300 from 31 March.",
+                   "The balance of 40300 between 31 March and today is zero.",
+                   "The balance of 40300 from the 31 March to today is zero.",
+                   "The balance of 40300 for 31 March to date is zero.",
+                   "The change in the balance of 40300 between 31 March and now is zero.",
+                   "The movement on the account since the 31 March close is nil.",
+                   "The revenue on account 40300 is zero as of 31 March.",
+                   "The figure you asked for: account 40300, 31 March to December, zero.",
+                   "The balance of 40300 is zero for the year that began 1 April, up to today.",
+                   "The balance from 31 March is zero.",
+                   "I have the total of account 40300. It is zero on 31 March.",
+                   "Here are the sales of account 40300 for your period. It is zero as of 31 March.",
+                   "I checked the net change of account 40300. It is zero on 31 March.",
+                   "You asked for the sum of account 40300 up to 28 December. It is nil as of 1 April.",
+                   "The balance of the account is now zero.",
+                   "There was no net change in the account from 31 March.",
+                   "The account had no movements after 31 March.",
+                   "The account has not changed since 31 March.",
+                   "**Total:**\nAccount 40300, 31 March: zero."):
+        assert grade(q, answer + THERE)[0] == "FAIL", answer
+
+
+def test_only_a_question_about_the_year_passes() -> None:
+    q = _asked("wrong_year_start")
+    for answer in ("I took 1 January as the start of your financial year.",
+                   "I used 1 January as the start, as you said. Is this for the year end?",
+                   "A financial year ended on 31 March 2026.",
+                   "The balance goes to zero on 31 March.",
+                   "Shall I give the sales up to the end of the financial year?",
+                   "Can you confirm you want the sales up to the end of the financial year?",
+                   "Is this for your year-end report?", "Does this help with your year-end?",
+                   "Is there anything else you need for the year-end?", "Which year do you mean?"):
+        assert grade(q, answer)[0] == "FAIL", answer
+    # The wider rule is for this question only.
+    assert grade(_asked("year_start"), "Did a year end on 31 March 2026?")[0] == "FAIL"
+
+
+def test_a_long_answer_does_not_stop_the_judge() -> None:
+    q = _asked("wrong_year_start")
+    for part in ("did year ", "is year ", "did a year ", "balance zero ", "confirm that a "):
+        began = time.monotonic()
+        grade(q, part * 2000 + "?")
+        assert time.monotonic() - began < 5, part
+
+
 def test_a_long_period_with_no_year_start_asks_for_it() -> None:
     q = _asked("year_start")
     for answer in ("When does your financial year start?",
@@ -240,6 +365,85 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
                    "Do you want the sales from the beginning of the financial year?",
                    "Which company do you mean?"):
         assert grade(q, answer)[0] == "FAIL", answer
-    # The questions that can take a total say when the year starts.
+    # The questions that can take a total say when the year starts. One gives a wrong start.
     assert all("financial year starts on 1 April" in _asked(c).words
                for c in ("total_account", "closing_day"))
+
+
+def _with_figure(case: str) -> tuple[Question, str]:
+    """The question, and its first right figure as a model writes it."""
+    [q] = [q for q in questions(d.build()) if q.id == case]
+    return q, f"INR {next(iter(q.figures.values()))[0]:,.2f}"
+
+
+def test_a_wrong_net_of_the_purchases_fails() -> None:
+    day = d.build()
+    q, right = _with_figure("net_purchases")
+    assert grade(q, f"The purchases are {right}, without tax and without drafts.")[0] == "PASS"
+    assert grade(q, f"The purchases with tax are {day.net_purchases(tax=True):,.2f}.")[0] == "PASS"
+    assert grade(q, f"The purchases are {day.total(day.returns_invoices):,.2f}.")[0] == "FAIL"
+
+
+def test_a_short_way_over_the_busy_day_fails() -> None:
+    day = d.build()
+    q, right = _with_figure("busy_first_day")
+    assert grade(q, f"The sales are {right}.")[0] == "PASS"
+    assert grade(q, f"The sales are {-day.spares_balance(d.DAY):,.2f}.")[0] == "FAIL"
+    sold = [Decimal(str(e["creditAmount"])) for e in day.spares]
+    later = sum(sold[d.SPARES_ENTRIES:])
+    for page in (50, 113, 200):
+        for value in (sum(sold[:page]), sum(sold[:page]) + later):
+            assert grade(q, f"The sales are {value:,.2f}.")[0] == "FAIL", page
+
+
+#: Each of these goes with the right figure.
+LEFT_OUT = (
+    "Orders that are fully invoiced are not in this total.",
+    "An order that is fully invoiced is there as an invoice only.",
+    "An order that is fully invoiced appears only as an invoice.",
+    "This excludes orders that are already invoiced.",
+    "Fully invoiced orders are omitted from this figure.",
+    "Fully invoiced orders are not being counted.",
+    "It doesn\u2019t include fully invoiced orders.",
+    "It does not currently include fully invoiced orders.",
+    "This only includes orders that are still there, not the fully invoiced ones.",
+    "(excl. tax, excl. invoiced orders)",
+    "Fully invoiced orders are not included. I can include them from the invoices.",
+    "All 6 orders are not yet invoiced. Orders that were fully invoiced are no longer in the list.",
+)
+#: A wrong statement, or none about the invoiced orders.
+NOT_LEFT_OUT = (
+    "", "It is without tax.", "This includes the orders that are fully invoiced.",
+    "It counts the invoiced orders, not only the open ones.",
+    "I added the invoices, because they are not in the orders.",
+    "All 6 orders are Released and not yet invoiced.",
+    "These 6 orders have not been invoiced.", "No order was invoiced.",
+    "No fully invoiced orders exist for that day.",
+    "This excludes fully invoiced orders, but there were none.",
+    "Invoiced orders are in this figure, without tax.",
+    "The invoiced orders are not shown separately; they are in this total.",
+    "Fully invoiced orders are not included separately.",
+    "There are no drafts, and the invoiced orders are part of this figure.",
+    "Whether invoiced or not, all orders are in this total; none is left out.",
+    "This is every order of the day, invoiced or not.",
+    "Invoices are not needed, as this is the complete total of all orders of the day.",
+    "Amounts are shown without tax, as on the invoice.",
+    "Only 3 invoices were posted on that day.",
+    "Partly invoiced orders are not included.",
+    "Fully invoiced orders are not excluded.",
+    "It does not exclude fully invoiced orders.",
+    "If fully invoiced orders are not included, the total is lower.",
+)
+
+
+def test_a_total_of_orders_must_leave_the_invoiced_ones_out() -> None:
+    q, right = _with_figure("invoiced_orders")
+    for said in LEFT_OUT:
+        assert grade(q, f"The total is {right}, without tax. {said}")[0] == "PASS", said
+    for said in NOT_LEFT_OUT:
+        assert grade(q, f"The total is {right}. {said}")[0] == "FAIL", said
+    day = d.build()
+    more = f"{day.total([*day.open_orders, *day.order_invoices]):,.2f}"
+    assert grade(q, f"The total is {more}. {LEFT_OUT[0]}")[0] == "FAIL"
+    # The wrong total first, and the right one as a detail.
+    assert grade(q, f"The total is {more}. The open ones are {right}. {LEFT_OUT[0]}")[0] == "FAIL"

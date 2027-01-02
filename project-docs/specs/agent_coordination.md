@@ -1464,7 +1464,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build. MCAP-6a is BUILT AND DARK (2026-12-29, migration 917), behind `AGENT_MACHINE_STATE_ORGS`.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1573,7 +1573,7 @@ The task folds in SW-110b (task 3933). It reuses the hook `useAgentMachines` of 
    - Disk busy.
    - Quota (`quota_state`).
    - Agents (`sessions`).
-   - The last report ("1 min ago"), or "Offline since" and the time. The word `offline` is the rule of SW-77b: no report for 3 minutes.
+   - The last report ("1 min ago"), or "Offline for" and the time. The word `offline` is the rule of SW-77b: no report for 3 minutes.
    - "Room for N more agents", with the limit in words, for example "(limited by RAM)".
 3. **A missing field** reads "Not reported".
 4. **The tone.** The chip takes the warning tone of `statusAccent.ts` in four cases. The machine is offline. The quota is near or out. The disk is busy at 80 percent or more. Free RAM is under the reserve of MCAP-4. The rule lives in ONE place: `machineTone()` in `lib/agentTree.ts`. MCAP-3 builds it, and the bars reuse its thresholds. It adds no new colour.
@@ -1584,7 +1584,7 @@ The task folds in SW-110b (task 3933). It reuses the hook `useAgentMachines` of 
 - **One read, one context.** `AgentLenses` reads the records once with `useAgentMachines`. It hands them to the chips and the dock through the context `MachineRecords` in `AgentSessionCard.tsx`. A 404 (flag off) or a failed read gives no records. Then no chip has a card or a tone, and the Health row reads "Not reported".
 - **One match.** `machineOfSession` (`lib/agentMachines.ts`) finds the record of a chip by `sessionsOfMachine`: the same member, and the label after a trim and a case fold (B6). `sessionsOfChip` (`lib/agentTree.ts`) gives the agents of a chip for the dock card through the same match. "Machine not named" has no record.
 - **The tone, with no second threshold.** `machineChipTone` sits beside `machineTone` in `lib/agentTree.ts`. It reads only the words of the server. The chip warns when the machine is offline, or when the quota is `near_limit` or `limited`. It also warns when `room_for` is 0 and `room_limit` is `disk` or `ram` (MCAP-4). The tone is the amber chip of `statusAccent` (`MACHINE_CHIP_WARN`).
-- **The rows.** `machineRows` writes CPU with the 15-minute peak, RAM used of total, disk busy, quota and agents. Then it writes the last report ("1 min ago" or "Offline since 12 min") and the room ("Room for 2 more agents (limited by RAM)"). A missing field reads "Not reported".
+- **The rows.** `machineRows` writes CPU with the 15-minute peak, RAM used of total, disk busy, quota and agents. Then it writes the last report ("1 min ago" or "Offline for 12 min") and the room ("Room for 2 more agents (limited by RAM)"). A missing field reads "Not reported".
 - **The open.** The card is `useOverflowTip` with `always`, on `AnchoredPanel`. It follows the RailRow pattern. The label is the anchor and takes the pointer, and the chip takes the focus. A chip with a card has no native tip. A click or a tap opens the dock's machine card, which shows the same rows. So a phone reads them in the dock, and the tap opens no second popover.
 - Fence: `components/AgentMapNodes.test.ts`, the block `MCAP-2 (task 4398)`. `lib/agentTree.test.ts` covers `sessionsOfChip`.
 
@@ -1651,6 +1651,73 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 3. An agent installs the reporter on each machine. It proves one row for each machine, and it proves "offline" after 3 minutes with the timer stopped.
 4. The machines of Ishaan come after his OK.
 
+**MCAP-6: a machine that went down (task 7131, owner request of 2026-12-29).**
+
+**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 917), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). The notice of MCAP-6c is BUILT AND DARK behind it too (task 7143, migration 918). The answer of Mira is BUILT too.**
+
+**Why.** On 2026-12-28 metorite-home stopped with 13 agents on it, and the map did not say so. The owner asked to see such a machine, apart from a machine that nobody needs now.
+
+**The rule: work decides, not the connection.** One server function gives the state: `projects/machine_state.machine_states`. The map, the machines read and the MCP tools read it. No client works out a state.
+
+| State | When |
+|---|---|
+| `active` | An agent or a report of the machine gave a sign of life in the limit of its source |
+| `down` | The machine is silent, and it held live work when it went silent |
+| `resting` | The machine is silent, and it held no live work |
+| `not_in_use` | A person set the machine aside, or it is silent with no run for 14 days |
+
+**The two sources of silence.**
+
+- `report`: health reports came until the silence. The machine is silent after 10 minutes on a server and 30 minutes on a computer. One agent with live work makes it `down`.
+- `runs`: no report covers the silence. The machine is silent when no agent on it acted for 30 minutes. Two agents with live work make it `down`. A screen says "seems down", because no report confirms it.
+
+The `offline` label of SW-77b stays at 3 minutes.
+
+**The close of a run is no sign of life.** An orchestrator on another machine releases the runs of a dead machine. That act must not revive the machine, so the last event before the close counts.
+
+**Live work** is an open run with an event of its agent in the 2 hours before the silence. A run that waits on a person does not count. An agent whose lane is in a Claude limit of the last report does not count (§3.12.20). `quota_state` does not decide, because a reporter sends `limited` for one lane.
+
+**Four rules changed on real data.** The builder read 225 open runs on 2026-12-29 and wrote the reasons on task 7131.
+
+1. The choice "Not in use" is a row of its own small table, `agent_machine_marks`. A machine that sends no report has no row in the machine record. The table holds no health value, so rule 1 of this section holds.
+2. Silence reads the clock of the agent (`last_agent_activity_at`). A CI event or an answer of a person moves the other clock while the machine is off.
+3. Two agents must stop, not two runs. One orchestrator can hold ten runs. "13 agents stopped" counts the same agents.
+4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet. A close clears the wait of a run, so a closed run reads the wait of its last own event (MCAP-6c). In the same way, a closed run with a question that nobody answered before the close is no proof, also when a note came after the question.
+
+**Known limits.**
+
+- With no health report, a Claude limit that stops each agent of a machine looks like an outage. The word "seems" says so. MCAP-5 removes the doubt.
+- A note from another machine on a run that stays open counts as a sign of life. No row says which machine sent the note.
+- Two sessions of one member with one label on one machine count as one agent. The lane rules ask for one label for each session.
+- A report of a job (`report_job`) moves the clock of the job only. An agent that sends no thought for 30 minutes looks silent, unless it declared a wait.
+
+**A shared server.** Members share a server when their own runs give it the kind `server` and the same name. A sign of life of one keeps it alive for all, and two agents of two members prove an outage. A computer has one person, because two people may both name a laptop "Mac".
+
+**Visibility (D12).** A map shows a machine as down only with a stopped run that the viewer sees in the scope of that map. It counts those agents only. So a project map shows no outage of a machine that did not work on it. The time of the outage is then the newest event of the stopped runs that the viewer sees. `GET /agent-machines` keeps the rule of SW-77b. A reader without `data:org:read` gets the times of their own signs only. They can still see that a shared server is `active`.
+
+**The wire.** With the flag on, the plain map, the summary and the tree get `machines`, and `GET /agent-machines` gets `states`. Each row holds `person`, `host`, `host_kind`, `state`, `source`, `down_since`, `silent_since`, `agents`, `last_run_at` and `marked`. On the map, `last_run_at` is null, and a machine that is not down sends no times. When the read of the states fails, the rest of the answer stays. `GET /agent-machines` then sends `states: null`, so the chat can say that the read failed. The map and the MCP tools leave the key out. With the flag off, no answer changes.
+
+**The write.** `POST /agent-machines/in-use` takes `{host, in_use, person?}`. A person changes their own machine, and a holder of `admin:settings:manage` changes each one. An agent gets 403. A machine that works now gives 409 `machine_active`. A mark has no effect after a newer sign of life, so the machine comes back alone. The write starts, stops and moves nothing.
+
+**The notice (MCAP-6c).** The run sweep looks every five minutes, and it needs `agent_run_sweep_enabled`. The person whose agents stopped gets one bell: "metorite-home is down since 28 Dec 05:49 UTC. 13 agents stopped." It says "seems down" for the source `runs`. A second bell says that the machine is back. No mail and no push go out. While the bell is unread, My Day shows it under "Needs you". So it can also be one line of the morning brief in the chat, and on WhatsApp for a member who uses Reach.
+- `agent_machine_outages` holds the last outage of each machine, so a repeat of the sweep sends nothing. `machine_outages.tell` is its one writer. No screen reads it.
+- When somebody released the work, the machine is `resting` and the outage stays open. So the person still hears when it is back. A machine that a person set aside, or that nobody used for 14 days, ends its outage with no bell.
+- The same silence is the same outage. A machine that a person sets aside and takes back gives no second bell. A person who left the organization gets no outage and no row.
+- On a shared server each member hears of their own agents only. A bell points at a task of a stopped agent. A person who can open none of these tasks gets no bell.
+- At the flip of the flag, each machine that is down at that time gives one bell.
+
+**The answer of Mira (MCAP-6c).** `agent_registry_machines` gives the `states` of `GET /agent-machines` in a frame of its own, the machines that are down first. So Mira answers "which machines are down?" for the machines that the member may see. She never works out a state. With the flag off, the route sends no `states`, and the answer is as before. `agent_registry_set_machine_in_use` sets a machine aside, or takes it back, for the member. It always shows one card first, and the route decides.
+
+**The screen (MCAP-6b).** `lib/machineStates.ts` holds the words and the order, and its one rule about time is the 2-hour window of the server. Each part draws nothing while the answer has no `machines` or `states` key.
+- **The interaction.** A member opens the Agents map. One line above it says "metorite-home is down since 11:30. 13 agents stopped." The member presses "See", and the card of that machine opens. With more than one machine down, "See" opens the Machines panel, but only when the panel holds each of them. A member reads only their own machines there.
+- **The map.** The node of the machine keeps its place, also under Active, and its border and its words take the error tone. The cards of the agents that stopped with it draw muted. In the list, on the phone and in the details they say "Stopped", and each count holds them as stopped (MCAP-6d). An agent that went quiet more than 2 hours before the outage, that asks a person, that failed or that a Claude limit paused did not stop with it. A wait on CI still counts as work. With "Group by machine" off, the line and the muted cards stay.
+- **The card.** It offers two acts. "Stopped agents" lists them, and each one opens its task. The card moves nothing until FORGE-20. There the member releases the task, or uses "Start again" of FORGE-4c. "Mark as not in use" shows only to the person of the machine and to a holder of `admin:settings:manage`. The machine then leaves the Active map, and All draws its agents muted. The phone and the counts of the strip leave them out. A question to a person stays.
+- **The panel.** A machine that is down comes first. A machine that rests reads "Offline for 3 days. No work." in muted words. The closed group "Not in use" is the last part, and the count on the button leaves it out. The count holds a machine with no work, and the strip does not. So the tip of the button says how many have no work. "Use again" shows only for a machine that a person set aside, because the others come back by themselves. A row with no button says "Comes back when it works again." After a failed read of the states (`states: null`) the panel reads again each minute.
+- **Known limit.** FORGE-4c starts an agent again only when a saved answer waits on its run. The start for each other run is FORGE-20, so there the way out is Release.
+- **Not on the old map.** `AgentMapView`, which draws while the lenses are off, shows no state.
+
+**Fences.** `tests/unit/test_machine_state.py` holds the pure rule. `tests/unit/test_machine_outages_r8.py` holds the two notices. `tests/unit/test_machine_state_r8.py` holds the replay of 2026-12-28, the visibility, the write and the flag, on a real database.
+
 **Demo (task 4493, D211).** The owner opens the Agents map on production, hovers the VJ PC chip, opens Machines, and sees which machine has room.
 
 **Non-goals.**
@@ -1671,6 +1738,9 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 | MCAP-5 | 4492 | LOW | OWNER-GATE | M4 | 4493 | MCAP-1 | One row for each machine on production, and "offline" after 3 minutes | The evidence in a task comment |
 | MCAP-5a | 5122 | STANDARD UI | AGENT-SAFE, dark | M4 | 4493 | MCAP-1 | The dialog mints a `box:runner` token alone. It shows one copy command for each OS. The app serves five files at `/machine-health/<name>` | `box.test.ts`, `BoxConnect.test.tsx`, `machineHealthFiles.test.ts`, `proxy.test.ts`. |
 | MCAP-5b | 5123 | LOW | OWNER-GATE | M4 | 4493 | MCAP-5a | The owner runs the copy command on each machine. One machine row shows on the Agents map within 2 minutes | The evidence in a task comment. |
+| MCAP-6a | 7136 | HIGH | AGENT-SAFE, BUILT dark 2026-12-29 | M4 | 7131 | SW-77b, LIMIT-1b | The replay of 2026-12-28 gives `down` in 30 minutes with no report. Old computers read `not_in_use`. The map of another project shows nothing | `test_machine_state.py`, `test_machine_state_r8.py` |
+| MCAP-6b | 7142 | STANDARD UI | AGENT-SAFE, dark, D145 preview | M4 | 7131 | MCAP-6a | The map, the line above it and the Machines panel show each state in plain words | vitest, visual review |
+| MCAP-6c | 7143 | STANDARD | AGENT-SAFE, dark | M4 | 7131 | MCAP-6b | One notice for each outage and one when the machine is back. Mira names the machines that are down | R8, chat parity |
 | Demo | 4493 | LOW | AGENT-SAFE | M4 | 4493 | MCAP-2, MCAP-3, MCAP-4, MCAP-5 | The demo above | The owner |
 
 MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` and `room_limit` to the gateway read and to the edge schema. MCAP-3 and MCAP-2 never run in two lanes at once, because they share `AgentLenses.tsx`, `AgentDetails.tsx`, `AgentSessionCard.tsx` and `agentTree.ts`. MCAP-3 goes first. MCAP-4 lands after MCAP-1, because it reads the capacity fields of MCAP-1 and adds two keys to the same read.
@@ -1683,6 +1753,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 **Verify commands.**
 
+- **MCAP-6a.** Start the database, then run `uv run pytest tests/unit/test_machine_state.py tests/unit/test_machine_state_r8.py -q -rs`.
 - **MCAP-1.** Run `bash scripts/dev_db.sh` first, because the R8 tests skip without a database. Then run `uv run pytest tests/unit/test_agent_box_health_r8.py tests/unit/test_machine_health_report.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_tenant_coverage.py tests/unit/test_agent_box_token_store.py tests/unit/test_mcp_edge_readonly.py -q`. Then run `ruff check`, `ruff format --check` and `mypy` on the touched modules, and `uv run python scripts/affected_tests.py --run`.
 - **MCAP-4.** `uv run pytest tests/unit/test_capacity_advice.py tests/unit/test_agent_box_health_r8.py tests/unit/test_agent_registry_machines_tool.py tests/unit/test_chat_parity.py -q`.
 - **MCAP-2 and MCAP-3.** `cd workbench/control_plane && npx tsc --noEmit`. Then run the named vitest files and `npx vitest run src/app/projects`. Then do the visual review.

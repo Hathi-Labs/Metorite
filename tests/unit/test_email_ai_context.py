@@ -73,6 +73,7 @@ from gateway.routes.email.core import _date_range_clause, _tenant_session
 from sqlalchemy import text
 
 from tests.unit import _email_pair_rows as pair_rows
+from tests.unit._attachment_provider import put_session
 from tests.unit._cold_gate import cold_gate
 from tests.unit._email_fakes import bind_db
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -879,10 +880,10 @@ async def test_the_draft_reply_copy_stores_the_mailbox_as_from(monkeypatch) -> N
         ("_load_assistant_about", AsyncMock(return_value=("", drafting_mod._NO_FORMS))),
         ("_agent_draft_reply", AsyncMock(return_value="Hello Ravi")),
         ("_store_ai_draft", AsyncMock()),
-        ("provider_session", _session),
         ("_upsert_local_draft", upsert),
     ):
         monkeypatch.setattr(drafting_mod, name, value)
+    put_session(monkeypatch, _session)
     out = await drafting_mod.draft_reply_smart(
         drafting_mod.DraftReplyRequest(account_id="acc-b", message_id="m1",
                                        create_draft=True),
@@ -1390,11 +1391,11 @@ async def test_a_saved_draft_copy_stores_the_mailbox_as_from(monkeypatch) -> Non
         ("_assert_account_owner", AsyncMock()),
         ("_account_forms", AsyncMock(return_value=drafting_mod._NO_FORMS)),
         ("resolve_self", AsyncMock(return_value=SelfIdentity(address=BOX))),
-        ("provider_session", _session),
         ("_upsert_local_draft", upsert),
         ("_fetch_message_dict", AsyncMock(return_value={})),
     ):
         monkeypatch.setattr(drafting_mod, name, value, raising=False)
+    put_session(monkeypatch, _session)
     out = await drafting_mod.save_draft(
         drafting_mod.SaveDraftRequest(account_id="acc-b", message_id="m1",
                                       body="Thanks"),

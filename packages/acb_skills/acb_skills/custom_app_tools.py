@@ -54,6 +54,7 @@ from acb_skills.studio_tools import (
     _gateway_url,
     _head,
     _headers,
+    _mark_other_member,
     _member_text,
     _must_ask,
     _refusal,
@@ -62,6 +63,7 @@ from acb_skills.studio_tools import (
     _result,
     _send,
     _sentence,
+    _shared_ask_on,
     _shown,
     _tag,
     _title_name,
@@ -295,8 +297,34 @@ async def _read_text(method: str, path: str) -> tuple[int, str, Any]:
 
 
 async def _app_read(slug: str) -> _Reply:
-    """``GET /apps/{slug}`` as the member, for a card."""
-    return await _send("GET", f"/apps/{slug}", None, miss=_UNREAD)
+    """``GET /apps/{slug}`` as the member. A good answer marks the run when the
+    owner is another member (SHARE-1c-5). The role is not the owner: a grant can give "own" too."""
+    reply = await _send("GET", f"/apps/{slug}", None, miss=_UNREAD)
+    if reply.ok:
+        _mark_other_member(reply.data.get("owner_email") if isinstance(reply.data, dict) else None)
+    return reply
+
+
+#: The keys of an answer that hold text of the app.
+_TEXT_KEYS = frozenset({"app", "build", "detail", "file", "problems", "rows", "value"})
+
+
+async def _marked(slug: str, out: dict[str, Any]) -> dict[str, Any]:
+    """*out*, after the mark (SHARE-1c-5). Only the read of the app names its owner. So an
+    answer that holds text of the app needs that read. It runs only with the switch on and with
+    no mark yet. A failed read sets the mark, because the owner is not known."""
+    from acb_skills.shared_app_text import holds_shared_app_text
+
+    if _TEXT_KEYS.isdisjoint(out) or not _shared_ask_on() or holds_shared_app_text():
+        return out
+    try:
+        reply = await _app_read(slug)
+    except _Refused:
+        _mark_other_member(None)
+        return out
+    if not reply.ok:
+        _mark_other_member(None)
+    return out
 
 
 def _app_snapshot(data: Any) -> tuple[Any, ...]:
@@ -336,7 +364,8 @@ def _not_done(act: str, decision: str, context: str, **extra: Any) -> dict[str, 
 
 
 async def _shows_card(always: bool) -> bool:
-    """True when the act shows its card: always, or where ``_must_ask`` says so."""
+    """True when the act shows its card: always, or where ``_must_ask`` says so. That is a
+    chat that read outside mail, and SHARE-1c-5 (dark) adds a run that holds text of another member."""
     return True if always else await _must_ask()
 
 
@@ -417,10 +446,10 @@ async def custom_app_read(
         if what == "":
             return await _read_one(found)
         if what == "file":
-            return await _read_file(found, path)
+            return await _marked(found, await _read_file(found, path))
         if what == "data":
-            return await _read_data(found, table, key, scope, offset, limit)
-        return await _read_part(found, what, offset, limit)
+            return await _marked(found, await _read_data(found, table, key, scope, offset, limit))
+        return await _marked(found, await _read_part(found, what, offset, limit))
     except _Refused as exc:
         return _refusal(str(exc))
 
@@ -444,6 +473,8 @@ async def _read_list(what: str, offset: Any, limit: Any) -> dict[str, Any]:
     else:
         rows = [_summary_row(r) for r in reply.data if isinstance(r, dict)]
     page = paged(rows, offset, limit, default=MAX_APP_ROWS, maximum=MAX_APP_ROWS, noun="apps")
+    for row in page.items:  # a row of the pins names no owner, so it marks
+        _mark_other_member(row.get("owner"))
     shown = _wfa_frame("CUSTOM APPS", page.items, _LIST_NOTE)
     return _result(True, [], [], apps=shown["block"], total=page.total, shown=len(page.items),
                    page=page.line, note=shown["note"])
@@ -645,7 +676,7 @@ async def custom_app_save(
         return hidden
     try:
         _headers()  # no member, no card: refuse before any card shows
-        return await _save_on(what, found, title_text, about, mark)
+        return await _marked(found, await _save_on(what, found, title_text, about, mark))
     except _Refused as exc:
         return _refusal(str(exc))
 
@@ -764,12 +795,12 @@ async def custom_app_files(
     try:
         _headers()
         if what == "write":
-            return await _file_write(found, str(rel), text)
+            return await _marked(found, await _file_write(found, str(rel), text))
         if what == "delete":
             return await _file_delete(found, str(rel))
         if what == "restore":
             return await _restore(found, sha)
-        return await _build_or_sync(what, found)
+        return await _marked(found, await _build_or_sync(what, found))
     except _Refused as exc:
         return _refusal(str(exc))
 
@@ -1197,7 +1228,7 @@ async def custom_app_data(
         return hidden
     try:
         _headers()
-        return await _data_after_card(what, found, name, cell, where, value)
+        return await _marked(found, await _data_after_card(what, found, name, cell, where, value))
     except _Refused as exc:
         return _refusal(str(exc))
 

@@ -398,7 +398,10 @@ _READERS = {
     "PROJECTS_PLAN_VIEW_ORGS": ("gateway.routes.projects.flags", "plan_view_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "REACH_CARD_PUSH_ORGS": ("gateway.reach.flags", "card_push_allowed"),
     "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
+    "REACH_PAUSE_ORGS": ("gateway.reach.flags", "pause_allowed"),
+    "REACH_SETTINGS_ORGS": ("gateway.reach.flags", "settings_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),
@@ -423,6 +426,7 @@ _READERS = {
     "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
+    "STUDIO_LARGE_PUSH_ORGS": ("acb_auth.agent_oauth", "studio_large_push_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_LOGO_ORGS": ("gateway.routes.studio.flags", "logo_allowed"),
     "STUDIO_MCP_PUBLISH_ORGS": ("gateway.routes.studio.flags", "mcp_publish_allowed"),
@@ -435,6 +439,7 @@ _READERS = {
     "STUDIO_SEARCH_DEFAULT_ORGS": ("gateway.routes.studio.flags", "search_default_allowed"),
     "STUDIO_SEARCH_MEANING_ORGS": ("gateway.routes.studio.flags", "search_meaning_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
+    "STUDIO_SHARED_TEXT_ASK_ORGS": ("acb_common.studio_flags", "shared_text_ask_on"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "SUBAGENT_DATA_TOOLS_ORGS": ("gateway.datasets.store", "subagent_data_tools_allowed"),
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
@@ -465,6 +470,9 @@ _READERS = {
         "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
     "WHATSAPP_REAUTH_ORGS": ("gateway.routes.whatsapp.reauth", "reauth_enabled"),
+    "WHATSAPP_TEAM_INVITE_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "team_invite_on"),
+    "WHATSAPP_TEAM_NUMBER_ORGS": ("gateway.team_channels.flags", "team_number_allowed"),
     "WORKFLOW_HTTP_ALLOWLIST_ORGS": ("gateway.routes.workflows.core", "http_allowlist_on"),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
@@ -481,6 +489,7 @@ _NEEDS = {
     ),
     # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
     "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
+    "STUDIO_LARGE_PUSH_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
     "STUDIO_DATA_MIGRATE_ORGS": ("STUDIO_DATA_HANDOVER_ORGS", "STUDIO_MCP_PUBLISH_ORGS",
                                  "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
@@ -501,6 +510,7 @@ _NEEDS = {
     "TEAM_CHATS_FILES_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_REPLY_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
+    "WHATSAPP_TEAM_NUMBER_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
 
 
@@ -646,6 +656,23 @@ def test_foreman_map_orgs_reload_and_the_reader_follows(env, monkeypatch) -> Non
     assert "FOREMAN_MAP_ORGS" in fr.reload_flags().applied
     assert foreman_map_allowed(org)
     assert not foreman_map_allowed(other)
+
+
+def test_forge_log_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """SRV-5a (task 7391): a reload opens the work log of one org, and the
+    reader of both units follows."""
+    from acb_auth.agent_oauth import forge_log_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FORGE_LOG_ORGS")
+    monkeypatch.setenv("FORGE_LOG_ORGS", "")
+    get_settings.cache_clear()
+    assert not forge_log_allowed(org)
+    env(**{**_START, "FORGE_LOG_ORGS": org})
+    assert "FORGE_LOG_ORGS" in fr.reload_flags().applied
+    assert forge_log_allowed(org)
+    assert not forge_log_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

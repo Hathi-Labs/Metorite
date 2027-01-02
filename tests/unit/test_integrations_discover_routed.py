@@ -165,3 +165,82 @@ async def test_an_empty_query_never_calls_the_model(monkeypatch):
         await integrations.discover_api(integrations.DiscoverRequest(query="  "), user=USER)
     assert caught.value.status_code == 400
     assert calls == []
+
+
+# ── Task 7128: discovery offers no key that the save refuses ────────────────
+
+_ODOO = {
+    **_SALESFORCE, "service_id": "odoo", "label": "Odoo", "domain": "odoo.com",
+    "env_vars": [
+        {"key": "ODOO_URL", "label": "Odoo address", "sensitive": False},
+        {"key": "ODOO_API_KEY", "label": "API key", "sensitive": True},
+        {"key": "odoo_host", "label": "", "sensitive": False},
+        {"key": "ODOO\nKEY", "label": "Broken", "sensitive": True},
+    ],
+}
+
+
+async def test_each_returned_key_passes_the_rule_of_the_save(monkeypatch):
+    _calls, out = await _discover(monkeypatch, json.dumps([_ODOO, _SALESFORCE]))
+    odoo, salesforce = out["results"]
+    assert [v["key"] for v in odoo["env_vars"]] == ["ODOO_API_KEY"]
+    assert odoo["not_saved"] == ["Odoo address", "odoo_host", "Broken"]
+    assert "not_saved" not in salesforce
+    integrations._refuse_unsafe_env_writes(
+        [(v["key"], "") for r in out["results"] for v in r["env_vars"]],
+    )
+
+
+async def test_a_definition_from_discovery_saves_as_it_is(monkeypatch):
+    writes: list[dict[str, Any]] = []
+
+    async def fake_sql(sql: str, **params: Any) -> list[dict[str, Any]]:
+        if "INSERT" in sql:
+            writes.append(params)
+        return []
+
+    monkeypatch.setattr(integrations, "_custom_api_sql", fake_sql)
+    _calls, out = await _discover(monkeypatch, json.dumps([_ODOO]))
+    saved = await integrations.create_custom_api(
+        integrations.CustomApiDef(**out["results"][0]), user=USER,
+    )
+    assert saved == {"ok": True, "service_id": "odoo"}
+    assert [v["key"] for v in json.loads(writes[0]["env_vars"])] == ["ODOO_API_KEY"]
+
+
+@pytest.mark.parametrize("key", ["ODOO_URL", "OPENAI_API_KEY", "GOOGLE_SHEETS_SA_JSON_PATH"])
+async def test_a_service_with_no_key_that_can_save_is_told_so(monkeypatch, key):
+    only = {**_ODOO, "env_vars": [{"key": key, "label": "Value", "sensitive": True}]}
+    with pytest.raises(HTTPException) as caught:
+        await _discover(monkeypatch, json.dumps([only]))
+    assert caught.value.status_code == 422
+    assert caught.value.detail == integrations.DISCOVER_NONE_CAN_SAVE
+    # The cause differs, so the text names none.
+    assert "address" not in caught.value.detail
+    # It does not read as a public API, and the answer names what it left out.
+    _calls, out = await _discover(monkeypatch, json.dumps([only, _SALESFORCE]))
+    assert [r["service_id"] for r in out["results"]] == ["salesforce"]
+    assert out["left_out"] == ["Odoo"]
+
+
+async def test_the_prompt_asks_for_the_address_and_shows_only_keys_that_save(monkeypatch):
+    """The window can name an address only when the model lists it."""
+    calls, _out = await _discover(monkeypatch, json.dumps([_SALESFORCE]))
+    prompt = calls[0]["messages"][0]["content"]
+    assert "also the address of the customer's own server" in prompt
+    [line] = [x for x in prompt.splitlines() if x.startswith("- env var keys:")]
+    examples = line.split("e.g. ")[1].split(", ")
+    assert len(examples) == 2
+    assert all(integrations._can_save_key(k) for k in examples), examples
+
+
+async def test_a_not_saved_list_of_the_model_never_passes(monkeypatch):
+    _calls, out = await _discover(
+        monkeypatch, json.dumps([{**_SALESFORCE, "not_saved": ["words of the model"]}]))
+    assert "not_saved" not in out["results"][0]
+
+
+async def test_the_answer_says_that_the_chat_does_not_use_a_saved_api(monkeypatch):
+    _calls, out = await _discover(monkeypatch, json.dumps([_SALESFORCE]))
+    assert out["chat_use"] == integrations.CUSTOM_ROW_CHAT_USE
+    assert out["chat_use"]["usable"] is False

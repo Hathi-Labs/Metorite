@@ -2,17 +2,20 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-1g
+Rung: 2 (demo task 2893)
+
+Gate: AGENT-SAFE. Each part names its own gate. Verified against code on 2026-12-31 at `d6729a0d4c`
 
 ## What
 
-**The chat twin of "Who can edit" (task 6698).** A tool reads the role map, and a second one saves it on a class C card. The card names each person and team that it adds or removes.
+🔨 **BUILT, dark (2027-01-01).** Both parts are built. The `TOOL_PACKS` line and the flip of `STUDIO_APP_ROLES_ORGS` are left, and they are OWNER-GATE.
 
-- `PUT /install/roles` replaces the whole map. SHARE-1g-1 built the guard: send the `map_hash` of the read as `based_on`, and a stale one is 409 `roles_changed`.
-- Only the owner with `studio:publish` reads or saves it. The audit row holds counts only.
-- The parity row of the route leaves the gap list of `chat_parity.py`. A new tool fits the limit of `test_studio_split_matrix.py`.
+**The chat twin of the tab "What they can do" (task 6698).** The audit of 2026-12-31 split this row in two. Build from the parts.
 
-Verify: `uv run pytest tests/unit/test_chat_parity.py tests/unit/test_studio_split_matrix.py tests/unit/test_studio_package_install_r8.py -q` on a database.
+- [SHARE-1c-3a](SHARE-1c-3a.md): the check of a role change. It is the server half.
+- [SHARE-1c-3b](SHARE-1c-3b.md): the acts of the chat tool, and the card.
+
+**Out of both parts:** a share, a team install, the transfer of an app, a new role in an app, and a history of the roles.
 
 ## Done when
 

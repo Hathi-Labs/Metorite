@@ -130,6 +130,13 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "FORGE-4a. The Foreman of a machine reports and takes its start orders."
         " Only a box token with box:runner reaches it. It is not a Projects route."
     ),
+    # SRV-5a (metorite_forge.md §23.5): the work log of a machine. It has no MCP
+    # tool, and the edge door `foreman_log_door` sends it.
+    ("POST", "/foreman/log"): (
+        "SRV-5a. The Foreman of a machine sends what its agents said and their"
+        " steps. Only a box token with box:runner reaches it. It gives no log"
+        " back, and it is not a Projects route."
+    ),
     # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen. It
     # has no MCP tool, and the edge door `foreman_map_door` sends it.
     ("GET", "/foreman/map"): (
@@ -436,6 +443,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/agent-box-health"),
         # FORGE-4a: the call of the Foreman, for the same token. No tool.
         ("POST", "/foreman/sync"),
+        # SRV-5a: the work log of a machine, for the same token. No tool.
+        ("POST", "/foreman/log"),
         # STU-ONE-5: `studio_push` and `studio_check` (ai_studio.md §6.5).
         ("PUT", "/studio/packages/{package_id}/tree"),
         ("POST", "/studio/packages/tree"),
@@ -517,6 +526,8 @@ NEVER_ON_THE_EDGE = (
     ("GET", "/studio/packages/{package_id}/audience"),
     # SHARE-3a-3a: the check finds people by name, and it goes before a share.
     ("POST", "/studio/packages/{package_id}/share/check"),
+    # SHARE-1c-3a: the same for a change of the roles.
+    ("POST", "/studio/packages/{package_id}/install/roles/check"),
 )
 
 
@@ -735,6 +746,21 @@ def _tools() -> list:
             and t.name not in SESSION_TOOLS]
 
 
+def _shapes() -> list:
+    """:func:`_tools`, and the second shape of each tool that has one
+    (STU-CAP-2 slice B1): the schemas and the text that an organization of
+    ``studio_large_push_allowed`` gets. Rules 3 and 4 read both shapes."""
+    from dataclasses import replace
+
+    found = _tools()
+    large = [t for t in found if t.large_input is not None]
+    assert {t.name for t in large} == {"studio_check", "studio_pull", "studio_push"}
+    return [*found, *(replace(
+        t, input_schema=t.large_input, output_schema=t.large_output,
+        description=t.large_description, edge_inputs=t.edge_inputs | t.large_edge_inputs,
+        large_input=None) for t in large)]
+
+
 def test_only_the_two_door_tools_leave_rules_3_and_4():
     """MCP-P1a. A tool leaves rules 3 and 4 only by its name in
     :data:`DOOR_ROUTED_TOOLS`, and each such tool has an app scope and no
@@ -870,7 +896,7 @@ def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
     from acb_auth.agent_oauth import RESOURCE_SCOPES
 
     wrong: list[str] = []
-    for tool in _tools():
+    for tool in _shapes():
         box_scope = BOX_TOOLS.get(tool.name)
         if not hasattr(tool, "required_scope"):
             wrong.append(f"{tool.name}: no required_scope")
@@ -1015,6 +1041,12 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("studio_check", "package_id"),
     ("studio_check", "files"),
     ("studio_check", "replace"),
+    # STU-CAP-2 slice B1 (ai_studio.md §6.9). The size and the SHA-256 of a zip
+    # that the shell sends to the upload door. No route takes them.
+    ("studio_push", "zip"),
+    ("studio_check", "zip"),
+    # STU-CAP-2 slice B2. The edge gives a download link in place of the files.
+    ("studio_pull", "as_zip"),
     # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
     ("studio_publish", "tree_sha"),
     ("studio_publish", "notes"),
@@ -1230,7 +1262,7 @@ def test_sw108b_dispatch_task_is_the_one_write_of_the_dispatches_route():
 def test_rule_4_each_input_maps_to_a_parameter_of_its_route():
     params = _route_parameters()
     wrong: list[str] = []
-    for tool in _tools():
+    for tool in _shapes():
         inputs = set(tool.input_schema.get("properties", {}))
         edge = set(tool.edge_inputs)
         if set(tool.params) & edge:
@@ -1293,7 +1325,7 @@ def test_rule_4_reads_the_body_fields_of_a_write():
 
 def test_rule_4_the_edge_inputs_are_exactly_the_named_exceptions():
     """An edge input is a hole in rule 4, so the spec names each one."""
-    declared = {(tool.name, name) for tool in _tools() for name in tool.edge_inputs}
+    declared = {(tool.name, name) for tool in _shapes() for name in tool.edge_inputs}
     assert declared == NAMED_EDGE_INPUTS, (
         "The edge inputs of the tool records differ from the named exceptions of"
         f" spec §9.5 rule 4. Extra: {sorted(declared - NAMED_EDGE_INPUTS)}."
@@ -1426,3 +1458,20 @@ def test_mark_number_maps_a_403_by_its_detail(monkeypatch, detail, expected):
         assert str(exc.value) == edge_tools.TEXT_MARK_NOT_YOURS
     else:
         assert str(exc.value) != edge_tools.TEXT_MARK_NOT_YOURS
+
+
+def test_each_tool_that_names_an_epic_says_that_a_member_reads_milestone() -> None:
+    """WS-39 EM-5. The names of the wire stay. Mutation: drop
+    ``EPIC_IS_MILESTONE`` from one description, and that tool is named here."""
+    import json
+    import re
+
+    from agent_edge import tools as edge_tools
+
+    named = {
+        t.name: t.description for t in edge_tools.TOOLS.values()
+        if re.search(r"\bepics?\b", t.description + json.dumps(t.input_schema, default=str), re.I)
+    }
+    assert {"get_task", "get_plan", "create_task", "update_task"} <= set(named)
+    missing = sorted(n for n, text in named.items() if edge_tools.EPIC_IS_MILESTONE not in text)
+    assert not missing, f"these tools name an epic and not the word of the member: {missing}"

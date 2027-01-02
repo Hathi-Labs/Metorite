@@ -484,6 +484,12 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "the address argument of an admin tool, not the run identity",
     ("whatsapp_group_tools.py", "_person_name", "address.split('@')"):
         "a reader of a WhatsApp group, for the name on the card (task 6470)",
+    ("studio_writer_tools.py", "_exact", "'@' in low"):
+        "a name or an address that the admin typed, not the run identity (task 5031)",
+    ("studio_writer_tools.py", "_person", "'@' not in subject"):
+        "a row of the directory, not the run identity (task 5031)",
+    ("studio_writer_tools.py", "_person", "'@' not in name"):
+        "the display name of a directory row, not the run identity (task 5031)",
 }
 
 #: The string methods that test or split on an ``@``.

@@ -22,6 +22,8 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
 import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, rulesFirst, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
@@ -184,6 +186,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   project_authorities: { kind: "read", verb: V.read, object: "the authority pages of a project" },
   list_project_updates: { kind: "read", verb: V.read, object: "the updates of a project" },
   project_history: { kind: "read", verb: V.read, object: "the history of a project" },
+  find_deleted_work: { kind: "read", verb: V.read, object: "deleted projects and tasks" },
   list_cycles: { kind: "read", verb: V.read, object: "the cycles of a project" },
   cycle_detail: { kind: "read", verb: V.read, object: "a cycle" },
   // WS-39 TPL-1a: the templates of the organization.
@@ -258,6 +261,11 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   home_prefs: { kind: "edit", verb: V.save, object: "a Home setting" },
   home_layout: { kind: "edit", verb: V.set, object: "the default sidebar" },
   home_test_push: { kind: "run", verb: V.check, object: "your notifications" },
+  reach_get_preferences: { kind: "read", verb: V.read, object: "your notification settings" },
+  whatsapp_team: { kind: "read", verb: V.read, object: "who linked WhatsApp" },
+  invite_to_whatsapp: { kind: "edit", verb: V.save, object: "the WhatsApp invites" },
+  reach_set_preferences: { kind: "edit", verb: V.save, object: "your notification settings" },
+  pause_nudges: { kind: "edit", verb: V.set, object: "the pause of your nudges" },
   // ── AI Studio (the `studio` pack) ─────────────────────────────────────────
   // STB-6a and STU-E4b: a noun-first name. The derived words would read "Used studio workflow read".
   studio_workflow_read: { kind: "read", verb: V.read, object: "a workflow" },
@@ -358,6 +366,18 @@ function fromVerbFirstName(bare: string): { kind: StepKind; verb: Verb; object: 
     ? noun
     : withArticle(noun);
   return { ...known, object };
+}
+
+/**
+ * Is this a read that Metorite knows by its name? A tool that the table does not hold, and that does
+ * not start with a read verb, is not: `sqlite_write_query` only reads like a search. A name with "and"
+ * or "or" can also write (`find_and_replace`).
+ */
+export function isKnownRead(bare: string): boolean {
+  if (/_(and|or)_/.test(bare)) return false;
+  if (/^(read_file|view_file|get_file|open_file|list_dir|list_directory|list_files|fetch_page|fetch_url|web_fetch)$/.test(bare)) return true;
+  const kind = (NAMED[bare] ?? fromVerbFirstName(bare))?.kind;
+  return kind === "read" || kind === "search";
 }
 
 /** The header of a group in which every step is a profile write (WS-63 PZ-11). */
@@ -799,7 +819,7 @@ export function describeToolStep(
     return {
       kind: named.kind,
       status,
-      label: phrase(named.verb, status, named.object),
+      label: phrase(named.verb, status, memberText(named.object, milestoneFlagOn())),
       ...(q ? { target: oneLine(q) } : {}),
       ...(terminal ? { terminal } : {}),
     };

@@ -51,7 +51,7 @@ from acb_common.studio_folder import (
     other_paths,
     stored_path,
 )
-from acb_common.studio_limits import check_source_size
+from acb_common.studio_limits import LIMITS, MIB, check_source_size
 from acb_common.studio_manifest import NAV_ICONS
 from acb_common.studio_paths import (
     LISTING_FILE,
@@ -125,12 +125,18 @@ FORMAT = 1
 #: The asset names of §5.1.
 RELEASE_FILE = "release.json"
 SIGNATURE_FILE = "release.json.sig"
-#: The caps of §5.1a (G7).
-MAX_ZIP_BYTES = 1024 * 1024
+#: The caps of §5.1a (G7). An app at both caps of the draft store fits
+#: when the files of its manifest hold 2 MiB at most (STU-CAP-2, task 7360). The
+#: manifest cap counts compact JSON, and Studio writes the files with an indent
+#: of 2, so they are larger. The bytes are the code cap plus two times the manifest cap. The
+#: entries are the code file cap plus 600, for ``app.json``, 50 objects, 8 pages,
+#: 500 workflows and 2 skill files. ``folderUpload.ts`` holds the same numbers.
+#: Fence: ``tests/unit/test_app_release_size.py``.
+MAX_UNPACKED_BYTES = LIMITS["browser"]["source_bytes"] + 2 * MAX_MANIFEST_BYTES
+MAX_ZIP_BYTES = MAX_UNPACKED_BYTES
+MAX_ENTRIES = LIMITS["browser"]["source_files"] + 600
 MAX_RELEASE_BYTES = 16 * 1024
 MAX_SIGNATURE_BYTES = 256
-MAX_ENTRIES = 400
-MAX_UNPACKED_BYTES = 1024 * 1024
 MAX_JSON_DEPTH = 32
 #: The most digits of a whole number in a JSON file of a release.
 MAX_INT_DIGITS = 15
@@ -187,7 +193,7 @@ _SUPPORT_RE = re.compile(r"(?:https://|mailto:)[\x21-\x7e]{3,}", re.ASCII)
 #: The extra fields that give an entry a second name: the Info-ZIP Unicode
 #: Path (0x7075) and Unicode Comment (0x6375). Another tool reads that name.
 _NAME_EXTRAS = frozenset({0x7075, 0x6375})
-#: The ZIP64 extra field. A release of at most 1 MiB needs no ZIP64 record.
+#: The ZIP64 extra field. No release is large enough to need a ZIP64 record.
 _ZIP64_EXTRA = 0x0001
 
 #: The extensions and the first bytes of an archive. A release holds none (§6.2 step 4).
@@ -236,7 +242,7 @@ REASONS: Mapping[str, str] = {
     "tag_mismatch": "The slug or the version of release.json is not the slug or the version "
                     "of the tag.",
     "zip_name_mismatch": "The zip of release.json is not <slug>-<version>.zip.",
-    "zip_too_large": "The zip is larger than 1 MiB.",
+    "zip_too_large": f"The zip is larger than {MAX_ZIP_BYTES // MIB} MiB.",
     "size_mismatch": "The size of the zip is not the size in release.json.",
     "sha256_mismatch": "The SHA-256 of the zip is not the sha256 in release.json.",
     "source_invalid": "The source row breaks a rule of section 6.1. An operator must repair it.",
@@ -254,8 +260,8 @@ REASONS: Mapping[str, str] = {
     "source_one_app": "The source is a repository of one app, and it owns another slug "
                       "already.",
     "zip_invalid": "The zip cannot be read.",
-    "zip_too_many_entries": "The zip holds more than 400 entries.",
-    "zip_unpacked_too_large": "The zip unpacks to more than 1 MiB.",
+    "zip_too_many_entries": f"The zip holds more than {MAX_ENTRIES:,} entries.",
+    "zip_unpacked_too_large": f"The zip unpacks to more than {MAX_UNPACKED_BYTES // MIB} MiB.",
     "zip_path_unsafe": "A path in the zip is not safe: it is absolute, holds .. or \\, a "
                        "drive letter, a control character or a part that starts with a dot.",
     "zip_link": "The zip holds a link. A release holds files only.",
@@ -270,7 +276,7 @@ REASONS: Mapping[str, str] = {
     "zip_not_text": "A file of the zip is not UTF-8 text, or it holds a NUL character.",
     "zip_layout": "The zip has bytes outside its entries: a gap, bytes before or after, "
                   "a comment, or a compressed stream that ends before its size.",
-    "zip_zip64": "The zip holds a ZIP64 record. A release of at most 1 MiB needs none.",
+    "zip_zip64": "The zip holds a ZIP64 record. No release needs one.",
     "zip_flag_unknown": "An entry sets a flag bit that a release does not use.",
     "zip_name_ambiguous": "An entry gives its path in two ways, so another tool can read "
                           "another path.",
@@ -302,7 +308,11 @@ class ReleaseRefused(ValueError):
     :attr:`code` is a key of :data:`REASONS`, and :attr:`message` is its
     sentence. :attr:`where` is a JSON path of the format, such as
     ``$.proof.key_id``, or None. It never holds a value of the release.
-    :attr:`problems` holds the problems of the join for ``folder_invalid``."""
+    :attr:`problems` holds the problems of the join for ``folder_invalid``.
+    :attr:`entry` is the path of the refused zip entry, and :func:`read_zip`
+    sets it with ``skip_folders`` only. So a refusal of a release never holds it."""
+
+    entry: str | None = None
 
     def __init__(self, code: str, *, where: str | None = None,
                  problems: Sequence[Mapping[str, Any]] = ()) -> None:
@@ -933,6 +943,17 @@ def _check_entry_name(name: str) -> None:
             raise ReleaseRefused("zip_path_unsafe")
 
 
+def _is_folder(info: zipfile.ZipInfo) -> bool:
+    """True for an entry that is a plain folder and holds nothing: its name
+    ends in one ``/``, its mode is absent or a directory, and both sizes and
+    the CRC are zero. Any other entry with a ``/`` at its end is no folder, so
+    :func:`_check_entry_kind` refuses it."""
+    name = info.orig_filename
+    return (name.endswith("/") and not name.endswith("//")
+            and stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFDIR)
+            and (info.compress_size, info.file_size, info.CRC) == (0, 0, 0))
+
+
 def _check_entry_kind(info: zipfile.ZipInfo) -> None:
     """Refuse a directory entry, a link and a special file (§5.1 item 2).
     The type of an entry is in the high 16 bits of ``external_attr``."""
@@ -1150,7 +1171,33 @@ def _check_body(name: str, body: bytes) -> None:
         raise ReleaseRefused("zip_not_text") from exc
 
 
-def read_zip(data: bytes) -> dict[str, bytes]:
+def _checked_entry(data: bytes, info: zipfile.ZipInfo, seen: set[str], folders: set[str], *,
+                   skip_folders: bool) -> tuple[int, int, int]:
+    """The checks of :func:`read_zip` that read one entry. It adds the name to
+    *seen*, and a plain folder to *folders*. Answers the header offset, the end
+    of the entry and the offset of its data."""
+    name = info.orig_filename
+    if skip_folders and _is_folder(info):
+        folders.add(name)
+        name = name[:-1]
+    else:
+        _check_entry_kind(info)
+    _check_entry_name(name)
+    if info.flag_bits & _ENCRYPTED_BITS:
+        raise ReleaseRefused("zip_encrypted")
+    if info.flag_bits & ~_ALLOWED_FLAGS:
+        raise ReleaseRefused("zip_flag_unknown")
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ReleaseRefused("zip_method")
+    folded = name.lower()
+    if folded in seen:
+        raise ReleaseRefused("zip_duplicate_name")
+    seen.add(folded)
+    data_start, end = _check_local_header(data, info)
+    return info.header_offset, end, data_start
+
+
+def read_zip(data: bytes, *, skip_folders: bool = False) -> dict[str, bytes]:
     """The files of the zip *data*, as a map of path to bytes, read in
     memory only. Nothing touches a disk.
 
@@ -1168,7 +1215,15 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     text with no NUL, and no file is an archive.
 
     A data descriptor is allowed: a writer to a stream (``zip -``, Node
-    ``archiver``) makes one. A ZIP64 record is refused: no release needs one."""
+    ``archiver``) makes one. A ZIP64 record is refused: no release needs one.
+
+    *skip_folders* is for the zip of an outside agent (STU-CAP-2 slice B1). A
+    plain folder entry (:func:`_is_folder`) is then no refusal, and the answer
+    leaves it out. Each check of the path, the flags, the duplicate names, the
+    local header and the span still reads it, so it can hide no byte. The
+    default refuses each folder entry, because a release holds files only. With
+    *skip_folders*, a refusal of one entry also names its path in ``entry``. The
+    text of a refusal never holds it, and a release gets no ``entry``."""
     if not isinstance(data, bytes) or len(data) > MAX_ZIP_BYTES:
         raise ReleaseRefused("zip_too_large")
     if not data.startswith(b"PK\x03\x04"):
@@ -1176,21 +1231,13 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     infos, offset_cd = _central_entries(data)
     seen: set[str] = set()
     spans: list[tuple[int, int, int]] = []
+    folders: set[str] = set()
     for info in infos:
-        _check_entry_kind(info)
-        _check_entry_name(info.orig_filename)
-        if info.flag_bits & _ENCRYPTED_BITS:
-            raise ReleaseRefused("zip_encrypted")
-        if info.flag_bits & ~_ALLOWED_FLAGS:
-            raise ReleaseRefused("zip_flag_unknown")
-        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            raise ReleaseRefused("zip_method")
-        folded = info.orig_filename.lower()
-        if folded in seen:
-            raise ReleaseRefused("zip_duplicate_name")
-        seen.add(folded)
-        data_start, end = _check_local_header(data, info)
-        spans.append((info.header_offset, end, data_start))
+        try:
+            spans.append(_checked_entry(data, info, seen, folders, skip_folders=skip_folders))
+        except ReleaseRefused as exc:
+            exc.entry = info.orig_filename if skip_folders else None
+            raise
     pos = 0
     for begin, end, _start in sorted(spans):
         if begin != pos:
@@ -1201,9 +1248,15 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     out: dict[str, bytes] = {}
     total = 0
     for info, (_begin, _end, start) in zip(infos, spans, strict=True):
+        if info.orig_filename in folders:
+            continue
         body = _read_entry(data, info, start, MAX_UNPACKED_BYTES - total)
         total += len(body)
-        _check_body(info.orig_filename, body)
+        try:
+            _check_body(info.orig_filename, body)
+        except ReleaseRefused as exc:
+            exc.entry = info.orig_filename if skip_folders else None
+            raise
         out[info.orig_filename] = body
     return out
 

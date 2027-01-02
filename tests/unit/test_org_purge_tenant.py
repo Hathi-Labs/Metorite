@@ -711,12 +711,16 @@ _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  "crm_tags", "crm_record_tags",
                  # CRX 6d (task 6114): the Recycle bin.
                  "crm_deleted_records",
+                 # BRAIN-12b (task 7256): the ids of its old merges.
+                 "crm_merged_ids",
                  # CRX 9c (task 6151): the targets.
                  "crm_targets",
                  # CRX 10b (task 6195): an owner rule of a lead list.
                  "crm_lead_assign_rules",
                  # CRX 10g-1 (task 7089): a quote and one line of it.
-                 "crm_quotes", "crm_quote_lines")
+                 "crm_quotes", "crm_quote_lines",
+                 # OI-6b-3 (task 7495): the number of a quote.
+                 "crm_quote_numbers")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -744,6 +748,9 @@ def _seed_value_group(conn, org: str) -> None:
         "record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', 'a@x.test', "
         "'{}'::jsonb)"), {"o": org})
     conn.execute(text(
+        "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) VALUES "
+        "(CAST(:o AS uuid), 'leads', gen_random_uuid(), gen_random_uuid(), now())"), {"o": org})
+    conn.execute(text(
         "INSERT INTO crm_targets (organization_id, period_kind, period_start, amount, currency, "
         "created_by, updated_by) VALUES (CAST(:o AS uuid), 'quarter', DATE '2026-10-01', 900000, "
         "'INR', 'a@x.test', 'a@x.test')"), {"o": org})
@@ -757,6 +764,9 @@ def _seed_value_group(conn, org: str) -> None:
         "'a@x.test') RETURNING id) INSERT INTO crm_quote_lines (organization_id, quote_id, "
         "position, kind, text) SELECT CAST(:o AS uuid), id, 0, 'note', 'Hello' FROM q"),
         {"o": org})
+    conn.execute(text(
+        "INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
+        "(CAST(:o AS uuid), gen_random_uuid(), 1, '0001')"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -876,6 +886,8 @@ class TestTheExclusionCannotGoStale:
             "crm_import_rows", "crm_import_runs",
             # CRX 6d (task 6114): the Recycle bin.
             "crm_deleted_records",
+            # BRAIN-12b (task 7256): the ids of its old merges.
+            "crm_merged_ids",
             # CRX 9c (task 6151): the targets.
             "crm_targets",
             # CRX 10b (task 6195): the rules of a new lead's owner.
@@ -887,7 +899,7 @@ class TestTheExclusionCannotGoStale:
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
             # CRX 10g-1 (task 7089): the quotes of the deals.
-            "crm_quote_lines", "crm_quotes",
+            "crm_quote_lines", "crm_quotes", "crm_quote_numbers",
             # CRX 6e (task 6132): the tags of the records.
             "crm_record_tags", "crm_tags",
             "crm_settings", "crm_source_profiles", "crm_status_changes",

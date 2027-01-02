@@ -319,6 +319,11 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const empty = !loading && rows.length === 0 && places.length === 0;
   const stuck = empty && notReady.length > 0;
   const none = empty && !stuck;
+  /**
+   * A press that starts an agent says "Start" (task 7417). The long dialog of ONE
+   * task is for an agent that can already work there, and a press then only writes to it.
+   */
+  const starts = !waits && (quick || (readyOn && targets.length > 1));
   /** In the ready mode a press starts an agent, so no line says that the request waits. */
   const startsNow: { description?: string } =
     readyOn && !quick ? { description: targets.length > 1 && !stuck && !none && !outcomes ? BULK_STARTS : undefined } : {};
@@ -491,7 +496,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           {none || stuck || listFailed || outcomes || handoff ? null : (
             <Button
               size="sm"
-              icon={quick && !waits ? "Play" : "Send"}
+              icon={starts ? "Play" : "Send"}
               disabled={!ready || busy}
               onClick={() => void send()}
             >
@@ -501,9 +506,13 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
                   : waits
                     ? BLOCK_COPY.sendRequest
                     : BLOCK_COPY.start
-                : busy
-                  ? ASK_COPY.sending
-                  : ASK_COPY.send}
+                : starts
+                  ? busy
+                    ? BLOCK_COPY.starting
+                    : BLOCK_COPY.start
+                  : busy
+                    ? ASK_COPY.sending
+                    : ASK_COPY.send}
             </Button>
           )}
         </div>

@@ -17,6 +17,9 @@ superuser, no BYPASSRLS). It pins:
 * The table refuses a row stamped with another org (WITH CHECK).
 * The 11th post in one minute from one address is refused, when two limiter
   clients on one real Redis (two gateway processes) share the count.
+* The count with no organization (WS-55 EA-7a) is one count for two clients, in
+  the reserved scope of the limiter. A refused request takes no room, each key
+  has an end, and 500 requests at once hold at most four connections.
 
 Redis: ``DOOR_R8_REDIS_URL`` names a real Redis 7. The class that needs it
 skips with a clear reason when the variable is unset. The Postgres classes
@@ -33,6 +36,7 @@ The migration is found by CONTENT, never by number (R1).
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -437,17 +441,20 @@ class TestTwoProcessesShareTheCount:
         org, door = str(uuid.uuid4()), str(uuid.uuid4())
         addr = door_limiter.address_hash(door, "192.0.2.44")
         windows = (door_limiter.Window("minute", 60, 10),)
+        # 10 s into the next minute. A fixed time goes red when the calendar
+        # passes it: Redis then drops each key at once (task 7291).
+        at = (time.time() // 60 + 1) * 60 + 10
         try:
             # The first client takes all 10 posts. The second client has
             # counted nothing in its own process, so only the shared Redis
             # count can refuse its first post.
             first = [await door_limiter.take(
                 org, door, "submit", addr, windows, client=TenantRedis(one),
-                now=1_800_000_010.0) for _ in range(10)]
+                now=at) for _ in range(10)]
             assert [v.allowed for v in first] == [True] * 10
             second = await door_limiter.take(
                 org, door, "submit", addr, windows, client=TenantRedis(two),
-                now=1_800_000_010.0)
+                now=at)
             assert second.allowed is False and second.retry_after == 50
             # The count is in Redis, and the second client reads it there.
             with tenant_redis.organization_scope(org):
@@ -465,3 +472,114 @@ class TestTwoProcessesShareTheCount:
                 await one.delete(*keys)
             for c in (one, two):
                 await c.aclose()
+
+
+@_REAL_REDIS
+class TestTheCountWithNoOrganization:
+    """WS-55 EA-7a: the limit on the OAuth routes of the edge, on a real Redis."""
+
+    async def test_two_clients_share_one_count(self) -> None:
+        import redis.asyncio as aioredis
+
+        one = aioredis.from_url(REDIS_URL, decode_responses=True)
+        two = aioredis.from_url(REDIS_URL, decode_responses=True)
+        clients = [TenantRedis(one), TenantRedis(two)]
+        # A door of its own, so no other run on this Redis shares the count.
+        door = f"t-{uuid.uuid4()}"
+        at = (time.time() // 60 + 1) * 60 + 10  # 10 s into the next minute
+        parts = (
+            door_limiter.Count("token", "source-hash", (
+                door_limiter.Window("minute", 60, 4), door_limiter.Window("hour", 3_600, 100))),
+            door_limiter.Count("token-site", "site-hash", (door_limiter.Window("minute", 60, 9),)),
+        )
+        try:
+            got = []
+            for n in range(8):
+                client, other = clients[n % 2], clients[(n + 1) % 2]
+                verdicts = await door_limiter.take_public(door, parts, client=client, now=at)
+                if not all(v.allowed for v in verdicts):
+                    await door_limiter.give_back_public(door, parts, client=other, at=at)
+                got.append(verdicts)
+            assert [v[0].allowed for v in got] == [True] * 4 + [False] * 4
+            assert {v[0].retry_after for v in got[4:]} == {50}
+            assert all(v[1].allowed for v in got), "the other part has room"
+            keys = await _public_keys(clients[0], door)
+            root = f"cc:{door_limiter.PUBLIC_SCOPE}:door-rl:{door}:"
+            assert len(keys) == 3 and all(k.startswith(root) for k in keys)
+            # The refused requests took no room in any window.
+            assert [await two.get(k) for k in keys] == ["4"] * 3
+            assert all([await one.ttl(k) > 0 for k in keys]), "each count has an end"
+        finally:
+            await _drop(one, clients[0], door)
+            for c in (one, two):
+                await c.aclose()
+
+    async def test_500_requests_at_once_ask_redis_a_few_times(self, monkeypatch) -> None:
+        """The pool holds four connections and refuses a fifth one, so the
+        count never needs more."""
+        import asyncio
+
+        import redis.asyncio as aioredis
+        from agent_edge import oauth_limit
+
+        raw = aioredis.from_url(REDIS_URL, decode_responses=True, max_connections=4)
+        client = TenantRedis(raw)
+        door = f"t-{uuid.uuid4()}"
+        asked = {"n": 0}
+
+        def get_client(**_: Any) -> TenantRedis:
+            asked["n"] += 1
+            return client
+
+        monkeypatch.setattr(tenant_redis, "get_tenant_redis", get_client)
+        monkeypatch.setattr(get_settings(), "agent_oauth_limit_enabled", True)
+        monkeypatch.setattr(oauth_limit, "DOOR_ID", door)
+        monkeypatch.setattr(oauth_limit, "SOURCE_WINDOWS", (door_limiter.Window("minute", 60, 10),))
+        monkeypatch.setattr(oauth_limit, "COUNT_TIMEOUT_S", 60.0)
+        monkeypatch.setattr(oauth_limit, "_refused", {})
+        monkeypatch.setattr(oauth_limit, "_last_line", {})
+        monkeypatch.setattr(oauth_limit, "_slots", asyncio.Semaphore(oauth_limit.REDIS_AT_ONCE))
+        give_backs: set[Any] = set()
+        monkeypatch.setattr(oauth_limit, "_give_backs", give_backs)
+        hold_door_clock(monkeypatch)
+
+        async def ask() -> int:
+            request: Any = SimpleNamespace(client=SimpleNamespace(host="2001:db8:9:9::1"))
+            got = await oauth_limit.refusal(request, oauth_limit.TOKEN)
+            if got is None:
+                return 200
+            assert 1 <= int(got.headers["retry-after"]) <= 60
+            return got.status_code
+
+        try:
+            codes = await asyncio.gather(*(ask() for _ in range(500)))
+            assert (codes.count(200), codes.count(429)) == (10, 490)
+            assert oauth_limit._last_line == {}, "no count had a fault"
+            while give_backs:
+                await asyncio.gather(*give_backs)
+            # Two for each request that passed, and two for each of the at most
+            # four requests that ran when the window was full.
+            assert asked["n"] <= 2 * 10 + 2 * 4
+            before = asked["n"]
+            assert await ask() == 429
+            assert asked["n"] == before, "the memo answers a refused source"
+            keys = await _public_keys(client, door)
+            assert len(keys) == 3, "the /64, the /48 and all sources"
+            assert [await raw.get(k) for k in keys] == ["10"] * 3
+            assert not any("2001:db8" in k for k in keys)
+        finally:
+            await _drop(raw, client, door)
+            await raw.aclose()
+
+
+async def _public_keys(client: TenantRedis, door: str) -> list[str]:
+    with tenant_redis.organization_scope(door_limiter.PUBLIC_SCOPE):
+        return [k async for k in client.scan_iter(
+            tenant_redis.match(door_limiter.NAMESPACE, door))]
+
+
+async def _drop(raw: Any, client: TenantRedis, door: str) -> None:
+    """Delete the keys of the door of one test, and no other key."""
+    keys = await _public_keys(client, door)
+    if keys:
+        await raw.delete(*keys)

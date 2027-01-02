@@ -262,6 +262,10 @@ OUT: dict[str, str] = {
     "POST /crm/leads/{lead_id}/convert": "a record write",
     # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
     "POST /crm/products": "a record write (a Studio record of the system package crm)",
+    "PATCH /crm/products/{product_id}": "a record write (a Studio record of the system package crm)",
+    # OI-6b-5a: one small file of a record. It is no setting, and the log names the product.
+    "PUT /crm/products/{product_id}/picture": "a file of a record write",
+    "DELETE /crm/products/{product_id}/picture": "a file of a record write",
     # CRX 10f-1: a Studio record; the object store writes its own history row.
     "POST /crm/prices": "a record write (a Studio record of the system package crm)",
     "PATCH /crm/prices/{price_id}": "a record write (a Studio record of the system package crm)",
@@ -270,6 +274,9 @@ OUT: dict[str, str] = {
     "POST /crm/deals/{deal_id}/quotes": "a record write (a quote of a deal)",
     "PUT /crm/quotes/{quote_id}": "a record write (a quote of a deal)",
     "DELETE /crm/quotes/{quote_id}": "a record write (a quote of a deal)",
+    "POST /crm/quotes/{quote_id}/next": "a record write (the next version of a quote)",
+    "POST /crm/quotes/{quote_id}/copy": "a record write (a quote of another deal)",
+    "POST /crm/quotes/{quote_id}/pdf": "a record write (the first download of a quote ends its changes)",
 }
 
 

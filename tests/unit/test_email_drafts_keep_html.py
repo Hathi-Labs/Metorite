@@ -59,7 +59,7 @@ from gateway.routes.email.automation import drafting
 from gateway.routes.email.signature import build_signed_bodies
 from sqlalchemy import text
 
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_session
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _purge
 
 # ``fake``, ``promoted`` and ``app_engine`` are fixtures, used by name, so the
@@ -154,8 +154,7 @@ def _box(p: Any, monkeypatch: pytest.MonkeyPatch, provider: str,
         yield SimpleNamespace(provider=made, owner_email=owner, account_id=aid,
                               authed=True, provider_message_id="i-1")
 
-    monkeypatch.setattr(drafting, "provider_session", _provider_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _provider_session)
     return m
 
 
@@ -773,10 +772,11 @@ async def test_an_outlook_signed_send_calls_the_provider_as_on_main(
     provider.get_message_body.assert_not_awaited()
 
 
-async def test_the_html_read_runs_inside_the_send_session(gmail, monkeypatch):
-    """Acceptance 13, the send half, D-G3a-f7-6a. The Gmail read runs inside
-    the session of the route. The route opens the sessions of main: its own,
-    and the one that moves the row before the send (E-A1)."""
+async def test_the_html_read_of_a_send_runs_with_no_session(gmail, monkeypatch):
+    """EM-T4a-4 slice 5, which ends D-G3a-f7-6a for the send. The Gmail read
+    runs with no session open. The route opens four short sessions, and none
+    inside another: the checks, the move of the row before the send (E-A1),
+    the stage of the claim, and the delete of the row."""
     m = gmail
     _sign(m, SIG)
     local = _gmail_draft(m, None)
@@ -805,5 +805,5 @@ async def test_the_html_read_runs_inside_the_send_session(gmail, monkeypatch):
 
     await _send(m, local)
 
-    assert opened == [0, 1], "the send opened a session that main does not"
-    assert read_at == [1], "the Gmail read ran outside the session of the route"
+    assert opened == [0, 0, 0, 0], "a session of the send opened inside another one"
+    assert read_at == [0], "the Gmail read ran inside a session of the route"

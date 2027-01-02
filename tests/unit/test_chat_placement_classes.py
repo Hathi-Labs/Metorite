@@ -148,8 +148,10 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     # writes (add a price, change a price).
     # CRM-SET SET-1a (task 6263) added crm_apply_setup, a write.
     # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 + 2 + 4
-    # + 1 = 90.
-    assert len(hints) == 90
+    # CRX 10g-4 (task 7297) added the read and the make of the quotes of a deal.
+    # CRX 10g-7 (task 7538) added the write of the GST rate of a product.
+    # + 1 + 2 + 1 = 93.
+    assert len(hints) == 93
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

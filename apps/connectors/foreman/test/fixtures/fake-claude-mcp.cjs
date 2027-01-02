@@ -15,15 +15,18 @@ if (a[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true, email: 'secr
 const path = require('path');
 const bgHome = () => path.join(process.env.CLAUDE_CONFIG_DIR, 'jobs');
 const bgSet = () => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(process.env.FAKE_RECORD), 'bg.json'), 'utf8')); } catch { return {}; } };
+/** A file that changes shows its old or its new content to a reader, and never a half. */
+const whole = (f, o) => { fs.writeFileSync(`${f}.new`, JSON.stringify(o)); fs.renameSync(`${f}.new`, f); };
 if (a[0] === 'stop') {
   fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ stop: a[1] }) + '\n');
   if (bgSet().stopFails) process.exit(1);
-  try { const f = path.join(bgHome(), a[1], 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); } catch { /* no such session */ }
+  try { const f = path.join(bgHome(), a[1], 'state.json'); whole(f, { ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' }); } catch { /* no such session */ }
   process.exit(0);
 }
 function background(prompt) {
   const set = bgSet();
   fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: a, prompt, cwd: process.cwd(), bg: true }) + '\n');
+  if (set.startError) { console.error(set.startError); process.exit(1); }
   if (set.untrusted) { console.error('Workspace not trusted. Run `claude` once and accept the trust prompt.'); process.exit(1); }
   if (set.delayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, set.delayMs);
   const id = require('crypto').randomBytes(4).toString('hex');
@@ -31,7 +34,7 @@ function background(prompt) {
   fs.mkdirSync(dir, { recursive: true });
   const transcript = path.join(dir, 'transcript.jsonl');
   fs.writeFileSync(transcript, JSON.stringify({ type: 'permission-mode', permissionMode: set.mode || 'acceptEdits' }) + '\n');
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ state: set.state || 'done', sessionId: id + '-0000-4000-8000-000000000000', bridgeSessionId: 'cse_01Abcdefgh' + id, linkScanPath: transcript, output: { result: 'reply of the session' } }));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ state: set.state || 'done', sessionId: id + '-0000-4000-8000-000000000000', bridgeSessionId: 'cse_01Abcdefgh' + id, linkScanPath: transcript, output: { result: set.result || 'reply of the session' } }));
   console.log('backgrounded \u00b7 ' + id + ' \u00b7 fake');
   process.exit(0);
 }

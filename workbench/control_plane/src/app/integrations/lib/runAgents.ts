@@ -261,23 +261,23 @@ function reasonOf({ status, code }: MintOutcome): string {
 
 /** The end of a message after a cleanup that failed. It names the row, and never says that nothing is left. */
 export function uncleanWords(name: string): string {
-  return `A part of the setup can still be there. Revoke “${name}” under My connected agents, or press Try again.`;
+  return `A part of the setup can still be there. Disconnect “${name}” under Connected computers, or press Try again.`;
 }
 
 /** The end of a message when a row can be of this press, or a good one of another window. */
 export function unsureWords(name: string): string {
-  return `A part of the setup can still be there. Check “${name}” under My connected agents. Revoke it if you did not set it up in another window, or close this dialog to keep it.`;
+  return `A part of the setup can still be there. Check “${name}” under Connected computers. Disconnect it if you did not set it up in another window, or close this dialog to keep it.`;
 }
 
 /** The words for a member who closed the dialog. No button of the form is there now. */
 export function closedWords(left: readonly Leftover[]): string {
   const names = [...new Set(left.map((l) => `“${l.name}”`))].join(" and ");
-  return `A part of the setup can still be there. Look for ${names} under My connected agents, and revoke it if you do not use it.`;
+  return `A part of the setup can still be there. Look for ${names} under Connected computers, and disconnect it if you do not use it.`;
 }
 
 /** The end of a message after a lost answer with no row in the list. */
 export function maybeWords(name: string): string {
-  return `If “${name}” shows under My connected agents later, revoke it.`;
+  return `If “${name}” shows under Connected computers later, disconnect it.`;
 }
 
 /** Revoke one row. "gone" is as good as "revoked". */
@@ -478,12 +478,26 @@ export const STEP_WORDS: Record<StepLeft, { step: string; after: string }> = {
   agent_missing: { step: "install Claude Code on it and sign in", after: "you install Claude Code on the machine and sign in" },
 };
 
+/** The row of the machine was there and is gone. Such a machine never connects (task 7041). */
+export const REVOKED_WORDS: typeof MACHINE_SEEN_WORDS = {
+  ...MACHINE_SEEN_WORDS,
+  stopped: "The access of this machine was revoked, so no agent can start on it. To use it, close this dialog and set it up again.",
+};
+
+/** The Foreman reads the sign-ins again after this time (`AGENTS_EVERY_MS` of `forge.mjs`). */
+export const SIGN_IN_READ_MINUTES = 5;
+
 /** The words while one step is left. The machine is there, so no text says that it did not connect. */
 export function leftWords(left: StepLeft): typeof MACHINE_SEEN_WORDS {
-  const ended = `This dialog does not check any more. Agents can start after ${STEP_WORDS[left].after}.`;
+  const slow = left !== "folder";
+  const ended =
+    `This dialog does not check any more. Agents can start ${slow ? `about ${SIGN_IN_READ_MINUTES} minutes ` : ""}` +
+    `after ${STEP_WORDS[left].after}.`;
   return {
     ...MACHINE_SEEN_WORDS,
-    waiting: `The machine is connected. One step is left: ${STEP_WORDS[left].step}.`,
+    waiting:
+      `The machine is connected. One step is left: ${STEP_WORDS[left].step}.` +
+      (slow ? ` After that, it can take about ${SIGN_IN_READ_MINUTES} minutes until this dialog shows it.` : ""),
     timeout: ended,
     stopped: ended,
   };

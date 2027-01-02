@@ -1,5 +1,7 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
+**A removal unlinks the phone, and a purge deletes it (2027-01-01, tasks 7246 and 7415).** §5.3 holds the rules. It has no flag.
+
 **CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
 
 **CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is merged (PR 4597, `ed283605b9`, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is merged (PR 4658, `ae0b7c814d`, task 6314)**: the chat tool that moves the level, dark, with no migration. **CH-TEAM-2d-2 is merged (PR 4713, `10744128cd`, task 6327)**: Mira's offer of the next level, with migration 791, dark. **CH-TEAM-2e is merged (PR 4729, `6484a118e3`, task 6332)**: the report at Act and report runs after the node, dark.
@@ -21,6 +23,10 @@
 **FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 841. Nothing calls it before Part 4, and it is dark behind the same flag.
 
 **FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 878. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
+
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 909. It is dark behind the same flag.
+
+**The FO-76 half of FO-71b part 6 is built (2026-12-24, task 5109)**: a request for a task waits on a card of the asker. It has no migration, and it is dark behind the same flag.
 
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
@@ -441,7 +447,9 @@ different member email, and tells the sender why.
 `feature:chat`, because the run of WAC-3 is a Chat run. Both refuse when
 `WHATSAPP_ASSISTANT_ENABLED` is off or the bound org is not in
 `WHATSAPP_ASSISTANT_ORGS`. The org comes from the bound tenant, never from the
-request.
+request. WN-10 opens both routes too for an org of `WHATSAPP_TEAM_NUMBER_ORGS`.
+They then give the number of the company while it is healthy
+(`team_chats.md` §7.12.8).
 
 **A new code replaces the old one.** Issuing a code revokes the member's earlier
 `pending` row in the same org, so one member has at most one live code per org.
@@ -473,7 +481,8 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   once, so a copy of the database cannot be used to redeem one later.
 - **Uniqueness** *(amended 2026-10-09)*. A partial unique index on
   `(wa_id, organization_id)` where `status = 'active'`, and a second partial
-  unique index on `wa_id` where `is_current` is true. A column `is_current`
+  unique index on `wa_id` where `is_current` is true. From WN-10 (migration 925)
+  the second index binds the links of the bot only. A column `is_current`
   (boolean, default false) joins the column list.
 - **The cross-tenant read returns every active link of the phone**, each as
   `(organization_id, member_email, is_current)`. The org switcher needs the
@@ -481,6 +490,30 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
 - **One person per phone.** The code redemption refuses a link when the phone
   already has an active link to a different `member_email`. This check runs in
   the same narrow read, so it needs no wider access.
+- **A purge deletes the phone** *(task 7246, 2027-01-01)*. "Delete permanently"
+  deletes each row of the member in that org from the three tables that hold the
+  number: `whatsapp_member_links`, `whatsapp_bot_messages` and
+  `whatsapp_pending_acts`. A link of the same phone in another org stays. Fence:
+  `tests/unit/test_member_purge_whatsapp_r8.py`.
+- **A removal unlinks the phone** *(task 7415, owner decision, 2027-01-01)*. Each
+  link and each open code of the member in that org becomes `revoked`. A member who
+  comes back links the phone again, and says yes to the nudges again. No stop is
+  written, because the member said no to nothing. A suspension keeps the link.
+  Fence: `tests/unit/test_member_remove_whatsapp_r8.py`.
+- **A member who leaves acts as nobody else** *(tasks 7246 and 7415)*. The link is
+  also the proof of who a person in a linked group is (§19.3). So a removal and a
+  purge first end each match and each guest mark that the link outvotes. The group
+  then pauses until an admin looks again. A person with no active member row gets no
+  new code. Fence: `tests/unit/test_member_leaves_group_r8.py`.
+- **A link that goes leaves no old match** *(task 7530, 2027-01-02)*. The same rule
+  binds each door that ends a link of a member who stays. The doors are the removal
+  in Settings, a new link with the bot, and a new link with the company number. Each
+  door takes the turn of the org before it locks a link. Fence: the same file.
+- **A group that goes leaves no old match** *(task 7555, 2027-01-02)*. WhatsApp can
+  hide the phone in one group and show it in another. Then the other group is the
+  proof of who the person is. So an unlink, a removal of that group and a new list
+  without the person also end a match that a verified phone outvoted. An admin then
+  matches the person again. Fence: the same file.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path
@@ -613,7 +646,9 @@ before the first part of its reply goes out, and nothing runs it again.
   member is active in the link's org (a bound read of `app_user.status`). The
   member holds `feature:chat` there. The kill switch is on. The org allowlist
   still holds the org. Refuse a second live run on the same thread. WAC-3 refuses the
-  run of a removed member. WAC-8 revokes the link.
+  run of a removed member. WAC-8 revokes the link. A message to the number of a
+  company asks `WHATSAPP_TEAM_NUMBER_ORGS` and the switch of its admin, and not
+  the two switches of the bot (WN-10, `team_chats.md` §7.12.8).
 - **The scope rule.** The run carries a channel instruction: answer about this
   member's Metorite work only, and refuse other topics in one line. Keep replies
   short, and write plain text, because WhatsApp shows plain text and a little
@@ -950,6 +985,9 @@ The org switcher stays in WAC-10, which this amendment renames WAC-10b.
 | Slider, rating, chart, poll | WhatsApp has none | A chart is an image. The rest has no native form |
 
 ### 12.2 The profile
+
+Since WN-10b, item 1 below and the web prompt blocks hold for each WhatsApp run, also
+with the profile off. The channel of the run decides (`team_chats.md` §7.12.8).
 
 `WHATSAPP_ASSISTANT_NATIVE_UI` (default OFF) switches the profile on. It adds
 to `WHATSAPP_ASSISTANT_ENABLED` and never replaces it. With the profile on,
@@ -2320,7 +2358,7 @@ FO-43a (task 4448) wrote the channel policy of D241.6 into this section. It is a
 **Non-goals (D-CHT-6).**
 
 - CH-TEAM-1b adds no route and no UI.
-- FO-43b adds no UI. Its admin API is the one surface. No slice owns the policy UI yet. It goes with FO-77, or into a new UI row that the board adds.
+- FO-43b adds no UI. Its admin API is the one surface. FO-71b part 5 (task 6753) builds the page for a linked WhatsApp group. No slice owns the page of another channel yet.
 - No slice of this section sends a live message to a real person. CH-TEAM-2 owns the first live send, and it is an OWNER-GATE.
 - No slice flips a flag. `TEAM_CHANNELS_ORGS` stays off until the owner approves the flip (CLAUDE.md §4, D218).
 - No slice starts a 1:1 turn by itself (D-CHT-5).
@@ -2885,18 +2923,18 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - A sibling of `send_plain_as_owner` in `routes/email/transport/send.py` sends one plain mail to a list of addresses. It keeps each rule of its sibling: the owner session, no Cc, no attachment, no signature and no HTML. It does not try a send again after the send call starts (B8).
 - The sender is the reader. The mail goes from the reader's own private mailbox. The adapter refuses when the reader has no connected private mailbox, or more than one. Default, the owner may change it.
 - The addresses are the member addresses of the email channel, read at send time. `channel_audience` maps each one to an active member, and an outsider pauses the channel (CH-TEAM-1a).
-- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter opens no second session (R5). The registry keeps one path out, through the send check.
-- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` turns it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
-- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`.
+- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter makes each check and loads the mailbox on that session, and it opens no second one for them (R5). Then it returns a `ReadySend`. `adapters.finish_send` sends it after the session closes (EM-T4a-4 slice 4d). The registry keeps one path out, through the send check.
+- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` and `finish_send` turn it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
+- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`. `finish_send` adds `wrong_tenant`, for a send outside the org of the channel.
 - `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
 - The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
-- Just before the send, the adapter reads the audience again. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
+- Just before the session of the checks closes, the adapter reads the audience again. After that come only the mailbox load, the sent-mail mark, the sign-in and the send. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
 - The subject is the title of the channel. The body is the checked message.
 - The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
 
 **Done when.**
 
-1. DW1, through `send_to_channel`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
+1. DW1, through `send_to_channel` and then `finish_send`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
 2. DW2 as amended. A ref outside the policy of the channel comes out of the mail.
 3. An org that `TEAM_CHANNELS_ORGS` does not hold sends nothing, and the fake records no call.
 4. A reader who is not an active member sends nothing.
@@ -2945,7 +2983,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   2. It resolves the reader (decision 3).
   3. It locks the channel row, reads the pause key and counts the day's rows of the ledger.
   4. It writes a `sending` row. A row that exists for the same `(run, node)` stops the step, and nothing goes out again.
-  5. It calls `send_to_channel`, and it sets the row to `sent` or `failed`.
+  5. It calls `send_to_channel`, closes that session and calls `finish_send`. Then it sets the row to `sent`, `failed` or `unsure`.
 - A refusal writes a `refused` row with its reason. The node output names the reason, so the run console says why.
 - The post ledger, the pause key and its admin route (decision 6).
 - The palette gate (decision 7).
@@ -3357,7 +3395,7 @@ Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test f
 
 The rules of every part:
 
-- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. The policy routes of `routes/admin/team_channel_policy.py` stay on `TEAM_CHANNELS_ORGS`, and Part 5 has routes of its own. A run in a linked group also needs the answers of that group to be on (`answers.is_on`). Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
+- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. The policy routes of `routes/admin/team_channel_policy.py` stay on `TEAM_CHANNELS_ORGS`, and Part 5 has routes of its own. A save there has no notice, so it is refused for a linked group. A run in a linked group also needs the answers of that group to be on (`answers.is_on`). Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
 - **Hathi Labs first.** TR1 of `front_office_apps.md` §2.7 stays. The code reads the flag and names no company.
 - **A linked group is marked by its link.** Live rows have the kind `whatsapp_group` and a `provider_id` that starts with `wal:`. So the transport kind of TR4 comes from the open row of `team_chat_wa_links`. No CHECK widens, and no live row changes. This replaces the FO-71 note of `front_office_apps.md` §10c.
 - **The build of each part is AGENT-SAFE and dark.** The flip and the first real group are OWNER-GATE.
@@ -3419,7 +3457,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 10. The caps hold: 6 answers in a minute for one group, 60 in an hour for one org, and one answer at a time for one org. A tag that comes while another answer goes out writes nothing, so its run can ask again. When an admin removes a group and links it again, the count for the group starts again, and the count for the org goes on. Past a cap Mira stays silent. An `unsure` answer counts, and a refused one does not. Part 5 shows the words on the page of the group.
 11. An admin pauses the answers of the org or of one group. The pause applies to the next send, also when the claim stands already. So does an unlink, the flag, the switch of the group and a device that is away. Part 5 adds the two controls.
 12. Each post leaves an audit row with no text. The stored message of Mira has `from_bot` and the chosen id. A fault of that store never undoes `sent`. No insight comes from a message of Mira.
-13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and nothing cuts a longer one: it is refused.
+13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and the send refuses a longer one. Part 6 makes the words of Mira shorter, so that its link fits.
 14. Two orgs can link one group. Each org reads and counts only its own answers.
 15. No log line holds the text, a name, a phone, a JID or an id of WhatsApp.
 
@@ -3438,7 +3476,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 9. Just before the send, the gateway reads the tag again. A tag whose message was deleted gets no answer.
 10. The run bills as the asker's own chat does. With no credits, the first model call is refused, no tool runs, and Mira stays silent in the group.
 11. A gateway that stops during a run leaves no second answer.
-12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out. The gateway also reads again each record that the run read. When the channel may not read one of them now, nothing goes out, because a sentence can hold a record with no link to it.
+12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out. The gateway also reads again each record that the run read. When the channel may not read one of them now, nothing goes out, because a sentence can hold a record with no link to it. The same holds when an admin took away a detail of a kind that the run read.
 
 **How Part 4 runs.** `routes/team_chats/tag_run.py` holds one loop in the gateway, and the door wakes it after its commit. A tag is claimed one time and never again (`team_channel_tags.claimed_at`). The model runs as the internal agent `worker`, with the five read tools of `CHANNEL_RUN_TOOLS` and no way out (`no_egress`). It has 8 rounds and 240 seconds. The groups of one org take turns, because the link service sends one answer at a time for one device. The orgs wait in one line for four slots. An answer that is ready more than 10 minutes after the tag stays out. A voice note that tags Mira waits for its words, inside the same 10 minutes. The text of the tag itself always counts, also when a person joined after it, because it is the question. No bare id goes to the group. A fault, a time-out and a model call that the credits refuse are silence in the group. No failure text goes there. When the send check removes a piece, the answer says "I cannot share that here. Ask me in the app."
 
@@ -3454,11 +3492,60 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 6. One list shows the people with no match, for every group. The admin matches a person, approves a guest, or reads how to remove the person in WhatsApp.
 7. The app tells the admin when a group is paused, and why. It says so too when a cap of Part 3 is reached. Nothing about it goes to the group.
 
+**How part 5 stores it** (task 6753).
+
+- `team_channel_policies.answers_on_at` (migration 909) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
+- Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
+- Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
+- The page shows an admin the names of the projects that the chosen team can open. This includes a project that the admin cannot open, because the same admin can give that access.
+- A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
+- The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
+- A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
+
+**The chat tools of Part 5** (task 6764). Code: `acb_skills/whatsapp_answer_tools.py`. The pack is `whatsapp-answers`, of the owner `org-admin`. It is a pack of its own, because `whatsapp-groups` can be on while the answers are dark.
+
+| Tool | What |
+|---|---|
+| `whatsapp_answers` | If Mira answers in each linked group, and why she is silent. With one group: its settings, and what its team can share |
+| `set_whatsapp_answers` | Turns the answers of one group on or off, or changes what she may share, after one card |
+| `pause_whatsapp_answers` | Pauses one group or every group, or ends that pause, after one card |
+| `whatsapp_people` | Who is in the groups. It can ask WhatsApp again for one group |
+| `say_who_is` | Says that one person is a member, a guest or not known, after one card |
+
+1. The pack is hidden for an org off `TEAM_CHATS_REPLY_ORGS`. A sub-agent and a read-only turn hold none of the tools.
+2. Each tool calls the route of the page as the member. A member without the admin right gets a refusal and no card.
+3. The card is the consent. A turn-on shows the whole notice, and only Approve sends `notice_confirmed`.
+4. The tool reads the settings, the pause or the person again after Approve. When one changed, it sends nothing.
+5. No tool suggests a member from the name in WhatsApp. The card says that the name proves nothing.
+6. The model and the card get the last four digits of a phone number, and never the whole number. A name that is a phone number is masked. The title of a group stays as it is, because it names no person.
+7. A chat that read a message or a mail changes nothing. The tool says so.
+8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
+9. The list of people marks no chat, as the list of groups does (`team_chats.md` §7.12.7 item 5). Its names sit in one untrusted block, and each write shows a card. So an admin reads the list and says who a person is in the same chat.
+10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. A chat that read outside text cannot ask. When WhatsApp does not answer, Mira is silent in that group until an ask works.
+11. When two projects, two teams, two groups or two people of one group show the same words, the tool shows no card and sends the admin to the page.
+12. A fault of the server after the send is never "nothing changed". The tool says that the change may have worked.
+
+
 **Gate of Part 5.** The owner approves the page before the merge.
 
 **Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task.
 
 FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
+
+**What is built here:** the FO-76 row, with task 5109.
+
+**How part 6 works** (task 5109). It needs no migration.
+
+- `acts.park_act` and the settle ask the flag of the channel. A linked WhatsApp group asks `TEAM_CHATS_REPLY_ORGS`, and each other channel asks `TEAM_CHANNELS_ORGS`. Both also need `DECISIONS_ORGS`.
+- An admin lets people ask for a task on the page of the group ("What may people ask Mira to do?"). The start is off. The choice shares no project.
+- The bell row of the decision plans the push (`reach/interrupt_push.py`, `PUSH_INTERRUPTS_ORGS`). Part 6 adds no second path.
+- The run of a tag holds the task tool only when the admin lets people ask for a task (`tag_run._task_tools`). Its prompt then says that a card waits for a Yes, and that no task is made. A run that makes a card still posts its line when it writes no word, fails or runs out of time. When the send check or a pause refuses the answer, the group gets no line. The card then waits in My Day of the asker.
+- The run keeps each card in `ChannelRun.parked`, 5 at most. `send_check` adds one line for each card after the check, and only for the answer to a tag. The line holds the name of the asker and the link, and no title. The words of Mira become shorter when the answer is too long.
+- The link opens a private task of the asker. Another member gets a 404, and so does an owner of the org.
+- A Yes counts also after an unlink, a remove, a pause, or a change of the settings. The task is private, and nothing more goes to the group. A removed group does not say its kind, so either flag settles its act.
+- The line holds a name, and never an address, a link of its own or a sign that WhatsApp formats. A card that a rollback took gets no line.
+- Mira posts no second message after the Yes. One tag gets one answer (part 3), so the task link does not go to the group. A later slice can add it.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group. `tests/unit/test_wac_group_tag_run_r8.py` (R8) holds the run of Part 4.
 

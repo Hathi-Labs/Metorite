@@ -178,6 +178,11 @@ _PACKAGE_FIELDS = (
     "tool with the record sheet, and moves this row."
 )
 
+#: OI-6b-5a: the picture of a product, dark behind CRM_QUOTES_ORGS.
+_PICTURES = (
+    "OI-6b-5a: the picture of a product (organization_identity.md §4a). It is a file that a "
+    "member picks on the Products tab, and the chat takes no file for it."
+)
 #: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
     "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
@@ -195,8 +200,22 @@ _PRICE_IMPORT = (
 #: CRX 10g-2 (task 7295): the lines of one quote, on the deal, behind CRM_QUOTES_ORGS.
 _QUOTES = (
     "CRX 10g-2: a member changes the lines of a quote on the deal, where each price and "
-    "each sum shows (crm_complete.md 10g). The chat makes a quote and lists the quotes "
-    "of a deal (10g-4, task 7297). It changes and deletes no line of money."
+    "each sum shows (crm_complete.md 10g). The chat makes a draft and lists the quotes "
+    "of a deal (crm_make_quote and crm_deal_quotes). It changes and deletes no line of money."
+)
+#: CRX 10g-3 (task 7296): the PDF of one quote.
+_QUOTE_PDF = (
+    "CRX 10g-3: the download of a quote ends its changes, so a member reads the lines and "
+    "the sums on the deal first (crm_complete.md 10g). The file has the bank account of the "
+    "company, and a chat keeps its files. The chat gives the version and the id of a quote "
+    "(crm_deal_quotes), and says that somebody downloaded it."
+)
+#: CRX 10g-5 (task 7298): the next version of a quote, and a copy to another deal.
+_QUOTE_NEXT = (
+    "CRX 10g-5: a member sees the old and the new price of each line side by side, and picks "
+    "one of the two (crm_complete.md 10g). No chat card holds that table. The chat makes a "
+    "new draft (crm_make_quote), says which version replaced another one (crm_deal_quotes), and "
+    "ends the changes of no version."
 )
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
@@ -483,20 +502,30 @@ CRM = App(
         # CRX 10f-1: the Products tab reads the list, so crm_list_products reaches it.
         Route("GET", "/crm/products", "crm_list_products", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        # CRX 10f-3: dark behind CRM_QUOTES_ORGS, so its tool is in the pack crm-quotes.
+        Route("PATCH", "/crm/products/{product_id}", "crm_set_product_tax", "B",
+              off_door=_DOOR_WRITE),
+        # ── product_pictures.py (OI-6b-5a, dark behind CRM_QUOTES_ORGS) ──
+        Route("PUT", "/crm/products/{product_id}/picture", "", "X", reason=_PICTURES),
+        Route("GET", "/crm/products/{product_id}/picture", "", "X", reason=_PICTURES),
+        Route("DELETE", "/crm/products/{product_id}/picture", "", "X", reason=_PICTURES),
         # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
         Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
         Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
         Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
         # ── quotes.py (CRX 10g-1, dark behind CRM_QUOTES_ORGS) ──
-        # 10g-4 (task 7297) builds the two chat tools: the list, and a new quote.
-        Route("GET", "/crm/deals/{deal_id}/quotes", "", "A",
-              planned="CRX 10g-4", off_door=_DOOR_READ),
-        Route("POST", "/crm/deals/{deal_id}/quotes", "", "B",
-              planned="CRX 10g-4", off_door=_DOOR_WRITE),
+        # 10g-4 (task 7297): the pack crm-quotes reads the list and makes a draft.
+        Route("GET", "/crm/deals/{deal_id}/quotes", "crm_deal_quotes", "A",
+              also=("crm_make_quote",), off_door=_DOOR_READ),
+        Route("POST", "/crm/deals/{deal_id}/quotes", "crm_make_quote", "B",
+              off_door=_DOOR_WRITE),
         Route("GET", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         Route("PUT", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         Route("DELETE", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("POST", "/crm/quotes/{quote_id}/pdf", "", "X", reason=_QUOTE_PDF),
+        Route("POST", "/crm/quotes/{quote_id}/next", "", "X", reason=_QUOTE_NEXT),
+        Route("POST", "/crm/quotes/{quote_id}/copy", "", "X", reason=_QUOTE_NEXT),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

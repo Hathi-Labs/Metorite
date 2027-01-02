@@ -193,12 +193,14 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
   const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [], changed: null };
   const MIXED = { job: NOTHING, material: READS };
   const NONE = { job: NOTHING, material: NOTHING };
-  /** A read of CRM data, and a read of what another app exports (BRAIN-9b). Neither needs a role of this app. */
-  const OUTSIDE = ["crm.list_deals", "app:11111111-2222-4333-8444-555555555555.supplier.list"];
+  /** A read of CRM data, of what another app exports (BRAIN-9b), and of a connected server (CONN-1). None needs a role of this app. */
+  const OUTSIDE = ["crm.list_deals", "app:11111111-2222-4333-8444-555555555555.supplier.list", "mcp:erp.list_molds", "integration:zoho_books.list_invoices"];
+  /** CONN-3: `manifestDetail` marks the read of an API that the manifest names. */
+  const declares = (uses: string) => ({ id: "deals_list", uses, ...(uses.startsWith("integration:") ? { apiRead: true } : {}) });
   const show = (query: string, can: object | undefined, owner = false, detail = TWO) => {
     nav.query = query;
     nodes.length = 0;
-    return renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { ...detail, access: owner ? "owner" : "viewer" }, door: DOOR,
+    return renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { connectionReads: true, ...detail, access: owner ? "owner" : "viewer" }, door: DOOR,
       controls: { owner, actions: detail.actions, ...(can ? { can } : {}) } as never, onDeleted: () => {} }));
   };
   const page = (html: string) => /aria-current="page"[^>]*>(?:<[^>]*>)*([^<]+)/.exec(html)?.[1];
@@ -229,7 +231,7 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     const board = { id: "deals", block: "code", screen: "deals", title: "Deals" };
     const withCode = (cells: object[], core: boolean) => ({
       ...TWO, views: [...TWO.views, board], pages: [{ id: "a", title: "Deals", cells }],
-      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses }] : [])],
+      actions: [...TWO.actions, ...(core ? [declares(uses)] : [])],
     }) as unknown as PackageDetail;
     const table = { view: "jobs" };
     const screen = { view: "deals" };
@@ -280,6 +282,23 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(times(own, 'data-core-table="crm.list_deals"')).toBe(1);
     expect(own).not.toMatch(/data-stub-filter-bar|data-stub-new/);
   });
+  // Mutation 7: drop `readsCompany` from `usesOutside`. The rows of the connected server and of the API turn red, here and below.
+  // Mutation 8: drop `connections === true` from `usesOutside`. "counts no read of a connected server" turns red.
+  it("counts no read of a connected server while the org reads none", () => {
+    const app = { ...TWO, connectionReads: undefined, views: [...TWO.views, { id: "deals", block: "code", screen: "deals", title: "Deals" }],
+      pages: [{ id: "a", title: "Deals", cells: [{ view: "deals" }] }],
+      actions: [...TWO.actions, { id: "molds", uses: "mcp:erp.list_molds" }] } as unknown as PackageDetail;
+    codeFlag.on = true;
+    try {
+      expect(times(show("pkg=p1", NONE, false, app), NO_RECORDS)).toBe(1);
+      expect(times(show("pkg=p1", NONE, false, { ...app, connectionReads: true }), NO_RECORDS)).toBe(0);
+      // CONN-3: a tool of a workflow has the shape of an API read and no mark, so it is no read.
+      const tool = { ...app, connectionReads: true, actions: [...TWO.actions, { id: "send", uses: "integration:mail.send" }] } as typeof app;
+      expect(times(show("pkg=p1", NONE, false, tool), NO_RECORDS)).toBe(1);
+    } finally {
+      codeFlag.on = false;
+    }
+  });
   // Mutation 4: drop `usesOutside` from `objectOf`. "opens on the page that the member reads" turns red.
   // Mutation 5: drop `hidesRecords` from `countRows`. "asks no count" turns red.
   it.each(OUTSIDE)("a page with a code screen and a hidden table asks no count, and is first only when the app reads outside data (%s)", (uses) => {
@@ -287,7 +306,7 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
       ...TWO, views: [...TWO.views, { id: "own", block: "code", screen: "own", title: "Own" }],
       pages: [{ id: "p1", title: "Screen", cells: [{ view: "own" }, { view: "jobs" }] }, { id: "p2", title: "Materials", cells: [{ view: "materials" }] }],
       nav: [{ title: "", rows: [{ page: "p1", label: "Screen", count: true }, { page: "p2", label: "Materials", count: true }] }],
-      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses }] : [])],
+      actions: [...TWO.actions, ...(core ? [declares(uses)] : [])],
     }) as unknown as PackageDetail;
     codeFlag.on = true;
     try {

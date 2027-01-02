@@ -47,6 +47,8 @@ import {
   type LensPerson,
   type LensSession,
   LENS_STATES,
+  STOPPED_WORD,
+  sessionWord,
   compareSessions,
   countStates,
   downRows,
@@ -90,7 +92,9 @@ import { AgentRunPanel } from "./AgentRunPanel";
 import { AgentSessionRelease } from "./AgentSessionRelease";
 import { MachineRecords, MachineRowsList, PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
+import { type MachineState, NOT_IN_USE_COPY, STOPPED_AGENTS, STOPPED_AGENTS_COPY, downOf, maySetAside, stateOf, stoppedWith } from "../lib/machineStates";
 import { AgentWorkPath } from "./AgentWorkPath";
+import { MachineDownWords, MachineUseButton } from "./MachineDown";
 
 export const EVERYONE = "Everyone";
 
@@ -243,6 +247,11 @@ export interface DetailsProps {
   mapSessions?: readonly LensSession[] | null;
   /** AMR-20d: the tree that the whole map draws. The head of a team with no frame then names its team. */
   tree?: WholeTree | null;
+  /** MCAP-6b: the machine states of the map, and who looks. The card of a machine that is down then offers its two acts. */
+  machines?: readonly MachineState[];
+  me?: string | null;
+  admin?: boolean;
+  onMachineChanged?: () => void;
 }
 
 /** AMR-20d: the term of the team of a head whose team spans machines. */
@@ -299,7 +308,7 @@ function SessionList({
                 name={lensIcon(s.state)}
                 size={14}
                 className={`shrink-0 ${s.state === "you" ? "text-warning" : "text-muted-foreground"}`}
-                aria-label={lensWord(s.state)}
+                aria-label={sessionWord(s)}
                 role="img"
               />
               <span className="flex min-w-0 flex-1 flex-col">
@@ -475,7 +484,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   return (
     <div className="flex flex-col gap-3" data-agent-details="session">
       <div className="flex flex-wrap items-center gap-1.5">
-        <StatePill state={session.state} />
+        <StatePill state={session.state} stopped={session.stopped} />
         <PausedLimitChip limit={session.pausedLimit} />
         <span className="text-xs text-muted-foreground">
           {nameOf(session.person)} · {session.client}
@@ -577,6 +586,7 @@ function CountDetails({ sessions, ...props }: DetailsProps & { sessions: readonl
             {counts[state]}
           </Fact>
         ))}
+        {counts.stopped ? <Fact term={STOPPED_WORD}>{counts.stopped}</Fact> : null}
         <Fact term="Machines">{machines}</Fact>
       </dl>
       {asks.length > 0 ? (
@@ -633,13 +643,17 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
   const record = machineOfSession(records, sessions[0]);
   // AMR-20c: one name is one machine. A known kind and "checked" win.
   const place = machinePlace(sessions);
-  const live = sessions.filter(isActive).sort(compareSessions);
+  const aside = stateOf(props.machines, sessions[0].person, sessions[0].host)?.state === "not_in_use";
+  const live = aside ? [] : sessions.filter(isActive).sort(compareSessions);
+  const down = downOf(props.machines, sessions[0].person, sessions[0].host);
+  const stopped = down ? sessions.filter((s) => stoppedWith(down, s)).sort(compareSessions) : [];
   return (
     <div className="flex flex-col gap-3" data-agent-details="machine">
       <div className="flex min-w-0 items-center gap-2">
         <Icon name={hostKindIcon(place.kind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate text-sm font-semibold text-foreground">{chip.label}</span>
       </div>
+      {down ? <MachineDownWords down={down} nowMs={props.nowMs} /> : null}
       {machineUnnamed(sessions[0]) ? (
         // AMR-20d: "Machine not named" says how to fix it, as text, so a phone reads it with no hover.
         <p className="text-xs text-muted-foreground" data-agent-machine-hint="">
@@ -654,14 +668,31 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
           {record ? <MachineRowsList machine={record} nowMs={nowMs || props.nowMs} className="text-xs" /> : NOT_REPORTED}
         </Fact>
       </dl>
-      <section aria-label={MACHINE_LIVE_LABEL} className="flex flex-col gap-1">
-        <h4 className="text-[11px] font-medium text-muted-foreground">{MACHINE_LIVE_LABEL}</h4>
-        {live.length > 0 ? (
-          <SessionList sessions={live} nowMs={props.nowMs} onSelect={props.onSelect} />
-        ) : (
-          <p className="text-xs text-muted-foreground">{NO_LIVE_SESSION}</p>
-        )}
-      </section>
+      {down ? (
+        // MCAP-6b: the way out of an outage. Each agent opens its task, where Release and the start on another machine are.
+        <>
+          <section aria-label={STOPPED_AGENTS} data-machine-move="" className="flex flex-col gap-1">
+            <h4 className="text-xs font-medium text-foreground">{STOPPED_AGENTS}</h4>
+            <p className="text-xs text-muted-foreground">{STOPPED_AGENTS_COPY}</p>
+            <SessionList sessions={stopped} nowMs={props.nowMs} onSelect={props.onSelect} />
+          </section>
+          {maySetAside(down, props.me, props.admin === true) ? (
+            <div className="flex flex-col items-start gap-1">
+              <MachineUseButton key={`${down.person} ${down.host}`} machine={down} onChanged={() => props.onMachineChanged?.()} />
+              <p className="text-xs text-muted-foreground">{NOT_IN_USE_COPY}</p>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <section aria-label={MACHINE_LIVE_LABEL} className="flex flex-col gap-1">
+          <h4 className="text-[11px] font-medium text-muted-foreground">{MACHINE_LIVE_LABEL}</h4>
+          {live.length > 0 ? (
+            <SessionList sessions={live} nowMs={props.nowMs} onSelect={props.onSelect} />
+          ) : (
+            <p className="text-xs text-muted-foreground">{NO_LIVE_SESSION}</p>
+          )}
+        </section>
+      )}
     </div>
   );
 }

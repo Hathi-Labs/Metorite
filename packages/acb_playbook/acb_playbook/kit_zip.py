@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 from acb_common import brand as _brand
+from acb_common.studio_paths import MODULE_FILES
 
 from acb_playbook.loader import CONTENT_DIR, parse_topic
 
@@ -90,9 +91,9 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
-def _body(path: Path) -> str:
+def _body(path: Path, *, connections: bool = False, apis: bool = False) -> str:
     """A topic file without its playbook header block."""
-    return parse_topic(_text(path)).body.rstrip() + "\n"
+    return parse_topic(_text(path), connections=connections, apis=apis).body.rstrip() + "\n"
 
 
 def kit_version() -> int:
@@ -178,11 +179,12 @@ def build_files(client: str, mcp_url: str, org: str | None = None) -> dict[str, 
 
 def build_kit_zip(client: str, mcp_url: str, org: str | None = None) -> bytes:
     """The zip of one client. Deterministic: fixed times, sorted entries."""
-    return _zip(build_files(client, mcp_url, org))
+    return zip_files(build_files(client, mcp_url, org))
 
 
-def _zip(files: dict[str, bytes]) -> bytes:
-    """The zip of *files*. Deterministic: fixed times, sorted entries."""
+def zip_files(files: dict[str, bytes]) -> bytes:
+    """The zip of *files*. Deterministic: fixed times, sorted entries. The ONE zip writer: the pull of a Studio
+    app uses it too (STU-CAP-2 slice B2)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(files):
@@ -396,9 +398,160 @@ def libraries_section(imports: dict | None = None, *, maps: bool = False, maps_p
     return "\n".join(lines)
 
 
-def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False) -> str:
-    """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker."""
-    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")
+#: STU-CAP-2 slice B1 (task 7360). The top folders of the kit that no push sends. ``KIT_FOLDERS`` of
+#: ``outsideKit/codeSize.ts`` is the same list, and ``test_mcp_edge_studio_app_upload.py`` holds the two equal.
+KIT_FOLDERS = ("check", "examples", "mock", "samples", "schemas", "types")
+#: The name of the zip that both commands make. Neither command puts a ``.zip`` file in the zip.
+ZIP_NAME = "studio-app.zip"
+#: What the zip of an app holds, beside each other ``.ts`` and ``.tsx`` file: the paths that the store takes. A
+#: path below, a JSON file under one of three folders, and the files of a logic module (``MODULE_FILES``).
+ZIP_FILES = ("app.json", "AGENTS.md", "listing.json", "skill/SKILL.md", "skill/skill.json")
+ZIP_JSON_FOLDERS = ("data", "pages", "workflows")
+#: The folders that the zip leaves out at each depth. A Python run writes ``__pycache__`` into a logic module.
+ZIP_SKIP_FOLDERS = ("node_modules", "__pycache__")
+
+
+def _re_any(names: tuple[str, ...]) -> str:
+    return "(" + "|".join(name.replace(".", "\\.") for name in names) + ")"
+
+
+#: The ONE rule of what the zip command holds and what it leaves out. The PowerShell command holds these two texts,
+#: :func:`zip_takes` reads them, and the test runs the POSIX command against :func:`zip_takes`.
+_TAKES = (f"^({_re_any(ZIP_FILES)}|{_re_any(ZIP_JSON_FOLDERS)}/.+\\.json|logic/.+/{_re_any(MODULE_FILES)}"
+          "|.+\\.tsx?)$")
+_SKIPS = f"(^|/)(\\.|{_re_any(ZIP_SKIP_FOLDERS)}/)|^{_re_any(KIT_FOLDERS)}/"
+
+
+def zip_takes(path: str) -> bool:
+    """True when the zip command puts the file *path* of an app folder in the zip. The upload door reads it: a
+    stored file that is not in a zip, and that the command leaves out, stops the push (STU-CAP-2 slice B1)."""
+    return re.search(_TAKES, path) is not None and re.search(_SKIPS, path) is None
+
+
+#: The one command for each shell that makes the zip and prints its size and its SHA-256. Each one is an
+#: allow-list, it opens no hidden folder, and a link of the app stops it (:data:`ZIP_LINK_STOP`). ``zip -D`` makes no folder entry, because each entry
+#: counts. The PowerShell command names each entry itself: ``Compress-Archive`` of PowerShell 5.1 writes ``\\`` in a
+#: path. It walks the folders itself, because ``-Recurse`` of 5.1 follows a junction. It reads ``LinkType``, because
+#: a file of OneDrive is a reparse point too, and it is no link. A folder that does not open stops both commands. A
+#: link with no file behind it stops the POSIX command, because it can be a folder of the app.
+#: ``unset`` ends an exported name, because an exported long list is too long for the next program.
+_FIND = ("find . \\( -name '.?*'"
+         + "".join(f" -o -name {name}" for name in ZIP_SKIP_FOLDERS)
+         + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
+         + " \\) -prune -o -type ")
+_FIND_NAMES = " -o ".join([
+    *(f"-path ./{name}" for name in ZIP_FILES), *(f"-path './{name}/*.json'" for name in ZIP_JSON_FOLDERS),
+    *(f"-path './logic/*/{name}'" for name in MODULE_FILES), "-name '*.ts'", "-name '*.tsx'"])
+#: What each command prints after the links that stop it. No zip is there then. A link is no file of the app, and
+#: the door cannot see it, so a push without its file would delete the stored one.
+ZIP_LINK_STOP = "No zip was made. Each path above is a link. Put the real file or folder in its place, then run this again."
+ZIP_POSIX = (
+    f"rm -f {ZIP_NAME}; unset l f; l=$({_FIND}l \\( {_FIND_NAMES} -o ! -exec test -f {{}} \\; \\) -print) &&"
+    f" f=$({_FIND}f \\( {_FIND_NAMES} \\) -print) &&"
+    f" if [ -n \"$l\" ]; then printf '%s\\n' \"$l\" '{ZIP_LINK_STOP}'; false;"
+    f" else printf '%s\\n' \"$f\" | zip -q -X -D {ZIP_NAME} -@"
+    f" && wc -c < {ZIP_NAME} && (sha256sum {ZIP_NAME} 2>/dev/null || shasum -a 256 {ZIP_NAME}); fi")
+ZIP_POWERSHELL = (
+    f"& {{ $ErrorActionPreference = 'Stop'; $d = (Get-Location).ProviderPath; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
+    " Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem;"
+    " $a = [IO.Compression.ZipFile]::Open($z, 'Create'); $l = @();"
+    " $q = New-Object System.Collections.Queue; $q.Enqueue($d);"
+    " try { while ($q.Count) { Get-ChildItem -Force -LiteralPath $q.Dequeue() | ForEach-Object {"
+    " $n = $_.FullName.Substring($d.Length).TrimStart('\\', '/') -replace '\\\\', '/';"
+    f" $s = $n; if ($_.PSIsContainer) {{ $s = $n + '/' }}; if ($s -cnotmatch '{_SKIPS}') {{"
+    " if ('SymbolicLink', 'Junction' -contains $_.LinkType)"
+    f" {{ if ($_.PSIsContainer -or $n -cmatch '{_TAKES}') {{ $l += $n }} }}"
+    " elseif ($_.PSIsContainer) { $q.Enqueue($_.FullName) }"
+    f" elseif ($n -cmatch '{_TAKES}')"
+    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $_.FullName, $n) } } } } }"
+    f" finally {{ $a.Dispose() }}; if ($l) {{ Remove-Item $z; $l; '{ZIP_LINK_STOP}' }}"
+    " else { (Get-Item $z).Length; (Get-FileHash $z).Hash } }")
+#: The start of the paragraph of the topic that :func:`with_zip_push` replaces.
+LARGE_FOLDER = "For a larger folder, first call `studio_push`"
+
+
+def zip_pull_section() -> str:
+    """How an agent gets a whole app as one zip (STU-CAP-2 slice B2). The answer of ``studio_pull`` carries the
+    command, because it holds the link."""
+    return "\n".join([
+        "To change an app that is a draft already, get the whole draft as one zip.",
+        "",
+        "1. Call `studio_pull` with `package_id` and `as_zip` as `true`. The answer holds `tree_sha`, `download` and"
+        " `zip_leaves_out`, and no file.",
+        "2. Read `zip_leaves_out` before you edit. It names the stored files that the zip command below leaves out, and a"
+        " push of a zip without them saves nothing. Its `next_step` says how to keep each file, or delete it. After a"
+        " change of the draft, move the folder of step 3 away, and call `studio_pull` again.",
+        "3. Run the `curl` or the `powershell` of `download`. It makes a new folder, `studio-app-` with the first 8"
+        " characters of `package_id`, and unpacks the app there. It stops when that folder exists. The link works for 10"
+        " minutes.",
+        "4. Edit the files in that folder, and make the next zip there. An older folder can hold a file that the draft no"
+        " longer has. Send the `tree_sha` of this answer as `base`.",
+    ])
+
+
+def zip_push_section() -> str:
+    """How an agent sends a whole app as one zip (STU-CAP-2 slice B1)."""
+    from acb_common.app_release import MAX_ZIP_BYTES
+    from acb_common.studio_limits import MIB
+
+    return "\n".join([
+        f"For a larger folder, send the app as one zip of at most {MAX_ZIP_BYTES // MIB} MiB. One push saves it all.",
+        "",
+        f"1. In the app folder, run the command for your shell. It makes `{ZIP_NAME}` from the paths of the folder table"
+        " and the `.ts` and `.tsx` files. Then it prints the size in bytes and the SHA-256. When a path of the app is a link,"
+        " it prints the path and makes no zip.",
+        "",
+        "   It leaves out each file under " + ", ".join(f"`{name}/`" for name in KIT_FOLDERS) + ", because this kit has"
+        " those folders. It also leaves out "
+        + ", ".join(f"`{name}/`" for name in ZIP_SKIP_FOLDERS) + " and each name that starts with a dot. So keep your own"
+        " code in another folder, such as `lib/`.",
+        "",
+        "   In a POSIX shell:",
+        "",
+        "   ```sh",
+        f"   {ZIP_POSIX}",
+        "   ```",
+        "",
+        "   In PowerShell 5.1 or 7:",
+        "",
+        "   ```powershell",
+        f"   {ZIP_POWERSHELL}",
+        "   ```",
+        "",
+        "2. Call `studio_check` with `zip` (`size_bytes` and `sha256`) in place of `files`. To check a draft, also send"
+        " `package_id` and `replace` as `true`. Then run the command of `upload` in the answer. It sends the zip and prints"
+        " each problem.",
+        "3. Call `studio_push` with the same `zip` and a new `idempotency_key`. Send `new_name` for a new draft. For a draft,"
+        " send `package_id`, `base` and `replace` as `true`. Then run the command of `upload`. It prints `package_id` and"
+        " `tree_sha`.",
+        "4. A push with `replace` deletes each stored file that the zip does not hold, but it keeps the logic files. When"
+        " the draft holds a file that the command leaves out, the push saves nothing, and the answer names the file. The answer"
+        " to a check or a push lists the deleted files in `removed`.",
+        "5. A link works one time, for 10 minutes. To try again, call the tool again and send the same zip file. A new zip has"
+        " another SHA-256, so it needs a new `idempotency_key`.",
+    ])
+
+
+def with_zip_push(body: str) -> str:
+    """*body* of the topic ``studio-app`` for an organization of ``STUDIO_LARGE_PUSH_ORGS``: the zip push
+    and the zip pull in place of the paragraph that sends a large folder in parts. Each other organization reads the topic as it is."""
+    parts = body.split("\n\n")
+    found = [i for i, part in enumerate(parts) if part.startswith(LARGE_FOLDER)]
+    if len(found) != 1:
+        raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold one paragraph that starts with {LARGE_FOLDER!r}")
+    parts[found[0]] = zip_pull_section() + "\n\n" + zip_push_section()
+    return "\n\n".join(parts)
+
+
+def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False,
+                     connections: bool = False, apis: bool = False, large_push: bool = False) -> str:
+    """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker.
+    *connections* adds the part "Read from a connected server" (CONN-1). *apis* adds the part
+    on an API connection (CONN-3). *large_push* is ``studio_large_push_allowed`` of the org
+    (:func:`with_zip_push`)."""
+    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md", connections=connections, apis=apis)
+    if large_push:
+        body = with_zip_push(body)
     if body.count(LIBRARIES_MARKER) != 1:
         raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold the line {LIBRARIES_MARKER} once")
     return body.replace(LIBRARIES_MARKER, libraries_section(imports, maps=maps, maps_place=maps_place))
@@ -482,7 +635,8 @@ def studio_stamp(code_first: bool, *, maps: bool = False, maps_route: bool = Fal
 
 
 def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                       maps_route: bool = False, maps_place: bool = False) -> dict[str, bytes]:
+                       maps_route: bool = False, maps_place: bool = False,
+                       connections: bool = False, apis: bool = False, large_push: bool = False) -> dict[str, bytes]:
     """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
 
     *live* replaces the live manifest schema, for a test only. *code_first* is
@@ -493,13 +647,18 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
     without *code_first*, and the routes need the maps, as in the shell facts. With maps, ``AGENTS.md``,
     ``package.json`` and the examples hold the map parts too. Off, those files name no map. *maps_place* is
     ``place_on`` of the org (MAPS-3b). It needs the maps and not the routes, and it adds the place rule.
+    *large_push* puts the zip push in ``AGENTS.md`` (STU-CAP-2 slice B1).
+
+    *connections* is ``studio_flags.connection_reads_on`` of the same org (CONN-1). Off, no file of the kit
+    names the read of a connected server. *apis* is ``studio_flags.api_reads_on`` of it (CONN-3).
     """
     maps = bool(code_first and maps)
     maps_route = bool(maps and maps_route)
     maps_place = bool(maps and maps_place)
     imports = screen_imports()
     text: dict[str, str] = {
-        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place),
+        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place, connections=connections,
+                                      apis=apis, large_push=large_push),
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
@@ -522,6 +681,8 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 
 
 def build_studio_kit_zip(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                         maps_route: bool = False, maps_place: bool = False) -> bytes:
+                         maps_route: bool = False, maps_place: bool = False,
+                         connections: bool = False, apis: bool = False, large_push: bool = False) -> bytes:
     """The zip of the Studio app kit, with the stamp of the facts of the org. Deterministic: fixed times, sorted entries."""
-    return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place))
+    return zip_files(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place,
+                                        connections=connections, apis=apis, large_push=large_push))

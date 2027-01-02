@@ -2,7 +2,7 @@
 
 **Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is merged
 (PR 5401, `655e992724`). It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`.
-OI-6b is not built. The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
+Of OI-6b, each slice but the picture column of a quote is built, dark (§4a). The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
 
 > **This spec was written AFTER OI-1 was built, which is backwards and is
 > recorded as such.** The owner asked for the logo upload mid-session; it was
@@ -33,7 +33,7 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
 | **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ merged 2026-12-29 (PR 5401, `655e992724`), dark |
-| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
+| **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ built, dark |
 
 ### Non-goals
 
@@ -238,20 +238,22 @@ logo contains that logo and not the fallback caption.
 4. A wrong GSTIN, PAN or IFSC gives a message beside its field, and nothing saves.
 5. A save over the newer save of another admin is refused. The first admin then picks which version stays. The own save of the page, after a lost answer, is not refused.
 6. A read fault never draws an empty form.
-7. A reload, a close of the page or a click on a link asks before typed text goes away. Remove, "Discard changes" and "Use their version" each offer Undo. Limit: the Back button of the browser does not ask, because the shared `useLeaveGuard` does not guard it.
-8. A save with no clear answer says that it may have landed. "Discard changes" then reads the details again, and it never shows an old value as saved.
+7. A reload, a close of the page or a click on a link asks before typed text goes away. Remove, "Discard changes" and "Use their version" each offer Undo, on this tab only. Limit: the Back button of the browser does not ask, because the shared `useLeaveGuard` does not guard it.
+8. A save with no clear answer says that it may have landed. "Discard changes" then reads the details again, and it shows what that read gives. Limit: a save that is still on its way can land after that read.
 9. No log line and no audit line holds a value.
 10. The reduced copy of production holds no company details (`infra/staging/minimise.sql`).
+11. A switch of the account and a sign-out ask first when a form that uses `useLeaveGuard` holds unsaved text (`lib/accountQuestion.ts`). "Stay" sends nothing. The forms that use the guard have only this one way. The quote form of a deal is one of them (`crm_complete.md`, "The way out"). A form that does not use `useLeaveGuard` is not part of this criterion.
+12. The first read fills the form only with the details of the organization that the page shows. When the page shows another one later, the form keeps its own organization, and its save is refused. A save names the organization that the form was read from. The gateway answers 409 when the session is in another one, or when the save names none. The typed text stays on the page. Limit: a page that hears a change of the account in another tab saves again only after a reload.
 
 **Flag:** `ORG_DOCUMENT_DETAILS_ORGS`, default empty. The owner preview gates the flip.
 
-**Fences:** `test_org_document_details.py`, `test_org_document_details_r8.py`, `test_staging_minimise_r8.py` and `documentDetails.test.ts`.
+**Fences:** `test_org_document_details.py`, `test_org_document_details_r8.py`, `test_staging_minimise_r8.py`, `documentDetails.test.ts` and `accountQuestion.test.ts`.
 
 **For a new quote (CRX 10g-2).** `usual_validity_days` gives the number of days alone, so the server can fill the day that a quote ends. It never raises.
 
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 
-### OI-6b: the format (not built)
+### OI-6b: the format (all but the picture column is built, dark)
 
 | Group | Fields |
 |---|---|
@@ -259,7 +261,96 @@ logo contains that logo and not the fallback caption.
 | Numbers | The number series of the quotes |
 | Tax | The tax settings |
 
-**Done when:** an admin picks a layout, the columns, the number series and the tax settings, and a quote prints with them. OI-6b uses the store, the right and the flag of OI-6a.
+**Done when:** an admin picks a layout, the columns, the number series and the tax settings, and a quote prints with them. OI-6b uses the store, the right and the flag of OI-6a. There is no template designer.
+
+| Slice | Task | What it gives | State |
+|---|---|---|---|
+| OI-6b-1 | 7492 | The columns HSN, unit and discount, on or off | ◐ built 2027-01-01 on branch `quote-format-424d7fbf`, dark |
+| OI-6b-2 | 7494 | One of three fixed layouts | ◐ built 2027-01-01 on branch `quote-layouts-b2af370c`, dark |
+| OI-6b-3 | 7495 | The number series (migration 936) | ◐ built 2027-01-01 on branch `quote-number-e7d667a7`, dark |
+| OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6b | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
+| OI-6b-5a | 7496 | A product has one picture: add, replace and remove | ◐ built 2027-01-01 on branch `quote-picture-87503887`, dark |
+| OI-6b-5b | 7544 | The picture column of a quote. It needs OI-6b-5a | ◐ built 2027-01-01 on branch `quote-picture-87503887`, dark |
+
+**OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Look of a quote" has one switch for each.
+1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
+2. The discount column still prints on a quote that has a discounted line. Without it, the amounts do not add up.
+3. The row holds `format` only while a column is off or the layout is not `standard`. An older process refuses a group that it does not know, so a rollback then reads each other row. After a rollback, an organization with such a row gets 503 on the form and on each PDF. The repair is to roll forward, or to remove `format` from that row. A rollback of the gateway alone also closes the form in the new web app. No case loses data. Until the repair, a new quote of that organization gets no "valid until" day.
+4. A save with no `format` group is 422, so an old tab never turns a column back on.
+5. Limit: a second download of an old quote has the columns of today. Its lines and sums do not change. The quote on the deal screen shows each column.
+
+**Fences of OI-6b-1:** `test_org_document_details.py`, `test_crm_quote_document.py`, `test_crm_quote_pdf_r8.py`, `documentDetails.test.ts` and `companyDetailsTab.live.test.tsx`.
+
+**OI-6b-2, as built.** The field `format.layout` holds one of three names. The card "Look of a quote" has one pick for it, above the switches of the columns.
+
+| Layout | Text | Room between the parts, about | Logo, at most | For |
+|---|---|---|---|---|
+| `standard` | 8.5 points | As before | 200 x 52 points | Each quote, until an admin picks another one |
+| `compact` | 7.5 points | 40% | 150 x 36 points | A long quote. A quote of 100 lines takes three pages and not four |
+| `spacious` | 9.5 points | 180% | 260 x 84 points | A short quote that a customer reads on paper |
+
+1. Each layout prints the same words in the same order. One renderer draws all three, and `QUOTE_LOOKS` of `pdf_render.py` holds the sizes. The standard page is the page of before, to the point.
+2. A layout changes sizes only. The DRAFT mark, the head of the table and the page number are on each page in each layout.
+3. With wide numbers, the table takes a smaller text. The smallest one is the same in each layout, so no layout refuses a quote that Standard prints. Limit: a quote of almost 300 pages can pass the page limit in Spacious.
+4. An unknown layout is 422 at the form, and the renderer refuses it too.
+5. The row holds `layout` only when it is not `standard`. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `layout` is 422.
+6. Limit: a second download of an old quote has the layout of today. Its lines, sums and number do not change.
+7. A title of the terms or of the bank stays on the page of its text (task 7537). A text of more than half a page still breaks.
+
+**Default that the owner can change.** The names and the sizes of the three layouts. The owner sees captures of all three before the flip.
+
+**Fences of OI-6b-2:** the same files as OI-6b-1.
+
+**OI-6b-3, as built.** The group `numbers` holds `prefix` and `start`, both text. The card "Number of a quote" has a field for each.
+1. All quotes of one deal share one number, and each has its version: "KM-0142, version 2". The number has four digits or more.
+2. The number comes at the first download, in a short transaction before the page is laid out. So a failed page and a second try use one number. A refused download takes none. A number with no page can stay as a gap.
+3. `crm_quote_numbers` has one row for each numbered deal, and the highest `seq` is the counter. ⚠️ No code deletes a row. So a start over, a deal that goes for good and a lower first number never give a number again. Only the purge of the organization removes them.
+4. The row holds the number with the prefix of its day. A new prefix changes no old quote.
+5. A prefix has at most 10 letters, digits, "-" and "/", and it never ends with a digit. Else "A1" with "0002" reads as "A" with "10002".
+6. The page prints the number in its facts and in the head of each later page. The file name, the deal screen, the chat list and `quotes.csv` show it too. In the file name, a "/" is a "-".
+7. Takers of one organization wait in turn for one lock. That lock is on no quote, so a save never waits for it and `updated_at` stays.
+8. The stored row holds `numbers` only when it is not the usual one. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `numbers` is 422.
+9. Limit: a first number that is too high cannot go back after a download used it.
+10. The number never breaks over two lines, because a cut number reads as another one. A wide number gets more room.
+
+**Defaults that the owner can change.** One number for each deal. No prefix, start at 1, four digits, and no new start in April.
+
+**Fences of OI-6b-3:** `test_crm_quote_numbers_r8.py` (R8), `test_org_document_details.py`, `test_crm_quote_document.py`, `recordQuotes.live.test.tsx` and `companyDetailsTab.live.test.tsx`.
+
+**OI-6b-4, as built.** The group `tax` holds `mode` (`none` or `gst`) and `seller_gstin`. The card "Tax" has a switch, and then the pick of the GSTIN that sells.
+1. With GST on, the GSTIN that sells must be the one of the company or of one premises, and that place must have an address. Else the save is 422 at that field. So nobody removes the premises that sells by mistake. A stored row that breaks this rule gives no PDF (503), and the form still opens.
+2. The page prints the address and the GSTIN that sell. Two places of one state share a GSTIN. Then the first place with an address prints: the company, or the premises in the order of the form. The form names that place. The state of a premises prints too.
+3. The page prints the place of supply (IGST Act, section 10(1)). Goods that go to the buyer are supplied at the delivery state. Goods that go to another person for the buyer are supplied at the invoice state, and two different GSTINs show two persons. For goods with an invoice address alone, it is the state of that address. In each other case the page prints no line. `quote_tax.place_of_supply` holds the rule since 10g-6b, and `crm_complete.md` §16, "The tax rule", lists those cases. An accountant can check this rule.
+4. This slice puts no tax sum on the page. 10g-6d of `crm_complete.md` §16 puts it there.
+5. With GST off, the page is as before, and the store keeps no seller. Limit: a second download of an old quote has the seller of today. So 10g-6 keeps the state of the seller, the place of supply and the rates on the quote. It never keeps the GSTIN of the seller.
+6. The row holds `tax` only while GST is on. A rollback has the effect and the repair of OI-6b-1, point 3.
+
+**Defaults that the owner can change.** The prices are before tax. One GSTIN sells for all quotes. A seller with no GST leaves the switch off.
+
+**Fences of OI-6b-4:** the same files as OI-6b-1.
+
+**OI-6b-5a, as built.** The Products tab has the card "Picture of …" while `CRM_QUOTES_ORGS` is on. The routes are `PUT`, `GET` and `DELETE /crm/products/{id}/picture`.
+1. The body, the turns and the confined child are those of the pictures of a landing page (`form_pictures.py`). The upload is a PNG or a JPEG of at most 5 MB. What the child writes is at most 256 pixels long and 32 KiB, with no EXIF and no GPS. The upload itself is never stored.
+2. A product has one picture. The last write wins, and the old file goes in the same transaction.
+3. The row is in `studio_record_files`, with the field key `picture`. It is no field of the object `product`, so no form and no record write reaches it. The delete of the product takes it.
+4. The bytes count against the 5 GB of the organization. An organization at that limit gets 429 `storage_quota_exhausted`, but a smaller picture still replaces a larger one.
+5. D108 sends files to object storage. A small picture that our own child wrote may stay in Postgres, as the pictures of a form do (migration 702).
+6. Each member who can set the GST rate can set the picture. A Mirror organization gets 409, because Zoho owns its products.
+7. `GET /crm/products` names the picture of each row and gives no bytes. With the flag off, the answer is as before.
+8. Limits: no chat tool, no history of the changes, and no picture in the ZIP of all records.
+
+**Fences of OI-6b-5a:** `test_crm_product_pictures.py`, `test_crm_product_r8.py` and `productPicture.live.test.tsx`.
+
+**OI-6b-5b, as built.** "Look of a quote" has the switch "Picture column". It is off until an admin turns it on.
+1. **The store.** `format.picture` is `hide` or `show`. The row holds the field only while it is `show`, so an older process reads each other row after a rollback. A rollback with the switch on has the effect and the repair of OI-6b-1, point 3. A save with no `picture` key is 422.
+2. **Off is as before.** With the switch off, or with no picture on any line, the page has no such column. Each word then has the place that it had before. A line without a picture has an empty cell.
+3. **Whose pictures.** `quotes.py` reads the picture of each product of the quote in one statement, in the session of the organization that reads the quote. The renderer takes bytes only, and never a path or a link.
+4. **A failed read** is 503 `pictures_unread`, before the layout. Nothing is frozen and no file goes out. A page with no picture would say that the product has none.
+5. **The room.** A picture is at most 40 points on each side, and it keeps its shape. The name needs 100 points beside it. The column goes away when the name has less in the smallest text of the table. The quote then prints without the pictures.
+6. **The size.** Ten lines of one product hold one image object. A PNG with clear parts becomes a JPEG on white, because MuPDF packs its pixels badly. That JPEG is at most 64 KiB, so a picture of pure noise loses some quality. 100 lines with 100 pictures of noise took less than 8 seconds and stayed under 8 MB in each layout (2027-01-01, `aroh-dev-1`). The limits are 13 seconds and 10 MB.
+7. **Limits.** An old quote shows the picture of today, and none after the delete of the product. No chat tool turns the column on, and the quote on the deal screen shows no picture.
+
+**Fences of OI-6b-5b:** the same files as OI-6b-1.
 
 ### The draft of Mira (task 7093)
 

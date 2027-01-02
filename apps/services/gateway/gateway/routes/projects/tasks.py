@@ -109,11 +109,13 @@ from gateway.routes.projects.core import (
     assert_project_open_for_writes,
     assert_task_is_epic,
     assert_task_project_open,
+    assert_task_takes_new_work,
     clean_payload,
     count_where,
     diff_changes,
     drop_lost_goal,
     emit,
+    epic_words,
     finished_home,
     from_jsonb,
     goal_link_lost,
@@ -126,6 +128,7 @@ from gateway.routes.projects.core import (
     lock_task,
     next_task_number,
     now,
+    on_lists_clause,
     parent_lane_status,
     parse_completed_at,
     parse_precondition,
@@ -149,6 +152,7 @@ from gateway.routes.projects.core import (
     touch_task,
     transient_as_409,
     triage_exclusion_clause,
+    type_label,
     update_row,
     validate_choice,
     vocabulary_scope,
@@ -179,6 +183,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     unheld_clause,
 )
+from gateway.routes.projects.flags import plan_view_allowed
 from gateway.routes.projects.forge_checks import FIX_NEEDS_PINNED_CONNECTION
 from gateway.routes.projects.landing import (
     completion_correction,
@@ -187,6 +192,7 @@ from gateway.routes.projects.landing import (
     record_drops,
     resolve_field_map,
 )
+from gateway.routes.projects.milestone_rows import attach_milestone, milestone_status_counts
 from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from gateway.routes.projects.notifications import (
     deliverable,
@@ -218,7 +224,14 @@ from gateway.routes.projects.write_fence import (
     check_parent,
     check_task,
 )
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 from sqlalchemy import text
 
 _log = get_logger("gateway.projects.tasks")
@@ -660,6 +673,18 @@ class TaskListResponse(ListResponse):
     status_counts: dict[str, int] | None = None
     #: status id -> its stage, for the lanes in ``status_counts``.
     status_categories: dict[str, str | None] | None = None
+    #: WS-39 EM-7: status id -> the milestones in ``status_counts``, which the
+    #: Board draws no card for. Not on the wire while the plan view is off.
+    milestone_status_counts: dict[str, int] | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_absent_milestones(self, handler: SerializerFunctionWrapHandler):
+        """With the flag off the body has the keys it had before (EM-7). Only
+        this key goes: the other null keys stay."""
+        body = handler(self)
+        if body.get("milestone_status_counts") is None:
+            body.pop("milestone_status_counts", None)
+        return body
 
 
 #: WS-39 SP-3a (`project_management_app.md` §13.6 row SP-3a). The values of
@@ -740,6 +765,7 @@ async def _task_scope(
     agent_clauses: list[str], agent_params: dict[str, Any],
     filters: dict[str, Any],
     team: TeamScope | TeamsReach | None = None,
+    on_lists: bool = False,
 ) -> tuple[str, str, str, dict[str, Any]]:
     """``(walk_cte, walk_join, where, params)`` of one task read.
 
@@ -810,6 +836,7 @@ async def _task_scope(
         day_start=(await reader_day_start(db, actor(user).lower())
                    if filters.get("overdue") else None),
         viewer=actor(user) if watching else None,
+        organization_id=vis.organization_id,
         **filters,
     )
     clauses.extend(extra_clauses)
@@ -818,6 +845,8 @@ async def _task_scope(
         clauses.append(triage_exclusion_clause())
     if unheld:
         clauses.append(unheld_clause())
+    if on_lists:
+        clauses.append(on_lists_clause("t"))
     clauses.extend(agent_clauses)
     params.update(agent_params)
 
@@ -874,10 +903,16 @@ async def list_tasks(
     # rows AND the total leave subtasks out. Applied in SQL for the reason
     # every filter is: paging happens there.
     top_level: bool = False,
+    milestone_children: bool = False,
     # WS-55 EA-14a. Only tasks that no open agent run holds. A run whose lease
     # ended does not hold. It is NOT in `build_task_filters`, so a saved view
     # cannot pin it: who holds a task changes by the hour.
     unheld: bool = False,
+    # Task 7243. Leave out an open task of a finished project, by the one rule
+    # `core.on_lists_clause` (`project_management_app.md` §9.8.5a). `my_work`
+    # of the MCP sends it. A board never does. Like `unheld`, it is NOT in
+    # `build_task_filters`, so a saved view cannot pin it.
+    on_lists: bool = False,
     # MCP-G5. With `parent_task_id`: the whole subtree, not only the children.
     include_descendants: bool = False,
     # WS-64 OP-11. `mine` narrows the read to the caller's own tasks
@@ -1018,11 +1053,14 @@ async def list_tasks(
                 importance_gte=importance_gte, q=q, tags=tags, tags_all=tags_all,
                 include_archived=include_archived, archived_only=archived_only,
                 watching=watching, top_level=top_level, has_parent=has_parent,
+                milestone_children=(
+                    milestone_children and plan_view_allowed(vis.organization_id)),
                 is_epic=is_epic, assigned=assigned, updated_before=updated_before,
                 updated_after=updated_after, created_after=created_after,
                 title_prefix=title_prefix, type_id=type_id, type_name=type_name,
                 task_number=task_number,
             ),
+            on_lists=on_lists,
             team=await resolve_team_scope(db, user, vis, team),
         )
         total = (await db.execute(
@@ -1073,6 +1111,8 @@ async def list_tasks(
             await attach_relation_counts(db, page_rows, vis)
             # D-PM-38 — "↳ Parent" on every flat row, under the reader's grants.
             await attach_parent_context(db, vis, page_rows)
+            # WS-39 EM-7: the milestone of each row, only while the flag is on.
+            await attach_milestone(db, vis, page_rows)
             # WS-64 OP-8 — the app hides Delete where this is false.
             await attach_can_delete(db, user, page_rows, kind="task")
         # #834 — the stage of each row's status. A subproject may keep its own
@@ -1087,6 +1127,7 @@ async def list_tasks(
             await attach_type_name(db, vis, page_rows)
         counts: dict[str, int] | None = None
         categories: dict[str, str | None] | None = None
+        milestones: dict[str, int] | None = None
         if with_status_counts:
             # #918. The SAME `where` and params as the row query, so the
             # visibility clause and the tenant binding are the same.
@@ -1103,9 +1144,14 @@ async def list_tasks(
                 if r[0] is not None
             }
             categories = await status_categories_of(db, vis, list(counts))
+            milestones = await milestone_status_counts(
+                db, vis, walk_cte=walk_cte, walk_join=walk_join, where=where,
+                params=params,
+            )
         return TaskListResponse(
             rows=page_rows, total=int(total),
             status_counts=counts, status_categories=categories,
+            milestone_status_counts=milestones,
         )
 
 
@@ -1260,7 +1306,7 @@ async def attach_status_category(db: Any, vis: Any, rows: list[dict]) -> None:
 #: MCP-G19c. The name of each type on one page, in one read. The tenant is
 #: on the read beside RLS (R5).
 _TYPE_NAME_SQL = (
-    "SELECT ty.id, ty.name FROM pm_task_types ty"
+    "SELECT ty.id, ty.name, ty.is_system FROM pm_task_types ty"
     " WHERE ty.id = ANY(CAST(:ids AS uuid[]))"
     "   AND ty.organization_id = CAST(:vis_org AS uuid)"
 )
@@ -1268,22 +1314,25 @@ _TYPE_NAME_SQL = (
 
 async def attach_type_name(db: Any, vis: Any, rows: list[dict]) -> None:
     """Stamp ``type_name`` on each row: the name of its type, or ``None``.
+    ``type_label`` is the word that a person reads for it (EM-6,
+    ``core.type_label``).
 
     The member can see the task, so the member can see the name of its type.
     A row with no type, or a type the read cannot find, keeps ``None``.
     """
     ids = sorted({str(r["type_id"]) for r in rows if r.get("type_id")})
-    found: dict[str, str] = {}
+    found: dict[str, tuple[str, str]] = {}
     if ids:
         found = {
-            str(r.id): r.name
+            str(r.id): (r.name, type_label(r, vis.params.get("vis_org")))
             for r in (await db.execute(
                 text(_TYPE_NAME_SQL),
                 {"ids": ids, "vis_org": vis.params.get("vis_org")},
             )).fetchall()
         }
     for row in rows:
-        row["type_name"] = found.get(str(row.get("type_id") or ""))
+        name, label = found.get(str(row.get("type_id") or ""), (None, None))
+        row["type_name"], row["type_label"] = name, label
 
 
 async def status_categories_of(
@@ -1330,9 +1379,18 @@ async def get_task(
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.
-        from gateway.routes.projects.rollup import epic_rollup, goal_rollup
+        from gateway.routes.projects.rollup import (
+            epic_rollup,
+            goal_rollup,
+            milestone_states,
+        )
 
         rollup = await epic_rollup(db, vis, row)
+        if rollup is not None and plan_view_allowed(vis.organization_id):
+            # EM-6 — the state of the milestone and its line, in the shape of
+            # the plan read. No key while PROJECTS_PLAN_VIEW_ORGS is off.
+            root = str(row.id)
+            rollup["state"] = (await milestone_states(db, vis, [root]))[root]
         if rollup is None:
             # WM-5 — a Goal rolls up its linked epics, in any project. No key
             # while PROJECTS_GOALS_ORGS does not hold the org.
@@ -1416,7 +1474,8 @@ async def create_task(
     if raw_contract is not None:
         refuse_when_off(getattr(user, "organization_id", None))
     contract = (
-        clean_contract(EpicContractIn.model_validate(raw_contract))
+        clean_contract(EpicContractIn.model_validate(raw_contract),
+                       getattr(user, "organization_id", None))
         if raw_contract is not None else None
     )
 
@@ -1428,7 +1487,8 @@ async def create_task(
         if contract is not None:
             # A type that is not an epic is a 422, and the raise rolls the new
             # task back. After the create, so a hidden project stays a 404.
-            await assert_task_is_epic(db, getattr(row, "type_id", None))
+            await assert_task_is_epic(
+                db, getattr(row, "type_id", None), getattr(user, "organization_id", None))
             await save_contract(db, user, row, contract)
         result = await task_row(db, vis, row)
         if assigned is not None and assigned.members_added:
@@ -2168,6 +2228,8 @@ async def move_task_in(
             )).fetchall()
         }
         added = wanted - current
+        if added:
+            assert_task_takes_new_work(task)
         # PJM-4 (rule 10), on the project that the task is in after the move.
         members_added = await admit_assignees(
             db, user, getattr(row, "project_id", None), added)
@@ -3153,6 +3215,9 @@ async def set_assignees(
             # After the read of `current`: an assignment that this read saw
             # moved `updated_at` in the same commit, so it stales the token.
             await require_exact_version(db, task_id, if_match)
+        if wanted - {str(who).strip().lower() for who in current}:
+            # Task 7325: nobody new on an archived task. A removal passes.
+            assert_task_takes_new_work(task)
         # SW-45 (review P1): an agent that adds its own member holds the task
         # as a claim does. So the claim's ONE check runs here too, before any
         # write, and `refuse` has no second door. Another assignee in
@@ -3327,11 +3392,13 @@ class ClaimIn(BaseModel):
 SKIP_REASON_KIND = "claim_skip_reason"
 
 
-def skip_warning_text(number: Any) -> str:
+def skip_warning_text(number: Any, organization_id: str | None) -> str:
     """EOS-7. The fixed ``warning`` of a claim that skips a higher slice. It
     names the slice by its number and holds no user text."""
-    return (f"The plan has a higher ready slice in this epic: task {number}."
-            " This claim skips it. Claim again with skip_reason to say why.")
+    return epic_words(
+        f"The plan has a higher ready slice in this epic: task {number}."
+        " This claim skips it. Claim again with skip_reason to say why.",
+        organization_id)
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3361,9 +3428,9 @@ async def _warn_open_subtasks(
     )).fetchall()
     if not rows:
         return
-    result["warning"] = (
+    result["warning"] = epic_words(
         f"This task has {len(rows)} open subtasks."
-        " Claim the slice, not the epic.")
+        " Claim the slice, not the epic.", vis.organization_id)
     result["open_subtasks"] = [
         str(r[0]) for r in rows[:CLAIM_OPEN_SUBTASKS_MAX]]
 
@@ -3409,12 +3476,13 @@ async def _record_skip_reason(db: Any, user: Any, task_id: str, reason: str | No
     )
 
 
-def _warn_skip(result: dict[str, Any], note: dict[str, Any] | None) -> None:
+def _warn_skip(result: dict[str, Any], note: dict[str, Any] | None,
+               organization_id: str | None) -> None:
     """EOS-7: the skipped slice, by number, after the warnings already there."""
     if note is None:
         return
     said = result.get("warning")
-    text_ = skip_warning_text(note["number"])
+    text_ = skip_warning_text(note["number"], organization_id)
     result["warning"] = f"{said} {text_}" if isinstance(said, str) and said else text_
     result["skipped_slice"] = {"task_id": note["task_id"], "number": note["number"]}
 
@@ -3661,7 +3729,7 @@ async def claim_task(
         # SW-45: the warning of a claim outside the own apps, after SW-63's.
         if scope_note is not None:
             apply_warning(result, scope_note)
-        _warn_skip(result, skip_note)
+        _warn_skip(result, skip_note, vis.organization_id)
         # SW-107: a dropped dispatcher adds its fixed text after those warnings.
         agent_runs.warn_dispatch(result, dropped)
 
@@ -3746,6 +3814,9 @@ async def create_link(
         # ARC-2b: a link writes on both ends, so both projects must be open.
         await assert_task_project_open(db, source)
         await assert_task_project_open(db, target)
+        # Task 7325: nor on an archived task, at either end.
+        assert_task_takes_new_work(source)
+        assert_task_takes_new_work(target)
         # WS-27p — the same guard `assert_no_task_cycle` has always put on
         # `parent_task_id`, finally on the edge that can actually deadlock:
         # A blocks B blocks C blocks A is a loop no human can resolve by

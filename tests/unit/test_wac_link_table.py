@@ -86,6 +86,12 @@ def _nullif_migration() -> Path:
     return hits[0]
 
 
+def _company_number_migration() -> Path:
+    """The migration of WN-10, found by its name and never by number (R1)."""
+    hit, = (_ROOT / "infra" / "postgres").glob("*_whatsapp_company_number_links.sql")
+    return hit
+
+
 def _replay_migration(admin_engine) -> None:
     """Replay the WAC-1 migration as a box does: the numbered ladder runs the
     NULLIF migration after it. 235 alone writes the old policy text, so a
@@ -95,6 +101,8 @@ def _replay_migration(admin_engine) -> None:
         with c.connection.dbapi_connection.cursor() as cur:
             cur.execute(_migration().read_text(encoding="utf-8"))
             cur.execute(_nullif_migration().read_text(encoding="utf-8"))
+            # WN-10 puts its own index in the place of one index of 235.
+            cur.execute(_company_number_migration().read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()
 
 
@@ -121,11 +129,24 @@ def _phone() -> str:
     return "91" + str(uuid.uuid4().int)[:10]
 
 
+def _active_in(p, org: str, email: str) -> None:
+    """The one member row of the address, in *org*. The route refuses a code to a
+    person with no active row (task 7246), and an address has one row in all."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (organization_id, email, display_name, status) "
+            "VALUES (CAST(:o AS uuid), :e, 'M', 'active') ON CONFLICT (lower(email)) "
+            "DO UPDATE SET organization_id = EXCLUDED.organization_id"),
+            {"o": org, "e": email})
+
+
 async def _call(p, method: str, path: str, *, org: str, email: str,
                 features: tuple[str, ...] = ("feature:chat",)) -> httpx.Response:
     """The REAL route on the app role's engine, with the tenant bound the way
     ``acb_auth.deps`` binds it: from the identity, inside the request."""
     from gateway.routes.whatsapp_channel.link import router
+
+    _active_in(p, org, email)
 
     async def _user() -> UserContext:
         bind_tenant(org)
@@ -440,7 +461,7 @@ def test_two_current_rows_for_one_phone_are_refused(promoted) -> None:  # noqa: 
     with pytest.raises(IntegrityError) as err:
         _seed(promoted.admin_engine, organization_id=promoted.org_b,
               member_email=me, wa_id=phone, status="active", is_current=True)
-    assert "uq_whatsapp_member_links_current_phone" in str(err.value)
+    assert "uq_whatsapp_member_links_current_bot_phone" in str(err.value)
 
 
 def test_two_pending_codes_for_one_member_in_one_org_are_refused(promoted) -> None:  # noqa: F811

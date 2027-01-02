@@ -34,6 +34,7 @@ const POP_OUT_LOSES_FILES =
 import { useDraftSession } from "../lib/useDraftSession";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import { ComposerQuote, AiButton } from "./ComposerAI";
+import { DraftFilesNote } from "./DraftFilesNote";
 import { draftCc } from "../lib/draftRecipients";
 import { DraftAssistant } from "./DraftAssistant";
 import { ComposerBody, ComposerExpandButton, useComposerSize } from "./ComposerSize";
@@ -59,13 +60,18 @@ import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   continuedBody, draftToContinue, isForwardSubject, draftToUpdate, holdPick, pickProblem, recordSave,
   sendsFilesDirect,
-  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
+  draftToSend, NOTHING_SENT, type SendPress,
+  DRAFT_HOLDS_REMOVED_FILE, filesAfterFailure, filesForSave, filesSaved, filesTried, recordOf, withUnsure, type DraftFiles,
+  continuesDraft, draftHoldsFile, listedFileNames, storedForPopOut,
+  DRAFT_MAY_HOLD_FILES, SEND_STOPPED_UNSEEN, continuedOf, draftToReplace, noteContinued, replaceNeedsWord, takeStale,
   saveFailureText, sendFailureText,
   supersededDraft, NO_COMPOSER_DRAFTS, draftsAfterSend, markGone, newReplyDrafts, ownDraft,
   retireDrafts, threadWithoutComposerDrafts,
   type ComposerDrafts, type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
-import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
+import {
+  clearSendFailure, holdDrafts, sendWithFiles, settleSaves, showSendFailure, useSendingDrafts,
+} from "../lib/sendWithFiles";
 
 interface EmailDetailProps {
   email: Email | null;
@@ -79,6 +85,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
     captureEmailToTasks, authErrors, viewAll, selectFolder,
     composeOpen, composeDraftId,
   } = useEmailStore();
+  const sendingDrafts = useSendingDrafts((s) => s.held);
+  const hiddenDraftIds = sendingDrafts.filter((d) => !d.card).map((d) => d.id);
   // The mailbox of the open mail. Every act on it runs there: the signature,
   // the thread, the drafts, the AI draft and the send. The selected view never
   // decides it (EM-T8a, D-EM-19, MB-2).
@@ -99,10 +107,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
     liveFromRef.current = fromId;
   }, [fromId]);
   /** Delete each draft of an old mailbox. Call it only once the new mailbox
-   *  holds the message, or the member could lose it. The list empties in
-   *  place, so a save that holds the same list cannot delete a draft twice. */
-  const dropDrafts = (list: string[]) => {
-    for (const id of list.splice(0)) void deleteEmail(id);
+   *  holds the message, or the member could lose it. A continued draft stays
+   *  until the mail went out (`takeStale`, task 7413). */
+  const dropDrafts = (list: string[], sent = false) => {
+    for (const id of takeStale(list, sent)) void deleteEmail(id);
   };
   const dropStaleDrafts = () => dropDrafts(staleDraftsRef.current);
   const [usualSender, setUsualSender] = useState<Record<string, string>>({});
@@ -176,6 +184,26 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // The state draws the Send button as loading.
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
+  // The record of the send that runs, or null (task 7503).
+  const pressRef = useRef<SendPress | null>(null);
+  // The fields of a reply are read-only while it sends.
+  const [frozen, setFrozen] = useState(false);
+  // Each step asks the autosave to save the reply again after a send failed.
+  const [resave, setResave] = useState(0);
+  // True when the mail changed while it sends. A failed send then saves it.
+  const changedRef = useRef(false);
+  // The From that the member picked last, and the session of its reply. Only
+  // the press of Send reads it, because its signature can still load. Each
+  // save and each draft list uses `liveFromRef`, the loaded From.
+  const pickedFromRef = useRef<{ session: number; id: string } | null>(null);
+  // True while the reply shows.
+  const shownRef = useRef(false);
+  useEffect(() => {
+    shownRef.current = replyMode !== null;
+    return () => {
+      shownRef.current = false;
+    };
+  }, [replyMode]);
   // ── Auto-save (Gmail-style): the reply persists as a Drafts message as you
   //    type, so closing the composer never loses it. draftIdRef holds the local
   //    id of the saved draft so repeated saves update it in place (no dupes). ──
@@ -239,6 +267,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const detailSeqRef = useRef(0);
   // The full conversation (all messages sharing this thread_id), if any.
   const [thread, setThread] = useState<Email[] | null>(null);
+  // The draft that the reply continues, and `hasAttachments` before the first
+  // save of files by this reply, for `DraftFilesNote` (task 7413). The row of
+  // the thread is newer than the copy at open.
+  const [continued, setContinued] = useState<Email | null>(null);
+  const [hadFile, setHadFile] = useState<boolean | null>(null);
+  const continuedRow = continued && thread?.find((m) => m.id === continued.id);
+  const storedRow = continued && {
+    id: continued.id,
+    hasAttachments: continued.hasAttachments || Boolean(continuedRow?.hasAttachments),
+    attachments: continuedRow?.attachments?.length ? continuedRow.attachments : continued.attachments,
+  };
   // Just-sent replies shown optimistically until the provider sync mirrors the
   // real copy (kept in a ref so the periodic refetch can re-merge them).
   const optimisticSentRef = useRef<Email[]>([]);
@@ -260,13 +299,22 @@ export function EmailDetail({ email }: EmailDetailProps) {
     return pend.length ? [...fetched, ...pend] : fetched;
   };
 
+  // Undo and a failed send: the reply did not go, so its card goes away.
+  const dropOptimisticSent = (card: Email | undefined) => {
+    if (!card) return;
+    optimisticSentRef.current = optimisticSentRef.current.filter((o) => o.id !== card.id);
+    setThread((cur) => cur?.filter((m) => m.id !== card.id) ?? cur);
+  };
+
   // After a reply is sent: show it instantly, then pull the real copy (sync +
   // a few staged thread/list refetches so the conversation and the Reply Zero
   // chip update within a couple of seconds, not on the next 20s tick).
   const refreshThreadAfterSend = (sent?: Email) => {
     if (sent) {
       optimisticSentRef.current = [...optimisticSentRef.current, sent];
-      setThread((cur) => mergeThread(cur ?? []));
+      // No merge here: an older card in `cur` is no synced copy, so a merge
+      // would take the card of a reply that still waits.
+      setThread((cur) => [...(cur ?? []), sent]);
     }
     const acct = mailboxId ?? undefined;
     // A reply from another mailbox lands there, so that mailbox syncs too.
@@ -435,6 +483,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
     setComposerDrafts(NO_COMPOSER_DRAFTS);
     replyDirty.current = false;
     setDraftStatus("idle");
+    setFrozen(false);
     // Pull the whole conversation so we can show a Gmail-style thread view.
     if (email.threadId) {
       listThread(mailboxId ?? undefined, email.threadId)
@@ -482,9 +531,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
       autosave.cancel();
       return;
     }
-    // A forward in flight freezes its draft: the inputs are read-only, and no
-    // save starts until the send ends (review round 1, P3-a).
-    if (replyMode === "forward" && sendingRef.current) {
+    // A send freezes its own draft: the inputs are read-only, and no save
+    // starts until the send ends (review round 1, P3-a).
+    if (pressRef.current?.session === replySessionRef.current) {
+      changedRef.current = true;
       autosave.cancel();
       return;
     }
@@ -565,6 +615,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
         setComposerDrafts((d) => ownDraft(d, saved.id));
         // A provider draft cannot move between mailboxes (§11.6 case 7).
         dropStaleDrafts();
+        setContinued((row) => (row?.id !== saved.id ? null : saved.hasAttachments ? { ...row, hasAttachments: true } : row));
         setDraftStatus("saved");
       } catch (err) {
         // The next edit tries again (EM-G3c-2 item 13).
@@ -577,7 +628,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // Stop the timer and keep the save, so a close or a switch can flush it.
     return () => autosave.hold();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [replyBody, replyQuote, replyTo, replyCc, replyBcc, replyMode, fromId, email?.id]);
+  }, [replyBody, replyQuote, replyTo, replyCc, replyBcc, replyMode, fromId, email?.id, resave]);
 
   // An unmount runs the pending save at once (EM-G3c-2 item 11).
   useEffect(() => () => autosave.flush(), [autosave]);
@@ -653,13 +704,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // Task 5783: this hook sits above the `if (!email)` return below, so the
   // order of hooks never changes. `addReplyFiles` is a closure and runs later.
   // Task 5783: a drop or a paste goes through the same add path as the button.
+  // The reply is read-only while it sends, its file controls too. The ref
+  // also stops a handler of an older draw.
+  const filesLocked = () => pressRef.current?.session === replySessionRef.current;
   const attachReplyRef = (r: ClipRef) => {
+    if (filesLocked()) return;
     const a = refToArtifact(r);
     replyDirty.current = true;
     setReplyArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
   };
   const drop = useFileDrop({
-    enabled: replyMode !== null && !sending,
+    enabled: replyMode !== null && !frozen,
     guardWindow: replyMode !== null,
     reference: { read: () => readRef(), onRef: attachReplyRef },
     onFiles: (f) => void addReplyFiles(f),
@@ -712,7 +767,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const shownThread = thread
     ? threadWithoutComposerDrafts(
         thread, composerDrafts,
-        { replyOpen: replyMode !== null, composeOpen, composeDraftId },
+        {
+          replyOpen: replyMode !== null, composeOpen, composeDraftId,
+          sendingDraftIds: hiddenDraftIds,
+        },
         isDraftEmail,
       )
     : null;
@@ -727,8 +785,6 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // "Not saved" or "Too large to save" after a failed save (EM-G3c-2 item 13).
   const saveFailure = saveFailureText(draftStatus);
 
-  // A forward in flight: its inputs are read-only (review round 1, P3-a).
-  const forwarding = sending && replyMode === "forward";
   // The full composer sends a new mail with none of the files of the email.
   // So Pop out is off while the forward keeps a file (review round 1).
   const popOutLosesFiles = replyMode === "forward" && forwardFiles.some((f) => f.checked);
@@ -770,15 +826,21 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // A draft with no text here (an HTML-only copy) is not opened, so an
     // edit cannot write over text that this pane does not show.
     // Reply continues a reply draft, never a forward draft (review P2).
-    const isReplyDraft = (m: Email) => isDraftEmail(m) && !isForwardSubject(m.subject);
+    // Reply continues no draft that a send holds (task 7503).
+    const isReplyDraft = (m: Email) => isDraftEmail(m) && !isForwardSubject(m.subject)
+      && !useSendingDrafts.getState().held.some((d) => d.id === m.id);
     const found =
       mode === "forward" ? null : draftToContinue(thread, composerDrafts.gone, isReplyDraft);
     const held = found && (found.bodyText || "").trim() ? found : null;
     draftIdRef.current = held?.id ?? null;
     setComposerDrafts((d) => (held ? ownDraft(newReplyDrafts(d), held.id) : newReplyDrafts(d)));
     replyHasFileRef.current = held?.hasAttachments ?? false;
+    if (held) noteContinued(held.id);
+    setContinued(held);
+    setHadFile(null);
     replyDirty.current = false;
     setDraftStatus("idle");
+    setFrozen(false);
     // A continued draft keeps its Bcc, or the first save would clear it.
     setReplyBcc(held ? (held.bcc ?? []).map((a) => a.email).filter(Boolean).join(", ") : "");
     setReplyAttachments([]);
@@ -883,6 +945,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
     setComposerDrafts((d) => retireDrafts(d));
     replyDirty.current = false;
     setDraftStatus("idle");
+    setFrozen(false);
     setReplyMode(null);
     setReplyBody("");
     setReplyQuote("");
@@ -908,6 +971,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const discardReply = async () => {
     const session = replySessionRef.current;
     const stale = staleDraftsRef.current;
+    if (pressRef.current?.session === session) pressRef.current.discarded = true;
     const drained = autosave.drain(session);
     setSendErr(null);
     resetReplySession();
@@ -1048,18 +1112,63 @@ export function EmailDetail({ email }: EmailDetailProps) {
     if (isForward && forwardBlocked(files)) return;
     const session = replySessionRef.current;
     const stale = staleDraftsRef.current;
-    // The send starts here, after the early returns and before the drain, so
-    // the Send button shows it while the drain waits (EM-T10 item 7).
-    sendingRef.current = true;
+    const press: SendPress = {
+      session, from: fromId, draftId: draftIdRef.current, stale,
+      picked: pickedFromRef.current?.session === session ? pickedFromRef.current.id : undefined,
+    };
+    const isLive = () => replySessionRef.current === session;
+    const onScreen = () => isLive() && shownRef.current;
+    // The draft that this send uses, and whether a save holds its text.
+    let draftId = press.draftId;
+    let stored = false;
+    /** Keep the text of a send that did not go. The autosave saves a reply that
+     *  shows. Else one save with the text goes out here. */
+    const keepText = () => {
+      if (onScreen()) {
+        if (!stored || changedRef.current) setResave((n) => n + 1);
+        return;
+      }
+      if (stored || press.discarded) return;
+      void saveDraft({
+        accountId: fromId,
+        draftId: draftId ?? undefined,
+        replyToMessageId: isForward || !sameConversation ? undefined : target.id,
+        to: toArr,
+        cc: ccArr,
+        bcc: bccArr,
+        subject: replySubject(),
+        body: composedReply(replyBody),
+        kind: isForward && sameConversation ? "forward" : undefined,
+      }).catch(() => {});
+    };
     // Task 4965: an IMAP draft holds no file, so a reply with files goes out
     // with `sendWithFiles`, which waits for the server.
     const direct = !isForward
       && sendsFilesDirect(fromAccount?.provider, replyAttachments.length + replyArtifacts.length);
+    // The stop before a replace comes at the press, before each wait, so the
+    // member is still here to read it (task 7413).
+    const pressedAt = Date.now();
+    const leaving = isForward || direct ? null : draftToReplace(
+      draftFilesRef.current, fromId, { id: press.draftId, session }, replyAttachments, replyArtifacts);
+    clearSendFailure();
+    if (replaceNeedsWord([leaving, ...stale], { at: pressedAt, shown: true })) {
+      setSendErr(DRAFT_MAY_HOLD_FILES);
+      return;
+    }
+    // The send starts here, after the early returns and before the drain, so
+    // the Send button shows it while the drain waits (EM-T10 item 7).
+    sendingRef.current = true;
+    pressRef.current = press;
+    changedRef.current = false;
+    holdDrafts(press, [draftId, ...stale]);
+    setFrozen(true);
     setSending(true);
     setOfferNoFiles(false);
     setForwardUnsure(false);
     // The draft that this send sent, so it hides once the send ends.
     let sentDraftId: string | null = null;
+    // The card of this reply in the thread. An Undo in the wait takes it out.
+    let sentCard: Email | undefined;
     try {
       // The send carries the last edit, so each queued autosave goes. A save
       // that runs settles first: a first save gives its draft id, and no older
@@ -1068,7 +1177,21 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // A direct send saves no draft of its own, so the pending save runs
       // first: after a failure, the draft holds the last text and Bcc.
       if (direct) await settleSaves(autosave);
-      await autosave.drain(replySessionRef.current);
+      stored = direct;
+      await autosave.drain(session);
+      const held = draftToSend(
+        press,
+        { session: replySessionRef.current, draftId: draftIdRef.current },
+        lastSaveRef.current,
+      );
+      draftId = held.draftId;
+      holdDrafts(press, [draftId, ...stale]);
+      if (held.changed) {
+        keepText();
+        if (isLive()) setSendErr(NOTHING_SENT);
+        showSendFailure(NOTHING_SENT, onScreen());
+        return;
+      }
       // Native draft-send now carries Cc/Bcc AND attachments (all stored on the
       // provider draft), so whenever there's a draft OR attachments we save the
       // draft with everything and send it natively (Drafts → Sent, no duplicate,
@@ -1077,14 +1200,31 @@ export function EmailDetail({ email }: EmailDetailProps) {
       const hasAtt = replyAttachments.length > 0 || replyArtifacts.length > 0;
       // Task 4965: each file goes on the draft once. A draft that holds a
       // removed file gives way to a new draft, and it goes after the send.
+      // The record of an earlier composer joins this one (task 7413).
+      draftFilesRef.current = withUnsure(
+        draftFilesRef.current, fromId, { id: draftId, session });
       const { freshAtt, freshArt, removed } = filesForSave(
-        draftFilesRef.current, { id: draftIdRef.current, session },
+        draftFilesRef.current, { id: draftId, session },
         replyAttachments, replyArtifacts);
       if (!isForward && !direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
-      if (!isForward && !direct && removed === "replace" && draftIdRef.current) {
-        staleDraftsRef.current.push(draftIdRef.current);
-        draftIdRef.current = null;
-        replyHasFileRef.current = false;
+      const replaced = !isForward && !direct && removed === "replace" ? draftId : null;
+      // The wait can have changed the drafts, and the member can have left.
+      const shown = onScreen();
+      if (replaceNeedsWord([replaced, ...stale], { at: pressedAt, shown })) {
+        const words = shown ? DRAFT_MAY_HOLD_FILES : SEND_STOPPED_UNSEEN;
+        keepText();
+        if (isLive()) setSendErr(words);
+        showSendFailure(words, shown);
+        return;
+      }
+      if (!isForward && !direct && removed === "replace" && draftId) {
+        stale.push(draftId);
+        draftId = null;
+        if (isLive()) {
+          draftIdRef.current = null;
+          replyHasFileRef.current = false;
+          setContinued(null);
+        }
       }
       // A change of From with an old draft takes the draft path too: it awaits
       // the real send, so the old draft goes only after the send (§11.6
@@ -1115,7 +1255,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
           {
             autosave,
             session,
-            live: () => ({ session: replySessionRef.current, draftId: draftIdRef.current }),
+            live: () => ({ session, draftId: isLive() ? draftIdRef.current : draftId }),
             last: () => lastSaveRef.current,
             stale,
           },
@@ -1124,10 +1264,19 @@ export function EmailDetail({ email }: EmailDetailProps) {
             void deleteEmail(id);
           },
         );
-      } else if (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0) {
+      } else if (draftId || hasAtt || stale.length > 0) {
+        // The flag and the line are of the reply of now.
+        const holdsFile = draftHoldsFile(draftId, isLive() && replyHasFileRef.current, storedRow);
+        if (isLive() && hasAtt) setHadFile((was) => was ?? holdsFile);
+        // The record comes before the save (task 7413).
+        const before = draftFilesRef.current;
+        const tried = filesTried(
+          before, { id: draftId, session }, replyAttachments, replyArtifacts,
+          holdsFile, fromId, continuesDraft(draftId, storedRow));
+        draftFilesRef.current = tried;
         const saved = await saveDraft({
           accountId: fromId,
-          draftId: draftIdRef.current ?? undefined,
+          draftId: draftId ?? undefined,
           replyToMessageId: isForward || !sameConversation ? undefined : target.id,
           to: toArr,
           cc: ccArr,
@@ -1136,13 +1285,22 @@ export function EmailDetail({ email }: EmailDetailProps) {
           body: composedReply(replyBody),
           attachments: freshAtt.length ? freshAtt : undefined,
           artifacts: freshArt.length ? freshArt : undefined,
+        }).catch((err: unknown) => {
+          draftFilesRef.current = filesAfterFailure(
+            draftFilesRef.current, tried, before, fromAccount?.provider, err, fromId);
+          throw err;
         });
         draftFilesRef.current = filesSaved(
           draftFilesRef.current, { id: saved.id, session }, replyAttachments, replyArtifacts,
-          replyHasFileRef.current);
+          holdsFile, fromId);
+        stored = true;
+        holdDrafts(press, [saved.id, ...stale]);
         // When the send fails, the next Send and the next autosave update this
         // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
-        if (replySessionRef.current === session) {
+        if (replySessionRef.current === session && liveFromRef.current !== fromId) {
+          // The loaded From changed, so this draft is one of the old mailbox.
+          if (!stale.includes(saved.id)) stale.push(saved.id);
+        } else if (replySessionRef.current === session) {
           draftIdRef.current = saved.id;
           lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: fromId, id: saved.id });
         }
@@ -1152,7 +1310,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
         if (replySessionRef.current === session) setComposerDrafts((d) => ownDraft(d, saved.id));
         sentDraftId = saved.id;
         await sendDraft(fromId, saved.id);
-        dropStaleDrafts();
+        if (stale.includes(saved.id)) stale.splice(stale.indexOf(saved.id), 1);
+        dropDrafts(stale, true);
       } else {
         sendEmail({
           accountId: fromId,
@@ -1162,9 +1321,13 @@ export function EmailDetail({ email }: EmailDetailProps) {
           subject: replySubject(),
           bodyText: composedReply(replyBody),
           replyToMessageId: isForward || !sameConversation ? undefined : target.providerMessageId,
-        });
+        }, () => dropOptimisticSent(sentCard));
       }
     } catch (e) {
+      // The reply shows its own words. The page shows them once it is gone.
+      keepText();
+      showSendFailure(isForward ? forwardFailure(e).text : sendFailureText(e), onScreen());
+      if (!isLive()) return;
       if (isForward) {
         // Each answer of the route has its own words (`lib/forward.ts`).
         const failure = forwardFailure(e);
@@ -1173,12 +1336,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
         setForwardUnsure(failure.unsure);
         return;
       }
+      // No file of this reply is on the draft, so the line follows the row.
+      if (!recordOf(draftFilesRef.current, { id: draftIdRef.current, session: replySessionRef.current })) setHadFile(null);
       // A 413 shows "This mail is too large to send." (EM-G3c-2 item 14).
       setSendErr(sendFailureText(e));
       return;
     } finally {
       sendingRef.current = false;
       setSending(false);
+      setFrozen(false);
+      pressRef.current = null;
+      holdDrafts(press, []);
     }
     if (isForward) {
       await finishForward(session, stale);
@@ -1200,6 +1368,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             replyAttachments.length > 0 || replyArtifacts.length > 0,
         })
       : undefined;
+    sentCard = sent;
     // The member can open another reply while the send runs. That reply
     // stays open, and its drafts stay its own. Only the draft that went out
     // ends (review round 1, P2).
@@ -1214,7 +1383,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
    *  A pick that makes the files pass the limit is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
   const addReplyFiles = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || filesLocked()) return;
     const picked = Array.from(files);
     const problem = pickProblem(replyAttachments, picked, readingRef.current);
     if (problem) {
@@ -1237,6 +1406,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
+    pickedFromRef.current = { session: replySessionRef.current, id: next };
+    // A send that runs records the pick at once.
+    if (pressRef.current?.session === replySessionRef.current) pressRef.current.picked = next;
     if (!email || !(await signature.change(next))) return;
     if (draftIdRef.current) {
       staleDraftsRef.current.push(draftIdRef.current);
@@ -1244,6 +1416,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
     }
     // The next save makes a new draft in the new mailbox, with no file.
     replyHasFileRef.current = false;
+    setContinued(null);
     replyDirty.current = true;
     setFromPick({ mail: email.id, id: next });
   };
@@ -1270,6 +1443,15 @@ export function EmailDetail({ email }: EmailDetailProps) {
     const session = replySessionRef.current;
     const from = fromId ?? "";
     const stale = staleDraftsRef.current;
+    // On a "refuse", the reply stays open and says why (task 7413).
+    const target = { id: draftIdRef.current, session };
+    draftFilesRef.current = withUnsure(draftFilesRef.current, from, target);
+    if (filesForSave(
+      draftFilesRef.current, target, replyAttachments, replyArtifacts,
+    ).removed === "refuse") {
+      setSendErr(DRAFT_HOLDS_REMOVED_FILE);
+      return;
+    }
     // The full composer takes over the draft, so the chain of the reply
     // drains: no save of the reply writes the draft after the hand-over. A
     // save that runs settles first, so a first save gives its draft id. A
@@ -1293,7 +1475,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // The full composer has no Bcc row, so its saves would clear a Bcc. A
       // reply with a Bcc keeps its draft, and the composer makes its own.
       const kept = draftId && !replyBcc.trim() ? draftId : undefined;
-      return { draftId: kept, draftHasFile: kept ? replyHasFileRef.current : undefined };
+      // The record goes along to the full composer (task 7413).
+      const files = (kept && recordOf(draftFilesRef.current, { id: kept, session })) || undefined;
+      return { draftId: kept, draftHasFile: kept ? replyHasFileRef.current : undefined, files, left: continuedOf(stale) };
     });
     openCompose({
       // The pop-out opens on the mailbox of the mail (EM-T8a, MB-2), and it
@@ -1319,6 +1503,14 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // The composer updates the draft of the reply, in the mailbox of the
       // From above, and makes no second draft (EM-G3c-2 review round 2).
       handOver,
+      // What the page knows of the draft that goes along (task 7413).
+      storedFiles: replyBcc.trim() ? undefined : storedForPopOut(
+        storedRow, hadFile, listedFileNames(replyAttachments, replyArtifacts)),
+      // The files that are still in the reply (task 7413).
+      attachments: replyAttachments,
+      artifacts: replyArtifacts,
+      // A stop before a replace comes once, so its words go along (task 7413).
+      sendError: sendErr === DRAFT_MAY_HOLD_FILES ? sendErr : undefined,
       quote: replyQuote,        // the collapsed trailing chain
       replyToMessageId:
         replyMode === "forward" ? undefined : replyTarget.providerMessageId,
@@ -1642,8 +1834,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
              for each draft. Without it, opening draft B after draft A kept A's
              text, and an edit saved it into B (EM-G3c-2-f1). The card gets
              `view`, never the last mail, so it starts with the recipients of
-             its own draft (EM-T10 item 5, C2). */
-          <DraftCard key={email.id} draft={email} replyTo={view} />
+             its own draft (EM-T10 item 5, C2). A draft that a composer sends
+             shows no card until that send ends. */
+          hiddenDraftIds.includes(email.id)
+            ? null : <DraftCard key={email.id} draft={email} replyTo={view} />
         ) : (
         <>
         {/* Sender info — the avatar, name and every recipient open a contact card */}
@@ -1805,6 +1999,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                   <div className="flex items-center bg-background rounded-md p-0.5 ml-2">
                     <button
                       onClick={() => switchReplyMode("reply-all")}
+                      disabled={frozen}
                       className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
                         replyMode === "reply-all" ? "bg-primary text-primary-foreground" : "hover:text-foreground"
                       }`}
@@ -1814,6 +2009,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                     </button>
                     <button
                       onClick={() => switchReplyMode("reply")}
+                      disabled={frozen}
                       className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
                         replyMode === "reply" ? "bg-primary text-primary-foreground" : "hover:text-foreground"
                       }`}
@@ -1875,7 +2071,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
               <RecipientInput
                 value={replyTo}
                 onChange={(v) => { replyDirty.current = true; setReplyTo(v); }}
-                readOnly={forwarding}
+                readOnly={frozen}
                 accountId={fromId}
                 ariaLabel="To recipients"
                 placeholder="Recipients (comma-separated)…"
@@ -1895,7 +2091,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                   <RecipientInput
                     value={replyCc}
                     onChange={(v) => { replyDirty.current = true; setReplyCc(v); }}
-                    readOnly={forwarding}
+                    readOnly={frozen}
                     accountId={fromId}
                     ariaLabel="Cc recipients"
                     placeholder="Cc…"
@@ -1907,7 +2103,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                   <RecipientInput
                     value={replyBcc}
                     onChange={(v) => { replyDirty.current = true; setReplyBcc(v); }}
-                    readOnly={forwarding}
+                    readOnly={frozen}
                     accountId={fromId}
                     ariaLabel="Bcc recipients"
                     placeholder="Bcc…"
@@ -1921,7 +2117,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
               ref={replyBoxRef}
               onPaste={drop.onPaste}
               value={replyBody}
-              readOnly={forwarding}
+              readOnly={frozen}
               onChange={(e) => { replyDirty.current = true; setReplyBody(e.target.value); }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -1964,10 +2160,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
                       {a.filename}
                     </span>
                     <button
-                      onClick={() =>
-                        setReplyAttachments((prev) => prev.filter((_, j) => j !== i))
-                      }
-                      className="hover:text-foreground"
+                      onClick={() => {
+                        if (!filesLocked()) setReplyAttachments((prev) => prev.filter((_, j) => j !== i));
+                      }}
+                      disabled={frozen}
+                      className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Remove attachment"
                     >
                       <AppIcon name="X" size={10} />
@@ -1983,10 +2180,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
                     <AppIcon name="Paperclip" size={10} />
                     <span className="truncate max-w-[140px]">{a.name || a.path}</span>
                     <button
-                      onClick={() =>
-                        setReplyArtifacts((prev) => prev.filter((_, j) => j !== i))
-                      }
-                      className="hover:text-foreground"
+                      onClick={() => {
+                        if (!filesLocked()) setReplyArtifacts((prev) => prev.filter((_, j) => j !== i));
+                      }}
+                      disabled={frozen}
+                      className="enabled:hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Remove attachment"
                     >
                       <AppIcon name="X" size={10} />
@@ -2054,7 +2252,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </Button>
               </div>
             )}
-            <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />
+            <DraftFilesNote
+              draft={storedRow} provider={accounts.find((a) => a.id === fromId)?.provider} hadFile={hadFile}
+              attachments={replyAttachments} artifacts={replyArtifacts} className="px-4 pt-2"
+            />
+            {!frozen && <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />}
             {/* Footer — on phones the labels compress to icons so the full
                 action row (incl. Send) always fits inside the card. */}
             <div className="px-3 sm:px-4 py-2 bg-secondary/50 border-t border-border flex items-center justify-between gap-2">
@@ -2073,13 +2275,14 @@ export function EmailDetail({ email }: EmailDetailProps) {
                     file of the member's own. Pop out for a forward with more. */}
                 {replyMode !== "forward" && (<>
                 <label
-                  className="px-2 py-1 text-xs rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer flex items-center"
-                  title="Attach files"
+                  className={`px-2 py-1 text-xs rounded-md text-muted-foreground transition-colors flex items-center ${frozen ? "opacity-50 cursor-not-allowed" : "hover:text-foreground hover:bg-secondary cursor-pointer"}`}
+                  title={frozen ? "Sending…" : "Attach files"}
                 >
                   <AppIcon name="Paperclip" size={13} />
                   <input
                     type="file"
                     multiple
+                    disabled={frozen}
                     className="hidden"
                     onChange={(e) => {
                       void addReplyFiles(e.target.files);
@@ -2089,14 +2292,16 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </label>
                 <ArtifactAttachPicker
                   exclude={replyArtifacts.map((a) => a.path)}
+                  disabled={frozen}
                   onPick={(ref) => {
+                    if (filesLocked()) return;
                     replyDirty.current = true;
                     setReplyArtifacts((prev) =>
                       prev.some((a) => a.path === ref.path) ? prev : [...prev, ref]);
                   }}
                 />
                 </>)}
-                <Button variant="ghost" size="none" radius="keep" layout="flex items-center" onClick={() => void popOutToComposer()} disabled={popOutLosesFiles || forwarding} title={popOutLosesFiles ? POP_OUT_LOSES_FILES : "Open in the full composer (Bcc, attachments)"} aria-label="Pop out to full composer" className="px-2 sm:px-3 py-1 text-xs rounded-md gap-1">
+                <Button variant="ghost" size="none" radius="keep" layout="flex items-center" onClick={() => void popOutToComposer()} disabled={popOutLosesFiles || frozen} title={popOutLosesFiles ? POP_OUT_LOSES_FILES : "Open in the full composer (Bcc, attachments)"} aria-label="Pop out to full composer" className="px-2 sm:px-3 py-1 text-xs rounded-md gap-1">
                   <AppIcon name="ExternalLink" size={13} />
                   <span className="hidden sm:inline">Pop out</span>
                 </Button>

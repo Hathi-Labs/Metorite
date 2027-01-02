@@ -1023,9 +1023,10 @@ is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
 **A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
 size of each tool schema and each response schema, with each `$ref` resolved.
-The cap is 1,000,000 bytes for one request. Above the cap, `POST
+The cap is 1,000,000 bytes for one request, and 50,000 objects and lists (task
+7080). One list of choices has 2,000 entries at most (task 7075). Above a cap, `POST
 /v1/chat/completions` answers 400 after the gates and before any provider
-call. The 400 names the rule and the cap, and quotes nothing from the request.
+call. The 400 names the rule and the caps, and quotes nothing from the request.
 It writes no usage row, and it gives the credit hold back.
 
 The count runs once, on a worker thread, and never on the event loop. It reads
@@ -6944,8 +6945,8 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 - The audit row is `member.domain_join`. Its actor is the joiner, and never
   `operator`. It commits in the transaction of the write.
 - The client is `console_resolve.join_by_domain_on_console`. It returns
-  `added`, `already`, `refused` or `unavailable`, and it never raises. SGN-4c
-  is its first caller.
+  `added`, `already`, `refused` or `unavailable`, and it never raises. Its one
+  caller is `acb_auth/domain_join.tell_console` (SGN-4c).
 - The client reports `unknown_org` as `unavailable`. A sign-up during a Console
   outage reaches the Console later, so a later press can pass.
 - The Console slug and the tenant slug can differ. Only
@@ -11254,8 +11255,8 @@ not an agent.**
     `POST /agent/run` and `POST /agent/run/async` drop a signed-in member's
     body claim (`_drop_identity_claims` in `routes/agent.py`). The two sync
     doors keep a claim of the member's own address, set to the session's
-    address. A service caller keeps its claim. `POST /agent/webhook/{source}` spreads the signed
-    sender's payload. Since H-438 (2026-11-07, task 1127), `POST /pull`
+    address. A service caller keeps its claim. `POST /agent/webhook/{source}` puts the
+    signed sender's payload under one key (task 7476). Since H-438 (2026-11-07, task 1127), `POST /pull`
     calls the same helper before its Mem0 read.
   - The Control Plane chat proxy builds its own payload with no member, so a
     browser cannot choose one. Since H-337 the three `/agent/run*` doors take
@@ -11291,8 +11292,8 @@ not an agent.**
     browser path, the Control Plane chat proxy, cannot name a member.
   - H-337 closed the three `/agent/run*` doors, and H-165 Slice A made the
     tool send the proven member. H-165 Slice B (2026-11-05) closed the
-    webhook door: `_webhook_run_payload` removes `user_email` and `user_id`,
-    so a webhook run has no member. Fence: `test_webhook_run_memberless.py`.
+    webhook door: `_webhook_run_payload` keeps the words of the sender under
+    `event_data`, so a webhook run has no member. Fence: `test_webhook_run_memberless.py`.
 - Fences: `tests/unit/test_decide_tool.py` (hermetic, because no SQL runs on
   this path), `test_core_tool_floor.py::test_floor_includes_decide` and
   `test_tool_schema_diet.py`.

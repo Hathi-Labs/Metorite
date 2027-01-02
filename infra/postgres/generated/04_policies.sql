@@ -78,6 +78,20 @@ CREATE POLICY agent_file_history_tenant_isolation ON agent_file_history
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE agent_machine_marks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_machine_marks FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS agent_machine_marks_tenant_isolation ON agent_machine_marks;
+CREATE POLICY agent_machine_marks_tenant_isolation ON agent_machine_marks
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE agent_machine_outages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_machine_outages FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS agent_machine_outages_tenant_isolation ON agent_machine_outages;
+CREATE POLICY agent_machine_outages_tenant_isolation ON agent_machine_outages
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE agent_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS agent_run_tenant_isolation ON agent_run;
@@ -964,6 +978,13 @@ CREATE POLICY pm_agent_runs_tenant_isolation ON pm_agent_runs
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE pm_change_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_change_log FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_change_log_tenant_isolation ON pm_change_log;
+CREATE POLICY pm_change_log_tenant_isolation ON pm_change_log
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE pm_custom_fields ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_custom_fields FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_custom_fields_tenant_isolation ON pm_custom_fields;
@@ -1248,6 +1269,13 @@ ALTER TABLE crm_deleted_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_deleted_records FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_deleted_records_tenant_isolation ON crm_deleted_records;
 CREATE POLICY crm_deleted_records_tenant_isolation ON crm_deleted_records
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_merged_ids ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_merged_ids FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_merged_ids_tenant_isolation ON crm_merged_ids;
+CREATE POLICY crm_merged_ids_tenant_isolation ON crm_merged_ids
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
@@ -1626,6 +1654,13 @@ ALTER TABLE crm_business_rules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_business_rules FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_business_rules_tenant_isolation ON crm_business_rules;
 CREATE POLICY crm_business_rules_tenant_isolation ON crm_business_rules
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE email_draft_sends ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_draft_sends FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_draft_sends_tenant_isolation ON email_draft_sends;
+CREATE POLICY email_draft_sends_tenant_isolation ON email_draft_sends
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
@@ -2077,6 +2112,13 @@ CREATE POLICY pm_plan_applies_tenant_isolation ON pm_plan_applies
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE pm_agent_run_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_run_log FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_run_log_tenant_isolation ON pm_agent_run_log;
+CREATE POLICY pm_agent_run_log_tenant_isolation ON pm_agent_run_log
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE crm_lead_pipeline_stages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_lead_pipeline_stages FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_lead_pipeline_stages_tenant_isolation ON crm_lead_pipeline_stages;
@@ -2431,5 +2473,12 @@ ALTER TABLE crm_quote_lines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_quote_lines FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_quote_lines_tenant_isolation ON crm_quote_lines;
 CREATE POLICY crm_quote_lines_tenant_isolation ON crm_quote_lines
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_quote_numbers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_quote_numbers FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_quote_numbers_tenant_isolation ON crm_quote_numbers;
+CREATE POLICY crm_quote_numbers_tenant_isolation ON crm_quote_numbers
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

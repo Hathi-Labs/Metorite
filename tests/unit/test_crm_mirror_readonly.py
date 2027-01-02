@@ -84,6 +84,9 @@ _MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirr
                   "form_again.py": {"_refuse_mirror"},
                   # WF-3c (task 6092): the draft of a live form, the same way.
                   "form_versions.py": {"_refuse_mirror"},
+                  # OI-6b-5a (task 7496): the picture of a product calls ``assert_writable``
+                  # through ``_writable``, proven in ``test_crm_product_r8.py``.
+                  "product_pictures.py": {"_writable"},
                   # CRX 6b (task 6131): a merge and its Undo, proven in
                   # ``test_crm_merge_r8.py``.
                   "merge.py": {"_gate"},
@@ -175,8 +178,8 @@ _EXEMPT = {
     # no record table, and each write route refuses Mirror mode by itself.
     "tags.py",
     # CRX 6d (task 6114): the Recycle bin. The delete for good, and the daily
-    # clean-up, write `crm_deleted_records` only, in each mode: they erase personal
-    # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
+    # clean-up, write `crm_deleted_records` and `crm_merged_ids` only, in each mode:
+    # they erase personal data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
     # and `test_crm_recycle_r8.py` proves it.
     "recycle.py",
     # CRM-M10-UX-7b (task 5017, owner answer D1): the delete of one form

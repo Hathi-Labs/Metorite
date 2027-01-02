@@ -45,7 +45,7 @@ from email_ingestion.providers.gmail import GmailProvider
 from gateway.routes.email.automation import drafting
 from gateway.routes.email.automation import reply_card as rc
 
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_session, write_reply_draft
 from tests.unit._email_fakes import bind_db
 
 ACC = "acc-1"
@@ -106,7 +106,8 @@ class _Db:
                       and r["thread_id"] == p["tid"]), None)
             one = self._ns(r) if r else None
         elif sql.startswith("DELETE FROM email_messages WHERE id = :id"):
-            self.rows = [r for r in self.rows if r["id"] != p["id"]]
+            self.rows = [r for r in self.rows if r["id"] != p["id"]
+                         or r["body"] != p.get("body", r["body"])]
         elif sql == drafting._DROP_SYNC_COPY_SQL:
             self.rows = [r for r in self.rows
                          if not (r["pmid"] == p["pmid"] and r["id"] != p["id"])]
@@ -198,7 +199,7 @@ def _no_signature(monkeypatch) -> None:
 
 async def _write(db: _Db, provider: Any, body: str = "New chat text",
                  cc: list[str] | None = None) -> drafting.ReplyDraftWrite:
-    out = await drafting._upsert_reply_draft(
+    out = await write_reply_draft(
         db, provider, ACC, thread_id=THREAD, reply_to_provider_id="pm-mail",
         owner_email=ME, to=["kim@contoso.test"], cc=cc, subject="Re: Quote", body=body)
     db.record[THREAD] = body  # as the callers store it, after the save
@@ -319,7 +320,7 @@ async def test_a_card_save_writes_the_cc_the_member_chose() -> None:
     db, box = _Db(), _Outlook()
     db.add("pm-chat", cc=["ops@contoso.test"])
     db.record[THREAD] = CHAT
-    await drafting._upsert_reply_draft(
+    await write_reply_draft(
         db, box, ACC, thread_id=THREAD, reply_to_provider_id="pm-mail", owner_email=ME,
         to=["kim@contoso.test"], cc=[], subject="Re: Quote", body="x", exact_cc=True)
     [(_pmid, kw)] = box.updated
@@ -385,12 +386,12 @@ def _mail() -> Any:
 
 
 def _wire_rc(monkeypatch, db: _Db, box: Any) -> None:
-    async def store(_db: Any, aid: str, tid: str, txt: str, *, commit: bool = True) -> None:
+    async def store(_db: Any, aid: str, tid: str, txt: str, **_kw: Any) -> None:
         db.record[tid] = txt
 
     monkeypatch.setattr(rc, "_tenant_session", bind_db(db))
-    monkeypatch.setattr(rc, "provider_session", _session(box))
-    monkeypatch.setattr(rc, "_store_ai_draft", store)
+    monkeypatch.setattr(drafting, "_store_ai_draft", store)
+    _wire_discard(monkeypatch, db, box)
 
 
 async def test_the_card_save_returns_the_local_id(monkeypatch) -> None:
@@ -420,7 +421,7 @@ async def test_a_failed_card_draft_still_shows_the_card(monkeypatch) -> None:
         raise RuntimeError("db down")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(rc, "_tenant_session", broken)
+    monkeypatch.setattr(drafting, "_tenant_session", broken)
     assert await rc._keep_card_draft(_mail(), ME, ["k@c.test"], [], "Re: Q", "x") == ("", False)
 
 
@@ -429,8 +430,7 @@ async def test_a_failed_card_draft_still_shows_the_card(monkeypatch) -> None:
 
 def _wire_discard(monkeypatch, db: _Db, box: Any) -> None:
     monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
-    monkeypatch.setattr(drafting, "provider_session", _session(box))
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _session(box))
 
 
 async def _discard(monkeypatch, db: _Db, box: Any, draft_id: str) -> dict[str, Any]:
@@ -505,7 +505,7 @@ async def test_draft_reply_says_when_the_members_draft_stays(monkeypatch) -> Non
     db.record[THREAD] = CHAT
     order: list[str] = []
 
-    async def store(_db: Any, aid: str, tid: str, txt: str, *, commit: bool = True) -> None:
+    async def store(_db: Any, aid: str, tid: str, txt: str, **_kw: Any) -> None:
         order.append("store")
         db.record[tid] = txt
 
@@ -522,7 +522,7 @@ async def test_draft_reply_says_when_the_members_draft_stays(monkeypatch) -> Non
     monkeypatch.setattr(drafting, "_store_ai_draft", store)
     monkeypatch.setattr(drafting, "_reply_to_list",
                         AsyncMock(return_value=["kim@contoso.test"]))
-    monkeypatch.setattr(drafting, "provider_session", _session(box))
+    put_session(monkeypatch, _session(box))
 
     async def call() -> dict[str, Any]:
         return await drafting.draft_reply_smart(

@@ -37,10 +37,12 @@ from __future__ import annotations
 import functools
 import json
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -54,10 +56,11 @@ from acb_auth.agent_oauth import ACTOR_VIA_PATTERN  # noqa: F401 - a re-export
 from acb_auth.permissions import normalize_grant_subject
 from acb_common import get_logger, get_settings
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL as _ARCHIVED_PROJECT_REFUSAL
+from acb_common.tool_refusals import ARCHIVED_TASK_REFUSAL
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from gateway.db import ACTOR_VIA
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
-from gateway.routes.projects.flags import project_members_allowed
+from gateway.routes.projects.flags import plan_view_allowed, project_members_allowed
 
 # The shared seam (BO-10 → MT-1c/H2). `_tenant_session` IS
 # `acb_common.db.tenant_session`, aliased per-package for the same reason
@@ -720,6 +723,18 @@ async def assert_task_project_open(db: Any, task: Any) -> None:
     """
     if await project_is_archived(db, str(task.project_id)):
         raise HTTPException(status_code=409, detail=ARCHIVED_PROJECT_REFUSAL)
+
+
+def assert_task_takes_new_work(task: Any) -> None:
+    """Refuse a NEW assignee or a NEW link on an archived task (task 7325).
+
+    ``one_projects_app.md`` §9b.6 rule 5. An archived task is on no list, so
+    the person who gets it never sees it. A claim and the add to a cycle
+    refuse it with the same words. Call it AFTER the visibility load (R5).
+    A removal never calls it, and a comment does not: a note is a record.
+    """
+    if getattr(task, "archived_at", None) is not None:
+        raise HTTPException(status_code=409, detail=ARCHIVED_TASK_REFUSAL)
 
 
 def assert_holds_tasks(node: Any, *, then: str) -> None:
@@ -4227,6 +4242,100 @@ def is_epic_type(row: Any) -> bool:
     )
 
 
+#: WS-39 EM-6 (``project_management_app.md`` §13.10.4). The word that a person
+#: reads for the system type "Epic" where ``PROJECTS_PLAN_VIEW_ORGS`` is on.
+MILESTONE_LABEL = "Milestone"
+
+
+def type_label(row: Any, organization_id: str | None) -> str:
+    """The word that a person reads for this ``pm_task_types`` row. THE one
+    place that decides it (EM-6, rule 3).
+
+    "Milestone" for the system type "Epic" while the plan flag holds the org.
+    The stored name in each other case, so a team's own top-level type keeps
+    its name, and the flag off changes nothing. The stored name never changes:
+    :func:`is_epic_type` and the SQL of the filters read it.
+    """
+    name = str(getattr(row, "name", "") or "")
+    if (
+        bool(getattr(row, "is_system", False))
+        and name == EPIC_TYPE_NAME
+        and plan_view_allowed(organization_id)
+    ):
+        return MILESTONE_LABEL
+    return name
+
+
+def type_wire(row: Any, organization_id: str | None) -> dict[str, Any]:
+    """One type row as a route sends it, with ``label`` beside ``name``."""
+    return {**row_to_dict(row, TypeModel), "label": type_label(row, organization_id)}
+
+
+#: The seeded system type, for the word of a text that names no row.
+_SYSTEM_EPIC = SimpleNamespace(name=EPIC_TYPE_NAME, is_system=True)
+_EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
+
+
+#: Marks that draw nothing and that are not format characters (category Cf):
+#: the joiner and the blank letters, the variation selectors, the blank braille.
+_BLANK_MARKS = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2065\u2800\ufe00-\ufe0f"
+    "\ufff0-\ufff8\U000e0000-\U000e0fff]")
+
+
+def as_read(name: str) -> str:
+    """*name* as an eye reads it, to compare two names (EM-6b). NFKC makes a
+    fullwidth letter a plain one. A format or control character and a blank mark go away.
+    The case and the spaces do not count. It never goes to a store or a screen.
+    """
+    plain = "".join(c for c in unicodedata.normalize("NFKC", name)
+                    if unicodedata.category(c) not in ("Cf", "Cc") or c.isspace())
+    return " ".join(_BLANK_MARKS.sub("", plain).split()).casefold()
+
+
+def is_system_label(name: str, organization_id: str | None) -> bool:
+    """True when *name* reads as the word of the system type "Epic" in this
+    org, and not as its stored name: "Milestone" while the flag is on. The
+    filter by type name and the check of a new type name both ask it (EM-6),
+    and :func:`as_read` compares, so a look-alike name counts too (EM-6b)."""
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    return word != EPIC_TYPE_NAME and as_read(name) == as_read(word)
+
+
+def takes_system_type(name: str, organization_id: str | None) -> bool:
+    """True when a type *name* of an import or a template means the system type
+    (EM-6b): its word, or its stored name, in a form that an eye reads the
+    same. False while the flag is off. A type that the space holds under the
+    name itself comes first, so ask it only for a name that the space lacks."""
+    return type_label(_SYSTEM_EPIC, organization_id) != EPIC_TYPE_NAME and (
+        is_system_label(name, organization_id) or as_read(name) == as_read(EPIC_TYPE_NAME))
+
+
+def epic_words(sentence: str, organization_id: str | None) -> str:
+    """*sentence*, a fixed text that says "epic", in the word of
+    :func:`type_label` (EM-6, rule 5). The flag off returns it as it is.
+
+    Give it a text of the code only, never a text that a person wrote.
+    ``agent_edge.tools.milestone_words`` is the pinned copy of the edge, which
+    maps both forms.
+    """
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    if word == EPIC_TYPE_NAME:
+        return sentence
+
+    def said(match: re.Match[str]) -> str:
+        article, noun, plural = match.groups()
+        lead = f"{article[0]} " if article else ""
+        return lead + (word if noun[0].isupper() else word.lower()) + plural
+
+    return _EPIC_WORD.sub(said, sentence)
+
+
+#: The 422 of the parent rule. ``agent_edge.tools.EPIC_PARENT_DETAIL`` is the
+#: edge's pinned copy.
+EPIC_PARENT_DETAIL = "An Epic cannot have a parent task; it is the top level."
+
+
 async def assert_epic_has_no_parent(
     db: Any, type_id: str | None, parent_task_id: str | None,
 ) -> None:
@@ -4243,7 +4352,8 @@ async def assert_epic_has_no_parent(
     if is_epic_type(row):
         raise HTTPException(
             status_code=422,
-            detail="An Epic cannot have a parent task; it is the top level.",
+            detail=epic_words(
+                EPIC_PARENT_DETAIL, getattr(row, "organization_id", None)),
         )
 
 
@@ -4312,7 +4422,8 @@ async def assert_goal_link(
     type_row = await load_row(db, "pm_task_types", str(type_id)) if type_id else None
     if type_row is None or not is_epic_type(type_row):
         raise HTTPException(
-            status_code=422, detail="Only an Epic can have a Goal.",
+            status_code=422,
+            detail=epic_words("Only an Epic can have a Goal.", vis.organization_id),
         )
     goal = await load_visible_task(db, vis, str(goal_task_id))
     goal_type = (
@@ -4396,7 +4507,8 @@ async def _refuse_goal_links(
         noun = "epic links" if count == 1 else "epics link"
         raise HTTPException(
             status_code=409,
-            detail=f"{count} {noun} to this Goal, so unlink them first.",
+            detail=epic_words(
+                f"{count} {noun} to this Goal, so unlink them first.", organization_id),
         )
 
 
@@ -4494,15 +4606,19 @@ async def task_is_epic(db: Any, type_id: Any) -> bool:
     return row is not None and is_epic_type(row)
 
 
-async def assert_task_is_epic(db: Any, type_id: Any) -> None:
+async def assert_task_is_epic(
+    db: Any, type_id: Any, organization_id: str | None = None,
+) -> None:
     """Refuse an epic contract on a task that is not an epic, with 422.
 
     The twin of :func:`assert_epic_has_no_parent`. A READ of a task that is
     not an epic gives ``epic_contract: null`` and never this refusal. A task
     whose type stops being an epic keeps its row, and the reads ignore it.
+    *organization_id* is the bound tenant, for the word (:func:`epic_words`).
     """
     if not await task_is_epic(db, type_id):
-        raise HTTPException(status_code=422, detail=NOT_EPIC_DETAIL)
+        raise HTTPException(
+            status_code=422, detail=epic_words(NOT_EPIC_DETAIL, organization_id))
 
 
 async def next_task_number(db: Any, root_id: str) -> int:
@@ -5020,6 +5136,10 @@ async def touch_task(db: Any, *task_ids: Any) -> None:
     satellite write and this bump land on the same instant inside one request,
     so a client cannot receive the parent row stamped before the child change
     that caused it.
+
+    A row that this transaction already stamped is skipped (LOG-4, task 7216). It
+    holds ``now()``, so a second write changes nothing. In a bulk edit of 500
+    tasks, those writes took a fifth of the request.
     """
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
@@ -5027,7 +5147,8 @@ async def touch_task(db: Any, *task_ids: Any) -> None:
     await db.execute(
         text(
             "UPDATE pm_tasks SET updated_at = now() "
-            "WHERE id = ANY(CAST(:touch_ids AS uuid[]))"
+            "WHERE id = ANY(CAST(:touch_ids AS uuid[])) "
+            "AND updated_at IS DISTINCT FROM now()"
         ),
         {"touch_ids": ids},
     )
@@ -5223,6 +5344,8 @@ def diff_changes(before: Any, after: Any, fields: tuple[str, ...]) -> list[dict]
 #: entry that stores only the UUID renders as a UUID the moment the row it
 #: points at is renamed or deleted, so labels are resolved AT WRITE TIME and
 #: stored beside the ids — history survives a lane rename without a join.
+#: EM-6b: the label of a ``type_id`` is the word of :func:`type_label`, so a new
+#: row holds what the person read at that time. An older row keeps its "Epic".
 #:
 #: ``status_id`` is here even though a status move is a TRANSITION with its own
 #: activity type: a future call site that diffs it anyway must still resolve
@@ -5248,6 +5371,8 @@ async def _label_of(db: Any, table: str, column: str, row_id: Any) -> Any:
     if row_id is None:
         return None
     row = await load_row(db, table, str(row_id))
+    if row is not None and table == "pm_task_types":
+        return type_label(row, str(getattr(row, "organization_id", None) or ""))
     return None if row is None else wire(getattr(row, column, None))
 
 
@@ -5277,6 +5402,40 @@ async def resolve_fk_labels(db: Any, changes: list[dict]) -> list[dict]:
             "new_label": await _label_of(db, table, column, new_id),
         })
     return out
+
+
+async def word_type_changes(
+    db: Any, activities: list[dict], organization_id: str | None,
+) -> None:
+    """EM-6. The labels of a type change in *activities*, in the word of
+    :func:`type_label`. It changes the answer, in place, and never the row.
+
+    A row holds the word of its own time (EM-6b). So this read turns an older
+    "Epic" into "Milestone" while the flag is on, and a "Milestone" back into
+    "Epic" after the flag goes off, and nobody reads both words. The id decides
+    and not the text, so a team's own type with either name keeps its name.
+    """
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    other = MILESTONE_LABEL if word == EPIC_TYPE_NAME else EPIC_TYPE_NAME
+    ends = [
+        (change, change[f"{end}_id"], f"{end}_label")
+        for activity in activities
+        for change in ((activity.get("meta") or {}).get("changes") or [])
+        if isinstance(change, dict) and change.get("field") == "type_id"
+        for end in ("old", "new")
+        if change.get(f"{end}_id") and change.get(f"{end}_label") == other
+    ]
+    if not ends:
+        return
+    rows = (await db.execute(
+        text("SELECT id FROM pm_task_types"
+             " WHERE id = ANY(CAST(:ids AS uuid[])) AND is_system AND name = :name"),
+        {"ids": sorted({str(type_id) for _, type_id, _ in ends}), "name": EPIC_TYPE_NAME},
+    )).fetchall()
+    system = {str(r.id) for r in rows}
+    for change, type_id, key in ends:
+        if str(type_id) in system:
+            change[key] = word
 
 
 async def _coalescible_prior(

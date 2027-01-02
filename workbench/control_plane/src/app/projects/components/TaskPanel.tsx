@@ -57,6 +57,7 @@ import Badge from "@/components/ui/Badge";
 import { useToast } from "@/components/ui/Toast";
 import { StatusChip } from "@/components/StatusChip";
 import { EditableTaskTitle, TaskHeaderRow, type TaskWhere } from "@/components/TaskPanelHeader";
+import { shouldIntercept, taskOfPlainLink } from "@/lib/controlLink";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { lensMyOverlay } from "@/app/tasks/lib/lens";
@@ -87,6 +88,10 @@ interface Props {
   /** WS-AP AP-9a — see `TaskBody`. The page owns the move card and the key `W`. */
   personalTask?: boolean;
   onMoveToProject?: () => void;
+  /** EM-3 — open the milestone picker for this task. */
+  onPutInMilestone?: () => void;
+  /** WS-39 EM-3. A new number reads the card again (`TaskBody.reread`). */
+  reread?: number;
   waitRequest?: number;
   /** AP-9c: the decision block took request `n`. The page drops it. */
   onWaitTaken?: (n: number) => void;
@@ -121,6 +126,12 @@ interface Props {
    * a decision the panel does not have the tree to make.
    */
   onOpenTask?: (taskId: string) => void;
+  /**
+   * Task 7023 — a plain click on a task link INSIDE the panel: a `#123` pill
+   * in the title, the description or a comment, and a written in-app link.
+   * Absent, the link navigates as it does everywhere else.
+   */
+  onTaskLink?: (taskId: string) => void;
   /**
    * WS-27ab — how much room the panel takes. The page owns it because the page
    * decides where a `full` panel is MOUNTED (over the board rather than docked
@@ -185,6 +196,7 @@ export function TaskPanel({
   fields = [],
   tags = [],
   onOpenTask,
+  onTaskLink,
   mode = "side",
   onMode,
   personLabels,
@@ -195,6 +207,8 @@ export function TaskPanel({
   serverOverlay = false,
   personalTask,
   onMoveToProject,
+  onPutInMilestone,
+  reread,
   waitRequest,
   onWaitTaken,
   actions,
@@ -229,6 +243,7 @@ export function TaskPanel({
   const [stopped, setStopped] = useState<{ id: string; stopped: boolean }>({ id: "", stopped: false });
   // FORGE-4c-2: the run panel says that the machine of the agent is silent.
   const [silent, setSilent] = useState<{ id: string; silent: boolean }>({ id: "", silent: false });
+  const [taken, setTaken] = useState<{ id: string; taken: boolean }>({ id: "", taken: false });
   const { current: currentStatus, tone: statusTone } = resolveStatus(task, statuses);
   // OP-2b — the store's row for this task, when the one task store holds it.
   // The strip writes through the store, so the My work list moves with it.
@@ -371,6 +386,20 @@ export function TaskPanel({
     // through (owner, 2026-11-01).
     <aside
       className={`flex h-full w-full ${PANEL_WIDTH_CLASS[mode]} flex-col border-l border-border bg-background glass:bg-card`}
+      // Before the link's own handler, which would push the route and lose
+      // the way back. One place, so each link of the panel does the same. A
+      // modified click still opens a new tab, and a control inside a link
+      // keeps its own click.
+      onClickCapture={(event) => {
+        if (!onTaskLink || !shouldIntercept(event)) return;
+        const hit = (event.target as HTMLElement | null)?.closest?.("a[href], button, input");
+        if (!hit || !event.currentTarget.contains(hit)) return;
+        const id = taskOfPlainLink(hit.getAttribute("href"));
+        if (!id || id === task.id) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onTaskLink(id);
+      }}
       // Escape belongs to the panel, not to the window: a global listener
       // would also fire for the search palette and the four dialogs that can
       // be open over it, closing two things with one key.
@@ -413,6 +442,7 @@ export function TaskPanel({
               <TaskCardMenu
                 task={task}
                 onMoveToProject={onMoveToProject}
+                onPutInMilestone={onPutInMilestone}
                 onDeleted={() => {
                   if (onTaskDeleted) return onTaskDeleted(task.id);
                   onClose();
@@ -447,6 +477,7 @@ export function TaskPanel({
             gone={gone.id === task.id && gone.gone}
             stopped={stopped.id === task.id && stopped.stopped}
             silent={silent.id === task.id && silent.silent}
+            taken={taken.id === task.id && taken.taken}
             viewerEmail={me}
             labels={personLabels}
           />
@@ -510,9 +541,11 @@ export function TaskPanel({
         task={task}
         statuses={statuses}
         onChanged={onChanged}
+        reread={reread}
         onRunGone={(id, g) => setGone({ id, gone: g })}
         onRunStopped={(id, s) => setStopped({ id, stopped: s })}
         onRunSilent={(id, s) => setSilent({ id, silent: s })}
+        onRunTaken={(id, t) => setTaken({ id, taken: t })}
         onTaskAdded={onTaskAdded}
         fields={fields}
         tags={tags}

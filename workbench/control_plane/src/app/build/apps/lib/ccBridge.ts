@@ -58,7 +58,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
-import { isCoreWrite } from "@/lib/studio/doorVet";
+import { isConnectionFault, isCoreWrite } from "@/lib/studio/doorVet";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
@@ -1022,11 +1022,14 @@ export function readQueue(n: number, cap: number): ReadQueue {
   };
 }
 
-/** A refusal of the door, as a screen call reads it (D4). */
+/**
+ * A refusal of the door, as a screen call reads it (D4). A 503 says that the app is busy. CONN-1: a 503 of a connection of
+ * the company keeps the sentence of the gateway, because the connection is down and the app is not busy.
+ */
 export function doorRefusal(err: unknown): BridgeCallError {
   if (err instanceof BridgeCallError) return err;
-  const e = err as { name?: unknown; status?: unknown; message?: unknown } | null;
-  if (e && e.name === "DoorReadError" && e.status === 503) return new BridgeCallError("runtime_busy");
+  const e = err as { name?: unknown; status?: unknown; message?: unknown; code?: unknown } | null;
+  if (e && e.name === "DoorReadError" && e.status === 503 && !isConnectionFault(e.code)) return new BridgeCallError("runtime_busy");
   const reason = e && typeof e.message === "string" && e.message ? e.message : undefined;
   return new BridgeCallError("door_refused", reason);
 }

@@ -26,6 +26,8 @@
 
 import { TASK_WORDS } from "@/app/tasks/lib/viewTitles";
 import { splitFenced, unfenced } from "@/lib/fencedText";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 
 export type FieldKind =
   | "text"
@@ -99,6 +101,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "close_after_months": { label: "Close after (months)" },
   "color": { label: "Colour", kind: "color" },
   "comment": { label: "Comment" },
+  "company": { label: "Company" },
   "config": { label: "Settings" },
   "contact": { label: "Contact" },
   "context": { label: "Context" },
@@ -155,8 +158,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "giver": { label: "Questions for" },
   "goal": { label: "Goal" },
   "group by": { label: "Group by", kind: "words" },
+  // CRX 10g-7 (task 7538): the card of `crm_set_product_tax`.
+  "gst rate": { label: "GST rate" },
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
   "health": { label: "Health", kind: "words" },
+  "hsn or sac code": { label: "HSN or SAC code" },
   "icon": { label: "Icon" },
   // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
   "if you approve": { label: "If you approve" },
@@ -184,6 +190,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "lead": { label: "Lead" },
   "lead_name": { label: "Lead" },
   "leveraged": { label: "Leveraged", kind: "flag" },
+  // CRX 10g-4 (task 7297): the card of `crm_make_quote`, one line for each product.
+  "line N": { label: "Line", plural: "Lines" },
   "link": { label: "Link" },
   "link_id": { label: "Link" },
   "link_type": { label: "Link type", kind: "words" },
@@ -194,6 +202,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "mailbox": { label: "Mailbox" },
   "marks read": { label: "Marks read" },
   "mode": { label: "Mode", kind: "words" },
+  // WS-39 EM-5 (task 7177): the milestones of the plan card of `propose_plan`.
+  "milestone N": { label: "Milestone" },
+  "milestone N check N": { label: "Done when", plural: "Done when" },
+  "milestone N outcome": { label: "Outcome" },
+  "milestone N task N": { label: "Task", kind: "task" },
   "move to": { label: "Move to", kind: "status" },
   "moves": { label: "Moves" },
   "name": { label: "Name" },
@@ -244,6 +257,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "person": { label: "Person" },
   // SHARE-3a-3b: one row for each person of a share or an unshare of a Studio app.
   "Person N": { label: "Person", plural: "People" },
+  // J7-CHAT: one row for each group of a change of who can write code.
+  "Group N": { label: "Group", plural: "Groups" },
+  // SHARE-1c-3b: the card of a role in a Studio app, with what the role opens.
+  "Team N": { label: "Team", plural: "Teams" },
+  "Opens N": { label: "Opens", plural: "Opens" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
   // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,
@@ -257,6 +275,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "project": { label: "Project", kind: "project" },
   "project_id": { label: "Project" },
   "question": { label: "Question" },
+  "quote day": { label: "Quote date", kind: "date" },
+  "quotes on this deal": { label: "Quotes on this deal" },
   // Task 4894: the question of an agent run, with its marks and breaks. The
   // `question` of another card is text that goes out as written.
   "agent question": { label: "Question", kind: "markdown" },
@@ -323,6 +343,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-64 OP-10: the projects inside the folder, which become its subprojects.
   "subprojects": { label: "Become subprojects" },
   "subtasks": { label: "Subtasks" },
+  "subtotal": { label: "Subtotal" },
   "survivor": { label: "Keeps", kind: "task" },
   "tag": { label: "Tag", kind: "tag" },
   "tags": { label: "Tags", kind: "tag", many: true },
@@ -336,15 +357,18 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "task status": { label: "Status" },
   "tasks": { label: "Tasks" },
   "tasks renamed": { label: "Tasks renamed" },
+  "tax": { label: "Tax" },
   "timezone": { label: "Time zone" },
   "title": { label: "Title" },
   "to": { label: "To", kind: "task" },
+  "total with tax": { label: "Total with tax" },
   "type": { label: "Type", kind: "words" },
   "under": { label: "Under", kind: "project" },
   "undo": { label: "Undo" },
   "unfinished": { label: "Unfinished tasks" },
   "until": { label: "Until", kind: "date" },
   "updated_at": { label: "Updated", kind: "date" },
+  "valid until": { label: "Valid until", kind: "date" },
   // WS-SF SF-5b: the word of a triage verdict.
   "verdict": { label: "Verdict", kind: "words" },
   "view": { label: "View" },
@@ -394,7 +418,8 @@ export function fieldSpec(raw: string): FieldSpec {
   const custom = customFieldName(raw);
   if (custom) return { label: custom };
   const spec = ownSpec(cardKey(raw));
-  if (spec) return spec;
+  // EM-3 — the label of the map stays "Epic". The member reads the org's word.
+  if (spec) return { ...spec, label: memberText(spec.label, milestoneFlagOn()) };
   // `__proto__` reads "Proto": the underscores at the ends go with the space.
   const words = raw.trim().replace(/_/g, " ").trim() || raw.trim();
   return { label: words.charAt(0).toUpperCase() + words.slice(1) };

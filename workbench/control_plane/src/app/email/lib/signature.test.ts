@@ -438,8 +438,8 @@ describe("the wiring", () => {
 
   it("names a forward in each save and each send (SG-5c)", () => {
     expect(compose).toContain('const namedKind = mailKind === "forward" ? mailKind : undefined;');
-    // Two saves, the direct send and the send with the undo window.
-    expect(compose.match(/^ *kind: namedKind,$/gm)).toHaveLength(4);
+    // Three saves, the direct send and the send with the undo window.
+    expect(compose.match(/^ *kind: namedKind,$/gm)).toHaveLength(5);
     expect(detail).toContain('kind: isForward && sameConversation ? "forward" : undefined,');
   });
 

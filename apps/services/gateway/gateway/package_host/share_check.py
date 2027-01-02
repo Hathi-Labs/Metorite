@@ -83,12 +83,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from acb_auth.access import members_with_feature
+from acb_common.name_match import exact_words
 from acb_common.studio_manifest import outside_reads
 from sqlalchemy import text
 
@@ -180,14 +180,9 @@ class Ask:
 
 
 def words(name: str) -> frozenset[str]:
-    """The folded words of *name*. The module docstring holds the rule."""
-    out = []
-    for ch in unicodedata.normalize("NFKD", name.casefold()):
-        kind = unicodedata.category(ch)
-        if "\u0300" <= ch <= "\u036f" or kind == "Cf":
-            continue
-        out.append(ch if kind[0] in "LMN" else " ")
-    return frozenset("".join(out).casefold().split())
+    """The folded words of *name*. The module docstring holds the rule, and
+    ``acb_common.name_match`` holds the ONE code of it (J7-CHAT)."""
+    return exact_words(name)
 
 
 def addresses(people: object, owner: str) -> tuple[Ask, ...]:
@@ -195,8 +190,10 @@ def addresses(people: object, owner: str) -> tuple[Ask, ...]:
     return tuple(Ask(address=e) for e in promotion._people(people, _member(owner)))
 
 
-def asks(people: object, owner: str) -> tuple[Ask, ...]:
-    """The entries of a check, in order, or a :class:`promotion.ShareRefused`."""
+def asks(people: object, owner: str, read: Callable[[object, str], Ask] | None = None
+         ) -> tuple[Ask, ...]:
+    """The entries of a check, in order, or a :class:`promotion.ShareRefused`. *read*
+    reads one entry. The check of a role takes a team too (``role_check``)."""
     if isinstance(people, str) or not isinstance(people, Sequence):
         raise promotion.ShareRefused("bad_people", "The people must be a list.")
     if not people:
@@ -204,7 +201,7 @@ def asks(people: object, owner: str) -> tuple[Ask, ...]:
     if len(people) > MAX_ASKED:
         raise promotion.ShareRefused(
             "too_many_people", f"Name at most {MAX_ASKED} people in one check.")
-    return tuple(_placed(n, _ask, raw, owner) for n, raw in enumerate(people, start=1))
+    return tuple(_placed(n, read or _ask, raw, owner) for n, raw in enumerate(people, start=1))
 
 
 def _placed(position: int, read: Callable[..., Any], *args: Any) -> Any:

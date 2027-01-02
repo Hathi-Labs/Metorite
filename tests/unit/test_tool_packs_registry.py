@@ -110,13 +110,14 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art",
-        "studio-history", "studio-people", "studio-share", "org-admin", "people",
+        "studio-history", "studio-people", "studio-writers", "studio-share", "org-admin", "people",
         "calendar-connections", "notes",
         "team-chats",  # TC-3b
-        "chat-threads", "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+        "chat-threads", "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
         "crm-setup", "crm-mapping", "crm-sync", "crm-more",  # RSA-2a
         "maps",  # STU-MAPS MAPS-1b-i
         "whatsapp-groups",  # TC-WA-3b
+        "whatsapp-answers",  # task 6764
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -269,8 +270,9 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     # CRX-1b: the dark ``crm-modules`` is on only for an org on CRM_MODULES_ORGS.
     # TC-3b: and the pack of the team chats, for an org on TEAM_CHATS_ORGS.
     # MAPS-1b-i: and the pack of the map card, for MAPS_ORGS is empty.
-    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices",
-                                          tp.MAPS_PACK, tp.WA_GROUPS_PACK, *tp.CRM_SETUP_PACKS}
+    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
+                                          tp.MAPS_PACK, tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK,
+                                          *tp.CRM_SETUP_PACKS}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -330,10 +332,11 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
     _flag("*", ORG_A)
     # FORGE-W4, CRX-1b, TC-3b and CRX 4f: their flags are empty, so the four packs stay hidden.
     assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {
-        tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices",
+        tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
         tp.MAPS_PACK,  # MAPS-1b-i: MAPS_ORGS is empty
         *tp.CRM_SETUP_PACKS,  # RSA-2a: SPECIALISTS_RETIRED_ORGS is empty
-        tp.WA_GROUPS_PACK}  # TC-WA-3b: TEAM_CHATS_CONNECT_ORGS is empty
+        tp.WA_GROUPS_PACK,  # TC-WA-3b: TEAM_CHATS_CONNECT_ORGS is empty
+        tp.WA_ANSWERS_PACK}  # task 6764: TEAM_CHATS_REPLY_ORGS is empty
 
 
 def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
@@ -352,13 +355,14 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "crm-modules": "crm-records",  # CRX-1b (task 2734)
                           "crm-form-drafts": "crm-records",  # WF-3c (task 6092)
                           "crm-prices": "crm-records",  # CRX 10f-1 (task 6199)
+                          "crm-quotes": "crm-records",  # CRX 10g-4 (task 7297)
                           **dict.fromkeys(tp.CRM_SETUP_PACKS, "crm-records"),  # RSA-2a
                           "crm-funnel": "crm-records"}  # CRX 4f (task 6059)
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
     # STU-LAND (task 5554): studio-code follows studio only for an org on STUDIO_CODE_FIRST_ORGS
     # (tool_packs.CODE_FIRST_FOLLOWS), never for every org.
     # CRX-1b: crm-modules follows crm-records but is on only for an org on CRM_MODULES_ORGS.
-    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", *tp.CRM_SETUP_PACKS}
+    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes", *tp.CRM_SETUP_PACKS}
     assert tp.CODE_FIRST_FOLLOWS == {"studio-code": "studio"}
     for follower, parent in tp.FOLLOWS.items():
         assert tp.pack(follower) is not None and tp.pack(parent) is not None
@@ -602,13 +606,15 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
     assert tp.FUNNEL_PACK not in by_slug, "CRX 4f: hidden while the flag is off"
     assert tp.FORM_DRAFTS_PACK not in by_slug, "WF-3c: hidden while the flag is off"
     assert tp.PRICES_PACK not in by_slug, "CRX 10f-1: hidden while the flag is off"
+    assert tp.QUOTES_PACK not in by_slug, "CRX 10g-4: hidden while the flag is off"
     assert tp.MAPS_PACK not in by_slug, "MAPS-1b-i: hidden while the flag is off"
     assert not set(tp.CRM_SETUP_PACKS) & set(by_slug), "RSA-2a: hidden while the flag is off"
     assert tp.WA_GROUPS_PACK not in by_slug, "TC-WA-3b: hidden while the flag is off"
+    assert tp.WA_ANSWERS_PACK not in by_slug, "task 6764: hidden while the flag is off"
     for slug in (s for s in sf.pack_slugs()
                  if s not in (tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK,
-                              tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK,
-                              *tp.CRM_SETUP_PACKS)):
+                              tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.QUOTES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK,
+                              tp.WA_ANSWERS_PACK, *tp.CRM_SETUP_PACKS)):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.
@@ -616,7 +622,7 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
         # WS-STU LOOK-4c-1: studio-look holds one tool, so it has that floor too.
         floor = 300 if slug in ("studio-share", "studio-repair", "calendar-connections",
                                 "studio-look", "studio-logo",
-                                "studio-art", "studio-history", "studio-people") else 1000
+                                "studio-art", "studio-history", "studio-people", "studio-writers") else 1000
         assert by_slug[slug]["token_cost"] > len(tp.rules_for(slug)) + floor, slug
 
 
@@ -676,7 +682,8 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 = 84).
     # CRX 10f-1 (task 6199) adds the four of the products and their prices.
     # CRM-SET SET-1a (task 6263) adds crm_apply_setup.
-    assert len(scope) == 104, "non-vacuity: the owner declares 104 tools"  # 97, WF-3c's two, 10f-1's four, SET-1a's one
+    # CRX 10g-4 (task 7297) adds the two of the quotes of a deal.
+    assert len(scope) == 107, "non-vacuity: the owner declares 107 tools"  # 10g-7's one, 10g-4's two, 97, WF-3c's two, 10f-1's four, SET-1a's one
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -721,9 +728,12 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # CRX 10f-1 (task 6199): the four tools of the products and their prices.
     assert set(sf.SKILL_FAMILIES["crm-prices"]["tools"]) == {
         "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"}
+    # CRX 10g-4 (task 7297): the tools of the quotes of a deal, and the GST rate (task 7538).
+    assert set(sf.SKILL_FAMILIES["crm-quotes"]["tools"]) == {
+        "crm_deal_quotes", "crm_make_quote", "crm_set_product_tax"}
     # CRM-SET SET-1a (task 6263): the whole setup is not in crm-records.
     assert "crm_apply_setup" in scope - set(family["tools"])
-    assert len(scope - set(family["tools"])) == 91  # 84, WF-3c's two, 10f-1's four, SET-1a's one
+    assert len(scope - set(family["tools"])) == 94  # 10g-7's one, 10g-4's two, 84, WF-3c's two, 10f-1's four, SET-1a's one
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -835,10 +845,12 @@ ART_TOOLS = ("studio_image", "studio_image_delete")
 HISTORY_TOOLS = ("studio_revisions", "studio_backups")
 #: The one tool of the pack of the people of an app (WS-STU SHARE-3a-3b, task 6701).
 APP_PEOPLE_TOOLS = ("studio_app_people",)
+#: The one tool of the pack of who writes code (WS-STU J7-CHAT, task 5031).
+WRITER_TOOLS = ("studio_code_writers",)
 #: Each pack of the Studio owner, in the order of ``PACKS``.
 STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
                 "studio-apps", "studio-views", "studio-code", "studio-look", "studio-logo",
-                "studio-art", "studio-history", "studio-people", "studio-share")
+                "studio-art", "studio-history", "studio-people", "studio-writers", "studio-share")
 
 
 def _studio_scope() -> set[str]:
@@ -861,7 +873,7 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
             | set(WORKFLOW_WRITES) | set(SHARE_TOOLS) | set(REPAIR_TOOLS)
             | set(APPS_TOOLS) | set(VIEW_TOOLS) | set(CODE_TOOLS)
             | set(LOOK_TOOLS) | set(LOGO_TOOLS) | set(ART_TOOLS)
-            | set(HISTORY_TOOLS) | set(APP_PEOPLE_TOOLS)) == _studio_scope()
+            | set(HISTORY_TOOLS) | set(APP_PEOPLE_TOOLS) | set(WRITER_TOOLS)) == _studio_scope()
     assert tuple(sf.SKILL_FAMILIES["studio-workflows"]["tools"]) == WORKFLOW_WRITES
     assert tuple(sf.SKILL_FAMILIES["studio-share"]["tools"]) == SHARE_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-repair"]["tools"]) == REPAIR_TOOLS
@@ -873,6 +885,7 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     assert tuple(sf.SKILL_FAMILIES["studio-art"]["tools"]) == ART_TOOLS  # STU-ART
     assert tuple(sf.SKILL_FAMILIES["studio-history"]["tools"]) == HISTORY_TOOLS  # BRAIN-4a
     assert tuple(sf.SKILL_FAMILIES["studio-people"]["tools"]) == APP_PEOPLE_TOOLS  # SHARE-3a-3b
+    assert tuple(sf.SKILL_FAMILIES["studio-writers"]["tools"]) == WRITER_TOOLS  # J7-CHAT
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
     assert len(family["tools"]) == 10 and len(more["tools"]) == 13
@@ -973,6 +986,10 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     people = tp.owner_tools("studio-people", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in people) == APP_PEOPLE_TOOLS
     assert all(inspect.iscoroutinefunction(fn) for fn in people)
+    # J7-CHAT: the pack of who writes code, from the same module.
+    writers = tp.owner_tools("studio-writers", load_agent_module(STUDIO_DIR))
+    assert tuple(tool_name(fn) for fn in writers) == WRITER_TOOLS
+    assert all(inspect.iscoroutinefunction(fn) for fn in writers)
     assert all(inspect.iscoroutinefunction(fn) for fn in code)
     assert all(inspect.iscoroutinefunction(fn) for fn in views)
 
@@ -1006,6 +1023,8 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     ("studio-history", HISTORY_TOOLS, frozenset({"next_before", "prepared_version"})),
     # SHARE-3a-3b: the people pack names its one tool only.
     ("studio-people", APP_PEOPLE_TOOLS, frozenset()),
+    # J7-CHAT: the pack of who writes code names its one tool only.
+    ("studio-writers", WRITER_TOOLS, frozenset()),
 ])
 def test_the_studio_rules_name_only_tools_of_the_pack(
     slug: str, own: tuple[str, ...], extra: frozenset[str],
@@ -1151,14 +1170,16 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # CRX-1b: the dark crm-modules is last of all, and CRX 4f: the dark crm-funnel follows it.
     # TC-3b (task 6037): the hidden team-chats pack of org-admin sits after notes.
     # CRX 10f-1 (task 6199): the dark crm-prices pack comes after crm-form-drafts.
+    # CRX 10g-4 (task 7297): the dark crm-quotes pack comes after crm-prices.
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack of org-admin comes next.
-    # TC-WA-3b (task 6231): the hidden whatsapp-groups pack of org-admin is last, so the cap drops it first.
-    assert list(tp.PACKS)[-32:-18] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-18:] == ["org-admin", "people", "calendar-connections", "notes",
+    # TC-WA-3b (task 6231): the hidden whatsapp-groups pack of org-admin comes next.
+    # Task 6764: the hidden whatsapp-answers pack is last, so the cap drops it first.
+    assert list(tp.PACKS)[-35:-20] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-20:] == ["org-admin", "people", "calendar-connections", "notes",
                                     "team-chats", "chat-threads", "chat-files", "agent-registry",
-                                    "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                                    "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
                                     "crm-setup", "crm-mapping", "crm-sync", "crm-more", "maps",
-                                    "whatsapp-groups"]
+                                    "whatsapp-groups", "whatsapp-answers"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
@@ -1168,6 +1189,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     assert "studio-art" not in tp.FOLLOWS  # STU-ART: dark
     assert "studio-history" not in tp.FOLLOWS  # BRAIN-4a. Mutation: add it -> red.
     assert "studio-people" not in tp.FOLLOWS  # SHARE-3a-3b. Mutation: add it -> red.
+    assert "studio-writers" not in tp.FOLLOWS  # J7-CHAT. Mutation: add it -> red.
     assert "studio-logo" not in tp.FOLLOWS  # STU-LOGO. Mutation: add it -> the golden split matrix fails.
 
 
@@ -1421,6 +1443,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-art" in plan.offered) is offered, who  # STU-ART
     assert ("studio-history" in plan.offered) is offered, who  # BRAIN-4a
     assert ("studio-people" in plan.offered) is offered, who  # SHARE-3a-3b
+    assert ("studio-writers" in plan.offered) is offered, who  # J7-CHAT
     assert (STUDIO in plan.via_loader) is offered, who
     # The list of a box that names ``studio``: its follower comes in, and the
     # dark ``studio-workflows`` does not. STU-J2b-3a: nor does the dark
@@ -1438,6 +1461,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert "studio-logo" not in alone.offered, who  # STU-LOGO: dark too
     assert "studio-history" not in alone.offered, who  # BRAIN-4a: dark too
     assert "studio-people" not in alone.offered, who  # SHARE-3a-3b: dark too
+    assert "studio-writers" not in alone.offered, who  # J7-CHAT: dark too
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
     # member who holds Studio can hold the core, so only that row asks it.
@@ -1703,6 +1727,7 @@ async def test_the_loader_offers_the_studio_pack_only_where_studio_orgs_holds_th
     assert ("studio-logo" in plan.offered) is open_  # STU-LOGO
     assert ("studio-history" in plan.offered) is open_  # BRAIN-4a
     assert ("studio-people" in plan.offered) is open_  # SHARE-3a-3b
+    assert ("studio-writers" in plan.offered) is open_  # J7-CHAT
     assert ("studio-workflows" in plan.offered) is open_
     assert (STUDIO in plan.via_loader) is open_
 
@@ -1759,6 +1784,8 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                           # TC-WA-3b: the three tools of the whatsapp-groups pack.
                                           | {"whatsapp_groups", "link_whatsapp_group",
                                              "unlink_whatsapp_group"}
+                                          # Task 6764: the five tools of the whatsapp-answers pack.
+                                          | set(sf.SKILL_FAMILIES["whatsapp-answers"]["tools"])
                                           | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))
     # TC-3b: a pack that an org can have hidden (team-chats) moves no hand-off.
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",

@@ -267,6 +267,70 @@ def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
                        ttl=INTERRUPT_TTL_S, renotify=True)
 
 
+def build_batch(*, items: int, org_name: str, org_id: str | None) -> PushMessage:
+    """The one push after a pause (NDG-6, ``proactive_reach.md`` §19.4). It
+    holds a count and the org, so a hidden push is the same push. A tap opens My
+    Day of that org, and not a chat (D276)."""
+    org = (org_name or "").strip() or branded("Metorite")
+    url = f"{MY_DAY_URL}?org={quote(str(org_id), safe='')}" if org_id else MY_DAY_URL
+    if items <= 0:  # only a morning summary waited
+        title = "Your day is ready"
+    else:
+        title = "1 thing needs you" if items == 1 else f"{items:,} things need you"
+    return PushMessage(title=title, body=f"While you paused · {org}", url=url,
+                       tag=f"pause-batch-{org_id or ''}", urgency="normal",
+                       ttl=INTERRUPT_TTL_S, renotify=True)
+
+
+#: What the member can do with one card, by its kind (NDG-5). No act goes out from
+#: the push itself: a tap opens the item, and the member decides there.
+CARD_WORDS: dict[str, str] = {
+    "needs_reply": "Open it to reply",
+    "approval": "Ready for your decision",
+    "decision": "Ready for your decision",
+    "agent_asks": "The chat waits for your answer",
+    "agent_questions": "An agent waits for your answer",
+    "block_soon": "Open it to prepare",
+}
+CARD_DEFAULT_WORDS = "Open it to see more"
+DRAFT_WORDS = "A draft is ready to check"
+#: A push about a block that starts soon is no use after the start.
+BLOCK_TTL_S = 15 * 60
+
+
+def build_cards(cards: list[dict[str, Any]], *, now: datetime, org_name: str,
+                hide_details: bool, org_id: str | None, tag: str) -> PushMessage:
+    """The push of the interrupt cards of one member (NDG-5, §19.1). *cards* must
+    not be empty. One card says what happened and what is ready, and a tap opens
+    that item (``item_link.py``). Several give a count and the first one, and a tap
+    opens My Day. With the details hidden, no word of a card is in the payload."""
+    from gateway.reach.classes import reach_kind
+    from gateway.reach.item_link import item_url
+    from gateway.reach.plan import line
+
+    org = (org_name or "").strip() or branded("Metorite")
+    first, kind = cards[0], reach_kind(cards[0])
+    ttl = INTERRUPT_TTL_S
+    what = _line(line(first, now, kind=kind), "Something needs you")
+    if len(cards) == 1:
+        url = item_url("", str(org_id or ""), str(first["signal_id"]))
+        ready = DRAFT_WORDS if (first.get("facts") or {}).get("draft") else CARD_WORDS.get(
+            kind, CARD_DEFAULT_WORDS)
+        title, body = what, f"{ready} · {org}"
+        if kind == "block_soon":
+            ttl = BLOCK_TTL_S
+    else:
+        url = f"{MY_DAY_URL}?org={quote(str(org_id), safe='')}" if org_id else MY_DAY_URL
+        title = f"{len(cards):,} things need you"
+        body = f"{what} and {len(cards) - 1:,} more · {org}"
+    if hide_details:
+        body = org
+        if len(cards) == 1:
+            title = HIDDEN_INTERRUPT_TITLE
+    return PushMessage(title=title, body=body, url=url, tag=f"card-{tag}", urgency="high",
+                       ttl=ttl, renotify=True)
+
+
 def _line(value: Any, fallback: str) -> str:
     text = " ".join(str(value or "").split()) or fallback
     return text if len(text) <= TITLE_CLIP else text[: TITLE_CLIP - 1].rstrip() + "…"

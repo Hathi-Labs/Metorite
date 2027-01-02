@@ -71,6 +71,13 @@ const PURGE_LABELS: Record<string, string> = {
   task_accounts: "connected task workspace",
   // WS-CO CO-11: the member's own row on a chat, the pin today.
   chat_member_rows: "personal chat setting",
+  // Task 7246: the member's phone on WhatsApp, and the nudges that they got.
+  whatsapp_cards: "WhatsApp approval card",
+  whatsapp_messages: "WhatsApp message record",
+  whatsapp_links: "WhatsApp phone link",
+  nudges: "assistant alert",
+  nudge_signals: "assistant alert check",
+  nudge_requests: "assistant alert request",
   private_chat_sessions: "private chat session",
   sign_in_requests: "sign-in request",
   // WS-53 CRM-Q33: the member's own business rules of the CRM.
@@ -89,6 +96,10 @@ const PURGE_LABELS: Record<string, string> = {
   focus_sessions: "focus session",
   // SW-77a: the last health report of a box that the member connected.
   box_health: "machine health report",
+  // MCAP-6a: a machine that the member set to "Not in use".
+  machine_marks: "machine set to Not in use",
+  // MCAP-6c: the last outage of a machine, for its one notice.
+  machine_outages: "machine outage",
   // CLD-3a: a cloud place that the member added, such as Claude cloud.
   cloud_places: "cloud place",
   member_actions: "act record",
@@ -137,6 +148,8 @@ const PURGE_LABELS: Record<string, string> = {
   studio_shared_views: "shared AI Studio saved view",
   studio_shared_skills: "shared AI Studio skill",
   crm_member_targets: "CRM target",
+  // WS-39 LOG-3 and LOG-4: a change of a shared project or task, in the change log. Private ones are not counted.
+  project_changes: "shared project and task change",
   // SBX-1a, SBX-4b1 and SBX-2: the member's tool gaps, tool runs and sandbox tokens.
   tool_gaps: "tool gap",
   user_tool_runs: "tool run",
@@ -397,7 +410,7 @@ function RemoveDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl">
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Icon name="UserMinus" size={15} className="text-destructive" />
           {copy.title}
@@ -493,7 +506,7 @@ function PurgeDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Icon name="Trash2" size={15} className="text-destructive" />
           Delete {member.display_name || member.email} permanently?
@@ -515,6 +528,10 @@ function PurgeDialog({
             task and project that came from the task workspace.
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
+          <li>
+            The phone that they linked to WhatsApp, their WhatsApp messages with
+            the assistant, and the alerts that it sent them
+          </li>
           <li>
             Their personal settings, their record of module use, and what the
             assistant remembered about them

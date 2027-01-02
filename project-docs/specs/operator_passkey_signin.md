@@ -550,6 +550,7 @@ calls the Console and decides nothing.
 - The app builds the headers of its call from nothing. So an `X-Operator-Client-IP` or an `X-Forwarded-For` that a request brings never goes on.
 - When the setting of the app is not off, the 2 Google routes send the person to the sign-in page. The word of the Console does not change that.
 - Each sign-in route refuses a request with the `Origin` of another site, or with a `Sec-Fetch-Site` that is not `same-origin`.
+- Each other write of the console app comes from a page of the app. `OC/proxy.ts` checks it before a route runs. Fence: `ownPages.test.ts`.
 - Of a refusal of the Console, only the status and the name of a missing setting reach the page.
 - After route 4 or route 6, the app writes the session cookie with `writeOperatorSession`, as today.
 - The gate of `OC/lib/route.ts` opens only the passkey step for a ticket. The Console is the control: a ticket is not a session.

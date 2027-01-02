@@ -120,6 +120,8 @@ const EVIDENCE: readonly string[] = [
   "list_project_updates",
   // WS-39 LOG-1: who changed a project.
   "project_history",
+  // WS-39 LOG-6: an admin finds deleted work.
+  "find_deleted_work",
   // WS-39 SP-5a: the cycles of a project, and the status of one cycle.
   "list_cycles",
   "cycle_detail",
@@ -241,6 +243,8 @@ const EVIDENCE: readonly string[] = [
   // CRX 10f-1 (task 6199): the reads of the products and their prices.
   "crm_list_products",
   "crm_list_prices",
+  // CRX 10g-4 (task 7297): the read of the quotes of a deal.
+  "crm_deal_quotes",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -530,6 +534,10 @@ const WRITE: readonly string[] = [
   // CRX 10f-1 (task 6199): a price of a catalog product.
   "crm_add_price",
   "crm_change_price",
+  // CRX 10g-4 (task 7297): a draft quote of a deal.
+  "crm_make_quote",
+  // CRX 10g-7 (task 7538): the GST rate and the code of a product.
+  "crm_set_product_tax",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

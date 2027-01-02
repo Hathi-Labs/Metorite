@@ -1517,6 +1517,18 @@ ALTER TABLE pm_agent_runs ADD CONSTRAINT pm_agent_runs_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_agent_runs_org_idx ON pm_agent_runs (organization_id);
 
+-- pm_change_log
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_change_log WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_change_log still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_change_log ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_change_log ADD CONSTRAINT pm_change_log_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_change_log_org_idx ON pm_change_log (organization_id);
+
 -- pm_custom_fields
 DO $$
 BEGIN
@@ -2476,6 +2488,18 @@ ALTER TABLE crm_business_rules ADD CONSTRAINT crm_business_rules_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS crm_business_rules_org_idx ON crm_business_rules (organization_id);
 
+-- email_draft_sends
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_draft_sends WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_draft_sends still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_draft_sends ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_draft_sends ADD CONSTRAINT email_draft_sends_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_draft_sends_org_idx ON email_draft_sends (organization_id);
+
 -- email_scheduled_sends
 DO $$
 BEGIN
@@ -3135,6 +3159,18 @@ ALTER TABLE pm_plan_applies ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_plan_applies ADD CONSTRAINT pm_plan_applies_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_plan_applies_org_idx ON pm_plan_applies (organization_id);
+
+-- pm_agent_run_log
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_log WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_log still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_log ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_log ADD CONSTRAINT pm_agent_run_log_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_log_org_idx ON pm_agent_run_log (organization_id);
 
 -- crm_lead_pipeline_stages
 DO $$

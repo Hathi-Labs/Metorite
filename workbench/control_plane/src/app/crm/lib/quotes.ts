@@ -13,7 +13,7 @@
 import { dayKey, fromDayKey } from "@/components/timeline/days";
 import type { SearchHit } from "@/components/ui/SearchPicker";
 
-import { call } from "./api";
+import { call, downloadFile } from "./api";
 import { money } from "./format";
 import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
 import { listCatalog, type CatalogProduct } from "./prices";
@@ -24,16 +24,38 @@ export const MAX_LINES = 100;
 /** `empty`: no product. `needs_price`: one product has no price, so there is no subtotal. */
 export type QuoteState = "empty" | "needs_price" | "priced";
 
+/** Why a quote has no tax sum (`REASONS` of `quote_tax.py`). */
+export type TaxReason =
+  | "off" | "other_currency" | "no_seller" | "needs_price" | "no_place" | "union_territory" | "no_rate" | "old_rate";
+/** The tax that the gateway worked out. With a `reason`, the sums are null and `rows` is empty. */
+export type QuoteTax = {
+  /** A member turned the sum off on this quote. */
+  off: boolean;
+  reason: TaxReason | null;
+  place_state: string | null;
+  rows: { name: string; rate: string; value: string; amount: string }[];
+  amount: string | null;
+  total: string | null;
+};
+
 /** One quote as the list of a deal gives it. Each sum is a decimal text, or null. */
 export type QuoteRow = {
   id: string;
   deal_id: string;
+  /** The number of the quotes of this deal (OI-6b-3), or null before the first download. */
+  number: string | null;
   version: number;
   currency: string;
   quote_date: string;
   valid_until: string | null;
+  /** The first download. From then on the quote does not change. Null: a draft. */
+  issued_at: string | null;
+  /** The version that takes the place of this one. Then this one does not change (10g-5). */
+  replaced_by: { id: string; version: number } | null;
   state: QuoteState;
   subtotal: string | null;
+  /** Absent while the gateway keeps no tax for this quote (`CRM_QUOTE_TAX_ORGS`). */
+  tax?: QuoteTax;
   item_count: number;
   updated_by: string | null;
   updated_at: string;
@@ -54,7 +76,11 @@ export type ItemLine = {
   qty: string;
   price: string | null;
   price_day: string | null;
+  /** The price is of an older quote, and the member kept it. */
+  old_price: boolean;
   discount_bp: number;
+  /** The GST rate of the product on its day, in basis points: 18% is 1800. Null is no rate, and never 0. */
+  gst_bp: number | null;
   amount: string | null;
   needs_price: boolean;
 };
@@ -75,6 +101,8 @@ export type QuoteBody = {
   bill_to: Party;
   ship_to: Party;
   lines: LineBody[];
+  /** Only for a quote that has a `tax`. Without the key, the gateway keeps what it has. */
+  tax_off?: boolean;
 };
 
 /**
@@ -96,6 +124,27 @@ export function quoteCurrency(deal: Record<string, unknown> | null | undefined):
 }
 
 // ── The calls ──────────────────────────────────────────────────────────────
+
+/** What of a line the catalog has with another value now. */
+export type Changed = "price" | "name" | "sku" | "unit" | "hsn_sac" | "gst_bp";
+/** A line of a quote that does not exist yet. */
+export type DraftLine = Omit<ItemLine, "id" | "price_day" | "old_price"> | Omit<TextLine, "id">;
+export type DraftSide = { quote_date: string; valid_until: string | null; state: QuoteState; subtotal: string | null; tax?: QuoteTax; currency: string; lines: DraftLine[] };
+/**
+ * The next version, or a copy, as the gateway would make it now: with the `old` prices and with the
+ * `new` ones. `asks`: a line differs, so the member picks. `ended`: the last day of the old quote, when it is past.
+ */
+export type NextDraft = {
+  version: number;
+  ended: string | null;
+  asks: boolean;
+  notes: { changed: Changed[]; gone: boolean }[];
+  old: DraftSide;
+  new: DraftSide;
+  seen: string;
+};
+/** One press. ⚠️ A retry sends the same key. No key is a price: the gateway reads both sides. */
+export type NextPress = { idem_key: string; today: string; deal_id?: string };
 
 /** An answer with another shape is no answer: the caller then says that it does not know. */
 function checked(answer: Quote): Quote {
@@ -121,8 +170,31 @@ export async function saveQuote(id: string, body: QuoteBody): Promise<Quote> {
   return checked(await call<Quote>(`/quotes/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }));
 }
 
+const nextPath = (id: string, press: NextPress) => `/quotes/${encodeURIComponent(id)}/${press.deal_id === undefined ? "next" : "copy"}`;
+
+/** Read both drafts. Nothing is written. `made`: the quote that this press made already. */
+export async function lookNext(id: string, press: NextPress): Promise<{ made: Quote | null; draft: NextDraft | null }> {
+  const got = await call<{ made: Quote | null; draft: NextDraft | null }>(nextPath(id, press), { method: "POST", body: JSON.stringify({ ...press, dry_run: true }) });
+  if (got?.made) return { made: checked(got.made), draft: null };
+  if (typeof got?.draft?.seen !== "string" || !Array.isArray(got.draft.notes)) throw new TypeError("the answer is no draft");
+  return got;
+}
+
+/** Make the next version, or the copy, as *draft* shows it. */
+export async function makeNext(id: string, press: NextPress, draft: NextDraft, prices: "old" | "new"): Promise<Quote> {
+  const body = { ...press, seen: draft.seen, ...(draft.asks ? { prices } : {}) };
+  return checked(await call<Quote>(nextPath(id, press), { method: "POST", body: JSON.stringify(body) }));
+}
+
 export function deleteQuote(id: string): Promise<void> {
   return call<void>(`/quotes/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** The quote as a PDF, saved by the browser. It names the version on the screen, so nobody freezes lines that they did not
+ * see (409 `quote_changed`). ⚠️ The first one ends the changes of the quote. */
+export function downloadQuote(quote: Pick<Quote, "id" | "updated_at">, may: () => boolean): Promise<void> {
+  const body = JSON.stringify({ updated_at: quote.updated_at });
+  return downloadFile(`/quotes/${encodeURIComponent(quote.id)}/pdf`, body, "application/pdf", "Quote DRAFT.pdf", may);
 }
 
 /** The products that a search finds. The catalog searches the SKU only, and the box says so. */
@@ -154,6 +226,11 @@ export function discountText(bp: number): string {
   return `${Math.floor(bp / 100)}${rest ? `.${rest}` : ""}`;
 }
 
+/** `gst_bp` as a percent: 1800 gives `18%` and 0 gives `0%`. No rate gives an empty text. */
+export function gstText(bp: number | null | undefined): string {
+  return bp === null || bp === undefined ? "" : `${discountText(bp) || "0"}%`;
+}
+
 // ── What the screen says ───────────────────────────────────────────────────
 
 /** A sum or a price of the gateway, as money. */
@@ -170,6 +247,28 @@ export function dayText(day: string | null): string {
 export const NEEDS_PRICE = "Needs a price";
 export const STATE_WORDS: Record<QuoteState, string> = { empty: "No products yet", needs_price: NEEDS_PRICE, priced: "Priced" };
 export const STATE_TONES = { empty: "neutral", needs_price: "warning", priced: "success" } as const;
+
+/** "30 Dec 2026", the local day of a moment. */
+export function momentDay(moment: string): string {
+  return new Date(moment).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+/** "KM-0142, version 2", or "Version 2" for a quote with no number. */
+export const quoteName = (quote: Pick<Quote, "number" | "version">) => (quote.number ? `${quote.number}, version ${quote.version}` : `Version ${quote.version}`);
+/** The title of a quote on the screen. */
+export const quoteTitle = (quote: Pick<Quote, "number" | "version">) => `Quote${quote.number ? ` ${quote.number}` : ""}, version ${quote.version}`;
+
+export const DOWNLOADED = "Downloaded";
+/** The words of a downloaded quote. */
+export const issuedText = (moment: string) =>
+  `Downloaded on ${momentDay(moment)}. This version does not change now. Make the next version for a change.`;
+export const REPLACED = "Replaced";
+export const replacedText = (version: number) => `Version ${version} takes the place of this one, so this one does not change now.`;
+export const NO_PRICE = "No price";
+/** With no day beside it: the gateway knows that the price is not of today, and not when it ended. */
+export const OLD_PRICE = "Old price";
+export const TODAY_COMES = "Today's price, name, SKU, HSN, GST rate and unit come in when you save.";
+export const goneText = (version: number | null) => `${version === null ? "That quote" : `Version ${version}`} is not there any more.`;
 
 /** The muted line of a quote in the list: "10 Mar 2027 · Valid until 9 Apr 2027". */
 export function rowLine(row: Pick<QuoteRow, "quote_date" | "valid_until">): string {
@@ -194,6 +293,46 @@ export const QUOTES_EMPTY = "No quotes yet. Make one, and add your products to i
 export const QUOTES_FAILED = "Could not load the quotes.";
 export const PRODUCTS_LINK = "/crm?tab=products";
 export const TAX_LINE = "Tax as applicable";
+export const WITH_TAX = "with tax";
+export const TAX_ON = "Work out the GST of this quote";
+export const TAX_ON_HELP = "Turn it off for a buyer or a seller in an SEZ, or when the buyer pays the tax under reverse charge.";
+/** "CGST 9% on ₹4,720.64" */
+export const taxLabel = (row: QuoteTax["rows"][number], currency: string) => `${row.name} ${row.rate}% on ${sumText(row.value, currency)}`;
+
+const TAKE_TODAY = "Then press \"Use today's price\" on its line, and save.";
+/** Why, and what the member does about it. */
+type Words = { why: string; act: string };
+const REASON_WORDS: Record<Exclude<TaxReason, "no_place">, Words> = {
+  off: { why: "The GST is turned off on this quote.", act: "" },
+  other_currency: { why: "The GST works for a quote in INR only.", act: "" },
+  no_seller: { why: "At the last save, the company details gave no GSTIN for the GST.", act: "An admin checks the GST there. Then save the quote again." },
+  needs_price: { why: "A product has no price, so there is no GST yet.", act: "" },
+  union_territory: { why: "This sale is inside one union territory. Its tax is not ready yet.", act: "" },
+  no_rate: { why: "A product has no GST rate.", act: `Set it in Products. ${TAKE_TODAY}` },
+  old_rate: {
+    why: "A product has a GST rate of 12% or 28%. Most uses of both ended in September 2025.",
+    act: `Check it in Products. ${TAKE_TODAY}`,
+  },
+};
+
+function noPlace(quote: Pick<Quote, "bill_to" | "ship_to" | "lines">): Words {
+  const items = quote.lines.filter((l): l is ItemLine => l.kind === "item");
+  if (items.some((l) => l.hsn_sac?.startsWith("99"))) return { why: "A product is a service. The GST of a service is not ready yet.", act: "" };
+  if (items.some((l) => !l.hsn_sac)) return { why: "A product has no HSN code.", act: `Set it in Products. ${TAKE_TODAY}` };
+  if (!quote.bill_to.state_code && !quote.ship_to.state_code) {
+    return { why: "The quote has no state of the buyer.", act: "Choose the state of the invoice address, and save." };
+  }
+  return { why: "The two addresses do not settle the place of supply.", act: "Check the name, the state and the GSTIN of each." };
+}
+
+/** Why the quote has no tax sum. "" with a sum, and for a reason that this page does not know. *fixed*: nobody can change the quote. */
+export function taxWhy(quote: Pick<Quote, "tax" | "state" | "bill_to" | "ship_to" | "lines">, fixed = false): string {
+  const reason = quote.tax?.reason;
+  // A quote with no product says so already.
+  if (!reason || quote.state === "empty") return "";
+  const words = reason === "no_place" ? noPlace(quote) : REASON_WORDS[reason];
+  return words ? [words.why, fixed ? "" : words.act].filter(Boolean).join(" ") : "";
+}
 export const SAVE_FOR_SUMS = "You have unsaved changes. Save the quote to see the new sums.";
 export const FULL = `A quote has at most ${MAX_LINES} lines. Remove one to add another.`;
 export const MAKE_UNSURE =
@@ -204,3 +343,16 @@ export const OPEN_FIELD_FIRST = "Save or cancel your change on this card first. 
 export const OPEN_FAILED = "Could not open this quote. Try again.";
 export const DELETE_LEFT = "This browser moved to another account, so nothing was deleted. Reload the page.";
 export const DELETE_UNSURE = "The server did not answer. The list shows if the quote is still there.";
+export const DETAILS_LINK = "/settings/organization?tab=company-details";
+export const BEFORE_DOWNLOAD = "After the download, this version does not change.";
+export const LOAD_NEW = "Load the new version";
+/** One more save works the tax out with the GST settings of now. */
+export const SAVE_AGAIN = "Save the quote again";
+export const LOAD_FAILED = "Could not load the new version. Try again.";
+export const SAVE_FIRST = "Save the quote first. Then download it.";
+export const DOWNLOAD_LEFT = "This browser moved to another account, so nothing was downloaded. Reload the page.";
+export const DOWNLOAD_FAILED = "The quote was not downloaded. Try again.";
+export const DOWNLOAD_UNSURE = "The server did not answer, so there is no file. Download the quote again.";
+export const DOWNLOAD_OUT = "Not downloaded. You are signed out. Sign in again in a new tab, then download here.";
+export const DOWNLOAD_NO_RIGHT = "Not downloaded. Your account cannot download quotes now. Ask an admin of the CRM.";
+export const DOWNLOAD_GONE = "Not downloaded. This quote is not in your CRM now. Somebody deleted it, or its deal.";

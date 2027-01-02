@@ -42,6 +42,8 @@ Nine tools do the same from the chat:
   :func:`agent_registry_remutate` clears one commit that failed its tests for
   a new try (``POST /agent/mutations/pending/{id}/remutate``) (PAR-10b-2b,
   task 4835).
+* :func:`agent_registry_set_machine_in_use` sets one machine to "Not in use", or
+  takes it back (``POST /agent-machines/in-use``) (MCAP-6c, task 7143).
 * :func:`agent_registry_delete_mutation` deletes the row of one decided commit
   (``DELETE /agent/mutations/pending/{id}``), and
   :func:`agent_registry_dismiss_mutation` deletes the event rows of one run
@@ -182,6 +184,7 @@ __all__ = [
     "agent_registry_rename",
     "agent_registry_runs",
     "agent_registry_set_avatar",
+    "agent_registry_set_machine_in_use",
     "agent_registry_set_skills",
     "agent_registry_skills",
     "register_slug",
@@ -333,6 +336,12 @@ _SKILLS_NOTE = "The block holds the skill switches of the agent. An admin wrote 
 _MACHINES_NOTE = ("The block holds the agent machines that you may see. Each machine sent "
                   "its own values and its label. room_for is the count of more agents that "
                   "the machine has room for, and room_limit names the limit that binds.")
+_STATES_NOTE = ("The states block says how each machine is, the machines that are down first. It "
+                "also holds a machine that sends no report. down: agents stopped with open work, "
+                "and agents counts them. The source runs means that it only seems down, because "
+                "each agent went quiet. resting: no agent needs it now, so it is not an outage. "
+                "not_in_use: a person set it aside, or nobody used it for 14 days. To answer which "
+                "machines are down, use state, and never offline.")
 _MACHINES_OFF = ("The agent machines are not on for your organization, so nothing was read. "
                  "Ask an admin of your organization.")
 _NO_FEATURE = ("You do not have the {page} page in your organization, so nothing was done. "
@@ -1094,6 +1103,12 @@ _MACHINE_FIELDS = ("host_label", "member_email", "offline", "reported_at", "room
                    "disk_busy_pct", "sign_in_state", "account_state", "quota_state", "os")
 
 
+#: MCAP-6c. The fields of the state of a machine. The gateway decides the
+#: state (``machine_state.py``), and this tool never works one out.
+_STATE_FIELDS = ("host", "person", "state", "source", "down_since", "agents", "last_run_at",
+                 "marked")
+
+
 def _machine_row(m: dict[str, Any]) -> dict[str, Any]:
     """One machine. ``room_for`` stays when it is null, because null means
     "not reported" and never 0."""
@@ -1104,7 +1119,7 @@ def _machine_row(m: dict[str, Any]) -> dict[str, Any]:
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any]:
-    """List the agent machines that you may see, with the room of each for more agents and the limit that binds.
+    """List the agent machines that you may see, with the room of each for more agents and the limit that binds. It also tells which machines are down.
 
     Args:
         offset: the first row of the page.
@@ -1125,9 +1140,128 @@ async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) ->
         return _refusal(_SHAPE)
     page = paged([r for r in rows if isinstance(r, dict)], offset, limit, default=DEFAULT_ROWS,
                  maximum=MAX_ROWS, noun="machines")
-    return await _framed("AGENT MACHINES", [_machine_row(r) for r in page.items], "machines",
-                         _MACHINES_NOTE, total=page.total, shown=len(page.items),
-                         page=page.line, truncated=body.get("truncated") is True)
+    out = await _framed("AGENT MACHINES", [_machine_row(r) for r in page.items], "machines",
+                        _MACHINES_NOTE, total=page.total, shown=len(page.items),
+                        page=page.line, truncated=body.get("truncated") is True)
+    # The key comes only while AGENT_MACHINE_STATE_ORGS holds the org. The
+    # name of a machine is text of its user, so the states stay in a frame.
+    states = body.get("states")
+    if isinstance(states, list):
+        # The two lists turn their pages together, by one offset and one limit.
+        part = paged([_pick(r, _STATE_FIELDS) for r in states if isinstance(r, dict)], offset,
+                     limit, default=DEFAULT_ROWS, maximum=MAX_ROWS, noun="machine states")
+        framed = await _framed("MACHINE STATES", part.items, "states", _STATES_NOTE)
+        out |= {"states": framed["states"], "states_total": part.total,
+                "states_page": part.line, "states_note": framed["note"]}
+    elif "states" in body:
+        out["states_note"] = _STATES_FAILED
+    return out
+
+
+# ── agent_registry_set_machine_in_use (MCAP-6c, task 7143) ─────────────────
+
+
+IN_USE_PATH = "/agent-machines/in-use"
+_ASIDE_TITLE = 'Set this machine to "Not in use"?'
+_BACK_TITLE = "Use this machine again?"
+_MACHINE_NOT_DONE = "The machine stays as it is."
+_STATES_OFF = ("Setting a machine aside is not on for your organization, so nothing was done. "
+               "Ask an admin of your organization.")
+_STATES_FAILED = branded("Metorite could not read the state of the machines. Try again.")
+_ONLY_MARKED = ("No person set this machine aside, so there is nothing to take back. It counts as "
+                "in use when an agent works on it again. Nothing was done.")
+_NO_MACHINE = branded("Metorite found no machine with that name that you may see, so nothing was "
+                      "done. Read the list with agent_registry_machines.")
+_TWO_MACHINES = ("More than one person has a machine with that name, so nothing was done. The "
+                 "member can choose it on the Agents map.")
+_MACHINE_ACTIVE = "This machine works now, so it cannot be set aside. Nothing was done."
+_MACHINE_SAME = "The machine is already so. Nothing was done."
+_IN_USE_UNCONFIRMED = ("The gateway did not confirm the change. Read the machines with "
+                       "agent_registry_machines before you say that it is done.")
+
+
+def _find_machine(states: list[Any], name: str, member: str) -> tuple[Any, str]:
+    """``(the state row, "")`` or ``(None, the refusal)``. The machine of the
+    member goes before one of another person with the same name."""
+    key = name.strip().lower()
+    rows = [r for r in states if isinstance(r, dict) and isinstance(r.get("host"), str)
+            and r["host"].strip().lower() == key]
+    mine = [r for r in rows if str(r.get("person") or "").lower() == member.strip().lower()]
+    rows = mine or rows
+    if not rows:
+        return None, _NO_MACHINE
+    return (rows[0], "") if len(rows) == 1 else (None, _TWO_MACHINES)
+
+
+@annotate(read_only=False, idempotent=True, open_world=False)
+async def agent_registry_set_machine_in_use(machine: str, in_use: bool) -> dict[str, Any]:
+    """Set one machine to "Not in use", or take it back, as its card on the Agents map does. It always shows one card first.
+
+    Args:
+        machine: the name of the machine, as the member gave it. The tool reads the list itself.
+        in_use: false sets the machine aside. true takes it back.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    code, body = await _send("GET", MACHINES_PATH, member)
+    if code == 404:
+        return _refusal(_MACHINES_OFF, status=404)
+    if code != 200:
+        return _fail(code, body, member)
+    states = body.get("states") if isinstance(body, dict) else None
+    if not isinstance(states, list):
+        failed = isinstance(body, dict) and "states" in body
+        return _refusal(_STATES_FAILED if failed else _STATES_OFF)
+    row, bad = _find_machine(states, str(machine or ""), member)
+    if row is None:
+        return _refusal(bad)
+    use = in_use is True
+    marked = row.get("state") == "not_in_use" and row.get("marked") is True
+    if use and row.get("state") == "not_in_use" and not marked:
+        return _refusal(_ONLY_MARKED)
+    if use != marked:
+        return _refusal(_MACHINE_SAME)
+    if not use and row.get("state") == "active":
+        return _refusal(_MACHINE_ACTIVE)
+    person = str(row.get("person") or "")
+    whose = "" if person.lower() == member.strip().lower() else f" of {_line(person, 320)}"
+    name = f"«{_line(row['host'], 64)}»"
+    if use:
+        detail = (f"The mark \"Not in use\" goes from the machine {name}{whose}. A machine that "
+                  "nobody used for 14 days stays in that group until an agent works on it.")
+    else:
+        detail = (f"The machine {name}{whose} moves to the group \"Not in use\" of the Agents map. "
+                  "It gives no notice when it is down. New work on it takes it back.")
+    detail += " The change starts and stops nothing."
+    # The card is called in this body, before the one send.
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _BACK_TITLE if use else _ASIDE_TITLE, detail, "", non_interactive_default="deny",
+        responder=member)
+    if answer is not True:
+        return _not_done(_MACHINE_NOT_DONE)
+    # The route checks the person, the right and the state again.
+    code, body = await _send("POST", IN_USE_PATH, member, body={
+        "host": row["host"], "in_use": use, **({"person": person} if whose else {})})
+    _log.info("agent_registry_tool.in_use_sent", status=code)
+    if code in _UNCONFIRMED:
+        return _refusal(_IN_USE_UNCONFIRMED, status=code, decision="approved")
+    if code == 409:
+        return _refusal(_MACHINE_ACTIVE, status=409, decision="approved")
+    if code != 200:
+        return {**_fail(code, body, member), "decision": "approved"}
+    # The route says how the machine is now. An old one stays "Not in use".
+    now = body.get("state") if isinstance(body, dict) else None
+    if not use:
+        said = 'The machine is set to "Not in use".'
+    elif now == "not_in_use":
+        said = ("The mark is gone. The machine stays in the group \"Not in use\" until an agent "
+                "works on it, because nobody used it for 14 days.")
+    else:
+        said = "The machine is back in use."
+    return {"ok": True, "in_use": use, "state": _line(now, 20), "answer": said}
 
 
 # ── agent_registry_set_avatar ───────────────────────────────────────────────
@@ -1502,7 +1636,7 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
         projects-reminders, projects-reports, projects-authority, projects-waiting,
         calendar-day, mail-tasks, calendar-day-state, projects-cycles, settings, studio,
         studio-more, studio-approvals, studio-workflows, studio-repair, studio-apps,
-        studio-views, studio-code, studio-look, studio-logo, studio-art, studio-history, studio-people, studio-share, org-admin, people, calendar-connections,
+        studio-views, studio-code, studio-look, studio-logo, studio-art, studio-history, studio-people, studio-writers, studio-share, org-admin, people, calendar-connections,
         notes, chat-threads, chat-files, agent-registry.
 
     Args:
@@ -2894,7 +3028,7 @@ AGENT_REGISTRY_TOOLS = (
     agent_registry_list, agent_registry_skills, agent_registry_config,
     agent_registry_mutations, agent_registry_office, agent_registry_runs,
     agent_registry_machines, agent_registry_set_avatar, agent_registry_set_skills,
-    agent_registry_rename,
+    agent_registry_rename, agent_registry_set_machine_in_use,
     agent_registry_register, agent_registry_pull, agent_registry_remove,
     agent_registry_reject_mutation, agent_registry_remutate,
     agent_registry_delete_mutation, agent_registry_dismiss_mutation,

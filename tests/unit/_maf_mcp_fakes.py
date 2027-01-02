@@ -14,6 +14,7 @@ This module holds no test, so pytest collects nothing from it.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import socket
@@ -22,6 +23,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
+
 
 def row(name: str, *, org: str, transport: str = "http-sse",
         url: str = "https://mcp.example.com/mcp",
@@ -178,7 +180,8 @@ def _filler_tool(i: int, calls: list[str]) -> Any:
 @contextlib.contextmanager
 def local_mcp_server(filler: int = 0, instructions: str | None = None,
                      failing: str | None = None,
-                     answers: dict[str, dict[str, Any]] | None = None) -> Iterator[LocalServer]:
+                     answers: dict[str, dict[str, Any]] | None = None,
+                     slow_s: float = 0) -> Iterator[LocalServer]:
     """A streamable-HTTP MCP server on 127.0.0.1 with three tools.
 
     * ``echo`` says it is read-only, so it runs in every run (H-299).
@@ -196,6 +199,9 @@ def local_mcp_server(filler: int = 0, instructions: str | None = None,
     error with this text (task 3896). The server then answers with
     ``isError``, as a server does when its tool fails. With no *failing*, the
     server has its three tools only, so each other suite keeps its count.
+
+    *slow_s* adds the tool ``slow_write``, which does its work and then holds its
+    answer for that many seconds (task 7411).
 
     *answers* adds one read-only tool for each name, which answers its fixed
     object as JSON text (task 7226), for example a list with ``more: true``.
@@ -238,6 +244,14 @@ def local_mcp_server(filler: int = 0, instructions: str | None = None,
             """Run a report. In this test it always fails."""
             calls.append(f"fail:{period}")
             raise ValueError(failing)
+
+    if slow_s:
+        @server.tool()
+        async def slow_write(text: str) -> str:
+            """Write a note, and answer late."""
+            calls.append(f"slow:{text}")
+            await asyncio.sleep(slow_s)
+            return f"noted:{text}"
 
     def _fixed(name: str, body: dict[str, Any]) -> Any:
         def read(date: str = "", from_date: str = "", to_date: str = "") -> str:

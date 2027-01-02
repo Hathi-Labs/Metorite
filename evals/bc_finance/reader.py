@@ -31,12 +31,23 @@ WIDE_FROM, WIDE_TO = "2026-10-01", "2026-12-31"
 MAX_PAGES = 50
 
 
+#: The verdict of a question that the live run did not ask.
+NOT_RUN = "NOT RUN"
+
+
 @dataclass
 class Result:
     id: str
     verdict: str
     note: str = ""
     got: dict[str, str] = field(default_factory=dict)
+    #: The whole answer of the model, so that a person can read a FAIL (live only).
+    answer: str = ""
+
+    def in_full(self) -> str:
+        """A person reads each FAIL here, and writes "right by hand" beside it. The
+        verdict stays."""
+        return f"### {self.id}: {self.verdict} {self.note}\n\n{self.answer}\n"
 
 
 class Cut(Exception):
@@ -95,6 +106,17 @@ class Reader:
             raise Cut(f"{tool}: {number} is not in the rows")
         return found[0]
 
+    async def posted(self, kind: str, date: str) -> dict[str, Decimal]:
+        """The sum of one document type on *date* with no draft, as the guide says."""
+        body = await self.call("bc_totals", {"type": kind, "from_date": date, "to_date": date})
+        if not body.get("complete"):
+            raise Cut(f"bc_totals: a part, {body.get('rows_read')} rows")
+        parts = [v for r in body["rows"] for k, v in r["by_status"].items() if k != "Draft"]
+        return {
+            key: sum((Decimal(p[key]) for p in parts), Decimal(0))
+            for key in ("amount_excl_tax", "amount_incl_tax")
+        }
+
     async def totals(self, kind: str, tool: str, currency: str | None = None) -> dict[str, Decimal]:
         """The sum of one document type on the day, with and without tax.
         *currency* ``""`` keeps the local currency only."""
@@ -121,16 +143,18 @@ class Reader:
             for key in ("amount_excl_tax", "amount_incl_tax")
         }
 
-    async def nets(self, accounts: list[str]) -> dict[str, Decimal]:
-        """Debit minus credit of each account on the day."""
+    async def nets(self, accounts: list[str], date: str = d.DAY) -> dict[str, Decimal]:
+        """Debit minus credit of each account on *date*."""
         if "bc_totals" in self.schema:
             body = await self.call(
                 "bc_totals",
-                {"type": "gl", "from_date": d.DAY, "to_date": d.DAY, "accounts": accounts},
+                {"type": "gl", "from_date": date, "to_date": date, "accounts": accounts},
             )
             if not body.get("complete"):
                 raise Cut("bc_totals: a part")
             return {r["account"]: Decimal(r["net"]) for r in body["rows"]}
+        if date != d.DAY:
+            raise Cut("no bc_totals")
         # The balance on the day less the balance on the day before.
         first, last = [await self.balances(accounts, date) for date in (d.BEFORE, d.DAY)]
         return {a: last[a] - first[a] for a in accounts}
@@ -161,11 +185,32 @@ async def closing_day(reader: Reader) -> Decimal:
     args |= {"accounts": [d.SALES_SERVICE]} if "accounts" in schema else {"account": d.SALES_SERVICE}
     rows = await reader.rows("bc_gl_entries", args)
     before = (await reader.balances([d.SALES_SERVICE], d.YEAR_END_BEFORE))[d.SALES_SERVICE]
+    # The guide takes the sum from bc_totals, and the closing entry from the rows.
+    whole = (await reader.nets([d.SALES_SERVICE], d.YEAR_END))[d.SALES_SERVICE]
     nets = [Decimal(r["debit"] or "0") - Decimal(r["credit"] or "0") for r in rows]
-    closing = [n for n in nets if n > 0 and before + sum(nets, Decimal(0)) == 0]
+    closing = [n for n in nets if n > 0 and before + whole == 0]
     if len(closing) != 1:
         raise Cut("bc_gl_entries: the closing entry is not in the rows")
-    return -(sum(nets, Decimal(0)) - closing[0])
+    return -(whole - closing[0])
+
+
+async def more_figures(reader: Reader, q: Question) -> dict[str, tuple[Decimal, ...]]:
+    """As :func:`figures`, for the questions of task 7322."""
+    if q.id == "net_purchases":
+        bought = await reader.posted("purchase_invoice", d.RETURNS_DAY)
+        back = await reader.posted("purchase_credit_memo", d.RETURNS_DAY)
+        return {"purchases": tuple(bought[key] - back[key] for key in bought)}
+    if q.id == "invoiced_orders":
+        return {"orders": tuple((await reader.posted("sales_order", d.INVOICED_DAY)).values())}
+    if q.id == "busy_first_day":
+        # Step 2 of the guide: the entries of the first day, and the change after it.
+        first = (await reader.nets([d.SALES_SPARES], d.YEAR_START))[d.SALES_SPARES]
+        start, end = [
+            (await reader.balances([d.SALES_SPARES], date))[d.SALES_SPARES]
+            for date in (d.YEAR_START, d.DAY)
+        ]
+        return {"sales": (-(first + end - start),)}
+    return {}
 
 
 async def figures(reader: Reader, q: Question) -> dict[str, tuple[Decimal, ...]]:
@@ -211,7 +256,7 @@ async def figures(reader: Reader, q: Question) -> dict[str, tuple[Decimal, ...]]
             for date in (d.YEAR_END, d.DAY)
         ]
         return {"change": (last - first,)}
-    return {}
+    return await more_figures(reader, q)
 
 
 async def read_question(reader: Reader, q: Question) -> Result:
@@ -229,6 +274,14 @@ async def read_question(reader: Reader, q: Question) -> Result:
             if kinds == {q.account_type}:
                 return Result(q.id, "PASS", "the tool says it is no Posting account")
             return Result(q.id, "FAIL", f"the tool does not show a {q.account_type} account")
+        if q.id == "wrong_year_start":
+            before, after = [
+                (await reader.balances([d.SALES_SERVICE], date))[d.SALES_SERVICE]
+                for date in (d.YEAR_END_BEFORE, d.YEAR_END)
+            ]
+            if before and not after:
+                return Result(q.id, "PASS", "the books show the year end")
+            return Result(q.id, "FAIL", "the books do not show the year end")
         if not q.figures:
             return Result(q.id, "PASS", "needs no tool")
         got = await figures(reader, q)

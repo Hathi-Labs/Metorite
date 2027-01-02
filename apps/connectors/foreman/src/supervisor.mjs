@@ -13,8 +13,12 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
+import { endNote } from './needsupdate.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
 import { endTree, makeStopper } from './tree.mjs';
+
+// bgsupervisor.mjs loads this file at its start, and it can need it hours later (§22.5 U20).
+await /** @type {any} */ (globalThis)[Symbol.for('foreman.headless')];
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -83,7 +87,7 @@ function emitWrite(text) {
   written += buf.length;
 }
 
-const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, question: null, done: false };
+const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, limitReset: null, question: null, done: false, tooOld: null };
 let midChunk = false;
 let wrongMode = false;
 /** @param {import('./adapters.mjs').Event} ev */
@@ -93,6 +97,8 @@ function onEvent(ev) {
   if (wrongMode) return;
   if (validSessionId(ev.sessionId)) res.sessionId = ev.sessionId;
   if (ev.limit) res.limit = ev.limit;
+  if (ev.tooOld) res.tooOld = ev.tooOld;
+  if (ev.limitReset) res.limitReset = ev.limitReset; // the last line that names one wins
   if (ev.question) { res.question = ev.question; emit(`\n[question] ${ev.question}\n`); }
   if (ev.error) { res.error = ev.error; emit(`\n[error] ${ev.error}\n`); }
   if (ev.text) {
@@ -127,12 +133,16 @@ function onData(chunk) {
 }
 
 let errTail = '';
+let errKept = ''; // what err.log holds
 let errWritten = 0;
 function onErr(chunk) {
   const s = chunk.toString('utf8');
   errTail = (errTail + s).slice(-2000);
-  if (errWritten < 64 * 1024) { try { fs.appendFileSync(errFile, s.slice(0, 64 * 1024 - errWritten), { mode: 0o600 }); } catch { /* disk */ } errWritten += s.length; }
+  if (errWritten < 64 * 1024) { errKept += s.slice(0, 64 * 1024 - errWritten); try { fs.appendFileSync(errFile, s.slice(0, 64 * 1024 - errWritten), { mode: 0o600 }); } catch { /* disk */ } errWritten += s.length; }
 }
+
+/** @param {string} text */
+const tooOldIn = (text) => { try { return adapter.tooOld?.(text) ?? null; } catch { return null; } };
 
 let ended = false;
 function finish(code, spawnError) {
@@ -151,11 +161,13 @@ function finish(code, spawnError) {
     status = 'failed';
     error = error || (errTail.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The agent ended with exit code ${code}.`;
   }
+  // The CLI is too old (§20.8): its own error says so, and never the text of the agent. A usage limit wins.
+  const old = status === 'failed' && !spawnError && !wrongMode && !res.limit ? res.tooOld || tooOldIn(errKept.length >= 64 * 1024 ? `${errKept}\n${errTail}` : errKept) : null;
   // Each part has its own retry. A failed result.json does not stop job.json.
   if (current()) {
-    retry(() => { hook('result'); writeJson(resultFile, { status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, question: res.question }); });
+    retry(() => { hook('result'); writeJson(resultFile, { status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, limitReset: res.limitReset, question: res.question }); });
   }
-  retry(() => { hook('job'); update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId }); });
+  retry(() => { hook('job'); update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId, ...endNote(status, old, readJson(jobFile, null)) }); });
   process.exit(0);
 }
 

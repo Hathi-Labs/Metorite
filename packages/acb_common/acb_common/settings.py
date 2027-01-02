@@ -2126,7 +2126,8 @@ class Settings(FlagRegistry):
     whatsapp_assistant_access_token: str = ""
     # WAC-10a (spec §12): the WhatsApp run profile and its native UI. ON, a
     # bot run drops the web-only tools, gets `whatsapp_ui`, and shows the
-    # typing indicator. OFF, the run is the WAC-3 run. Default OFF. Fence:
+    # typing indicator. OFF, the run is the WAC-3 run, and since WN-10b it
+    # holds no web-only tool either. Default OFF. Fence:
     # tests/unit/test_wac_native_ui.py.
     whatsapp_assistant_native_ui: bool = False
     # WAC-10f (spec §13.8): WhatsApp charts drawn by the web app's chart
@@ -2306,6 +2307,17 @@ class Settings(FlagRegistry):
     # key, so restart `acb-gateway` to apply it. 🔴 It tightens a live cap: a
     # flip on a box is gate `enforcement-flip`.
     agent_write_move_rows: bool = False
+    # WS-55 EA-7a (external_agent_access.md §15, task 7198): the request counts
+    # of `/oauth/token` and `/oauth/revoke` on the edge, by source address. Past
+    # a limit the edge answers 429 with `Retry-After`. It also turns on the turn
+    # of their database part (`agent_edge.oauth_turn`), which answers 503 when it
+    # is busy. An empty or unknown value is no boolean, so the edge does not start.
+    # `AGENT_OAUTH_LIMIT_ENABLED` turns it on. `acb_auth.agent_oauth.
+    # oauth_limit_enabled` is the one reader, and the numbers are constants
+    # beside it. It is not a `*_ORGS` or `*_MODES` key, so restart
+    # `acb-agent-edge` to apply it (`docs/flag_reload.md`). 🔴 A flip on a box
+    # is gate `enforcement-flip`.
+    agent_oauth_limit_enabled: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive
@@ -2377,6 +2389,16 @@ class Settings(FlagRegistry):
     link_download_on: bool = False
     link_download_macos_on: bool = False
     connector_dist_dir: str = ""
+
+    # APP-4b (metorite_forge.md §22.5, U7 to U11): the update files of the
+    # Foreman. `foreman_update_on` is ONE plain on/off flag, default OFF. While
+    # it is off, the four public routes of the agent edge (`/foreman/update*`)
+    # answer 404, and the answer of a sync holds no `latest`.
+    # `foreman_dist_dir` is the one folder of the files, empty by default. Only
+    # the edge reads them, through `acb_auth.foreman_update`. 🔴 A flip on a box
+    # is gate `enforcement-flip`. Fence: tests/unit/test_foreman_update_door.py.
+    foreman_update_on: bool = False
+    foreman_dist_dir: str = ""
 
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
     # The workbench BFF signs the direct-proof header under this key, and the action

@@ -48,7 +48,7 @@ from gateway.routes.projects.core import (
     task_visibility_clause,
     triage_exclusion_clause,
 )
-from gateway.routes.projects.due_day import not_overdue_sql, overdue_sql
+from gateway.routes.projects.due_day import day_of, not_overdue_sql, overdue_sql
 from gateway.routes.projects.filters import build_task_filters
 from sqlalchemy import text
 
@@ -302,12 +302,10 @@ def _add(block: dict[str, Any], category: str, overdue: bool, soon: bool) -> Non
 
 def _day(value: Any, zone: str) -> date | None:
     """The calendar day of a date or an instant, in the member's zone."""
-    from gateway.routes.projects.personal import local_date
-
     if value is None:
         return None
     if isinstance(value, datetime):
-        return local_date(zone, value if value.tzinfo else value.replace(tzinfo=UTC))
+        return day_of(zone, value)
     if isinstance(value, date):
         return value
     return date.fromisoformat(str(value)[:10])

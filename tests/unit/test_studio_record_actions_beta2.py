@@ -182,7 +182,7 @@ async def test_the_plan_card_names_the_added_actions(monkeypatch) -> None:
 
     monkeypatch.setattr(ask_tools, "request_confirmation", fake)
     monkeypatch.setattr(st, "_record_plan", kept)
-    monkeypatch.setattr(st, "_must_ask", clear)
+    monkeypatch.setattr(st, "_chat_must_ask", clear)
     out = await st.studio_plan(_app([_obj()]))
     assert out["decision"] == "approved" and out["ok"]
     context = shown[0][2]
@@ -204,7 +204,7 @@ async def test_a_plan_with_no_added_action_shows_no_such_line(monkeypatch) -> No
 
     monkeypatch.setattr(ask_tools, "request_confirmation", fake)
     monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
-    monkeypatch.setattr(st, "_must_ask", clear)
+    monkeypatch.setattr(st, "_chat_must_ask", clear)
 
     async def none(manifest):
         return True
@@ -270,7 +270,7 @@ async def test_the_plan_card_names_the_objects_that_got_nothing(monkeypatch) -> 
 
     monkeypatch.setattr(ask_tools, "request_confirmation", fake)
     monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
-    monkeypatch.setattr(st, "_must_ask", clear)
+    monkeypatch.setattr(st, "_chat_must_ask", clear)
     monkeypatch.setattr(st, "_withdraw_plan", none)
     out = await st.studio_plan(_app([_obj()]))
     assert out["record_actions_skipped"] == ["visit"]

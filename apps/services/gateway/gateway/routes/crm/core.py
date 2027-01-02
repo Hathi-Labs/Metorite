@@ -2873,11 +2873,18 @@ async def load_row(
     Undo of a change, CRM-M1). ``share=True`` reads it ``FOR SHARE``: the row stays
     until the commit, and other readers go on (a quote of a deal, CRX 10g-1). An id that is not a UUID names no row, so it
     is None and the caller answers 404, not a 500 from the cast (task 2313:
-    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id)."""
+    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id).
+
+    ⚠️ ``lock=True`` holds the settings row of the CRM first (tasks 7491 and 7554), as the
+    start over does. The write that follows asks for that row in :func:`assert_writable`, and
+    without it each can hold what the other wants (40P01). An organization with no settings
+    row has no such lock. Fence: ``test_crm_reset_locks_r8.py``."""
     try:
         UUID(str(record_id))
     except ValueError:
         return None
+    if lock:
+        await is_mirror_mode(db, current_tenant(), lock=True)
     return (await db.execute(
         text(
             f"SELECT * FROM {table} WHERE id = CAST(:id AS uuid)"
@@ -3083,7 +3090,8 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 #: table. The catalog product is a Studio record of the system package
 #: ``crm``. In Mirror mode Zoho owns the products: the sync mirrors its
 #: ``Products`` module into ``crm_module_records``. So a new product is made in
-#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
+#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``. The PATCH of its
+#: tax fields (CRX 10f-3) passes ``creating=True`` too, so it gets the same 409.
 CATALOG_PRODUCT = "studio:crm.product"
 #: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
 #: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
@@ -3186,9 +3194,15 @@ def _conflict(code: str, message: str, **extra: Any) -> HTTPException:
     )
 
 
-async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
-    """409 ``code`` when the organization is in Mirror mode. For whole routes."""
-    if await is_mirror_mode(db, current_tenant()):
+async def refuse_in_mirror_mode(
+    db: Any, code: str, message: str, *, lock: bool = False,
+) -> None:
+    """409 ``code`` when the organization is in Mirror mode. For whole routes.
+
+    ⚠️ ``lock=True`` is for a route that locks a CRM row and then writes another one (task
+    7491). It holds the settings row first, as the start over does. Without it, each can hold
+    what the other wants (40P01). Fence: ``test_crm_reset_locks_r8.py``."""
+    if await is_mirror_mode(db, current_tenant(), lock=lock):
         raise _conflict(code, message)
 
 
@@ -3249,6 +3263,7 @@ async def assert_writable(
     db: Any, organization_id: str | None, entity: Any,
     fields: dict[str, Any] | None = None, *,
     row: Any = None, record_id: str | None = None, creating: bool = False,
+    lock: bool = True,
 ) -> None:
     """Refuse a native write to data that a provider owns (CRM-Z6, Mirror mode).
 
@@ -3261,7 +3276,8 @@ async def assert_writable(
     * a write to a row with ``ext_source`` set: 409 ``mirrored_record``;
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
     * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
-      ``mirror_mode_create``. Only a create of it is guarded;
+      ``mirror_mode_create``. A change of it or of its price passes ``creating=True``
+      too, so it gets the same answer;
     * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
       CRX-1a): 409 ``mirror_mode_module``;
     * a write to a quote (:data:`CRM_QUOTES`, CRX 10g-1): 409 ``mirror_mode_quote``;
@@ -3273,6 +3289,8 @@ async def assert_writable(
 
     It reads the mode ``FOR SHARE`` (CRM-Z10b), so the write that follows
     holds the mode until it commits, and the switch to Native waits for it.
+    ⚠️ ``lock=False`` is for a session that writes nothing. The session that writes
+    calls it again with the lock (``quotes.quote_pdf`` and ``quotes._issue``).
     """
     table = getattr(entity, "table", entity)
     guarded = (
@@ -3282,7 +3300,7 @@ async def assert_writable(
         or table in MIRROR_NATIVE_ONLY
         or table == CRM_QUOTES
     )
-    if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
+    if not guarded or not await is_mirror_mode(db, organization_id, lock=lock):
         return
     if table == CRM_QUOTES:
         raise _conflict(
@@ -4229,14 +4247,19 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
+    # ⚠️ Task 7428: before the tags and the quotes, as the cleanup and the erase of the
+    # bin lock them. In the other order, the two can stop each other (40P01).
+    "crm_deleted_records",
+    # BRAIN-12b (task 7256): the ids of its old merges. ⚠️ After the bin, as the cleanup
+    # locks them. In the other order, a cleanup leaves new pairs behind.
+    "crm_merged_ids",
     # CRX 6e (task 6132): the tags name the records above.
     "crm_record_tags", "crm_tags",
     # CRX 10g-1 (task 7089): a quote belongs to one of the deals above.
     "crm_quote_lines", "crm_quotes",
     # CRX 10b (task 6195): the owner rules name the lead pipelines above.
     "crm_lead_assign_rules",
-    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
-    "crm_deleted_records",
     # CRX 9c (task 6151): a target names the pipelines and the owners of the old
     # setup. A start over starts a new plan too.
     "crm_targets",
@@ -4266,6 +4289,9 @@ RESET_KEEPS: tuple[str, ...] = (
     "crm_form_pictures",
     # CRM-FORMS WF-3c (task 6092): the old versions of those forms.
     "crm_form_versions",
+    # OI-6b-3 (task 7495): the numbers of the quotes. ⚠️ The highest one is the counter, and
+    # a customer holds the old pages. So no number of a quote ever comes twice.
+    "crm_quote_numbers",
 )
 
 

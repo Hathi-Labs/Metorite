@@ -6,7 +6,7 @@
  *
  * Owning spec: `project-docs/specs/organization_identity.md` §4a.
  *
- * It draws the store of `lib/documentDetails.ts`, whose six rules apply here.
+ * It draws the store of `lib/documentDetails.ts`, whose seven rules apply here.
  * The page holds the store (`useDocumentDetails`), so a look at another tab
  * keeps what the admin typed, and why a save did not land. The gateway checks
  * each field, and each message draws beside its own field.
@@ -26,13 +26,20 @@ import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
 import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
+import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
 import type { UndoEntry } from "@/lib/undo";
 import { IDLE_ACTION, useAction, type UseAction } from "@/lib/useAction";
 import {
+  CHARGE_GST,
   FIELDS,
+  HIDE,
+  LAYOUTS,
   LOAD_FAILED,
+  NO_GST,
+  SHOW,
   isDirty,
+  sellersOf,
   type DetailsState,
   type DetailsStore,
   type FieldText,
@@ -66,28 +73,34 @@ export const MOVED_ON = "Nothing was put back, because the form changed after th
 export const NOT_AGAIN = "Nothing was dropped again, because the form changed after that.";
 export const TYPED_ON = "Nothing was discarded, because you changed the form in the meantime.";
 
+/** The offers of the tab that is on the screen now, by toast key. Null while no such tab is. */
+let onScreen: Set<string> | null = null;
+
 /**
  * One offer of Undo for each act that dropped text. The toast and Ctrl+Z run the
  * same entry of the one undo stack. An offer goes away with the tab, because
- * Undo never changes a form that the admin cannot see (`UndoProvider`, SCOPE).
+ * Undo never changes a form that the admin cannot see (`UndoProvider`, SCOPE). So an
+ * act that ends while the tab is away makes no offer. When the admin is back on the
+ * tab, it does (task 7249).
  */
 function useOfferUndo(): (name: string, title: string, label: string, step: Step) => void {
   const { record, undoEntry, setScope } = useUndo();
   const toast = useToast();
-  const offered = useRef(new Set<string>());
   useEffect(() => {
-    const keys = offered.current;
+    const keys = new Set<string>();
+    onScreen = keys;
     setScope("organization:company-details");
     return () => {
+      if (onScreen === keys) onScreen = null;
       setScope("organization");
       for (const key of keys) toast.dismiss(key);
-      keys.clear();
     };
   }, [setScope, toast]);
   return useCallback(
     (name, title, label, step) => {
+      if (onScreen === null) return;
       const key = `company-details:${name}`;
-      offered.current.add(key);
+      onScreen.add(key);
       const run = (go: () => boolean, late: string) => () => {
         if (go()) toast.dismiss(key);
         else toast.show({ key, variant: "error", title: late });
@@ -255,7 +268,7 @@ function GroupCard({
                     {...props}
                     inputSize="lg"
                     type={f.type ?? "text"}
-                    inputMode={f.name === "validity_days" ? "numeric" : undefined}
+                    inputMode={f.name === "validity_days" || f.name === "start" ? "numeric" : undefined}
                     autoComplete="off"
                     spellCheck={f.code ? false : undefined}
                     value={value}
@@ -266,6 +279,137 @@ function GroupCard({
             </Field>
           );
         })}
+      </div>
+    </section>
+  );
+}
+
+/** One choice of on or off: the label and the help on the left, the switch on the right. */
+function SwitchRow({
+  id,
+  text,
+  error,
+  checked,
+  onChange,
+}: {
+  id: string;
+  text: Pick<FieldText, "label" | "help">;
+  error?: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+      <div className="min-w-0">
+        <label htmlFor={id} className="text-xs font-medium text-foreground">
+          {text.label}
+        </label>
+        <p id={`${id}-note`} className={`break-words text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>
+          {error ?? text.help}
+        </p>
+      </div>
+      <Switch
+        id={id}
+        classic="compact"
+        describedBy={`${id}-note`}
+        className={CLEAR_OF_BAR}
+        checked={checked}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
+/** GST on or off, and who sells (OI-6b-4, task 7493). */
+function TaxCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
+  const [mode, seller] = FIELDS.tax;
+  const on = state.draft.tax.mode === CHARGE_GST;
+  const picked = state.draft.tax.seller_gstin;
+  const sellers = sellersOf(state.draft);
+  const options: SelectOption[] = [
+    { value: "", label: sellers.length > 0 ? "Choose a GSTIN" : "Type a GSTIN under Company or Premises first" },
+    ...sellers.map((s) => ({ value: s.gstin, label: `${s.gstin} - ${s.place}` })),
+  ];
+  // The admin changed or removed the address that sells. The gateway refuses it, so show it as it is.
+  if (picked && !sellers.some((s) => s.gstin === picked)) {
+    options.push({ value: picked, label: `${picked} - not in this form now` });
+  }
+  return (
+    <section aria-labelledby="details-tax" className={CARD}>
+      <h2 id="details-tax" className="text-sm font-semibold text-foreground">
+        Tax
+      </h2>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Turn this on when your company is registered for GST and your prices are before tax.
+      </p>
+      <div className="mt-3 flex flex-col">
+        <SwitchRow
+          id="details-tax-mode"
+          text={mode}
+          error={state.errors["tax.mode"]}
+          checked={on}
+          onChange={(next) => {
+            store.setField("tax", "mode", next ? CHARGE_GST : NO_GST);
+            // With one GSTIN there is nothing to choose.
+            if (next && !picked && sellers.length === 1) store.setField("tax", "seller_gstin", sellers[0].gstin);
+          }}
+        />
+        {on ? (
+          <div className="mt-3">
+            <Field id="details-tax-seller_gstin" text={seller} error={state.errors["tax.seller_gstin"]}>
+              {(props) => (
+                <Choice
+                  field={props}
+                  label={seller.label}
+                  value={picked}
+                  options={options}
+                  onChange={(next) => store.setField("tax", "seller_gstin", next)}
+                />
+              )}
+            </Field>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** The look of a quote: one of three layouts (OI-6b-2, task 7494), and the columns (OI-6b-1, task 7492). */
+function FormatCard({ state, store }: { state: DetailsState; store: DetailsStore }) {
+  const [layout, ...columns] = FIELDS.format;
+  return (
+    <section aria-labelledby="details-format" className={CARD}>
+      <h2 id="details-format" className="text-sm font-semibold text-foreground">
+        Look of a quote
+      </h2>
+      <div className="mt-3">
+        <Field id="details-format-layout" text={layout} error={state.errors["format.layout"]}>
+          {(props) => (
+            <Choice
+              field={props}
+              label={layout.label}
+              value={state.draft.format.layout}
+              options={LAYOUTS}
+              onChange={(next) => store.setField("format", "layout", next)}
+            />
+          )}
+        </Field>
+      </div>
+      <p className="mt-4 text-xs text-muted-foreground">
+        Turn off a column that you do not use. The product, the quantity, the price and the amount always print.
+        A new download of an old quote also follows this choice.
+      </p>
+      <div className="mt-3 flex flex-col divide-y divide-border">
+        {columns.map((f) => (
+          <SwitchRow
+            key={f.name}
+            id={`details-format-${f.name}`}
+            text={f}
+            error={state.errors[`format.${f.name}`]}
+            checked={state.draft.format[f.name] !== HIDE}
+            onChange={(on) => store.setField("format", f.name, on ? SHOW : HIDE)}
+          />
+        ))}
       </div>
     </section>
   );
@@ -497,6 +641,15 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
         title="Usual terms"
         help="Each new quote starts with these. You will be able to change them on one quote."
         group="defaults"
+        state={state}
+        store={store}
+      />
+      <TaxCard state={state} store={store} />
+      <FormatCard state={state} store={store} />
+      <GroupCard
+        title="Number of a quote"
+        help="A quote gets its number at the first download. All quotes of one deal share the number, and each has its version. A quote that has a number keeps it."
+        group="numbers"
         state={state}
         store={store}
       />

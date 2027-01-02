@@ -48,7 +48,9 @@ from gateway.routes.email.automation.drafting import (
     DRAFT_FILES_CHANGED_DETAIL,
     DRAFT_HIDDEN_TEXT_DETAIL,
     DRAFT_RECIPIENTS_CHANGED_DETAIL,
+    DRAFT_SENDING_DETAIL,
     DRAFT_TEXT_CHANGED_DETAIL,
+    DRAFT_UNSURE_DETAIL,
     DraftExpect,
     DraftSendRequest,
     _assert_account_owner,
@@ -355,6 +357,14 @@ def _why(exc: BaseException) -> str:
             # HRD-10d-2: only a schedule with ``files_digest`` gives it.
             return ("The files of the draft changed after it was scheduled, so "
                     "it was not sent.")
+        if exc.status_code == 409 and exc.detail == DRAFT_SENDING_DETAIL:
+            # Task 599 slice 5: another send of the draft ran at that time.
+            return ("Another send of this draft was running, so the schedule did "
+                    "not send it again. Check Sent.")
+        if exc.status_code == 409 and exc.detail == DRAFT_UNSURE_DETAIL:
+            return ("An earlier send of this draft ended with no clear answer, so "
+                    "the schedule did not send it again. Check Sent, and send it "
+                    "by hand if it is not there.")
         if exc.status_code == 409 and exc.detail == RECONNECT_DETAIL:
             return f"It was not sent. {RECONNECT_DETAIL}"
         if exc.status_code == 409:

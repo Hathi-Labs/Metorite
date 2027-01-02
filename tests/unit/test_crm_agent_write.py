@@ -71,6 +71,9 @@ from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_price_fakes import LATER_ID as _LATER_PRICE
 from tests.unit._crm_price_fakes import NOT_MINE as NOT_PRICE
 from tests.unit._crm_price_fakes import price_answer
+from tests.unit._crm_quote_fakes import DEAL_ID as _QUOTE_DEAL
+from tests.unit._crm_quote_fakes import NOT_MINE as NOT_QUOTE
+from tests.unit._crm_quote_fakes import quote_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -225,6 +228,10 @@ def _setup(call: dict) -> Any:
     module = module_answer(call)
     if module is not NOT_MODULE:
         return module
+    # CRX 10g-4 (task 7297): the quotes of a deal.
+    quote = quote_answer(call)
+    if quote is not NOT_QUOTE:
+        return quote
     # CRX 10f-1 (task 6199): the products and their prices.
     price = price_answer(call)
     if price is not NOT_PRICE:
@@ -788,7 +795,10 @@ def test_the_confirmation_is_asked_for_before_the_write_is_issued(tool: str) -> 
     confirmations = _call_lines(fn, {"request_confirmation"})
     # CRM-M10 S10b (task 5352): crm_delete_form sends its DELETE through
     # ``_request`` itself, because the route answers 204 with no body.
-    mutations = _call_lines(fn, {"_post", "_patch", "_delete", "_put", "_request"})
+    # CRX 10g-4 (task 7297): crm_make_quote sends its write through ``_send_quote``, which
+    # sends it once more after a lost answer. Its ``dry_run`` goes through ``_quote_look``.
+    mutations = _call_lines(
+        fn, {"_post", "_patch", "_delete", "_put", "_request", "_send_quote"})
     assert confirmations, f"{tool} never asks for confirmation"
     assert mutations, f"{tool} issues no write at all — is it still a write tool?"
     assert min(confirmations) < min(mutations), (
@@ -2007,3 +2017,14 @@ _CALLS["crm_add_price"] = lambda: _M.crm_add_price("PRN-1", "1400", valid_from="
 _CALLS["crm_change_price"] = lambda: _M.crm_change_price("PRN-1", _LATER_PRICE, amount="1350")
 _CARD_MUST_NAME["crm_add_price"] = "«PRN-1» · «3D printer»"
 _CARD_MUST_NAME["crm_change_price"] = "«1300.00» → «1350»"
+
+# CRX 10g-4 (task 7297): a draft quote. Its card holds the numbers of the dry run.
+_WRITE_TOOLS += ["crm_make_quote"]
+_CALLS["crm_make_quote"] = lambda: _M.crm_make_quote(
+    _QUOTE_DEAL, [{"product": "PRN-1", "quantity": "3"}])
+_CARD_MUST_NAME["crm_make_quote"] = "price INR 1,250.50 · total INR 3,751.50"
+
+# CRX 10g-7 (task 7538): the GST rate of a product, with the old and the new value.
+_WRITE_TOOLS += ["crm_set_product_tax"]
+_CALLS["crm_set_product_tax"] = lambda: _M.crm_set_product_tax("PRN-1", "5")
+_CARD_MUST_NAME["crm_set_product_tax"] = "«18»% → «5»%"

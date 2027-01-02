@@ -138,6 +138,9 @@
     "crm_list_products",
     "crm_list_prices",
     "crm_add_price",
-    "crm_change_price"
+    "crm_change_price",
+    "crm_deal_quotes",
+    "crm_make_quote",
+    "crm_set_product_tax"
   ]
 }

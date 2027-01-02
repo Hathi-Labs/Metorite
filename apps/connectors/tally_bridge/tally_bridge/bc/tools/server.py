@@ -94,6 +94,9 @@ VENDOR_LEDGER = "VendorLedgerEntries"
 #: of BC-OP-5 proves one, and this constant then follows it.
 BALANCE_DATE_OPERATOR = "le"
 
+#: The most characters of a customer, vendor or item number in BC. BC can
+#: refuse a longer text in a filter on that field.
+NUMBER_LENGTH = 20
 #: The most G/L accounts of one call.
 MAX_ACCOUNTS = 20
 #: The refusal of an input with no text in it.
@@ -397,11 +400,31 @@ def _limit(limit: int) -> int:
     return limit
 
 
-def _search(query: str | None) -> str | None:
+def _searches(query: str | None) -> list[str | None]:
+    """One filter for each read of a list tool. A query looks at two fields,
+    and BC refuses an ``or`` over two fields, so it is two reads. The number
+    comes first, because a member who writes a number means that one row. A
+    text longer than a number can only be a name, so it is one read."""
     wanted = _named(query or None)
     if wanted is None:
-        return None
-    return q.any_of([q.contains("displayName", wanted), q.startswith("number", wanted)])
+        return [None]
+    by_name = q.contains("displayName", wanted)
+    return [by_name] if len(wanted) > NUMBER_LENGTH else [q.startswith("number", wanted), by_name]
+
+
+def _joined(pages: list[Page], cap: int) -> Page:
+    """The rows of all *pages*, each number one time, and *cap* rows at most.
+    ``more`` is true when one read was cut, or the sum is."""
+    if len(pages) == 1:
+        return pages[0]
+    rows: list[dict[str, Any]] = []
+    held: set[Any] = set()
+    for row in (r for page in pages for r in page.rows):
+        number = text(row.get("number"))
+        if number is None or number not in held:
+            held.add(number)
+            rows.append(row)
+    return Page(rows[:cap], more=len(rows) > cap or any(page.more for page in pages))
 
 
 def build_bc_server(client: BcClient, settings: Any) -> FastMCP:
@@ -468,10 +491,16 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
             cap = _limit(limit)
-            search = _search(query)
+            searches = _searches(query)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
-            page = await client.api_rows(cid, entity, filter=search, select=select, cap=cap)
+            page = _joined(
+                [
+                    await client.api_rows(cid, entity, filter=f, select=select, cap=cap)
+                    for f in searches
+                ],
+                cap,
+            )
             return _body(
                 name, page, [shape(r) for r in page.rows], page_cut="limit",
                 hint="Ask for a higher limit, or a narrower query.",

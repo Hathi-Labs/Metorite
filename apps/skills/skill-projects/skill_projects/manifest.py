@@ -725,6 +725,16 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "limit": "project_history.limit",
         "before": "project_history.before",
     },
+    # WS-39 LOG-6: the filters of the lookup, and the page of one item.
+    ("GET", "/projects/deleted"): {
+        "kind": "find_deleted_work.kind", "q": "find_deleted_work.query",
+        "by": "find_deleted_work.by", "since": "find_deleted_work.since",
+        "until": "find_deleted_work.until", "limit": "find_deleted_work.limit",
+        "before": "find_deleted_work.before",
+    },
+    ("GET", "/projects/deleted/{kind}/{item_id}"): {
+        "limit": "find_deleted_work.limit", "before": "find_deleted_work.before",
+    },
     ("POST", "/projects/nodes/{project_id}/updates"): {
         "health": "post_project_update.health",
         "body": "post_project_update.body",
@@ -908,6 +918,15 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     },
     # ── plans and reports ────────────────────────────────────────────────
     ("POST", "/projects/plan/preview"): {"rows": "propose_plan.tasks"},
+    # WS-39 EM-5: the wide propose_plan, for an org on PROJECTS_PLAN_VIEW_ORGS.
+    ("POST", "/projects/plan/apply"): {
+        "project_id": "propose_plan.into_project_id",
+        "milestones": "propose_plan.milestones",
+        "tasks": "propose_plan.tasks",
+        # The key of one press, and the people that the second card names.
+        "idempotency_key": "propose_plan",
+        "confirm_access": "propose_plan",
+    },
     ("POST", "/projects/reports"): {"payload": "report_save.name"},
     ("PATCH", "/projects/reports/{report_id}"): {"payload": "report_save.report_id"},
     ("POST", "/projects/reports/preview"): {"payload": "render_report.template"},
@@ -1088,7 +1107,19 @@ _REVIEW_READ_REASON = (
     "review-round tool, and software_factory.md gives the MCP tool to SF-14."
 )
 
+#: WS-39 EM-7. The field only changes what ``top_level`` drops.
+_MILESTONE_CHILDREN_REASON = (
+    "It goes with top_level, the board's Subtasks: hidden toggle, and keeps the tasks "
+    "of a milestone. The chat sends no top_level, so its read drops no such task."
+)
+
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-39 EM-5. The read gives every milestone on the first page. Only the
+    # tasks in no milestone have more pages.
+    ("GET", "/projects/nodes/{project_id}/plan"): {
+        "cursor": "get_plan reads the first page, says how many tasks it leaves out, and "
+                  "names find_tasks, which lists them.",
+    },
     # WS-64 MW-2 (one_projects_app.md §9d.3 item 2): the list on the screen.
     ("POST", "/projects/my/tasks"): {
         "disposition": "The add row of My tasks sends the list on the screen. The chat has no "
@@ -1216,9 +1247,14 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "tags_all": "Every tag rather than any tag. task_dataset takes tags_all.",
         "view_id": "The hand-arranged order of a saved view, which only the board reads.",
         "top_level": "The board's subtask toggle. Each row the chat reads names its parent.",
+        "milestone_children": _MILESTONE_CHILDREN_REASON,
         "unheld": (
             "WS-55 EA-14a: an outside agent skips a task that another agent holds. "
             "The chat does not claim tasks, and no screen sends it."
+        ),
+        "on_lists": (
+            "Task 7243: the MCP my_work leaves out the work of a finished project. "
+            "The chat reads assigned-to-me, which always has the rule."
         ),
         "include_descendants": (
             "MCP-G5: an outside agent reads a whole subtree in one call. The chat "
@@ -1256,6 +1292,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "tags_all": "Every tag rather than any tag. task_dataset takes tags_all.",
         "include_triage": "The Triage lane is intake, and the chat reads it through intake_queue.",
         "top_level": "The board's subtask toggle. A subtask row in the file names its number.",
+        "milestone_children": _MILESTONE_CHILDREN_REASON,
     },
     ("POST", "/projects/tasks/{task_id}/claim"): {
         "If-Match": (
@@ -1517,6 +1554,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "include_triage": _TRIAGE_READ_REASON,
         "watching": _READ_FILTER_REASON,
         "top_level": _READ_FILTER_REASON,
+        "milestone_children": _MILESTONE_CHILDREN_REASON,
         "scope": _MINE_SCOPE_REASON,
         "with_overlay": _MINE_OVERLAY_REASON,
     },
@@ -1655,7 +1693,14 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.githubRepo": "set_project_github_repo",
     "projectsApi.linkGithubRepo": "set_project_github_repo",
     "projectsApi.unlinkGithubRepo": "set_project_github_repo",
+    # WS-39 EM-5: the Plan tab, the New milestone dialog and "Put in a
+    # milestone". The tools reach the two routes for an org on
+    # PROJECTS_PLAN_VIEW_ORGS, as the screens do.
+    "projectsApi.projectPlan": "get_plan",
+    "projectsApi.applyPlan": "propose_plan",
     "projectsApi.history": "project_history",
+    "projectsApi.deleted": "find_deleted_work",
+    "projectsApi.deletedItem": "find_deleted_work",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
@@ -1718,6 +1763,10 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.timeline": "task_detail",
     "projectsApi.relations": "task_detail",
     "projectsApi.taskSubtree": "delete_task",
+    # SP-8b (task 2291): the outcome and the checks on the page of a
+    # milestone. One chat tool reads the contract and saves it.
+    "projectsApi.milestoneContract": "set_epic_contract",
+    "projectsApi.saveMilestoneContract": "set_epic_contract",
     "projectsApi.createTask": "create_task",
     # WS-64 MW-2: the add row of My tasks.
     "projectsApi.addMyTask": "create_personal_task",
@@ -1727,6 +1776,13 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.deleteTask": "delete_task",
     "projectsApi.previewMove": "move_task",
     "projectsApi.moveTasks": "move_task",
+    # WS-39 EM-7: the drag to "No milestone" and the Undo of a milestone drag.
+    # PLANNED for the chat: EM-8 (Metorite task 7181). move_task reaches this
+    # route and puts a task under a parent. It can NOT clear a parent today, and
+    # EM-7 gives no chat tool a new act. The row names move_task because the
+    # fence has no other shape: UI_PLANNED and UI_EXEMPT take class X routes
+    # only.
+    "projectsApi.moveUnder": "move_task",
     "projectsApi.mergeTasks": "merge_tasks",
     "projectsApi.bulkEdit": "bulk_update",
     "projectsApi.setAssignees": "assign",
@@ -1859,6 +1915,10 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-39 EM-3 and EM-4: the undo of a saved plan. The member presses Undo on
+    # the toast or on the receipt. The read and the save have a tool
+    # (``UI_ACTIONS``), so this route is the one class X route of the plan door.
+    "projectsApi.undoPlan": _x_reason("POST", "/projects/plan/undo"),
     # WS-64 PF-3: the capture line asks which project a line belongs to.
     "projectsApi.guessProject": _x_reason("POST", "/projects/my/guess"),
     # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.

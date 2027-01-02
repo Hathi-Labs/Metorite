@@ -67,7 +67,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.brand import branded
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
-from gateway.reach import consent
+from gateway.reach import consent, replies
 from gateway.reach import requests as reach_requests
 from gateway.routes.whatsapp_channel import bot_run, files, flags, voice
 from gateway.routes.whatsapp_channel.link import CODE_ALPHABET, CODE_LENGTH, code_hash
@@ -80,6 +80,14 @@ _log = get_logger(__name__)
 REPLY_UNKNOWN = (
     branded("Hi, this is Metorite. To chat with your workspace, open My Profile in "
     "Metorite and select Chat on WhatsApp.")
+)
+NO_CURRENT = "no_current_link"
+#: The kinds that a phone gets once in :data:`UNREAD_QUIET_S`, also for an album.
+_ONE_NOTICE = ("unread", NO_CURRENT)
+#: It names no org, because the phone may belong to several.
+REPLY_NO_CURRENT = (
+    branded("Hi, this is Metorite. This phone has no active workspace now. To chat here, open "
+    "My Profile in Metorite and link this phone again.")
 )
 REPLY_FAILED = (
     branded("That link code did not work. Open My Profile in Metorite and get a new link.")
@@ -420,6 +428,14 @@ UPDATE whatsapp_member_links
    AND status = 'active'
 """
 
+#: The member links this phone with the bot, and it has a link of the company
+#: number in this org (WN-10). The lookups of the bot do not show that one.
+_COMPANY_LINKS_SQL = """
+SELECT member_email FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid)
+   AND wa_id = :wa AND status = 'active' AND device_jid IS NOT NULL
+"""
+
 #: The row as it stands now, after the locked re-check found it not pending.
 _ROW_STATE_SQL = """
 SELECT status, wa_id FROM whatsapp_member_links WHERE id = CAST(:id AS uuid)
@@ -456,6 +472,11 @@ async def _activate(db: Any, row: Any, wa_id: str) -> str:
         # The function returns an active row only for this same phone.
         return "again"
 
+    # Before the lock of the code, as in a removal (``people.before_unlink``).
+    from gateway.team_channels import people
+
+    await people.take_turn(db)
+
     held = (await db.execute(
         text(_LOCK_PENDING_SQL), {"id": row["id"]},
     )).mappings().all()
@@ -480,11 +501,19 @@ async def _activate(db: Any, row: Any, wa_id: str) -> str:
     if any(str(lk["member_email"]).strip().lower() != member for lk in links):
         return "other_person"
 
+    company = (await db.execute(
+        text(_COMPANY_LINKS_SQL), {"org": org, "wa": wa_id},
+    )).mappings().all()
+    if any(str(lk["member_email"]).strip().lower() != member for lk in company):
+        return "other_person"
+
     same_org = [lk for lk in links if lk["organization_id"] == org]
     current_elsewhere = any(
         lk["is_current"] for lk in links if lk["organization_id"] != org
     )
-    if same_org:
+    if same_org or company:
+        # The older link goes, with the WhatsApp id that it kept (task 7530).
+        await people.before_unlink(db, member)
         await db.execute(text(_REVOKE_SAME_ORG_SQL), {"org": org, "wa": wa_id})
     is_current = not current_elsewhere if same_org else not any(
         lk["is_current"] for lk in links
@@ -610,7 +639,9 @@ async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> 
             raise failed
         reply = None if yes else Reply(wa_id, REPLY_STOP, "stop", wamid)
     else:
-        if current is None or not flags.org_allowed(str(current["organization_id"])):
+        if current is None:  # the answer of a STOP names START, so say what works
+            return Reply(wa_id, REPLY_NO_CURRENT, NO_CURRENT)
+        if not flags.org_allowed(str(current["organization_id"])):
             _log.info("whatsapp_channel.start_closed", phone_hint=wa_id[-4:])
             return None
         org, email = str(current["organization_id"]), str(current["member_email"])
@@ -638,6 +669,51 @@ async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> 
     return reply
 
 
+# ── LATER and FEWER (WN-4 part B) ───────────────────────────────────────────
+
+#: No word of code, so the assistant gets the message.
+NOT_HANDLED = Reply("", "", "not_handled")
+
+
+async def _handle_nudge_reply(links: list[Any], wa_id: str, msg: Any,
+                              mtype: str) -> Reply | None:
+    """Do what a LATER or a FEWER says about the nudge that it quotes, or answer
+    :data:`NOT_HANDLED`. The company is the one that sent the nudge, also when it is
+    not the current link of the phone. None is a message that got its answer."""
+    word = replies.word_of(msg.body_text) if mtype == "text" else None
+    quoted = str(msg.quoted_wa_message_id or "").strip()
+    wamid = str(msg.wa_message_id or "").strip()
+    if word is None or not quoted or not wamid or is_forwarded(msg.raw):
+        return NOT_HANDLED
+    for link in sorted(links, key=lambda lk: not lk["is_current"]):
+        org = str(link["organization_id"])
+        email = str(link["member_email"]).strip().lower()
+        if not flags.org_allowed(org) or not await _active_in(org, email):
+            continue
+        token = bind_tenant(org)
+        try:
+            if await bot_run.is_known(org, wamid):
+                # Meta sent the batch again. The answer goes only when the first
+                # try did not send it (``_consent_due``), as for a STOP.
+                return handled_reply(wa_id, wamid)
+            said = await replies.act(org, email, wa_id, word, quoted)
+            if said is None:
+                continue
+            # After the act, so a fault makes Meta send the message again. The row
+            # also opens Meta's 24-hour window, which the one more message needs.
+            new = await bot_run._insert(
+                org=org, email=email, wa_id=wa_id, wamid=wamid, direction="in",
+                state="replied", session_id=None, context_wamid=quoted)
+        finally:
+            release_tenant(token)
+        if new is None:
+            return handled_reply(wa_id, wamid)
+        reply = Reply(wa_id, said, word, wamid)
+        remember_reply(wa_id, wamid, reply)
+        return reply
+    return NOT_HANDLED
+
+
 # ── One message, and the whole group ────────────────────────────────────────
 
 
@@ -653,6 +729,21 @@ def is_forwarded(raw: Any) -> bool:
     if not isinstance(context, dict):
         return False
     return context.get("forwarded") is True or context.get("frequently_forwarded") is True
+
+
+async def _before_the_turn(links: list[Any], wa_id: str, msg: Any,
+                           mtype: str) -> Reply | None:
+    """What a linked phone gets with no turn and no model: the consent words, the
+    words about a nudge, and the answer to a phone with no current link."""
+    word = _consent_word(mtype, msg)
+    if word is not None:
+        return await _handle_consent(word, links, wa_id, msg)
+    reply = await _handle_nudge_reply(links, wa_id, msg, mtype)
+    if reply is NOT_HANDLED and bot_run.current_link(links) is None:
+        # The member removed the current link, and a link of another org stays
+        # (WN-2). Silence would look like a fault, so the reply says what to do.
+        return Reply(wa_id, REPLY_NO_CURRENT, NO_CURRENT)
+    return reply
 
 
 async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
@@ -686,9 +777,9 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     links = await _active_links_for_phone(wa_id)
     if not links:
         return Reply(wa_id, REPLY_UNKNOWN, "unknown")
-    word = _consent_word(mtype, msg)
-    if word is not None:
-        return await _handle_consent(word, links, wa_id, msg)
+    reply = await _before_the_turn(links, wa_id, msg, mtype)
+    if reply is not NOT_HANDLED:
+        return reply
     # A linked phone (WAC-3). A text is recorded and runs after the 200, and
     # so is a tap on a button or a list row (WAC-10a), as its title. A photo or
     # a document is recorded too, in an org with files (FILES-5a). Each other
@@ -872,7 +963,7 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
                      error_class=type(exc).__name__)
         return
     for reply in replies:
-        if reply.kind == "unread" and not _unread_due(reply.to):
+        if reply.kind in _ONE_NOTICE and not _unread_due(reply.to):
             continue
         if reply.wamid and not _consent_due(reply.wamid):
             continue
@@ -881,7 +972,7 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
             _log.info("whatsapp_channel.bot.reply_sent", kind=reply.kind,
                       phone_hint=reply.to[-4:])
         except Exception as exc:
-            if reply.kind == "unread":
+            if reply.kind in _ONE_NOTICE:
                 _UNREAD_SENT.pop(reply.to, None)
             if reply.wamid:
                 _CONSENT_SENT.pop(reply.wamid, None)

@@ -96,6 +96,11 @@ describe("the facts", () => {
     expect(words(null)).toEqual(["Credits below zero"]);
     expect(words(USE({ balance: "-20" }))).toEqual(["Below zero, still served"]);
   });
+  it("says who asked for credits, how many and when", () => {
+    const credit_request = { credits: 5000, at: "2026-12-29T06:40:00Z", by: "a@x.example" };
+    const [n] = needs(ORG({ credit_request }), NOW).map((x) => x.text);
+    expect(n).toMatch(/^Asked for 5,000 credits: a@x\.example, /);
+  });
   it("does not say No credits beside Blocked at zero", () => {
     const org = ORG({ credit_balance: "0", credit_notice: "out" });
     expect(needs(org, NOW, null).map((n) => n.text)).toEqual(["No credits"]);

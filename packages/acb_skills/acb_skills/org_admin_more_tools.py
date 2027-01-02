@@ -1622,12 +1622,14 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "grants": "each grant to an app, to an app tool and to a mailbox, and each private app "
               "install",
     "chats": "the private chats, the places in shared rooms, the read of each team chat, the "
-             "chat topics, the cards and the questions that wait",
+             "chat topics, the cards and the questions that wait, the phone that is linked to "
+             "WhatsApp, the WhatsApp messages with the assistant, and the WhatsApp and push "
+             "alerts that it sent",
     "crm": "the private CRM rules, changes and views",
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
-           "machine health reports, cloud places, Knowledge favourites, calendar entries, connection "
+           "machine health reports, machine marks and outages, cloud places, Knowledge favourites, calendar entries, connection "
            "asks, the record of module use and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
@@ -1636,7 +1638,7 @@ _PURGE_KEEPS: frozenset[str] = frozenset({
     "meetings", "knowledge_proposals", "agent_run_strands", "agent_run_starts", "agent_run_seen",
     "cycle_capacity",
     "shared_app_installs", "shared_private_app_installs", "studio_shared_views",
-    "studio_shared_skills", "crm_member_targets",
+    "studio_shared_skills", "crm_member_targets", "project_changes",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
 _PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, the calendar "
@@ -1654,7 +1656,8 @@ _PURGE_SCRUB_WORDS = ("Cleared: the summaries of the member's chats that stay, s
 #: then revokes the Drive grants. A shorter wait says "may have worked" for
 #: a purge that works.
 PURGE_TIMEOUT_S = 120.0
-_PURGE_KEPT_WORDS = ("Kept: the audit trail, the agent runs, the shared rooms, and the apps, "
+_PURGE_KEPT_WORDS = ("Kept: the audit trail, the agent runs, the shared rooms, the log of changes "
+                     "to shared projects (private ones are not counted), and the apps, "
                      "workflows, meetings, suggested Knowledge page changes and shared Studio items that "
                      "the member made.")
 
@@ -1666,6 +1669,8 @@ _ALREADY_REMOVED = "{email} is removed already. Nothing changed."
 #: ``remove_member_rows`` cancels each queued scheduled send of the member.
 _REMOVE_SENDS_WORDS = ("Queued sends: each mail send that waits in the member's name is "
                        "cancelled.")
+#: The same body unlinks the phone (``members.unlink_whatsapp``, task 7415).
+_REMOVE_PHONE_WORDS = "WhatsApp: a linked phone is unlinked. The member links it again after a return."
 _PURGE_UNTYPED = ("A purge deletes {email} for good, so the chat needs that exact address in "
                   "your own words of this message. Type the address, and ask again. If the "
                   "address holds an accent mark the chat cannot check, purge it on the Members "
@@ -1802,7 +1807,8 @@ async def remove_member(email: str) -> dict[str, Any]:
              ("roles", f"Roles now: {oa._roles_text(row.get('roles'))}. After: none."),
              ("tasks", f"Personal tasks: {n['tasks']} in {n['projects']} projects. "
                        f"{n['handed_over']} handed over, {n['sealed']} sealed, not deleted."),
-             ("sends", _REMOVE_SENDS_WORDS)])
+             ("sends", _REMOVE_SENDS_WORDS),
+             ("phone", _REMOVE_PHONE_WORDS)])
         if decision != "approved":
             return oa._not_done(decision)
         changed = await _member_still(target, row, decision)

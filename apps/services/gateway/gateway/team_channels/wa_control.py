@@ -47,7 +47,7 @@ TIMEOUT_S = 5.0
 GROUPS_TIMEOUT_S = 15.0
 
 PATHS: tuple[str, ...] = ("/v2/pair", "/v2/status", "/v2/groups", "/v2/cancel", "/v2/logout",
-                          "/v2/people", "/v2/answer")
+                          "/v2/people", "/v2/answer", "/v2/direct", "/v2/direct-mode")
 
 #: The schema of each answer that the client takes, by path and status
 #: (rule 12). Each other pair is a bad answer.
@@ -63,11 +63,15 @@ _ANSWERS: dict[tuple[str, int], str] = {
     ("/v2/people", 200): "people", ("/v2/people", 409): "error",
     # A 409 posted nothing. A 502 may have posted (FO-71b part 3).
     ("/v2/answer", 200): "answer", ("/v2/answer", 409): "error", ("/v2/answer", 502): "error",
+    # WN-10. The same rule: a 409 sent nothing, and a 502 may have sent.
+    ("/v2/direct", 200): "direct_sent", ("/v2/direct", 409): "error",
+    ("/v2/direct", 502): "error",
+    ("/v2/direct-mode", 200): "direct_mode", ("/v2/direct-mode", 409): "error",
 }
 
 
 #: The paths whose service waits for WhatsApp.
-_SLOW = ("/v2/groups", "/v2/people", "/v2/answer")
+_SLOW = ("/v2/groups", "/v2/people", "/v2/answer", "/v2/direct")
 
 
 class ControlError(RuntimeError):
@@ -75,11 +79,13 @@ class ControlError(RuntimeError):
     ``closed`` (no secret), ``not_loopback``, ``unbound`` (no org),
     ``unavailable`` (no answer in time), ``refused`` (a 401),
     ``try_again`` (a signed 503 of ``/v2/pair``: the store of the service did
-    not open) and ``bad_answer``. It holds no value of a body."""
+    not open) and ``bad_answer``. It holds no value of a body. ``unreached`` is True
+    when no connection opened, so the service never got the call."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, unreached: bool = False) -> None:
         super().__init__(code)
         self.code = code
+        self.unreached = unreached
 
 
 @dataclass(frozen=True)
@@ -118,7 +124,7 @@ def _org() -> str:
     return org
 
 
-async def call(path: str, body: dict[str, str] | None = None) -> ControlAnswer:
+async def call(path: str, body: dict[str, Any] | None = None) -> ControlAnswer:
     """POST *path* to the service for the bound org, and give its answer.
     Raises :class:`ControlError`."""
     if path not in PATHS:
@@ -147,7 +153,8 @@ async def call(path: str, body: dict[str, str] | None = None) -> ControlAnswer:
     except httpx.HTTPError as exc:
         _log.warning("team_chats.wa_control", path=path, code="unavailable",
                      error=type(exc).__name__)
-        raise ControlError("unavailable") from None
+        raise ControlError("unavailable", unreached=isinstance(
+            exc, (httpx.ConnectError, httpx.ConnectTimeout))) from None
     return _answer(k, path, signature, got)
 
 

@@ -312,7 +312,10 @@ class UsesRef:
     and ``tool`` holds the tool name.
     ``object`` and ``op`` are set for an ``object:`` value. ``app`` and
     ``op`` are set for a door op (STU-B2b-2b): ``op`` then holds the door op
-    name of that app. An integration and a workflow set none of them.
+    name of that app. A workflow sets none of them.
+    ``api`` (CONN-3, task 7440) is the name of an "Add API" connection, and ``op``
+    is its operation. Only ``integration:<name>.<op>`` sets them. The grammar
+    cannot tell a tool of a workflow with the same shape. The door can.
     ``app_export`` (BRAIN-9a) is a read of another Studio app: ``package``
     holds its UUID in lower case, and ``object`` and ``op`` name the export.
     That ``object`` is never an object of the app that declares the action.
@@ -326,6 +329,17 @@ class UsesRef:
     server: str | None = None
     tool: str | None = None
     package: str | None = None
+    api: str | None = None
+
+    @property
+    def connection(self) -> str | None:
+        """The connection of the company that the value reads (CONN-3), as the manifest names
+        it: ``mcp:<server>`` or ``api:<name>``. None for each other value."""
+        if self.source == "mcp" and self.server:
+            return f"mcp:{self.server}"
+        if self.source == "integration" and self.api:
+            return f"api:{self.api}"
+        return None
 
 
 def parse_uses(uses: object) -> UsesRef | None:
@@ -338,7 +352,10 @@ def parse_uses(uses: object) -> UsesRef | None:
     if m.group("obj"):
         return UsesRef(source="object", object=m.group("obj"), op=m.group("op"))
     if m.group("integ"):
-        return UsesRef(source="integration")
+        api, _, api_op = m.group("integ").partition(".")
+        # CONN-3: a value with one part names no operation, so it is no read of an API.
+        return (UsesRef(source="integration", api=api, op=api_op) if api_op
+                else UsesRef(source="integration"))
     if m.group("wf"):
         return UsesRef(source="workflow")
     if m.group("logic"):
@@ -381,16 +398,22 @@ class OutsideReads:
     """What the actions of a manifest read outside their own app (BRAIN-8a, BRAIN-9a).
 
     ``core`` is true for a CRM record or a project task. ``exports`` holds the package id
-    and the object of each read of another Studio app."""
+    and the object of each read of another Studio app. ``connections`` is true for an
+    action of a connected server (CONN-1), or of an "Add API" connection that the manifest
+    names (CONN-3). A tool of a workflow has the same shape, and it is no read.
+    ``package_host.viewer.reads_outside`` drops it while the flag of the read leaves the org
+    out."""
 
     core: bool = False
     exports: frozenset[tuple[str, str]] = frozenset()
+    connections: bool = False
 
     def __bool__(self) -> bool:
-        return self.core or bool(self.exports)
+        return self.core or bool(self.exports) or self.connections
 
     def __or__(self, other: OutsideReads) -> OutsideReads:
-        return OutsideReads(self.core or other.core, self.exports | other.exports)
+        return OutsideReads(self.core or other.core, self.exports | other.exports,
+                            self.connections or other.connections)
 
 
 def outside_reads(manifest: object) -> OutsideReads:
@@ -406,9 +429,14 @@ def outside_reads(manifest: object) -> OutsideReads:
     actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
     refs = [r for a in (actions or ()) if isinstance(a, Mapping)
             and (r := parse_uses(a.get("uses"))) is not None]
+    listed = manifest.get("connections") if isinstance(manifest, Mapping) else None
+    named = {item[0] for raw in (listed if isinstance(listed, list) else ())
+             if (item := connection_item(raw)) is not None}
     return OutsideReads(
         core=any(r.source == "manifest" and studio_read_op(r.app, r.op) is not None for r in refs),
-        exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"))
+        exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"),
+        connections=any(r.source == "mcp" or (r.api is not None and r.connection in named)
+                        for r in refs))
 
 
 def ever_exported(exports: Sequence[object], object_name: str) -> frozenset[str]:

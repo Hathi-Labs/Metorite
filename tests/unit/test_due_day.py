@@ -94,6 +94,28 @@ _CLOCK_COMPARE = re.compile(
     re.IGNORECASE)
 
 
+class TestTheEndsOfTheCalendar:
+    """``due_at`` can hold the year 1 or 9999, and a zone then leaves the
+    calendar of Python. One such row must not stop My Day, the WhatsApp views
+    or the mail digest (task 7536). Mutation: drop ``inside`` in any reader."""
+
+    @pytest.mark.parametrize("zone", ["Asia/Kolkata", "America/New_York"])
+    @pytest.mark.parametrize(("due", "late"), [
+        (datetime.max, False), (datetime.max.replace(tzinfo=UTC), False),
+        (datetime.min, True), (datetime.min.replace(tzinfo=UTC), True)])
+    def test_each_reader_answers(self, due, late, zone):
+        from gateway.routes.email import digest
+        from gateway.routes.shell import feed, needs
+
+        today, tz = date(2027, 1, 2), ZoneInfo(zone)
+        assert needs.due_kind({"due_at": due}, zone, today) == ("overdue" if late else "due_today")
+        assert feed._when(due.isoformat(), tz, today) == ("on 1 Jan" if late else "on 31 Dec")
+        assert feed._absent_signal({"id": "1", "title": "t", "due_at": due}, set(), tz) is None
+        stored = digest._as_utc(due)
+        assert digest._overdue(stored, zone, datetime(2027, 1, 2, tzinfo=UTC)) is late
+        assert digest._due_day(stored, zone) == (date(2, 1, 1) if late else date(9998, 12, 31))
+
+
 class TestOneDefinition:
     @pytest.mark.parametrize("sql", [
         "t.due_at < now()", "t.due_at <= NOW()", "due_at<now()", "t.due_at > now()",

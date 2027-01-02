@@ -42,8 +42,12 @@ with the id of a chat of another org finds no row.
    (``acb_common._log.job_member_scope``, app ``chat``), with
    ``feature="assistant.chat_summary"`` and with no reasoning
    (:data:`NO_THINKING`), for at most :data:`CALL_TIMEOUT_S` seconds. A
-   Router refusal for credits (402) gives up with ``OutOfCredits``. Any other
-   fault gives up with ``SummaryFailed``. The mark stays, so the seed does
+   Router refusal for credits (402) is ``done`` with the reason
+   ``no_credits``: no model ran, so nothing failed for good. The mark goes back
+   to the earlier one (``assistant_summaries.unmark``, task 7289), and a later
+   seed tries again while the chat is in its 7 days. The org then makes no
+   summary call for 15 minutes (``acb_llm.decide_policy``, the area ``jobs.``). Any other
+   fault gives up with ``SummaryFailed``. Its mark stays, so the seed does
    not try these rows again.
 9. ``check_answer`` checks the answer. An answer that keeps nothing is
    ``done`` with no write. An empty or cut answer logs
@@ -96,6 +100,7 @@ from gateway.assistant_summaries import (
     read_job_chat,
     rows_after,
     seed,
+    unmark,
     write_marked,
 )
 from gateway.jobs import queue, worker
@@ -128,7 +133,6 @@ NO_THINKING: dict[str, str] = {"type": "disabled"}
 #: holds the text before the first colon only.
 ROUTER_OFF = "RouterOff: the Router is off, so no model call runs"
 UNCERTAIN = "SummaryUncertain: a mark with no result, so the model call possibly ran"
-NO_CREDITS = "OutOfCredits: the Router refused the call for credits (402)"
 FAILED = "SummaryFailed: the model call or the room check failed"
 BAD_PAYLOAD = "SummaryFailed: the payload is not {session_id, through}"
 
@@ -318,6 +322,18 @@ async def _marked(org: str, claim: queue.Claim, sid: str, through: str, chat: Jo
     return False
 
 
+async def _refused_for_credits(org: str, claim: queue.Claim, sid: str, through: str,
+                               chat: JobChat, now: datetime) -> None:
+    """The Router refused the call for credits, so no model ran. The earlier
+    mark comes back and the job is ``done``, in one session. It is not
+    ``failed``: ``jobs.failed`` tells a person, and a later seed tries again."""
+    _log.info("assistant.chat_summary_skipped", reason="no_credits")
+    async with tenant_session(org) as db:
+        await unmark(db, sid, through=through, at=now, earlier=chat.stored)
+        if await queue.hold(db, claim):
+            await queue.complete(db, claim, now=now)
+
+
 async def _turned_off(db: Any, org: str, member: str) -> str | None:
     """Why the write must not run now, or None (review P3 of round 3). It
     reads the flag of the org, the member's switch "Keep chat summaries" and
@@ -368,7 +384,7 @@ async def _store(org: str, claim: queue.Claim, sid: str, through: str, chat: Job
 
 async def summarise(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
     """The detached handler of :data:`KIND` (see the module text)."""
-    from acb_llm import routed
+    from acb_llm import decide_policy, routed
 
     now = _now()
     if not routed.routing_is_on():
@@ -389,13 +405,21 @@ async def summarise(org: str, payload: dict[str, Any], claim: queue.Claim) -> No
     if not routed.routing_is_on():
         await _give_up(org, claim, ROUTER_OFF, now)
         return
+    if decide_policy.cooling(org, area=decide_policy.JOBS_AREA):
+        # The org had no credits a moment ago. No mark, so a later seed tries.
+        await _skip(org, claim, "no_credits", now)
+        return
     if not await _marked(org, claim, sid, through, chat, now):
         return
     try:
         raw = await _ask(chat.member, messages_for(chat))
     except routed.RoutedRefusal as exc:
         _log.warning("assistant.chat_summary_refused", router_status=exc.status)
-        await _give_up(org, claim, NO_CREDITS if exc.status == 402 else FAILED, now)
+        if exc.status == 402:
+            decide_policy.start_cooldown(org, area=decide_policy.JOBS_AREA)
+            await _refused_for_credits(org, claim, sid, through, chat, now)
+            return
+        await _give_up(org, claim, FAILED, now)
         return
     except Exception as exc:
         _log.warning("assistant.chat_summary_failed", error=type(exc).__name__)

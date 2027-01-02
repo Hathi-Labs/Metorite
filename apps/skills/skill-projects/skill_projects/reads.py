@@ -28,6 +28,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common.paging import bounds, page_line
 
 from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_of
+from skill_projects.milestone_report import plan_lines
+from skill_projects.milestone_word import milestone_words, type_word
 from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
@@ -864,7 +866,7 @@ def _epic_contract_block(contract: Any) -> list[str]:
     back: ``set_epic_contract`` replaces the whole contract."""
     if not isinstance(contract, dict):
         return []
-    out = ["Epic contract:"]
+    out = [milestone_words("Epic contract:")]
     for key, label in _EPIC_LINES:
         value = contract.get(key)
         if value in (None, ""):
@@ -1516,8 +1518,8 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
             scope = "a space or project that is not visible to you"
         else:
             scope = "org-wide" if t.get("project_id") is None else "this project"
-        epic = " · epic" if t.get("is_epic") else ""
-        out.append(f"- {data(t.get('name'))} · {scope}{epic} · id {t.get('id')}")
+        epic = milestone_words(" · epic") if t.get("is_epic") else ""
+        out.append(f"- {data(type_word(t))} · {scope}{epic} · id {t.get('id')}")
     tags = ((await get(f"/projects/nodes/{pid}/tags")) or {}).get("rows") or []
     out.append(f"Tags ({len(tags)}):")
     for g in tags:
@@ -2627,7 +2629,7 @@ ATTENTION_DIGEST_RUNS = 10
 #: either write yet (`resume_agent_run` and `release_agent_run` are PLANNED).
 ATTENTION_ACTIONS = {
     "resume": (
-        "Resume (asks the same agent client to continue, and the run keeps the task)"
+        "Resume (asks an agent to continue, and an agent run keeps the task)"
         " or Close the run (frees the task for anyone)"
     ),
     "close_run": "Close the run (frees the task for anyone, and the task moves to its lane)",
@@ -2721,7 +2723,7 @@ def _digest_lines(row: dict[str, Any]) -> list[str]:
     count = row.get("run_count")
     out = [f"- {count if isinstance(count, int) else '?'} {ATTENTION_KINDS['digest']}",
            f"  next: {ATTENTION_ACTIONS['close_run']}, one run at a time"]
-    groups = (("runs", ""), ("epic_holds", " · holds an epic with open subtasks"))
+    groups = (("runs", ""), ("epic_holds", milestone_words(" · holds an epic with open subtasks")))
     shown = 0
     for key, note in groups:
         for run in row.get(key) or []:
@@ -3118,6 +3120,8 @@ async def report_render(report_id: str) -> str:
 
 #: Section name → (the list key, the label key per row, the scalar keys).
 _REPORT_SECTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    # EM-13a. `milestone_report.plan_lines` prints the whole section.
+    "milestones": ("milestones", "title", ("total", "met", "hidden")),
     "finished": ("projects", "name", ("total_completed", "total_cancelled", "median_hours")),
     "throughput": ("series", "week_start", ("completed", "cancelled", "median_hours", "measured")),
     # `people_total`: the route cuts the rows to 20, so the count says how
@@ -3635,6 +3639,8 @@ def _section_extras(name: str, section: dict[str, Any]) -> tuple[list[str], list
 
 def _report_section(name: str, section: dict[str, Any]) -> list[str]:
     """One report section as lines: its totals, then one line per row."""
+    if name == "milestones":
+        return plan_lines(section)
     list_key, label_key, scalar_keys = _REPORT_SECTIONS.get(
         name,
         ("rows", "name", tuple(k for k, v in section.items() if not isinstance(v, (dict, list)))),

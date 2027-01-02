@@ -96,6 +96,9 @@ WS-STU SHARE-3a-3b (task 6701) added the dark pack ``studio-people`` of one tool
 no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
 and no row of the golden file changed.
 
+WS-STU J7-CHAT (task 5031) added the dark pack ``studio-writers`` of one tool in the same way,
+and no row of the golden file changed.
+
 AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
 ``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
 and no case of the matrix says them, so no case loads it. Each row whose
@@ -314,14 +317,14 @@ def _allowed(workflows: bool) -> frozenset[str]:
     ``whatsapp-groups`` (TC-WA-3b) is out because ``TEAM_CHATS_CONNECT_ORGS`` is empty."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
-                                          tp.WA_GROUPS_PACK,
+                                          tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK,
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
                                           "studio-look", "studio-logo", "studio-art", "studio-history",
-                                          "studio-people",
+                                          "studio-people", "studio-writers",
                                           "agent-registry",
-                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "crm-quotes",
                                           *tp.CRM_SETUP_PACKS}
     if workflows:
         return every
@@ -514,7 +517,7 @@ def test_the_core_stays_and_comes_first() -> None:
         ("studio_with_crm_records_and_calendar_day", 112, 99),
         ("studio_with_email_and_crm_records", 99, 109),
         ("studio_with_projects_reminders", 99, 99),
-        ("studio_with_two_sticky_packs", 98, 87),
+        ("studio_with_two_sticky_packs", 98, 88),
         ("studio_with_a_sticky_pair_and_two_word_packs", 112, 99),
     ],
 )

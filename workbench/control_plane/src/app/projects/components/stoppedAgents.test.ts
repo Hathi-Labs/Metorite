@@ -315,5 +315,9 @@ describe("where it draws", () => {
     expect(host).toContain("silent={silent.id === task.id && silent.silent}");
     expect(host).toContain("onRunSilent={(id, s) => setSilent({ id, silent: s })}");
     expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunSilent={onRunSilent}");
+    // Task 7417: an agent took the start.
+    expect(host).toContain("taken={taken.id === task.id && taken.taken}");
+    expect(host).toContain("onRunTaken={(id, t) => setTaken({ id, taken: t })}");
+    expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunTaken={onRunTaken}");
   });
 });

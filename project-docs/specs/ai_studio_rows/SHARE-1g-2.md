@@ -25,6 +25,7 @@ A pick saves at once, and so does Remove. After a save that did not work, the ch
 - It reads the installs from `GET .../audience` and the roles from `GET .../install/roles`. It computes no reach and no right in the client.
 - With several installs, each has a section. One that does not count now says why, from `hidden_reason`.
 - Each role says what it opens, from `can`: the verbs, the hidden fields and the row rule, with labels. The labels come from the version of the answer. `+editor` shows as "App editor", and only when an object has no `access` and the server says that the role writes. It also shows when somebody holds it.
+- `reach` holds the subjects of the stored map only. So the dialog cannot say, before a save, if a new person gets the role. The check of SHARE-1c-3a gives that fact.
 - With `core`, the dialog says that nobody but the owner changes records here. An object in `changed` says that its roles stop until the install has the new version.
 - An app with roles says that a person with no role sees no records of the objects with roles.
 - A role in `gone` shows as "no longer in the app", and the next save leaves it out.

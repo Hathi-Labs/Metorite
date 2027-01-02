@@ -206,6 +206,8 @@ interface Props {
   onRunStopped?: (taskId: string, stopped: boolean) => void;
   /** FORGE-4c-2. The machine of the agent is silent, and the answer waits. */
   onRunSilent?: (taskId: string, silent: boolean) => void;
+  /** Task 7417. An agent took the start, and it wrote nothing yet. It reports as `onRunGone` does. */
+  onRunTaken?: (taskId: string, taken: boolean) => void;
   /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
@@ -213,6 +215,9 @@ interface Props {
   onCloseTask?: (() => void) | null;
   /** The task is in a done status. A finished session then draws nothing. */
   taskDone?: boolean;
+  /** The block has its first answer for this task. An open run reads its
+   *  detail after that, so the height of the block can still change. */
+  onSettled?: (taskId: string) => void;
 }
 
 
@@ -229,7 +234,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onRunTaken, onCloseTask = null, taskDone = false, onSettled }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -266,6 +271,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const [earlier, setEarlier] = useState(0);
   /** FORGE-W5. After Try again or Change: the Ask state opens with this. */
   const [seed, setSeed] = useState<{ text: string; picking: boolean; n: number; refused?: RefusedStart } | null>(null);
+  /** READY-4: the box of "Ask for a change" under the finished card, with the session that it is of. */
+  const [changeBox, setChangeBox] = useState<{ runId: string; text: string; open: boolean } | null>(null);
   /** Failed sends of the question card's own answer. A bump gives the card a new exit gate. */
   const [retryToken, setRetryToken] = useState(0);
   /** FORGE-READY (§21.7): the place of a running "Start on <machine>", or null. */
@@ -309,6 +316,15 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   }, []);
 
   // The first read, for each task.
+  /** The task whose run list has an answer. */
+  const [readFor, setReadFor] = useState<string | null>(null);
+  // Cleared while it draws, and not in the effect below. So a task that comes
+  // back after another one does not count its first visit as an answer.
+  const [drawnFor, setDrawnFor] = useState(task.id);
+  if (drawnFor !== task.id) {
+    setDrawnFor(task.id);
+    setReadFor(null);
+  }
   useEffect(() => {
     let live = true;
     // Reset FIRST, so the next task never shows the last task's run.
@@ -334,9 +350,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         if (!live) return;
         if (runs === null) {
           setEnabled(false);
+          setReadFor(task.id);
           return;
         }
         setEnabled(true);
+        setReadFor(task.id);
         const verifier = verifiedByOf(runs);
         setVerifiedBy((held) => keepVerifiedBy(held, verifier));
         const shown = blockRunOf(runs, runToShow(runs), taskDoneRef.current);
@@ -361,7 +379,10 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         setActivities(mergeActivities([], detail.activities));
       } catch {
         // A failed read must not blank the task. The panel stays away.
-        if (live) setEnabled(false);
+        if (live) {
+          setEnabled(false);
+          setReadFor(task.id);
+        }
       }
     })();
     return () => {
@@ -427,6 +448,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const placesState = useAgentPlaces(enabled === true, task.id);
   /** FORGE-READY (§21.6). Null while the mode is off, and then the block is as before. */
   const { ready } = placesState;
+  // The places decide whether the Ask line shows, so they are part of the answer.
+  const settled =
+    readFor === task.id &&
+    (enabled !== true || placesState.picker !== null || placesState.none || placesState.failed);
+  useEffect(() => {
+    if (settled) onSettled?.(task.id);
+  }, [settled, task.id, onSettled]);
   // FORGE-10b: the member's own agent on an own machine can stop before it
   // finished, and the run still reads open. With the flag off, the block asks
   // nothing. A question or a stop keeps the run, so only a run at work can be one.
@@ -479,6 +507,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // The pill of the task panel reads these same two facts.
   useRunReport(task.id, lost, onRunStopped);
   useRunReport(task.id, silent !== null, onRunSilent);
+  useRunReport(task.id, run?.status === "created" && run.agent_has_it === true, onRunTaken);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
   /** A session that the block draws: an open one, or one that ended and waits to be read. */
@@ -495,7 +524,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const wentAway = run?.status === "created" && !run.agent_has_it ? awayStart(run.connection_id, placesState.leftOf(run.connection_id), ready) : null;
   // With another open session of the member here, the server refuses a new start.
   const away = wentAway && otherOpenMine ? { ...wentAway, other: null } : wentAway;
-  const asksHere = enabled === true && shownRun === null;
+  /** The Ask line is the box of a change, unless the list says that the ready mode is off (§21.12). */
+  const changeNow =
+    changeBox?.open && shownRun?.status === "completed" && changeBox.runId === shownRun.id && !placesState.readyOff
+      ? changeBox
+      : null;
+  const asksHere = enabled === true && (shownRun === null || changeNow !== null);
   useReread(
     ready !== null &&
       (run?.status === "created" || (asksHere && (ready.notReady.length > 0 || placesState.picker?.length === 0))),
@@ -543,6 +577,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const canAsk = !otherOpenMine && !(run && isOpenRun(run) && hasOpenRunOf([run], me));
   function started(result: AgentStartResult) {
     setSeed(null);
+    setChangeBox(null);
     setMoving(null);
     setDismissed(null);
     setActivities([]);
@@ -575,6 +610,56 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </p>
     ) : null;
 
+  /** The Ask line, or why it cannot show. *change* is the box of "Ask for a change" (READY-4). */
+  function askLine(change: { runId: string; text: string } | null = null) {
+    if (placesState.failed) {
+      return (
+        <AgentBlockFrame state="places-failed" label={BLOCK_COPY.askLabel}>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
+            <span className="min-w-0 flex-1">{BLOCK_COPY.listFailed}</span>
+            <Button size="sm" variant="secondary" onClick={placesState.reload}>
+              {BLOCK_COPY.tryAgain}
+            </Button>
+          </div>
+        </AgentBlockFrame>
+      );
+    }
+    if (placesState.picker === null) return placeholder;
+    return (
+      <AgentAskLine
+        key={change ? `change:${change.runId}` : `${task.id}:${seed?.n ?? 0}`}
+        taskId={task.id}
+        projectId={task.project_id}
+        email={me}
+        places={placesState.picker}
+        onStarted={started}
+        taskNumber={task.task_number}
+        org={access.organization?.id}
+        addPlace={placesState.cloudOn}
+        onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
+        initialText={change ? change.text : seed?.text}
+        startOpen={change !== null || Boolean(seed)}
+        change={
+          change && {
+            onText: (text) => setChangeBox((box) => box && { ...box, text }),
+            onClose: () => toggleChange(change.runId, false),
+          }
+        }
+        startPicking={change ? false : seed?.picking}
+        ready={ready}
+        onRefused={placesState.reload}
+        refused={change ? null : seed?.refused}
+      />
+    );
+  }
+  /** Open or close the box of "Ask for a change". It keeps the words of its session. */
+  function toggleChange(runId: string, open: boolean) {
+    setChangeBox((box) => ({ runId, text: box?.runId === runId ? box.text : "", open }));
+    if (!open) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-agent-ask-change]")?.focus());
+    }
+  }
+
   if (!shownRun && moving) {
     // The start before this one ended, and the new one did not answer yet.
     return (
@@ -590,40 +675,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     );
   }
   if (!shownRun) {
-    const askUi =
-      canAsk && !placesState.none && !placesState.failed ? (
-        placesState.picker === null ? (
-          placeholder
-        ) : (
-          <AgentAskLine
-            key={`${task.id}:${seed?.n ?? 0}`}
-            taskId={task.id}
-            projectId={task.project_id}
-            email={me}
-            places={placesState.picker}
-            onStarted={started}
-            taskNumber={task.task_number}
-            org={access.organization?.id}
-            addPlace={placesState.cloudOn}
-            onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
-            initialText={seed?.text}
-            startOpen={Boolean(seed)}
-            startPicking={seed?.picking}
-            ready={ready}
-            onRefused={placesState.reload}
-            refused={seed?.refused}
-          />
-        )
-      ) : canAsk && placesState.failed ? (
-        <AgentBlockFrame state="places-failed" label={BLOCK_COPY.askLabel}>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
-            <span className="min-w-0 flex-1">{BLOCK_COPY.listFailed}</span>
-            <Button size="sm" variant="secondary" onClick={placesState.reload}>
-              {BLOCK_COPY.tryAgain}
-            </Button>
-          </div>
-        </AgentBlockFrame>
-      ) : null;
+    const askUi = canAsk && !placesState.none ? askLine() : null;
     const rare = noteCard || verifiedLine;
     if (!askUi && !rare) return null;
     return (
@@ -1174,7 +1226,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </Button>
   ) : null;
 
-  const errorLine = error ? (
+  // The refusal of Cancel has the words of the "taken" state, which shows them already.
+  const saidAbove = blk === "starting" && !lost && !silent && live.status === "created" && live.agent_has_it === true && error?.startsWith(BLOCK_COPY.taken.split(".")[0]);
+  const errorLine = error && !saidAbove ? (
     <p role="alert" className="text-xs text-destructive">
       {error}
     </p>
@@ -1190,7 +1244,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           canChange={ready ? ready.places.some((p) => p.id !== live.connection_id) : (placesState.places?.length ?? 0) > 1}
           away={away}
           moving={moving !== null}
-          canReturn={away !== null && canStillStart(away.left, live.created_at, startingNow)}
+          canReturn={away !== null && canStillStart(away.left, live.created_at, startingNow, live.start_refused)}
           onStartOn={() => away?.other && void startElsewhere(away.other)}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
@@ -1247,6 +1301,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
               "Could not send the request.",
             )
           }
+          change={
+            failed || placesState.readyOff
+              ? null
+              : { open: changeNow !== null, onToggle: (open) => toggleChange(shownRunId, open) }
+          }
           onAskAgain={() => {
             setDismissed(shownRunId);
             setSeed({ text: "", picking: false, n: (seed?.n ?? 0) + 1 });
@@ -1255,6 +1314,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           error={error}
           status={live.status}
         />
+        {changeNow ? askLine(changeNow) : null}
         {confirms}
       </>
     );

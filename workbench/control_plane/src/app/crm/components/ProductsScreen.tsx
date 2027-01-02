@@ -10,15 +10,17 @@
  * and a search keeps the SKUs that hold its text.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { failureWords } from "@/lib/failureWords";
 
 import { CrmError, TRY_AGAIN } from "../lib/api";
+import { pictureIssue } from "../lib/forms/landing";
 import * as pr from "../lib/prices";
 import type { CatalogPage, CatalogProduct, Price, PriceProblem } from "../lib/prices";
 import { FileButton } from "./ImportCard";
@@ -225,6 +227,199 @@ export function PricesView({
   );
 }
 
+/**
+ * The HSN or SAC code and the GST rate of one product (CRX 10f-3, task 7511). The values of
+ * now always show, also above the open form, so a change of somebody else is never hidden.
+ */
+export function TaxView({
+  product,
+  draft,
+  busy,
+  error,
+  onDraft,
+  onSave,
+}: {
+  product: CatalogProduct;
+  draft: pr.TaxDraft | null;
+  busy: boolean;
+  error: string | null;
+  onDraft: (draft: pr.TaxDraft | null) => void;
+  onSave: () => void;
+}) {
+  const ok = draft !== null && pr.hsnOk(draft.hsn_sac) && Object.keys(pr.taxChanges(draft)).length > 0;
+  const bad = draft !== null && !pr.hsnOk(draft.hsn_sac);
+  return (
+    <Card
+      title={`GST of ${product.name}`}
+      note="A new quote takes this code and this rate. A quote that exists keeps its own."
+      action={
+        draft === null ? (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => onDraft(pr.taxDraft(product))}>
+            Change
+          </Button>
+        ) : null
+      }
+    >
+      <dl className="flex flex-wrap gap-x-8 gap-y-2 px-4 py-3 text-sm">
+        <div className="min-w-0">
+          <dt className="text-xs text-muted-foreground">HSN or SAC code</dt>
+          <dd className="tabular-nums text-foreground">{product.hsn_sac ?? "No code"}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-xs text-muted-foreground">GST rate</dt>
+          <dd className="tabular-nums text-foreground">{product.gst_rate === null ? "No rate" : `${product.gst_rate}%`}</dd>
+        </div>
+      </dl>
+      {error && (
+        <p className={STATE_ROW} role="alert">
+          <span className="text-destructive">{error}</span>
+        </p>
+      )}
+      {draft && (
+        <form
+          className="flex flex-wrap items-end gap-2 border-t border-border/60 px-4 py-3"
+          aria-label="Change the GST fields"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (ok && !busy) onSave();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !busy) onDraft(null);
+          }}
+        >
+          <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+            HSN or SAC code
+            <Input
+              autoFocus
+              inputSize="sm"
+              inputMode="numeric"
+              className="w-32"
+              maxLength={8}
+              value={draft.hsn_sac}
+              placeholder="8485"
+              aria-invalid={bad}
+              aria-describedby="product-hsn-rule"
+              onChange={(e) => onDraft({ ...draft, hsn_sac: e.target.value })}
+            />
+          </label>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>GST rate</span>
+            <SelectButton
+              label="GST rate"
+              widthClass="w-36"
+              value={draft.gst_rate}
+              options={pr.GST_OPTIONS}
+              onChange={(gst_rate) => onDraft({ ...draft, gst_rate })}
+            />
+          </div>
+          <div className="flex items-center gap-1">
+            <Button type="submit" size="sm" loading={busy} disabled={!ok}>
+              Save
+            </Button>
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => onDraft(null)}>
+              Cancel
+            </Button>
+          </div>
+          <p id="product-hsn-rule" className={`basis-full text-xs ${bad ? "text-destructive" : "text-muted-foreground"}`}>
+            The code is 4, 6 or 8 digits. No code and no rate are possible too.
+          </p>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+/** The picture of one product (OI-6b-5a, task 7496). The server makes it small, so the card shows what it keeps. */
+export function PictureView({
+  product,
+  busy,
+  error,
+  onFile,
+  onRemove,
+}: {
+  product: CatalogProduct;
+  busy: boolean;
+  error: string | null;
+  onFile: (file: File) => void;
+  onRemove: () => void;
+}) {
+  const picture = product.picture ?? null;
+  const [asked, setAsked] = useState(false);
+  // The id of the picture that did not load, so a new file gets a new try.
+  const [lost, setLost] = useState<string | null>(null);
+  // After a removal the button "Remove" is gone, so the focus goes to this part. A cancel gives it back to the button.
+  const part = useRef<HTMLDivElement>(null);
+  const focusAfter = useRef<HTMLDivElement | null>(null);
+  return (
+    <Card
+      title={`Picture of ${product.name}`}
+      note="One PNG or JPEG, 5 MB at most. We keep a small copy of it."
+      action={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <FileButton label={picture ? "Replace" : "Add a picture"} busy={busy} accept="image/png,image/jpeg" onFile={onFile} />
+          {picture && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                focusAfter.current = null;
+                setAsked(true);
+              }}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+      }
+    >
+      {error && (
+        <p className={STATE_ROW} role="alert">
+          <span className="text-destructive">{error}</span>
+        </p>
+      )}
+      <div ref={part} tabIndex={-1} className="rounded outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {picture ? (
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+            {lost === picture.id ? (
+              <span className="basis-full text-xs text-destructive" role="alert">
+                This picture did not load. Somebody can have changed it. Open the page again.
+              </span>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                key={picture.id}
+                alt={`Picture of ${product.name}`}
+                src={pr.pictureSrc(product.id, picture)}
+                onError={() => setLost(picture.id)}
+                className="h-24 w-24 shrink-0 rounded-lg border border-border bg-white object-contain p-1"
+              />
+            )}
+            <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{picture.name}</span>
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground">This product has no picture.</p>
+        )}
+      </div>
+      <ConfirmDialog
+        open={asked}
+        title="Remove this picture?"
+        subject={product.name}
+        body="Everybody in your company loses it. This cannot be undone."
+        confirmLabel="Remove picture"
+        icon="Trash2"
+        finalFocus={focusAfter}
+        onConfirm={() => {
+          focusAfter.current = part.current;
+          setAsked(false);
+          onRemove();
+        }}
+        onCancel={() => setAsked(false)}
+      />
+    </Card>
+  );
+}
+
 function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (f: File) => void; done: string | null; problems: PriceProblem[] }) {
   return (
     <Card
@@ -252,7 +447,8 @@ function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (
   );
 }
 
-export default function ProductsScreen() {
+/** *gst*: the member may set the GST fields and the picture (`quotes` of `GET /crm/mode`). */
+export default function ProductsScreen({ gst = false }: { gst?: boolean }) {
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -263,6 +459,9 @@ export default function ProductsScreen() {
   const [draft, setDraft] = useState<PriceDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tax, setTax] = useState<pr.TaxDraft | null>(null);
+  const [taxError, setTaxError] = useState<string | null>(null);
+  const [pictureError, setPictureError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [problems, setProblems] = useState<PriceProblem[]>([]);
 
@@ -330,6 +529,64 @@ export default function ProductsScreen() {
       setBusy(false);
       readPrices(product.id);
     }
+  };
+
+  /** Put *got* in the list, and in the open product while it is still the open one. */
+  const keepProduct = (got: CatalogProduct) => {
+    // The answer of a change names no picture, so the product keeps the one that it has.
+    const merged = (had: CatalogProduct) => ({ ...got, picture: had.picture });
+    setPage((now) => now && { ...now, products: now.products.map((p) => (p.id === got.id ? merged(p) : p)) });
+    setProduct((now) => (now?.id === got.id ? merged(now) : now));
+  };
+
+  const saveTax = async () => {
+    if (!tax) return;
+    setBusy(true);
+    setTaxError(null);
+    try {
+      keepProduct(await pr.changeTax(tax));
+      setTax(null);
+    } catch (exc) {
+      setTaxError(failureWords(exc, TRY_AGAIN));
+      // ⚠️ Only this 409 renews the version. After each other fault the next save sends the old
+      // one, so a change of somebody else is never replaced with no word.
+      const now = pr.productOfNow(exc);
+      if (now) {
+        keepProduct(now);
+        const next = pr.rebaseTax(tax, now);
+        // Nothing is left to save: the product has the typed values already. So the form closes.
+        const same = Object.keys(pr.taxChanges(next)).length === 0;
+        setTax(same ? null : next);
+        if (same) setTaxError(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Change the picture of the open product with *work*. */
+  const changePicture = async (work: (id: string) => Promise<pr.ProductPicture | null>) => {
+    if (!product) return;
+    setBusy(true);
+    setPictureError(null);
+    try {
+      const { id } = product;
+      const picture = await work(id);
+      // Only the picture: a read can bring new values of the product while the file goes up.
+      const merged = (p: CatalogProduct) => (p.id === id ? { ...p, picture } : p);
+      setPage((now) => now && { ...now, products: now.products.map(merged) });
+      setProduct((now) => now && merged(now));
+    } catch (exc) {
+      setPictureError(failureWords(exc, TRY_AGAIN));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addPicture = (file: File) => {
+    const issue = pictureIssue(file);
+    if (issue) setPictureError(issue);
+    else void changePicture((id) => pr.setPicture(id, file));
   };
 
   const upload = async (file: File) => {
@@ -411,10 +668,14 @@ export default function ProductsScreen() {
                     className="max-w-full"
                     variant={p.id === picked ? "primary" : "secondary"}
                     aria-pressed={p.id === picked}
+                    disabled={busy}
                     title={`${p.sku} · ${p.name}`}
                     onClick={() => {
                       setDraft(null);
                       setError(null);
+                      setTax(null);
+                      setTaxError(null);
+                      setPictureError(null);
                       if (p.id !== picked) setPrices(null);
                       setProduct(p);
                     }}
@@ -452,6 +713,29 @@ export default function ProductsScreen() {
           </>
         )}
       </Card>
+      {product && gst && (
+        <TaxView
+          product={product}
+          draft={tax}
+          busy={busy}
+          error={taxError}
+          onDraft={(d) => {
+            if (d === null) setTaxError(null);
+            setTax(d);
+          }}
+          onSave={() => void saveTax()}
+        />
+      )}
+      {product && gst && (
+        <PictureView
+          key={product.id}
+          product={product}
+          busy={busy}
+          error={pictureError}
+          onFile={addPicture}
+          onRemove={() => void changePicture(pr.removePicture)}
+        />
+      )}
       {product && (
         <PricesView
           product={product}

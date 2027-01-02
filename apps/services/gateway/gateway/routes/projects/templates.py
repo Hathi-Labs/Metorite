@@ -86,15 +86,18 @@ from gateway.routes.projects.authority import may_edit_statuses
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
+    MILESTONE_LABEL,
     TRIAGE_CATEGORY,
     ProjectModel,
     Visibility,
     _tenant_session,
     actor,
+    as_read,
     emit,
     from_jsonb,
     goals_allowed,
     insert_row,
+    is_epic_type,
     is_team_space,
     load_visible_project,
     node_kind,
@@ -109,6 +112,8 @@ from gateway.routes.projects.core import (
     shadowed,
     status_order_sql,
     status_owner_id,
+    takes_system_type,
+    type_label,
     update_row,
     vocabulary_scope,
 )
@@ -117,7 +122,7 @@ from gateway.routes.projects.custom_fields import (
     MAX_OPTIONS,
     load_definitions,
 )
-from gateway.routes.projects.due_day import local_date
+from gateway.routes.projects.due_day import day_of
 from gateway.routes.projects.personal import member_today, stored_zone
 from gateway.routes.projects.tags import (
     MAX_TAG,
@@ -685,7 +690,7 @@ async def _source_vocabulary(db: Any, source_id: str) -> dict[str, list[Any]]:
 
 
 def _due_day(due_at: Any, zone: str | None) -> date | None:
-    return local_date(zone, due_at) if due_at is not None else None
+    return day_of(zone, due_at) if due_at is not None else None
 
 
 async def build_payload(
@@ -1040,6 +1045,9 @@ _TYPE_INSERT_SQL = (
     " false, :is_epic, :is_goal, false)"
     " ON CONFLICT DO NOTHING RETURNING id"
 )
+#: The name of a Goal type of a template whose own name reads as the system type
+#: (EM-6b, :func:`_apply_types`). Fixed, so a second apply finds the same type.
+GOAL_TWIN_NAME = f"{MILESTONE_LABEL} (Goal)"
 _TYPE_OF_SQL = (
     "SELECT id FROM pm_task_types WHERE project_id = CAST(:root AS uuid) AND name = :name"
 )
@@ -1047,35 +1055,63 @@ _TYPE_OF_SQL = (
 
 async def _apply_types(
     db: Any, root: str, org: str, payload: PayloadV1,
-) -> tuple[dict[str, str], int]:
-    """``(type id by name, types made)``. A name the space already
-    holds, of its own or org-wide, is reused. A type is never the default and
-    never a system type: those are each space's own."""
+) -> tuple[dict[str, str], int, set[str]]:
+    """``(type id by name, types made, the names that took the system type)``.
+    A name the space already holds, of its own or org-wide, is reused. A type
+    is never the default and never a system type: those are each space's own.
+
+    EM-6. While the plan flag is on, a person reads the system type "Epic" as
+    "Milestone". So a type of that name takes the system type and makes no
+    second one. An older type with that name is reused, as any other.
+    EM-6b: a look-alike name takes it too (``core.takes_system_type``). A team
+    type that reads the same comes first, as ``import_writer._type_id`` does.
+
+    The one suffix: a Goal type with that name becomes "Milestone (Goal)". The
+    system type would make each Goal a milestone, and a Goal is another level."""
     rows = (await db.execute(
         text(f"SELECT * FROM pm_task_types WHERE {vocabulary_scope()}"), {"root": root},
     )).fetchall()
-    by_name = {r.name: str(r.id) for r in shadowed(list(rows), lambda r: r.name)}
-    made = 0
+    held = shadowed(list(rows), lambda r: r.name)
+    by_name = {r.name: str(r.id) for r in held}
+    system = next((str(r.id) for r in held if type_label(r, org) != r.name), None)
+    made, as_system = 0, set()
     for spec in payload.types:
         name = spec.name.strip()
         if name in by_name:
             continue
+        # WM-5. A Goal type only while the flag holds the org, and one level
+        # for each type, as `admin._refuse_goal_and_epic` says.
+        goal, stored = bool(spec.is_goal) and not spec.is_epic and goals_allowed(org), name
+        if system is not None and takes_system_type(name, org):
+            team = next((r for r in held if str(r.id) != system
+                         and as_read(r.name) == as_read(name)), None)
+            if team is not None:
+                by_name[name] = str(team.id)
+                if is_epic_type(team):
+                    # A top-level type of the team. A subtask cannot take it.
+                    as_system.add(name)
+                continue
+            if not goal:
+                by_name[name] = system
+                as_system.add(name)
+                continue
+            stored = GOAL_TWIN_NAME
+            if stored in by_name:
+                by_name[name] = by_name[stored]
+                continue
         row = (await db.execute(text(_TYPE_INSERT_SQL), {
-            "root": root, "org": org, "name": name, "icon": spec.icon,
-            "color": spec.color, "is_epic": spec.is_epic,
-            # WM-5. A Goal type only while the flag holds the org, and one
-            # level for each type, as `admin._refuse_goal_and_epic` says.
-            "is_goal": bool(spec.is_goal) and not spec.is_epic and goals_allowed(org),
+            "root": root, "org": org, "name": stored, "icon": spec.icon,
+            "color": spec.color, "is_epic": spec.is_epic, "is_goal": goal,
         })).first()
         if row is None:
             # Another apply made it a moment ago. Its commit is visible now.
-            row = (await db.execute(text(_TYPE_OF_SQL), {"root": root, "name": name})).first()
+            row = (await db.execute(text(_TYPE_OF_SQL), {"root": root, "name": stored})).first()
             if row is None:
                 raise _refusal(409, FIELD_CONFLICT, f"The task type '{name}' changed at the same moment. Try again.")
         else:
             made += 1
-        by_name[name] = str(row.id)
-    return {t.name.strip(): by_name[t.name.strip()] for t in payload.types}, made
+        by_name[name] = by_name[stored] = str(row.id)
+    return {t.name.strip(): by_name[t.name.strip()] for t in payload.types}, made, as_system
 
 
 #: The insert of one custom field of a space: the SQL of
@@ -1157,15 +1193,17 @@ async def _apply_tags(db: Any, root: str, by: str, payload: PayloadV1) -> int:
 async def _apply_tasks(
     db: Any, user: UserContext, vis: Visibility, project_id: str, start: date,
     payload: PayloadV1, lanes: dict[str, str | None], types: dict[str, str],
-    numbers: list[int],
-) -> int:
+    numbers: list[int], as_system: set[str],
+) -> tuple[int, int]:
     """Make the task tree through ``tasks.create_task_in``, parents first.
+    ``(tasks made, subtasks that took no type)``. *as_system* holds the type
+    names that took the system type (:func:`_apply_types`).
 
     Each task takes the next of *numbers*, which the caller reserved before
     this transaction, so this transaction never locks the counter row of the
     space (repair P1-b).
     """
-    made = 0
+    made = left_out = 0
     stack: list[tuple[TaskSpec, str | None]] = [(t, None) for t in reversed(payload.tasks)]
     while stack:
         spec, parent = stack.pop()
@@ -1178,7 +1216,12 @@ async def _apply_tasks(
         if lane is not None:
             values["status_id"] = lane
         if spec.type is not None:
-            values["type_id"] = types[spec.type.strip()]
+            if parent is not None and spec.type.strip() in as_system:
+                # The system type is the top level only (§3.4). The task keeps
+                # its place and takes no type, as an import does.
+                left_out += 1
+            else:
+                values["type_id"] = types[spec.type.strip()]
         if spec.tags:
             values["tags"] = list(spec.tags)
         if spec.custom_fields:
@@ -1197,7 +1240,7 @@ async def _apply_tasks(
                                     task_number=numbers[made])
         made += 1
         stack.extend((c, str(task.row.id)) for c in reversed(spec.children))
-    return made
+    return made, left_out
 
 
 _TEMPLATE_OF_SQL = (
@@ -1351,11 +1394,12 @@ async def _fill_project(
     # archive of a node above it, because the archive stamps the subtree.
     await load_visible_project(db, vis, project_id, lock_share=True)
     lanes, owns, lanes_made, owner = await _apply_statuses(db, user, project_id, spec)
-    types, types_made = await _apply_types(db, root, org, spec)
+    types, types_made, as_system = await _apply_types(db, root, org, spec)
     fields_made = await _apply_fields(db, root, org, by, spec)
     tags_made = await _apply_tags(db, root, by, spec)
-    tasks_made = await _apply_tasks(
-        db, user, vis, project_id, prepared.start, spec, lanes, types, prepared.numbers)
+    tasks_made, left_out = await _apply_tasks(
+        db, user, vis, project_id, prepared.start, spec, lanes, types, prepared.numbers,
+        as_system)
     # No lock held the chain during the fill. Lock it now, after the last
     # task insert, then read the root and the status owner again. A write of
     # the chain that committed during the fill shows here, and a later one
@@ -1389,6 +1433,8 @@ async def _fill_project(
             "statuses": lanes_made, "types": types_made, "fields": fields_made,
             "tags": tags_made, "tasks": tasks_made,
         },
+        # EM-6: the subtasks that lost the type "Milestone" in the fill.
+        "types_left_out": left_out,
     }
 
 

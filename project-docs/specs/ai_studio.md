@@ -289,7 +289,7 @@ At run time a published skill becomes a **tool pack** (WS-67): it loads only whe
 
 ### 3.6 The package manifest
 
-One JSON document holds the package. Slice A2 writes its schema and its one validator. The example below shows the shape, not the final schema. It names only a registry connection and no `integration:` action, because §8.1 rule 10 holds until IN-3.
+One JSON document holds the package. Slice A2 writes its schema and its one validator. The example below shows the shape, not the final schema. It names only a registry connection and no `integration:` action of a workflow tool, because §8.1 rule 10 holds until IN-3.
 
 ```json
 {
@@ -1021,10 +1021,10 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 
 1. **Describe it to Mira.** The path opens `/studio?build=<n>`, and the bar takes the focus. The bar keeps its one flow (`startApp`). The path shows only to a member who also holds `build.apps`, because the bar lives in the Apps section.
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
-3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
+3. **Upload an app folder (.zip).** The browser reads the zip of this panel, and the server does not parse it. The server parses a zip of an outside agent only (STU-CAP-2, §6.9). `lib/studio/folderUpload.ts` holds each rule:
    - It refuses each of these with words, and it makes no network call:
-     - two entries with one name, or more than 200 entries
-     - more than 1 MiB compressed, or more than 1 MiB once read
+     - two entries with one name, or more than 2,600 entries
+     - more than 7 MiB compressed, or more than 7 MiB once read
      - an entry whose real size is not its declared size
      - text that is not UTF-8
      - no `app.json` at the root or under one common top folder
@@ -1053,7 +1053,7 @@ ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge impor
 
 No tool shares an app, and no tool installs one for other people for the first time.
 
-**What stays.** One join, one validator, one publish path, one record store and one file store. Each new tool calls a gateway route that the Studio page uses too, or that it can use. The edge joins nothing and checks nothing.
+**What stays.** One join, one validator, one publish path, one record store and one file store. Each new tool calls a gateway route that the Studio page uses too, or that it can use. The edge joins nothing and checks no app. It reads the zip of a large push into files. The gateway checks those files as it checks each push (STU-CAP-2).
 
 #### The slices
 
@@ -1079,6 +1079,66 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
 | S5b | 6981 | BUILT, dark with the pack `studio-history`. Mira makes a data backup: the act `make` of `studio_backups` | STANDARD | S5, S2b | `tests/unit/test_studio_backup_tool.py` and its R8 twin: a make copies the data, and it asks before it ends an older backup |
 
+#### STU-CAP-2: a large app over the MCP (task 7360)
+
+A Studio app may hold 5 MiB of code in 2,000 files. `studio_push` takes 1 MiB in one call, and a model must type each byte. So an outside agent saved a large app in several pushes, and a stop between two of them left half an app.
+
+| Slice | Task | What it does | Tier | State and gate |
+|---|---|---|---|---|
+| B1 | 7360 | `studio_push` and `studio_check` take a zip through a one-time upload link | HIGH, an outside write | BUILT, dark behind `STUDIO_LARGE_PUSH_ORGS`. The flip is OWNER-GATE |
+| B2 | 7360 | `studio_pull` gives a zip through a download link | HIGH, a new door | BUILT, dark behind `STUDIO_LARGE_PUSH_ORGS`. The flip is OWNER-GATE |
+
+**Not in these slices.** No new tool, no new gateway route, no migration, no change of a size limit and no publish. The App Store reader of a release keeps its rules.
+
+**B1, the push and the check.**
+
+1. **The input.** Both tools take `zip` in place of `files`: `{size_bytes, sha256}`, both required. A call holds exactly one of the two. The zip replaces the whole app. A push to a draft needs `package_id`, `base` and `replace: true`. A new draft needs `new_name`. A check with `package_id` needs `replace: true`.
+2. **The flag.** `STUDIO_LARGE_PUSH_ORGS` is empty by default. Its one reader is `agent_oauth.studio_large_push_allowed`, which also needs `studio_publish_allowed`. An empty flag gives 404 at the door, and an organization off the list gives 403. `flag_flip.py` compares the two env files only. So the owner opens agent publishing first, as a step of the flip.
+3. **The schemas.** The static schemas do not change. `Tool.shape` picks a second input schema, output schema and description for an organization on the flag. So `tools/list` with the flag off is the same, byte for byte.
+4. **The call** moves no byte and saves nothing. It answers `upload`: the address, the end of the link and one command for each shell. A push also answers `created` false, because nothing is saved yet. The same key after a save answers the first push, with no link.
+5. **The zip command.** `acb_playbook.kit_zip` holds one command for a POSIX shell and one for PowerShell. Each one makes the zip and prints its size and its SHA-256. It takes the JSON files of the folder table (§6.5) and the files of a logic module. It also takes each `.ts` and `.tsx` file. It leaves out the kit folders, `node_modules`, `__pycache__` and each dot name. A link of the app stops the command, and the command names it, because the door cannot see a link. A folder that does not open stops it too. `kit_zip.zip_takes` is the one rule, and both commands hold it. `studio_check` with an empty `zip` answers both commands in `make_zip`, and the app kit holds them too, only with the flag on. No tool description holds them, because a client can cut a long description. A retry sends the same zip file, because a new zip has another SHA-256.
+6. **The link** is in `acb_auth.studio_upload_link`. It has the prefix `msl_`, its own label, one use and 10 minutes. A connection gets 30 links in 10 minutes. Its record holds the connection, the session, the act and the target. It also holds the size, the SHA-256, the fingerprint and the digest of the key. No request can change one of them (R5).
+7. **The door** is `POST /files/studio-app`, in `agent_edge/studio_app_upload.py`. It holds 2 zips at once, 1 of each organization and 1 of each connection.
+8. **The order.** First come the flag, the refusal of a query, the link and the flags of the organization. Next come the writes switch, the signing key, the declared size and the slot. Then the door spends the link and reads the connection as it is now. Last come the body, the SHA-256, the zip, the key and the save.
+9. **One zip reader.** `app_release.read_zip` reads the zip in a thread. With `skip_folders`, it skips a plain folder entry and still checks its path, its header and its span. The default refuses each folder entry, for the App Store. The door has one sentence for each reason code. It refuses a zip with no `app.json` at its root before it claims the key.
+10. **One save.** `tools.studio_zip_sent` claims the slot of `studio_push` and sends the one write of a push. The scope, the owner check, the code right and the limits stay with the gateway.
+11. **The time.** The door waits 50 seconds for the gateway, which may take 45 seconds for the checks. The wait ends before the slot of the key does. An answer that does not come leaves the key unknown, and the text says to read the draft first.
+12. **No file goes in silence.** A push with `replace` deletes each stored file that the zip does not hold. The logic files stay. The store takes a `.ts` file in a kit folder, such as `types/visit.ts`. The command leaves it out. So the door reads the stored draft before it claims the key, within 10 seconds. When the push would delete such a file, it saves nothing. The text names at most 3 files. The agent then deletes them, moves them, or adds them to the zip.
+    A check gives the same text as a problem with the code `zip_leaves_out`. A stored file that the command takes, and that the zip does not hold, goes. The answer to a check or a push names at most 100 of these files in `removed`, with a count of the others. `base` still decides when the draft moved.
+13. **A large body.** The edge makes the JSON and the SHA-256 of a large body in a thread. It refuses a body over the 10 MiB of the gateway before it claims the key. A refusal of one file names its path when the path has a safe shape. A refusal of an App Store release still names no value.
+14. **The answer to a check** holds at most 100 `other_paths`. `other_paths_left_out` gives the count of the others. A call with `files` answers as before.
+15. **The record.** The edge logs ids and byte counts at the link and at the save. No log holds a link, a key or a file text. A leaked push link works one time, for one SHA-256.
+
+**Done when.** A 5 MiB app is checked, then pushed with one save and one revision. A repeat of the key saves nothing, and a stale `base` saves nothing. With the flag off, `tools/list` is the same and the door answers 404.
+
+**Fences (R7).** `tests/unit/test_mcp_edge_studio_app_upload.py` holds the door, and `tests/unit/test_studio_app_upload_r8.py` (R8) holds the save on a real database.
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_app_upload.py tests/unit/test_studio_app_upload_r8.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_file_upload.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_app_catalog_ingest.py -q
+
+**B2, the pull.**
+
+1. **The input.** `studio_pull` takes `as_zip: true`, and it then needs `package_id`. `Tool.shape` gives the second schemas and the second description. So `tools/list` with the flag off does not change by one byte.
+2. **The answer** holds `package_id`, `tree_sha`, `studio_url`, `download` and `zip_leaves_out`. It holds no file text. `download` holds the new folder, the address, the end of the link, one command for each shell and a note. No tool description holds a command, because a client can cut a long description.
+3. **The files that the next zip leaves out.** `zip_leaves_out` names at most 100 stored files that `kit_zip.zip_takes` refuses, with a count of the others. Its `next_step` says what to do with them before the edit, because a push of a zip without them saves nothing (B1 rule 12). The agent keeps each one at a new path, deletes it, or adds it to the next zip by hand.
+4. **The link** is in `acb_auth.studio_download_link`. It has the prefix `mzl_` and its own label. It signs the organization, the connection, the draft, the `tree_sha` and the end. It has no record, so it works again for 10 minutes. It gives no write. A revoke of the connection stops it.
+5. **The door** is `GET /files/studio-app`, in `agent_edge/studio_app_download.py`. First come the flag (404), the refusal of a query, the tag and the end of the link, and the flags of the organization (403). Next come the signing key, the slot and the connection as it is now. Last comes one signed `GET /tree` as that connection. Branch 0 checks the scope and the seat, and the route checks the Studio flags and the owner. The door copies none of these checks.
+6. **A draft that moved.** Another `tree_sha` at the door is 409, with no bytes. So the `tree_sha` of the tool answer is always the right `base` for the files that its own command unpacks. When an older folder exists, the command stops, and it says to use the new `tree_sha` only for files that it unpacks.
+7. **The zip** holds every file of the tree. Only `kit_zip.zip_files` writes a zip. A draft over a cap of `app_release.read_zip` gets no link. The text then says to call `studio_pull` without `as_zip`, and to send only the changed files. The door checks the caps again.
+8. **A path.** The tool and the door refuse an absolute path, an empty part, `.` and `..`, a `\`, a `:`, a control character, and two files or two folders that differ only in case. A disk of macOS or Windows would join two such folders, and the next push would lose a file. They give no zip then.
+9. **The work.** The read of a large answer and the zip run off the event loop. The door has its own slots: 2 in all, 1 for each organization and 1 for each connection. `studio_file_download.file_out` sends the bytes, with its time limit, and it gives the slot back on each path.
+10. **The command** makes a new folder and unpacks into it. It stops when the folder exists, because an unpack into it can lose local edits. An old local file would also go back into the draft with the next zip. A refusal prints its sentence and leaves no folder and no zip. The same command then works again, unless the reason says to call `studio_pull`. The link is in the `Authorization` header only.
+11. **The files are data.** The note of the answer says so, because an unpacked `AGENTS.md` has no `untrusted_text` mark.
+12. **The kit** names the pull, the new folder and `zip_leaves_out`, with the flag on only.
+13. **The record.** A log holds ids and byte counts only. The response has `no-store`, `nosniff` and `attachment`.
+
+**One exception.** The store takes a code file with a dot name, such as `lib/.helpers.ts`, and `read_zip` refuses such a name. So a zip cannot carry it back. `next_step` says to give the file another name first.
+
+**Done when.** A full-size app is pulled, then pushed with no change, and the `tree_sha` is the same. The draft holds `types/visit.ts`, which the agent adds to its zip. A draft that moved gives no bytes. With the flag off, `tools/list` is the same and the door answers 404.
+
+**Fences (R7).** `tests/unit/test_mcp_edge_studio_app_download.py` holds the door and the command. `tests/unit/test_studio_app_download_r8.py` (R8) holds the pull and the next push on a real database.
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_app_download.py tests/unit/test_studio_app_download_r8.py tests/unit/test_mcp_edge_studio_app_upload.py tests/unit/test_studio_app_upload_r8.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_export.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_outside_kit.py tests/unit/test_flag_reload.py tests/unit/test_deploy_pipeline.py -q
+
 #### The flags
 
 Each flag is a list of org ids, and each is empty by default. The owner flips them, because an outside agent then changes apps that other members use.
@@ -1087,7 +1147,9 @@ Each flag is a list of org ids, and each is empty by default. The owner flips th
 - **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`. It changes no record.
 - **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d, and the safe change of a published field (S3h). Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
 
-With a flag off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
+- **`STUDIO_LARGE_PUSH_ORGS`** opens the zip of STU-CAP-2. Its one reader is `agent_oauth.studio_large_push_allowed`, which also needs `studio_publish_allowed`. It hides no tool. It adds an input to three tools, and it opens two doors of the edge.
+
+With one of the other flags off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
 
 #### Who may do what
 
@@ -1434,7 +1496,7 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 7. **A preview sends nothing (I11).** The preview of the older IDE reads the class A actions of a connection live, at most 50 rows, kept for 60 s. **The Draft view of the one IDE reads none (owner, 2026-12-10, task 6019)**, because a draft is always on test data (§6.3, "Draft and Live"). Each other `preview=1` call takes the published version, as a real call does. Each other action of the connection goes to the preview store of G4 (since task 6001, the test door of the IDE, which keeps rows in memory and refuses each outside act). One line says "Live data from <provider>. Nothing is sent." Fence: the I11 test that counts the calls of the connection client.
 8. **A break is visible (I10).** An expired, revoked or removed connection puts each install that needs it in `needs_setup`, with one Reconnect card. It pauses each trigger that needs it, with a reason. A skill that needs it tells the chat "Reconnect <provider>". The owner of the connection and each app owner get a Needs-you item.
 9. **Every shape of package.** An app, a workflow and a skill name their connections in the same way. A workflow whose trigger needs a missing connection cannot publish.
-10. **Registry connections only, until IN-3.** The integration actions of `acb_skills/integrations.py` still read the process environment (`integrations_console.md` IN-D7). Until IN-3 (task 3176) lands, a package names only registry connections: an MCP server, Zoho, GitHub, a payment account or a mailbox.
+10. **Registry connections only, until IN-3.** The integration actions of `acb_skills/integrations.py` still read the process environment (`integrations_console.md` IN-D7). Until IN-3 (task 3176) lands, a package names only registry connections: an MCP server, Zoho, GitHub, a payment account or a mailbox. **One exception (CONN-3, task 7440, 2027-01-01):** `integration:<name>.<op>` of an "Add API" connection, `api:<name>`. It is a class A read through the seam of `api_connections.md`, and that seam reads no process environment.
 
 **The offer to build after a connect, reviewed.** The owner asked for an offer to build a custom app after a connect. The review keeps the offer and changes its shape (D220.4).
 
@@ -2050,6 +2112,11 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I11a** | 🔨 BUILT (2026-11-15, task 3236) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a.md) |
 | **I11a-f1** | 🔨 BUILT (2026-11-15, task 3351) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a-f1.md) |
 | **I11b** | 🔨 BUILT, dark (2026-12-07) | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
+| **CONN-1** | 🔨 BUILT, dark (2026-12-31), task 7421 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-1.md) |
+| **CONN-2** | 🔨 BUILT, dark (2026-12-31), task 7421 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-2.md) |
+| **CONN-3** | 🔨 BUILT, dark (2027-01-01), task 7440 | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-3.md) |
+| **CONN-4** | open (task 7441) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-4.md) |
+| **CONN-5** | open (task 7442) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CONN-5.md) |
 
 ### Group J — Governance
 
@@ -2078,7 +2145,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | 🔨 J7a and J7-UI BUILT, dark (2026-12-02, task 4868). Rest open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a, J7-UI and J7-CHAT BUILT, dark (task 5031). Rest open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
@@ -2111,15 +2178,18 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 |---|---|---|---|---|
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
-| **SHARE-1c** | open, four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-1c** | 🔨 BUILT, dark (2027-01-01), four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
 | **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
-| **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-3** | 🔨 BUILT, dark (2027-01-01, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-3a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-31, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3a.md) |
+| **SHARE-1c-3b** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` and its pack (2027-01-01, task 6698) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3b.md) |
 | **SHARE-1c-4** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 7267) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-4.md) |
+| **SHARE-1c-5** | 🔨 BUILT, dark behind `STUDIO_SHARED_TEXT_ASK_ORGS` (2026-12-31, task 7316) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-5.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
-| **SHARE-1g** | open, 1g-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
+| **SHARE-1g** | 🔨 BUILT, two parts, dark (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
 | **SHARE-1g-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-1.md) |
 | **SHARE-1g-2** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-2.md) |
 | **SHARE-1h** | 🔨 BUILT, no flag (2026-12-25, task 6780) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1h.md) |
@@ -2127,9 +2197,9 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
 | **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
 | **SHARE-2c** | 🔨 BUILT, dark (2c-2d: 2026-12-28, task 6729) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
-| **SHARE-3a** | open, 3a-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3a** | open, the owner preview of 3a-2, 3a-4 and 3a-5 are left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
-| **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
+| **SHARE-3a-2** | open, three parts BUILT, the owner preview is left (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
 | **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
 | **SHARE-3a-2e** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-31, task 7211) | STANDARD | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2e.md) |
@@ -2468,7 +2538,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5f-3b and 5g-1 to 5g-3 built, dark, 2026-12-28, task 6848) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5f-3c and 5g-1 to 5g-3 built, dark, 2027-01-01, task 6856) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
@@ -2485,7 +2555,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
 | **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
-| **BRAIN-12** | open, 12a and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30, tasks 6846 and 7258) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
+| **BRAIN-12** | BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-31) | HIGH | AGENT-SAFE. The flip and the repair run are OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -3102,7 +3172,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 - **What counts.** Each code file counts at its stored path, and the tests of a page count too. The parts of the manifest have a limit of their own, 1 MiB.
 - **The kit counts as the server does.** `npm run check` prints the size, and it fails over the limit. `outsideKit/codeSize.ts` picks the files, and `filesSize.ts` counts them. `tests/fixtures/studio_code_size_cases.json` holds both sides equal.
 - **A hidden character.** A code file with a character that no person sees, such as U+FEFF, gets the code `hidden_character`, with the file, the line and the column. The escape `\uFEFF` passes. The rule does not read the parts of the manifest. A byte order mark at the start of one of them gives a problem at its line 1.
-- **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. Task 7360 owns that limit.
+- **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. For an organization on `STUDIO_LARGE_PUSH_ORGS`, a zip carries a whole app in one save (§6.9, STU-CAP-2, task 7360).
 
     timeout 900 uv run pytest tests/unit/test_studio_code_size.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py -q
 
@@ -3211,7 +3281,7 @@ A file of `media_set.files` is a restricted file (FO-G1, FO-10, task 4431).
 3. **Only the door serves a file.** The serve route of migration 523 (`GET /studio/packages/{id}/objects/{name}/records/{rid}/files/{fid}`, `routes/studio/files.py`) checks the role of the viewer. No file has a public link, and no thumbnail skips the door.
 4. **No file reaches a model,** an embed, a search index or a log.
 5. **Each serve writes a read audit row** (§19.11.5).
-6. **The upload.** The render of D13c (built, dark) is the one caller of `files_store.put_file` today. FO-10 and FO-67 depend on D13c.
+6. **The upload.** The render of D13c and the picture of a product (OI-6b-5a) call `files_store.put_file` today. Both are dark. FO-10 and FO-67 depend on D13c.
 7. **The store today.** `studio_record_files` keeps the bytes in a BYTEA column (`infra/postgres/523_studio_record_files.sql`, `gateway/studio/files_store.py`). It takes PDF, PNG and JPEG only, with a cap of 10,000,000 bytes. A CHECK holds `size_bytes = octet_length(content)`.
 8. **FO-10 encrypts in that store.** It does not wait for task 701. Ciphertext is longer than the plain file, so the CHECK must change. In an expand step (R6), `size_bytes` keeps the plain size. A new nullable column keeps the stored size. The cap stays on the plain size.
 9. **The move.** Task 701 (MT-1g) moves files to the one object store (`acb_common/object_store.py`, D108). No slice of MT-1g names `studio_record_files` yet. FO-10 adds that row to MT-1g in `saas_multitenancy.md`. The move keeps the ciphertext. After the move, the largest file follows the plan of the seat (PLN-14).

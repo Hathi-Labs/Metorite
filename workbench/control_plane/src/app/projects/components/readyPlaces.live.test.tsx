@@ -14,11 +14,15 @@
  * - an answer shows for another task: "never shows for another";
  * - the Ask line drops `onRefused`: "reads the list again";
  * - `failureOf` drops the step: "shows the sentence and the step";
+ * - READY-4: `readyOff` is always true: "starts a new session";
+ * - READY-4: `readyOff` needs a connection: "with the flag off";
+ * - READY-4: `start` takes an empty box of a change: "sends nothing";
+ * - READY-4: the row drops the step: "a Resume that no computer can take";
  * - `room` counts in `awayStart`: "a machine that is only full";
  * - the move does not read the list first, or goes on after a release that
  *   failed: "ends nothing when", and "only while no agent took it".
  */
-import { miniDocument, type MiniElement } from "@/lib/testing/miniDom";
+import { miniDocument, MiniEvent, type MiniElement } from "@/lib/testing/miniDom";
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -51,6 +55,8 @@ import { MAX_SCOPE_TASKS, listMyAgents, placeScopeQuery } from "@/app/integratio
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { BULK_STARTS, MAX_BULK_ASK, SPLIT_PROJECTS } from "../lib/askAgent";
 import { AgentRunPanel } from "./AgentRunPanel";
+import { attentionPage } from "../lib/needsAttention";
+import { NeedsAttentionList } from "./NeedsAttentionList";
 import { AskAgentDialog } from "./AskAgentDialog";
 import { forgetPlaces } from "./useAgentPlaces";
 
@@ -82,6 +88,10 @@ const world = {
   /** The connections, by the query of the read. `""` answers each other one. */
   lists: {} as Record<string, Row[] | number>,
   cloud: undefined as Row[] | undefined,
+  /** `ready_mode` of the list (READY-4). */
+  mode: false,
+  /** The agent flag is off: the list answers 404. */
+  noList: false,
   runs: [] as Row[],
   next: {} as Row,
   acts: [] as Row[],
@@ -104,8 +114,9 @@ function answer(url: string, method: string, body: Row): Response {
   const no = (status: number, detail: unknown = "No.") => Response.json({ detail }, { status });
   if (url.includes("agent-access/connections")) {
     const rows = world.lists[url.split("?")[1] ?? ""] ?? world.lists[""];
+    if (world.noList) return no(404, "Not Found");
     if (typeof rows === "number") return no(rows, world.gone);
-    return Response.json({ connections: rows, quick_start: true, ...(world.cloud ? { cloud_places: world.cloud } : {}) });
+    return Response.json({ connections: rows, quick_start: true, ...(world.cloud ? { cloud_places: world.cloud } : {}), ...(world.mode ? { ready_mode: true } : {}) });
   }
   if (method === "POST" && /tasks\/[^/]+\/agent-runs$/.test(url)) {
     const refused = world.refusals.shift();
@@ -116,10 +127,17 @@ function answer(url: string, method: string, body: Row): Response {
   }
   if (method === "POST" && url.endsWith("/release")) {
     const run = one(url);
-    if (world.held || run.status !== "created") return no(409, "An agent took this task.");
+    if (world.held || run.status !== "created") return no(409, "An agent has this task, so nothing was stopped. To end it, open Details and press Release.");
     const ended = { ...run, status: "released", state: "released" };
     world.runs = world.runs.map((r) => (r.id === run.id ? ended : r));
     return Response.json({ run: ended, released: true });
+  }
+  if (url.endsWith("/resume")) {
+    const refused = world.refusals.shift();
+    return refused ? no(Number(refused.status ?? 409), refused) : Response.json({ run: one(url), resumed: true, created: true });
+  }
+  if (method === "POST" && url.endsWith("/activities")) {
+    return Response.json({ run: one(url), activity: { id: "a-9", type: "prompt", seq: 9, content: body }, created: true });
   }
   if (url.includes("/silent-jobs")) return Response.json({ jobs: world.silent });
   if (url.endsWith("/restart-silent")) {
@@ -189,7 +207,7 @@ beforeEach(() => {
   calls.length = 0;
   ticks = [];
   store.clear();
-  Object.assign(world, { lists: { "": [] }, cloud: undefined, runs: [], next: {}, acts: [], refusals: [], held: false, silent: [], held_back: [], gone: "No." });
+  Object.assign(world, { lists: { "": [] }, cloud: undefined, mode: false, noList: false, runs: [], next: {}, acts: [], refusals: [], held: false, silent: [], held_back: [], gone: "No." });
   notices.length = 0;
   setHidden(false);
   Object.assign(window, {
@@ -305,6 +323,35 @@ describe("the picker of the task card (Y10)", () => {
     await openPanel();
     expect(button("Start")).toBeDefined();
     expect(urls("connections").map((c) => c.url.split("?")[1])).toEqual(["task_id=task-1", "task_id=task-2"]);
+  });
+
+  // Task 7427. Mutation: drop `!read.failed` from `stands`.
+  it("a failed read of one task says nothing about the next task", async () => {
+    world.lists = { "task_id=task-1": 503, "task_id=task-2": [ready("a", "metorite-home")] };
+    await openPanel();
+    const failed = text();
+    const answered = holdBack("connections");
+    await openPanel(task("task-2", "p-2"));
+    expect(text()).not.toBe(failed);
+    await answered();
+    expect(button("Start")!.disabled).toBe(false);
+  });
+
+  // Task 7427. Mutation: drop the reset of `readFor` at the draw.
+  it("a task that comes back is settled by its new read only", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    const settled: string[] = [];
+    const show = async (id: string) => {
+      await act(async () => root.render(createElement(AgentRunPanel, { task: task(id) as never, onSettled: (of: string) => settled.push(of) })));
+      await settle();
+    };
+    await show("task-1");
+    const answered = holdBack("agent-runs");
+    await show("task-2");
+    await show("task-1");
+    expect(settled).toEqual(["task-1"]);
+    await answered();
+    expect(settled).toEqual(["task-1", "task-1"]);
   });
 
   it("a refusal shows the sentence and the step, reads the list again and keeps the words", async () => {
@@ -473,7 +520,7 @@ describe("the card after the press (Y11)", () => {
     world.held = true;
     await press(button("Start on aroh-dev-1"));
     expect(urls("tasks/task-1/agent-runs", "POST")).toEqual([]);
-    expect(all('[role="alert"]')[0].textContent).toContain("An agent took this task.");
+    expect(all('[role="alert"]')[0].textContent).toContain("An agent has this task, so nothing was stopped. To end it, open Details and press Release.");
     expect(world.runs[0].status).toBe("created");
     // The member then ends it. The press that failed starts nothing later.
     world.held = false;
@@ -522,7 +569,7 @@ describe("the card after the press (Y11)", () => {
     expect(all('[role="alert"]')).toHaveLength(0);
     expect(button("Start")!.disabled).toBeFalsy();
     expect(notices.map((n) => [n.variant, n.title, n.description])).toEqual([
-      ["error", 'Look at the agent on "Fix pump"', "aroh-dev-1 is packed. Come back later."],
+      ["error", 'No new start is confirmed on "Fix pump"', "aroh-dev-1 is packed. Come back later."],
     ]);
   });
 
@@ -617,6 +664,28 @@ describe("the card after the press (Y11)", () => {
     await away([notReady("a", "metorite-home", code)], { created_at: new Date(Date.now() - hours * 3_600_000).toISOString() });
     expect(text()).toContain(`metorite-home says ${code}.`);
     expect(text().includes("The agent can still start there, if the computer is ready within 24 hours")).toBe(still);
+  });
+
+  it("a computer that refused the start and then went offline promises nothing (task 7417)", async () => {
+    await away([notReady("a", "metorite-home", "offline")], { start_refused: true });
+    expect(text()).toContain("metorite-home says offline.");
+    expect(text()).not.toContain("The agent can still start there");
+  });
+
+  it("says one time that an agent took the start, and tells the pill (task 7417)", async () => {
+    world.lists[""] = [notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1)];
+    world.runs = [theRun()];
+    world.held = true;
+    const told: unknown[] = [];
+    await act(async () => root.render(createElement(AgentRunPanel, { task: task() as never, onRunTaken: (_id: string, t: boolean) => told.push(t) })));
+    await settle();
+    expect(told).toEqual([]);
+    // The agent takes the start between the last read and the press.
+    world.runs = [theRun({ agent_has_it: true })];
+    await press(button("Cancel"));
+    await settle();
+    expect(text().match(/An agent has this task/g)).toHaveLength(1);
+    expect(told.at(-1)).toBe(true);
   });
 
   describe("Try again of a start that nobody took", () => {
@@ -765,7 +834,7 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(button("1 computer is not ready")).toBeDefined();
     world.refusals = [{ error: "room", message: "metorite-home is packed.", step: "Come back later." }];
     await type("Fix the seal");
-    await press(button("Send to agent"));
+    await press(button("Start"));
     expect(text()).toContain("metorite-home is packed. Come back later.");
     expect(typed()).toBe("Fix the seal");
   });
@@ -826,12 +895,20 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(text()).toContain("No computer can take this now");
   });
 
+  it("one task with an agent at work: the press writes to it, so the button says no Start (task 7417)", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    world.runs = [theRun({ status: "in_progress", state: "working" })];
+    await openDialog();
+    expect(button("Send to agent")).toBeDefined();
+    expect(button("Start")).toBeUndefined();
+  });
+
   it("after a refused bulk ask, the list goes and the typed words stay", async () => {
     world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
     await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
     await type("Fix the seal");
     world.refusals = [1, 2].map(() => ({ error: "offline", message: "metorite-home is off.", step: "Turn it on." }));
-    await press(button("Send to agent"));
+    await press(button("Start"));
     expect(all('[data-ask-agent-result="refused"]')).toHaveLength(2);
     expect(all("[data-select]")).toHaveLength(0);
     expect(text()).not.toMatch(/Starts right away|not ready/);
@@ -843,7 +920,7 @@ describe("the Ask an agent dialog (Y10)", () => {
     world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
     await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
     await type("Fix the seal");
-    await press(button("Send to agent"));
+    await press(button("Start"));
     expect(all('[data-ask-agent-result="sent"]')).toHaveLength(2);
     expect(all("textarea")).toHaveLength(0);
   });
@@ -877,6 +954,150 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(text()).toContain("Could not load your agents.");
     expect(text()).not.toContain("You have no connected agent");
     expect(urls("connections")).toHaveLength(1);
+  });
+});
+
+describe("Ask for a change on a finished session (READY-4, Y18)", () => {
+  const card = "[data-agent-ask-change]";
+  const finished = async (rows: Row[] | number, mode = true) => {
+    world.mode = mode;
+    world.runs = [theRun({ status: "completed", state: "completed", ended_at: new Date().toISOString() })];
+    world.lists[""] = rows;
+    await openPanel();
+  };
+  const change = () => press(all(card)[0]);
+  /** What a press sent: a start, or a prompt on the old session. */
+  const sent = () => calls.filter((c) => c.method === "POST").map((c) => c.url);
+
+  it("starts a new session with the words, and writes nothing on the old one", async () => {
+    await finished([ready("a", "metorite-home")]);
+    await change();
+    expect(text()).toContain("finished");
+    expect(all(card)).toHaveLength(0);
+    expect(all("textarea")[0].getAttribute("aria-label")).toBe(BLOCK_COPY.changeBoxLabel);
+    expect(all("[data-agent-starter]")).toHaveLength(0);
+    await type("Make it blue");
+    await press(button("Start on metorite-home"));
+    expect(sent()).toHaveLength(1);
+    expect(urls("tasks/task-1/agent-runs", "POST")[0].body).toMatchObject({ connection_id: "a", body: "Make it blue", new_run: true });
+    expect(all("textarea")).toHaveLength(0);
+  });
+
+  it("sends nothing with an empty box, and Go back keeps the words", async () => {
+    await finished([ready("a", "metorite-home")]);
+    await change();
+    expect(button("Start on metorite-home")!.disabled).toBe(true);
+    // Enter takes another way than the button.
+    await act(async () => void all("textarea")[0].dispatchEvent(Object.assign(new MiniEvent("keydown"), { key: "Enter" })));
+    await settle();
+    expect(sent()).toEqual([]);
+    await type("Make it blue");
+    await press(button("Go back"));
+    expect(all("textarea")).toHaveLength(0);
+    await change();
+    expect(typed()).toBe("Make it blue");
+    expect(sent()).toEqual([]);
+  });
+
+  it("with no ready place: why, no Start, and a repaired computer shows in a minute", async () => {
+    await finished(TWO_NOT);
+    await change();
+    expect(text()).toContain("studio-box says signed_out.Do the signed_out step.");
+    expect(button(/^Start/)).toBeUndefined();
+    await type("Make it blue");
+    world.lists[""] = [ready("out", "studio-box")];
+    await minute();
+    expect(typed()).toBe("Make it blue");
+    expect(button("Start on studio-box")).toBeDefined();
+    expect(sent()).toEqual([]);
+  });
+
+  it("waits while the list loads, and says when it fails", async () => {
+    const answered = holdBack("connections");
+    await finished(500);
+    await change();
+    expect(all("textarea")).toHaveLength(0);
+    await answered();
+    expect(text()).toContain(BLOCK_COPY.listFailed);
+    world.lists[""] = [ready("a", "metorite-home")];
+    await press(button(BLOCK_COPY.tryAgain));
+    expect(all("textarea")).toHaveLength(1);
+    expect(sent()).toEqual([]);
+  });
+
+  it("with the flag off, a list that failed and then answers opens the old box", async () => {
+    await finished(500, false);
+    await change();
+    world.lists[""] = [conn("a", "metorite-home")];
+    await press(button(BLOCK_COPY.tryAgain));
+    expect(button(/^Start/)).toBeUndefined();
+    expect(all("textarea")).toHaveLength(1);
+    await type("Make it blue");
+    await press(button("Send"));
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatch(/agent-runs\/run-1\/activities$/);
+  });
+
+  it("with no connection: the link that connects one", async () => {
+    await finished([]);
+    await change();
+    expect(all("[data-agent-connect]")).toHaveLength(1);
+    expect(all("textarea")).toHaveLength(0);
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    ["one connection", [conn("a", "metorite-home")], false],
+    ["no connection", [], false],
+    ["no list at all", [], true],
+  ] as [string, Row[], boolean][])("with the flag off: the reply on the old session, as before (%s)", async (_name, rows, noList) => {
+    world.noList = noList;
+    await finished(rows, false);
+    await change();
+    await type("Make it blue");
+    await press(button("Send"));
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatch(/agent-runs\/run-1\/activities$/);
+  });
+});
+
+describe("a Resume of the Needs attention list (READY-4, Y19)", () => {
+  const changed = vi.fn();
+  const openList = async () => {
+    changed.mockClear();
+    const page = attentionPage({
+      total: 1, counts: { stalled: 1 },
+      rows: [{ kind: "stalled", task_id: "task-1", run_id: RUN, task_title: "Fix pump", title: "Fix pump", can_act: true, can_resume: true, actions: ["resume", "close_run"], since: new Date().toISOString() }],
+    });
+    await act(async () => root.render(createElement(NeedsAttentionList, {
+      page, error: null, onOpenTask: () => undefined, onBack: () => undefined, onChanged: changed,
+    })));
+    await settle();
+  };
+
+  it("a Resume that no computer can take: the sentence, the step and the way out", async () => {
+    world.refusals = [{ error: "signed_out", message: "studio-box is signed out.", step: "Sign in there." }];
+    await openList();
+    await press(button("Resume"));
+    expect(all('[role="alert"]')[0].textContent).toBe(
+      "studio-box is signed out. Sign in there. Close the run to start on another computer.");
+    expect(button("Close the run")).toBeDefined();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("another person reads who can, with no Try again", async () => {
+    world.refusals = [{ status: 403, error: "not_your_run", message: "Only the person of this agent starts it again." }];
+    await openList();
+    await press(button("Resume"));
+    expect(all('[role="alert"]')[0].textContent).toBe("Only the person of this agent starts it again.");
+  });
+
+  it("a Resume that worked reads the list again", async () => {
+    world.runs = [theRun()];
+    await openList();
+    await press(button("Resume"));
+    expect(all('[role="alert"]')).toHaveLength(0);
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -74,6 +74,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from tests.unit import _attachment_provider
 from tests.unit._attachment_provider import put_saver, put_sender
 from tests.unit._tenant_ladder import exec_ladder_files
 from tests.unit.test_email_drafts_keep_html import _box, _drop, _save, _seed_mail
@@ -187,7 +188,6 @@ def m(promoted, app_engine, monkeypatch) -> Iterator[SimpleNamespace]:
     m = _box(promoted, monkeypatch, "outlook", lambda: box.provider())
     m.box = box
     m.mail = _seed_mail(m.admin, org=m.org, account_id=m.aid, pmid="i-1")
-    monkeypatch.setattr(reply_card, "provider_session", drafting.provider_session)
     put_saver(monkeypatch)
     try:
         yield m
@@ -623,7 +623,7 @@ async def test_a_chat_card_send_goes(m, monkeypatch, mode) -> None:
 
     _template(m, monkeypatch, mode)
     left = _sender(m, monkeypatch)
-    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
     monkeypatch.setattr(account_ref, "resolve_account_filter",
                         AsyncMock(side_effect=lambda _db, a, *_a, **_k: a))
     await _drafts_save(m, monkeypatch)
@@ -642,7 +642,7 @@ async def test_a_narrowed_held_send_goes(m, monkeypatch, mode) -> None:
     names no kind, and it adds no form that the reply does not carry."""
     _template(m, monkeypatch, mode)
     left = _sender(m, monkeypatch)
-    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
     monkeypatch.setattr("gateway.routes.email.transport.messages.get_full_body",
                         AsyncMock(return_value={"body_text": "Edited."}))
     await _drafts_save(m, monkeypatch)
@@ -800,7 +800,7 @@ async def test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence(
 
     want = f"{_CALL}\n\n{_name_box(m, monkeypatch, pasted)}"
     left = _sender(m, monkeypatch)
-    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
     m.box.live["d-1"] = _CALL
     local = await _write(m, "new", body=_CALL)
     people = {**NOBODY, "to": [RAVI]}
@@ -970,7 +970,7 @@ async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, was,
     """The member approved the text with the old signature, and that text goes."""
     _template(m, monkeypatch, was)
     left = _sender(m, monkeypatch)
-    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
     await _draft_reply_signed(m, monkeypatch)
     [row] = _drafts(m)
     people = {**NOBODY, "to": [RAVI]}
@@ -1031,7 +1031,7 @@ async def test_a_compact_signature_from_before_an_edit_goes_once(
         return box
 
     monkeypatch.setattr(m.box, "provider", provider)
-    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(core, "provider_session", _attachment_provider.draft_session)
     put_sender(monkeypatch, send_mod, SimpleNamespace(send_message=provider().send_message))
     quote = _FWD if answer == "forward" else _CHAIN
     want = _signed("Hi.", short, quote)
@@ -1125,7 +1125,7 @@ def _wire_mail(m: SimpleNamespace, mp: pytest.MonkeyPatch,
         return box
 
     mp.setattr(m.box, "provider", provider)
-    mp.setattr(core, "provider_session", drafting.provider_session)
+    mp.setattr(core, "provider_session", _attachment_provider.draft_session)
     put_sender(mp, send_mod, provider())
     return sent
 

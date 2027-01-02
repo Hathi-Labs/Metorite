@@ -339,7 +339,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_app_people" in names
     # STU-MCP S5 (task 6734): the data backups of an app in studio-history (58 to 59).
     assert "studio_backups" in names
-    assert len(names) == 59
+    # J7-CHAT (task 5031): who writes code, in studio-writers (59 to 60).
+    assert "studio_code_writers" in names
+    assert len(names) == 60
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -373,6 +375,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-history"]["tools"])
         # SHARE-3a-3b: the dark people pack of the same owner.
         | frozenset(SKILL_FAMILIES["studio-people"]["tools"])
+        # J7-CHAT: the dark pack of who writes code, of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-writers"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 

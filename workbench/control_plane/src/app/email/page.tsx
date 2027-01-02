@@ -1099,7 +1099,12 @@ export default function EmailPage() {
       {/* Error banner — only for non-onboarding errors */}
       {(sentDraftNotice || error) && accounts.length > 0 && (
         <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50 bg-destructive text-destructive-foreground text-xs px-4 py-2 rounded-lg shadow-lg flex items-center gap-2">
-          <span role="alert">{sentDraftNotice || error}</span>
+          {/* An open notice never hides the error of a later act (task 7505). */}
+          <span role="alert">
+            {[...new Set([sentDraftNotice, error])].filter(Boolean).map((text) => (
+              <span key={text} className="block">{text}</span>
+            ))}
+          </span>
           <button
             onClick={() => useEmailStore.getState().clearError()}
             className="underline hover:no-underline"
@@ -1654,6 +1659,7 @@ export default function EmailPage() {
         unsavedEdit={composeDefaults?.unsavedEdit}
         aiFilled={composeDefaults?.aiFilled}
         handOver={composeDefaults?.handOver}
+        storedFiles={composeDefaults?.storedFiles}
         quote={composeDefaults?.quote}
         replyToMessageId={composeDefaults?.replyToMessageId}
         messageId={composeDefaults?.messageId}

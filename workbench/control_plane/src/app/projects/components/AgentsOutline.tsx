@@ -52,7 +52,7 @@ import { Input } from "@/components/ui/Input";
 import { Switch } from "@/components/ui/Switch";
 
 import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
-import { type LensSession, lensWord } from "../lib/agentLenses";
+import { type LensSession, lensWord, sessionWord } from "../lib/agentLenses";
 import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
 import {
@@ -69,9 +69,11 @@ import {
   selectionHolders,
 } from "../lib/agentTree";
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
+import { type MachineState, downOf } from "../lib/machineStates";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
 import { PausedLimitChip, pressKeys } from "./AgentSessionCard";
+import { MachineDownWords } from "./MachineDown";
 import { Square } from "./AgentSquares";
 
 export const OUTLINE_LABEL = "Outline of the whole map";
@@ -158,6 +160,10 @@ export interface AgentsOutlineProps {
   /** AMR-20: "Group by machine". Absent: the outline offers no switch. */
   byMachine?: boolean;
   onByMachine?: (next: boolean) => void;
+  /** MCAP-6b: the machine states of the map. A machine that is down says so on its row, and its agents draw muted. */
+  machines?: readonly MachineState[];
+  downIds?: ReadonlySet<string>;
+  nowMs?: number;
 }
 
 function Chevron({ folded, name, onFold }: { folded: boolean; name: string; onFold: (deep: boolean) => void }) {
@@ -212,7 +218,7 @@ function StateCell({ session, folded, lead = "", children }: { session: LensSess
 /** AMR-21b: the words before the rollup of a folded row that holds selected agents. */
 export const heldWords = (n: number): string => `${n} selected`;
 
-function RowBody({ row, nameOf, held = 0 }: { row: OutlineRow; nameOf: (email: string) => string; held?: number }) {
+function RowBody({ row, nameOf, held = 0, down = null, nowMs = 0 }: { row: OutlineRow; nameOf: (email: string) => string; held?: number; down?: MachineState | null; nowMs?: number }) {
   const lead = held > 0 ? `${heldWords(held)} · ` : "";
   if (row.kind === "person") {
     const name = nameOf(row.person);
@@ -239,7 +245,14 @@ function RowBody({ row, nameOf, held = 0 }: { row: OutlineRow; nameOf: (email: s
       return (
         <>
           {icon}
-          <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+          {down ? (
+            <span className="flex min-w-0 flex-col">
+              <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+              <MachineDownWords down={down} nowMs={nowMs} />
+            </span>
+          ) : (
+            <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+          )}
           {rollupCell}
         </>
       );
@@ -267,7 +280,7 @@ function RowBody({ row, nameOf, held = 0 }: { row: OutlineRow; nameOf: (email: s
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
         <StateCell session={s} folded={row.folded} lead={lead}>
-          {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
+          {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : sessionWord(s)}
         </StateCell>
       </>
     );
@@ -286,7 +299,7 @@ function RowBody({ row, nameOf, held = 0 }: { row: OutlineRow; nameOf: (email: s
         ) : null}
         {row.team ? <TeamChip team={row.team} /> : null}
         <StateCell session={s} folded={Boolean(row.folded)} lead={lead}>
-          {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
+          {row.folded ? [sessionWord(s), ...agentRollupParts(s)].join(" · ") : sessionWord(s)}
         </StateCell>
       </>
     );
@@ -405,7 +418,7 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, selectedIds, onOpenRow, focus = null, scrolled, bounded = false, pick = null } = props;
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, selectedIds, onOpenRow, focus = null, scrolled, bounded = false, pick = null, machines, downIds, nowMs } = props;
   const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
   // AMR-21b: a folded row that hides a selected agent holds the selection, so a pick shows. The folds stay as they are.
   const everySelected = useMemo(() => {
@@ -496,7 +509,7 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                 data-agent-outline-id={row.id}
                 data-agent-outline-selected={picked ? "" : undefined}
                 data-agent-outline-holds={holds > 0 ? holds : undefined}
-                className={`flex min-h-9 scroll-mb-20 scroll-mt-2 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}${bounded ? " pr-2" : ""}${picked || holds > 0 ? " bg-primary/10" : ""}`}
+                className={`flex min-h-9 scroll-mb-20 scroll-mt-2 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" || ("session" in row && downIds?.has(row.session.id)) ? "opacity-60" : ""}${bounded ? " pr-2" : ""}${picked || holds > 0 ? " bg-primary/10" : ""}`}
               >
                 <span className="flex w-6 shrink-0 justify-center">
                   {foldable ? <Chevron folded={folded} name={rowName(row, nameOf)} onFold={(deep) => onFold(foldId, deep)} /> : null}
@@ -510,7 +523,7 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                   // LIMIT-1c: on a narrow screen, the chip and the state of a paused row take a second line.
                   className={`cc-link flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-1.5 text-xs ${"session" in row && row.session.pausedLimit ? "flex-wrap" : ""}`}
                 >
-                  <RowBody row={row} nameOf={nameOf} held={holds} />
+                  <RowBody row={row} nameOf={nameOf} held={holds} down={row.kind === "machine" ? downOf(machines, row.sessions[0]?.person ?? "", row.place.host) : null} nowMs={nowMs} />
                 </span>
               </li>
             );

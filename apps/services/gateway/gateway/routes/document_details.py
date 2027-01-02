@@ -11,10 +11,14 @@ Each handler checks in this order:
 1. ``details_allowed`` for the org of the session, else 404. No session opens
    and no body is read, so an org off the flag learns nothing.
 2. :data:`ADMIN_RIGHT`, else 403.
-3. ``PUT`` only: the ``If-Match`` header (400 for a bad token). Then the body,
+3. ``PUT`` only: the organization of the form (:data:`EXPECTED_ORG`). One that is
+   missing, or is not the org of the session, is 409 ``other_organization``. The
+   answer holds no details, and no body is read. ⚠️ The header only refuses. It
+   never chooses the org of a read or of a write (R5).
+4. ``PUT`` only: the ``If-Match`` header (400 for a bad token). Then the body,
    read with a cap (413), then its shape and its fields (422). The 422 lists
    each bad field at once, by its path, so the form can mark each one.
-4. One ``tenant_session()``. A token that is not the stored time is 412
+5. One ``tenant_session()``. A token that is not the stored time is 412
    ``precondition_failed``, and nothing is written. **No header means "I saw no
    saved details"**, so it is 412 too when a row exists.
 
@@ -51,11 +55,17 @@ ADMIN_RIGHT = "admin:settings:manage"
 #: The largest legal document fits (a test holds that), and a larger body stops.
 MAX_BODY_BYTES = 128 * 1024
 
+#: The organization that the page read its form from. ``GET`` gives it as
+#: ``organization_id``.
+EXPECTED_ORG = "X-Expected-Organization"
+
 NO_ADMIN_RIGHT = "Only an admin of your organization can open the company details."
 BAD_BODY_TEXT = "The form sent something that we cannot read. Load the page again."
 TOO_LARGE_TEXT = "The details are too long. Make the texts shorter, then save again."
 UNREADABLE_TEXT = "We cannot read the company details now. Try again in a few seconds."
 NOT_SAVED_TEXT = "We could not save the company details. Try again in a few seconds."
+OTHER_ORG_TEXT = ("Your account changed since you opened this page, so nothing was saved. "
+                  "Load the page again.")
 STALE_TEXT = "Someone else changed the company details since you opened this page."
 
 
@@ -71,6 +81,15 @@ def _admin_gate(user: UserContext) -> None:
         raise HTTPException(status_code=404, detail="Not Found")
     if not user.has_permission(ADMIN_RIGHT):
         raise _refused(403, "forbidden", NO_ADMIN_RIGHT)
+
+
+def _same_org_gate(user: UserContext, expected: str | None) -> None:
+    """409 when the form names no org, or another org than the session."""
+    own = str(user.organization_id or "").strip().lower()
+    # A direct call (a test) gets the Header sentinel, so only a str counts.
+    named = expected.strip().lower() if isinstance(expected, str) else ""
+    if not named or named != own:
+        raise _refused(409, "other_organization", OTHER_ORG_TEXT)
 
 
 def _answer(details: store.Details) -> dict[str, Any]:
@@ -118,7 +137,8 @@ async def get_document_details(
             details = await store.read_details(db)
     except Exception as exc:
         _fault("document_details.read_failed", exc, "details_unreadable", UNREADABLE_TEXT)
-    return {**_answer(details), "choices": store.form_choices()}
+    return {**_answer(details), "organization_id": str(user.organization_id),
+            "choices": store.form_choices()}
 
 
 @router.put("/document-details")
@@ -126,9 +146,11 @@ async def put_document_details(
     request: Request,
     user: UserContext = Depends(get_current_user),
     if_match: str | None = Header(None, alias="If-Match"),
+    expected_org: str | None = Header(None, alias=EXPECTED_ORG),
 ) -> dict[str, Any]:
     """Replace the company details. Only an admin may."""
     _admin_gate(user)
+    _same_org_gate(user, expected_org)
     # A direct call (a test) gets the Header sentinel, so only a str counts.
     expected = parse_precondition(if_match) if isinstance(if_match, str) else None
     doc = _doc(await _read_body(request))

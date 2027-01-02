@@ -174,6 +174,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
         {"app_id": "app-mine", "scope_kind": "group", "scope_subject": "group:ops",
          "installed_by": PRIYA},
     )
+    # ── her machine "Not in use" (MCAP-6a), and the one of Ravi ──
+    fake.seed_rows("agent_machine_marks", {"member_email": PRIYA}, {"member_email": RAVI})
+    fake.seed_rows("agent_machine_outages", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her Claude cloud place (CLD-3a), and the one of Ravi ──
     fake.seed_rows("agent_cloud_places", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her one private goal record (WS-WEB WEB-10) ──
@@ -552,6 +555,13 @@ async def test_the_response_says_what_happened_table_by_table(
         "chat_card_rows": 0,
         # WS-CO CO-4: the fake holds no shadow row of the member.
         "chat_join_rows": 0,
+        # Task 7246: the fake holds no WhatsApp link and no nudge of the member.
+        "whatsapp_cards": 0,
+        "whatsapp_messages": 0,
+        "whatsapp_links": 0,
+        "nudges": 0,
+        "nudge_signals": 0,
+        "nudge_requests": 0,
         # WS-TOF TOF-2b: the fake holds no tool failure row of the member.
         "failure_event_rows": 0,
         # SBX-2: the fake holds no run capability of the member.
@@ -578,6 +588,8 @@ async def test_the_response_says_what_happened_table_by_table(
         # SW-77a: the fake holds no machine health report of the member.
         "box_health": 0,
         # CLD-3a: her one Claude cloud place. The place of Ravi stays.
+        "machine_marks": 1,
+        "machine_outages": 1,
         "cloud_places": 1,
         # WS-BRIEF BR-4: the fake holds no brief of the member.
         "brief_runs": 0,
@@ -641,6 +653,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "studio_shared_skills": 1,
         # CRX 9c: the fake holds no target of hers. A target stays with the plan.
         "crm_member_targets": 0,
+        # WS-39 LOG-3: the fake holds no logged change of hers. The log stays.
+        "project_changes": 0,
     }
 
 
@@ -1231,6 +1245,31 @@ def test_the_shadow_join_rows_of_this_org_go_before_her_private_chats() -> None:
     assert cascade_closure("chat_join_log") == set()
 
 
+def test_the_phone_and_the_nudges_of_this_org_go_before_their_parents() -> None:
+    """Task 7246. Three tables hold the phone of a member, and three hold the
+    nudges that Metorite sent to them. Each clause names the member and the
+    bound org, so a link of the same address in another org stays. They stand
+    before the link and the chat that they hang off, as the list reads.
+
+    The real rows: ``test_member_purge_whatsapp_r8.py``.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_children
+
+    found = {r.table: r for r in _PURGE_DELETES}
+    for table in ("whatsapp_pending_acts", "whatsapp_bot_messages", "whatsapp_member_links",
+                  "reach_outbox", "reach_signal_log", "reach_requests"):
+        assert found[table].where == (
+            f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"), table
+    order = [r.table for r in _PURGE_DELETES]
+    assert "whatsapp_pending_acts" in cascade_children("whatsapp_member_links")
+    assert order.index("whatsapp_pending_acts") < order.index("whatsapp_member_links")
+    for table in ("whatsapp_pending_acts", "whatsapp_bot_messages"):
+        assert order.index(table) < order.index("chat_session"), table
+
+
 def test_the_member_s_private_change_history_goes() -> None:
     """WS-CRM CRM-M1: the Change history rows private to the member go.
 
@@ -1698,8 +1737,10 @@ def test_a_store_purge_is_called_by_the_purge_body() -> None:
 #: joins it: the test pins the size and the highest migration that may create a
 #: member of the set. 2026-11-23: `crm_views` left the set, because task 1570
 #: put it on `_PURGE_DELETES` (`crm_private_views`). 33 became 32.
+#: 2027-01-01: task 7246 sorted the three WhatsApp tables and the three nudge
+#: tables of a member. 32 became 26.
 _PERSON_TABLES_FROZEN_AT_MIGRATION = 348
-_PERSON_TABLES_FROZEN_COUNT = 32
+_PERSON_TABLES_FROZEN_COUNT = 26
 _PERSON_TABLES_NOT_YET_SORTED = frozenset({
     "agent_connection", "app_pins", "artifact_member", "artifacts", "attachments",
     "calendar_day_state", "calendar_rollover_log", "copilot_config",
@@ -1708,8 +1749,7 @@ _PERSON_TABLES_NOT_YET_SORTED = frozenset({
     "email_mailbox_purges", "kb_pages", "kb_spaces", "live_session",
     "my_day_card_state", "my_day_judgments", "my_tasks_horizons",
     "my_tasks_reviews", "notes_glossary", "org_membership", "pm_agent_runs",
-    "pm_task_personal", "reach_outbox", "reach_requests", "reach_signal_log",
-    "whatsapp_bot_messages", "whatsapp_member_links", "whatsapp_pending_acts",
+    "pm_task_personal",
 })
 
 

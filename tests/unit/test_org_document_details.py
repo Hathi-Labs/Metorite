@@ -94,6 +94,23 @@ def test_a_code_with_spaces_hyphens_and_small_letters_is_cleaned() -> None:
     assert out["payment"]["ifsc"] == "SBIN0001234"
 
 
+@pytest.mark.parametrize(("prefix", "start", "bad"), [
+    ("KM-", "142", []), ("", "1", []), ("QTN/26-27/", "999999", []), ("a", "0007", []),
+    # A digit at the end makes "A1" + "0002" read as "A" + "10002".
+    ("A1", "1", ["numbers.prefix"]), ("KM 1-", "1", ["numbers.prefix"]),
+    ("K.M", "1", ["numbers.prefix"]), ("क-", "1", ["numbers.prefix"]),
+    ("K" * 11, "1", ["numbers.prefix"]), ("", "0", ["numbers.start"]),
+    ("", "1000000", ["numbers.start"]), ("", "-1", ["numbers.start"]),
+    ("", "1.5", ["numbers.start"]), ("", "१", ["numbers.start"]),
+])
+def test_the_number_series_takes_only_a_safe_start(prefix: str, start: str, bad: list[str]) -> None:
+    doc = _doc(numbers={"prefix": prefix, "start": start})
+    if bad:
+        assert list(_problems(doc)) == bad
+    else:
+        assert store.clean_doc(doc)["numbers"] == {"prefix": prefix, "start": str(int(start))}
+
+
 #: The web form reads the same cases (``documentDetails.test.ts``), so that a 412
 #: on its own save is not "someone else changed these details".
 CLEAN_CASES = json.loads(
@@ -195,8 +212,9 @@ def test_a_blank_premises_goes_away() -> None:
 def test_each_text_field_has_a_length() -> None:
     for group, specs in store.GROUPS.items():
         for spec in specs:
-            if spec.name in {"gstin", "pan", "ifsc", "currency"}:
-                continue  # the pattern bounds these
+            if spec.picks or spec.name in {"gstin", "pan", "ifsc", "currency", "seller_gstin",
+                                           "start"}:
+                continue  # the pattern, the list of words or the GSTINs of the form bound these
             ok = store.clean_doc(_doc(**{group: {spec.name: "a" * spec.max_chars}}))
             assert len(ok[group][spec.name]) == spec.max_chars
             got = _problems(_doc(**{group: {spec.name: "a" * (spec.max_chars + 1)}}))
@@ -251,7 +269,9 @@ def _without(doc: dict[str, Any], group: str, key: str | None = None) -> dict[st
 
 
 @pytest.mark.parametrize("bad", [
-    None, [], {}, _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
+    None, [], {}, _without(_doc(), "format"), _without(_doc(), "format", "unit"),
+    _without(_doc(), "numbers"), _without(_doc(), "numbers", "start"),
+    _without(_doc(), "payment"), _without(_doc(), "payment", "ifsc"),
     {**_doc(), "organization_id": OTHER_ORG}, {**_doc(), "premises": {}},
     {**_doc(), "premises": [{"name": "x"}]}, _doc(company={"legal_name": 7}),
 ])
@@ -265,7 +285,8 @@ def test_a_body_of_another_shape_is_refused(bad: Any) -> None:
 @pytest.mark.parametrize("value", [
     "not json", 7, [], {"premises": 7}, {"company": {"legal_name": 7}},
     {"company": {"new_field": "x"}}, {"new_group": {}}, {"premises": ["x"]},
-    {"defaults": {"validity_days": "x"}}, {"defaults": 7},
+    {"defaults": {"validity_days": "x"}}, {"defaults": 7}, {"format": {"unit": "no"}},
+    {"format": {"image": "show"}}, {"tax": {"mode": "igst"}}, {"tax": {"rate": "18"}},
 ])
 def test_a_stored_value_of_another_shape_raises(value: Any) -> None:
     row = SimpleNamespace(value=value, updated_by="a@b.c", updated_at=datetime.now(UTC))
@@ -279,6 +300,115 @@ def test_a_stored_value_with_a_missing_field_reads_it_as_empty() -> None:
     doc = store._parse(row).doc
     assert doc["company"]["legal_name"] == "Kite" and doc["company"]["pan"] == ""
     assert doc["premises"] == [] and doc["defaults"]["validity_days"] is None
+
+
+def test_a_column_shows_until_an_admin_turns_it_off() -> None:
+    shown = {"layout": "standard", "hsn_sac": "show", "unit": "show", "discount": "show",
+             "picture": "hide"}
+    assert store.empty_doc()["format"] == shown
+    row = SimpleNamespace(value={"format": {"unit": "hide"}}, updated_by="a@b.c",
+                          updated_at=datetime.now(UTC))
+    assert store._parse(row).doc["format"] == {**shown, "unit": "hide"}
+    got = _problems(_doc(format={"unit": "no"}))
+    assert [(p.field, p.label) for p in got.values()] == [("format.unit", "Unit column")]
+
+
+def _sells(gstin: str, **groups: Any) -> dict[str, Any]:
+    return _doc(tax={"mode": "gst", "seller_gstin": gstin}, **groups)
+
+
+def test_the_gstin_that_sells_is_one_of_the_form() -> None:
+    """Mutations: no check; a check of the company alone."""
+    assert store.clean_doc(_doc())["tax"] == {"mode": "none", "seller_gstin": ""}
+    for gstin in (GSTIN_MH, GSTIN_KA, " 29aapfu-0939 f1zr "):
+        want = GSTIN_MH if gstin == GSTIN_MH else GSTIN_KA
+        assert store.clean_doc(_sells(gstin))["tax"] == {"mode": "gst", "seller_gstin": want}
+    for gstin, words in (("", store.PICK_SELLER), (GSTIN_28, store.SELLER_GONE), ("x", store.SELLER_GONE)):
+        got = _problems(_sells(gstin))
+        assert [(p.field, p.message) for p in got.values()] == [("tax.seller_gstin", words)]
+
+
+def test_the_premises_that_sells_cannot_go_while_gst_is_on() -> None:
+    doc = _sells(GSTIN_KA)
+    doc["premises"].pop()
+    assert list(_problems(doc)) == ["tax.seller_gstin"]
+    # An empty GSTIN of the company is no seller.
+    assert list(_problems(_sells("", company={"gstin": ""}))) == ["tax.seller_gstin"]
+    doc["tax"]["mode"] = "none"
+    assert store.clean_doc(doc)["tax"] == {"mode": "none", "seller_gstin": ""}
+
+
+def test_the_place_that_sells_has_an_address() -> None:
+    doc = _sells(GSTIN_KA)
+    doc["premises"][1]["address"] = " "
+    assert [(p.field, p.message) for p in _problems(doc).values()] == [
+        ("tax.seller_gstin", store.SELLER_NO_ADDRESS)]
+    # Two places share the GSTIN, and one has an address.
+    doc["premises"].append({**doc["premises"][1], "name": "Depot", "address": "3 Depot Road"})
+    assert store.clean_doc(doc)["tax"]["seller_gstin"] == GSTIN_KA
+
+
+def test_a_pick_that_the_form_does_not_draw_gets_no_message() -> None:
+    """GST on with a GSTIN that is too long, then off again. Mutation: the length rule."""
+    out = store.clean_doc(_doc(tax={"mode": "none", "seller_gstin": GSTIN_MH + "2"}))
+    assert out["tax"] == {"mode": "none", "seller_gstin": ""}
+    assert [p.message for p in _problems(_sells(GSTIN_MH + "2")).values()] == [store.SELLER_GONE]
+
+
+def test_a_document_never_names_another_seller() -> None:
+    """A row that somebody changed by hand. The form still opens, so an admin repairs it."""
+    row = _sells(GSTIN_28)
+    assert asyncio.run(store.read_details(FakeDB(row))).doc["tax"]["seller_gstin"] == GSTIN_28
+    with pytest.raises(store.DetailsCorrupt):
+        asyncio.run(store.printable_details(FakeDB(row)))
+
+
+def test_the_row_holds_the_tax_only_while_gst_is_on(api: Any) -> None:
+    first = _put(api, _doc())
+    assert "tax" not in api.db.row.value
+    on = _put(api, _sells(GSTIN_KA), first.json()["updated_at"])
+    assert api.db.row.value["tax"] == {"mode": "gst", "seller_gstin": GSTIN_KA}
+    assert "format" not in api.db.row.value
+    event = api.audits[-1]
+    assert event.payload["fields"] == ["tax.mode", "tax.seller_gstin"]
+    assert GSTIN_KA not in repr(event)
+    assert _put(api, _doc(), on.json()["updated_at"]).json()["changed"]
+    assert "tax" not in api.db.row.value
+
+
+def test_the_row_holds_the_columns_only_when_one_is_off(api: Any) -> None:
+    """A process before OI-6b-1 refuses the group, so a rollback must not meet it.
+    Mutation: write each group always."""
+    first = _put(api, _doc())
+    assert "format" not in api.db.row.value and first.json()["details"]["format"]["unit"] == "show"
+    off = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert api.db.row.value["format"] == {"hsn_sac": "show", "unit": "hide", "discount": "show"}
+    assert api.audits[-1].payload["fields"] == ["format.unit"]
+    assert api.client.get(PATH).json()["details"]["format"]["unit"] == "hide"
+    back = _put(api, _doc(), off.json()["updated_at"])
+    assert back.json()["changed"] and "format" not in api.db.row.value
+
+
+def test_the_row_holds_the_pictures_only_while_they_are_on(api: Any) -> None:
+    """A process before OI-6b-5b refuses the field. Mutation: write the usual one too."""
+    first = _put(api, _doc(format={"picture": "show"}))
+    assert first.status_code == 200 and api.db.row.value["format"]["picture"] == "show"
+    off = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert off.status_code == 200 and "picture" not in api.db.row.value["format"]
+    assert api.client.get(PATH).json()["details"]["format"]["picture"] == "hide"
+
+
+def test_the_row_holds_the_layout_only_when_it_is_not_the_usual_one(api: Any) -> None:
+    """A process before OI-6b-2 refuses the field. Mutation: write the usual one too."""
+    first = _put(api, _doc(format={"layout": "compact"}))
+    assert first.status_code == 200 and api.db.row.value["format"]["layout"] == "compact"
+    assert api.client.get(PATH).json()["details"]["format"]["layout"] == "compact"
+    back = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert back.json()["changed"] and "layout" not in api.db.row.value["format"]
+    assert api.client.get(PATH).json()["details"]["format"]["layout"] == "standard"
+    assert [(p.field, p.label) for p in _problems(_doc(format={"layout": "tall"})).values()] == [
+        ("format.layout", "Layout of a quote")]
+    assert _put(api, _doc(format={"layout": "tall"}), back.json()["updated_at"]).status_code == 422
 
 
 def test_the_changed_fields_are_names_only() -> None:
@@ -366,8 +496,16 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Any:
     return box
 
 
-def _put(api: Any, doc: Any, token: str | None = None) -> Any:
+_OF_THE_SESSION = object()
+
+
+def _put(api: Any, doc: Any, token: str | None = None, form: Any = _OF_THE_SESSION) -> Any:
+    """*form* is the organization that the page read. None sends no header."""
     headers = {"content-type": "application/json"}
+    if form is _OF_THE_SESSION:
+        form = api.org or ""
+    if form is not None:
+        headers[routes.EXPECTED_ORG] = form
     if token is not None:
         headers["If-Match"] = token
     content = doc if isinstance(doc, bytes) else json.dumps(doc)
@@ -418,6 +556,39 @@ def test_the_flag_lists_organizations(monkeypatch: pytest.MonkeyPatch, value: st
     monkeypatch.setattr(get_settings(), "org_document_details_orgs", value, raising=False)
     assert store.details_allowed(ORG) is on
     assert store.details_allowed(None) is False and store.details_allowed("") is False
+
+
+def test_get_names_the_org_of_the_session(api: Any) -> None:
+    assert api.client.get(PATH).json()["organization_id"] == ORG
+
+
+@pytest.mark.parametrize("form", [None, "", "  ", "x", OTHER_ORG, f"{ORG},{OTHER_ORG}"])
+def test_a_form_of_another_org_is_409_and_writes_nothing(api: Any, form: str | None) -> None:
+    """The organization gate of a save (task 7249). Mutations: drop the gate, or
+    accept a missing header -> red."""
+    api.db = FakeDB(_doc())
+    token = api.client.get(PATH).json()["updated_at"]
+    api.sessions = 0
+    # A body that is not JSON gets 409 too, so no body is read.
+    for body in (_doc(payment={"bank_name": "New"}), b"{"):
+        answer = _put(api, body, token, form=form)
+        assert answer.status_code == 409, answer.text
+        assert answer.json() == {"detail": {
+            "code": "other_organization", "message": routes.OTHER_ORG_TEXT}}
+    assert api.sessions == 0 and api.db.writes == 0 and api.audits == []
+
+
+def test_the_form_header_never_chooses_the_org(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R5: the flag, the right and the audit line all read the session. A header that
+    names an org with the flag on opens nothing for a session of another org."""
+    api.org = OTHER_ORG
+    assert _put(api, _doc(), form=ORG).status_code == 404
+    monkeypatch.setattr(get_settings(), "org_document_details_orgs", "*", raising=False)
+    assert _put(api, _doc(), form=ORG).status_code == 409
+    assert _put(api, _doc(), form=f" {OTHER_ORG.upper()} ").status_code == 200
+    assert [e.organization_id for e in api.audits] == [OTHER_ORG]
+    api.grants = []
+    assert _put(api, _doc(), form=ORG).status_code == 403
 
 
 def test_a_bad_field_is_422_with_its_path_and_its_row(api: Any) -> None:

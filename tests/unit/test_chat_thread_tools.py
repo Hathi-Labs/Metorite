@@ -766,7 +766,9 @@ def test_the_pack_is_dark_and_names_only_its_tools() -> None:
     # CRX 10f-1 (task 6199): the dark crm-prices pack comes after crm-form-drafts.
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack is last of all.
     # RSA-2a (task 4564): the four dark CRM set-up packs come after crm-prices.
-    assert list(tp.PACKS)[-13:-10] == [PACK, "chat-files", "agent-registry"], (
+    # CRX 10g-4 (task 7297): the dark crm-quotes pack comes after crm-prices.
+    # Task 6764: the hidden whatsapp-answers pack is last, one place more.
+    assert list(tp.PACKS)[-15:-12] == [PACK, "chat-files", "agent-registry"], (
         "near the end, so the cap drops it early")
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != PACK:

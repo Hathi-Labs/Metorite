@@ -24,6 +24,8 @@ and no organization data. PR 4172 review P1-2: ``kit.json`` holds the facts of
 the bound tenant, so the kit follows the contract of its org: ``code_first_on``,
 and ``maps_on`` and ``route_on`` (STU-MAPS MAPS-4). With maps on, the kit also
 holds the map rule, the map engine in ``package.json`` and the map example.
+STU-CAP-2 slice B1: ``AGENTS.md`` names the zip push only to an organization of
+``agent_oauth.studio_large_push_allowed``.
 Each other byte is the same for each organization.
 
 Fence: ``tests/unit/test_kit_download_route.py``, ``tests/unit/test_kit_zip.py``
@@ -38,7 +40,7 @@ from acb_auth import UserContext, agent_oauth, get_current_user, require_feature
 from acb_common.brand import current_brand
 from acb_common.db import current_tenant, tenant_session
 from acb_common.maps_flag import maps_on, place_on, route_on
-from acb_common.studio_flags import code_first_on
+from acb_common.studio_flags import api_reads_on, code_first_on, connection_reads_on
 from acb_playbook import CLIENTS, build_kit_zip, build_studio_kit_zip, kit_version
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import text
@@ -129,11 +131,15 @@ studio_router = APIRouter(
 async def studio_kit_download(user: UserContext = Depends(get_current_user)) -> Response:
     """The zip of the Studio app kit. ``kit.json`` holds ``code_first_on``,
     ``maps_on``, ``route_on`` and ``place_on`` of the bound tenant (R5: never a value of the
-    request). The map parts of the kit follow ``maps_on``."""
+    request). The map parts of the kit follow ``maps_on``. CONN-1: the part
+    on a connected server follows ``connection_reads_on``. CONN-3: the part on an API
+    connection follows ``api_reads_on``."""
     org = current_tenant() or getattr(user, "organization_id", None)
     return Response(
         content=build_studio_kit_zip(code_first=code_first_on(org), maps=maps_on(org), maps_route=route_on(org),
-                                     maps_place=place_on(org)),
+                                     maps_place=place_on(org), connections=connection_reads_on(org),
+                                     apis=api_reads_on(org),
+                                     large_push=agent_oauth.studio_large_push_allowed(org)),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{current_brand().key}-studio-app-kit.zip"',

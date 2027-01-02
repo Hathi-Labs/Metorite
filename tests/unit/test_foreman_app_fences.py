@@ -1,0 +1,138 @@
+"""Fences of the Foreman app (metorite_forge.md §22.2 and §22.3, task 7337).
+
+An agent with the right to run commands can reach the page of the Foreman. So the page must reach nothing of the app.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+APP = ROOT / "apps" / "connectors" / "foreman_app"
+
+
+def _rust() -> str:
+    files = sorted((APP / "src").rglob("*.rs"))
+    assert len(files) >= 3, "the scan finds the files"
+    return "\n".join(f.read_text(encoding="utf-8") for f in files)
+
+
+def test_the_page_has_no_access_to_the_app() -> None:
+    conf = json.loads((APP / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert conf["app"]["withGlobalTauri"] is False
+    # An empty list and no `capabilities` folder: Tauri takes each file of that folder when the list is absent.
+    assert conf["app"]["security"]["capabilities"] == []
+    assert not (APP / "capabilities").exists()
+    assert not (APP / "permissions").exists()
+
+
+def test_the_app_registers_no_command() -> None:
+    code = _rust()
+    for word in ("tauri::command", "invoke_handler", "generate_handler", "add_capability", "initialization_script", ".eval("):
+        assert word not in code, word
+
+
+def test_the_app_starts_only_the_engine() -> None:
+    code = _rust()
+    assert len(re.findall(r"Command::new\(", code)) == 1
+    assert "Command::new(&place.node)" in code
+    assert "screen.json" not in code, "the app never reads the secret of the screen"
+    # After a dialog, the words are fixed. Only the folder of the system dialog and the plan of the engine are free.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    assert re.findall(r"&\[(\"[^\]]*)\]", asks) == [
+        '"allow", "--project", "saved", "--plan"',
+        '"allow", &format!("--project={id}"), &format!("--label={label}"), "--exact", right',
+        '"disallow", "--plan"',
+        '"disallow", "--exact"',
+        '"service", "install"',
+        '"update", "--now"',
+    ]
+    assert 'cmd.arg("--").arg(f)' in code
+    # B5: the window is in front at the press, and again after the wait, just before the dialog.
+    assert asks.index(".filter(in_front)") < asks.index("sleep(s.asks.wait())") < asks.index("if !in_front(&w)") < asks.index("let end = match what")
+    assert ".env" not in code, "the engine sees the environment of the app as it is"
+    # A release build takes the engine from `engine.json` only, never from a variable.
+    assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
+
+
+def test_the_first_button_of_each_question_changes_nothing() -> None:
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    # rfd makes the first button the default, so Enter presses it (B6).
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", asks) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(NO.into(), act.into())",
+        "MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into())",
+    ]
+    for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
+        assert word in asks, word
+    # The two questions of the tray, "Quit Foreman?" and "Foreman could not pause", go through one function.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", main) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(no.into(), yes.into())",
+    ]
+    assert "if r == MessageDialogResult::Custom(yes.into()) {" in main and "MessageDialogResult::Ok" not in main
+    assert re.findall(r'"([^"]+)",\n\s+"([^"]+)",\n\s+move \|\|', main) == [("Quit Foreman", "Cancel"), ("Quit anyway", "Keep it open")]
+
+
+def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert _rust().count("request_restart()") == 1
+    body = main[main.index("fn renew(") : main.index("app.request_restart()")]
+    for word in ("&s.wanted, &s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
+        assert word in body, word
+    # A new version can come while a dialog is open. The end of the last dialog asks again, and a "Quit anyway" stays a quit.
+    end = main[main.index("TALKS.fetch_sub(1") : main.index("fn trouble(")]
+    assert "== 1 {" in end and "HANDLE.get()" in end and "renew(app);" in end
+    assert "HANDLE.set(app.handle().clone())" in main
+    # The end of an ask does the same. One swap of `ending` lets one caller through, so two ends make one start.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    asked = asks[asks.index("pub fn asked(") : asks.index("fn in_front(")]
+    assert asked.count("s.asks.end(") == 1 and asked.count("end_ask(") == 2
+    assert asked.index("s.asks.end(") < asked.index("renew(&app);") < asked.index("s.asks.wait()")
+    assert "s.ending.swap(true" in body
+    leave = main[main.index('"Quit anyway"') : main.index("fn heard(")]
+    assert ".ending.store(true" in leave.split("app.exit(0)")[0]
+
+
+def test_only_a_press_of_a_person_says_open() -> None:
+    # After a stop of the screen, "open" starts it again and "start" does not. An install can write the files at that time.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    press = main[main.index("fn open(") : main.index("fn browser(")]
+    assert re.findall(r'say\("(\w+)"\)', press) == ["open"]
+    assert re.findall(r'say\("(open|start)"\)', main) == ["open", "start", "start"]
+    follow = (ROOT / "apps/connectors/foreman/src/screen/follow.mjs").read_text(encoding="utf-8")
+    for word in ("open", "start", "pause", "resume", "quit"):
+        assert f"word === '{word}'" in follow, word
+
+
+def test_a_new_window_never_asks() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    body = main[main.index(".on_new_window(") : main.index("NewWindowResponse::Deny")]
+    assert "Go::Browser" in body
+    assert "ask" not in body.lower()
+
+
+def test_no_plugin_puts_its_own_confirm_into_the_page() -> None:
+    # The dialog plugin replaces `window.confirm` with a function that always reads as yes.
+    assert "tauri-plugin-dialog" not in (APP / "Cargo.toml").read_text(encoding="utf-8")
+
+
+def test_each_address_goes_through_the_gate() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert main.count("WebviewWindowBuilder::new(") == 1
+    assert ".on_navigation(move |to| match gate(&a, to)" in main
+    assert ".on_new_window(move |to, _|" in main
+    assert "NewWindowResponse::Allow" not in main
+    assert ".filter(is_engine)" in main
+
+
+def test_the_app_and_the_engine_know_the_same_tray_words() -> None:
+    tray = (ROOT / "apps/connectors/foreman/src/screen/tray.mjs").read_text(encoding="utf-8")
+    found = re.search(r"TRAYS = \[([^\]]+)\]", tray)
+    assert found
+    words = set(re.findall(r"'(\w+)'", found.group(1)))
+    assert words == {"ready", "ask", "problem", "paused"}
+    assert {f.stem.removeprefix("tray-") for f in (APP / "icons").glob("tray-*.png")} == words

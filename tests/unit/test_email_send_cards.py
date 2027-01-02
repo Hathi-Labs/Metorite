@@ -40,6 +40,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import senders as s
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_session
 from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._email_fakes import bind_db
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -515,8 +516,9 @@ async def _send(expect: dict[str, list[str]] | None, drow: SimpleNamespace):
     req = d.DraftSendRequest(account_id=BOX, draft_id=LOCAL_DRAFT_ID, expect=expect)
     with patch.object(d, "_tenant_session", bind_db(db)), \
             patch.object(d, "_assert_account_owner", AsyncMock()), \
-            patch.object(d, "provider_session", provider_session), \
+            pytest.MonkeyPatch.context() as mp, \
             contextlib.suppress(_Reached):
+        put_session(mp, provider_session)
         await d.send_draft_endpoint(
             req, SimpleNamespace(add_task=lambda *a: None), user=USER)
     return reached
@@ -596,17 +598,20 @@ async def test_the_post_reads_the_link_through_the_one_helper() -> None:
     """The target route and the POST read one stored link, so the card shows
     the link that a POST with no link uses."""
     stored = AsyncMock(return_value="mailto:unsub@list.example")
+    refused = AsyncMock(authenticate=AsyncMock(return_value=False),
+                        credentials_dirty=lambda: False)
     req = s.UnsubscribeRequest(account_id=BOX, email=SENDER)
     with patch.object(s, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(s, "_assert_account_owner", AsyncMock()), \
             patch.object(s, "_stored_unsubscribe_link", stored), \
-            patch.object(s, "provider_session") as sess, \
+            patch.object(s, "_provider_for_account",
+                         AsyncMock(return_value=(refused, None, USER.email))), \
             patch.object(s, "_apply_newsletter_status", AsyncMock(return_value=0)):
-        sess.return_value.__aenter__.return_value = SimpleNamespace(authed=False)
         res = await s.unsubscribe_sender(
             req, SimpleNamespace(add_task=lambda *a: None), user=USER)
     stored.assert_awaited_once()
     assert res["unsubscribe_link"] == "mailto:unsub@list.example"
+    assert res["detail"] == "auth-failed"
 
 
 async def test_the_post_keeps_a_link_that_the_ui_passes() -> None:
@@ -760,7 +765,8 @@ async def _send_to(provider: _OutlookDraft, *, expect: Any, drow: SimpleNamespac
     req = d.DraftSendRequest(account_id=BOX, draft_id=LOCAL_DRAFT_ID, expect=expect)
     with patch.object(d, "_tenant_session", bind_db(db)), \
             patch.object(d, "_assert_account_owner", AsyncMock()), \
-            patch.object(d, "provider_session", provider_session):
+            pytest.MonkeyPatch.context() as mp:
+        put_session(mp, provider_session)
         await d.send_draft_endpoint(
             req, SimpleNamespace(add_task=lambda *a: None), user=USER)
 

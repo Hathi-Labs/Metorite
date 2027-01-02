@@ -429,3 +429,20 @@ describe("Open in editor waits for the save (review of PR 4185)", () => {
     expect(row(SAVE_NEW)).toContain("Open in editor");
   });
 });
+
+describe("a failed script that the assistant ran again (task 6982)", () => {
+  it("draws its exit chip without red, and keeps the red chip when nothing repaired it", () => {
+    const bad = FINISHED_TURN.find((e) => e.status !== "running" && e.name.includes("compute_run"))!;
+    const good: ToolEvent = {
+      ...bad, id: "again", status: "done", startedAt: (bad.endedAt ?? NOW) + 1, endedAt: (bad.endedAt ?? NOW) + 9,
+      result: "{'exit_code': 0, 'timed_out': False, 'stdout': 'ok', 'stderr': '', 'files': []}",
+    };
+    const chip = (events: ToolEvent[]) => blocks(
+      renderToStaticMarkup(createElement(CodingTrail, { build: BUILD, toolEvents: events, progressLines: [], isActive: false })),
+      "data-exit-chip",
+    )[0];
+    expect(chip([bad])).toContain("text-term-error");
+    expect(chip([bad, good])).toContain('data-exit-chip="failed"');
+    expect(chip([bad, good])).not.toContain("term-error");
+  });
+});

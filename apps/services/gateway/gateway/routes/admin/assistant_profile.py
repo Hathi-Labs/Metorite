@@ -1238,6 +1238,12 @@ async def put_assistant_profile(
             merge = _with_last(_MERGE_KEY, _PUT_LAST_MERGE)
 
     async def _run(db: Any) -> Any:
+        if put.key == "apps" and via is not None:
+            # It can take two spelling rows: the gate locks the row of the session,
+            # and the write goes to the row of the brief. One order (task 7541).
+            from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
+
+            await db.execute(_sql(_LOCK_SPELLINGS_SQL), {"uid": uid})
         await _learning_gate(db, uid, via)
         row_uid = uid
         if put.key == "apps":

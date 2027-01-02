@@ -420,9 +420,19 @@ Now two secrets with different jobs:
 
 `POST /agent/webhook/{source}` dispatches an agent run and had no authentication and no `assert_can_run_agent` — a fourth run path, internet-reachable through Caddy, that bypassed every gate in §5.
 
-It now requires an HMAC-SHA256 signature over the raw body in `X-CC-Signature`, with per-source secrets (`AGENT_WEBHOOK_SECRET_<SOURCE>`) overriding a global one. A valid signature *is* the authorization: it proves the platform's own secret produced the request, which is the same trust level as the internal token. There is no member to resolve, which is precisely why the signature is mandatory.
+It now requires an HMAC-SHA256 signature over the time and the raw body in `X-CC-Signature` (the format is below), with per-source secrets (`AGENT_WEBHOOK_SECRET_<SOURCE>`) overriding a global one. A valid signature *is* the authorization: it proves the platform's own secret produced the request, which is the same trust level as the internal token. There is no member to resolve, which is precisely why the signature is mandatory.
 
 **It fails closed when unconfigured** — 503, naming the variable to set — unlike the bridge and bot-token checks elsewhere, which allow when unset. Those receive data; this one starts an agent run. Safe to make strict because nothing calls this path today: the provider receivers live in `ingestion/sources/*/webhook.py` and dispatch no agents (`FOUNDATION_AUDIT_REPORT.md`), so there is no working sender to break.
+
+**The organization of the run (task 6833).** The signature proves the secret of the deployment, and not a tenant. So the run is of the one organization that owns the deployment `agents.json` (`_agents_file_org`, from `AGENT_REGISTRY_ORGS`). With `*`, with several organizations or with none, no agent starts, and the log says `webhook.no_organization`. The organization never comes from the event. Fence: `tests/unit/test_webhook_run_org.py`.
+
+**One event, one run (task 7476).** Three gaps closed before the first route:
+
+- **Time.** The signature covers `<time>.<raw body>`, with the time in `X-CC-Timestamp`. It may be five minutes from ours. A used signature is kept in Redis, and a second request with it gets 409. With Redis down, or with no answer from it in 3 seconds, the answer is 503, and nothing starts. One signature starts an event at most once, and a fault after the claim uses it up. So for each new try the sender signs the event again with a new time. An event whose answer got lost can then start twice.
+- **Source.** The signed body must name the source of the address. Another source is 400. One global secret can serve several sources, so the address alone proves nothing.
+- **Words of the sender.** They stand under one key, `event_data`. The executor shows it to the model as the data of the event. It never reads a member, a context, a history or a mode from there.
+
+Fences: `tests/unit/test_webhook_run_org.py` and `tests/unit/test_webhook_run_memberless.py`.
 
 ---
 

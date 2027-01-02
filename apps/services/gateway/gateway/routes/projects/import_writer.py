@@ -54,8 +54,10 @@ from gateway.routes.projects.authority import (
     removed_among,
 )
 from gateway.routes.projects.core import (
+    EPIC_TYPE_NAME,
     _log,
     _tenant_session,
+    as_read,
     insert_assignees,
     insert_row,
     is_transient,
@@ -66,6 +68,8 @@ from gateway.routes.projects.core import (
     seed_order_board,
     status_order_sql,
     status_owner_id,
+    takes_system_type,
+    type_label,
     update_row,
     vocabulary_scope,
 )
@@ -236,7 +240,7 @@ LANES_BY_ID_SQL = (
     "   AND s.category <> 'triage'"
 )
 TYPES_SQL = (
-    "SELECT id, name, coalesce(is_epic, false) AS is_epic FROM pm_task_types "
+    "SELECT id, name, is_system, coalesce(is_epic, false) AS is_epic FROM pm_task_types "
     " WHERE project_id = CAST(:root AS uuid)"
 )
 GROUP_EXISTS_SQL = (
@@ -973,7 +977,7 @@ async def _write_tasks(
     existing = await _existing_state(
         db, organization_id, [known[t.ref][0] for t in chunk if kinds.get(t.ref) == "import"]
     )
-    types = await _types_by_root(db, set(progress["roots"].values()))
+    types = await _types_by_root(db, set(progress["roots"].values()), organization_id)
     counts: Counter[str] = Counter(
         {
             "written": 0,
@@ -1010,6 +1014,7 @@ async def _write_tasks(
             comments,
             admin,
             counts,
+            organization_id=organization_id,
             for_update=kind == "import",
         )
         if kind == "import":
@@ -1084,6 +1089,7 @@ async def _incoming(
     admin: str,
     counts: Counter[str],
     *,
+    organization_id: str,
     for_update: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """What the source says this task is now: the UPDATABLE fields, and the
@@ -1116,7 +1122,10 @@ async def _incoming(
         else:
             counts["detached"] += 1
 
-    type_id, epic = (None, False) if for_update else await _type_id(db, types, root, task.task_type)
+    type_id, epic = (
+        (None, False) if for_update
+        else await _type_id(db, types, root, task.task_type, organization_id)
+    )
     if epic and parent_id:
         # §3.4: an Epic has no parent. Keep the parent, drop the type.
         type_id = None
@@ -1469,24 +1478,43 @@ def _status_for(
     return statuses[0][1], statuses[0][2]
 
 
-async def _types_by_root(db: Any, roots: set[str]) -> dict[str, dict[str, tuple[str, bool]]]:
+async def _types_by_root(
+    db: Any, roots: set[str], organization_id: str,
+) -> dict[str, dict[str, tuple[str, bool]]]:
+    """The types of each root by their lower-case names. EM-6: a type answers
+    to its word too (``core.type_label``), so a source type "Milestone" takes
+    the system type and makes no second one. A type with that stored name
+    comes first, because the space already uses it."""
     out: dict[str, dict[str, tuple[str, bool]]] = {}
     for root in roots:
         rows = (await db.execute(text(TYPES_SQL), {"root": root})).fetchall()
         out[root] = {str(r.name).lower(): (str(r.id), bool(r.is_epic)) for r in rows}
+        for r in rows:
+            out[root].setdefault(
+                type_label(r, organization_id).lower(), (str(r.id), bool(r.is_epic)))
     return out
 
 
 async def _type_id(
-    db: Any, types: dict[str, dict[str, tuple[str, bool]]], root: str, name: str | None
+    db: Any, types: dict[str, dict[str, tuple[str, bool]]], root: str, name: str | None,
+    organization_id: str,
 ) -> tuple[str | None, bool]:
     """§6.5 — the source type by name onto the root's types, created when
     missing. Returns ``(type id, is_epic)``. No name takes the root's default
-    type, which is ``None`` here."""
+    type, which is ``None`` here.
+
+    EM-6b: while the plan flag is on, a name that reads as "Epic" or as
+    "Milestone" (``core.takes_system_type``) takes the system type. So a file
+    that holds both names gives milestones for both, and no suffix is needed."""
     if not name:
         return None, False
     key = name.strip().lower()
     known = types.setdefault(root, {})
+    if key not in known and takes_system_type(name, organization_id):
+        # A look-alike name takes what its plain form takes.
+        plain = known.get(as_read(name)) or known.get(EPIC_TYPE_NAME.lower())
+        if plain is not None:
+            known[key] = plain
     if key not in known:
         row = await insert_row(
             db,

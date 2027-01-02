@@ -208,9 +208,22 @@ async def _link_message(p, sender: str, code: str) -> httpx.Response:
     return await _webhook(p, _change(_BOT, sender, f"Link me: {code}"))
 
 
+def _active_in(p, org: str, email: str) -> None:
+    """The one member row of the address, in *org*. The route refuses a code to a
+    person with no active row (task 7246), and an address has one row in all."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (organization_id, email, display_name, status) "
+            "VALUES (CAST(:o AS uuid), :e, 'M', 'active') ON CONFLICT (lower(email)) "
+            "DO UPDATE SET organization_id = EXCLUDED.organization_id"),
+            {"o": org, "e": email})
+
+
 async def _issue(p, *, org: str, email: str) -> httpx.Response:
     """The REAL code route, with the tenant bound as ``acb_auth.deps`` binds it."""
     from gateway.routes.whatsapp_channel.link import router
+
+    _active_in(p, org, email)
 
     async def _user() -> UserContext:
         bind_tenant(org)

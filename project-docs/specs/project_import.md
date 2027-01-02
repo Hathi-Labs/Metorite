@@ -650,7 +650,9 @@ A row with `project_id IS NULL` belongs to the whole organization. On
   and creates the type when it is missing. An Epic has no parent (§3.4 of
   `project_management_app.md`). So a subtask whose source type is "Epic"
   keeps its parent and takes the default type. The report counts it as
-  `epic_demoted`.
+  `epic_demoted`. Where `PROJECTS_PLAN_VIEW_ORGS` is on, a source type
+  "Milestone" takes the Epic type too, by the same rule (EM-6b, §13.10.4 of
+  `project_management_app.md`).
 - **Custom fields** come from the view export. Each field becomes a
   `pm_custom_fields` row on its project. The `field_key` is the slug of the
   name, which must match `^[a-z][a-z0-9_]{0,62}$`. The type guess:

@@ -29,6 +29,8 @@
  * see project-docs/spec_chat_ux.md.
  */
 
+import { CardWaitsContext, StepsOpenContext } from "@/lib/cardWaits";
+import { failedTones, failedWords, undoneSteps, undoneWords, type FailedTone } from "@/lib/stepTone";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import type { ThemedIcon } from "@/components/Icon";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -59,7 +61,6 @@ import {
   capOutput,
   commandOf,
   describeToolStep,
-  eventFailed,
   isProfileGroup,
   profileGroupLabel,
   scriptOf,
@@ -69,6 +70,7 @@ import {
   type StepStatus,
   type ToolStep,
 } from "@/lib/toolSteps";
+import { useMilestoneProbe } from "@/app/projects/lib/milestoneProbe";
 
 export interface ThinkingContainerProps {
   toolEvents: ToolEvent[];
@@ -327,7 +329,7 @@ function tokenizeSegment(segment: string, isFirst: boolean): React.ReactNode[] {
 export const STATUS_WORD: Record<StepStatus, string> = {
   running: "running",
   done: "done",
-  failed: "failed",
+  failed: "didn't work",
 };
 
 /** "Output cut at 4,000 characters" under a long output, so a cut is visible. */
@@ -593,9 +595,20 @@ function ArgsDetail({ event, step, dur }: { event: ToolEvent; step: ToolStep; du
   );
 }
 
+/** The status of a step in words. Only a failed step shows them: see `lib/stepTone.ts`. */
+export function StepStatusWord({ status, tone }: { status: StepStatus; tone?: FailedTone }) {
+  if (status !== "failed") return <span className="sr-only">{STATUS_WORD[status]}</span>;
+  return (
+    <span data-failed-tone={tone ?? "red"} className={`text-[10px] shrink-0 ${tone ? "text-muted-foreground" : "text-destructive"}`}>
+      {failedWords(tone)}
+    </span>
+  );
+}
+
 /** A hand-off's own steps, as a branch under the step that asked. */
 function SubAgentSteps({ event }: { event: ToolEvent }) {
   const said = event.subAgentText ? capOutput(event.subAgentText, 2000) : null;
+  const tones = failedTones(event.subAgentTools ?? [], useContext(StepsOpenContext));
   return (
     <div className="mt-1.5 ml-3 relative">
       <div className="absolute left-[-12px] top-0 bottom-0 w-px bg-border" />
@@ -620,19 +633,18 @@ function SubAgentSteps({ event }: { event: ToolEvent }) {
           <ul className="space-y-1">
           {event.subAgentTools.map((st) => {
             const step = describeToolStep(st);
+            const tone = tones.get(st.id);
+            const red = step.status === "failed" && !tone;
             return (
               <li key={st.id} className="relative flex items-start gap-2 min-w-0" data-step-status={step.status}>
                 <div className="absolute left-[6px] top-[8px] w-[8px] h-px bg-border/70" aria-hidden="true" />
-                <span className={`shrink-0 mt-0.5 ml-[14px] ${STATUS_INK[step.status]}`}>
+                <span className={`shrink-0 mt-0.5 ml-[14px] ${tone ? STATUS_INK.done : STATUS_INK[step.status]}`}>
                   <TimelineIcon iconKey={KIND_ICON[step.kind]} />
                 </span>
-                <span className={`text-[11px] min-w-0 truncate ${step.status === "failed" ? "text-destructive" : step.status === "running" ? "chat-shimmer-text" : "text-foreground"}`}>
+                <span className={`text-[11px] min-w-0 truncate ${red ? "text-destructive" : step.status === "running" ? "chat-shimmer-text" : "text-foreground"}`}>
                   {step.label}
                 </span>
-                <span className="sr-only">{STATUS_WORD[step.status]}</span>
-                {step.status === "failed" && (
-                  <span className="text-[10px] text-destructive shrink-0">failed</span>
-                )}
+                <StepStatusWord status={step.status} tone={tone} />
                 {st.result && step.status !== "running" && (
                   // One line, and an ellipsis where it stops: `truncate`,
                   // never a silent cut. The tooltip holds the rest.
@@ -666,10 +678,13 @@ export function ToolStepRow({
   open,
   onToggle,
   evidence,
+  tone,
 }: {
   event: ToolEvent;
   open: boolean;
   onToggle?: () => void;
+  /** Set when the step failed and is not red (`failedTones`). */
+  tone?: FailedTone;
   /** The read's receipt (§24 rule 2). It replaces the raw arguments and
    *  output in the detail. */
   evidence?: React.ReactNode | null;
@@ -677,7 +692,7 @@ export function ToolStepRow({
   const step = describeToolStep(event);
   const agentWords = splitAgentLabel(step);
   const running = step.status === "running";
-  const failed = step.status === "failed";
+  const failed = step.status === "failed" && !tone;
   const dur = event.endedAt && event.startedAt ? event.endedAt - event.startedAt : undefined;
   const hasSubAgent = !!(event.subAgentName && (event.subAgentTools?.length || event.subAgentText));
   const hasEvidence = evidence != null && !running;
@@ -699,7 +714,7 @@ export function ToolStepRow({
       <span data-trail-icon="" className={`${TRAIL_ICON_CELL} relative z-10 mt-[0.3rem]`}>
         <TimelineIcon
           iconKey={KIND_ICON[step.kind]}
-          className={running ? `${STATUS_INK.running} drop-shadow-[0_0_4px_currentColor]` : STATUS_INK[step.status]}
+          className={running ? `${STATUS_INK.running} drop-shadow-[0_0_4px_currentColor]` : tone ? STATUS_INK.done : STATUS_INK[step.status]}
         />
       </span>
 
@@ -738,8 +753,7 @@ export function ToolStepRow({
               {step.target}
             </span>
           )}
-          <span className="sr-only">{STATUS_WORD[step.status]}</span>
-          {failed && <span className="text-destructive text-[10px] shrink-0">failed</span>}
+          <StepStatusWord status={step.status} tone={tone} />
           {dur !== undefined && dur > 1000 && (
             <span data-step-duration="" className="text-[10px] text-muted-foreground tabular-nums shrink-0">{(dur / 1000).toFixed(1)}s</span>
           )}
@@ -846,6 +860,9 @@ export default function ThinkingContainer({
   const hasNarration = !!(narrationSegments && narrationSegments.length > 0);
   const hasTools = toolEvents.length > 0;
   const hasContent = hasTools || hasReasoning || hasNarration;
+  // EM-3 — a step that writes "epic" takes the word of the org, and the trail
+  // draws again when the answer arrives.
+  useMilestoneProbe(toolEvents.some((t) => t.name.includes("epic")));
 
   // Closed until the member opens it (owner, 2026-11-03: "only the user can
   // opt to open it if he wants to know what is going on under the hood").
@@ -909,8 +926,9 @@ export default function ThinkingContainer({
     [toolEvents, hasReasoning, hasNarration],
   );
 
-  const hasError = toolEvents.some(eventFailed);
-  const failedCount = toolEvents.filter(eventFailed).length;
+  const calm = !useContext(CardWaitsContext) && isActive;
+  const tones = useMemo(() => failedTones(toolEvents, calm), [toolEvents, calm]);
+  const undone = undoneSteps(toolEvents, tones);
 
   // Live tail of the model's chain-of-thought — shown in the header while
   // active so the user sees the "stream of consciousness" even collapsed
@@ -951,6 +969,7 @@ export default function ThinkingContainer({
   }, [isActive, toolEvents]);
 
   return (
+    <StepsOpenContext.Provider value={calm}>
     <div className="my-2 rounded-lg border border-border/40 bg-card/30 overflow-hidden glass:rounded-[10px] glass:border-transparent glass:bg-secondary/50" data-trail="">
       {/* ── Header ─────────────────────────────────────────────────── */}
       <button
@@ -964,7 +983,7 @@ export default function ThinkingContainer({
         {/* The trail's one icon column: the same cell as every step's, so
             the header icon sits on the axis (`lib/trailLayout.ts`). */}
         <span data-trail-icon="" className={TRAIL_ICON_CELL}>
-          {hasError ? (
+          {undone > 0 ? (
             <AppIcon name="X" className="text-destructive" size={14} strokeWidth={2} />
           ) : isActive ? (
             <AppIcon name="Brain" className="text-info" size={14} strokeWidth={1.5} />
@@ -984,9 +1003,9 @@ export default function ThinkingContainer({
             <span className="glass:glass-typing-dot" />
           </span>
         )}
-        {!isActive && failedCount > 0 && (
-          <span className="shrink-0 text-[10px] text-destructive">
-            {failedCount} failed
+        {undone > 0 && (
+          <span data-trail-undone="" className="shrink-0 text-[10px] text-destructive">
+            {undoneWords(undone)}
           </span>
         )}
         {totalMs !== null && (
@@ -1090,6 +1109,7 @@ export default function ThinkingContainer({
                     key={event.id}
                     event={event}
                     open={open}
+                    tone={tones.get(event.id)}
                     evidence={evidenceFor?.(event) ?? null}
                     onToggle={() =>
                       setToolOverrides((prev) => ({ ...prev, [event.id]: !open }))
@@ -1106,5 +1126,6 @@ export default function ThinkingContainer({
         </div>
       )}
     </div>
+    </StepsOpenContext.Provider>
   );
 }

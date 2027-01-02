@@ -25,6 +25,12 @@ call only for a model that names ``gemini-3``. So the second tool round of
 loads that file by path, so the router needs no install of the repo. When
 LiteLLM names Gemini 4 itself, the patch answers ``native`` and changes nothing.
 
+**The tier names (task 7482).** The LiteLLM proxy first reads a call with the
+tier name, such as ``tier-balanced``. That name holds no "gemini", so LiteLLM
+removed the thought signatures and sent a placeholder to Google.
+:func:`keep_signatures_of_tiers` tells LiteLLM which tier names point to a
+Gemini model. A tier of another vendor still loses them.
+
 Run it with Python 3.12, because LiteLLM has no wheels for 3.14 yet::
 
     uv run --no-project --python 3.12 --with "litellm[proxy]==1.103.0" \\
@@ -59,6 +65,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import fnmatch
 import importlib.util
 import json
 import math
@@ -148,6 +155,46 @@ def apply_gemini4_patch() -> str:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return str(module.apply())
+
+
+def gemini_tiers(data: dict) -> tuple[set[str], set[str]]:
+    """The names of a tier map: those that point only to Gemini models, and the
+    others. A name can stand in the map more than once."""
+    gemini: set[str] = set()
+    other: set[str] = set()
+    for model in data.get("model_list") or []:
+        target = str((model.get("litellm_params") or {}).get("model") or "")
+        (gemini if "gemini" in target.lower() else other).add(str(model.get("model_name") or ""))
+    return gemini - other, other
+
+
+def keep_signatures_of_tiers(data: dict) -> str:
+    """Widen LiteLLM's check for a Gemini model with the tier names of *data*.
+
+    A call that names its provider keeps the answer of LiteLLM, so the real
+    call to another vendor still loses the signatures. Fails open, as the
+    Gemini 4 patch does: then LiteLLM sends its placeholder, and calls work."""
+    try:
+        import litellm.utils as utils
+
+        original = utils._is_gemini_model
+    except (ImportError, AttributeError):
+        return "unavailable"
+    gemini, other = gemini_tiers(data)
+
+    def _is_gemini_model(model: str | None, custom_llm_provider: str | None) -> bool:
+        if original(model, custom_llm_provider):
+            return True
+        if custom_llm_provider or not model:
+            return False
+        if model in gemini or model in other:
+            return model in gemini
+        # A name that a pattern takes, such as "*" or "tier-*". When patterns of both match, it is no Gemini.
+        return (any(fnmatch.fnmatchcase(model, name) for name in gemini)
+                and not any(fnmatch.fnmatchcase(model, name) for name in other))
+
+    utils._is_gemini_model = _is_gemini_model
+    return "patched"
 
 
 #: The one rate table of the repo. It is READ with ``ast``, never imported.
@@ -454,6 +501,10 @@ def main(argv: list[str]) -> int:
         keyed = keyed_config(config, key, rates)
         delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
+    import yaml
+
+    tiers = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+    print(f"run_model_router: the signatures of the tier names: {keep_signatures_of_tiers(tiers)}", flush=True)
     spend_log = os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()
     if spend_log or budget is not None:
         install_spend_log(Path(spend_log) if spend_log else None, budget,

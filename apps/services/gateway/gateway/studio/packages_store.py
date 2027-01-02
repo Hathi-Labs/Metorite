@@ -330,6 +330,7 @@ from acb_common.studio_manifest import (
     held_targets,
     manifest_hash,
     outside_reads,
+    parse_uses,
 )
 
 # PUB-2a. The path and size rules live in ``acb_common.studio_paths``. The
@@ -621,6 +622,17 @@ _VERSION_USES_SQL = (
     f"AND jsonb_typeof(a.one -> 'uses') = 'string' AND {_VERSION_WAS_LIVE}"
 )
 
+#: CONN-3. The distinct connection names of the same versions. The names of each version go
+#: together, so a name of one version can close a tool of another. That fails closed.
+_VERSION_CONNECTIONS_SQL = (
+    "SELECT DISTINCT CASE jsonb_typeof(c.one) WHEN 'string' THEN c.one #>> '{}' "
+    "ELSE c.one ->> 'name' END FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'connections') "
+    "WHEN 'array' THEN v.manifest -> 'connections' ELSE '[]'::jsonb END) AS c(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    f"AND jsonb_typeof(c.one) IN ('string', 'object') AND {_VERSION_WAS_LIVE}"
+)
+
 #: BRAIN-9c. What decides a copy, for each app of ``:ids`` of the bound org that runs now:
 #: the ``exports`` of the live version, the ``exports`` of each version that was ever live (so
 #: not of one that waits for a press, STU-MCP S3d), and the stored level
@@ -900,6 +912,34 @@ _PENDING_SQL = (
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND v.review_status = 'pending' "
     "ORDER BY v.published_at, a.id, v.version LIMIT :limit"
+)
+
+#: WS-STU CONN-2. :data:`_PENDING_SQL` for named ``approved`` versions, with the
+#: same columns. Only :func:`approved_versions` runs it.
+_APPROVED_SQL = (
+    _PENDING_SQL.replace("v.review_status = 'pending' ", "v.review_status = 'approved' "
+                         "AND (v.app_id, v.version) IN (SELECT * FROM "
+                         "unnest(CAST(:apps AS uuid[]), CAST(:versions AS int[]))) ")
+)
+
+#: WS-STU CONN-2. The LIVE version of each package of the bound org that another
+#: member approved and that names a connection, with or without an org install.
+#: The owner asked for that approval, so the row names no private package. A
+#: version that only its owner approved (``source: self``) is not here: its org
+#: install puts it in the queue. A version with no audit row of an approval is not
+#: here either: the comparison with NULL is not true. Only :func:`approved_live_with_needs` runs it.
+_APPROVED_LIVE_SQL = (
+    "SELECT a.id::text, v.version, v.manifest FROM apps a "
+    "JOIN app_versions v ON v.organization_id = a.organization_id AND v.app_id = a.id "
+    "AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.status <> 'archived' AND a.paused_at IS NULL AND v.review_status = 'approved' "
+    "AND jsonb_typeof(v.manifest->'connections') = 'array' "
+    "AND v.manifest->'connections' <> CAST('[]' AS jsonb) "
+    "AND (SELECT COALESCE(r.detail->>'source', '') FROM app_audit r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.app_id = v.app_id "
+    "AND r.app_version = v.version AND r.kind = 'action' AND r.detail->>'op' = :op "
+    "AND r.detail->>'review' = 'approved' ORDER BY r.id DESC LIMIT 1) <> 'self'"
 )
 
 #: The longest release note, in characters.
@@ -1805,9 +1845,17 @@ async def ever_reads(db: Any, package_id: str) -> OutsideReads:
 
     A tab can stay open on an old version after an upgrade, and the door gets
     no version from it that it can trust. So the no-save rule of a viewer asks
-    each version, and not only the one that is installed now."""
+    each version, and not only the one that is installed now.
+
+    CONN-3: a read of an "Add API" connection counts only with its connection name, so
+    the names of the versions come too, when an action has the shape of such a read."""
     rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
-    return outside_reads({"actions": [{"uses": str(r[0])} for r in rows]})
+    uses = [str(r[0]) for r in rows]
+    names: list[str] = []
+    if any((ref := parse_uses(u)) is not None and ref.api is not None for u in uses):
+        held = (await db.execute(text(_VERSION_CONNECTIONS_SQL), {"id": package_id})).all()
+        names = [str(r[0]) for r in held if r[0] is not None]
+    return outside_reads({"actions": [{"uses": u} for u in uses], "connections": names})
 
 
 @dataclass(frozen=True)
@@ -4195,6 +4243,41 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
         raise PackageStoreError(f"limit must be an integer from 1 to {MAX_PENDING_PAGE}")
     rows = (await db.execute(text(_PENDING_SQL), {"op": REVIEW_OP, "limit": limit + 1})).all()
     return [_pending(r) for r in rows[:limit]], len(rows) > limit
+
+
+def check_publish_right(can_publish: object) -> None:
+    """Raise :class:`ApprovalRefused` unless *can_publish* is exactly ``True``
+    (WS-STU CONN-2). A read of the approver checks it before any statement."""
+    _right(can_publish)
+
+
+async def approved_versions(db: Any, versions: Sequence[tuple[str, int]], *, can_publish: bool,
+                            limit: int = MAX_PENDING_PAGE) -> tuple[list[PendingVersion], bool]:
+    """The ``approved`` versions of *versions* in the shape of
+    :func:`list_pending_versions`, for an account that waits (WS-STU CONN-2).
+
+    *versions* are versions of live ORG installs, or of
+    :func:`approved_live_with_needs`. So the read names no private package. An
+    empty list sends no statement."""
+    _right(can_publish)
+    if not versions:
+        return [], False
+    rows = (await db.execute(text(_APPROVED_SQL), {
+        "op": REVIEW_OP, "limit": limit + 1, "apps": [a for a, _v in versions],
+        "versions": [int(v) for _a, v in versions]})).all()
+    return [_pending(r) for r in rows[:limit]], len(rows) > limit
+
+
+async def approved_live_with_needs(db: Any, *, can_publish: bool) -> list[tuple[str, int, Any]]:
+    """Each live version that another member approved and that names a
+    connection, as ``(app_id, version, manifest)`` (:data:`_APPROVED_LIVE_SQL`).
+
+    An approve of a version with files takes two calls: the version, then its
+    account. The second can fail before anybody installs the app. This read
+    keeps that version in the list of the approver (WS-STU CONN-2)."""
+    _right(can_publish)
+    rows = (await db.execute(text(_APPROVED_LIVE_SQL), {"op": REVIEW_OP})).all()
+    return [(str(r[0]), int(r[1]), r[2]) for r in rows]
 
 
 # --- the approver's read of a pending version (SBX-6c) -----------------------

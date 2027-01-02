@@ -209,6 +209,12 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-39 LOG-1 — the history of a project, and an older page of it
     "project_history": [{"project_id": UUID},
                         {"project_id": UUID, "limit": 2, "before": "WyJ4IiwgMV0"}],
+    # WS-39 LOG-6 — deleted work, with each filter, and one item of it
+    "find_deleted_work": [{"query": "steel"},
+                          {"query": "#12", "kind": "task", "by": "a@x.test",
+                           "since": "2026-12-01", "until": "2027-01-01", "limit": 2,
+                           "before": "WyJ4IiwgMV0"},
+                          {"kind": "task", "item_id": UUID}],
     # WS-39 SP-5a — the cycles of a node, and one cycle with a page of its tasks
     "list_cycles": [{"project_id": UUID}, {"project_id": UUID, "limit": 1, "offset": 1}],
     "cycle_detail": [{"cycle_id": UUID}, {"cycle_id": UUID, "limit": 1}],
@@ -787,6 +793,14 @@ async def test_every_route_mapped_to_a_built_tool_is_reached_by_it(monkeypatch) 
             row = m.route_for(call["method"], call["path"])
             assert row is not None
             reached.add((row.method, row.path))
+    # EM-5: an org on PROJECTS_PLAN_VIEW_ORGS holds the wide ``get_plan``, and
+    # its ``project_id`` reads the plan of a project.
+    from skill_projects import milestones
+
+    calls = fake_gateway(monkeypatch, _detail_responder)
+    await milestones.get_plan(project_id=UUID)
+    reached |= {(row.method, row.path) for c in calls
+                if (row := m.route_for(c["method"], c["path"])) is not None}
     built = set(skill_projects.__all__) & m.tools_by_class("A")
     expected = {(r.method, r.path) for r in m.MANIFEST if r.tool in built}
     # RX-1: a held card reads this row, not a read tool. The fence that reaches

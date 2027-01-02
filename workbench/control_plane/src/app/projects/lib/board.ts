@@ -260,7 +260,7 @@ export function dropRefusal(
 ): string | null {
   // A task the server has archived is read-only history; the board should
   // never be dragging one, but a stale row is not impossible.
-  if (task?.archived_at) return "This task is archived — unarchive it first.";
+  if (task?.archived_at) return "This task is archived — restore it first.";
 
   const REASONS: Record<string, string> = {
     assignee:
@@ -276,7 +276,9 @@ export function dropRefusal(
     // person does not set it by a drop.
     agent: "An agent state comes from the agent's run — a drop cannot set it.",
   };
-  const WRITABLE = new Set(["status", "category", "type", "none"]);
+  // WS-39 EM-7: a milestone move goes through the plan door, not a PATCH.
+  // `milestoneGroups.milestoneDropRefusal` holds its refusals.
+  const WRITABLE = new Set(["status", "category", "type", "milestone", "none"]);
 
   for (const axis of [columnBy, laneBy]) {
     if (!axis || axis === "none" || WRITABLE.has(axis)) continue;

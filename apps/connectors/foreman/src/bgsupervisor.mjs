@@ -13,10 +13,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { getAdapter } from './adapters.mjs';
 import { readJson, writeJson, writeFileAtomic, testNumber } from './store.mjs';
 import { MODE_ERROR, scrubEnv } from './safety.mjs';
+import { endNote } from './needsupdate.mjs';
 import { endTree } from './tree.mjs';
 import { bgIdOf, bgState, isClosed, modesOf, noteStop } from './bg.mjs';
+
+/** Loaded at the start: later, an update can have put the files of another version there. It waits for `go`. */
+let go = (/** @type {any} */ _) => {};
+/** @type {any} */ (globalThis)[Symbol.for('foreman.headless')] = new Promise((r) => { go = r; });
+const headless = import('./supervisor.mjs');
+headless.catch(() => {});
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -68,7 +76,8 @@ function stopSession() {
   });
 }
 
-function finish(status, error, text = '') {
+/** `waited`: the turn did not end, it only waited too long for a person. Such an end proves nothing of the account (limits.mjs). `said`: the words of a failure, for the test of a version that is too old (§20.8). */
+function finish(status, error, text = '', waited = false, said = '') {
   if (ended) return;
   ended = true;
   if (current()) {
@@ -76,7 +85,9 @@ function finish(status, error, text = '') {
   }
   if (text) emit(`${text}\n`);
   if (error) emit(`\n[error] ${error}\n`);
-  update({ status, endedAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) });
+  let old = null;
+  try { old = said ? getAdapter(spec.agent).tooOld?.(said) : null; } catch { /* no mark */ }
+  update({ status, endedAt: new Date().toISOString(), ...endNote(status, old, readJson(path.join(dir, 'job.json'), null)), ...(sessionId ? { sessionId } : {}), ...(waited ? { waited } : {}) });
   process.exit(0);
 }
 
@@ -119,12 +130,12 @@ function poll() {
   // A wider mode than the person gave must not run. `default` asks for each act, and `plan` acts on nothing.
   const given = spec.mode || 'acceptEdits';
   if (modesOf(st.transcript).some((m) => m !== given && m !== 'default' && m !== 'plan')) { end('failed', MODE_ERROR); return; }
-  if (st.state === 'failed') { finish('failed', 'The background session failed.', st.result); return; }
+  if (st.state === 'failed') { finish('failed', 'The background session failed.', st.result, false, st.result); return; }
   if (st.state === 'stopped') { finish('stopped', null, st.result); return; }
   if (STATES.has(st.state)) knownAt = Date.now();
   else if (Date.now() - knownAt > silentMs) { end('failed', 'The background session shows a state that Foreman does not know, so the job ended.'); return; }
   blockedAt = st.state === 'blocked' ? blockedAt || Date.now() : 0;
-  if (blockedAt && Date.now() - blockedAt > blockedMs) { finish('done', null, st.result || 'The session waits for a person. Open it to answer.'); return; }
+  if (blockedAt && Date.now() - blockedAt > blockedMs) { finish('done', null, st.result || 'The session waits for a person. Open it to answer.', true); return; }
   if (st.state === 'working' && st.changedAt && Date.now() - st.changedAt > stallMs) { end('failed', 'The background session did not move for a long time, so the job ended.'); return; }
   // Two looks: a session that only starts can read as done for a moment.
   doneSeen = st.state === 'done' ? doneSeen + 1 : 0;
@@ -143,7 +154,8 @@ async function fallBack(reason) {
   emit(`[note] ${reason}\n`);
   writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify(spec.fallback));
   update({ background: false });
-  await import('./supervisor.mjs');
+  go(undefined);
+  await headless;
 }
 
 let out = '';
@@ -178,6 +190,6 @@ if (child) {
       fallBack('Claude Code does not trust this folder, so the session has no Remote Control. Run claude there one time and accept the question.');
       return;
     }
-    finish('failed', (err.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The background start ended with exit code ${code}.`);
+    finish('failed', (err.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The background start ended with exit code ${code}.`, '', false, err);
   }, 200));
 }

@@ -2301,6 +2301,10 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
     # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
     "crm_add_price", "crm_change_price",
+    # CRX 10g-4 (task 7297): and the quotes, so the make is 409 `mirror_mode_quote`.
+    "crm_make_quote",
+    # CRX 10g-7 (task 7538): and the GST rate of a product, 409 `mirror_mode_create`.
+    "crm_set_product_tax",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2349,6 +2353,24 @@ def _crm_prices_open() -> bool:
         return bool(prices_allowed(org) and products_allowed(org))
     except Exception as exc:  # fail closed
         _log.info("executor.crm_prices_flag_unread", error=str(exc)[:200])
+        return False
+
+
+#: The CRM tools that ``CRM_QUOTES_ORGS`` keeps out of a run (CRX 10g-4, task 7297). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+QUOTE_TOOLS: frozenset[str] = frozenset({
+    "crm_deal_quotes", "crm_make_quote", "crm_set_product_tax"})
+
+
+def _crm_quotes_open() -> bool:
+    """True when ``CRM_QUOTES_ORGS`` holds the org of this run (CRX 10g-4). The reader is
+    ``gateway.routes.crm.flags.quotes_allowed``, which needs the prices and the products
+    too. The org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import quotes_allowed
+        return bool(quotes_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_quotes_flag_unread", error=str(exc)[:200])
         return False
 
 
@@ -2468,6 +2490,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PRICE_TOOLS and not _crm_prices_open():
         _drop_own_tools(agents, PRICE_TOOLS)
         _log.info("executor.crm_price_tools_dropped", tools=sorted(PRICE_TOOLS))
+    # CRX 10g-4: the same for the quote tools, off CRM_QUOTES_ORGS.
+    if held & QUOTE_TOOLS and not _crm_quotes_open():
+        _drop_own_tools(agents, QUOTE_TOOLS)
+        _log.info("executor.crm_quote_tools_dropped", tools=sorted(QUOTE_TOOLS))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -2823,6 +2849,9 @@ def _add_build_tool(
 def _whatsapp_withheld() -> frozenset[str]:
     """The tools a WhatsApp run does not get, or nothing outside one (WAC-10a).
 
+    A run on the number of a company is plain text, with no ``whatsapp_run``. Its
+    channel says ``whatsapp``, so it loses the same tools (WN-10b).
+
     ``bot_run`` opens ``acb_skills.whatsapp_ui.whatsapp_run`` around the run,
     and a nested run copies the context, so the answer holds for every agent
     of that run.
@@ -2836,10 +2865,6 @@ def _whatsapp_withheld() -> frozenset[str]:
     except ImportError:
         return frozenset()
     run = current_run()
-    out = WITHHELD_TOOLS if run is not None else frozenset()
-    # FILES-5a: the member can send a file, so the run gets its readers.
-    if getattr(run, "files", False) is True:
-        out -= FILE_READER_TOOLS
     # WS-63 PZ-6a fix round 1: a WhatsApp run of an org with its writes off
     # holds no profile write. Its scope rule says that it cannot change
     # data from WhatsApp, and the tools agree. `resolve_person` stays.
@@ -2848,6 +2873,10 @@ def _whatsapp_withheld() -> frozenset[str]:
         channel,
         channel_writes,
     )
+    out = WITHHELD_TOOLS if run is not None or channel() == "whatsapp" else frozenset()
+    # FILES-5a: the member can send a file, so the run gets its readers.
+    if getattr(run, "files", False) is True:
+        out -= FILE_READER_TOOLS
     wa_off = (run is not None and not getattr(run, "writes", False)) or (
         channel() == "whatsapp" and not channel_writes())
     return out | WRITE_TOOL_NAMES if wa_off else out
@@ -5061,6 +5090,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PRICE_TOOLS]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_price_tools_dropped", tools=gone, source="pack")
+    # CRX 10g-4: an org off `CRM_QUOTES_ORGS` builds no quote tool.
+    if any(_tool_name(t) in QUOTE_TOOLS for t in tools) and not _crm_quotes_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in QUOTE_TOOLS]
+        tools = [t for t in tools if _tool_name(t) not in QUOTE_TOOLS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_quote_tools_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped
@@ -5765,6 +5800,15 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
 _PACK_OWNER_TOOLS: dict[str, tuple[Any, Any, dict[str, list[Any]]]] = {}
 
 
+def _pack_tools_key(slug: str, source: Any) -> str:
+    """The key of the built tools of pack *slug*. EM-5: an owner whose tools of
+    a pack differ by the bound tenant names the variant (``_pack_variant``), so
+    no org ever holds the tools that were built for another one."""
+    variant = getattr(source, "_pack_variant", None)
+    tag = str(variant(slug) or "") if callable(variant) else ""
+    return f"{slug}#{tag}" if tag else slug
+
+
 def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
     """The tools of pack *slug* from *source* (``tool_packs.owner_tools``),
     built once for each owner module (:data:`_PACK_OWNER_TOOLS`)."""
@@ -5781,9 +5825,10 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         if entry is None or entry[0] is not source or entry[1] is not builder:
             entry = (source, builder, {})
             _PACK_OWNER_TOOLS[owner] = entry
-        if slug not in entry[2]:
-            entry[2][slug] = tool_packs.owner_tools(slug, source)
-        return list(entry[2][slug])
+        key = _pack_tools_key(slug, source)
+        if key not in entry[2]:
+            entry[2][key] = tool_packs.owner_tools(slug, source)
+        return list(entry[2][key])
 
 
 def measure_pack(slug: str) -> int | None:
@@ -5822,7 +5867,7 @@ def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] |
     entry = _PACK_OWNER_TOOLS.get(owner)
     if entry is None or entry[0] is not source or entry[1] is not getattr(source, "_agent_tools", None):
         return None
-    built = entry[2].get(slug)
+    built = entry[2].get(_pack_tools_key(slug, source))
     return list(built) if built is not None else None
 
 
@@ -6579,6 +6624,7 @@ async def _apply_tool_packs(
 
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs
+    from acb_skills.shared_app_text import mark_shared_app_text
 
     agent = agents[0] if agents else None
     opts = getattr(agent, "default_options", None)
@@ -6663,6 +6709,11 @@ async def _apply_tool_packs(
         _APPS_NAMED.reset(named_token)
         _VIEWER_APPS_NAMED.reset(viewers_token)
         _APP_SCOPE.reset(scope_token)
+        # SHARE-1c-5: the words name an app of another member, so the run gets its
+        # mark HERE. No later step decides it: not the cap, a refused pack, an exit
+        # with None or the roles flag.
+        if viewers_named:
+            mark_shared_app_text()
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
     # attach, and the mail mark, read once before ``choose``. Dark behind
     # MCP_MAIL_PRECEDENCE_ORGS. G2: a WhatsApp turn keeps the choice of main.
@@ -7029,6 +7080,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
             # TOF-1c: a name wins. The pass needs a description and the flag.
             if not named and not named_apps:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
+            _mark_shared_skills([h for h in heads if h.id in named], member)  # SHARE-1c-5
             # SHARE-1c-2b: only for a named viewer app, and only for an org on the flag.
             rights = await _viewer_rights(db, member, org, named_apps, cap, installs)
             own_ids = await _own_app_ids(db, member, words, rights)
@@ -7084,6 +7136,21 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
     if rights is not None:
         _note_app_scope(named_apps, app_packs, own_ids)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+def _mark_shared_skills(named: Sequence[Any], member: str) -> None:
+    """SHARE-1c-5. Mark the run when one of the *named* heads belongs to another
+    member (``Skill.owner_email``, in lower case). An unknown owner marks too.
+
+    It runs before the versions and the connection gate, because a skill that
+    does not load can still give its name to a line of the turn
+    (:func:`_note_skill_reconnect`). *member* is the verified member of the run.
+    No read runs here."""
+    from acb_skills.shared_app_text import mark_shared_app_text
+
+    me = str(member).strip().lower()
+    if any(str(getattr(h, "owner_email", "") or "").strip().lower() != me for h in named):
+        mark_shared_app_text()
 
 
 async def _connection_gated(db: Any, org: str, member: str,

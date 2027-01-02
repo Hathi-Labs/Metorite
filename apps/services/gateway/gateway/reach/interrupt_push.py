@@ -72,7 +72,7 @@ from acb_common import get_logger
 from acb_common.db import current_tenant
 from sqlalchemy import text
 
-from gateway.reach import classes, outbox, push_message
+from gateway.reach import classes, outbox, push_message, settings
 
 _log = get_logger("reach.interrupt_push")
 
@@ -149,7 +149,8 @@ async def plan_bell_push(db: Any, *, member: str, bell_kind: str, notification_i
     """Plan one web push of one bell row, on *db*, the caller's session of the
     bound tenant, in its transaction. Answers the outbox id, or None when
     nothing was planned: the kind does not interrupt, the gate is shut, the
-    member is in quiet hours, the row already has its push, or a fault."""
+    member is in quiet hours or turned the group off (WN-2), the row already has
+    its push, or a fault."""
     if bell_kind not in PUSHED or not member or not notification_id:
         return None
     if not push_allowed(current_tenant()):
@@ -160,8 +161,11 @@ async def plan_bell_push(db: Any, *, member: str, bell_kind: str, notification_i
     at = now or _now()
     try:
         async with db.begin_nested():
-            day = await member_day(db, member)
-            if push_channel.quiet_blocks(KIND, day, at):
+            day, mine = await member_day(db, member), await settings.read(db, member)
+            if not mine.app(CARD_KIND[bell_kind]):
+                _log.info("reach.interrupt_push.turned_off", kind=bell_kind)
+                return None
+            if push_channel.quiet_blocks(KIND, day, at, mine):
                 _log.info("reach.interrupt_push.quiet", kind=bell_kind)
                 return None
             return await outbox.plan_push(
@@ -173,7 +177,8 @@ async def plan_bell_push(db: Any, *, member: str, bell_kind: str, notification_i
         return None
 
 
-async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Any:
+async def read_facts(db: Any, row: outbox.PushRow, now: datetime,
+                     mine: settings.Settings = settings.DEFAULT) -> Any:
     """The claim read of one interrupt row, on the claim's own session. The
     caller checked the TTL, the quiet hours and the cap. Answers
     ``push_channel.Facts`` with the built message, or with a skip reason."""
@@ -193,6 +198,8 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Any:
         return Facts("closed")
     if bell.kind not in PUSHED:
         return Facts("unknown_kind")
+    if not mine.app(CARD_KIND[bell.kind]):
+        return Facts("turned_off")
     if not await deliverable(db, [row.member], bell.task_id):
         return Facts("hidden")
     org_name, hide = await reader_of(db, row.member)

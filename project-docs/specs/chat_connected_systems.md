@@ -336,10 +336,40 @@ path: the read-only pass, the card, and a refusal.
   The code derives it from the run, never from request input, and an unknown
   value reads `job`. CSY-8 counts `source=chat` only.
 - **The outcome** comes from a closed list: `ok`, `error`, `timeout`,
-  `refused`, `card_approved`, `card_denied`, `card_refused`.
+  `refused`, `card_approved`, `card_denied`, `card_refused`, `stopped`.
+  `stopped` is a call that the end of the run cut off (task 7411). For example,
+  the member pressed Stop, or another call of the same batch ended the run.
+  It can have reached the server, and a write can be done. It counts as a chat
+  call (CSY-8). It never says that the server answers (CSY-12), and the
+  connector counts leave it out. A cancel that comes from inside the server logs
+  `error`. The end of a run cancels each open call of a server before it closes
+  the session (`_maf_mcp._stop_open_calls`). The other tools of the same step go
+  on. A call of `kind=api` has no session,
+  so a Stop of a streamed chat does not cancel it directly. When nothing else
+  cancels it, it ends by itself and logs its true outcome.
+  When the run closes its tools, a call that still waits for the first connect of
+  a local connector logs `stopped` too (task 7539). So does a later call of a
+  server. Neither is sent. The call that waited for the connect does not count as
+  a chat call. Fences: `tests/unit/test_mcp_call_log.py`,
+  `tests/unit/test_maf_mcp_confirm.py` and `tests/unit/test_mcp_link_lazy.py`.
 - **The failure** (task 6024). A `kind=api` call that gave no data adds
   `failure`, a kind of `acb_common.outside_failures`, and `status`, a number.
   Such a call never logs `ok` (`api_connections.md` §2.4a).
+- **The facts of a local connector** (task 7226). A call of a `link` row adds
+  `rows`, the row count, and `more`, true when the answer is a part. A refusal
+  adds `code`, from the closed list `REFUSAL_CODES` of
+  `orchestrator/_connector_facts.py`, such as `range_too_long`. For `bc_totals`,
+  `rows` counts the accounts or the currencies of the answer, not the documents.
+  A total that is not complete gives `rows` 0 and `more` true.
+  `code` is `other` for a sentence that no rule knows.
+  `ok` with no `rows` does not prove an answer. A held chat can answer for the
+  tool, and so can the step or spend limit of one answer. They call no server.
+  A call that stops before the gate has no `code`: the program did not answer, or
+  its tool changed (task 7228). The ops log read
+  of Aroh (`deploy/gcp/ops_logs.py`) prints the line. It prints `tool=other` for
+  a name that our connector program does not have. So a tool of another server
+  with the same name, such as `status`, prints its name. It never prints the server
+  name or the organization. Fence: `tests/unit/test_connector_call_facts.py`.
 - **The kind** comes from a closed list: `mcp` for a tool of an MCP server,
   and `api` for a call of `api_read` (API-4, `api_connections.md` §2.4). For
   `kind=api`, `server` is the connection name and `tool` is the op name, each
@@ -867,10 +897,45 @@ both cases.
 
 When one year has no safe total, the chat gives no sum over the years.
 
-**The first day of the year.** No tool gives it. For a period longer than three
-months, the chat asks for it first. For a shorter period, it names the day that it
-took beside the total. A balance that goes much nearer to zero is a sign of a new year,
-and the chat then asks the member.
+**The first day of the year (tasks 7311 and 7425).** No tool gives it. It comes only
+from the member or from the admin's text. A **year account** is an income, expense or
+equity account, or a total that has one in it. An account whose name does not show
+its kind counts as one too. A total of only equity accounts counts as an equity account.
+
+- **A day with no year holds for each year,** until a change is given. April to
+  March means 1 April. A name such as FY2026 gives no day. A year can be short or long.
+- **The member and the admin's text do not agree.** The chat asks which day is right,
+  and it uses the answer.
+- **The chat does not know the day.** For a period longer than three months, it asks
+  first and gives no total. For an equity account or a shorter period, it goes on.
+- **The chat names the day beside each total of a year account.** It says which day it
+  used and who gave it, or that it does not know the day. The day can be wrong or old. So it also says that
+  the total is wrong when a year starts or ends on a day that it did not use.
+- **The balance goes much nearer to zero, and the chat knows no first or last day of a
+  year in that time.** This is a sign of another year. The chat asks the member, and it
+  gives no total before the answer. After a "no", it gives the total and says so.
+  After a "yes" with no day, it asks for the day. An
+  equity account does not go back to zero, so this rule is not for it.
+
+The sign alone is not enough. Large sales of the new year hide it, and the wrong total
+then looks correct. Only the words beside the total help in that case.
+
+**The tools of connector 0.2.0 (tasks 7227 and 7311).** A server that gives
+`bc_totals` or `bc_document_lines` gets more sentences. An older program never gets them.
+
+- `bc_totals` with type `gl` can count a closing entry, and it shows no texts. So for
+  an income, expense or equity account it needs a range that does not hold the last
+  day of a year. For that day the chat reads all
+  texts with `bc_gl_entries` and takes the closing entries off the sum.
+- An answer with `complete` false gives no total. The parts of a range share no day,
+  and they add up only when each one is complete.
+- A total of documents holds drafts, and it subtracts no credit memos. To subtract
+  them, the chat leaves out drafts and keeps canceled documents on both sides. This
+  assumes that a cancel posts a credit memo.
+- Business Central removes an order that is fully invoiced. The chat says so beside a
+  total of orders.
+- With `next_after`, the chat reads a cut list to its end. The limit of one answer
+  below then holds only for an older program.
 
 **Limits of the guide (task 7311).**
 
@@ -906,6 +971,8 @@ and the chat then asks the member.
 - The form of an empty `document_type`, and of `account_type`. If a blank comes as
   another text, the guide never leaves out a closing entry by its amount. It then
   gives no total.
+- The credit memo of a canceled invoice, and the `status` of the two documents.
+  Record also if "In Review" is a document that is not posted.
 
 Measure also how many entries a busy account has on one day. One answer holds at
 most 200 rows and 20,000 bytes, which is about 100 entries. A busier first or last

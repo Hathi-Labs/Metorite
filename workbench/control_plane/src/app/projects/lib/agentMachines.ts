@@ -17,6 +17,7 @@ import { productName } from "@/lib/brand";
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
 import { ageWords } from "./agentBaton";
+import { type MachineState, parseMachineStates } from "./machineStateRows";
 import { PAUSED_LIMIT_TEXT, type PausedLimit } from "./agentRuns";
 import type { LensSession } from "./agentLenses";
 import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
@@ -154,6 +155,8 @@ export interface AgentMachines {
   machines: AgentMachine[];
   offline_after_s: number;
   truncated: boolean;
+  /** MCAP-6: the state of each machine. Absent while `AGENT_MACHINE_STATE_ORGS` leaves the organization out. Null when the server could not read them. */
+  states?: MachineState[] | null;
 }
 
 const QUOTA_STATES: readonly string[] = ["ok", "near_limit", "limited", "unknown"];
@@ -356,7 +359,8 @@ export function parseAgentMachines(raw: unknown): AgentMachines | null {
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.machines)) return null;
   const machines = r.machines.map(parseMachine).filter((m): m is AgentMachine => m !== null);
-  return { machines, offline_after_s: num(r.offline_after_s) ?? 180, truncated: r.truncated === true };
+  const states = r.states === null ? null : parseMachineStates(r.states);
+  return { machines, offline_after_s: num(r.offline_after_s) ?? 180, truncated: r.truncated === true, ...(states === undefined ? {} : { states }) };
 }
 
 /* ── The words ───────────────────────────────────────────────────────────── */
@@ -385,6 +389,15 @@ export function cliWords(cli: MachineCli): string {
 /** "Machines (3)": the words of the button. Without a count, a failed read says only "Machines". */
 export function machinesButtonText(count: number | null): string {
   return count === null ? MACHINES_BUTTON : `${MACHINES_BUTTON} (${count})`;
+}
+
+/**
+ * MCAP-6d. The tip of the button. The strip counts the machines with an agent
+ * on the map, and this count holds a machine with no work too, so the tip says how many.
+ */
+export function machinesButtonTip(count: number | null, resting: number): string {
+  const text = machinesButtonText(count);
+  return resting > 0 ? `${text}. ${resting} ${resting === 1 ? "has" : "have"} no work.` : text;
 }
 
 /** The words of one machine: its label, else "Machine not named". */
@@ -636,10 +649,10 @@ function quotaWords(state: QuotaState | null): string {
   return state === null || state === "unknown" ? MACHINE_NOT_REPORTED : quotaChip(state).text;
 }
 
-/** MCAP-2. "1 min ago", or "Offline since 12 min". */
+/** MCAP-2. "1 min ago", or "Offline for 12 min". */
 export function lastReportWords(m: Pick<AgentMachine, "reported_at" | "offline">, nowMs: number): string {
   const age = reportAgeS(m, nowMs);
-  if (m.offline) return age === null ? "Offline" : `Offline since ${ageWords(age)}`;
+  if (m.offline) return age === null ? "Offline" : `Offline for ${ageWords(age)}`;
   return age === null ? MACHINE_NOT_REPORTED : `${ageWords(age)} ago`;
 }
 

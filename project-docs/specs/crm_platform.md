@@ -4869,7 +4869,8 @@ The build made these choices, which the list above does not name.
   The card and the stored numbers show the week.
 - One row holds each week. The step adds one to `tries` in the row in one
   statement before each request, and the statement stops at 3. A CHECK in
-  the migration holds the same cap. A text that fails the check is not
+  the migration holds the same cap. A refusal for credits (402) gives its
+  try back, because no model ran (task 7289). A text that fails the check is not
   stored, and the step writes again while a try is left. A row with no
   `body` is never served.
 - The number check is the ONE check of CRM-Q29,
@@ -10209,6 +10210,17 @@ each drop in the UI. An agent never drops the records of a live org.
    - It writes one audit line with the admin, the time and the counts.
    - The sync of the org stops before the delete, and it does not start
      again until a new connection.
+   - **The lock order (tasks 7428 and 7491).** It locks the connect lock, then
+     the row of `crm_settings`, then the tables. An action that locks a CRM
+     row and then writes another one takes the settings row `FOR SHARE`
+     first. These are a tag write, a restore, a merge and its Undo, and each
+     write of an import with its clean-up. `core.load_row(lock=True)` does it
+     for each action that reads one row for its write, and the erase of the
+     bin does it too (task 7554). Without it, the two can stop each
+     other (40P01). Fence: `test_crm_reset_locks_r8.py`. **One limit:** an
+     organization with no `crm_settings` row has no such lock. Then Postgres can stop one of the two. The start over
+     answers 409 `crm_changed` and nothing goes, or the other action fails and
+     its write rolls back.
 
 7. **Words.** The hub and the dialog say what each action does in one
    sentence. "Disconnect" says that the records stay, and that they stop

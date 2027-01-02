@@ -6,13 +6,15 @@
  * is a card of the "Needs you" group. A chat question opens its chat, at the
  * question. Each other item opens its source, until NDG-4. In this list a chat
  * question comes before each other card, because a run waits on it. My Day
- * keeps its own order.
+ * keeps its own order. A question that got too old keeps its place, because no
+ * run waits on it, and its row has the act "Ask again" (NDG-2).
  *
  * Fence: `newChatItems.test.tsx`.
  */
 import type { ChatSession } from "@/lib/sessions";
 
-import type { FeedAnswer, FeedApp, FeedCard } from "./feed";
+import { cardReason, cardTitle } from "./chatAsk";
+import { drawnActs, type FeedAct, type FeedAnswer, type FeedApp, type FeedCard, isAskAgainAct, isAskExpiredCard } from "./feed";
 
 /** The rows that the list draws, at most. The count says the rest. */
 export const NEW_CHAT_ITEMS_SHOWN = 3;
@@ -26,6 +28,10 @@ export interface NewChatItem {
   href: string;
   /** The chat of a chat question, else null. */
   sessionId: string | null;
+  /** NDG-2: the act "Ask again" of a question that got too old, with its card. */
+  askAgain?: { card: FeedCard; act: FeedAct };
+  /** NDG-4: the server can open the one chat of this item. */
+  openChat?: true;
 }
 
 export interface NewChatItems {
@@ -64,26 +70,33 @@ const isQuestion = (card: Pick<FeedCard, "kind">): boolean => card.kind === "age
 
 /** The chat of a chat question, read from the card's own link. */
 function chatOf(card: FeedCard, href: string): string | null {
-  if (!isQuestion(card) || !href) return null;
+  if ((!isQuestion(card) && !isAskExpiredCard(card)) || !href) return null;
   return new URL(href, "http://app.invalid").searchParams.get("fill.session");
 }
 
 function itemOf(card: FeedCard): NewChatItem {
   // The door to the source. A card with no door of its own opens its link act.
   const href = card.href || card.acts.find((a) => a.way === "open")?.href || "";
-  return { signalId: card.signal_id, app: card.app, title: card.title, why: card.why, href, sessionId: chatOf(card, href) };
+  const act = drawnActs(card).find(isAskAgainAct);
+  return {
+    signalId: card.signal_id, app: card.app, title: cardTitle(card), why: cardReason(card), href, sessionId: chatOf(card, href),
+    ...(act ? { askAgain: { card, act } } : {}),
+    ...(card.openChat ? { openChat: true as const } : {}),
+  };
 }
 
 /** What a tap on a row does: open a chat in place, follow a link, or nothing. */
-export type NewChatRowAct = { open: string } | { href: string } | null;
+export type NewChatRowAct = { open: string } | { item: string } | { href: string } | null;
 
 /**
  * With the one assistant, a chat question opens where the member is, as the
- * "Open" of a finished run does (`RunSignals.tsx`). Else a row is the card's
+ * "Open" of a finished run does (`RunSignals.tsx`). With the item chat on
+ * (NDG-4), each other item opens its own chat there. Else a row is the card's
  * own link, which opens the chat or the source.
  */
-export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId">, oneAssistant: boolean): NewChatRowAct {
+export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId" | "signalId" | "openChat">, oneAssistant: boolean): NewChatRowAct {
   if (item.sessionId && oneAssistant) return { open: item.sessionId };
+  if (item.openChat && oneAssistant) return { item: item.signalId };
   return item.href ? { href: item.href } : null;
 }
 

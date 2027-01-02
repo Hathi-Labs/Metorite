@@ -155,7 +155,8 @@ class TestThePushRules:
 def test_the_push_adds_no_session_site():
     """R5 (WS-66 RE-9b): the plan step takes the loop's own session, and the
     send step opens its sessions in ``reach/outbox.py`` only. The push channel
-    opens none, the loop keeps its two, and ``push/`` keeps its five."""
+    opens none, the loop keeps its two, and ``push/`` keeps its six: NDG-5
+    added the read of the members with a device."""
     import ast
     from pathlib import Path
 
@@ -180,7 +181,7 @@ def test_the_push_adds_no_session_site():
 
     assert sites("reach/push_channel.py") == 0
     assert sites("reminders/loop.py") == 2
-    assert sum(sites(f"push/{f.name}") for f in (gw / "push").glob("*.py")) == 5
+    assert sum(sites(f"push/{f.name}") for f in (gw / "push").glob("*.py")) == 6
     # The channel reaches the network through the one sender only.
     assert not names("reach/push_channel.py") & {"outbound_guard", "acb_common.db", "httpx"}
 
@@ -302,6 +303,14 @@ class TestTheLearnerLowers:
         assert "server_down" in NEEDS_KINDS
         assert classes.reach_class({"kind": "server_down"},
                                    frozenset({"server_down"})) == "none"
+        # The kind of WN-6 is a needs kind at none: an invite reaches a member who
+        # never said yes, so it may never leave the app.
+        assert classes.REACH_CLASS["whatsapp_invite"] == "none"
+        assert "whatsapp_invite" in NEEDS_KINDS
+        assert classes.reach_class({"kind": "whatsapp_invite"},
+                                   frozenset({"whatsapp_invite"})) == "none"
+        # The brief takes a card by its group, so the class alone is no lock.
+        assert plan.on_whatsapp([{"kind": "whatsapp_invite", "folded": []}]) == []
 
     def test_the_kinds_of_l3_never_move_and_a_needs_kind_stops_at_brief(self):
         want = {"notify_me", "reminder_due", "reminder_check", "reminder_unconfirmed"}

@@ -59,7 +59,7 @@ WHEN = {
     # SF-2: a known bug. AGA-11: the agents at work and their runs.
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
-    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, or for the history of a project and who changed it.",
+    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, for the history of a project, or for deleted work.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
     "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
     # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
@@ -100,7 +100,9 @@ WHEN = {
     "studio-history": (
         "Load to list or restore the saved versions or the data backups of a Studio app, or to back up its data."),
     # WS-STU SHARE-3a-3b (task 6701): the one-tool pack of the people of an app, of the same owner.
-    "studio-people": "Load to see who can use a Studio app, or to share or unshare it with people.",
+    "studio-people": "Load to see who can use a Studio app, share or unshare it with people, or give a role in it.",
+    # WS-STU J7-CHAT (task 5031): the one-tool pack of who writes code, of the same owner.
+    "studio-writers": "Load to see or change who can write code in AI Studio, or to pause or resume all code.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
@@ -162,6 +164,8 @@ WHEN = {
         "Load to publish the changes of a live web form, or to go back to an old version of one."),
     # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
     "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
+    # CRX 10g-4 (task 7297): dark, off CRM_QUOTES_ORGS.
+    "crm-quotes": "Load to see or make a quote of a deal, or to set the GST rate or HSN code of a product.",
     # RSA-2a (task 4564): dark, off SPECIALISTS_RETIRED_ORGS.
     "crm-setup": (
         "Load to set up the CRM: stages, lost reasons, the fields of its forms, business "
@@ -180,6 +184,10 @@ WHEN = {
     "whatsapp-groups": (
         "Load for an admin who wants to link or unlink a WhatsApp group of the company, or to "
         "see which groups can be linked."),
+    # Task 6764: hidden off TEAM_CHATS_REPLY_ORGS.
+    "whatsapp-answers": (
+        "Load to let Mira answer in a WhatsApp group, to pause her there, or to say who a "
+        "person of a group is."),
 }
 
 

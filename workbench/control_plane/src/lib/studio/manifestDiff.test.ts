@@ -66,7 +66,7 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
   });
-  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add"] as const)("never cuts a %s line, which can open data", (kind) => {
     const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
     const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
     const changes = [...plain(12), opens, ...plain(3)];
@@ -81,6 +81,45 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(lines(give(units("phone")), gone)[0]).toBe("stops other apps from reading «Phone» in «Units»");
     expect(lines(base(), give(units("site"), 7, { object: 3 }, { object: "ghost", fields: ["x»y"] }))).toEqual([
       "lets other apps read «site» in «Units»", "lets other apps read «xy» in «ghost»"]);
+  });
+});
+
+// BRAIN-10f. Mutations: no `diffSent`, no read of `shell.search`, `semantic` read as any true value, or `send-add` leaves `OPENS`.
+describe("the text that a version sends to an outside AI service (BRAIN-10f)", () => {
+  it("a label that draws nothing is no label, so the line names the key (BRAIN-10i)", () => {
+    for (const label of ["\uE000", "\u17B5", "\u180B", "\uFFFC", "\u{E0000}", "\u2800"]) expect(cleanName(label)).toBe("");
+  });
+  const VENDOR = "to an outside AI service";
+  const meaning = (fields: unknown, { semantic = true, listed = ["units"] }: { semantic?: unknown; listed?: unknown } = {}) => ({
+    ...base(), shell: { search: listed }, objects: base().objects.map((o) => (o.name === "units" ? { ...o, search: { fields, semantic } } : o)),
+  });
+  /** The same app, found by its words only. */
+  const words = () => ({ ...base(), shell: { search: ["units"] } });
+  const SITE = `sends the text of «site» in each record of «Units» ${VENDOR}, so that search finds it by meaning`;
+  const said = (b: unknown, a: unknown) => lines(b, a).filter((l) => l.includes(VENDOR));
+
+  it("names the record type and each field that starts, on a first version too, before the other lines", () => {
+    expect(lines(words(), meaning(["site"]))).toEqual([SITE]);
+    expect(diffLines(diffManifests(null, meaning(["site"])), 1, true)[0]).toBe(SITE);
+    expect(lines(words(), { ...meaning(["site"]), name: "Other" })[0]).toBe(SITE);
+    expect(lines(words(), meaning(["site", "phone"]))[0]).toContain("«site», «Phone» in each record of «Units»");
+  });
+  it("names only the new field, and says when one stops", () => {
+    expect(said(meaning(["site"]), meaning(["site", "phone"]))).toEqual([SITE.replace("«site»", "«Phone»")]);
+    expect(said(meaning(["site", "phone"]), meaning(["site"]))).toEqual([`stops sending the text of «Phone» in «Units» ${VENDOR}`]);
+    expect(said(meaning(["site"]), words())).toEqual([`stops sending the text of «site» in «Units» ${VENDOR}`]);
+    expect(said(meaning(["site"]), { ...base(), objects: [] })).toEqual([`stops sending the text of «site» in «Units» ${VENDOR}`]);
+  });
+  it("says nothing for the same opt-in, for an order, or for a change of another part", () => {
+    expect(lines(meaning(["site"]), meaning(["site"]))).toEqual([]);
+    expect(said(meaning(["site", "phone"]), meaning(["phone", "site"]))).toEqual([]);
+    expect(said(meaning(["site"]), { ...meaning(["site"]), name: "Other" })).toEqual([]);
+  });
+  it("follows the rule of the server: `true` only, and a record type that `shell.search` names", () => {
+    for (const semantic of [false, 1, "true", undefined, null]) expect(said(words(), { ...meaning(["site"]), objects: meaning(["site"]).objects.map((o) => ("search" in o ? { ...o, search: { fields: ["site"], semantic } } : o)) })).toEqual([]);
+    for (const listed of [[], ["other"], "units", undefined]) expect(said(base(), { ...meaning(["site"]), shell: { search: listed } })).toEqual([]);
+    expect(said(meaning(["site"]), { ...meaning(["site"]), shell: { search: [] } })).toEqual([`stops sending the text of «site» in «Units» ${VENDOR}`]);
+    for (const broken of ["site", 7, null, [3, null]]) expect(said(words(), meaning(broken))).toEqual([]);
   });
 });
 

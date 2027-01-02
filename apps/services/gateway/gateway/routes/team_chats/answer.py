@@ -62,8 +62,13 @@ async def post(run: ChannelRun, message_id: Any, body: str) -> Outcome:
     if not run.asker or not org or run.organization_id.lower() != org:
         return _refused(run, "no_asker" if org and not run.asker else "wrong_org")
     body = clean_text(body, len(body))  # the service refuses a NUL
-    if not body.strip():
+    # A card with no words still posts: the check writes its line (FO-76).
+    if not body.strip() and not run.parked:
         return _refused(run, "empty")
+    if run.parked and len(body) > MAX_BODY:
+        # The words give way to the line of the card. The cut is between two words,
+        # because the send check does not know half a link.
+        body = body[:MAX_BODY + 1].rsplit(None, 1)[0][:MAX_BODY]
     if len(body) > MAX_BODY:
         return _refused(run, "too_long")
     if not await people_refresh.refresh(run.channel_id):

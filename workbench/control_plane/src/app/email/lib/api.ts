@@ -27,6 +27,7 @@ import type {
   SignatureSettingsBody,
 } from "./signatureForm";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
+import { DRAFT_HOLDS_REMOVED_FILE, draftIsUnsure, forgetUnsure } from "./draftAutosave";
 import { announceRulesChanged } from "./rulesChanged";
 import { detailText } from "@/lib/apiError";
 
@@ -1236,6 +1237,7 @@ export async function updateEmailLabels(
 
 export async function deleteEmail(id: string): Promise<void> {
   await gatewayFetch(`/email/messages/${id}`, { method: "DELETE" });
+  forgetUnsure(id);
   // The message can be the draft of a chat reply card. The card reads its
   // state again at once (owner report, 2026-11-03).
   announceDraftLeft(id);
@@ -1352,8 +1354,27 @@ export async function triggerSync(accountId: string): Promise<{ ok: boolean }> {
   });
 }
 
-/** Force a COMPLETE re-sync from the provider. It deletes nothing first. The
- *  Hard resync (purge=true) is off until its repair, EM-T6h (task 6919). */
+/** What a Hard resync of a mailbox does now. The gateway owns the words, so
+ *  this dialog and the chat card say the same (EM-T6h). */
+export interface HardResyncPlan {
+  /** False when the mailbox cannot have one now. `reason` says why. */
+  allowed: boolean;
+  reason: string | null;
+  /** The confirm, one paragraph for each item. */
+  lines: string[];
+}
+
+export async function getHardResyncPlan(accountId: string): Promise<HardResyncPlan> {
+  return gatewayFetch<HardResyncPlan>(`/email/accounts/${accountId}/hard-resync`);
+}
+
+/** Delete the stored mail and read it again (EM-T6h). It answers when the read
+ *  starts. A refusal is a 409 with its reason, and it deleted nothing. */
+export async function hardResyncAccount(accountId: string): Promise<{ started: boolean }> {
+  return gatewayFetch(`/email/accounts/${accountId}/resync?purge=true`, { method: "POST" });
+}
+
+/** Force a COMPLETE re-sync from the provider. It deletes nothing first. */
 export async function resyncAccount(
   accountId: string,
 ): Promise<{ resynced: boolean; purged: boolean; messages_synced: number | null }> {
@@ -1505,6 +1526,8 @@ export async function sendDraft(
   allowTextOnly?: boolean,
 ): Promise<DraftSent> {
   if (_sentStays.has(draftId)) throw new Error(SENT_DRAFT_STAYS);
+  // Each send asks the record of the page first (task 7413).
+  if (draftIsUnsure(accountId, draftId)) throw new Error(DRAFT_HOLDS_REMOVED_FILE);
   const out = await gatewayFetch<DraftSent>("/email/drafts/send", {
     method: "POST",
     body: JSON.stringify({
@@ -1522,6 +1545,7 @@ export async function sendDraft(
     const { useEmailStore } = await import("./emailStore");
     useEmailStore.setState({ sentDraftNotice: SENT_DRAFT_STAYS });
   }
+  forgetUnsure(draftId, accountId);
   // A chat reply card that wrote this draft must stop its Send now, or the
   // reply goes out twice (owner report, 2026-11-03).
   announceDraftLeft(draftId);

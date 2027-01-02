@@ -47,7 +47,7 @@ from gateway.routes.email.transport import send as snd
 from sqlalchemy import text
 
 from tests.unit import _miq_mail_files as h
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_session
 from tests.unit.test_email_attachment_cache_tenancy import _BytesRedis
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -228,8 +228,11 @@ FAULTS = {
 
 def _idle(w: Any, step: str) -> None:
     """Fail when a session is open. The count of the modules names the block,
-    and the pool finds a connection that no counted module opened."""
+    and the pool finds a connection that no counted module opened. The pool knows
+    no task, so two writers ``together`` have the count of their own task only."""
     assert w.mail.open_sessions == 0, f"a session is open across the {step}"
+    if w.mail.together:
+        return
     out = get_engine().sync_engine.pool.checkedout()
     assert out == 0, f"{out} connections are out across the {step}"
 
@@ -492,8 +495,7 @@ def save(post, monkeypatch):
     async def _draft_session(*_a: Any, **_k: Any):
         yield SimpleNamespace(provider=w.drafts, owner_email=w.owner)
 
-    monkeypatch.setattr(drafting, "provider_session", _draft_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _draft_session)
 
     async def _save(*, who: str | None = None, **fields: Any) -> Any:
         async with h.as_app(w.p, w.org):
