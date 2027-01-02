@@ -22,6 +22,9 @@
  * the panel is mounted. It asks only for the activities after the newest
  * `seq` it holds.
  *
+ * SRV-5d: it also shows the work log of the run (`AgentWorkLog`), which
+ * `useWorkLog` reads. With the flag off, no block shows.
+ *
  * **Gated on the API.** While the flag `agent_runs_enabled` is off, every
  * route answers 404, and this panel draws nothing at all.
  *
@@ -158,6 +161,9 @@ import { useAgentPlaces } from "./useAgentPlaces";
 import { useHandoffWatch } from "./useHandoffWatch";
 import { useRunGone, useRunReport } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
+import { sendsNoSteps } from "../lib/workLog";
+import { AgentWorkLog } from "./AgentWorkLog";
+import { useWorkLog } from "./useWorkLog";
 import { AgentPill } from "./AgentPill";
 import { PausedLimitChip } from "./AgentSessionCard";
 import { AGENT_SUBMIT_HINT, AgentQuestionCard } from "./AgentQuestionCard";
@@ -515,6 +521,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     run && run.id !== dismissed && (isOpenRun(run) || (run.status === "completed" && !taskDone) || run.status === "failed")
       ? run
       : null;
+  // SRV-5d. The work log of the session that shows.
+  const workLog = useWorkLog(enabled === true ? (shownRun?.id ?? null) : null, shownRun !== null && isOpenRun(shownRun), AGENT_RUN_POLL_MS, task.id, readFor === task.id);
   const startPlace = placesState.places?.find((p) => p.id === run?.connection_id) ?? null;
   // FORGE-READY (§21.7): the machine of a start can go away after the press. So
   // the card reads the machines each minute while a start waits, and also while
@@ -570,7 +578,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setHandedOffFor(null);
     started({ run: found, created: false });
   });
-  if (enabled === null) return placeholder;
+  // SRV-5d, M1: the first draw also waits for the first read of the log.
+  if (enabled === null || (enabled && workLog.waiting)) return placeholder;
   if (!enabled) return null;
 
   // EA-12d: the caller may ask an agent while they have no open run here.
@@ -1065,7 +1074,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   // The rare parts, behind ONE fold: who holds the task and Release, a strand,
   // the verify line, the machine and the model, the session link, the note.
-  const details = (
+  const fold = (
     <AgentBlockDetails>
       {/* The plan waits here while the agent asks: the question comes first. */}
       {asking ? <AgentRunPlan plan={live.plan} /> : null}
@@ -1126,6 +1135,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       ) : null}
       {noteCard}
     </AgentBlockDetails>
+  );
+  // SRV-5d: the work log shows above the fold, in each state of the block.
+  const logNode = <AgentWorkLog key={shownRunId} rows={workLog.rows} failed={workLog.failed} noSteps={sendsNoSteps(workLog.tool)} onRetry={workLog.retry} />;
+  const details = (
+    <>
+      {logNode}
+      {fold}
+    </>
   );
 
   // A strand is a warning, so it stays OUTSIDE the fold, in every open state.

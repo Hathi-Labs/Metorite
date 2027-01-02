@@ -57,6 +57,7 @@ from acb_common import get_logger
 from acb_common.tool_refusals import scrub_text
 from acb_skills.reply_card import is_invisible_char
 from fastapi import APIRouter, Depends, HTTPException, Query
+from gateway.agent_place_ready import CLI_KEYS
 from gateway.db import tenant_session as _tenant_session
 from gateway.jobs import worker
 from gateway.no_echo import NoEchoRoute
@@ -346,6 +347,14 @@ _READ_SQL = (
     f" ORDER BY s.made_at, s.id, l.seq LIMIT {READ_ROWS + 1}"
 )
 
+#: The coding tool of the newest start order of the run. The take writes it.
+_TOOL_SQL = (
+    "SELECT s.agent FROM pm_agent_run_starts s"
+    " WHERE s.run_id = CAST(:rid AS uuid)"
+    f"  AND s.organization_id = {_BOUND_ORG}"
+    " ORDER BY s.made_at DESC, s.id DESC LIMIT 1"
+)
+
 _PRUNE_SQL = (
     f"DELETE FROM pm_agent_run_log WHERE organization_id = {_BOUND_ORG}"
     "   AND created_at <= now() - make_interval(days => :days)"
@@ -510,6 +519,15 @@ read_router = APIRouter(
 )
 
 
+def _tool(key: str | None) -> str | None:
+    """The word of a coding tool that the read may give: a key of
+    :data:`CLI_KEYS`, or ``custom`` for a tool of the settings file of a person.
+    A name that a person chose never leaves. None before the take."""
+    if key in CLI_KEYS:
+        return key
+    return "custom" if str(key or "").startswith("custom:") else None
+
+
 def _after(value: str | None) -> tuple[str | None, int]:
     if value is None:
         return None, 0
@@ -524,7 +542,9 @@ async def read_agent_run_log(
     run_id: str, after: str | None = Query(default=None, max_length=64),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The log of one run, oldest first: ``{on, rows, next, more}``.
+    """The log of one run, oldest first: ``{on, rows, next, more, tool}``.
+    ``tool`` is :func:`_tool` of the newest start order, so the card can say
+    that a coding tool sends no steps.
 
     ⚠️ :func:`_load_visible_run` runs first, on each call. So the rule is "who
     can open the task now", and a run of another org is the same 404. A row is
@@ -543,13 +563,15 @@ async def read_agent_run_log(
         await _load_visible_run(db, user, run_id)
         setting = await read_setting(db)
         if not setting.works:
-            return {"on": False, "rows": [], "next": None, "more": False}
+            return {"on": False, "rows": [], "next": None, "more": False, "tool": None}
+        tool = (await db.execute(text(_TOOL_SQL), {"rid": run_id})).first()
         found = (await db.execute(text(_READ_SQL), {
             "rid": run_id, "days": setting.days, "sid": start_id, "seq": seq})).fetchall()
     rows = [{"start_id": str(r.start_id), "seq": r.seq, "created_at": r.created_at.isoformat(),
              "lines": _json(r.lines)} for r in found[:READ_ROWS]]
     last = f"{rows[-1]['start_id']}:{rows[-1]['seq']}" if rows else after
-    return {"on": True, "rows": rows, "next": last, "more": len(found) > READ_ROWS}
+    return {"on": True, "rows": rows, "next": last, "more": len(found) > READ_ROWS,
+            "tool": _tool(tool.agent if tool else None)}
 
 
 __all__ = [

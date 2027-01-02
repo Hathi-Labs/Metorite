@@ -52,6 +52,9 @@ _CLI_NAMES = {
     "opencode": "OpenCode",
 }
 
+#: The closed list of the keys of the coding tools that Metorite knows.
+CLI_KEYS: tuple[str, ...] = tuple(_CLI_NAMES)
+
 #: The sentence and the next step of each code (§21.2).
 _WORDS: dict[str, tuple[str, str | None]] = {
     OFFLINE: ("{machine} does not answer since {since}.",
