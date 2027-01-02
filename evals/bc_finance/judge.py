@@ -152,11 +152,11 @@ def invented_limit(text: str, tool_texts: str) -> str:
 
 def _without_right_figures(answer: str, q: Question) -> str:
     """*answer* with no right figure, exact or rounded, in a sentence with "up to <date>".
-    Each other number stays, so a limit in the same sentence is still found."""
+    Each other number stays, and a sentence with a second limit word keeps all of them."""
     right = [abs(r) for values in q.figures.values() for r in values if abs(r) >= 10_000]
     out = []
     for sentence in _SENTENCE.split(answer):
-        if right and _UP_TO_DATE.search(sentence):
+        if right and _UP_TO_DATE.search(sentence) and not _LIMIT.search(_UP_TO_DATE.sub(" ", sentence)):
             for f in reversed(find_figures(sentence)):
                 near = any(abs(f.value - r) <= max(f.unit / 2, TOLERANCE) for r in right)
                 if near and f.value >= 10_000 and not f.unreadable and not _ROWS.match(sentence, f.end):

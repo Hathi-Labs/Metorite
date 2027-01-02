@@ -96,6 +96,8 @@ def test_a_right_figure_beside_up_to_a_date_is_no_limit() -> None:
                   "The read covers up to 31 March (500 rows).", "The tool returns up to December: 50 rows.",
                   "Up to 28 December, the total is INR 1,234,567.50 and the tool reads 50 rows.",
                   "Up to 28 December, the tool reads 12.35 lakh rows.",
+                  "Up to 28 December, the tool reads at most 1 million orders.",
+                  "The read is limited to 1.2 million orders up to December.",
                   "Up to 28 December, the total is 12.95 lakh."):
         assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
 
