@@ -26,7 +26,7 @@ A pick saves at once, and so does Remove. After a save that did not work, the ch
 - With several installs, each has a section. One that does not count now says why, from `hidden_reason`.
 - Each role says what it opens, from `can`: the verbs, the hidden fields and the row rule, with labels. Each limit speaks of this role alone, because two roles together can do more. The words are the ones of the card of the chat (task 7454). The labels come from the version of the answer. `+editor` shows as "App editor", and only when an object has no `access` and the server says that the role writes. It also shows when somebody holds it.
 - `reach` holds the subjects of the stored map only. So the dialog cannot say, before a save, if a new person gets the role. The check of SHARE-1c-3a gives that fact.
-- With `core`, the dialog says "Nobody but you can change records in this app, because it reads records from outside the app." The reason holds for CRM records, tasks, another app and a connected service. An object in `changed` says that its roles stop until the install has the new version.
+- With `core`, the dialog says "Nobody but you can change records in this app, because it reads, or has read, records from outside the app." The reason holds for CRM records, tasks, another app and a connected service. An object in `changed` says that its roles stop until the install has the new version.
 - An app with roles says that a person with no role sees no records of the objects with roles.
 - A role in `gone` shows as "no longer in the app", and the next save leaves it out.
 - A subject with `opens` false shows the reason. The words name no button that does not exist.

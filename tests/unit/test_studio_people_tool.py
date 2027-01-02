@@ -230,8 +230,8 @@ async def test_a_card_of_an_app_that_no_role_changes_says_so(gw, card) -> None:
     gw.people = [_person("Ana", roles=[EDITOR], core=True), _person("Ben", core=False)]
     await st.studio_app_people(PID, "share", ["a", "b"])
     ana, ben = (x for x in card.shown[0]["context"].splitlines() if x.startswith("Person "))
-    assert ("Gets the role app editor, but cannot add, edit or delete records in this app, because it reads "
-            "records from outside the app.") in ana
+    assert ("Gets the role app editor, but cannot add, edit or delete records in this app, because it reads, "
+            "or has read, records from outside the app.") in ana
     assert "in this app, because" not in ben
 
 
@@ -248,7 +248,7 @@ async def test_a_card_speaks_of_its_own_person_only(gw, card) -> None:
     assert "Gets the role app editor, and may add or edit some records, but cannot delete any." in ben
     for said in (ana, cat, kept):
         assert not re.search(r"only you|nobody", said, re.IGNORECASE), said
-    why = "cannot add, edit or delete records in this app, because it reads records from outside the app."
+    why = "cannot add, edit or delete records in this app, because it reads, or has read, records from outside the app."
     assert f"but {why}" in ana and f"Gets no role, and {why}" in cat
     assert f"Has no role then, and {why}" in kept
 
@@ -276,7 +276,7 @@ def test_the_window_and_the_chat_say_the_same() -> None:
     window = (src / "appShareModel.ts").read_text(encoding="utf-8")
     place = (src / "appPlaceModel.ts").read_text(encoding="utf-8")
     line = next((x for x in window.splitlines() if x.startswith("export const CORE_PERSON_LINE")), "")
-    why = "records in this app, because it reads records from outside the app"
+    why = "records in this app, because it reads, or has read, records from outside the app"
     assert why in line and why in st._ppl_rights({"core": True, "roles": []})
     access = (src / "appAccessModel.ts").read_text(encoding="utf-8")
     line = next(x for x in access.splitlines() if x.startswith("export const CORE_LINE"))
@@ -285,6 +285,9 @@ def test_the_window_and_the_chat_say_the_same() -> None:
     [opens] = st._rol_opens({"rep": {"visit": _one(["list"], "who", ["cost"])}}, "rep", [])
     for half in ("opens only the records where ", "is the person with the role", "cannot change records", "does not show "):
         assert half in access and half in opens, half
+    newer = "a newer version of the app stops the changes now."
+    [stops] = st._rol_opens({"rep": {"visit": _one(["list"], changed="write")}}, "rep", [])
+    assert newer in stops.lower() and newer in access.lower()
     assert "`This role alone ${" in access and "This role alone cannot" in opens
     lead, back = "But a publish that also moves the data of the app gives ", "A restore of a backup from an older version does this too."
     for text in (place, st._PPL_DATA_MOVE):
@@ -590,19 +593,23 @@ def test_the_role_copies_equal_the_server() -> None:
     assert "200" in st._ROL_WORDS["bad_role_map"] and store.MAX_MAP_SUBJECTS == 200
 
 
-@pytest.mark.parametrize("act", st.ROLE_ACTS)
-async def test_with_the_flag_off_each_role_act_sends_nothing(rg, card, monkeypatch, act: str) -> None:
+CLOSED = "Roles in apps are not open for your organization yet."
+
+
+@pytest.mark.parametrize(("act", "text"), [
+    ("roles", CLOSED), ("give_role", f"{CLOSED} Nothing changed."), ("take_role", f"{CLOSED} Nothing changed.")])
+async def test_with_the_flag_off_each_role_act_sends_nothing(rg, card, monkeypatch, act: str, text: str) -> None:
     """Mutation: drop the check of ``_app_roles`` -> a request goes out -> red."""
     monkeypatch.setattr(st, "_app_roles", lambda: False)
     out = await _give(act=act)
-    assert _said(out) == (st._rol_as_read(st._ROL_OFF) if act == "roles" else st._ROL_OFF) and rg.seen == [] and card.shown == []
+    assert _said(out) == text and rg.seen == [] and card.shown == []
 
 
 @pytest.mark.parametrize(("args", "text"), [
     (("give_role", ["Ana"]), st._ROL_NO_ROLE), (("take_role", ["Ana"], "  "), st._ROL_NO_ROLE),
     (("give_role", [], "rep"), st._PPL_NO_PEOPLE), (("give_role", ["Ana"] * 11, "rep"), st._PPL_NO_PEOPLE),
     (("give_role", ["Ana"], "rep", "ben@acme.test"), st._ROL_BAD_SCOPE),
-    (("roles", None, None, "group:"), st._rol_as_read(st._ROL_BAD_SCOPE)),
+    (("roles", None, None, "group:"), "scope is private, org or group:<team>, as the act roles gives it."),
 ])
 async def test_a_bad_role_call_sends_nothing(rg, card, args: tuple[Any, ...], text: str) -> None:
     out = await st.studio_app_people(PID, *args)
@@ -837,6 +844,18 @@ def test_a_team_shows_its_short_name_only_when_it_says_more(name: str | None, sl
     assert st._rol_subject(_team() | {"name": name, "subject": f"group:{slug}"}) == words
 
 
+@pytest.mark.parametrize(("word", "subject", "line"), [
+    ("Sales", "group:sales", "Team 1: «Sales». Gets"), ("group:sales", "group:sales", "Team 1: «Sales», «sales». Gets"),
+    (" Group:Sales ", "group:sales", "Team 1: «Sales», «sales». Gets"),
+    ("Sales", "group:sales-2", "Team 1: «Sales», «sales-2». Gets")])
+async def test_two_teams_with_one_name_stay_apart_on_a_card(rg, card, word: str, subject: str, line: str) -> None:
+    """After a question about two teams with one name, the call names one by its short name. The card
+    shows it. Mutation: give the card no words of the call -> "«Sales»" alone for each -> red."""
+    rg.rows = [_team(subject=subject)]
+    await _give(word)
+    assert line in card.shown[0]["context"]
+
+
 async def test_the_members_who_join_later_stand_once_on_a_card(rg, card) -> None:
     """Mutation: say it for each team -> red."""
     for rows, who in (([_team(), _team("Support")], "team member"), ([_team(), _team("Support"), _all()], "person")):
@@ -886,6 +905,26 @@ async def test_two_roles_together_can_open_more_than_each_one(
     await _give("a", "b", act=act)
     lines = [x for x in card.shown[0]["context"].splitlines() if "another role" in x]
     assert lines == ([st._ROL_TOGETHER[act]] if said else []) and "sometimes" in st._ROL_TOGETHER[act]
+
+
+@pytest.mark.parametrize(("act", "rows", "stored", "said"), [
+    ("give_role", [_team()], {"rep": ["group:sales"], "site_lead": ["ana@acme.test"]}, True),
+    ("take_role", [_team(roles=[])], {"site_lead": ["ana@acme.test"]}, True),
+    ("give_role", [_all()], {"rep": ["org"], "site_lead": ["group:sales"]}, True),
+    ("take_role", [_all(roles=[])], {"site_lead": ["group:sales"]}, True),
+    ("give_role", [_team()], {"rep": ["group:sales", "ana@acme.test"]}, False),
+    ("give_role", [_team()], {"rep": ["group:sales"], "site_lead": []}, False),
+    ("take_role", [_team(roles=[])], {}, False),
+    ("give_role", [_team(changes=False), _row("Ana")], {"rep": ["group:sales"], "site_lead": ["ben@acme.test"]}, False),
+    ("give_role", [_team(roles_wide=["rep"])], {"rep": ["group:sales", "org"], "site_lead": ["ana@acme.test"]}, False)])
+async def test_a_member_of_a_team_can_have_another_role(
+        rg, card, act: str, rows: list[dict[str, Any]], stored: dict[str, list[str]], said: bool) -> None:
+    """The check does not say which roles the members of a team have. So the card speaks when the app
+    has another role with somebody in it. Mutation: read ``roles`` of the team alone -> no row -> red."""
+    rg.rows, rg.next = rows, stored
+    await _give(*("x" for _ in rows), act=act)
+    assert [x for x in card.shown[0]["context"].splitlines() if x.startswith("Roles together")] == (
+        [st._ROL_TOGETHER[act]] if said else [])
 
 
 # ── The title and the sentence under it ────────────────────────────────────
@@ -1301,7 +1340,7 @@ _ROLES: dict[str, tuple[str, list[dict[str, Any]], dict[str, Any]]] = {
     "give_role_team": ("give_role", [_team(), _team("Support", reach=_crowd(0, 4, "no_share")), _all()],
                        {"reads_apps": True, "can": {**CAN, "rep": {**CAN["rep"], "cost_line": _one(
                            ["list"], inside={"object": "site_visit", "verbs": ["create", "update"]})}}}),
-    "take_role": ("take_role", [_row("Ana", roles=[]), _row("Cat", roles=["rep"], roles_wide=["rep"])], {}),
+    "take_role": ("take_role", [_row("Ana", roles=["site_lead"]), _row("Cat", roles=["rep"], roles_wide=["rep"])], {}),
 }
 
 
@@ -1317,7 +1356,7 @@ async def test_the_card_file_of_the_client_holds_the_real_text(gw, rg, card, mon
     monkeypatch.setattr(st.httpx, "AsyncClient", roles)
     for name, (act, rows, over) in _ROLES.items():
         rg.rows, rg.over = rows, over
-        await _give(*(r["subject"] for r in rows), act=act)
+        await _give(*(r["name"] or "everyone" for r in rows), act=act)
         out[name] = {k: card.shown[-1][k] for k in ("title", "detail", "context")}
     if os.environ.get("WRITE_CARDS"):
         CARDS.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

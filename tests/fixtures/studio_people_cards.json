@@ -32,6 +32,6 @@
   "take_role": {
     "title": "Take the role «rep» in the app «Site visits» from 2 people?",
     "detail": "Only this role goes. The app and each other role stay.",
-    "context": "Approve to take this role away. Reject to change nothing.\nApp: «Site visits»\nVersion: 2\nList: The roles of the people you share this app with\nRole: «rep»\nPerson 1: «Ana», «ana@acme.test». Loses this role. Has no role here then.\nPerson 2: «Cat», «cat@acme.test». Loses the role that you gave directly, and still has it through a team, or because everyone has it.\nOpens 1: «site visit»: can see, add and delete. This role alone does not show «cost», and opens only the records where «done by» is the person with the role.\nMessage: Metorite sends them no message."
+    "context": "Approve to take this role away. Reject to change nothing.\nApp: «Site visits»\nVersion: 2\nList: The roles of the people you share this app with\nRole: «rep»\nPerson 1: «Ana», «ana@acme.test». Loses this role. Keeps the role «site lead».\nPerson 2: «Cat», «cat@acme.test». Loses the role that you gave directly, and still has it through a team, or because everyone has it.\nRoles together: A person who keeps another role can sometimes lose more than this role opens alone.\nOpens 1: «site visit»: can see, add and delete. This role alone does not show «cost», and opens only the records where «done by» is the person with the role.\nMessage: Metorite sends them no message."
   }
 }

@@ -17489,7 +17489,7 @@ def _ppl_rights(p: dict[str, Any]) -> str:
     does not send it."""
     if p.get("core") is True:
         return (("but" if p["roles"] else "and") + " cannot add, edit or delete records in this app, "
-                "because it reads records from outside the app")
+                "because it reads, or has read, records from outside the app")
     if p["roles"] and not p["can_save"] and not p["can_delete"]:
         return "but this app lets them add, edit or delete no records"
     return "and " + {(False, False): "cannot add, edit or delete records",
@@ -17951,8 +17951,8 @@ _ROL_WORDS = {
                       "roles, then take the role of that team away."),
     "not_a_member": ("A person in this list of roles is not in your organization any more, so nothing "
                      "changed. Read the roles, then take the role of that person away."),
-    "install_not_found": ("The app is not there for that team or for everyone, so it has no list of roles "
-                          "there. Nothing changed."),
+    "install_not_found": ("The app is not shared that way now, so there is no list of roles for it. "
+                          "Nothing changed."),
     "unknown_role": "The app does not have this role now. Nothing changed. Read the roles of the app again.",
     "own_address": "The owner has every right in the app, so a role changes nothing.",
     "bad_people": "Each entry must be a name, an email address, a team or everyone. Nothing changed.",
@@ -17966,8 +17966,8 @@ _ROL_REFUSED = "The app did not take this change of a role. Nothing changed."
 _ROL_FORBIDDEN = ("You cannot see or change the roles of an app. Ask the owner of your organization for the "
                   "right to publish apps. Nothing changed.")
 _ROL_BUSY = "Too many requests came at once. Nothing changed. Try again later."
-_ROL_CORE = ("Nobody but you can change records in this app, because it reads records from outside the app. "
-             "A role still decides what a person sees.")
+_ROL_CORE = ("Nobody but you can change records in this app, because it reads, or has read, records from outside "
+             "the app. A role still decides what a person sees.")
 _ROL_CORE_PERSON = "No role changes records in this app for this person"
 _ROL_READS_APPS = ("{who} can still be refused when they change a record, because this app reads the "
                    "records of another app.")
@@ -18204,14 +18204,15 @@ def _rol_list_name(scope: str, name: str | None) -> str:
             else f"the team {_ppl_safe(name, _rol_words(scope.removeprefix('group:')))}")
 
 
-def _rol_subject(p: dict[str, Any]) -> str:
+def _rol_subject(p: dict[str, Any], sent: frozenset[str] = frozenset()) -> str:
     """The name of a person or a team, with the address or the short name of the team. A short
-    name that the server made of the name (``admin/groups._clean_slug``) says nothing more."""
+    name that the server made of the name (``admin/groups._clean_slug``) says nothing more. But
+    two teams can have one name. So a team that the call (*sent*) named by its short name shows it."""
     if p["kind"] == "person":
         return f"{_ppl_safe(p['name'], 'a person with no name')}, {_shown(p['subject'])}"
     slug, name = p["subject"].removeprefix("group:"), _ppl_safe(p["name"], "a team with no name")
     same = name.startswith("«") and p["name"].strip().lower().replace(" ", "-") == slug
-    return name if same else f"{name}, {_shown(slug)}"
+    return name if same and p["subject"] not in sent else f"{name}, {_shown(slug)}"
 
 
 def _rol_moves(p: dict[str, Any], act: str, role: str) -> list[str]:
@@ -18256,10 +18257,11 @@ def _rol_reach(p: dict[str, Any], act: str, paused: bool) -> list[str]:
     return [counted, why]
 
 
-def _rol_line(p: dict[str, Any], act: str, role: str, paused: bool, core: bool) -> str:
+def _rol_line(p: dict[str, Any], act: str, role: str, paused: bool, core: bool,
+              sent: frozenset[str] = frozenset()) -> str:
     """One person, team or everyone of the card, in one line. With *core*, the card says the
     reason for each person in its row of the records."""
-    out = [] if p["kind"] == "everyone" else [_rol_subject(p)]
+    out = [] if p["kind"] == "everyone" else [_rol_subject(p, sent)]
     if p["guest"]:
         out.append("Is a guest")
     out += _rol_moves(p, act, role)
@@ -18269,8 +18271,9 @@ def _rol_line(p: dict[str, Any], act: str, role: str, paused: bool, core: bool) 
     return ". ".join(x for x in out if x) + "."
 
 
-def _rol_rows(data: dict[str, Any], act: str) -> list[tuple[str, str]]:
-    """The rows of the card. Who gets the role, or loses it, comes before what the role opens."""
+def _rol_rows(data: dict[str, Any], act: str, words: Iterable[str] = ()) -> list[tuple[str, str]]:
+    """The rows of the card. Who gets the role, or loses it, comes before what the role opens.
+    *words* name the people and the teams in the call."""
     from acb_common.brand import product_name
 
     role, people, paused = data["role"], data["people"], data["paused"]
@@ -18280,6 +18283,9 @@ def _rol_rows(data: dict[str, Any], act: str) -> list[tuple[str, str]]:
     writes = any(_rol_writes(one) for one in data["can"].get(role, {}).values())
     kinds = {p["kind"] for p in people}
     wide = kinds != {"person"}
+    sent = frozenset(w.strip().lower() for w in words)
+    # The check names the roles of a person. For a team it cannot know who in it has another role.
+    others = any(who for name, who in data["role_map"].items() if name != role)
     rows = [
         ("app", f"App: {_ppl_safe(data['app_name'], 'an app with no name', strict=False)}"),
         ("version", f"Version: {data['version']}"),
@@ -18293,10 +18299,12 @@ def _rol_rows(data: dict[str, Any], act: str) -> list[tuple[str, str]]:
         if p["kind"] != "everyone":
             counts[p["kind"]] += 1
             label = f"{p['kind'].capitalize()} {counts[p['kind']]}"
-        rows.append((label.lower().replace(" ", ""), f"{label}: {_rol_line(p, act, role, paused, data['core'])}"))
+        line = _rol_line(p, act, role, paused, data["core"], sent)
+        rows.append((label.lower().replace(" ", ""), f"{label}: {line}"))
     if act == "give_role" and wide:
         rows.append(("later", _ROL_LATER["everyone" if "everyone" in kinds else "team"]))
-    if any(p["changes"] and role not in p["roles_wide"] and set(p["roles"]) - {role} for p in people):
+    if any(p["changes"] and role not in p["roles_wide"]
+           and (set(p["roles"]) - {role} if p["kind"] == "person" else others) for p in people):
         rows.append(("together", _ROL_TOGETHER[act]))
     rows += [(f"opens{n}", f"Opens {n}: {line}")
              for n, line in enumerate(opens or ["Nothing in the app now."], start=1)]
@@ -18583,7 +18591,7 @@ async def _rol_change(pid: str, act: str, role: str, scope: str, people: list[st
               + " can do what this role opens, if they have the app and AI Studio." if act == "give_role"
               else "This role goes, and so do the old roles on this card. The app and each other role stay."
               if data["dropped"] else "Only this role goes. The app and each other role stay.")
-    context = await _card(_ROL_CARD_NOTE[act], _rol_rows(data, act), _ROL_WONT_FIT)
+    context = await _card(_ROL_CARD_NOTE[act], _rol_rows(data, act, people), _ROL_WONT_FIT)
     decision, answer = await _ppl_answer(_rol_title(data, act), detail, context, _ROL_KEPT)
     if answer is not None:
         return answer

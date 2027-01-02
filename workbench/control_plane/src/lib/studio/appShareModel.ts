@@ -127,9 +127,9 @@ export const cardTitle = (act: Act, name: string): string => (act === "share" ? 
  * change a record while the next one can. So the card of a person speaks of that person only. The chat says the same
  * (`studio_tools.py::_ppl_rights`), so a change goes in both.
  */
-export const CORE_PERSON_LINE = "This person cannot add, change or delete records in this app, because it reads records from outside the app.";
+export const CORE_PERSON_LINE = "This person cannot add, change or delete records in this app, because it reads, or has read, records from outside the app.";
 /** For a team or for everyone. `core` of the roles is the same for all people, so this sentence may speak of all. */
-export const CORE_CARD_LINE = "Nobody but you can change records in this app, because it reads records from outside the app.";
+export const CORE_CARD_LINE = "Nobody but you can change records in this app, because it reads, or has read, records from outside the app.";
 /** The app reads another app, and a role here opens nothing there. */
 export const READS_APPS_LINE = "This app also shows records of another app. A person sees those screens only with access to that app too.";
 

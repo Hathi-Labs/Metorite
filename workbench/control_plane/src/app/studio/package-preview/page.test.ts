@@ -180,7 +180,7 @@ describe("fix round 1: the Forms, the door and the object pick", () => {
   });
   it("says so when the query names no object", () => {
     const objects = [{ name: "visit", label: "Visit" }, { name: "site", label: null }] as never;
-    expect(missingObjectNote(objects, "nope")).toBe("This app has no records with the name nope. This page shows Visit.");
+    expect(missingObjectNote(objects, "nope")).toBe("This app has no list with the name nope. This page shows Visit.");
     expect(missingObjectNote(objects, "site")).toBeNull();
     expect(missingObjectNote(objects, null)).toBeNull();
     expect(page).toContain("missingObjectNote(");

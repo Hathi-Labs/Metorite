@@ -174,7 +174,7 @@ export function missingObjectNote(
   objects: readonly Pick<ObjectRow, "name" | "label">[], wanted: string | null,
 ): string | null {
   if (!wanted || objects.length === 0 || objects.some((o) => o.name === wanted)) return null;
-  return `This app has no records with the name ${wanted}. This page shows ${objects[0].label ?? objects[0].name}.`;
+  return `This app has no list with the name ${wanted}. This page shows ${objects[0].label ?? objects[0].name}.`;
 }
 
 /**

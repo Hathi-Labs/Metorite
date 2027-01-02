@@ -44,6 +44,18 @@ describe("what a role opens", () => {
     expect(words(["list"], [], { object: "job", verbs: ["create"] })!.rows[0].words).toBe("Can see. Can add these records inside Job.");
   });
 
+  // Mutation: drop `changed` in `readObject` -> "This role alone cannot change records" -> red.
+  it("says that a newer version stops the changes, as the card of the chat does", () => {
+    const raw = JSON.parse(JSON.stringify(real.save.body));
+    const words = (changed: unknown, unread: string[] = []) => {
+      raw.can.manager = { visit: { verbs: ["list"], closed: [], unread, no_new: [], where: null, changed } };
+      return roleWords("manager", parseRoles(raw)!, LABELS)!.rows[0].words;
+    };
+    expect(words("write")).toBe("Can see. A newer version of the app stops the changes now.");
+    expect(words("write", ["cost"])).toBe("Can see. A newer version of the app stops the changes now. This role alone does not show Cost.");
+    for (const other of [null, undefined, "later"]) expect(words(other)).toBe("Can see. This role alone cannot change records.");
+  });
+
   it("says what a role opens, with labels and never a key", () => {
     expect(say("manager")).toEqual(["Job: Can see, add, change and delete."]);
     expect(say("site_crew")).toEqual([
@@ -64,7 +76,7 @@ describe("what a role opens", () => {
     const crm = roles("crm");
     expect(crm.core).toBe(true);
     // `core` is true for CRM records, tasks, another app and a connected service (CONN-1). So the reason names none of them.
-    expect(CORE_LINE).toBe("Nobody but you can change records in this app, because it reads records from outside the app.");
+    expect(CORE_LINE).toBe("Nobody but you can change records in this app, because it reads, or has read, records from outside the app.");
     expect(sectionWords(crm, LABELS)).toEqual([CORE_LINE, "People with no role here do not see these records: Job. A role still decides what a person sees.",
       "Everyone who has the app sees these records: Material."]);
     expect(shownRoles(crm)).toEqual(["manager", "site_crew", "accountant"]);

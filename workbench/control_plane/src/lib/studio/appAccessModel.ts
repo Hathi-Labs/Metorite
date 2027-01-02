@@ -116,6 +116,7 @@ function each<T>(raw: Record<string, unknown>, one: (v: Record<string, unknown>)
 
 const readObject = (o: Record<string, unknown>): RoleObject => ({
   verbs: texts(o.verbs), closed: texts(o.closed), unread: texts(o.unread), noNew: texts(o.no_new), where: text(o.where),
+  ...(o.changed === null || o.changed === "read" || o.changed === "write" ? { changed: o.changed } : {}),
   ...(isObject(o.inside) && typeof o.inside.object === "string" ? { inside: { object: o.inside.object, verbs: texts(o.inside.verbs) } } : {}),
 });
 
@@ -235,14 +236,17 @@ function objectWords(name: string, one: RoleObject, labels: Labels): string | nu
   // A line object can have no act of its own, and a save of the record that holds it still writes it.
   const within = one.inside && one.inside.verbs.some((v) => !one.verbs.includes(v)) ? one.inside : null;
   if (!reads && acts.length === 0 && !within) return null;
+  // No act is open because the version moved, and not because of the role. So no role helps.
+  const stopped = acts.length === 0 && !within && one.changed === "write";
   const own = [...(reads ? ["see"] : []), ...acts];
   const said = [
     ...(own.length > 0 ? [`Can ${andList(own)}.`] : []),
     ...(within ? [`Can ${andList(words(within.verbs))} these records inside ${labels.get(within.object)?.label ?? inWords(within.object)}.`] : []),
+    ...(stopped ? ["A newer version of the app stops the changes now."] : []),
   ];
   const label = (key: string) => fields.get(key) ?? inWords(key);
   const limits = [
-    ...(acts.length === 0 && !within ? ["cannot change records"] : []),
+    ...(acts.length === 0 && !within && !stopped ? ["cannot change records"] : []),
     ...(reads && one.unread.length > 0 ? [`does not show ${andList(one.unread.map(label))}`] : []),
     ...(one.where ? [`opens only the records where ${label(one.where)} is the person with the role`] : []),
   ];
@@ -289,7 +293,7 @@ export function shownRoles(answer: RolesAnswer): string[] {
 }
 
 /** The reason holds for CRM records, tasks, another app and a connected service (`viewer.copy_rule`). The server does not say which one. */
-export const CORE_LINE = "Nobody but you can change records in this app, because it reads records from outside the app.";
+export const CORE_LINE = "Nobody but you can change records in this app, because it reads, or has read, records from outside the app.";
 
 export const PUBLISH_FIRST = "Publish the app first. Then you can give people a role.";
 export const NOT_SHARED = "The app is not shared with anybody now, so there is no role to give.";

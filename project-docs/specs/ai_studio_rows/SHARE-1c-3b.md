@@ -26,8 +26,9 @@ Gate: AGENT-SAFE to build dark. The `TOOL_PACKS` line with `studio-people` and t
 - **Two roles of one person.** A person with two roles has the rights of both, and can write a line that neither role writes alone. So the limits of one kind of record stand in one sentence. An example is "This role alone cannot change records, and does not show «cost»."
 - **The words of the card (2027-01-01, task 7474).** They change no right, no check and no hash.
   - Who gets or loses the role comes before "Opens", because it is the main fact.
-  - A team shows its short name only when `admin/groups._clean_slug` of its name gives another one. Two teams can have one name.
-  - When somebody keeps another role, one row says so. "A person who has another role too can sometimes do more than each role opens alone." A take says that the person can sometimes lose more than this role opens alone.
+  - A team shows its short name only when `admin/groups._clean_slug` of its name gives another one, or when the call named the team by it. Two teams can have one name, so the card then tells them apart.
+  - One row says when two roles can work together. It shows when a person on the card keeps another role. It also shows when a team or everyone is on the card, and another role of the app has somebody in it.
+  - Its words are: "A person who has another role too can sometimes do more than each role opens alone." A take says that the person can sometimes lose more than this role opens alone.
   - The check gives `can` of each role alone, and `roles_hash` covers the role of the card only. So the card says "sometimes", and it never says that it is so.
   - "By name" is now "directly": "Loses the role that you gave directly, and still has it through a team, or because everyone has it."
   - A 429 says "Try again later." A refusal of the act `roles` speaks of no change.

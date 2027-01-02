@@ -236,7 +236,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   return (
     <Shell title={title} actions={ownerBar} note={
       <>
-        <SelectButton label="Records" value={object.name} widthClass="w-48" options={objectPicks}
+        <SelectButton label="Kind of record" value={object.name} widthClass="w-48" options={objectPicks}
           onChange={(v) => router.replace(previewHref(pkg, v))} />
         {note ? <span role="status" className="text-xs text-muted-foreground">{note}</span> : null}
         {writesAny(controls) || seesNothing(controls, detail.data.objects) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords({ ...controls, objects: detail.data.objects })}</span>}

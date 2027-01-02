@@ -121,7 +121,7 @@ describe("package.can", () => {
     // `READ_ONLY_SENTENCE` for `core` -> "Only its owner can change it" -> red.
     const core = { owner: false, can: parseCan({ job: { verbs: ["list"], closed: [], unread: [], no_new: [], changed: null } }, true) };
     for (const said of [readOnlyWords(core), readOnlyWords(core, "job"), wordsFor(core, READ_ONLY_SENTENCE)]) expect(said).toBe(CORE_CLOSED_SENTENCE);
-    expect(CORE_CLOSED_SENTENCE).toBe("You can read this app, but you cannot change its records, because it reads records from outside the app.");
+    expect(CORE_CLOSED_SENTENCE).toBe("You can read this app, but you cannot change its records, because it reads, or has read, records from outside the app.");
     expect(CORE_CLOSED_SENTENCE).not.toMatch(/owner|role|nobody/i);
     // With the roles off, the sentence of the door stays.
     expect([readOnlyWords(OFF), wordsFor(OFF, READ_ONLY_SENTENCE)]).toEqual([READ_ONLY_SENTENCE, READ_ONLY_SENTENCE]);
@@ -590,6 +590,7 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/realDoor.ts", 'return access === "owner" && pkg.manifest', DOOR],
     ["lib/studio/recordPdfModel.ts", "if (!input.owner) return", PDF],
     ["lib/studio/viewBlocks.ts", "if (!ctx.owner) return problem(READ_ONLY_SENTENCE);", "a logic form stays for the owner"],
+    ["lib/studio/viewBlocks.ts", "boardNext(ctx.owner)", NEXT],
     ["lib/studio/viewBlocks.ts", "render: ctx.owner && verbs[render]", PDF],
     ["app/studio/components/AppsGallery.tsx", '{app.role === "own" ? "owner" : "editor"}', "a word in the gallery"],
     ["app/studio/components/AppsGallery.tsx", "Every Studio app of the org, with its owner.", "a sentence of the gallery"],

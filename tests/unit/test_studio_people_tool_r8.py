@@ -1058,20 +1058,20 @@ def test_r8_the_read_names_who_has_a_role(roles) -> None:
     assert _said(lost) == st._ROL_UNKNOWN and "site" not in lost["app_roles"] and "Ana" not in lost["app_roles"]
 
 
-def _for(act: str, text: str) -> str:
-    """The refusal *text* as the member reads it. The act ``roles`` speaks of no change (task 7474)."""
-    return st._rol_as_read(text) if act == "roles" else text
-
-
 def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
     w = roles.w
     _map(w, OWEN, {"rep": [CAT]})
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", f"{w.a},{w.b}")
+    # A read changes nothing, so its refusal does not speak of a change (task 7474).
+    miss = "Not found. You own no app with this id, or AI Studio is not open for your organization."
+    missed = {"roles": miss, "give_role": f"{miss} Nothing changed.", "take_role": f"{miss} Nothing changed."}
+    shut = "Roles in apps are not open for your organization yet."
+    closed = {"roles": shut, "give_role": f"{shut} Nothing changed.", "take_role": f"{shut} Nothing changed."}
     for roles.who, roles.org in ((ANA, w.a), (ZED, w.b), (OWEN, w.b)):
         for act in st.ROLE_ACTS:
             for scope in (None, "private"):
                 out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
-                assert out["status"] == 404 and _said(out) == _for(act, st._PPL_NOT_FOUND), (roles.who, act)
+                assert out["status"] == 404 and _said(out) == missed[act], (roles.who, act)
                 assert "Cat" not in json.dumps(out) and "@" not in json.dumps(out)
     # The list of a team and the list of the company, each with Cat in it. Ana and Ben are in the team.
     for scope in (SALES, "org"):
@@ -1081,7 +1081,7 @@ def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
         for act in st.ROLE_ACTS:
             for scope in (SALES, "org"):
                 out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
-                assert out.get("status") == 404 and _said(out) == _for(act, st._PPL_NOT_FOUND), (roles.who, act, scope, out)
+                assert out.get("status") == 404 and _said(out) == missed[act], (roles.who, act, scope, out)
                 assert "cat" not in json.dumps(out).lower() and "@" not in json.dumps(out)
     roles.who, roles.org, roles.grants = OWEN, w.a, STUDIO
     out = _role(roles, "take_role", "cat", scope="private")
@@ -1091,7 +1091,7 @@ def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
     roles.more = {}
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
     for act in st.ROLE_ACTS:
-        assert _said(_role(roles, act, CAT)) == _for(act, st._ROL_OFF) and roles.sent == []
+        assert _said(_role(roles, act, CAT)) == closed[act] and roles.sent == []
     assert roles.cards == [] and _saves(w) == []
     assert [_held(w, s) for s in ("private", SALES, "org")] == [{"rep": [CAT]}] * 3
 

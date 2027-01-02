@@ -29,7 +29,7 @@ export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can cha
  * Task 7406. The same place for a member whom `core` closes, with the roles on. Another member of the same app can have
  * the right, so it speaks of this member only. No role helps, so it names none.
  */
-export const CORE_CLOSED_SENTENCE = "You can read this app, but you cannot change its records, because it reads records from outside the app.";
+export const CORE_CLOSED_SENTENCE = "You can read this app, but you cannot change its records, because it reads, or has read, records from outside the app.";
 /** SHARE-1g-2. The whole app, for a member who reads no object of it. An empty table would say that there is no record. */
 export const NO_RECORDS_SENTENCE = "You cannot see the records of this app yet. Ask its owner for a role.";
 /** SHARE-1g-2. One block, for a member who does not read its object. */
