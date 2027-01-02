@@ -535,6 +535,7 @@ def test_binary_client_is_the_same_wrapper_over_a_second_small_pool(monkeypatch)
         assert binary_kwargs["max_connections"] == tr.BINARY_POOL_MAX_CONNECTIONS
         assert tr.BINARY_POOL_MAX_CONNECTIONS <= 4
         assert text_kwargs["decode_responses"] is True
+        assert text_kwargs["max_connections"] == tr.POOL_MAX_CONNECTIONS
         assert binary._client is not text_client._client
         assert again._client is binary._client
 
@@ -542,6 +543,61 @@ def test_binary_client_is_the_same_wrapper_over_a_second_small_pool(monkeypatch)
         assert tr._POOL is None and tr._BINARY_POOL is None
     finally:
         tr.reset_pool_for_tests()
+
+
+def test_the_slots_of_the_agent_edge_stay_under_the_main_pool() -> None:
+    """Task 7574. The pool refuses an act over its ceiling, and a request count
+    then lets its request pass. So all the slots of the edge process together
+    leave room for the acts that have none."""
+    from acb_auth import connector_link
+    from agent_edge import door_count, oauth_limit
+
+    slots = (oauth_limit.REDIS_AT_ONCE + door_count.MCP_AT_ONCE + door_count.POLL_AT_ONCE
+             + connector_link.DOOR_REDIS_SLOTS)
+    assert slots + 6 <= tr.POOL_MAX_CONNECTIONS
+
+
+#: Each semaphore that the edge makes: its file, its limit and what it guards.
+#: Those with ``Redis`` are in the sum of the test above.
+_EDGE_SEMAPHORES = sorted([
+    ("agent_edge/oauth_limit.py", "REDIS_AT_ONCE"),  # Redis
+    ("agent_edge/door_count.py", "MCP_AT_ONCE"),  # Redis
+    ("agent_edge/door_count.py", "POLL_AT_ONCE"),  # Redis
+    ("acb_auth/connector_link.py", "DOOR_REDIS_SLOTS"),  # Redis
+    ("agent_edge/oauth_turn.py", "1"),  # the one turn on the database
+    ("agent_edge/tools.py", "STATUS_READ_CONCURRENCY"),  # calls of the gateway
+    ("agent_edge/tools.py", "STATUS_READ_CONCURRENCY"),  # calls of the gateway
+    ("agent_edge/tools.py", "ATTACHMENT_READS_AT_ONCE"),  # calls of the gateway
+])
+
+
+def _semaphores(source: str) -> list[str]:
+    """The limit of each semaphore that *source* makes, also under an alias."""
+    tree = ast.parse(source)
+    names = {"Semaphore", "BoundedSemaphore"}
+    names |= {a.asname for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+              for a in node.names if a.name in names and a.asname}
+    return [", ".join(ast.unparse(x) for x in [*node.args, *(k.value for k in node.keywords)])
+            for node in ast.walk(tree) if isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", None)) in names]
+
+
+def test_a_new_semaphore_of_the_edge_goes_into_the_list() -> None:
+    """A new slot for Redis goes into the sum above too, and not only here. The
+    list has one entry for each call, so a second use of a number also counts."""
+    repo = Path(__file__).resolve().parents[2]
+    files = [*(repo / "apps/services/agent_edge/agent_edge").rglob("*.py"),
+             repo / "packages/acb_auth/acb_auth/connector_link.py"]
+    found = sorted((f"{path.parent.name}/{path.name}", limit) for path in files
+                   for limit in _semaphores(path.read_text(encoding="utf-8")))
+    assert found == _EDGE_SEMAPHORES
+
+
+@pytest.mark.parametrize("source", [
+    "import asyncio\nx = asyncio.Semaphore(9)", "import asyncio as a\nx = a.Semaphore(value=9)",
+    "from asyncio import Semaphore as S\nx = S(9)", "import asyncio\nx = asyncio.BoundedSemaphore(\n9)"])
+def test_the_list_reads_each_form_of_a_semaphore(source) -> None:
+    assert _semaphores(source) == ["9"]
 
 
 # ---------------------------------------------------------------------------

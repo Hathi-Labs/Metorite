@@ -652,7 +652,7 @@ async def test_a_fault_of_the_expire_only_logs(lnk, monkeypatch) -> None:
 
 
 async def test_the_link_takes_at_most_its_slots_of_the_main_pool(lnk, monkeypatch) -> None:
-    """The main pool holds 16 connections and refuses a 17th. However many
+    """The main pool has a ceiling and refuses one more. However many
     calls wait at once, the link runs at most ``LINK_REDIS_SLOTS`` Redis acts
     at once (the LNK-3b measurement, spec §3.8.5)."""
     from gateway.connections import link_transport

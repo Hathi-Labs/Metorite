@@ -177,7 +177,7 @@ def test_the_default_and_the_numbers() -> None:
     assert (window("minute", 60, 9_000),) == door_count.ALL_WINDOWS
     assert TIME_LIMIT_S == 0.25
     assert (door_count.LIVE_MAX, door_count.LIVE_FOR_S) == (10_000, 3_600.0)
-    # The shared pool has 16 connections, and other edge writes need some.
+    # The sum with the link door is in `test_tenant_redis.py` (task 7574).
     assert door_count.MCP_AT_ONCE + door_count.POLL_AT_ONCE + oauth_limit.REDIS_AT_ONCE <= 10
 
 

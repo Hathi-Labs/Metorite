@@ -1043,8 +1043,8 @@ async def _tenant_client():
     """The relay's pooled client, behind the tenant-prefix wrapper.
 
     Each class ``a`` run key goes through it since slice 2b-2b (task 4923).
-    It wraps the relay pool of 64 (:func:`_get_client`), not the pool of 16
-    of ``get_tenant_redis()``: each owned run holds one pub/sub connection,
+    It wraps the relay pool of 64 (:func:`_get_client`), not the small main
+    pool of ``get_tenant_redis()``: each owned run holds one pub/sub connection,
     and each live reader holds one ``XREAD BLOCK``."""
     from acb_common.tenant_redis import TenantRedis  # noqa: PLC0415
 
