@@ -14,7 +14,9 @@ Mutations, each red here:
 * drop ``outbox.STILL_HERE`` from one of the five inserts:
   ``test_a_nudge_after_or_during_a_purge_leaves_no_row``, the case of that insert;
 * drop the ``FOR UPDATE`` of the member from ``purge_member_rows``:
-  ``test_a_purge_waits_for_a_nudge_that_runs``.
+  ``test_a_purge_waits_for_a_nudge_that_runs``;
+* take that lock before the first delete:
+  ``test_a_purge_and_the_usage_job_end_with_no_deadlock``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
@@ -256,3 +258,33 @@ async def test_a_purge_waits_for_a_nudge_that_runs(
             assert not purge.done(), "the purge did not wait"
         await asyncio.wait_for(purge, 20)
     assert _left(world, world.a, LEAVER) == NONE
+
+
+async def test_a_purge_and_the_usage_job_end_with_no_deadlock(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hourly job holds the usage rows, and then it needs the key of the member."""
+    w, at = world, {"o": world.a, "m": LEAVER}
+    new = text("INSERT INTO usage_day (organization_id, user_id, day, kind, key, count) SELECT "
+               "organization_id, id, current_date, 'module', 'chat', 1 FROM app_user "
+               "WHERE email = :m")
+    with w.p.admin_engine.begin() as c:
+        c.execute(new, at)
+
+    async def _whole() -> None:
+        async with tenant_session(w.a) as db:
+            await _purge(w, db)
+
+    async with _bound(w, monkeypatch):
+        with w.p.admin_engine.connect() as job:
+            job.execute(text("DELETE FROM usage_day WHERE organization_id = CAST(:o AS uuid)"), at)
+            purge = asyncio.create_task(_whole())
+            await asyncio.sleep(1)
+            assert not purge.done(), "the purge did not wait for the job"
+            job.execute(text("SET LOCAL lock_timeout = '3s'"))
+            job.execute(new, at)
+            job.commit()
+        await asyncio.wait_for(purge, 20)
+    with w.p.admin_engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM app_user WHERE email = :m"),
+                         at).scalar_one() == 0

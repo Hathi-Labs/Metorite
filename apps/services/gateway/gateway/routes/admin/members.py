@@ -1816,11 +1816,15 @@ async def purge_member_rows(
     # of ``reach_outbox`` before it. A save of the member takes the settings first.
     # The lock comes late, so a save waits only for the deletes.
     await _lock_settings_rows(db, addr)
-    # Task 7531: no nudge of the member starts after this (``outbox.STILL_HERE``), and
-    # one that runs now commits first. So the deletes take each row.
-    await db.execute(text("SELECT 1 FROM app_user WHERE id = CAST(:uid AS uuid) "
-                          f"AND organization_id = {_BOUND_ORG} FOR UPDATE"), {"uid": uid})
     for rows in _PURGE_DELETES:
+        if rows.key == "nudges":
+            # Task 7531: no nudge of the member starts after this
+            # (``outbox.STILL_HERE``), and one that runs now commits first. So the
+            # deletes take each row. It comes after the usage rows, because the hourly
+            # job holds those first and then needs the key of the member.
+            await db.execute(text("SELECT 1 FROM app_user WHERE id = CAST(:uid AS uuid) "
+                                  f"AND organization_id = {_BOUND_ORG} FOR UPDATE"),
+                             {"uid": uid})
         await db.execute(
             text(rows.delete_sql), _purge_params(rows, uid=uid, email=addr)
         )
