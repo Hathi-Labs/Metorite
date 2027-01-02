@@ -269,6 +269,8 @@ describe("(3) a report with no period section reads as of today", () => {
   it("the period-free set is the sections that ignore the period", () => {
     // The lockstep pytest pins this set to `render_body`.
     expect([...PERIOD_FREE_SECTIONS]).toEqual([
+      // WS-39 EM-13b. The state of each project now.
+      "all_projects",
       "outlook",
       "load",
       "capacity",
@@ -399,8 +401,10 @@ describe("(4) the sections sit under three labels, in SECTIONS order", () => {
       ["outlook", "load", "capacity", "stuck", "waiting", "agent_runs", "quality", "hygiene"],
       ["pulse", "conflicts", "rebalance"],
     ]);
-    // EM-13a: `milestones` needs the plan view, so it is not here by default.
-    const order = REPORT_SECTIONS.map((s) => s.key).filter((k) => k !== "milestones");
+    // EM-13a, EM-13b: these two need the plan view, so they are not here by default.
+    const order = REPORT_SECTIONS.map((s) => s.key).filter(
+      (k) => k !== "milestones" && k !== "all_projects"
+    );
     for (const g of groups) {
       const keys = g.sections.map((s) => s.key);
       expect(keys).toEqual(order.filter((k) => keys.includes(k)));

@@ -30,6 +30,7 @@ export const WHO_HINT_LEAD = "Weekly finishes, by people and by agents";
  * the label. It is short on purpose: one line in a tile.
  */
 export const PANEL_HINTS: Readonly<Record<string, string>> = {
+  all_projects: "Each project on one date picture, the worst first.",
   milestones: "What is late, the plan, and what holds it up.",
   finished: `${FINISHED_HINT_LEAD}, in the period.`,
   throughput: "Weekly finishes, and the time they took.",

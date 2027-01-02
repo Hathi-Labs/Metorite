@@ -67,6 +67,15 @@ from gateway.routes.projects.analytics_agents import (
     kpis_body,
     throughput_actor_body,
 )
+from gateway.routes.projects.analytics_all_projects import (
+    SECTION as ALL_PROJECTS,
+)
+from gateway.routes.projects.analytics_all_projects import (
+    TEMPLATE as ALL_PROJECTS_TEMPLATE,
+)
+from gateway.routes.projects.analytics_all_projects import (
+    all_projects_body,
+)
 from gateway.routes.projects.analytics_capacity import capacity_body
 from gateway.routes.projects.analytics_conflicts import conflicts_body
 from gateway.routes.projects.analytics_milestones import (
@@ -150,10 +159,11 @@ from sqlalchemy import text
 #: RA-5 adds `quality` after `agent_runs`: runs say how the work ran, and
 #: quality says whether the speed is real (pull requests, rework, CI red).
 #: EM-13a adds `milestones` FIRST: it opens with the answer of the report. It
-#: lives behind ``PROJECTS_PLAN_VIEW_ORGS`` (:func:`known_sections`).
+#: lives behind ``PROJECTS_PLAN_VIEW_ORGS`` (:func:`known_sections`). EM-13b adds
+#: `all_projects` before it, behind the same flag: each project on one picture.
 SECTIONS: tuple[str, ...] = (
-    "milestones", "finished", "throughput", "outlook", "load", "capacity", "pulse",
-    "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
+    "all_projects", "milestones", "finished", "throughput", "outlook", "load",
+    "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
 )
 
 #: The sections a definition with no `sections` key renders.
@@ -166,12 +176,16 @@ SECTIONS: tuple[str, ...] = (
 DEFAULT_SECTIONS: tuple[str, ...] = ("finished", "throughput", "load", "stuck")
 
 
+#: The sections that need ``PROJECTS_PLAN_VIEW_ORGS``.
+PLAN_SECTIONS: frozenset[str] = frozenset({ALL_PROJECTS, MILESTONES})
+
+
 def known_sections(organization_id: str | None) -> tuple[str, ...]:
     """The sections that this org may ask for. With ``PROJECTS_PLAN_VIEW_ORGS``
-    off, `milestones` is an unknown word, as it was before EM-13a."""
+    off, the two sections of the plan are unknown words, as before EM-13a."""
     if plan_view_allowed(organization_id):
         return SECTIONS
-    return tuple(s for s in SECTIONS if s != MILESTONES)
+    return tuple(s for s in SECTIONS if s not in PLAN_SECTIONS)
 
 
 #: What a definition means when it does not say.
@@ -306,12 +320,18 @@ TEMPLATES: dict[str, dict[str, Any]] = {
             ("project",),
             "The outlook section, and a body with no per-person rows",
         ),
-        _coming(
-            "portfolio_health", "Portfolio health",
-            "Which projects are healthy?",
-            ("org",),
-            "The outlook section, and a this-month period",
-        ),
+        {
+            # WS-39 EM-13b. The picture of the Overview as a report. The section
+            # reads the state now, so one week with the current week kept says
+            # "now". While the plan view is off, `list_report_templates` shows
+            # the card as coming soon. The entry itself stays live, because
+            # `_config_template` runs on every READ of a saved report.
+            "key": "portfolio_health", "name": "All projects",
+            "question": "Which projects are late, and what comes next?",
+            "scope_kinds": ["org"], "available": True,
+            "sections": ["all_projects"],
+            "weeks": 1, "skip_current_week": False,
+        },
         _coming(
             "focus_switching", "Focus and switching",
             "Who is spread over too many projects?",
@@ -770,11 +790,18 @@ async def list_report_templates(
     ``PROJECTS_PLAN_VIEW_ORGS`` on, a NEW project status report asks for the
     plan. A saved report keeps the sections that it holds, and the render puts
     the four sections of ``TEMPLATES`` in place of the plan for a project with
-    no milestone.
+    no milestone. EM-13b: with the flag off, "All projects" is coming soon,
+    because a new report could not hold its one section.
     """
     templates = copy.deepcopy(TEMPLATES)
     if plan_view_allowed(getattr(user, "organization_id", None)):
         templates[STATUS_TEMPLATE]["sections"] = [MILESTONES]
+    else:
+        every = templates[ALL_PROJECTS_TEMPLATE]
+        templates[ALL_PROJECTS_TEMPLATE] = _coming(
+            every["key"], every["name"], every["question"],
+            tuple(every["scope_kinds"]), "Milestones in your organization",
+        )
     return {"templates": list(templates.values())}
 
 
@@ -852,7 +879,7 @@ async def get_report(
 def _known_for_edit(vis: Any, stored: Any) -> tuple[str, ...]:
     """EM-13a. An edit may keep a section that the saved report already has."""
     kept = (stored.config or {}).get("sections") or []
-    return SECTIONS if MILESTONES in kept else known_sections(vis.organization_id)
+    return SECTIONS if PLAN_SECTIONS & set(kept) else known_sections(vis.organization_id)
 
 
 @router.patch("/reports/{report_id}")
@@ -1010,6 +1037,11 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
     # EM-13a. The plan is read first, because a project with no milestone keeps
     # the project status report of before.
     asked, plan = config["sections"], []
+    if ALL_PROJECTS in asked and not plan_view_allowed(vis.organization_id):
+        # EM-13b. The flag went off after the save. The rest of the report
+        # stands, and a report of this section alone draws the classic ones.
+        asked = [s for s in asked if s != ALL_PROJECTS] or list(
+            TEMPLATES[STATUS_TEMPLATE]["sections"])
     if MILESTONES in asked:
         plan = await load_plan(
             db, vis, project_id, bool(config["include_subtree"]),
@@ -1024,7 +1056,12 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
             actor_split = await actor_split_body(
                 db, past_where, params, skip_current_week=skip,
             )
-        if name == "milestones":
+        if name == "all_projects":
+            sections[name] = await all_projects_body(
+                db, vis, project_id=project_id,
+                include_subtree=bool(config["include_subtree"]),
+            )
+        elif name == "milestones":
             sections[name] = await milestones_body(
                 db, vis, plan, project_id=project_id, scope_sql=scope_sql,
                 params=params, period=(window.period_start, window.period_end),

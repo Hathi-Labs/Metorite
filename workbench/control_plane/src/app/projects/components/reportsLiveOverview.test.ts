@@ -130,7 +130,11 @@ describe("R5g rule 1: the grid reads the order RenderedBody draws", () => {
     const drawn = [...VIEW.slice(from, to).matchAll(/\{sections\.(\w+) &&\n\s*cell\(/g)].map(
       (m) => m[1]
     );
-    expect(drawn).toEqual([...BODY_ORDER]);
+    // EM-13b. `allProjects` draws before the cells, above the grid in Overview.
+    expect(VIEW.indexOf("{grid ? null : allProjects}", from)).toBeLessThan(
+      VIEW.indexOf("{sections.milestones &&", from)
+    );
+    expect(["all_projects", ...drawn]).toEqual([...BODY_ORDER]);
   });
 });
 

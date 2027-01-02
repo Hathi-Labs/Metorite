@@ -55,6 +55,7 @@ import { personDisplayName, realName } from "@/lib/personName";
  * reads this list as text and fails when the two differ in name or order.
  */
 export const REPORT_SECTIONS: readonly { key: string; label: string }[] = [
+  { key: "all_projects", label: "All projects" },
   { key: "milestones", label: "Milestones" },
   { key: "finished", label: "What we finished" },
   { key: "throughput", label: "How long it took" },
@@ -223,8 +224,9 @@ export function newBuilderState(): BuilderState {
 // ── WS-27bn R5f: Overview, the start of the one Reports app ────────────────
 
 /**
- * The ten sections of Overview, in `SECTIONS` order. The Analytics app
- * drew the first seven, with the route defaults that `overviewState` copies,
+ * The sections of Overview, in `SECTIONS` order. WS-39 EM-13b puts the picture
+ * of all projects first. Overview asks for it only where the organization plans
+ * with milestones (`overviewAsks`). The Analytics app drew the next seven, with the route defaults that `overviewState` copies,
  * so Overview shows the same numbers (§8 R5f rule 4). WS-27bn RA-3 adds
  * `waiting`, the coordination panel of §6.8 C, RA-4 adds `agent_runs`, and RA-5 adds `quality`.
  * Overview hides `waiting` and `agent_runs` when the scope has no agent run,
@@ -233,6 +235,7 @@ export function newBuilderState(): BuilderState {
  * turns them on in the section list.
  */
 export const OVERVIEW_SECTIONS: readonly string[] = [
+  "all_projects",
   "finished",
   "throughput",
   "outlook",
@@ -244,6 +247,16 @@ export const OVERVIEW_SECTIONS: readonly string[] = [
   "quality",
   "conflicts",
 ];
+
+/**
+ * EM-13b. What Overview asks the server for. Without the milestone flag the
+ * server refuses `all_projects`, so Overview is the one of before.
+ */
+export function overviewAsks(sections: readonly string[], milestones: boolean): string[] {
+  if (milestones) return [...sections];
+  const rest = sections.filter((s) => s !== "all_projects");
+  return rest.length > 0 ? rest : OVERVIEW_SECTIONS.filter((s) => s !== "all_projects");
+}
 
 /** The title of Overview, and the name its preview shows. */
 export const OVERVIEW_NAME = "Overview";
@@ -464,6 +477,7 @@ export function configFor(state: BuilderState): ReportConfig {
  * this list as text and fails when the two differ.
  */
 export const NO_SUBJECT_SECTIONS: readonly string[] = [
+  "all_projects",
   "milestones",
   "outlook",
   "waiting",
@@ -1009,6 +1023,7 @@ export function hiddenTeamHint(
  * and fails when it differs from the branches of `render_body`.
  */
 export const PERIOD_FREE_SECTIONS: readonly string[] = [
+  "all_projects",
   "outlook",
   "load",
   "capacity",
@@ -1110,6 +1125,7 @@ export function reportHeaderLine(parts: {
 
 /** The three labels of §6.5 item 4, and the sections under each. */
 const SECTION_GROUP_OF: Readonly<Record<string, string>> = {
+  all_projects: "Where things stand",
   milestones: "Where things stand",
   finished: "What happened",
   throughput: "What happened",
@@ -1135,15 +1151,22 @@ const SECTION_GROUP_ORDER = ["What happened", "Where things stand", "Who needs h
  * EM-13a. `milestones` shows only where the org plans with milestones and the
  * report covers one project, because the server refuses or empties it anywhere
  * else. A report that already has it keeps its tile, so a member can turn it off.
+ * EM-13b. `all_projects` shows by the same flag, and it needs no project.
  */
-export function sectionGroups(milestones = false): {
+export function sectionGroups(
+  milestones = false,
+  allProjects = false
+): {
   label: string;
   sections: { key: string; label: string }[];
 }[] {
   return SECTION_GROUP_ORDER.map((label) => ({
     label,
     sections: REPORT_SECTIONS.filter(
-      (s) => SECTION_GROUP_OF[s.key] === label && (milestones || s.key !== "milestones")
+      (s) =>
+        SECTION_GROUP_OF[s.key] === label &&
+        (milestones || s.key !== "milestones") &&
+        (allProjects || s.key !== "all_projects")
     ),
   }));
 }

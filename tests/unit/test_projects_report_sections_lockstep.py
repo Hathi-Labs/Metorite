@@ -361,13 +361,13 @@ def test_project_status_is_live_in_sections_order() -> None:
     assert t5["scope_kinds"] == ["project"]
 
 
-def test_the_live_templates_are_exactly_the_pinned_six() -> None:
+def test_the_live_templates_are_exactly_the_pinned_seven() -> None:
     """WS-27bn R3d makes T1 `team_pulse` live. R5b makes T2 `my_day` and
-    T6 `one_on_one` live."""
+    T6 `one_on_one` live. EM-13b makes T10 `portfolio_health` live."""
     live = [k for k, t in reports.TEMPLATES.items() if t["available"]]
     assert live == [
         "team_pulse", "my_day", "weekly_delivery", "project_status",
-        "one_on_one", "data_hygiene",
+        "one_on_one", "portfolio_health", "data_hygiene",
     ]
 
 

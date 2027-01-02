@@ -24,6 +24,7 @@ type Sections = RenderedReportBody["sections"];
 /** The friendly line of each section when it is clear. Short and active. */
 export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
   // EM-13a. The server says which case it is, so `clearLine` prints its answer.
+  all_projects: "No project has a milestone yet.",
   milestones: "This project has no milestone yet.",
   finished: "Nothing finished in this period yet.",
   throughput: "No finished work to time yet.",
@@ -57,6 +58,7 @@ export function sectionIsClear(key: string, section: unknown): boolean {
   if (section === undefined || section === null || hides(section)) return false;
   const s = section as Record<string, unknown>;
   switch (key) {
+    case "all_projects":
     case "milestones":
       // EM-13a. `total` counts the hidden ones too, so a plan that the reader
       // cannot see is never "No milestones".
@@ -125,10 +127,11 @@ export function sectionIsClear(key: string, section: unknown): boolean {
 
 /**
  * The friendly line of a section, for a clear row or an email note. EM-13a:
- * for `milestones` it is the answer of the server, as the chat says it.
+ * for `milestones` and `all_projects` it is the answer of the server, as the chat says it.
  */
 export function clearLine(key: string, section?: unknown): string {
-  const answer = key === "milestones" ? (section as { answer?: unknown } | null | undefined)?.answer : null;
+  const own = key === "milestones" || key === "all_projects";
+  const answer = own ? (section as { answer?: unknown } | null | undefined)?.answer : null;
   if (typeof answer === "string" && answer) return answer;
   return SECTION_CLEAR_LINES[key] ?? "Nothing to show here.";
 }

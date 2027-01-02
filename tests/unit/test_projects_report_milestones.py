@@ -213,10 +213,14 @@ def test_the_template_asks_for_the_plan_only_with_the_flag(monkeypatch) -> None:
 
     monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
     off = of(ORG)
-    assert list(off.values()) == list(rep.TEMPLATES.values())
+    # EM-13b. Off, "All projects" waits. Its own test reads the two cards.
+    assert {k: v for k, v in off.items() if k != "portfolio_health"} == {
+        k: v for k, v in rep.TEMPLATES.items() if k != "portfolio_health"}
+    off.pop("portfolio_health")
     monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", ORG)
     on = of(ORG)
     assert on.pop("project_status") == {**off.pop("project_status"), "sections": ["milestones"]}
+    assert on.pop("portfolio_health") == rep.TEMPLATES["portfolio_health"]
     assert on == off
     assert of(str(uuid.uuid4()))["project_status"]["sections"] == [
         "finished", "outlook", "stuck", "conflicts"]
@@ -246,7 +250,8 @@ def test_the_chat_refuses_the_section_with_the_flag_off(monkeypatch) -> None:
 
 def test_the_section_is_never_a_default() -> None:
     assert "milestones" not in rep.DEFAULT_SECTIONS
-    assert rep.SECTIONS[0] == "milestones"
+    # EM-13b puts `all_projects` before it.
+    assert rep.SECTIONS[:2] == ("all_projects", "milestones")
 
 
 # ── The chat twin ───────────────────────────────────────────────────────────

@@ -162,6 +162,7 @@ describe("the period chip offers only what the config can express", () => {
 describe("sections", () => {
   it("mirrors the server's SECTIONS order", () => {
     expect(REPORT_SECTIONS.map((s) => s.key)).toEqual([
+      "all_projects",
       "milestones",
       "finished",
       "throughput",

@@ -74,6 +74,7 @@ from skill_projects.client import (
     uuid_of,
 )
 from skill_projects.hues import hue_of
+from skill_projects.milestone_report import PLAN_SECTIONS
 from skill_projects.milestone_word import milestone_words, type_word
 from skill_projects.priority import (
     CLEAR_PRIORITY,
@@ -5380,20 +5381,21 @@ async def update_project(
 #: `tests/unit/test_projects_report_sections_lockstep.py`. `outlook`,
 #: `capacity`, `pulse`, `waiting`, `agent_runs`, `quality`, `hygiene`,
 #: `conflicts` and `rebalance` are opt-in: a report carries one only when the
-#: member asks. EM-13a: `milestones` is opt-in too, and :func:`report_sections`
-#: holds it back while the plan view is off.
+#: member asks. EM-13a and EM-13b: `milestones` and `all_projects` are opt-in
+#: too, and :func:`report_sections` holds them back while the plan view is off.
 REPORT_SECTIONS = (
-    "milestones", "finished", "throughput", "outlook", "load", "capacity", "pulse", "stuck",
-    "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
+    "all_projects", "milestones", "finished", "throughput", "outlook", "load",
+    "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality",
+    "hygiene", "conflicts", "rebalance",
 )
 
 
 def report_sections() -> tuple[str, ...]:
     """The sections that the org of this run may ask for. The route refuses
-    `milestones` while ``PROJECTS_PLAN_VIEW_ORGS`` does not hold the org."""
+    the two of the plan while ``PROJECTS_PLAN_VIEW_ORGS`` does not hold the org."""
     if plan_view_on():
         return REPORT_SECTIONS
-    return tuple(s for s in REPORT_SECTIONS if s != "milestones")
+    return tuple(s for s in REPORT_SECTIONS if s not in PLAN_SECTIONS)
 
 
 #: WS-27bn R5d (§9 Q13). The words of the server's 403, in
@@ -5454,7 +5456,8 @@ async def report_save(
     quality, hygiene, conflicts and rebalance are never there unless asked
     for) and
     weeks. Where the org plans with milestones, "milestones" is a section of
-    one project: the answer, the plan and what holds it up. Render it
+    one project: the answer, the plan and what holds it up. "all_projects" is each
+    project on one date picture, the worst first. Render it
     with report_render. Delivery and schedules stay in the Reports app."""
     label = str(name or "").strip()
     asked = [s.strip().lower() for s in _split(sections)]

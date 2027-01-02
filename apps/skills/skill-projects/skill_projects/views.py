@@ -33,8 +33,7 @@ from typing import Any
 from acb_common.paging import paged
 
 from skill_projects.client import GatewayRefusal, data, get, post, request, uuid_of
-from skill_projects.milestone_report import SECTION as MILESTONES
-from skill_projects.milestone_report import plan_tables, table_lines
+from skill_projects.milestone_report import PLAN_SECTIONS, plan_tables, table_lines
 from skill_projects.priority import change_view, level_label
 from skill_projects.reads import (
     _MISSING,
@@ -329,6 +328,16 @@ async def render_tasks(
 #: ``plan.slip_days``. An entry with ``fields`` and no ``rows`` draws the
 #: section itself as a table of one row, because the outlook has no list.
 REPORT_CARD_SECTIONS: dict[str, dict[str, Any]] = {
+    # EM-13b. Each project on one picture. `plan_tables` draws its two tables.
+    "all_projects": {
+        "title": "All projects",
+        "stats": [("total", "Projects with milestones")],
+        "rows": "projects",
+        "columns": [
+            ("name", "Project"), ("state.word", "State"),
+            ("answer", "Where it stands"), ("progress", "Milestones"),
+        ],
+    },
     # EM-13a. The tiles come from here. `plan_tables` draws its tables, with
     # the answer first (:func:`_card_tables`).
     "milestones": {
@@ -631,9 +640,10 @@ def _spec_rows(section: dict[str, Any], spec: dict[str, Any]) -> Any:
 def _card_tables(
     name: str, section: dict[str, Any], table: dict[str, Any] | None, rows_max: int,
 ) -> list[dict[str, Any]]:
-    """The tables of a section: five for the plan (EM-13a), else its one."""
-    if name == MILESTONES:
-        return plan_tables(section, rows_max)
+    """The tables of a section: five for the plan (EM-13a), two for all projects
+    (EM-13b), else its one."""
+    if name in PLAN_SECTIONS:
+        return plan_tables(section, rows_max, name)
     return [table] if table else []
 
 
@@ -841,15 +851,15 @@ def _report_table(
     """The card's table of one section as a table visual, its notes, and the
     line that says when the table shows only part of the rows.
 
-    A note row of the card (the hidden-people line, the HR hint, a line of the
-    milestones section) becomes a
+    A note row of the card (the hidden-people line, the HR hint, a line of a
+    plan section) becomes a
     line of text, because each is code's own words. Every other cell stays a
     cell: a project name, a task title or a sentence that a member wrote is
     text in a cell, so no markdown-lite check reads it."""
     if not table:
         return None, [], ""
     known = set(_report_card_notes(name, section))
-    if name == MILESTONES:
+    if name in PLAN_SECTIONS:
         known.update(table_lines(section))
     if name == "pulse" and (line := hidden_people_line(section)):
         known.add(line)
@@ -919,7 +929,7 @@ def _report_spec(payload: dict[str, Any]) -> dict[str, Any]:
         kpis.extend(stats)
         heading = (REPORT_CARD_SECTIONS.get(name) or {}).get("title") or _human(name)
         facts = " ".join(f"{s['label']}: {_figure(s['value'])}." for s in stats)
-        if name == MILESTONES:
+        if name in PLAN_SECTIONS:
             # EM-13a. One part for each table, the answer first. The answer
             # holds names, so it stays in a cell.
             for i, one in enumerate(_card_tables(name, section, card_table, _ALL_ROWS)):

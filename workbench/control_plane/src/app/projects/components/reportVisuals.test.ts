@@ -523,7 +523,19 @@ const PLAN = (
     readFileSync(resolve(process.cwd(), "../../tests/fixtures/report_milestones.json"), "utf-8"),
   ) as RenderedReportBody
 ).sections.milestones!;
+// EM-13b: `all_projects` is a reply of the render route too.
+const ALL = (
+  JSON.parse(
+    readFileSync(resolve(process.cwd(), "../../tests/fixtures/report_all_projects.json"), "utf-8"),
+  ) as RenderedReportBody
+).sections.all_projects!;
 const SECTIONS: Required<Visual> = {
+  all_projects: {
+    ...ALL,
+    projects: ALL.projects.map((p, i) =>
+      i === 0 ? { ...p, met: 6901, total: 9001, progress: "6901 of 9001 milestones met" } : p,
+    ),
+  },
   milestones: {
     ...PLAN,
     milestones: PLAN.milestones.map((m, i) =>
@@ -616,6 +628,7 @@ const SECTIONS: Required<Visual> = {
 };
 
 const SENTINEL: Record<keyof Visual, string> = {
+  all_projects: "6901",
   milestones: "7001",
   finished: "7101",
   throughput: "7201",
@@ -670,6 +683,7 @@ function panelAndTable(markup: string): { panel: string; table: string } {
 }
 
 const PANEL_TITLE: Record<keyof Visual, string> = {
+  all_projects: "Each project",
   milestones: "The plan",
   finished: "What we finished",
   throughput: "How long it took",
@@ -689,15 +703,16 @@ const PANEL_TITLE: Record<keyof Visual, string> = {
 // ── (a) The render ───────────────────────────────────────────────────────────
 
 describe("RenderedBody draws each section as its panel, then its table", () => {
-  it("draws all fourteen panels and fourteen tables in one report", () => {
+  it("draws all fifteen panels and fifteen tables in one report", () => {
     const html = draw(SECTIONS);
     for (const title of Object.values(PANEL_TITLE)) {
       expect(html, title).toContain(title);
     }
-    expect(html.split(', as a table').length).toBe(15);
+    expect(html.split(', as a table').length).toBe(16);
     // §6.6 D item 5. Each card has one table button in its header.
-    expect(html.match(/aria-label="Show as a table"/g)?.length).toBe(14);
+    expect(html.match(/aria-label="Show as a table"/g)?.length).toBe(15);
     // The panel names its region, so a screen reader announces the title.
+    // `all_projects` opens with its answer, so it has an `aria-label`.
     // `milestones` has four named parts, and each other section is one region.
     expect(html.match(/<section[^>]*aria-labelledby=/g)?.length).toBe(17);
   });
