@@ -249,37 +249,68 @@ export function dayText(day: string | null): string {
 }
 
 export const NEEDS_PRICE = "Needs a price";
-export const ONLY_OPTIONAL = "Only optional products";
-export const OPTIONAL_TITLE = "Optional products";
+export const ONLY_OPTIONAL = "Only optional items";
+/** The title of the same table in the PDF. */
+export const OPTIONAL_TITLE = "Optional items";
 export const OPTIONAL_HELP = "These are not in the totals. The PDF shows them in a table of their own.";
-/** The words under a section that the PDF moves. */
-export const SECTION_GOES = "Each product of this section is optional, so the PDF shows the section with the optional products.";
 type AnyLine = { kind: string; optional?: boolean };
 const extra = (l: AnyLine) => l.kind === "item" && Boolean(l.optional);
-/** The lines of a form in their two parts: what counts, with each section and note, and the optional products. */
-export function parts<L extends AnyLine>(lines: readonly L[]): { counted: L[]; optional: L[] } {
-  return { counted: lines.filter((l) => !extra(l)), optional: lines.filter(extra) };
-}
-/**
- * The sections whose products are all optional. The PDF shows such a section, with its notes, over the optional
- * products (`_two_tables` of `quote_document.py`), because a heading with nothing under it says nothing.
- */
-export function optionalSections<L extends AnyLine>(lines: readonly L[]): Set<L> {
-  const out = new Set<L>();
-  lines.forEach((head, at) => {
-    if (head.kind !== "section") return;
-    const end = lines.findIndex((l, n) => n > at && l.kind === "section");
-    const own = lines.slice(at + 1, end < 0 ? undefined : end);
-    const items = own.filter((l) => l.kind === "item");
-    if (items.length > 0 && items.every(extra)) for (const l of [head, ...own]) out.add(l);
-  });
+/** The lines from each section to the next one. The first group has no section, and can be empty. */
+function groupsOf<L extends AnyLine>(lines: readonly L[]): L[][] {
+  const out: L[][] = [[]];
+  for (const l of lines) {
+    if (l.kind === "section") out.push([]);
+    out[out.length - 1].push(l);
+  }
   return out;
 }
-/** The two tables of the PDF. Such a section stands last, so no other product reads as part of it. */
+/** A section whose products are all optional. It goes with them, because a heading over nothing says nothing. */
+function whole<L extends AnyLine>(group: readonly L[]): boolean {
+  const items = group.filter((l) => l.kind === "item");
+  return group[0]?.kind === "section" && items.length > 0 && items.every(extra);
+}
+/**
+ * The two tables of the PDF (`_two_tables` of `quote_document.py`), which are also the two parts of the screen. Such a
+ * section stands last, so no other product reads as part of it.
+ */
 export function printed<L extends AnyLine>(lines: readonly L[]): { counted: L[]; optional: L[] } {
-  const whole = optionalSections(lines);
-  const { counted, optional } = parts(lines.filter((l) => !whole.has(l)));
-  return { counted, optional: [...optional, ...whole] };
+  const groups = groupsOf(lines);
+  const rest = groups.filter((g) => !whole(g)).flat();
+  return { counted: rest.filter((l) => !extra(l)), optional: [...rest.filter(extra), ...groups.filter(whole).flat()] };
+}
+/** *lines* with a new *line* at the end of the products that count, and never in a section of optional ones. */
+export function withLine<L extends AnyLine>(lines: readonly L[], line: L): L[] {
+  const groups = groupsOf(lines);
+  return [...groups.filter((g) => !whole(g)).flat(), line, ...groups.filter(whole).flat()];
+}
+/**
+ * *lines* after *line* moves one place in its part, or null when it cannot. ⚠️ A move never puts an optional product in
+ * another section. So in the optional part, a section moves with its lines, and a line stays in its section.
+ */
+export function movedLines<L extends AnyLine>(lines: readonly L[], line: L, step: 1 | -1): L[] | null {
+  const groups = groupsOf(lines);
+  const first = groups.filter((g) => !whole(g)).flat();
+  const last = groups.filter(whole);
+  /** *list* with *own* on the other side of its neighbour *near*. */
+  const over = <T>(list: readonly T[], own: T, near: T | undefined): T[] | null => {
+    if (near === undefined) return null;
+    const out = list.filter((x) => x !== own);
+    out.splice(out.indexOf(near) + (step === 1 ? 1 : 0), 0, own);
+    return out;
+  };
+  const next = <T>(list: readonly T[], own: T) => over(list, own, list[list.indexOf(own) + step]);
+  const at = last.find((g) => g.includes(line));
+  if (!at) {
+    const own = first.filter((l) => extra(l) === extra(line));
+    const out = over(first, line, own[own.indexOf(line) + step]);
+    return out && [...out, ...last.flat()];
+  }
+  if (at[0] === line) {
+    const out = next(last, at);
+    return out && [...first, ...out.flat()];
+  }
+  const out = next(at.slice(1), line);
+  return out && [...first, ...last.flatMap((g) => (g === at ? [at[0], ...out] : g))];
 }
 export const STATE_WORDS: Record<QuoteState, string> = { empty: "No products yet", needs_price: NEEDS_PRICE, priced: "Priced" };
 /** The state of a quote in words. With optional products only, the gateway says `empty`. */

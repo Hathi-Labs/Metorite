@@ -765,6 +765,17 @@ describe("an optional product", () => {
     expect(all.indexOf("Subtotal")).toBeLessThan(all.indexOf("Installation", all.indexOf("Installation is included.") + 1));
   });
 
+  it("takes its section along, and back to the products", async () => {
+    const MORE = [{ ...LINE, id: "m", name: "Scanner" }, { id: "s", kind: "section" as const, text: "Extras" }, EXTRA];
+    await openQuote(quote({ optional_count: 1, lines: MORE }));
+    expect(part()!.querySelectorAll("li")).toHaveLength(2);
+    expect(part()!.querySelectorAll("input").some((i) => i.value === "Extras")).toBe(true);
+    expect(button("Move Scanner down")!.hasAttribute("disabled")).toBe(true);
+    await press("Add Installation to the quote");
+    expect(part()).toBeNull();
+    expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Make Installation optional");
+  });
+
   it("shows no act to a member whose gateway does not know it", async () => {
     await openQuote();
     expect(button("Make Kite printer optional")).toBeUndefined();

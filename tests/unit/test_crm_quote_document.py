@@ -634,6 +634,21 @@ def test_an_own_word_of_a_quote_comes_before_the_one_of_the_company() -> None:
         assert blocks(**{key: "Own."}) == {**usual, title: "Own."}
 
 
+def test_an_optional_service_changes_no_place_of_supply_on_the_page() -> None:
+    """Mutation: ``_supply`` reads the code of the optional line. A service settles no place."""
+    details = _details()
+    details["tax"].update(mode="gst", seller_gstin="27AAPFU0939F1ZV")
+    buyer = {**BLANK, "name": "Asha", "state_code": "MH"}
+
+    def place(optional: bool) -> str | None:
+        layout = quote_document.quote_layout(
+            _quote(_item(), _item("Visit", hsn_sac="998713", optional=optional), bill_to=buyer),
+            details, None)
+        return {x["label"]: x["value"] for x in layout["facts"]}.get("Place of supply")
+
+    assert (place(True), place(False)) == ("Maharashtra", None)
+
+
 def test_a_quote_with_no_optional_line_has_no_such_key() -> None:
     assert "options" not in quote_document.quote_layout(_quote(), _details(), None)
 
