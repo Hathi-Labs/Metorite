@@ -27,11 +27,13 @@ describe("SectionCard, the one section of a settings page (task 7095)", () => {
     expect(plain).not.toMatch(/tabindex|focus-visible/);
   });
 
-  it("holds each section of the Appearance page and of the Assistant pane", () => {
-    for (const f of ["app/settings/appearance/page.tsx", "app/settings/assistant/AssistantPane.tsx"]) {
-      expect(read(f), f).toContain("<SectionCard");
-      expect(read(f), f).not.toMatch(/<section[\s>]/);
+  it("holds each section of the Appearance page, and of the Assistant and Notifications panes", () => {
+    for (const f of ["appearance/page", "assistant/AssistantPane", "notifications/NotificationsPane"]) {
+      expect(read(`app/settings/${f}.tsx`), f).toContain("<SectionCard");
+      expect(read(`app/settings/${f}.tsx`), f).not.toMatch(/<section[\s>]/);
     }
+    // No card inside the card (task 7320): rows and dividers only.
+    expect(read("app/settings/notifications/NotificationsPane.tsx")).not.toMatch(/rounded-(lg|xl) border|bg-card/);
   });
 
   it("puts the task list and the task table on the shared card", () => {
