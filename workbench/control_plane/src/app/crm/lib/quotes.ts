@@ -57,6 +57,8 @@ export type QuoteRow = {
   /** Absent while the gateway keeps no tax for this quote (`CRM_QUOTE_TAX_ORGS`). */
   tax?: QuoteTax;
   item_count: number;
+  /** The optional products among them (10j-1). Absent: this gateway does not know the mark, and refuses it in a save. */
+  optional_count?: number;
   updated_by: string | null;
   updated_at: string;
 };
@@ -83,6 +85,8 @@ export type ItemLine = {
   gst_bp: number | null;
   amount: string | null;
   needs_price: boolean;
+  /** The customer may add it. It has an amount, and it is in no sum of the quote (10j-1). */
+  optional?: boolean;
 };
 export type TextLine = { id: string; kind: "section" | "note"; text: string };
 export type QuoteLine = ItemLine | TextLine;
@@ -91,7 +95,7 @@ export type Quote = QuoteRow & { bill_to: Party; ship_to: Party; lines: QuoteLin
 
 /** One line of a save. No key is a price or a sum, because the gateway refuses each. */
 export type LineBody =
-  | { id?: string; kind: "item"; product_id?: string; qty: string; discount_bp: number; use_today_price: boolean }
+  | { id?: string; kind: "item"; product_id?: string; qty: string; discount_bp: number; use_today_price: boolean; optional?: boolean }
   | { id?: string; kind: "section" | "note"; text: string };
 
 export type QuoteBody = {
@@ -245,7 +249,42 @@ export function dayText(day: string | null): string {
 }
 
 export const NEEDS_PRICE = "Needs a price";
+export const ONLY_OPTIONAL = "Only optional products";
+export const OPTIONAL_TITLE = "Optional products";
+export const OPTIONAL_HELP = "These are not in the totals. The PDF shows them in a table of their own.";
+/** The words under a section that the PDF moves. */
+export const SECTION_GOES = "Each product of this section is optional, so the PDF shows the section with the optional products.";
+type AnyLine = { kind: string; optional?: boolean };
+const extra = (l: AnyLine) => l.kind === "item" && Boolean(l.optional);
+/** The lines of a form in their two parts: what counts, with each section and note, and the optional products. */
+export function parts<L extends AnyLine>(lines: readonly L[]): { counted: L[]; optional: L[] } {
+  return { counted: lines.filter((l) => !extra(l)), optional: lines.filter(extra) };
+}
+/**
+ * The sections whose products are all optional. The PDF shows such a section, with its notes, over the optional
+ * products (`_two_tables` of `quote_document.py`), because a heading with nothing under it says nothing.
+ */
+export function optionalSections<L extends AnyLine>(lines: readonly L[]): Set<L> {
+  const out = new Set<L>();
+  lines.forEach((head, at) => {
+    if (head.kind !== "section") return;
+    const end = lines.findIndex((l, n) => n > at && l.kind === "section");
+    const own = lines.slice(at + 1, end < 0 ? undefined : end);
+    const items = own.filter((l) => l.kind === "item");
+    if (items.length > 0 && items.every(extra)) for (const l of [head, ...own]) out.add(l);
+  });
+  return out;
+}
+/** The two tables of the PDF. Such a section stands last, so no other product reads as part of it. */
+export function printed<L extends AnyLine>(lines: readonly L[]): { counted: L[]; optional: L[] } {
+  const whole = optionalSections(lines);
+  const { counted, optional } = parts(lines.filter((l) => !whole.has(l)));
+  return { counted, optional: [...optional, ...whole] };
+}
 export const STATE_WORDS: Record<QuoteState, string> = { empty: "No products yet", needs_price: NEEDS_PRICE, priced: "Priced" };
+/** The state of a quote in words. With optional products only, the gateway says `empty`. */
+export const stateWords = (quote: Pick<QuoteRow, "state" | "optional_count">) =>
+  quote.state === "empty" && quote.optional_count ? ONLY_OPTIONAL : STATE_WORDS[quote.state];
 export const STATE_TONES = { empty: "neutral", needs_price: "warning", priced: "success" } as const;
 
 /** "30 Dec 2026", the local day of a moment. */
@@ -316,7 +355,8 @@ const REASON_WORDS: Record<Exclude<TaxReason, "no_place">, Words> = {
 };
 
 function noPlace(quote: Pick<Quote, "bill_to" | "ship_to" | "lines">): Words {
-  const items = quote.lines.filter((l): l is ItemLine => l.kind === "item");
+  // An optional product settles no place, so it is never the reason.
+  const items = quote.lines.filter((l): l is ItemLine => l.kind === "item" && !l.optional);
   if (items.some((l) => l.hsn_sac?.startsWith("99"))) return { why: "A product is a service. The GST of a service is not ready yet.", act: "" };
   if (items.some((l) => !l.hsn_sac)) return { why: "A product has no HSN code.", act: `Set it in Products. ${TAKE_TODAY}` };
   if (!quote.bill_to.state_code && !quote.ship_to.state_code) {

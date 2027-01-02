@@ -41,7 +41,7 @@ So a member who approved a card never gets other money. The body holds no price 
 
 **An optional line** (10j-1, task 7561). A product line with ``optional`` shows apart, and it
 is in no subtotal, no tax, no place of supply and no total. :func:`_sums` is the one place
-that leaves it out. It still has its own price and amount. The 10% rule, the size of a sum
+for the sums. It still has its own price and amount. The 10% rule, the size of a sum
 and the count of lines hold for it too, so a later choice never makes a quote that no one
 can save. A save with no ``optional`` key keeps the stored mark, because an older screen
 does not know it.
@@ -778,8 +778,9 @@ class _Sums:
 
 
 def _sums(lines: Sequence[_Line]) -> _Sums:
-    """⚠️ The one place that leaves an optional line out. The list reads no id of a line, so
-    no count here goes by the id."""
+    """⚠️ The one place that leaves an optional line out of the SUMS. ``_tax_kept`` and
+    ``quote_document._supply`` leave it out of the place of supply, so change the three
+    together. The list reads no id of a line, so no count here goes by the id."""
     counted = [x for x in lines if x.kind == "item" and not x.optional]
     got = quote_money.add_up([x.item() for x in counted])
     return _Sums({x.id: quote_money.line_minor(x.item()) for x in lines if x.kind == "item"},

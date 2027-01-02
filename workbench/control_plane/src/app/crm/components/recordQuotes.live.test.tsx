@@ -738,6 +738,45 @@ it("brings the box of a 409 into view again, after the room above the Ask bar ca
   expect(seen.map((e) => e.hasAttribute("data-quote-conflict"))).toEqual([true]);
 });
 
+describe("an optional product", () => {
+  const EXTRA = { ...LINE, id: "x", name: "Installation", optional: true };
+  const MIXED = quote({ optional_count: 1, item_count: 2, lines: [LINE, NOTE, EXTRA] });
+  const part = () => miniDocument.querySelector("[data-quote-optional]");
+
+  it("goes to its own part and back, and keeps the focus on its button", async () => {
+    await openQuote(quote({ optional_count: 0 }));
+    expect(part()).toBeNull();
+    await press("Make Kite printer optional");
+    expect(part()!.textContent).toContain("Kite printer");
+    expect(text()).toContain("Each product is optional. Add one to the quote for a total.");
+    expect(text()).toContain("Was ");
+    expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Add Kite printer to the quote");
+    await press("Add Kite printer to the quote");
+    expect(part()).toBeNull();
+    expect(text()).not.toContain(SAVE_FOR_SUMS);
+  });
+
+  it("stands after the totals, and its first place turns the up button off", async () => {
+    await openQuote(MIXED);
+    expect(part()!.querySelectorAll("li")).toHaveLength(1);
+    expect(button("Move Installation up")!.hasAttribute("disabled")).toBe(true);
+    expect(button("Move Installation down")!.hasAttribute("disabled")).toBe(true);
+    const all = text();
+    expect(all.indexOf("Subtotal")).toBeLessThan(all.indexOf("Installation", all.indexOf("Installation is included.") + 1));
+  });
+
+  it("shows no act to a member whose gateway does not know it", async () => {
+    await openQuote();
+    expect(button("Make Kite printer optional")).toBeUndefined();
+  });
+
+  it("stands apart on a quote that does not change, with its section", async () => {
+    await openQuote(quote({ issued_at: WHEN, optional_count: 1, lines: [LINE, { id: "s", kind: "section", text: "Extras" }, EXTRA] }));
+    expect(miniDocument.querySelector('[aria-labelledby="quote-lines"]')!.textContent).not.toContain("Extras");
+    expect(miniDocument.querySelector('[aria-labelledby="quote-optional"]')!.textContent).toContain("Extras");
+  });
+});
+
 it("removes a line with an Undo", async () => {
   await openQuote();
   await press("Remove Kite printer");
@@ -1255,7 +1294,7 @@ it("in a low window the form and its save bar share one scroller", () => {
   expect(editor).toContain("pb-askbar shrink-0 scroll-mb-[var(--askbar-extra,0px)] short:pb-3!");
   // 24 px at each density. A rem gives 21 px at compact.
   expect(editor).toContain('const ACT = "min-h-[24px]');
-  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(3);
+  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(4);
   // The box of a 409 stops above the Ask bar.
   expect(editor.match(/data-quote-conflict=""\s+className="([^"]*)"/)![1].split(" ")).toEqual(expect.arrayContaining(["scroll-mb-[var(--askbar-extra,0px)]", "short:max-h-none"]));
 });

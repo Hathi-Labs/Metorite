@@ -1703,16 +1703,14 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
             or len(raw) + len(extra) > MAX_QUOTE_LINES):
         raise PdfRenderError(f"A quote has at most {MAX_QUOTE_LINES} lines.", status=413)
     columns = _quote_keys(layout["heads"])
-    lines = []
-    for one in raw:
+    lines: list[dict[str, str]] = []
+    options: list[dict[str, str]] = []
+    for into, one in [*((lines, x) for x in raw), *((options, x) for x in extra)]:
         kind = one.get("kind") if isinstance(one, dict) else None
         if kind not in ("item", "section", "note"):
             raise PdfRenderError("A line of the quote has no kind.")
-        lines.append(_quote_words(
+        into.append(_quote_words(
             one, ("kind", *columns) if kind == "item" else ("kind", "text"), "A line"))
-    options = [_quote_words(one, ("kind", *columns), "An optional line") for one in extra]
-    if any(one["kind"] != "item" for one in options):
-        raise PdfRenderError("An optional line of the quote is no product.")
     return {
         "look": layout["look"],
         "title": _record_text(layout["title"], "The title", MAX_RECORD_LABEL_CHARS),
@@ -2129,14 +2127,17 @@ def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
 
 def _quote_options(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     """The optional lines after the totals, in a table of their own. The title and the note
-    stay with the head of the table and its first line."""
+    stay with the head of the table, its first section and up to four lines of its first name."""
     if not q.get("options"):
         return
     m, c = cv.MARGIN, cv.w.c
     title = cv.words(m, cv.inner, q["options_title"], c["fg"], size=11, bold=True)
     note = cv.words(m, cv.inner, q["options_note"], c["muted"])
+    first, name = q["options"][0], _quote_columns(cv, q)[1]["name"][0]
+    over = cv.whole(cv.words(name, cv.width - m - name, first["text"], c["fg"], size=9, bold=True)
+                    ) if first["kind"] == "section" else 0.0
     cv.skip(14)
-    cv.ensure(cv.room(70) + 12 * cv.look.gap + cv.whole(title) + cv.whole(note)
+    cv.ensure(cv.room(70) + 12 * cv.look.gap + cv.whole(title) + cv.whole(note) + over
               + (_QUOTE_PICTURE if q["pictures"] else 0.0))
     cv.row(title)
     cv.skip(2)

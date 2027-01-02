@@ -582,14 +582,36 @@ def test_the_optional_lines_stand_after_the_totals(look: str) -> None:
     _is_clean(doc)
 
 
+@pytest.mark.parametrize("over", [(), (_note("Extras", "section"),)], ids=["line", "section"])
 @pytest.mark.parametrize("look", LOOKS)
-def test_the_title_of_the_optional_lines_never_ends_a_page(look: str) -> None:
-    """Mutation: no room is kept for the head of the table and its first line."""
+def test_the_title_of_the_optional_lines_never_ends_a_page(look: str, over: Any) -> None:
+    """Mutation: no room is kept for the head of the table, its section and its first line."""
     for lines in range(1, 45):
-        doc = _pdf(_quote(*[_item() for _ in range(lines)], _item("Laser", optional=True)),
+        doc = _pdf(_quote(*[_item() for _ in range(lines)], *over, _item("Laser", optional=True)),
                    _look(look))
         page = next(p for p in doc if quote_document.OPTIONS_TITLE in p.get_text())
         assert "Laser" in page.get_text(), lines
+
+
+def test_a_section_of_optional_lines_only_goes_with_them() -> None:
+    """CRX 10j-2. The screen has the same case in ``quotes.test.ts``. Mutation: the section
+    stays in the first table, and prints as a heading over nothing."""
+    def extra(name: str) -> dict[str, Any]:
+        return _item(name, optional=True)
+
+    def section(text: str) -> dict[str, Any]:
+        return _note(text, "section")
+
+    layout = quote_document.quote_layout(
+        _quote(extra("A"), section("Machines"), _item("B"), extra("C"), section("Extras"),
+               extra("D"), _note("N"), section("More"), _item("E"), extra("F"), section("Empty")),
+        _details(), None)
+
+    def said(lines: list[dict[str, str]]) -> list[str]:
+        return [f"{x['no']} {x['name']}" if x["kind"] == "item" else x["text"] for x in lines]
+
+    assert said(layout["lines"]) == ["Machines", "1 B", "More", "2 E", "Empty"]
+    assert said(layout["options"]["lines"]) == ["3 A", "4 C", "5 F", "Extras", "6 D", "N"]
 
 
 def test_a_quote_has_at_most_100_lines_with_the_optional_ones() -> None:

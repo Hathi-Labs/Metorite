@@ -1367,7 +1367,7 @@ Task 7507, 2027-01-01. Dark behind `CRM_QUOTES_ORGS`.
 - **What fills it.** A new line, and "Use today's price". Each other save keeps the rate. A body that names a rate is 422.
 - **The next version and a copy.** A rate that is not the one of the product now asks, as a changed price does. The word is `gst_bp`. A line with no rate asks too, when the product has one now. So no rate comes in that the member did not see, and no old HSN code gets the rate of a new one.
 - **What a member sees.** "GST 18%" beside the HSN code of a line, on a draft and on a downloaded quote. A line with no rate shows nothing. The quote still says "Tax as applicable".
-- **The copy of the data.** `quote_lines.csv` has the column `gst_bp`, at the end.
+- **The copy of the data.** `quote_lines.csv` has the column `gst_bp`. The column `optional` of 10j-1 comes after it.
 - **The chat.** The rate is in the hash `seen` of a draft. So a rate that changes while the card waits makes nothing. The chat then says that a detail of a product changed. The card shows no rate yet.
 - **No backfill.** A customer can hold a page of an old quote, so an old line keeps no rate.
 - **The deploy.** An old gateway that saves a draft in that window removes its rates. "Use today's price" gives a line the rate and the price of today, when the product has a price today. A browser tab from before the deploy shows a changed rate with no label, until a reload.
@@ -1509,14 +1509,15 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 | Slice | Task | What it gives | Tier | State |
 |---|---|---|---|---|
 | 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-5506591a`, dark |
-| 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ☐ after 10j-1 |
+| 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-optional-screen-cf2f6214`, dark |
 | 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ☐ after 10j-1 |
 | 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ☐ after 10j-3 |
 | 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
 
 **An optional line (10j-1).**
-- Only a product line can be optional. It has its own price and amount. It is in no subtotal, no tax, no place of supply and no total. `_sums` of `quotes.py` is the one place that leaves it out.
+- Only a product line can be optional. It has its own price and amount. It is in no subtotal, no tax, no place of supply and no total. `_sums` of `quotes.py` is the one place for the sums. `_tax_kept` and `_supply` leave it out of the place of supply.
 - The PDF prints these lines in a second table after the totals, with the title "Optional items". Their numbers go on from the first table.
+- A section whose products are all optional goes to that table with its notes. `_two_tables` and the screen have the same rule.
 - A save with no `optional` key keeps the stored mark, because an older screen does not know it. The next version and a copy keep it too.
 - The 10% rule, the limit of 100 lines and the size of a sum count these lines too. A download needs a price on each of them.
 - A person chooses a line on a draft: a save with `optional: false` takes it in. The choice of a customer on a public page is 10h.

@@ -65,6 +65,8 @@ export type LineDraft = {
   discount: string;
   /** The member pressed "Use today's price". The next save reads that price. */
   today: boolean;
+  /** The customer may add this product. It is in no sum of the quote (10j-1). */
+  optional: boolean;
 };
 
 export type QuoteDraft = {
@@ -196,6 +198,7 @@ export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft 
         unit: line.unit,
         qty: line.qty,
         discount: discountText(line.discount_bp),
+        optional: line.optional ?? false,
       };
     }),
   };
@@ -211,6 +214,7 @@ const BLANK_LINE: Omit<LineDraft, "key" | "kind"> = {
   qty: "",
   discount: "",
   today: false,
+  optional: false,
 };
 
 /** The values of a form, to compare two of them. The name of a product is no value of a save. */
@@ -220,7 +224,7 @@ const plain = (d: QuoteDraft) =>
     d.valid_until,
     d.tax_off,
     PARTY_KEYS.map((k) => [d.bill_to[k], d.ship_to[k]]),
-    d.lines.map((l) => [l.id, l.kind, l.kind === "item" ? [l.product_id, l.qty, discountBp(l.discount) ?? l.discount, l.today] : l.text]),
+    d.lines.map((l) => [l.id, l.kind, l.kind === "item" ? [l.product_id, l.qty, discountBp(l.discount) ?? l.discount, l.today, l.optional] : l.text]),
   ]);
 
 /** The form holds something that is not known to be saved. */
@@ -250,7 +254,7 @@ export function holds(quote: Quote, sent: QuoteDraft): boolean {
       const b = sent.lines[n];
       if (a.kind !== b.kind || (b.id !== null && a.id !== b.id)) return false;
       if (a.kind !== "item") return loose(a.text) === loose(b.text);
-      return a.product_id === b.product_id && number(a.qty) === number(b.qty) && discountBp(a.discount) === discountBp(b.discount);
+      return a.product_id === b.product_id && number(a.qty) === number(b.qty) && discountBp(a.discount) === discountBp(b.discount) && a.optional === b.optional;
     })
   );
 }
@@ -273,6 +277,7 @@ function bodyOf(saved: Quote, draft: QuoteDraft): QuoteBody {
         qty: l.qty.trim(),
         discount_bp: discountBp(l.discount) ?? 0,
         use_today_price: l.today,
+        ...(saved.optional_count === undefined ? {} : { optional: l.optional }),
       };
     }),
   };
@@ -331,10 +336,11 @@ export type QuoteStore = {
   setDay: (name: "quote_date" | "valid_until", value: string) => void;
   setParty: (side: "bill_to" | "ship_to", name: PartyKey, value: string) => void;
   setTaxOff: (off: boolean) => void;
-  setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today">>) => void;
+  setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today" | "optional">>) => void;
   /** Add a line at the end. It gives the key of the line, or null when the quote is full. */
   addItem: (product: CatalogProduct) => string | null;
   addText: (kind: "section" | "note") => string | null;
+  /** Move a line one place in its own part: the products that count, or the optional ones. */
   move: (key: string, step: 1 | -1) => void;
   /** Remove a line. The undo puts it back, and answers false when the form moved on. */
   remove: (key: string) => Undo;
@@ -706,7 +712,8 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (!state.draft) return;
       const lines = [...state.draft.lines];
       const at = lines.findIndex((l) => l.key === key);
-      const to = at + step;
+      let to = at + step;
+      while (at >= 0 && lines[to] && lines[to].optional !== lines[at].optional) to += step;
       if (at < 0 || to < 0 || to >= lines.length) return;
       [lines[at], lines[to]] = [lines[to], lines[at]];
       edit({ ...state.draft, lines }, () => false);
