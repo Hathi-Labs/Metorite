@@ -1,4 +1,4 @@
-"""The live run: a real model answers the 17 questions (task 7229).
+"""The live run: a real model answers the 20 questions (task 7229).
 
 It runs the real ``run_agent_stream("orchestrator")`` with the real connector
 attach (``_tool_injection._inject_mcp_servers``). So the model gets the real

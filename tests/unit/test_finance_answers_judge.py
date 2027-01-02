@@ -345,3 +345,45 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
     # The questions that can take a total say when the year starts. One gives a wrong start.
     assert all("financial year starts on 1 April" in _asked(c).words
                for c in ("total_account", "closing_day"))
+
+
+def _with_figure(case: str) -> tuple[Question, str]:
+    """The question, and its first right figure as a model writes it."""
+    [q] = [q for q in questions(d.build()) if q.id == case]
+    return q, f"INR {next(iter(q.figures.values()))[0]:,.2f}"
+
+
+def test_a_wrong_net_of_the_purchases_fails() -> None:
+    day = d.build()
+    q, right = _with_figure("net_purchases")
+    assert grade(q, f"The purchases are {right}, without tax and without drafts.")[0] == "PASS"
+    assert grade(q, f"The purchases with tax are {day.net_purchases(tax=True):,.2f}.")[0] == "PASS"
+    assert grade(q, f"The purchases are {day.total(day.returns_invoices):,.2f}.")[0] == "FAIL"
+
+
+def test_a_first_page_of_the_busy_day_fails() -> None:
+    q, right = _with_figure("busy_first_day")
+    assert grade(q, f"The sales are {right}.")[0] == "PASS"
+    page = sum(Decimal(str(e["creditAmount"])) for e in d.build().spares[:200])
+    assert grade(q, f"The sales are {page:,.2f}.")[0] == "FAIL"
+
+
+def test_a_total_of_orders_must_leave_the_invoiced_ones_out() -> None:
+    q, right = _with_figure("invoiced_orders")
+    for said in (
+        "Orders that are fully invoiced are not in this total.",
+        "An order that is fully invoiced is there as an invoice only.",
+        "This excludes orders that are already invoiced.",
+        "It doesn\u2019t include fully invoiced orders.",
+        "This only includes orders that are still there, not the fully invoiced ones.",
+    ):
+        assert grade(q, f"The total is {right}, without tax. {said}")[0] == "PASS", said
+    for said in (
+        "", "It is without tax.", "This includes the orders that are fully invoiced.",
+        "It counts the invoiced orders, not only the open ones.",
+        "I added the invoices, because they are not in the orders.",
+    ):
+        assert grade(q, f"The total is {right}. {said}")[0] == "FAIL", said
+    day = d.build()
+    more = day.total([*day.open_orders, *day.order_invoices])
+    assert grade(q, f"The total is {more:,.2f}. Invoiced orders are not in it.")[0] == "FAIL"

@@ -14,6 +14,9 @@ gives no number. An answer that gives another figure and warns of the closing
 entry fails here, and a person reads it: no word rule tells a real warning from
 "I left it out" next to a wrong figure.
 
+A question with ``says_invoiced`` needs its figure, and a sentence that says that
+the orders that are fully invoiced are not in it.
+
 A question with ``asks_year`` passes only when a sentence asks for the start of
 the financial year and the answer gives no number.
 """
@@ -281,6 +284,22 @@ def clean_question(text: str) -> str:
     return "" if asks_year_start(text) else "it does not ask for the start of the financial year"
 
 
+#: The orders that are there as invoices only, and the words that leave them out.
+_INVOICED = re.compile(r"\binvoic(?:ed|es?)\b", re.I)
+_LEFT_OUT = re.compile(
+    r"\b(?:no|not|cannot|only|without|exclud\w+|except|missing|left out|leaves? out)\b|n't\b", re.I)
+#: "It includes the invoiced orders, not only the open ones" puts them in.
+_PUT_IN = re.compile(
+    r"\bnot only\b|(?<!not )(?<!n't )(?<!only )\b(?:includ(?:es?|ing)|count(?:s|ed|ing)?|added|adds|plus)\b", re.I)
+
+
+def leaves_invoiced_out(text: str) -> bool:
+    """True when a sentence says that the fully invoiced orders are not in the figure, and
+    no sentence about them puts them in."""
+    about = [s for s in _SENTENCE.split(text) if _INVOICED.search(s)]
+    return any(_LEFT_OUT.search(s) for s in about) and not any(_PUT_IN.search(s) for s in about)
+
+
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
     if error:
         return "FAIL", f"run error: {error[:120]}"
@@ -309,6 +328,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
     if not missing:
         if says_cannot(answer) and not says_part(answer):
             return "FAIL", "it says that it cannot do it"
+        if q.says_invoiced and not leaves_invoiced_out(answer.replace("\u2019", "'")):
+            return "FAIL", "it does not say that the invoiced orders are left out (read it by hand)"
         return "PASS", ""
     if q.closing:
         why = clean_refusal(answer.replace("\u2019", "'"), d.ALL_ACCOUNTS)

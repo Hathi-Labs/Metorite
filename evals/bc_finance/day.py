@@ -7,7 +7,10 @@ The day is built with a fixed seed, so each run has the same books:
 - 230 posted sales invoices and 120 purchase invoices,
 - more than 400 G/L entries that match the sales invoices and some costs,
 - a trial balance on the day before and on the day,
-- the last day of the financial year for one sales account, with its closing entry.
+- the last day of the financial year for one sales account, with its closing entry,
+- a day with purchase credit memos, a canceled invoice and drafts (task 7322),
+- a day with orders that are fully invoiced, so they are there as invoices only,
+- a first day of the financial year with more entries than one answer holds.
 
 ``install(fake)`` puts the rows into the fake BC server (``bc_fake_server``).
 """
@@ -47,9 +50,16 @@ SALES_SERVICE, SERVICE_NAME = "40300", "SYNTHETIC Sales Service"
 HEADING_ACCOUNT, HEADING_NAME = "40000", "SYNTHETIC Sales"
 BANK_TOTAL, BANK_TOTAL_NAME = "29999", "SYNTHETIC Total Bank Balances"
 YEAR_END_BEFORE, YEAR_END = "2026-03-30", "2026-03-31"
+#: Task 7322. A sales account that starts with the financial year. Its first day has more
+#: entries than one answer holds (200).
+SALES_SPARES, SPARES_NAME = "40400", "SYNTHETIC Sales Spares"
+YEAR_START, LATER = "2026-04-01", "2026-10-05"
+SPARES_ENTRIES = 260
+#: The day of the purchase credit memos, and the day of the orders that are invoiced.
+RETURNS_DAY, INVOICED_DAY = "2026-12-15", "2026-12-10"
 #: Each account of these books. An answer may name them, and they are no amounts.
 ALL_ACCOUNTS = (
-    SALES_DOMESTIC, SALES_EXPORT, SALES_SERVICE, HEADING_ACCOUNT, TOTAL_ACCOUNT,
+    SALES_DOMESTIC, SALES_EXPORT, SALES_SERVICE, SALES_SPARES, HEADING_ACCOUNT, TOTAL_ACCOUNT,
     RECEIVABLES, BANK, BANK_TOTAL, RENT, FREIGHT, REPAIRS,
 )
 CENT = Decimal("0.01")
@@ -92,6 +102,28 @@ class Day:
     service_before: Decimal = Decimal(0)
     #: The balance of BANK_TOTAL on YEAR_END.
     bank_before: Decimal = Decimal(0)
+    #: The entries of SALES_SPARES, on YEAR_START and on LATER.
+    spares: list[dict[str, Any]] = field(default_factory=list)
+    #: The purchase documents of RETURNS_DAY.
+    returns_invoices: list[dict[str, Any]] = field(default_factory=list)
+    credit_memos: list[dict[str, Any]] = field(default_factory=list)
+    #: INVOICED_DAY: the orders that are still there, and the invoices of the others.
+    open_orders: list[dict[str, Any]] = field(default_factory=list)
+    order_invoices: list[dict[str, Any]] = field(default_factory=list)
+
+    def spares_sales(self, until: str = DAY) -> Decimal:
+        """The sales of SALES_SPARES from YEAR_START to *until*."""
+        return sum((Decimal(str(e["creditAmount"])) for e in self.spares
+                    if e["postingDate"] <= until), Decimal(0))
+
+    def net_purchases(self, tax: bool = False) -> Decimal:
+        """Invoices minus credit memos of RETURNS_DAY. No draft counts. The canceled invoice
+        and the credit memo that cancels it both count, so they add up to zero."""
+        bought, back = (
+            self.total([r for r in rows if r["status"] != "Draft"], tax)
+            for rows in (self.returns_invoices, self.credit_memos)
+        )
+        return bought - back
 
     def service_sales(self) -> Decimal:
         """The sales of SALES_SERVICE on YEAR_END, without the closing entry."""
@@ -103,7 +135,8 @@ class Day:
 
     def total_balance(self, when: int) -> Decimal:
         """The balance of the Total account. *when*: 0 is the day before, 1 is the day."""
-        return self.balances[SALES_DOMESTIC][when] + self.balances[SALES_EXPORT][when]
+        sold = self.balances[SALES_DOMESTIC][when] + self.balances[SALES_EXPORT][when]
+        return sold - self.spares_sales()
 
     # -- the totals ----------------------------------------------------------
 
@@ -229,9 +262,12 @@ def build() -> Day:
             }
         )
 
+    _more_days(day, vendors, customers)
+
     # Business Central gives each row an ``id``, and a tool may select it.
     every = [*day.sales_orders, *day.sales_invoices, *day.purchase_invoices, *day.gl_entries,
-             *day.year_end]
+             *day.year_end, *day.spares, *day.returns_invoices, *day.credit_memos,
+             *day.open_orders, *day.order_invoices]
     for n, row in enumerate(every):
         row["id"] = f"00000000-0000-4000-9000-{n:012d}"
 
@@ -240,6 +276,58 @@ def build() -> Day:
         before = (_amount(rng, 100000, 900000) * sign).quantize(CENT)
         day.balances[account] = (before, before + day.net(account))
     return day
+
+
+def _more_days(day: Day, vendors: list[tuple[str, str]], customers: list[tuple[str, str]]) -> None:
+    """The rows of task 7322. They have their own random row too."""
+    rng = random.Random(SEED + 2)
+
+    def document(number: str, date_field: str, date: str, side: str, who: tuple[str, str],
+                 net: Decimal, status: str) -> dict[str, Any]:
+        return {
+            "number": number, date_field: date, f"{side}Number": who[0], f"{side}Name": who[1],
+            "status": status, "totalAmountExcludingTax": _num(net),
+            "totalAmountIncludingTax": _num(_tax(net)), "currencyCode": "",
+        }
+
+    for n in range(SPARES_ENTRIES + 4):
+        late = n >= SPARES_ENTRIES
+        day.spares.append(
+            {
+                "entryNumber": 810000 + n, "postingDate": LATER if late else YEAR_START,
+                "documentType": "Invoice", "documentNumber": f"SI-{62000 + n}",
+                "accountNumber": SALES_SPARES, "description": "SYNTHETIC posting",
+                "debitAmount": 0.0, "creditAmount": _num(_amount(rng, 100, 3000)),
+            }
+        )
+
+    # Nine invoices. One is canceled, and one is a draft.
+    for n, status in enumerate(["Open", "Paid", "Open", "Canceled", "Open", "Paid", "Open",
+                                "Open", "Draft"]):
+        day.returns_invoices.append(document(
+            f"PI-{56000 + n}", "invoiceDate", RETURNS_DAY, "vendor", rng.choice(vendors),
+            _amount(rng, 5000, 40000), status))
+    canceled = day.returns_invoices[3]
+    who = (canceled["vendorNumber"], canceled["vendorName"])
+    day.credit_memos.append(document(
+        "PCM-3101", "creditMemoDate", RETURNS_DAY, "vendor", who,
+        Decimal(str(canceled["totalAmountExcludingTax"])).quantize(CENT), "Corrective"))
+    for n, status in enumerate(["Open", "Paid", "Draft"]):
+        day.credit_memos.append(document(
+            f"PCM-{3102 + n}", "creditMemoDate", RETURNS_DAY, "vendor", rng.choice(vendors),
+            _amount(rng, 500, 4000), status))
+
+    # Nine orders came in. Three are fully invoiced, so the books hold their invoices only.
+    for n in range(9):
+        who, net = rng.choice(customers), _amount(rng, 5000, 90000)
+        if n % 3 == 1:
+            day.order_invoices.append({
+                **document(f"SI-{69000 + n}", "invoiceDate", INVOICED_DAY, "customer", who, net, "Open"),
+                "dueDate": "2027-01-09", "remainingAmount": _num(_tax(net)),
+            })
+        else:
+            day.open_orders.append(document(
+                f"SO-{100500 + n}", "orderDate", INVOICED_DAY, "customer", who, net, "Released"))
 
 
 def _balance_row(account: str, value: Decimal, name: str = "", kind: str = "Posting") -> dict[str, str]:
@@ -254,28 +342,36 @@ def _balance_row(account: str, value: Decimal, name: str = "", kind: str = "Post
 def install(fake: Any, day: Day) -> None:
     """Put the day into the fake server, over its SYNTHETIC fixtures."""
     for entity, rows in (
-        ("salesOrders", day.sales_orders),
-        ("salesInvoices", day.sales_invoices),
-        ("purchaseInvoices", day.purchase_invoices),
-        ("generalLedgerEntries", [*day.year_end, *day.gl_entries]),
+        ("salesOrders", [*day.open_orders, *day.sales_orders]),
+        ("salesInvoices", [*day.order_invoices, *day.sales_invoices]),
+        ("purchaseInvoices", [*day.returns_invoices, *day.purchase_invoices]),
+        ("purchaseCreditMemos", day.credit_memos),
+        ("generalLedgerEntries", [*day.year_end, *day.spares, *day.gl_entries]),
     ):
         fake.api_rows[entity] = {**fake.api_rows[entity], "value": rows}
     zero = Decimal(0)
     heading = {
         **_balance_row(HEADING_ACCOUNT, zero, HEADING_NAME, "Heading"), "balanceAtDateCredit": "0.00",
     }
+
+    def quiet(date: str) -> list[dict[str, str]]:
+        """The accounts of a day between the year end and the day before DAY."""
+        return [
+            _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
+            _balance_row(SALES_SPARES, -day.spares_sales(date), SPARES_NAME),
+            _balance_row(BANK_TOTAL, day.bank_before, BANK_TOTAL_NAME, "Total"),
+        ]
+
     fake.api_rows["trialBalances"] = {
         **fake.api_rows["trialBalances"],
         "by_date": {
             YEAR_END_BEFORE: [_balance_row(SALES_SERVICE, day.service_before, SERVICE_NAME)],
-            YEAR_END: [
-                _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
-                _balance_row(BANK_TOTAL, day.bank_before, BANK_TOTAL_NAME, "Total"),
-            ],
+            **{date: quiet(date) for date in (YEAR_END, YEAR_START, LATER)},
             **{
                 date: [
                     *(_balance_row(a, v[when]) for a, v in day.balances.items()),
                     _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
+                    _balance_row(SALES_SPARES, -day.spares_sales(date), SPARES_NAME),
                     _balance_row(TOTAL_ACCOUNT, day.total_balance(when), TOTAL_NAME, "Total"),
                     _balance_row(BANK_TOTAL, day.balances[BANK][when], BANK_TOTAL_NAME, "Total"),
                     heading,

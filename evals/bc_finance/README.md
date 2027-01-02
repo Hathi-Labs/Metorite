@@ -1,6 +1,6 @@
 # The Business Central finance eval (task 7229)
 
-This folder asks the chat 17 finance questions. The questions are about one
+This folder asks the chat 20 finance questions. The questions are about one
 invented day of a Business Central company. The day has 500 sales orders and
 230 sales invoices. It has 120 vendor invoices and more than 400 G/L entries.
 No name, number or amount comes from a customer (`day.py`).
@@ -50,7 +50,7 @@ words can miss a wrong total in words.
 | File | What it holds |
 |---|---|
 | `day.py` | The invented day, and the rows of the fake server |
-| `questions.py` | The 17 questions and the right figures |
+| `questions.py` | The 20 questions and the right figures |
 | `reader.py` | The reader with no model |
 | `judge.py` | The grading of a model answer |
 | `server.py`, `live.py` | The real BC server over the fake BC, and the live run |
@@ -85,3 +85,15 @@ refusal that passes too. The judge knows few words for "nothing was posted", and
 that reason is false here. `bank_total` asks for a total that is safe over a year start,
 so a refusal fails. The way that these books show a closing entry, a Heading
 account and a year-end balance is invented. No recorded answer proves it yet.
+
+**The three questions of task 7322.** None of them is in `DECIDING`.
+
+- `net_purchases` asks what was bought on a day, less the credit memos. One invoice is
+  canceled, and its credit memo is there too. The right figure holds no draft. It keeps the
+  canceled pair, which adds up to zero.
+- `invoiced_orders` asks for the orders of a day. Three of the nine orders are fully
+  invoiced, and the books hold those as invoices only. The answer must give the total of the
+  other six. A sentence must also say that the invoiced orders are not in it. The judge
+  reads that sentence by a few words, so read a failed answer by hand.
+- `busy_first_day` asks for a sales account. The first day of its year has 260 entries, and
+  one answer holds 200. An answer that adds up the first page fails.

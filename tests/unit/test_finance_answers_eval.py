@@ -1,14 +1,11 @@
 """The Business Central finance eval, with no model (task 7229).
 
-It asks the 17 questions of ``evals/bc_finance`` against the real BC tool
+It asks the 20 questions of ``evals/bc_finance`` against the real BC tool
 server and a fake BC with an invented day of 500 sales orders. It runs for
 each change of the BC tools.
 
-**The gaps ratchet.** Some questions need an input or a tool that the server
-does not declare yet, because a range answer is cut. Each such gap has the capability that
-closes it. While the server does not declare the capability, the question must
-FAIL. When the server declares it, the gap ends by itself and the question must
-PASS. No person edits a list.
+**No gap is open.** Connector 0.2.0 has each input and tool that the questions need, so
+each question must pass.
 
 **Each check can fail (R7).** A wrong total, a part and a missing document
 each give FAIL below.
@@ -28,20 +25,6 @@ from evals.bc_finance import run
 from evals.bc_finance.questions import DECIDING, deciding_first, questions
 from evals.bc_finance.reader import NOT_RUN, Reader, Result, read_question
 from evals.bc_finance.server import bc_server
-
-#: question -> the (tool, input) pairs that close its gap. All must exist.
-GAPS: dict[str, tuple[tuple[str, str], ...]] = {
-    "order_value": (("bc_sales_documents", "number"),),
-    "invoice_net": (("bc_vendor_documents", "number"),),
-    "domestic_orders": (("bc_totals", "type"),),
-    "sales_total": (("bc_totals", "type"),),
-    "order_count": (("bc_totals", "type"),),
-    "summary": (("bc_totals", "type"),),
-}
-
-
-def _still_open(case: str, schema: dict[str, set[str]]) -> bool:
-    return case in GAPS and not all(name in schema.get(tool, ()) for tool, name in GAPS[case])
 
 
 @pytest.fixture(scope="module")
@@ -66,12 +49,12 @@ def test_the_books_of_the_day_balance(day: d.Day) -> None:
 
 
 def test_the_eval_has_each_question(day: d.Day) -> None:
-    assert len(questions(day)) == 17
+    assert len(questions(day)) == 20
 
 
 def test_the_live_run_asks_the_deciding_questions_first(day: d.Day) -> None:
     asked = [q.id for q in deciding_first(questions(day))]
-    assert set(asked[: len(DECIDING)]) == set(DECIDING) and len(asked) == len(set(asked)) == 17
+    assert set(asked[: len(DECIDING)]) == set(DECIDING) and len(asked) == len(set(asked)) == 20
     source = Path(run.__file__).with_name("live.py").read_text("utf-8")
     assert "for q in deciding_first(questions(day)):" in source
 
@@ -103,14 +86,56 @@ async def test_the_year_end_question_fails_when_the_books_hide_the_year_end(day:
     assert seen == ["PASS", "FAIL", "FAIL"]
 
 
-async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:
+async def test_each_question_passes(day: d.Day) -> None:
     with bc_server(day) as server:
         reader = Reader(server)
         await reader.load()
         results = {q.id: await read_question(reader, q) for q in questions(day)}
-    failed = {case for case, r in results.items() if r.verdict != "PASS"}
-    expected = {case for case in results if _still_open(case, reader.schema)}
-    assert failed == expected, {c: results[c].note for c in failed ^ expected}
+    assert {c: r.note for c, r in results.items() if r.verdict != "PASS"} == {}
+
+
+def test_each_wrong_way_to_the_net_purchases_gives_another_figure(day: d.Day) -> None:
+    """Task 7322: one canceled invoice, the credit memo that cancels it, and drafts."""
+    bought, back = day.returns_invoices, day.credit_memos
+    statuses = [r["status"] for r in bought]
+    assert statuses.count("Canceled") == statuses.count("Draft") == 1
+    for tax in (False, True):
+        right = day.net_purchases(tax)
+        # The canceled pair adds up to zero, so a sum with no part of it is the same.
+        kept = [r for r in bought if r["status"] in ("Open", "Paid")]
+        real = [r for r in back if r["status"] in ("Open", "Paid")]
+        assert right == day.total(kept, tax) - day.total(real, tax)
+        wrong = {
+            "no credit memo": day.total([r for r in bought if r["status"] != "Draft"], tax),
+            "each draft": day.total(bought, tax) - day.total(back, tax),
+            "the canceled invoice only is left out": day.total(kept, tax) - day.total(
+                [r for r in back if r["status"] != "Draft"], tax),
+        }
+        for way, value in wrong.items():
+            assert abs(value - right) > 1, way
+
+
+def test_the_invoiced_orders_are_there_as_invoices_only(day: d.Day) -> None:
+    assert len(day.open_orders) == 6 and len(day.order_invoices) == 3
+    assert not {r["number"] for r in day.order_invoices} & {r["number"] for r in day.open_orders}
+
+
+async def test_the_busy_first_day_does_not_fit_in_one_answer(day: d.Day) -> None:
+    """Task 7322: the first page, and the balances alone, give another figure."""
+    right = day.spares_sales()
+    args = {"accounts": [d.SALES_SPARES], "from_date": d.YEAR_START, "to_date": d.YEAR_START}
+    with bc_server(day) as server:
+        reader = Reader(server)
+        await reader.load()
+        page = await reader.call("bc_gl_entries", args)
+        every = await reader.rows("bc_gl_entries", args)
+        first, last = [(await reader.balances([d.SALES_SPARES], date))[d.SALES_SPARES]
+                       for date in (d.YEAR_START, d.DAY)]
+    assert page["more"] and len(page["rows"]) < len(every) == d.SPARES_ENTRIES
+    later = first - last
+    assert sum(Decimal(r["credit"]) for r in every) + later == right
+    assert abs(sum(Decimal(r["credit"]) for r in page["rows"]) + later - right) > 1
+    assert abs(later - right) > 1
 
 
 async def test_the_closing_entry_has_no_mark_and_spoils_each_plain_sum(day: d.Day) -> None:
