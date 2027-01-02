@@ -16,6 +16,7 @@
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import SearchPicker from "@/components/ui/SearchPicker";
@@ -32,7 +33,7 @@ import {
   type NextState,
   type NextStore,
 } from "../lib/quoteNext";
-import { dayText, gstText, NO_PRICE, sumText, TAX_LINE, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
+import { dayText, gstText, NO_PRICE, ONLY_OPTIONAL, OPTIONAL, sumText, TAX_LINE, TERM_KEYS, TERM_LABELS, type Changed, type DraftSide, type NextDraft, type Quote } from "../lib/quotes";
 import type { QuoteStore } from "../lib/quoteStore";
 import { recordHref } from "../lib/recordTasks";
 
@@ -114,7 +115,7 @@ function NextDialog({ next, state, quote }: { next: NextStore; state: NextState;
       title={copy ? `Copy version ${quote.version} to another deal` : "Make the next version"}
       description={
         copy
-          ? "The products, the discounts and the notes go along. Read the notes in the copy: one can name this customer. The addresses and the dates stay here."
+          ? "The products, the discounts and the notes go along. Read the notes in the copy: one can name this customer. The addresses, the dates and the terms of this quote stay here."
           : `Version ${quote.version} stays as it is. Nobody can change it while the new version is there.`
       }
       size="xl"
@@ -189,6 +190,7 @@ function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxe
   const items = draft.old.lines.filter((l) => l.kind === "item").length;
   const same = items - rows.length;
   const { quote_date, valid_until } = draft.new;
+  const own = TERM_KEYS.filter((name) => draft.new.terms?.[name]);
   return (
     <div className="space-y-3">
       {draft.ended ? (
@@ -215,8 +217,8 @@ function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxe
           {same > 0 ? <p className="text-[11px] text-muted-foreground">{same === 1 ? "1 other product stays the same." : `${same} other products stay the same.`}</p> : null}
           <Sides
             label="Subtotal"
-            old={sumText(draft.old.subtotal, draft.old.currency) || NO_PRICE}
-            now={sumText(draft.new.subtotal, draft.new.currency) || "Waits for a price"}
+            old={subtotalOf(draft.old, NO_PRICE)}
+            now={subtotalOf(draft.new, "Waits for a price")}
           />
           {draft.old.tax?.total || draft.new.tax?.total ? (
             <>
@@ -229,9 +231,24 @@ function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxe
           ) : null}
         </>
       )}
+      {own.length > 0 ? (
+        <dl className="space-y-2 border-t border-border pt-3 text-xs" data-quote-terms="">
+          <p className="text-foreground">These terms of the quote go along:</p>
+          {own.map((name) => (
+            <div key={name} className="min-w-0">
+              <dt className="text-[11px] text-muted-foreground">{TERM_LABELS[name]}</dt>
+              <dd className="whitespace-pre-line break-words text-foreground">{draft.new.terms![name]}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
     </div>
   );
 }
+
+/** With optional products only, the gateway gives no subtotal, and each of them can have its price. */
+const subtotalOf = (side: DraftSide, none: string) =>
+  sumText(side.subtotal, side.currency) || (side.state === "empty" && side.lines.some((l) => l.kind === "item") ? ONLY_OPTIONAL : none);
 
 const withTax = (side: DraftSide) => (side.tax?.total ? sumText(side.tax.total, side.currency) : TAX_LINE);
 
@@ -250,6 +267,11 @@ function Row({ row, old, now }: { row: Difference; old: DraftSide; now: DraftSid
       <div className="text-xs">
         <p className="break-words font-medium text-foreground">
           <bdi>{row.name}</bdi>
+          {row.old.optional ? (
+            <Badge tone="info" size="xs" className="ml-2">
+              {OPTIONAL}
+            </Badge>
+          ) : null}
         </p>
         <p className="break-words text-muted-foreground">
           {row.old.qty} <bdi>{row.old.unit}</bdi>

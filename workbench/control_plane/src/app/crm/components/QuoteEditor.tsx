@@ -56,6 +56,11 @@ import {
   PRODUCTS_LINK,
   STATE_OPTIONS,
   STATE_TONES,
+  TERM_KEYS,
+  TERM_LABELS,
+  TERMS_ADMIN,
+  TERMS_HELP,
+  TERMS_TITLE,
   quoteTitle,
   stateWords,
   sumText,
@@ -69,7 +74,7 @@ import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveVi
 import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
 import QuoteNext from "./QuoteNext";
-import QuoteIssued, { DownloadButton, DownloadWords } from "./QuoteIssued";
+import QuoteIssued, { DownloadButton, DownloadWords, TermWords } from "./QuoteIssued";
 import QuoteTotals from "./QuoteTotals";
 
 /** How long the Undo of a dropped line or form stays on the screen. */
@@ -101,7 +106,7 @@ function markOf(state: QuoteFormState, action: UseAction, save: () => void): Sav
 }
 
 export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
-  const { store, state, dirty } = quotes;
+  const { store, state, dirty, admin } = quotes;
   const box = useRef<HTMLDivElement>(null);
   const loaded = state.saved !== null && state.draft !== null;
   // What the member typed stays on the screen, also when somebody else downloaded the quote or made its next version.
@@ -121,7 +126,7 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
       {state.saved && issued ? (
         <QuoteIssued store={store} state={state} quote={state.saved} back={back} />
       ) : state.saved && state.draft ? (
-        <QuoteForm store={store} state={state} saved={state.saved} draft={state.draft} dirty={dirty} back={back} />
+        <QuoteForm store={store} state={state} saved={state.saved} draft={state.draft} dirty={dirty} admin={admin} back={back} />
       ) : (
         <div className="space-y-3 px-4 py-3">
           {back}
@@ -143,12 +148,13 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
   );
 }
 
-function QuoteForm({ store, state, saved, draft, dirty, back }: {
+function QuoteForm({ store, state, saved, draft, dirty, admin, back }: {
   store: QuoteStore;
   state: QuoteFormState;
   saved: Quote;
   draft: QuoteDraft;
   dirty: boolean;
+  admin: boolean;
   back: ReactNode;
 }) {
   const action = useAction();
@@ -430,6 +436,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
 
           <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
           <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
+          {saved.terms ? <TermFields admin={admin} draft={draft} errors={errors} store={store} /> : null}
         </fieldset>
       </div>
 
@@ -452,7 +459,10 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                   {conflict.mine ? "You" : conflict.current.updated_by ?? "Another member"} saved it on{" "}
                   {dateTime(conflict.current.updated_at)}. What you typed here is still here, and it is not saved.
                 </p>
-                <p>If you keep what you typed, it replaces all of that version.</p>
+                <p>
+                  If you keep what you typed, it replaces all of that version
+                  {conflict.terms ? ", but its new terms stay. You did not change them here." : "."}
+                </p>
                 {conflict.gone > 0 ? (
                   <p>
                     That version does not have {conflict.gone === 1 ? "1 line" : `${conflict.gone} lines`} that you still have here. A product among
@@ -773,5 +783,33 @@ function PartyFields({ side, title, draft, errors, store }: {
         })}
       </div>
     </fieldset>
+  );
+}
+
+/** The own words of the quote (10j-3). Another member reads them, because the PDF prints them. */
+function TermFields({ admin, draft, errors, store }: {
+  admin: boolean;
+  draft: QuoteDraft;
+  errors: Record<string, string>;
+  store: QuoteStore;
+}) {
+  // An admin who lost the right keeps the boxes while one holds a refused word. So the message has its field.
+  const edits = admin || TERM_KEYS.some((k) => errors[`terms.${k}`]);
+  return (
+    <section aria-labelledby="quote-terms" className="min-w-0 space-y-2 border-t border-border pt-3">
+      <h4 id="quote-terms" className={HEAD}>
+        {TERMS_TITLE}
+      </h4>
+      <p className="text-[11px] text-muted-foreground">{edits ? TERMS_HELP : TERMS_ADMIN}</p>
+      {edits ? (
+        TERM_KEYS.map((name) => (
+          <Field key={name} id={`quote-terms-${name}`} label={TERM_LABELS[name]} error={errors[`terms.${name}`]}>
+            {(p) => <Textarea {...p} rows={2} value={draft.terms[name]} onChange={(e) => store.setTerm(name, e.target.value)} />}
+          </Field>
+        ))
+      ) : (
+        <TermWords terms={draft.terms} />
+      )}
+    </section>
   );
 }

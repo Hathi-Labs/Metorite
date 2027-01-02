@@ -21,6 +21,7 @@ import Button from "@/components/ui/Button";
 
 import {
   BEFORE_DOWNLOAD,
+  COMPANY_TERMS,
   dayText,
   DETAILS_LINK,
   discountText,
@@ -41,9 +42,13 @@ import {
   SAVE_FIRST,
   STATE_OPTIONS,
   sumText,
+  TERM_KEYS,
+  TERM_LABELS,
+  TERMS_TITLE,
   type Party,
   type Quote,
   type QuoteLine,
+  type Terms,
 } from "../lib/quotes";
 import type { QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import QuoteNext from "./QuoteNext";
@@ -155,6 +160,14 @@ export default function QuoteIssued({ store, state, quote, back }: {
         ) : null}
         <Address title="Invoice address" party={quote.bill_to} />
         <Address title="Delivery address" party={quote.ship_to} />
+        {quote.terms ? (
+          <section aria-labelledby="quote-terms" className="space-y-2 border-t border-border pt-3">
+            <h4 id="quote-terms" className={HEAD}>
+              {TERMS_TITLE}
+            </h4>
+            <TermWords terms={quote.terms} />
+          </section>
+        ) : null}
       </div>
       {/* Nobody has this file, and the gateway gives no first file of a replaced version. */}
       {quote.issued_at ? (
@@ -173,6 +186,20 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
       <dt className="text-[11px] text-muted-foreground">{name}</dt>
       <dd className="break-words text-foreground">{children}</dd>
     </div>
+  );
+}
+
+/** The own words as text. An empty one says whose words print. */
+export function TermWords({ terms }: { terms: Terms }) {
+  return (
+    <dl className="space-y-2 text-xs">
+      {TERM_KEYS.map((name) => (
+        <div key={name} className="min-w-0">
+          <dt className="text-[11px] text-muted-foreground">{TERM_LABELS[name]}</dt>
+          <dd className={`whitespace-pre-line break-words ${terms[name] ? "text-foreground" : "text-muted-foreground"}`}>{terms[name] || COMPANY_TERMS}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

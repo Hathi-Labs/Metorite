@@ -10,7 +10,7 @@ import { act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com" } }) }));
+vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com", capabilities: [] } }) }));
 vi.mock("next-auth/react", () => ({ signOut: vi.fn(async () => undefined), useSession: () => ({ data: null }) }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/crm" }));
 vi.mock("@/components/ui/Modal", () => ({

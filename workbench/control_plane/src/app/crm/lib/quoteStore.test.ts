@@ -1097,4 +1097,97 @@ describe("an optional product", () => {
     expect(holds(mixed(), draft)).toBe(true);
     expect(holds(mixed({ lines: [item("a"), item("x"), item("b")] }), draft)).toBe(false);
   });
+
+  /** Mutations: `markOver` gives the mark of the form, in `keepMine` or in `landed`. */
+  it("keeps the stored mark, when the gateway of this form gave none", async () => {
+    const plain = quote({ lines: [item("a"), item("x"), item("b")] });
+    const stored = mixed({ updated_at: "T2", updated_by: "ravi@example.com" });
+    const store = await opened(plain);
+    store.setLine(keys(store)[0], { qty: "5" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, stored));
+    await failed(store.save());
+    script.push(json(200, mixed({ updated_at: "T3" })));
+    await store.keepMine();
+    expect(lines(sent.length - 1).map((l) => l.optional)).toEqual([false, true, false]);
+    // The same for a word that came while a save ran.
+    const { store: other, answer } = await slowMark(plain, stored);
+    other.setLine(keys(other)[2], { qty: "7" });
+    await answer();
+    script.push(json(200, mixed({ updated_at: "T3" })));
+    await other.save();
+    expect(lines(sent.length - 1).map((l) => l.optional)).toEqual([false, true, false]);
+  });
+});
+
+/** A save of *first* whose answer *then* waits for `answer`. */
+async function slowMark(first: Quote, then: Quote) {
+  const store = await opened(first);
+  store.setLine(keys(store)[0], { qty: "5" });
+  let go = () => {};
+  hold = new Promise((r) => (go = r));
+  script.push(json(200, then));
+  const work = store.save();
+  return { store, answer: async () => { go(); hold = undefined; await work; } };
+}
+
+describe("the own words of a quote", () => {
+  const NO_TERMS = { payment_terms: "", delivery_terms: "", warranty: "" };
+  const own = (terms: Partial<typeof NO_TERMS> = {}, more: Partial<Quote> = {}) => quote({ terms: { ...NO_TERMS, ...terms }, ...more });
+
+  it("is an unsaved change, and a save sends each of the three", async () => {
+    const store = await opened(own({ warranty: "1 year" }));
+    store.setTerm("payment_terms", "Half now");
+    expect(isDirty(store.get())).toBe(true);
+    script.push(json(200, own({ payment_terms: "Half now", warranty: "1 year" }, { updated_at: "T2" })));
+    await store.save();
+    expect(sent[0].body!.terms).toEqual({ payment_terms: "Half now", delivery_terms: "", warranty: "1 year" });
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("sends no terms to a gateway that does not know them", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "2" });
+    script.push(json(200, own({ warranty: "1 year" }, { updated_at: "T2" })));
+    await store.save();
+    expect(sent[0].body).not.toHaveProperty("terms");
+    expect(store.get().draft!.terms.warranty).toBe("1 year");
+  });
+
+  it("with another word there, a lost save did not land", async () => {
+    const draft = (await opened(own({ warranty: "1 year" }))).get().draft!;
+    expect([own({ warranty: "1 year " }), own({ warranty: "2 years" }), own({ warranty: "1 year", delivery_terms: "x" }), quote()].map((q) => holds(q, draft))).toEqual([true, false, false, true]);
+  });
+
+  it("puts the refusal of a word at its field, and an edit there clears it", async () => {
+    const store = await opened(own());
+    store.setTerm("warranty", "1 year");
+    script.push(refusal(422, "terms_need_admin", "Only an admin changes the terms.", "terms.warranty"));
+    await failed(store.save());
+    expect(store.get().errors).toEqual({ "terms.warranty": "Only an admin changes the terms." });
+    store.setTerm("payment_terms", "x");
+    expect(store.get().errors).not.toEqual({});
+    store.setTerm("warranty", "");
+    expect(store.get().errors).toEqual({});
+  });
+
+  /** Mutation: the old words of the form go over the new ones. Then a member who is no admin can never save. */
+  it("keeps a new word of somebody else that this member did not change", async () => {
+    const store = await opened(own({ warranty: "1 year" }));
+    store.setTerm("payment_terms", "Half now");
+    const theirs = own({ payment_terms: "All now", warranty: "2 years" }, { updated_at: "T2", updated_by: "ravi@example.com" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, theirs));
+    await failed(store.save());
+    expect(store.get().conflict!.terms).toBe(true);
+    script.push(json(200, own({}, { updated_at: "T3" })));
+    await store.keepMine();
+    expect(sent.at(-1)!.body!.terms).toEqual({ payment_terms: "Half now", delivery_terms: "", warranty: "2 years" });
+  });
+
+  it("says nothing of the terms in a conflict that did not touch them", async () => {
+    const store = await opened(own());
+    store.setTerm("payment_terms", "Half now");
+    script.push(refusal(409, "quote_changed", "x"), json(200, own({}, { updated_at: "T2", updated_by: "ravi@example.com" })));
+    await failed(store.save());
+    expect(store.get().conflict!.terms).toBe(false);
+  });
 });

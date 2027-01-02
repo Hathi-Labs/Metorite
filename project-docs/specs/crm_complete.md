@@ -1511,7 +1511,7 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 | 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-5506591a`, dark |
 | 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-optional-screen-cf2f6214`, dark |
 | 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-terms-339ae3a3`, dark |
-| 10j-3b | 7569 | The own words of a quote on the quote screen | STANDARD, UI | ☐ after 10j-3 |
+| 10j-3b | 7569 | The own words of a quote on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-terms-screen-b4d36678`, dark |
 | 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ☐ after 10j-3 |
 | 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
 
@@ -1531,6 +1531,8 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - The next version keeps them. A copy goes to another customer, so it starts with the words of the company.
 - The bank details stay in the company details. A quote has no field for them.
 - A member who makes a next version of an old version gets the words of that version back. An admin wrote them, so no gate stops it.
+- The screen (10j-3b) shows the three words on a draft and on a downloaded quote. An empty one names the company details. An admin has a box for each, and another member reads the text.
+- "Keep what I typed" after a 409 keeps a new term of the other member, when this member did not change that term. The box says so.
 - ⚠️ **Before the flip.** A gateway of before 10j-3 makes a next version with no own words. And no screen shows the words before 10j-3b. So `CRM_QUOTES_ORGS` stays off until both serve on production.
 
 **Safe defaults of the later slices.**

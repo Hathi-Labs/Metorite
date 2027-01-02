@@ -40,12 +40,15 @@ import {
   discountText,
   MAX_LINES,
   PARTY_KEYS,
+  TERM_KEYS,
   type LineBody,
   type NewQuote,
   type Party,
   type PartyKey,
   type Quote,
   type QuoteBody,
+  type TermKey,
+  type Terms,
 } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -78,6 +81,8 @@ export type QuoteDraft = {
   ship_to: Party;
   /** The member turned the tax sum off. It counts only for a quote that has a `tax`. */
   tax_off: boolean;
+  /** The own words of the quote. They count only for a quote that has `terms`. */
+  terms: Terms;
   lines: LineDraft[];
 };
 
@@ -106,8 +111,11 @@ export type QuoteFormState = {
   refusalText: string;
   /** It goes up at each refused field, so the form moves the focus to it. */
   invalidCount: number;
-  /** After a 409: the stored quote, the lines of the form that it does not have, and if this member saved it. */
-  conflict: { current: Quote; gone: number; mine: boolean } | null;
+  /**
+   * After a 409: the stored quote, the lines of the form that it does not have, and if this member saved it.
+   * `terms`: it has new terms that this member did not change here, so they stay (`termsOver`).
+   */
+  conflict: { current: Quote; gone: number; mine: boolean; terms: boolean } | null;
   saving: boolean;
   unsure: boolean;
   /**
@@ -178,6 +186,8 @@ const newKey = () => `line${++last}`;
 const party = (from: Partial<Party> | undefined): Party =>
   Object.fromEntries(PARTY_KEYS.map((k) => [k, from?.[k] ?? ""])) as Party;
 
+const termsOf = (quote: Quote): Terms => Object.fromEntries(TERM_KEYS.map((k) => [k, quote.terms?.[k] ?? ""])) as Terms;
+
 /** The form of a stored quote. A line keeps the key that *keys* gives it, so the focus stays in it. */
 export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft {
   return {
@@ -187,6 +197,7 @@ export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft 
     bill_to: party(quote.bill_to),
     ship_to: party(quote.ship_to),
     tax_off: quote.tax?.off ?? false,
+    terms: termsOf(quote),
     lines: quote.lines.map((line, n) => {
       const base = { ...BLANK_LINE, key: keys[n] ?? newKey(), id: line.id, kind: line.kind };
       if (line.kind !== "item") return { ...base, text: line.text };
@@ -223,6 +234,7 @@ const plain = (d: QuoteDraft) =>
     d.quote_date,
     d.valid_until,
     d.tax_off,
+    TERM_KEYS.map((k) => d.terms[k]),
     PARTY_KEYS.map((k) => [d.bill_to[k], d.ship_to[k]]),
     d.lines.map((l) => [l.id, l.kind, l.kind === "item" ? [l.product_id, l.qty, discountBp(l.discount) ?? l.discount, l.today, l.optional] : l.text]),
   ]);
@@ -249,6 +261,7 @@ export function holds(quote: Quote, sent: QuoteDraft): boolean {
     same(got.bill_to, sent.bill_to) &&
     same(got.ship_to, sent.ship_to) &&
     (!quote.tax || got.tax_off === sent.tax_off) &&
+    (!quote.terms || TERM_KEYS.every((k) => loose(got.terms[k]) === loose(sent.terms[k]))) &&
     got.lines.length === sent.lines.length &&
     got.lines.every((a, n) => {
       const b = sent.lines[n];
@@ -267,6 +280,7 @@ function bodyOf(saved: Quote, draft: QuoteDraft): QuoteBody {
     bill_to: draft.bill_to,
     ship_to: draft.ship_to,
     ...(saved.tax ? { tax_off: draft.tax_off } : {}),
+    ...(saved.terms ? { terms: draft.terms } : {}),
     lines: draft.lines.map((l): LineBody => {
       const id = l.id === null ? {} : { id: l.id };
       if (l.kind !== "item") return { ...id, kind: l.kind, text: l.text };
@@ -336,6 +350,8 @@ export type QuoteStore = {
   setDay: (name: "quote_date" | "valid_until", value: string) => void;
   setParty: (side: "bill_to" | "ship_to", name: PartyKey, value: string) => void;
   setTaxOff: (off: boolean) => void;
+  /** Only an admin does this. The gateway refuses it from another member. */
+  setTerm: (name: TermKey, value: string) => void;
   setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today" | "optional">>) => void;
   /** Add a line at the end. It gives the key of the line, or null when the quote is full. */
   addItem: (product: CatalogProduct) => string | null;
@@ -471,6 +487,17 @@ export function createQuoteStore(dealId: string): QuoteStore {
   const taxOff = (now: QuoteDraft, quote: Quote) => (state.saved?.tax ? now.tax_off : draftOf(quote).tax_off);
 
   /**
+   * The terms of the form over *quote*. A word that the member did not change here is the one of *quote*. Most members
+   * may not change a term, so their old words would stop the save.
+   */
+  const termsOver = (now: QuoteDraft, quote: Quote): Terms => {
+    const [was, is] = [state.saved && termsOf(state.saved), termsOf(quote)];
+    return Object.fromEntries(TERM_KEYS.map((k) => [k, !state.saved?.terms || now.terms[k] === was?.[k] ? is[k] : now.terms[k]])) as Terms;
+  };
+  /** A form of a gateway that gave no mark holds no choice, so the stored mark stays. */
+  const markOver = (line: LineDraft, stored: boolean | undefined) => (state.saved?.optional_count === undefined ? stored ?? false : line.optional);
+
+  /**
    * The save of *sent* is in the gateway as *quote*. Words that came during the save stay. True:
    * a product line lost its stored price, because an Undo put it back after that save went out.
    */
@@ -485,11 +512,12 @@ export function createQuoteStore(dealId: string): QuoteStore {
         : {
             ...now,
             tax_off: taxOff(now, quote),
+            terms: state.saved?.terms ? now.terms : clean.terms,
             lines: now.lines.map((l) => {
               const is = stored.get(l.key);
               // The gateway refuses the id of a line that it dropped. Such a line goes in as a new one.
               if (!is) return l.id === null ? l : { ...l, id: null, today: false };
-              return { ...l, id: is.id, name: is.name, sku: is.sku, unit: is.unit, today: l.today && !asked.has(l.key) };
+              return { ...l, id: is.id, name: is.name, sku: is.sku, unit: is.unit, today: l.today && !asked.has(l.key), optional: markOver(l, is.optional) };
             }),
           };
     const renewed = now.lines.some((l) => l.kind === "item" && l.id !== null && !stored.has(l.key));
@@ -522,7 +550,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     if (current.replaced_by) throw refuse("blocked", replacedWords(current.replaced_by.version), { unsure: false });
     const gone = (state.draft?.lines ?? []).filter((l) => l.id !== null && !kept.has(l.id)).length;
     unanswered = [];
-    throw refuse("conflict", CHANGED, { conflict: { current, gone, mine }, unsure: false });
+    const [was, is, now] = [state.saved && termsOf(state.saved), termsOf(current), state.draft && termsOver(state.draft, current)];
+    const terms = TERM_KEYS.some((k) => is[k] !== was?.[k] && now?.[k] === is[k]);
+    throw refuse("conflict", CHANGED, { conflict: { current, gone, mine, terms }, unsure: false });
   };
 
   const save = async (): Promise<void> => {
@@ -700,6 +730,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     setTaxOff: (off) => {
       if (state.draft) edit({ ...state.draft, tax_off: off }, () => false);
     },
+    setTerm: (name, value) => {
+      if (state.draft) edit({ ...state.draft, terms: { ...state.draft.terms, [name]: value } }, (p) => p === `terms.${name}`);
+    },
     setLine: (key, patch) => {
       if (!state.draft) return;
       const lines = state.draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l));
@@ -750,8 +783,13 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (!conflict || !draft) return;
       const kept = new Map(conflict.current.lines.map((l) => [l.id, l]));
       // The gateway refuses the id of a line that they removed. It goes in as a new line.
-      const lines = draft.lines.map((l) => (l.id !== null && !kept.has(l.id) ? { ...l, id: null, today: false } : l));
-      set({ saved: conflict.current, draft: { ...draft, tax_off: taxOff(draft, conflict.current), lines }, conflict: null });
+      const lines = draft.lines.map((l) => {
+        const is = l.id === null ? undefined : kept.get(l.id);
+        if (l.id !== null && !is) return { ...l, id: null, today: false };
+        return is?.kind === "item" ? { ...l, optional: markOver(l, is.optional) } : l;
+      });
+      const over = { tax_off: taxOff(draft, conflict.current), terms: termsOver(draft, conflict.current) };
+      set({ saved: conflict.current, draft: { ...draft, ...over, lines }, conflict: null });
       await save();
     },
     takeTheirs: () => {
