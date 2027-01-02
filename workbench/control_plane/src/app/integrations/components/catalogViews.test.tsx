@@ -343,7 +343,7 @@ describe("the panel of a server at the address of the customer (task 7128)", () 
       expect(html, words).toContain(words);
     }
     expect(html).not.toContain("data-address");
-    expect(button(html)).toContain("disabled");
+    expect(button(html)).toMatch(/\sdisabled=""/);
     honest(html);
   });
 
