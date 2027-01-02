@@ -22,8 +22,10 @@ function here calls Redis or keeps a value.
 4. **The memo of live tokens.** :data:`_live` holds the hash of each token that
    passed the whole check in the last :data:`LIVE_FOR_S` seconds. A request with
    such a token takes no count, and a full count of its address does not stop
-   it. The memo grants nothing: ``bearer.authenticate`` still decides each
-   request. Any 401 takes the token out, and a 503 keeps it.
+   it. :func:`remember_issued` puts a token in when the edge issues it, so a
+   client keeps its place after each refresh. The memo grants nothing:
+   ``bearer.authenticate`` still decides each request. Any 401 takes the token
+   out, and a 503 keeps it.
 5. **An outage.** :meth:`Entry.failed` gives the hour back and keeps the minute.
    A client tries again some seconds after a 503, and an outage must not fill
    the hour of an honest address.
@@ -180,6 +182,20 @@ async def _enter(door: _Door, request: Request) -> _Taken:
     return _Taken(0, (*counts, Count(f"{door.action}-all", "all", ALL_WINDOWS)), at)
 
 
+def _note_live(token_hash: str) -> None:
+    """Put a token in the memo, or move it to the end of the order."""
+    _live.pop(token_hash, None)
+    while len(_live) >= LIVE_MAX:
+        del _live[next(iter(_live))]
+    _live[token_hash] = time.monotonic() + LIVE_FOR_S
+
+
+def remember_issued(token: str) -> None:
+    """Note an access token that the edge issues now (rule 4)."""
+    if agent_oauth.door_limit_enabled():
+        _note_live(agent_tokens.hash_token(token))
+
+
 def _is_live(token_hash: str) -> bool:
     until = _live.get(token_hash)
     if until is None:
@@ -207,10 +223,7 @@ class Entry:
         """The token is live (rules 3 and 4)."""
         if self.token_hash is None:
             return
-        _live.pop(self.token_hash, None)  # a new entry goes to the end of the order
-        while len(_live) >= LIVE_MAX:
-            del _live[next(iter(_live))]
-        _live[self.token_hash] = time.monotonic() + LIVE_FOR_S
+        _note_live(self.token_hash)
         if self.counts:
             _start_give_back(_mcp, self.counts, self.at)
 
@@ -246,4 +259,4 @@ async def poll_refused(request: Request) -> bool:
     return (await _enter(_poll, request)).wait > 0
 
 
-__all__ = ["DOOR_ID", "Entry", "enter_mcp", "poll_refused"]
+__all__ = ["DOOR_ID", "Entry", "enter_mcp", "poll_refused", "remember_issued"]

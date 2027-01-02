@@ -20,6 +20,8 @@ superuser, no BYPASSRLS). It pins:
 * The count with no organization (WS-55 EA-7a) is one count for two clients, in
   the reserved scope of the limiter. A refused request takes no room, each key
   has an end, and 500 requests at once hold at most four connections.
+* The count of ``/mcp`` (WS-MCP EA-7b): a live token leaves each window, and a
+  refused token stays.
 
 Redis: ``DOOR_R8_REDIS_URL`` names a real Redis 7. The class that needs it
 skips with a clear reason when the variable is unset. The Postgres classes
@@ -571,19 +573,6 @@ class TestTheCountWithNoOrganization:
             await _drop(raw, client, door)
             await raw.aclose()
 
-
-async def _public_keys(client: TenantRedis, door: str) -> list[str]:
-    with tenant_redis.organization_scope(door_limiter.PUBLIC_SCOPE):
-        return [k async for k in client.scan_iter(
-            tenant_redis.match(door_limiter.NAMESPACE, door))]
-
-
-async def _drop(raw: Any, client: TenantRedis, door: str) -> None:
-    """Delete the keys of the door of one test, and no other key."""
-    keys = await _public_keys(client, door)
-    if keys:
-        await raw.delete(*keys)
-
     async def test_a_live_token_leaves_no_count_on_mcp(self, monkeypatch) -> None:
         """WS-MCP EA-7b: a live token leaves each window of a real Redis, a
         refused one stays, and the count has an end."""
@@ -638,3 +627,16 @@ async def _drop(raw: Any, client: TenantRedis, door: str) -> None:
         finally:
             await _drop(raw, client, door)
             await raw.aclose()
+
+
+async def _public_keys(client: TenantRedis, door: str) -> list[str]:
+    with tenant_redis.organization_scope(door_limiter.PUBLIC_SCOPE):
+        return [k async for k in client.scan_iter(
+            tenant_redis.match(door_limiter.NAMESPACE, door))]
+
+
+async def _drop(raw: Any, client: TenantRedis, door: str) -> None:
+    """Delete the keys of the door of one test, and no other key."""
+    keys = await _public_keys(client, door)
+    if keys:
+        await raw.delete(*keys)

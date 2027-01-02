@@ -16,6 +16,7 @@ What it pins:
 * A live token leaves the count, and a refused token stays in it.
 * A full address does not stop a token that was live a short time ago, and the
   memo of such tokens grants nothing.
+* A token that the edge issues is in the memo at once.
 * An outage gives the hour back and keeps the minute.
 * A fault of the counter lets the request pass, in a short time.
 * No log line and no key holds a token, a code or an address.
@@ -32,12 +33,12 @@ import httpx
 import pytest
 import structlog
 from acb_auth import agent_oauth, agent_tokens, connector_pairing
-from acb_auth.agent_tokens import TokenLookup
+from acb_auth.agent_tokens import IssuedTokens, TokenLookup
 from acb_common import door_limiter, get_settings, tenant_redis
 from acb_common.settings import Settings
 from acb_common.tenant_redis import TenantRedis
 from agent_edge import app as edge_app
-from agent_edge import bearer, door_count, oauth_limit
+from agent_edge import bearer, door_count, oauth_limit, token_endpoint
 
 from tests.unit._door_clock import hold_door_clock
 from tests.unit.test_agent_oauth_limit import _FakeRedis
@@ -288,6 +289,24 @@ async def test_a_full_address_does_not_stop_a_token_that_was_live(
     del store.tokens[GOOD]
     assert (await _mcp()).status_code == 401
     assert (await _mcp()).status_code == 429
+
+
+async def test_a_token_that_the_edge_issues_keeps_its_client_in(
+    monkeypatch, redis, store,
+) -> None:
+    """A client gets a new access token each hour. A full address must not stop
+    that token at its first call."""
+    _limits(monkeypatch, minute=0)
+    issued = IssuedTokens(
+        access_token=GOOD, refresh_token="n" * 43, expires_in=3_600, connection_id="c",
+        organization_id=ORG, client_id="x", scope="projects:read")
+    token_endpoint._token_response(issued)
+    assert (await _mcp()).status_code == 200
+    assert (await _mcp(GOOD_2)).status_code == 429
+    door_count._live.clear()
+    monkeypatch.setattr(get_settings(), "agent_door_limit_enabled", False)
+    token_endpoint._token_response(issued)
+    assert door_count._live == {}, "off, the edge keeps nothing"
 
 
 async def test_an_outage_gives_the_hour_back_and_keeps_the_entry(redis, store) -> None:

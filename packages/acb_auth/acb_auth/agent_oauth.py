@@ -669,7 +669,7 @@ def oauth_limit_enabled() -> bool:
 #: WS-MCP EA-7b (spec §15). The numbers of the request counts on ``/mcp`` and on
 #: the pairing poll. Each has its own count of a source. A request with a live
 #: token does not stay in the count of ``/mcp``. A program polls 12 times a
-#: minute, so one source has room for 250 pairings at the same time.
+#: minute and for 10 minutes, so one source has room for 250 pairings an hour.
 DOOR_LIMIT_SOURCE_PER_MINUTE = 3_000
 DOOR_LIMIT_SOURCE_PER_HOUR = 30_000
 #: The requests of one IPv6 /48, the network of one site, in one minute.
