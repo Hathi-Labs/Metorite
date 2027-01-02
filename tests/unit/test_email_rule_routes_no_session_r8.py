@@ -372,6 +372,9 @@ async def test_r8_the_label_learner_has_its_note_before_the_push(w, acts) -> Non
         "WHERE account_id = CAST(:a AS uuid)", a=w.aid))
     await _run(w, "undo")
     assert [tuple(r) for r in seen] == [("newsletter", True)]
+    left = h.rows(w.p, "SELECT count(*) FROM email_own_label_changes "
+                  "WHERE account_id = CAST(:a AS uuid)", a=w.aid)
+    assert left[0][0] == 1, "one act leaves one note"
     assert _mail(w)[2] == ["Tips"]
 
 

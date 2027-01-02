@@ -943,7 +943,9 @@ async def _undo(provider: Any, exec_id: str, row: Any) -> dict[str, Any]:
     async def _undone() -> None:
         async with _tenant_session() as db:
             if gone and mid:
-                await mirror_removal(db, mid, gone)
+                # One note is enough. A second one can outlive the sync that
+                # ended the first, and then it hides an act of the member.
+                await mirror_removal(db, mid, gone, told=False)
             await db.execute(text(
                 "UPDATE email_executed_rules SET status='UNDONE' "
                 "WHERE id=:eid AND status='APPLIED'"

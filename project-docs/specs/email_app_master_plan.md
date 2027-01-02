@@ -3983,7 +3983,7 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
 - **Undo reads the run two times.** The second read comes after the sign-in. So an undo that came first answers 400 here, and the move gets the id that the mail has now.
 - **Undo stores each step on its own.** The folder and the new id go in right after the move. The label and the status come last, in one session. Each one tries once more when the pool gave no connection.
 - **The member wins in our copy.** Undo writes the folder only while the row holds the folder that it read.
-- **The note of the label learner goes in before the push** (task 6680). A sync can read the mail right after the push, and the row is free then.
+- **The note of the label learner goes in before the push** (task 6680). A sync can read the mail right after the push, and the row is free then. When another writer holds the row at that moment, a run with only a label gets no note, as in `converge`.
 - **Before, the row of the mail stayed locked** during the label call, and a fault there lost the new id of an Outlook mail.
 - **One limit stays.** Two undos that both pass the second read each call the provider. Both end as UNDONE. On Outlook the later move can answer 404, and a second press then says that the run is undone.
 - **A second limit, on Outlook.** A member moves the mail right after Undo moved it. The push of the member uses the old id and fails. The app then shows the folder of the member, and the mail is in the inbox until the next sync.
