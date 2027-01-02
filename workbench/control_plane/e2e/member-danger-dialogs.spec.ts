@@ -8,10 +8,12 @@ import { stubApi } from "./visual/harness";
  * walked into the page behind them.
  *
  * Mutation: put the `fixed inset-0` overlay back in `MemberDangerZone.tsx`,
- * and both tests go red. `modal.spec.ts` is in quarantine, so these tests run
+ * and both tests go red. Take `WholeTitle` off a title, and the test
+ * of that dialog goes red. `modal.spec.ts` is in quarantine, so these tests run
  * the keys here.
  */
 const EMAIL = "dana@example.com";
+const NAME = "Priyadarshini Venkataraman Subramaniam";
 const ME = {
   authenticated: true, email: "admin@example.com", name: "Admin", is_active: true, is_admin: true,
   features: [], permissions: ["*"], capabilities: ["admin:members:read", "admin:members:manage"],
@@ -31,7 +33,7 @@ for (const [status, act, first] of [
     await stubApi(page, {
       "auth/me": ME,
       "admin/members/": {
-        email: EMAIL, display_name: "Dana Iyer", status, roles: ["member"], overrides: [], granted: [],
+        email: EMAIL, display_name: NAME, status, roles: ["member"], overrides: [], granted: [],
         denied: [], features: [], agents: [], integrations: [], capabilities: [],
       },
       "example.com/seal-preview": { total: 14, handed_over: 3, sealed: 11, tasks: 14, projects: 2 },
@@ -47,6 +49,10 @@ for (const [status, act, first] of [
     // The focus starts on a control that changes nothing.
     await expect(dialog.getByLabel(first, { exact: true }).or(
       dialog.getByText(first, { exact: true })).and(page.locator(":focus"))).toHaveCount(1);
+    // The whole title shows: the name, and what the act does.
+    const title = dialog.getByRole("heading");
+    await expect(title).toContainText(NAME);
+    expect(await title.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     // The act is on the screen at 390, although the words are longer than it.
     await expect(dialog.getByRole("button", { name: act, exact: true })).toBeInViewport({ ratio: 1 });
     for (let i = 0; i < 8; i++) {
@@ -57,6 +63,11 @@ for (const [status, act, first] of [
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(opener).toBeFocused();
+    // A click outside closes it too, and sends nothing.
+    await opener.click();
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(3, 3);
+    await expect(dialog).toHaveCount(0);
     expect(writes).toEqual([]);
   });
 }

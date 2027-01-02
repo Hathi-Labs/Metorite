@@ -19,7 +19,7 @@
  * `tests/unit/test_admin_member_purge.py`.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -349,6 +349,14 @@ function CopyLine({ parts }: { parts: CopyPart[] }) {
 }
 
 /**
+ * The title of a danger dialog, on as many lines as it needs. `Modal` cuts a
+ * title to one line, and a cut one lost the name and the word "permanently".
+ */
+function WholeTitle({ children }: { children: ReactNode }) {
+  return <span className="block whitespace-normal [overflow-wrap:anywhere]">{children}</span>;
+}
+
+/**
  * Confirm an off-boarding, by name.
  *
  * Remove is not the loud version of Suspend: it drops every role assignment
@@ -413,7 +421,7 @@ function RemoveDialog({
     <Modal
       open
       onClose={onClose}
-      title={copy.title}
+      title={<WholeTitle>{copy.title}</WholeTitle>}
       icon="UserMinus"
       size="md"
       closeLabel="Cancel"
@@ -515,7 +523,7 @@ function PurgeDialog({
     <Modal
       open
       onClose={onClose}
-      title={`Delete ${member.display_name || member.email} permanently?`}
+      title={<WholeTitle>Delete {member.display_name || member.email} permanently?</WholeTitle>}
       icon="Trash2"
       size="md"
       closeLabel="Cancel"
