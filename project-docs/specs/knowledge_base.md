@@ -1421,7 +1421,7 @@ accepted proposal embeds only when `KNOWLEDGE_EMBED` names the org.
 - **A member who leaves loses each access by address** *(task 7546, 2027-01-02)*.
   A removal and a purge end the grants of that person on a space, the place as a
   reviewer, and the ownership of a team space. Then an invitation of the same
-  address gives no old access back. A suspension keeps them. An owner or an admin
+  address gives none of these back. A grant to a team or to the whole company stays. A suspension keeps them. An owner or an admin
   of the organization manages a space that has no owner. The `me` space stays.
   The audit trail names each space (`org.member_access_ended`). Two limits hold. The
   author of a draft still reads it after a return. An address with no member row keeps

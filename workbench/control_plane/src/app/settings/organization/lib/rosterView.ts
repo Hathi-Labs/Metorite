@@ -122,7 +122,9 @@ export function removeCopy(member: Member): RemoveCopy {
       title: `Revoke the invite for ${name}?`,
       // ⚠️ No word about a seat. An invited person holds no Core seat yet,
       // so "their seat goes back to the pool" would be false (review round 1).
-      effect: "cannot accept the invitation after this, and cannot sign in.",
+      effect:
+        "cannot accept the invitation after this, and cannot sign in. Access to a " +
+        "Knowledge space that names them ends too.",
       after: [
         { text: "To bring them in later, invite them again. After this step, " },
         { text: "Delete permanently", em: true },
@@ -136,9 +138,9 @@ export function removeCopy(member: Member): RemoveCopy {
     title: `Remove ${name}?`,
     effect:
       "loses access immediately and every role assignment they hold is " +
-      "dropped. A phone linked to WhatsApp is unlinked. Their access to each " +
-      "Knowledge space ends, also as its owner or reviewer, and an invitation " +
-      "does not bring it back. Their record is kept, " +
+      "dropped. A phone linked to WhatsApp is unlinked. Access to a " +
+      "Knowledge space that names them ends, also as its owner or reviewer, and " +
+      "an invitation does not bring it back. Their record is kept, " +
       "because the rest of the system refers to people by address.",
     after: [
       {
@@ -158,8 +160,8 @@ export function removeCopy(member: Member): RemoveCopy {
 /** One line for each act of the Danger zone: what happens, and if it can be undone. */
 export const DANGER_LINES = {
   suspend: "Pauses their access. Their roles stay. You can undo this with Activate in the member list, but not their place in team chats.",
-  remove: "Ends their access and drops every role they hold. To bring them back, you must invite them, and give the roles and the access to Knowledge spaces again.",
-  revoke: "Ends the invitation. To bring them in later, you must invite them again.",
+  remove: "Ends their access and drops every role they hold. To bring them back, you must invite them, and give the roles and their own access to Knowledge spaces again.",
+  revoke: "Ends the invitation, and the access to Knowledge spaces that names them. To bring them in later, you must invite them again.",
   purge: "Deletes their record, their connected accounts and their private chats. You cannot undo this.",
 } as const;
 

@@ -239,10 +239,10 @@ async def test_a_purge_ends_and_counts_the_access(held: Any) -> None:
 
 
 async def test_a_grant_that_another_request_adds_now_ends_too(held: Any) -> None:
-    """A manager saves a grant for the leaver, and the save is not committed yet."""
-    with held.p.admin_engine.connect() as c:
-        sid = c.execute(text("SELECT space_id FROM kb_pages WHERE id = :p"),
-                        {"p": held.pages[held.a][1]}).scalar_one()
+    """A manager saves a grant for the leaver, and the save is not committed yet. The
+    space is not of the leaver, so only the lock of the spaces waits for the save."""
+    with held.p.admin_engine.begin() as c:
+        sid = _space(c, held.a, "team", STAYS)
     save = held.p.admin_engine.connect()
     try:
         save.execute(text("SELECT 1 FROM kb_spaces WHERE id = :s FOR UPDATE"), {"s": sid})
@@ -274,26 +274,23 @@ async def test_a_new_page_does_not_hold_the_removal(held: Any) -> None:
     assert _holds(held, held.a, LEAVER) == GONE
 
 
-async def test_the_audit_trail_names_each_space(
-    held: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No screen gives the access back, so an admin reads here what the person had."""
-    from gateway.routes.admin import leaver_access
-
-    seen: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(leaver_access, "record_admin_change",
-                        lambda *a, **kw: seen.append((*a, kw)))
+async def test_the_audit_trail_names_each_space(held: Any) -> None:
+    """No screen gives the access back, so an admin reads here what the person had. The
+    row lands with the removal, in the organization of the removal."""
     r = await _call(held, "DELETE", f"/admin/members/{LEAVER}")
     assert r.status_code == 200, r.text
-    ((actor, action, target, kw),) = seen
-    assert (actor, action, target) == (ADMIN, "org.member_access_ended", f"user:{LEAVER}")
-    assert kw.pop("organization_id") == held.a
     with held.p.admin_engine.connect() as c:
+        found = c.execute(text(
+            "SELECT CAST(organization_id AS text) AS org, actor, payload FROM audit_event "
+            "WHERE action = 'org.member_access_ended' AND target = :t ORDER BY at DESC LIMIT 1"),
+            {"t": f"user:{LEAVER}"}).one()
         mine = {str(x) for x in c.execute(
             text("SELECT id FROM kb_spaces WHERE organization_id = :o"), {"o": held.a}).scalars()}
-    assert set(kw["knowledge_spaces_owned"]) <= mine
-    assert {g.split(":")[0] for g in kw["knowledge_grants"]} <= mine
-    assert all(kw[k] for k in ("knowledge_spaces_owned", "knowledge_grants", "knowledge_reviews"))
+    assert (found.org, found.actor) == (held.a, f"user:{ADMIN}")
+    had = found.payload
+    assert had["knowledge_spaces_owned"] and set(had["knowledge_spaces_owned"]) <= mine
+    assert had["knowledge_grants"] and {g.split(":")[0] for g in had["knowledge_grants"]} <= mine
+    assert had["knowledge_reviews"] and had["artifact_shares"]
 
 
 async def test_a_save_of_the_grants_and_a_removal_end_with_no_deadlock(held: Any) -> None:

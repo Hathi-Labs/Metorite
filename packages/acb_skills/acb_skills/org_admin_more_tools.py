@@ -1674,8 +1674,8 @@ _REMOVE_SENDS_WORDS = ("Queued sends: each mail send that waits in the member's 
 #: The same body unlinks the phone (``members.unlink_whatsapp``, task 7415).
 _REMOVE_PHONE_WORDS = "WhatsApp: a linked phone is unlinked. The member links it again after a return."
 #: The same body ends the access by address (``leaver_access``, task 7546).
-_REMOVE_SPACES_WORDS = ("Knowledge: the access to each space ends, also as its owner, and to "
-                        "each shared artifact. A return does not bring it back.")
+_REMOVE_SPACES_WORDS = ("Knowledge: the access to a space that names the member ends, also as its "
+                        "owner or a reviewer. A return does not bring it back.")
 _PURGE_UNTYPED = ("A purge deletes {email} for good, so the chat needs that exact address in "
                   "your own words of this message. Type the address, and ask again. If the "
                   "address holds an accent mark the chat cannot check, purge it on the Members "
