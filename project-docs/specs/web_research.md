@@ -1,12 +1,12 @@
 # Web research — Mira reads the web at large, on open-source parts (WS-WEB)
 
 > **Product:** Metorite · **Feature:** web search, page and file reading, crawling, browsing and research jobs for the one assistant · **Updated:** 2026-11-06 · **Owner:** vjvarada
-> **Status:** 🔨 **IN BUILD.** WEB-1 (the fetch guard) is built, 2026-11-01. WEB-2 (the local HTML reader) is built dark behind `WEB_RESEARCH_ORGS`, 2026-11-02, with Trafilatura in a child process. WEB-2b (the confinement of that child) is built, 2026-11-02, and it must merge before that flag flips. WEB-10, the goal record, is built on 2026-11-01 (§6.1): the table `goal_records` and its store, with no caller yet. WEB-3 (the file readers) is built dark behind `WEB_RESEARCH_ORGS`, 2026-11-04. MarkItDown reads PDF, DOCX, PPTX, XLSX, CSV and EPUB in the same child. pdfplumber reads a PDF that it cannot. A long file spills through CTX-1. The type refusal of §3.1 rule 5 is built with it. WEB-1c (task 1739, 2026-11-05) closes three small gaps of WEB-1. The guard scan sees `sys.modules`, a process spawn and `get(**kw)`. The `Type:` line names Markdown when Jina's text wins. The direct read marks a cut at 512 KiB. WEB-4 (the search provider list) is built dark, 2026-11-05. WEB-6 (the web worker container) is built, 2026-11-05, in the profile `webworker`. WEB-7 (the render caller, task 1265) is built dark, 2026-11-06, and Docling split to WEB-7b (task 1837). The worker is not on the box yet, and WEB-5 waits on WEB-Q1. `web_search` and `fetch_page` existed before WEB-0 (§2).
+> **Status:** 🔨 **IN BUILD.** WEB-1 (the fetch guard) is built, 2026-11-01. WEB-2 (the local HTML reader) is built dark behind `WEB_RESEARCH_ORGS`, 2026-11-02, with Trafilatura in a child process. WEB-2b (the confinement of that child) is built, 2026-11-02, and it must merge before that flag flips. WEB-10, the goal record, is built on 2026-11-01 (§6.1): the table `goal_records` and its store, with no caller yet. WEB-3 (the file readers) is built dark behind `WEB_RESEARCH_ORGS`, 2026-11-04. MarkItDown reads PDF, DOCX, PPTX, XLSX, CSV and EPUB in the same child. pdfplumber reads a PDF that it cannot. A long file spills through CTX-1. The type refusal of §3.1 rule 5 is built with it. WEB-1c (task 1739, 2026-11-05) closes three small gaps of WEB-1. The guard scan sees `sys.modules`, a process spawn and `get(**kw)`. The `Type:` line names Markdown when Jina's text wins. The direct read marks a cut at 512 KiB. WEB-4 (the search provider list) is built dark, 2026-11-05. WEB-6 (the web worker container) is built, 2026-11-05, in the profile `webworker`. WEB-7 (the render caller, task 1265) is built dark, 2026-11-06, and Docling split to WEB-7b (task 1837). The worker is not on the box yet. WEB-5 (the SearXNG container, task 1263) is built as files, 2026-12-02, in the profile `searxng` (§5.2). Its start on the box waits for a granted session. `web_search` and `fetch_page` existed before WEB-0 (§2).
 > **Verified against code on 2026-11-05 at `44ca36243`.** Each path in §12 was read on that commit.
 > **Board:** WS-WEB in `work_plan.md` §2.1. **Decision:** D148. D85, D117, D124, D129, D130 and D139 bind it.
 > **Metorite:** project "Agent Tooling", epic 1235, this spec task 1237. The slices WEB-1 to WEB-12 are tasks 1259 to 1270, in order.
 > **Research first:** §10 here, the open-source survey of 2026-11-01, with the licences.
-> **Gate summary:** every slice is AGENT-SAFE, except WEB-5, which waits on WEB-Q1, and the live eval of WEB-12 above USD 0.50.
+> **Gate summary:** every slice is AGENT-SAFE, except two acts. The production start of WEB-5 is for a granted session (§5.2). The live eval of WEB-12 above USD 0.50 is the other.
 
 ---
 
@@ -260,6 +260,32 @@ The official SearXNG image, unmodified, in its own container (WEB-Q1). It listen
 
 **Privacy.** A search query leaves for the engines that SearXNG asks. The settings send no member identity with it.
 
+**As built (WEB-5, task 1263, 2026-12-02).** These are files only. Nothing runs on the box yet.
+
+- `infra/docker-compose.yml` holds the service `searxng` in its own profile `searxng`. The deploy starts only `--profile core`, so a deploy does not start it.
+- The image is `searxng/searxng`, pinned to the tag `2026.12.1-21ec6283b` and its digest. Docker Hub gave both on 2026-12-02.
+- It publishes `127.0.0.1:8888:8080` only, on its own network `searxng_net`. It drops all caps and adds back `CHOWN`, `SETGID` and `SETUID`.
+- `apps/services/searxng/settings.yml` is bound read-only. It turns on the JSON format and turns off the limiter, the image proxy and the metrics. It keeps the six engines of WEB-Q4 with `keep_only`.
+- The secret key is not in a file. SearXNG reads `SEARXNG_SECRET` from the env, and compose passes `${SEARXNG_SECRET:-}`.
+- Fence: `tests/unit/test_searxng_deploy.py`.
+
+**Owed under `deploy/`.** Plan-guard refused the `deploy/` writes of this slice on 2026-12-02. A session that holds a `deploy-write` grant adds these lines:
+
+1. `deploy/hostinger/root_lib_files.txt`: `apps/services/searxng apps/services/searxng`.
+2. `deploy/hostinger/root_env_names.txt`: `SEARXNG_SECRET`, under a new comment `# Compose, the searxng profile.`
+3. `deploy/secrets/manifest.json`, entry `app-env`: `SEARXNG_SECRET` in `allowed_keys`, with the validator `non_empty`. Add it to the pin in `tests/unit/test_secrets_drop.py` too.
+4. `deploy/AGENTS.md` (Key Files) and `deploy/hostinger/README.md`: one line each for the profile `searxng`.
+
+**Post-merge steps (a granted session, with evidence).**
+
+1. Make a random value for `SEARXNG_SECRET`. Push it through `scripts/secrets.sh` and the drop folder (`docs/secrets_drop.md`). Never paste the value.
+2. Let a release slot deploy the merge, so the root copy holds `apps/services/searxng`.
+3. On the box, start it: `docker compose --env-file /etc/acb/root.env -p acb -f /usr/local/lib/acb/infra/docker-compose.yml --profile searxng up -d searxng`.
+4. On the box, `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8888/healthz` prints `200`.
+5. The same curl to the public address of the box fails.
+6. On the box, `curl 'http://127.0.0.1:8888/search?q=test&format=json'` returns results.
+7. Set `SEARXNG_URL=http://127.0.0.1:8888` in the box env. Then the log of a real chat turn holds `web_search.answer provider=searxng`.
+
 ---
 
 ## 6. The goal record
@@ -371,7 +397,7 @@ Research of 2026-11-01. The licence and the last commit of each repo were read f
 | **WEB-2** | Trafilatura as the HTML reader. Jina becomes opt-in by `WEB_READER_REMOTE` | A test page gives its title and main text as Markdown with no menu text. With the flag off, the output is as before | STD | AGENT-SAFE |
 | **WEB-3** | MarkItDown for PDF, DOCX, PPTX, XLSX, CSV and EPUB, with pdfplumber as the fallback, and the CTX-1 spill for a long file | Each type reads from a fixture. A file over the cap spills with a locator | STD | AGENT-SAFE |
 | **WEB-4** | The search provider list (§3.3): SearXNG, ddgs, SerpAPI and the scholarly sources, offered only when ready | A provider with a failed health check is skipped. Each result names its provider and date. Results merge by URL | STD | AGENT-SAFE |
-| **WEB-5** | The SearXNG container on the box (§5.2), private port only | `/healthz` answers from the orchestrator and from nowhere outside. `web_search` returns SearXNG results in a real turn. The log line names the provider | HIGH | **Waits on WEB-Q1 and WEB-Q4.** Deploy grant open until 2026-11-30 |
+| **WEB-5** | The SearXNG container on the box (§5.2), private port only | `/healthz` answers from the orchestrator and from nowhere outside. `web_search` returns SearXNG results in a real turn. The log line names the provider | HIGH | **Files built, 2026-12-02** (§5.2). Ishaan answered WEB-Q1 and WEB-Q4. The `deploy/` lines and the production start wait for a granted session |
 | **WEB-6** | The web worker container (§5.1) | The worker refuses a private address. It runs as non-root with its caps. One render returns Markdown. A second organization's job sees no file of the first | HIGH | AGENT-SAFE |
 | **WEB-7** | `fetch_page(render: true)` and the automatic render when the static text is empty or short. Built dark, 2026-11-06 (task 1265) | A page that draws its text with JavaScript reads in full | STD | AGENT-SAFE |
 | **WEB-7b** | Hard PDFs through Docling in the worker (task 1837). Split from WEB-7 | A scanned PDF fixture gives its text | STD | AGENT-SAFE |
@@ -421,6 +447,7 @@ uv run python scripts/affected_tests.py --run
 uv run pytest tests/unit/test_web_fetch_guard.py tests/unit/test_web_readers.py tests/unit/test_web_search_providers.py -q
 uv run pytest tests/unit/test_web_worker.py tests/unit/test_no_agpl_dependency.py tests/unit/test_compose_ports_local.py -q   # WEB-6
 uv run pytest tests/unit/test_web_render.py tests/unit/test_tool_schema_diet.py -q   # WEB-7
+uv run pytest tests/unit/test_searxng_deploy.py tests/unit/test_root_units_root_owned.py -q   # WEB-5
 docker build -f apps/services/web_worker/Dockerfile -t web-worker-check . && docker run --rm --entrypoint id web-worker-check -u   # WEB-6: must not print 0
 uv run pytest tests/unit/test_goal_record_r8.py -q -rs                 # WEB-10. R8: it skips with no database
 uv run ruff check packages/acb_skills packages/acb_common apps/services/orchestrator --select F821,F601,F602,F502,F7,B006   # the blocking set of pr-check. The full set holds old findings
@@ -439,6 +466,7 @@ bash scripts/ci_local.sh
 | No AGPL package in our Python or Node lock files | New with WEB-2: `tests/unit/test_no_agpl_dependency.py` |
 | The worker refuses a private target (top URL, redirect, subresource), runs as non-root, and keeps one org's job files from another | New with WEB-6: `tests/unit/test_web_worker.py` |
 | A refused URL never reaches the worker, the org comes from the run binding, the token leaks nowhere, and the flag off is the WEB-1 output | New with WEB-7: `tests/unit/test_web_render.py` |
+| SearXNG has its own profile, a loopback port, a pinned image, JSON on, the limiter off, six engines and no Google, and no secret value in a file | New with WEB-5: `tests/unit/test_searxng_deploy.py` |
 | A browse write asks on the card | New with WEB-9: `tests/unit/test_browse_session.py` |
 | A parent never imports a parser, and the file child reads the six types, falls back to pdfplumber and spills a long file | New with WEB-3: `tests/unit/test_web_files.py` |
 | The file child is confined and meets the same refusals as the page child | New with WEB-3: `TestTheFileChild` and `test_file_mode_refuses_each_attack_too` in `tests/unit/test_web_reader_confine.py` (Linux) |
@@ -454,7 +482,7 @@ bash scripts/ci_local.sh
 
 | Id | Question | Recommendation |
 |---|---|---|
-| **WEB-Q1** | Do we run SearXNG (AGPL-3.0) as its own unmodified container? | **Yes.** It is the usual way to run it, and none of its code enters ours. Confirm the reading with your legal review |
+| **WEB-Q1** | Do we run SearXNG (AGPL-3.0) as its own unmodified container? | **Yes.** It is the usual way to run it, and none of its code enters ours. Confirm the reading with your legal review. **Answered yes, 2026-12-02** (Ishaan, D243.6) |
 | **WEB-Q2** | May a browse session use a member's own login? | **Not in v1.** It needs a vault, a consent card for each site, and an audit. A later spec |
 | **WEB-Q3** | Does Jina's hosted reader become opt-in? | **Yes.** The local readers cover it, and a member's reading list stays with us |
-| **WEB-Q4** | Which engines does SearXNG ask? | **DuckDuckGo, Brave, Bing, Wikipedia, arXiv and Mojeek first.** Add Google only after a check of its terms and of the block rate |
+| **WEB-Q4** | Which engines does SearXNG ask? | **DuckDuckGo, Brave, Bing, Wikipedia, arXiv and Mojeek first.** Add Google only after a check of its terms and of the block rate. **Answered yes, 2026-12-02** (Ishaan, D243.6): the six engines, and Google is off |
