@@ -69,7 +69,7 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
   });
-  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final", "write-add", "write-remove", "write-rows", "write-close"] as const)("never cuts a %s line, which can open data", (kind) => {
+  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final", "write-add", "write-remove", "write-other"] as const)("never cuts a %s line, which can open data", (kind) => {
     const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
     const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
     const changes = [...plain(12), opens, ...plain(3)];
@@ -151,18 +151,18 @@ describe("what a publish opens (SHARE-2c-2)", () => {
   const open = (level: string | undefined) => { const m = pay(level); return { ...m, objects: m.objects.map(({ access, ...o }) => (void access, o)) }; };
   const hidden = () => { const m = pay("personal", ["iban"]); return { ...m, objects: m.objects.map((o) => ({ ...o, access: o.access.map((g) => ({ ...g, hide: ["iban"] })) })) }; };
   it("names a record type that turns open, and a hide that goes", () => {
-    expect(lines(pay("personal"), open("personal"))).toEqual([EACH, "lets every member who reaches the app write to «Pay»", SEES]);
+    expect(lines(pay("personal"), open("personal"))).toEqual([EACH, "lets the role «App editor» write to «Pay»", SEES]);
     expect(diffLines(diffManifests(null, open("personal")), 1, true)[0]).toBe(EACH);
     expect(lines(hidden(), pay("personal", ["iban"]))).toEqual([LETS, SEES]);
     expect(lines(pay("personal"), hidden())).toEqual([SEES]);
     // Round 2 of SHARE-2c-2c: the record type closes, so the dialog also says who loses the records.
     // Task 6886: the AI chat of an open record type gave no sensitive value, and the chat of the role now does.
     const CHATS = "lets the role «hr» read the sensitive field «Bank account» in «Pay» in the AI chat too";
-    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([CHATS, `closes «Pay»: ${NO_ROLE_LOSES}`, "stops each role from writing to «Pay»", SEES]);
+    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([CHATS, `closes «Pay»: ${NO_ROLE_LOSES}`, "stops the role «App editor» from writing to «Pay»", SEES]);
   });
   it("names no reveal of a normal field, and a change of access with no level gets one line", () => {
     expect(lines(pay(undefined), pay(undefined, ["iban"]))).toEqual([SEES]);
-    expect(lines(pay(undefined), open(undefined))).toEqual(["lets every member who reaches the app write to «Pay»", SEES]);
+    expect(lines(pay(undefined), open(undefined))).toEqual(["lets the role «App editor» write to «Pay»", SEES]);
   });
   it("gives a roll-up the level of the relation, the field and the condition that it reads", () => {
     const slip = (key: string) => ({ name: "slip", fields: ["run", "net", "kind"].map((k) => ({ key: k, ...(k === key ? { sensitivity: "personal" } : {}) })) });
@@ -334,17 +334,38 @@ describe("who writes the records, and the other settings of a record type", () =
     expect(lines({ ...doc, objects: doc.objects.slice(1) }, doc)).toEqual([...TWO, "adds the record type «Pay»"]);
     expect(diffLines(diffManifests(null, doc), 2, true).slice(0, 2)).toEqual(TWO);
   });
-  // Review of task 6867, finding 1. Mutations: no `diffWriteGrants`, `seers` keeps the write right, or no `write-rows`.
+  // Review of task 6867, finding 1. Mutations: no `diffWriteGrants`, `seers` keeps the write right, or no `write-other`.
   it("says who gets and who loses the write right in the access of a record type", () => {
     const may = (...grants: [string, unknown, boolean][]) => pay({ access: grants.map(([role, read, write]) => ({ role, read, ...(write ? { write: "all" } : {}) })) });
     const mine = { where: "by = $me" };
     expect(lines(may(["clerk", "all", false]), may(["clerk", "all", true]))).toEqual(["lets the role «clerk» write to «Pay»"]);
     expect(lines(may(["clerk", "all", true]), may(["clerk", "all", false]))).toEqual(["stops the role «clerk» from writing to «Pay»"]);
-    expect(lines(may(["clerk", mine, true]), may(["clerk", "all", true]))).toEqual(["changes which records of «Pay» the role «clerk» can write to", "changes who can see «Pay»"]);
-    expect(lines(may(["clerk", "all", true]), pay({}))).toContain("lets every member who reaches the app write to «Pay»");
-    expect(lines(pay({}), may(["clerk", "all", true]))).toContain("lets only the role «clerk» write to «Pay»");
-    expect(lines(pay({}), may(["clerk", "all", true], ["boss", "all", true]))).toContain("lets only the roles «clerk», «boss» write to «Pay»");
+    expect(lines(may(["clerk", mine, true]), may(["clerk", "all", true]))).toEqual(["changes what the role «clerk» can write in «Pay»", "changes who can see «Pay»"]);
+    const hides = (hide: string[]) => pay({ access: [{ role: "clerk", read: "all", write: "all", hide }] });
+    expect(lines(hides(["sum"]), hides([]))[0]).toBe("changes what the role «clerk» can write in «Pay»");
+    // Only the role App editor writes a record type with no `access`. Mutation: `writersOf` gives no EDITOR.
+    expect(lines(may(["clerk", "all", true]), pay({}))).toEqual(["lets the role «App editor» write to «Pay»", "stops the role «clerk» from writing to «Pay»", "changes who can see «Pay»"]);
+    expect(lines(pay({}), may(["clerk", "all", true])).slice(0, 2)).toEqual(["lets the role «clerk» write to «Pay»", "stops the role «App editor» from writing to «Pay»"]);
+    const post = (write?: string) => pay({ writer: "pay.post", access: [{ role: "clerk", read: "all", write }] });
+    expect(lines(post(), post("all"))).toEqual(["lets the role «clerk» write to «Pay» through the module «pay.post»"]);
     expect(lines(may(["clerk", "all", true]), may(["clerk", "all", true]))).toEqual([]);
+  });
+  it("says nothing about access for another order or another form of the same grants", () => {
+    const a = { role: "clerk", read: { where: "by = $me" }, write: "all", hide: ["x", "y"] };
+    const b = { role: "boss", read: "all" };
+    const c = { role: "clerk", read: { where: "by=$me" }, write: "all", hide: ["y", "x"] };
+    expect(lines(pay({ access: [a, b] }), pay({ access: [{ ...b, write: null, hide: [] }, c] }, OTHER))).toEqual([RENAME]);
+  });
+  it("says something for a broken grant that gains the write right", () => {
+    for (const role of [5, "", undefined]) {
+      expect(lines(pay({ access: [{ role, read: "all" }] }), pay({ access: [{ role, read: "all", write: "all" }] }, OTHER))).toContain("changes who can see «Pay»");
+    }
+    const two = (first: boolean) => pay({ access: [first, !first].map((w) => ({ role: "c", read: "all", ...(w ? { write: "all" } : {}) })) });
+    expect(lines(two(true), two(false))).toEqual(["changes who can see «Pay»"]);
+    expect(lines(pay({}), pay({ access: 7 }, OTHER))).toContain("changes who can see «Pay»");
+  });
+  it("says a new key that goes to false", () => {
+    expect(lines(pay({}), pay({ later: false }, OTHER))).toEqual([RENAME, "changes other settings of «Pay»"]);
   });
   it("says something for a broken value, and never an empty name", () => {
     for (const broken of [{ writer: "" }, { writer: {} }, { append_only: "yes" }, { notes_of: 7 }]) {

@@ -20,11 +20,13 @@ export interface ChangeBarProps {
   note: string | null;
   /** Why Undo would drop something that is live, or null. */
   liveBlock?: string | null;
+  /** The bar stands above the editor, so its full list scrolls. The History sheet scrolls on its own. */
+  scrolls?: boolean;
   onUndo: () => void;
   onReload: () => void;
 }
 
-export default function ChangeBar({ landed, dirty, saving, fault, undoing, note, liveBlock = null, onUndo, onReload }: ChangeBarProps) {
+export default function ChangeBar({ landed, dirty, saving, fault, undoing, note, liveBlock = null, scrolls = false, onUndo, onReload }: ChangeBarProps) {
   const [all, setAll] = useState(false);
   // A new change starts with the short list again.
   const [seen, setSeen] = useState(landed);
@@ -38,8 +40,7 @@ export default function ChangeBar({ landed, dirty, saving, fault, undoing, note,
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1">
           <p className="font-medium text-foreground">{barHeading(landed.who)}</p>
-          {/* The whole list scrolls here, so a long one never pushes the editor off the screen. */}
-          <ul className={`list-disc space-y-0.5 pl-4 text-muted-foreground ${all ? "max-h-40 overflow-y-auto" : ""}`}>
+          <ul className={`list-disc space-y-0.5 pl-4 text-muted-foreground ${all && scrolls ? "max-h-[9.5rem] overflow-y-auto" : ""}`}>
             {lines.map((l, i) => <li key={i} className="break-words">{l}</li>)}
           </ul>
           {hidden > 0 ? (

@@ -10,6 +10,7 @@
  * A name comes from the manifest, and nobody can trust it. So a name loses its invisible and control
  * characters, loses « and », and stops at 36 characters (the rule of the chat card names).
  */
+import { EDITOR, roleName } from "./appAccessModel";
 import { stableJson } from "./dataDoor";
 import { chatOpenedOf, closedOf, EVERY, type Levels, MORE, moreRolesOf, openedOf, packageLevels, rankOf, readersOf } from "./packageLevels";
 
@@ -27,7 +28,7 @@ export type ChangeKind =
   | "export-add" | "export-remove" | "copy-add" | "copy-remove"
   | "send-add" | "send-remove"
   | "object-writer" | "object-final" | "object-not-final" | "object-notes" | "object-other"
-  | "write-add" | "write-remove" | "write-rows" | "write-close"
+  | "write-add" | "write-remove" | "write-other"
   | "part";
 
 export interface Change {
@@ -251,30 +252,50 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
 const moduleOf = (o?: Record<string, unknown>): string => cutName(str(o?.writer), 99);
 const isFinal = (o?: Record<string, unknown>): boolean => o?.append_only === true;
 
-/** What each role can write, as the text of its `read`, because a role writes only what it reads. Null: each member writes. */
+/** The names of a list, in one order. Another value stays as it is. */
+const names = (v: unknown): unknown => (Array.isArray(v) ? [...v].map(String).sort() : (v ?? []));
+
+/** The grants of `access` in one form, as `same_access` of `studio_access.py` compares them. Null for a broken list, which a publish refuses. */
+function grantsOf(access: unknown): Record<string, unknown>[] | null {
+  const grants = list(access);
+  const roles = new Set(grants.map((g) => str(g.role)));
+  if (!Array.isArray(access) || grants.length !== access.length || roles.size !== grants.length || roles.has("")) return null;
+  if (grants.some((g) => g.write !== undefined && g.write !== null && g.write !== "all")) return null;
+  const rows = (read: unknown) => (isObject(read) && typeof read.where === "string" ? { ...read, where: read.where.replace(/\s+/g, "") } : read);
+  return grants.map((g) => ({ ...g, read: rows(g.read), hide: names(g.hide), reveal: names(g.reveal) }))
+    .sort((x, y) => (str(x.role) < str(y.role) ? -1 : 1));
+}
+
+/**
+ * What each role can write, as text: a role writes only the records that it reads, and no field that it does not see.
+ * Only {@link EDITOR} writes a record type with no `access` (`scope_for` of `studio_access.py`). Null for a broken `access`.
+ */
 function writersOf(o: Record<string, unknown>): Map<string, string> | null {
-  if (!Array.isArray(o.access)) return null;
-  return new Map(list(o.access).filter((g) => g.write === "all" && str(g.role)).map((g) => [str(g.role), stableJson(g.read ?? null)]));
+  if (o.access === undefined || o.access === null) return new Map([[EDITOR, ""]]);
+  const grants = grantsOf(o.access);
+  return grants && new Map(grants.filter((g) => g.write === "all").map((g) => [str(g.role), stableJson([g.read ?? null, g.hide])]));
 }
 
 /** The lines of the write right in `access` (C8a) of a record type that both versions hold. */
 function diffWriteGrants(name: string, b: Record<string, unknown>, a: Record<string, unknown>): Change[] {
   const was = writersOf(b);
   const now = writersOf(a);
-  if (!now) return was ? [{ kind: "write-add", name }] : [];
-  if (!was) return [{ kind: "write-close", name, fields: [...now.keys()].map(cleanName) }];
+  if (!was || !now) return [];
+  const word = (role: string) => (role === EDITOR ? roleName(role) : cleanName(role));
   const out: Change[] = [];
-  for (const [role, rows] of now) {
-    if (!was.has(role)) out.push({ kind: "write-add", name, to: cleanName(role) });
-    else if (was.get(role) !== rows) out.push({ kind: "write-rows", name, to: cleanName(role) });
+  for (const [role, what] of now) {
+    if (!was.has(role)) out.push({ kind: "write-add", name, to: word(role), from: moduleOf(a) });
+    else if (was.get(role) !== what) out.push({ kind: "write-other", name, to: word(role) });
   }
-  for (const role of was.keys()) if (!now.has(role)) out.push({ kind: "write-remove", name, to: cleanName(role) });
+  for (const role of was.keys()) if (!now.has(role)) out.push({ kind: "write-remove", name, to: word(role) });
   return out;
 }
 
-/** `access` with no write right, for the line about who can see. {@link diffWriteGrants} says the write right. */
-const seers = (access: unknown): unknown =>
-  Array.isArray(access) ? access.map((g: unknown) => (isObject(g) && (g.write === "all" || g.write === null) ? { ...g, write: undefined } : g)) : access;
+/** `access` with no write right, for the line about who can see. {@link diffWriteGrants} says the write right, and it says nothing when one of the two is broken. */
+function seers(one: Record<string, unknown>, other: Record<string, unknown>): unknown {
+  const grants = writersOf(one) && writersOf(other) ? grantsOf(one.access) : null;
+  return grants ? grants.map((g) => ({ ...g, write: 0 })) : one.access;
+}
 
 /**
  * Task 6867. Who can write the records of each record type: `writer` and `append_only` (OPM-1a), and the write right of
@@ -298,13 +319,13 @@ function diffWrites(before: unknown, after: unknown): Change[] {
 
 /** True when a key with no line of its own changed, or when its value is broken, so no line says it. */
 function otherKeys(b: Record<string, unknown>, a: Record<string, unknown>, searchSaid: boolean): boolean {
-  /** An empty list, a false and a key that is not there are the same. */
-  const value = (v: unknown) => (v === false || (Array.isArray(v) && v.length === 0) ? null : v);
+  /** An empty list and a key that is not there are the same, and so is a false `append_only`. */
+  const value = (v: unknown, k: string) => ((k === "append_only" && v === false) || (Array.isArray(v) && v.length === 0) ? null : v);
   const said: Record<string, boolean> = {
     name: true, label: true, fields: true, rules: true, access: true, search: searchSaid,
     writer: moduleOf(b) !== moduleOf(a), append_only: isFinal(b) !== isFinal(a), notes_of: str(b.notes_of) !== str(a.notes_of),
   };
-  return [...new Set([...Object.keys(b), ...Object.keys(a)])].some((k) => !(Object.hasOwn(said, k) && said[k]) && !same(value(b[k]), value(a[k])));
+  return [...new Set([...Object.keys(b), ...Object.keys(a)])].some((k) => !(Object.hasOwn(said, k) && said[k]) && !same(value(b[k], k), value(a[k], k)));
 }
 
 function diffObjects(out: Change[], before: unknown, after: unknown, searchSaid: (object: string) => boolean): void {
@@ -317,7 +338,7 @@ function diffObjects(out: Change[], before: unknown, after: unknown, searchSaid:
       diffFields(out, name, b.fields, a.fields);
       if (reordered(b.fields, a.fields, "key")) out.push({ kind: "order", name: `the fields of ${q(name)}` });
       if (!same(b.rules ?? [], a.rules ?? [])) out.push({ kind: "object-rules", name });
-      if (!same(seers(b.access), seers(a.access))) out.push({ kind: "object-access", name });
+      if (!same(seers(b, a), seers(a, b))) out.push({ kind: "object-access", name });
       if (str(b.notes_of) !== str(a.notes_of)) {
         const parent = (v: unknown, items: Record<string, unknown>[]) => (str(v) ? told(items, byKey(items, "name").get(str(v)) ?? { name: v }, "name") : "");
         out.push({ kind: "object-notes", name: told(list(after), a, "name"), from: parent(b.notes_of, list(before)), to: parent(a.notes_of, list(after)) });
@@ -465,11 +486,9 @@ export function changeLine(c: Change, first = false): string {
       : c.to ? `the module ${q(c.to)}, and no longer ${q(c.from)}` : `no longer only the module ${q(c.from)}`}`;
     case "object-final": return `makes each saved record of ${n} final: nobody can change or delete it`;
     case "object-not-final": return `stops keeping the saved records of ${n} final`;
-    case "write-add": return `lets ${c.to === undefined ? "every member who reaches the app" : `the role ${q(c.to)}`} write to ${n}`;
+    case "write-add": return `lets the role ${q(c.to ?? "")} write to ${n}${c.from ? ` through the module ${q(c.from)}` : ""}`;
     case "write-remove": return `stops the role ${q(c.to ?? "")} from writing to ${n}`;
-    case "write-rows": return `changes which records of ${n} the role ${q(c.to ?? "")} can write to`;
-    case "write-close": return (c.fields ?? []).length === 0 ? `stops each role from writing to ${n}`
-      : `lets only the role${c.fields?.length === 1 ? "" : "s"} ${(c.fields ?? []).map(q).join(", ")} write to ${n}`;
+    case "write-other": return `changes what the role ${q(c.to ?? "")} can write in ${n}`;
     case "object-notes": return !c.from ? `makes ${n} hold the comments of ${q(c.to ?? "")}`
       : c.to ? `makes ${n} hold the comments of ${q(c.to)}, and no longer of ${q(c.from)}` : `stops ${n} from holding the comments of ${q(c.from)}`;
     case "object-other": return `changes other settings of ${n}`;
@@ -511,7 +530,7 @@ export function changeLine(c: Change, first = false): string {
 }
 
 /** The changes that can let somebody read more, a vendor too, and each change of who writes. No cut hides one of them. Add each new kind that opens data. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final", "write-add", "write-remove", "write-rows", "write-close"]);
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final", "write-add", "write-remove", "write-other"]);
 
 /** The first `limit` changes, and after them only the ones of {@link OPENS}. */
 const shownOf = (changes: Change[], limit: number): Change[] => changes.filter((c, i) => i < limit || OPENS.has(c.kind));
