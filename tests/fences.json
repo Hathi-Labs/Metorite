@@ -852,6 +852,7 @@
       "tests/unit/test_studio_data_restore_r8.py",
       "tests/unit/test_studio_document_render_r8.py",
       "tests/unit/test_studio_door_op_r8.py",
+      "tests/unit/test_studio_draft_blobs_r8.py",
       "tests/unit/test_studio_draft_files_r8.py",
       "tests/unit/test_studio_draft_revisions_files_r8.py",
       "tests/unit/test_studio_draft_revisions_r8.py",

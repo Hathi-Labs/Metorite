@@ -16,6 +16,11 @@ reads nothing.
 record from the chat, after one approval card: :func:`chat_render_on`. The
 action door and ``acb_skills.studio_tools`` read it. Default OFF.
 
+``STUDIO_DRAFT_BLOBS_ORGS`` (STU-CAP-3, task 7361) makes a save of a Studio draft store
+each file text one time: :func:`draft_blobs_now`. ``gateway/studio/packages_store.py``
+reads it. Default OFF, and off means that a save writes a full copy of the files. It
+opens the writer only. The reader takes both forms, whatever the flag says.
+
 ``STUDIO_NUM_F8_ORGS`` (C2c) adds the float8 test to a number filter of the
 object query. Default OFF.
 
@@ -101,6 +106,25 @@ def num_f8_allowed(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_num_f8_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def draft_blobs_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_DRAFT_BLOBS_ORGS`` holds the org, or holds ``*`` (STU-CAP-3, task
+    7361). Default OFF. The one reader of the setting. The org is the bound tenant, never
+    request input (R5). It fails closed: after a fault a save writes a full row."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_draft_blobs_orgs", "") or ""))
+    except Exception:  # a full row is always right
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def draft_blobs_now() -> bool:
+    """:func:`draft_blobs_on` for the tenant bound to this context. The Studio store asks
+    this, because it may import no ``db`` module."""
+    return draft_blobs_on(current_tenant())
 
 
 def record_sums_on(organization_id: str | None) -> bool:

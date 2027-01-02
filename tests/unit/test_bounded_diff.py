@@ -180,7 +180,7 @@ async def test_a_hostile_revision_does_not_freeze_the_event_loop() -> None:
     sha = "a" * 64
     before = store._Latest(
         seq=1, manifest={}, manifest_hash="h",
-        files=store._Files(old_doc, json.dumps(old_doc), sha))
+        files=store._Files(old_doc, json.dumps(old_doc), sha), files_sha=sha)
     row = ("pid", 2, None, "h2", None, "m", "system", "me", "me", None,
            datetime.now(UTC), None, sha)
 

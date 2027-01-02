@@ -3170,6 +3170,23 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_DRAFT_BLOBS_ORGS` makes a save of a Studio draft store each file text
+one time (`ai_studio_rows/STU-CAP-3.md`, task 7361). For each listed org, a
+revision names its texts by hash. `*` lists every org, and the default is empty.
+Empty means that a save writes a full copy of the files, as before. Its one reader
+is `acb_common.studio_flags.draft_blobs_on`. Each save asks it with the bound
+tenant.
+
+The flag opens the writer only, and the reader takes both forms. Before a flip,
+Metorite production and Aroh production must serve the reader. So must
+`/opt/aroh/previous`, because a rollback on Aroh runs that folder. Old code
+refuses an undo of a new revision. It writes nothing. Old code also shows one
+odd file name, `#stored-apart`, in the history. No file is lost.
+
+A flip back to off is safe,
+and the next save writes a full copy. After a flip, do not revert the code. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_FIELD_SENSITIVITY_ORGS` lets a publish of a Studio app declare how
 sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
 org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every

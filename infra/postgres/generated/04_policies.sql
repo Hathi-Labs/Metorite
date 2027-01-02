@@ -2259,6 +2259,13 @@ CREATE POLICY pm_agent_run_seen_tenant_isolation ON pm_agent_run_seen
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE studio_draft_blobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_draft_blobs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_draft_blobs_tenant_isolation ON studio_draft_blobs;
+CREATE POLICY studio_draft_blobs_tenant_isolation ON studio_draft_blobs
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;

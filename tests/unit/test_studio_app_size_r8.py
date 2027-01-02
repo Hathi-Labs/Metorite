@@ -54,6 +54,8 @@ CHECKS = {
     "app_versions_files": ("app_versions", store.MAX_FILES_BYTES),
     "studio_draft_revisions_manifest_size": ("studio_draft_revisions", store.MAX_MANIFEST_BYTES),
     "studio_draft_revisions_files": ("studio_draft_revisions", store.MAX_FILES_BYTES),
+    # STU-CAP-3: one text is at most all the files of one app.
+    "studio_draft_blobs_body_size": ("studio_draft_blobs", store.MAX_FILES_BYTES),
 }
 #: 300 files of about 10 KB: 3 MiB. The old cap was 100 files and 256 KiB.
 _LINE = "export const label = 'one line of a real screen of the app';\n"

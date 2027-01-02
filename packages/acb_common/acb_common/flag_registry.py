@@ -3898,6 +3898,16 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # STU-CAP-3 slice A (task 7361): STUDIO_DRAFT_BLOBS_ORGS lists the org ids
+    # where a save of a Studio draft stores each file text one time, in
+    # `studio_draft_blobs`. `*` opens every org. Empty opens none: a save writes
+    # a full copy of the files, as before. It opens the writer only. Reader:
+    # `acb_common.studio_flags.draft_blobs_on`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). Flip it only after EACH production, and its copy
+    # for a rollback, serves the reader. A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/STU-CAP-3.md.
+    studio_draft_blobs_orgs: str = ""
+
     # SHARE-2a (task 6585): STUDIO_FIELD_SENSITIVITY_ORGS lists the org ids
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is

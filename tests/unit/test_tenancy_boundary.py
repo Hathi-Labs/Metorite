@@ -221,6 +221,9 @@ EXPECTED_SCOPED = {
     # WS-STU C23c (2026-12-04, task 3349): migration 619, the favourite codes
     # of each member for a code list, keyed at CREATE time, FORCE RLS.
     "studio_code_favourites",
+    # WS-STU STU-CAP-3 (2027-01-01, task 7361): `*_studio_draft_blobs.sql`, the file texts of
+    # the draft history of a Studio app, keyed at CREATE time, FORCE RLS.
+    "studio_draft_blobs",
     # WS-DATA DATA-2a (2026-12-06, task 5408): migration 646, the dataset
     # store, keyed at CREATE time, FORCE RLS. A row of a set keys its set by
     # `(organization_id, data_set_id)`.

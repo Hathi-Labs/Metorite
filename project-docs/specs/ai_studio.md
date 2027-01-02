@@ -698,7 +698,7 @@ The approval binds the exact draft: the hash of the manifest and the hash of the
 
 **Git in the IDE (D202.9).** The owner asked for git on 2026-11-08. Three rows give it:
 
-- **Save history (G17).** Each save of a draft is a revision, with its author, a message and a diff. A member reverts to any revision, and a publish tags a version (A4).
+- **Save history (G17).** Each save of a draft is a revision, with its author, a message and a diff. A member reverts to any revision, and a publish tags a version (A4). For an organization on `STUDIO_DRAFT_BLOBS_ORGS`, the history stores each file text one time ([STU-CAP-3](ai_studio_rows/STU-CAP-3.md)).
 - **Named drafts (G18).** A branch. A member tries a change away from the main draft, then merges it with a diff and a conflict view.
 - **GitHub sync (G19).** An optional two-way sync with a folder in the repository of the org. A push makes a draft revision and never publishes. The token stays in `integration_connections`, and no git process runs on a sandbox dir.
 
@@ -2051,8 +2051,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390). Routes BUILT, dark (2026-12-05, task 5293) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
-| **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
+| **G17** | 🔨 BUILT and live (2026-12-02, task 2390, and the routes of task 5293) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17b** | 🔨 BUILT and live (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
+| **STU-CAP-3** | 🔨 Slice A BUILT, dark (2027-01-01, task 7361). A2 and B are open | HIGH | A is AGENT-SAFE. The flip and B are OWNER-GATE | [row](ai_studio_rows/STU-CAP-3.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |
 | **G20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G20.md) |
