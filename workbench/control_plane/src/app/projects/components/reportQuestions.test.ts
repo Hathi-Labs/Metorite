@@ -122,6 +122,8 @@ describe("a choice of a question", () => {
     expect(about(team, ONE).subject).toBeNull();
     expect(about(team, TEAM).subject).toEqual(team);
     expect(about(person, STATUS).subject).toBeNull();
+    // The choice went with the person, so a lead gets the team again later.
+    expect(about(person, STATUS).subjectTouched).toBe(false);
     // Nobody chose this team, so the next question starts with no subject again.
     const derived = { ...newBuilderState(), subject: team, subjectTouched: false };
     expect(withQuestion(derived, TEAM)).toMatchObject({ subject: null, subjectTouched: false });

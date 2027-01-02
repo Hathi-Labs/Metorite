@@ -1013,7 +1013,8 @@ the report then has the default parts and no question.
 
 **A choice** brings the parts, the period and the name of the template. What the
 member chose before stays when the scope of the template (§4) holds it. That is a
-project, and a person, a team or "Everyone". A typed name always stays. Parts and a
+project, and a person, a team or "Everyone". Team pulse also
+keeps a person. A typed name always stays. Parts and a
 period that the member changed go, because they belong to the last question. A second click on the same question
 changes nothing.
 
@@ -1034,7 +1035,7 @@ load, with its preview. When they arrive, the question step replaces it, but onl
 when the member changed no choice by then.
 
 **Fences.** `reportQuestions.test.ts` (the rules of a choice) and
-`e2e/report-question.spec.ts` (the clicks, the preview requests and a late answer).
+`e2e/projects-report-question.spec.ts` (the clicks, the preview requests and a late answer).
 
 ## 7. Data and privacy rules
 

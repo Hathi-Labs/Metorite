@@ -10,6 +10,9 @@ import { stubApi } from "./visual/harness";
  * preview, and what a late answer of the server changes.
  */
 
+// A cold server compiles `/projects` inside the first test.
+test.describe.configure({ timeout: 120_000 });
+
 const ME = {
   authenticated: true, email: "a@example.com", name: "Asha Rao", is_admin: true,
   features: ["projects", "projects.app"], permissions: [], capabilities: [], roles: ["owner"],
@@ -60,7 +63,7 @@ async function open(page: Page, { flag = true, late }: { flag?: boolean; late?: 
     return route.fulfill({ json: BODY });
   });
   await page.goto("/projects?app=reports");
-  await expect.poll(() => asked.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => asked.length, { timeout: 60_000 }).toBeGreaterThan(0);
   return { asked, start: async () => {
     // Overview may ask once more when the flag arrives. The builder starts after that.
     await page.waitForTimeout(1500);
@@ -104,6 +107,7 @@ test("an opened fold is a choice, with the default parts", async ({ page }) => {
   await fold(page).click();
   await expect.poll(() => asked.length).toBe(1);
   expect(asked[0]).toContain("finished");
+  await expect(page.getByRole("radio")).toHaveCount(2);
   await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
 });
 
