@@ -9,7 +9,7 @@ rehearsal, through the real ``/crm`` router:
 1. The migration runs again, an old INSERT takes false, and a section is never optional.
 2. The quote, the list, the draft, the copy and the PDF leave the line out of each sum and
    out of the place of supply. The line still has its own amount.
-3. A save with no mark keeps it, so an older screen changes no total.
+3. A save with no mark keeps it on a line that keeps its id, so an older screen changes no total.
 4. The next version and a copy keep it.
 5. The 10% rule, the price for a download and the size of a sum hold for it.
 

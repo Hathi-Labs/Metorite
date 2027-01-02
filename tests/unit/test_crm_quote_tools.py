@@ -526,7 +526,7 @@ async def test_an_older_quote_is_never_called_new(monkeypatch) -> None:
     for change in other:
         _gateway(monkeypatch, look=look, make=lambda _c, c=change: (200, {**same, **c}))
         out = await _M.crm_make_quote(DEAL_ID, THREE)
-        assert "It is NOT the quote of the card: a price, a day, an address or a line" in out
+        assert "It is NOT the quote of the card: a price, a day, an address, a term or a line" in out
         assert "nothing new was made" in out
     assert "INR 3,751.50" in out
 

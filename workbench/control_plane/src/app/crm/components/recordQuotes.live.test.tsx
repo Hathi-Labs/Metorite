@@ -52,7 +52,7 @@ import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 import { answerLeave, askToLeave, mountQuestion, onUnsaved, questionOpen, takeBackLeave } from "@/lib/accountQuestion";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
-import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_AGAIN, SAVE_FOR_SUMS, TAX_ON, type Quote } from "../lib/quotes";
+import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, OPTIONAL_GO, SAVE_FIRST, SAVE_AGAIN, SAVE_FOR_SUMS, SECTION_GOES, TAX_ON, type Quote } from "../lib/quotes";
 import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
 import { CONNECTION_DROPPED } from "@/lib/failureWords";
@@ -738,6 +738,42 @@ it("brings the box of a 409 into view again, after the room above the Ask bar ca
   expect(seen.map((e) => e.hasAttribute("data-quote-conflict"))).toEqual([true]);
 });
 
+describe("an optional product", () => {
+  const EXTRA = { ...LINE, id: "x", name: "Installation", optional: true };
+  const SECTION = { id: "s", kind: "section" as const, text: "Extras" };
+  const rows = () => miniDocument.querySelectorAll("[data-line]").map((l) => l.getAttribute("data-line-id"));
+
+  it("keeps its place with a mark, and the focus stays on its button", async () => {
+    await openQuote(quote({ optional_count: 0 }));
+    expect(text()).not.toContain(OPTIONAL_GO);
+    await act(async () => button("Make Kite printer optional")!.focus());
+    await press("Make Kite printer optional");
+    expect(rows()).toEqual(["a", "n"]);
+    for (const words of [OPTIONAL_GO, "Kite printerOptional", SAVE_FOR_SUMS]) expect(text()).toContain(words);
+    expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Add Kite printer to the quote");
+    await press("Add Kite printer to the quote");
+    for (const words of [OPTIONAL_GO, SAVE_FOR_SUMS]) expect(text()).not.toContain(words);
+  });
+
+  it("with no other product in its section says where the section goes", async () => {
+    await openQuote(quote({ optional_count: 1, lines: [LINE, SECTION, EXTRA] }));
+    expect(text()).toContain(SECTION_GOES);
+    await press("Move Kite printer down");
+    expect([rows(), text().includes(SECTION_GOES)]).toEqual([["s", "a", "x"], false]);
+  });
+
+  it("shows no act to a member whose gateway does not know it", async () => {
+    await openQuote();
+    expect(button("Make Kite printer optional")).toBeUndefined();
+  });
+
+  it("stands apart on a quote that does not change, with its section", async () => {
+    await openQuote(quote({ issued_at: WHEN, optional_count: 1, lines: [LINE, SECTION, EXTRA] }));
+    expect(miniDocument.querySelector('[aria-labelledby="quote-lines"]')!.textContent).not.toContain("Extras");
+    expect(miniDocument.querySelector('[aria-labelledby="quote-optional"]')!.textContent).toContain("Extras");
+  });
+});
+
 it("removes a line with an Undo", async () => {
   await openQuote();
   await press("Remove Kite printer");
@@ -1255,7 +1291,7 @@ it("in a low window the form and its save bar share one scroller", () => {
   expect(editor).toContain("pb-askbar shrink-0 scroll-mb-[var(--askbar-extra,0px)] short:pb-3!");
   // 24 px at each density. A rem gives 21 px at compact.
   expect(editor).toContain('const ACT = "min-h-[24px]');
-  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(3);
+  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(4);
   // The box of a 409 stops above the Ask bar.
   expect(editor.match(/data-quote-conflict=""\s+className="([^"]*)"/)![1].split(" ")).toEqual(expect.arrayContaining(["scroll-mb-[var(--askbar-extra,0px)]", "short:max-h-none"]));
 });

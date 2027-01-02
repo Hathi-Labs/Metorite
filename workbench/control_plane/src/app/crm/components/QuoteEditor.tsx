@@ -44,6 +44,10 @@ import {
   findProducts,
   FULL,
   MAX_LINES,
+  OPTIONAL,
+  OPTIONAL_GO,
+  printed,
+  SECTION_GOES,
   NEEDS_PRICE,
   OLD_PRICE,
   PARTY_KEYS,
@@ -53,7 +57,7 @@ import {
   STATE_OPTIONS,
   STATE_TONES,
   quoteTitle,
-  STATE_WORDS,
+  stateWords,
   sumText,
   TODAY_COMES,
   type ItemLine,
@@ -275,6 +279,9 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
   };
   const stored = new Map(saved.lines.map((l) => [l.id, l]));
   const full = draft.lines.length >= MAX_LINES;
+  const after = new Set(printed(draft.lines).optional);
+  /** The gateway knows the mark of an optional product. */
+  const marks = saved.optional_count !== undefined;
   /** The products of the last search, because a pick gives an id and a name only. */
   const found = useRef(new Map<string, CatalogProduct>());
 
@@ -324,7 +331,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             {/* The state is of the saved quote, so it hides with the old sums. */}
             {dirty ? null : (
               <Badge tone={STATE_TONES[saved.state]} size="sm">
-                {STATE_WORDS[saved.state]}
+                {stateWords(saved)}
               </Badge>
             )}
             <span className="ml-auto text-xs text-muted-foreground">Prices in {saved.currency}</span>
@@ -372,10 +379,13 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                     store={store}
                     onMove={(step) => move(line, n, step)}
                     onRemove={() => remove(line, n)}
+                    goes={after.has(line)}
+                    onOptional={marks ? (on) => store.setLine(line.key, { optional: on }) : undefined}
                   />
                 ))}
               </ol>
             )}
+            {draft.lines.some((l) => l.optional) ? <p className="text-[11px] text-muted-foreground">{OPTIONAL_GO}</p> : null}
             {errors.lines ? (
               <p role="alert" tabIndex={-1} data-quote-refused="" className="rounded text-xs text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 {errors.lines}
@@ -538,7 +548,7 @@ export function lineName(line: LineDraft): string {
   return line.text.trim().split("\n")[0].slice(0, 60) || `the ${line.kind}`;
 }
 
-function Line({ line, at, count, stored, currency, dirty, errors, store, onMove, onRemove }: {
+function Line({ line, at, count, stored, currency, dirty, errors, store, onMove, onRemove, goes, onOptional }: {
   line: LineDraft;
   at: number;
   count: number;
@@ -550,6 +560,10 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
   store: QuoteStore;
   onMove: (step: 1 | -1) => void;
   onRemove: () => void;
+  /** The PDF shows the line after the totals. */
+  goes: boolean;
+  /** Absent while the gateway does not know an optional product. */
+  onOptional?: (on: boolean) => void;
 }) {
   const name = lineName(line);
   const id = (part: string) => `quote-${line.key}-${part}`;
@@ -587,6 +601,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
             )
           }
         </Field>
+        {goes && line.kind === "section" ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{SECTION_GOES}</p> : null}
         {refused}
       </li>
     );
@@ -598,7 +613,14 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
     <li data-line={line.key} data-line-id={line.id ?? undefined} className="space-y-2 rounded-lg border border-border p-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 pt-0.5">
-          <p className="break-words text-xs font-medium text-foreground">{line.name || line.sku}</p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="min-w-0 break-words text-xs font-medium text-foreground">{line.name || line.sku}</p>
+            {line.optional ? (
+              <Badge tone="info" size="xs">
+                {OPTIONAL}
+              </Badge>
+            ) : null}
+          </div>
           <p className="break-words text-[11px] text-muted-foreground">
             {[line.sku, item?.hsn_sac ? `HSN ${item.hsn_sac}` : "", gst ? `GST ${gst}` : ""].filter(Boolean).join(" · ")}
           </p>
@@ -639,6 +661,11 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
       <Note id={id("qty")} words={errors[`${line.key}.qty`]} />
       <Note id={id("discount")} words={errors[`${line.key}.discount`]} />
       <PriceLine line={line} item={item} currency={currency} onToday={(today) => store.setLine(line.key, { today })} name={name} />
+      {onOptional ? (
+        <Button variant="text" size="none" className={ACT} aria-label={line.optional ? `Add ${name} to the quote` : `Make ${name} optional`} onClick={() => onOptional(!line.optional)}>
+          {line.optional ? "Add to the quote" : "Make optional"}
+        </Button>
+      ) : null}
       {refused}
     </li>
   );
