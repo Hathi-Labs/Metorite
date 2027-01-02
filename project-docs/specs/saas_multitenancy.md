@@ -4429,9 +4429,12 @@ It is in the same test file and the same sweep. The table `IDS` gives each organ
 
 - a project, a task, an app, a run, an agent, a person, a member and a mailbox,
 - a lead, a contact, a company, a deal, an activity, a form and a quote of the CRM,
-- a package, a data backup and a skill of Studio.
+- a package, a data backup and a skill of Studio,
+- a workflow, a workflow run and a module,
+- a meeting, a Knowledge page and a topic.
 
-The CRM flags are on in the test, but for the mirror and the cutover. Each `STUDIO_*_ORGS` flag is on too. The sweep calls
+The CRM flags are on in the test, but for the mirror and the cutover. Each `STUDIO_*_ORGS` and `WORKFLOW_*_ORGS` flag is
+on too, and so are `KNOWLEDGE_ENABLED`, `KNOWLEDGE_ORGS`, `KNOWLEDGE_GAPS` and `GRAPH_REVIEW_ORGS`. The sweep calls
 each GET route whose only input is one of these ids. A later parameter of the path, such as a version, takes its
 value from the table `LATER`. In each direction, a route gets three requests: the own id, an id of the other
 organization, and an id that exists nowhere.
@@ -4446,12 +4449,14 @@ organization, and an id that exists nowhere.
    on each route. A request with no answer at all reads ERROR.
 3. A route reads **ISOLATED** only when the own id gives a 200 that differs from the answer for the unknown id. All
    other results are in the report, and they are no proof.
-4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.
+4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED. For a route of `MUST_SHOW`, the own answer also holds a
+   row that a later query reads.
 5. A sweep that the time limit cuts fails.
 6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
-7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route reads LEAK when its read of that table names
-   no organization. With RLS on again it reads ISOLATED.
-8. Four Studio routes have two walls: RLS, and the organization in their SQL. With one wall they read ISOLATED. With
+7. With RLS off on one table, a route reads LEAK when its read of that table names no organization. With RLS on again it
+   reads ISOLATED. The tables are `agent_run`, `email_accounts`, `crm_contacts`, `workflows`, `workflow_runs`,
+   `workflow_modules` and `meeting`.
+8. Four Studio routes and three Knowledge routes have two walls: RLS, and the organization in their SQL. With one wall they read ISOLATED. With
    none, the answer is a 200 that holds the trap row of the other organization.
 
 **Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
@@ -4460,8 +4465,11 @@ organization, and an id that exists nowhere.
 **What it does not prove:**
 
 - a route behind a flag that is off, a chat session or a thread,
-- a route that streams or calls the outside,
-- `/studio/tool-gaps`, whose flag is off,
+- a stream with no end, or a route that calls the outside,
+- the stream of a run that still runs, and the live speakers of a meeting, which are in memory only,
+- a list below a good id that is not in `MUST_SHOW`,
+- `/studio/tool-gaps` and the Knowledge sources, whose flags are off,
+- the audio of a meeting, and the picture of its bot,
 - a Studio app that a member opens through an install,
 - the records and the files of a data backup,
 - a route that the report shows as ERROR, REFUSED or NO EVIDENCE,
