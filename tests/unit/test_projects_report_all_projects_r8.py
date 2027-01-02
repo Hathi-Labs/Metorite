@@ -24,6 +24,8 @@ Run::
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -40,6 +42,7 @@ from tests.unit.test_projects_plan_apply_r8 import _exec, _node, _place, _sessio
 from tests.unit.test_projects_report_milestones_r8 import _done, _iso, _only_alice, w  # noqa: F401
 
 _DB_GATE = h3._DB_GATE
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "report_all_projects.json"
 
 
 @pytest.fixture(autouse=True)
@@ -114,6 +117,13 @@ class TestThePicture:
                 " The count includes 1 milestone that you cannot see. 1 project has no")
             for word in ("Secret", "Dark", hidden, far, dark, secret.id, _iso(-300), _iso(-50), bare):
                 assert word not in his, word
+
+            # The fixture that the chat, the app and the email print has this form.
+            drawn = json.loads(FIXTURE.read_text(encoding="utf-8"))["sections"]["all_projects"]
+            assert set(drawn) == set(bob)
+            assert {frozenset(p) for p in drawn["projects"]} == {frozenset(lane)}
+            assert {frozenset(m) for p in drawn["projects"] for m in p["milestones"]} == {
+                frozenset(m) for m in lane["milestones"]}
 
             # The lane says what the Project status report of the project says.
             status = await call(w.bob, "POST", "/reports/preview", {
