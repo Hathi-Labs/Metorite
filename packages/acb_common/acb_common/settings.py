@@ -2318,6 +2318,15 @@ class Settings(FlagRegistry):
     # `acb-agent-edge` to apply it (`docs/flag_reload.md`). 🔴 A flip on a box
     # is gate `enforcement-flip`.
     agent_oauth_limit_enabled: bool = False
+    # WS-MCP EA-7b (external_agent_access.md §15, task 7290): the request counts
+    # of `/mcp` and of the pairing poll on the edge, by source address. Past a
+    # limit `/mcp` answers 429 with `Retry-After`, and the poll answers
+    # `slow_down`. A request with a live token does not stay in the count.
+    # `AGENT_DOOR_LIMIT_ENABLED` turns it on. `acb_auth.agent_oauth.
+    # door_limit_enabled` is the one reader, and the numbers are constants
+    # beside it. Restart `acb-agent-edge` to apply it (`docs/flag_reload.md`).
+    # 🔴 A flip on a box is gate `enforcement-flip`.
+    agent_door_limit_enabled: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive

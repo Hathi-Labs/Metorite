@@ -426,7 +426,7 @@ describe("/studio/build", () => {
     expect(shell).not.toContain("buildOutline(");
   });
   it("keeps the newest change and its Undo, and the versions, in History", () => {
-    expect(page).toContain("change={changeBar} changed={change.landed !== null} versions={versions}");
+    expect(page).toContain("change={changeBar(false)} changed={change.landed !== null} versions={versions}");
     expect(page).toContain("bare undoStep");
     expect(read("components/ShellSheets.tsx")).toContain("{change}");
     expect(read("components/ShellSheets.tsx")).toContain("{versions}");

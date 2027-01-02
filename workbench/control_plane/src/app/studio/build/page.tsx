@@ -478,9 +478,9 @@ function Ide({ pkg }: { pkg: string }) {
     </div>
     </PendingTextContext.Provider>
   );
-  const changeBar = (
+  const changeBar = (scrolls: boolean) => (
     <ChangeBar landed={change.landed} dirty={editor.dirty} saving={editor.state.saving} fault={editor.state.fault !== null}
-      undoing={change.undoing} note={change.note} liveBlock={change.liveBlock} onUndo={change.undo} onReload={editor.reload} />
+      undoing={change.undoing} note={change.note} liveBlock={change.liveBlock} scrolls={scrolls} onUndo={change.undo} onReload={editor.reload} />
   );
   const editBar = (
     <EditBar state={editor.state} dirty={editor.dirty} newer={editor.newer} onSave={editor.save} onRevert={editor.revert} onReload={editor.reload} hideJson={tab === "code"}
@@ -488,7 +488,7 @@ function Ide({ pkg }: { pkg: string }) {
   );
   const editorPane = (
     <>
-      {changeBar}
+      {changeBar(true)}
       <Tabs tabs={files.branch ? [...TABS.slice(0, -1), FILES_TAB, ...TABS.slice(-1)] : TABS} activeTab={tab} onTabChange={setTab} variant="underline" chrome="inline" className="px-2 pt-1" />
       {tab === "files" ? null : editBar}
       {stale}
@@ -547,7 +547,7 @@ function Ide({ pkg }: { pkg: string }) {
         onAddFile={() => pick({ object: null, tab: "files" })} editor={body} bars={bars}
         panel={{ problems: problems.filter((x) => !isEmptyHint(x)), connections: panel.lines, missing: panel.missing, failure: panel.failure, onRetry: refreshConns, retrying }}
         problemCount={problemCount - problems.filter(isEmptyHint).length} problemsOpen={problemsOpen} onProblemsOpen={setProblemsOpen}
-        change={changeBar} changed={change.landed !== null} versions={versions}
+        change={changeBar(false)} changed={change.landed !== null} versions={versions}
         publishBlock={block} onPublish={openPublish}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
         onAppView={() => {
