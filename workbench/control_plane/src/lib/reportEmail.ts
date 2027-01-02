@@ -111,12 +111,31 @@ export interface MilestoneReportWords {
   };
 }
 
+/** EM-13b. The words of the report section `all_projects`, all from the server. */
+export interface AllProjectsWords {
+  /** The projects that have a milestone. Null when there are too many milestones to read. */
+  total: number | null;
+  answer: string;
+  summary: string;
+  projects: {
+    name: string;
+    state: { code: string; word: string } | null;
+    /** The answer of the Project status report of this project. */
+    answer: string;
+    /** "2 of 6 milestones met". */
+    progress: string;
+  }[];
+  lines: string[];
+}
+
 /** What `GET /projects/reports/{id}/render` answers, as this file needs it. */
 export interface RenderedReport {
   report: { name: string; scope: "portfolio" | "node" };
   period_start: string;
   period_end: string;
   sections: {
+    /** EM-13b. Opt-in: each project on one picture, the worst first. */
+    all_projects?: AllProjectsWords;
     /** EM-13a. Opt-in, for one project: the answer, then the plan. */
     milestones?: MilestoneReportWords;
     finished?: {
@@ -493,6 +512,38 @@ function moreNote(total: number, shown: number, noun: string): string[] {
   return more > 0 && shown > 0 ? [`…and ${more} more ${noun}`] : [];
 }
 
+/** EM-13b. The name of the picture of all projects. */
+export const ALL_PROJECTS_PART = "Each project";
+
+/**
+ * EM-13b. The section `all_projects` as words: the answer, then one row for each
+ * project. The sentence of a project says its state, so the row has no state word.
+ */
+function allProjectsParts(all: AllProjectsWords, maxRows: number): ReportPart[] {
+  const clear = clearNote("all_projects", all);
+  if (clear.length) {
+    return [{ head: { lead: sectionName("all_projects"), strong: true }, items: [], notes: clear }];
+  }
+  const answer: ReportPart = {
+    head: { lead: all.answer, strong: true },
+    items: [],
+    notes: all.summary ? [all.summary] : [],
+  };
+  if (all.projects.length === 0) return [answer];
+  const rows = all.projects.slice(0, maxRows);
+  const rest = (all.total ?? 0) - rows.length;
+  return [
+    answer,
+    {
+      head: { lead: ALL_PROJECTS_PART, strong: true },
+      items: rows.map((p) => `${p.name}: ${p.answer} ${p.progress}.`),
+      // One count of the rest. The line of the server counts after its own cut.
+      notes:
+        rest > 0 ? [`…and ${rest} more ${rest === 1 ? "project" : "projects"}`] : all.lines,
+    },
+  ];
+}
+
 /** EM-13a. The four parts under the answer, in their order, with their names. */
 export const MILESTONE_PARTS = {
   plan: "The plan",
@@ -583,6 +634,7 @@ export function reportLayout(
   const { report, sections } = rendered;
   const parts: ReportPart[] = [];
 
+  if (sections.all_projects) parts.push(...allProjectsParts(sections.all_projects, maxRows));
   if (sections.milestones) parts.push(...milestoneParts(sections.milestones, maxRows));
 
   const fin = sections.finished;

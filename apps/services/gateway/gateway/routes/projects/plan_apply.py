@@ -1386,9 +1386,22 @@ async def report_milestones(
     milestone is out, because no plan waits for it. A milestone that the reader
     cannot see is in, with ``seen`` false and no name or date, for the counts.
     ``total`` is the count before :data:`MAX_READ_MILESTONES`."""
-    pids = list(await plan_projects(db, vis, project)) if include_subtree else [str(project.id)]
+    root = str(project.id)
+    pids = list(await plan_projects(db, vis, project)) if include_subtree else [root]
+    return await lane_milestones(db, vis, dict.fromkeys(pids, root), MAX_READ_MILESTONES)
+
+
+async def lane_milestones(
+    db: Any, vis: Visibility, lanes: dict[str, str], limit: int,
+) -> list[Any]:
+    """The rows of :func:`report_milestones` for each project in *lanes*, which
+    gives the lane of a project (EM-13b). ``lane`` is on a hidden row too, so the
+    caller sends only projects below a lane that the reader can see."""
+    if not lanes:
+        return []
     epics, _ = await _types(db, require_organization(vis))
     seen = task_visibility_clause(vis)
+    pids = sorted(lanes)
     return list((await db.execute(
         text(
             f"SELECT t.id, t.completed_at, s.category, ({seen}) AS seen,"
@@ -1396,13 +1409,16 @@ async def report_milestones(
             f" CASE WHEN {seen} THEN t.title END AS title,"
             f" CASE WHEN {seen} THEN t.task_number END AS task_number,"
             f" CASE WHEN {seen} THEN t.project_id END AS project_id,"
+            " (CAST(:lanes AS uuid[]))[array_position(CAST(:pids AS uuid[]), t.project_id)]"
+            " AS lane,"
             " (SELECT r.timezone FROM pm_projects r WHERE r.id = t.root_project_id) AS timezone,"
             " count(*) OVER () AS total"
             f"{_TOP.format(triage=triage_exclusion_clause('t'))} AND {_IS_MILESTONE}"
             " AND s.category IS DISTINCT FROM 'cancelled'"
             f"{_ORDER}"
         ),
-        {"pids": sorted(pids), "epics": sorted(epics), "n": MAX_READ_MILESTONES, **vis.params},
+        {"pids": pids, "lanes": [lanes[p] for p in pids], "epics": sorted(epics),
+         "n": limit, **vis.params},
     )).fetchall())
 
 
@@ -1517,6 +1533,7 @@ __all__ = [
     "PlanApplyIn",
     "apply_plan",
     "get_project_plan",
+    "lane_milestones",
     "plan_projects",
     "read_plan",
     "report_milestones",

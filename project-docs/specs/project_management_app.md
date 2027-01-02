@@ -10333,6 +10333,8 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 **EM-13a.** The project status report opens with the answer and shows the plan. It is behind `PROJECTS_PLAN_VIEW_ORGS`, which is `*` on production since 2027-01-01 (task 7185). `projects_reports.md` §6.9 holds its contract.
 
+**EM-13b.** Overview in Reports shows each project on one date picture, the worst first. The template "All projects" is the same picture as a report. It is behind the same flag. `projects_reports.md` §6.10 holds its contract.
+
 **Intent page.** `project-docs/research/projects_epics_milestones_2026-12/README.md` holds the owner's words and the mock. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
 **The one rule of this section.** A milestone is the Epic-type task that exists today, with a new name on the screen. The code, the store, the specs and the wire keep the word "epic". A person never reads it.
@@ -10613,6 +10615,7 @@ An archived project still answers this read, because it opens read-only.
 | **EM-14a** | 7358 | The MCP reads milestones: the list with state and counts, and the tasks of one milestone | HIGH, no migration, R8 | EM-2, EM-6 |
 | **EM-14b** | 7359 | The MCP makes and edits milestones and puts tasks in them, through the one door of §13.10.5 | HIGH, R8 | EM-14a |
 | **EM-13a** | 7352 | The plan in the status report (`projects_reports.md` §6.9). Built | HIGH, no migration, R8 | EM-3, EM-4, EM-6 |
+| **EM-13b** | 7353 | All projects on one picture, in Overview and as a report (`projects_reports.md` §6.10). Built | HIGH, no migration, R8 | EM-13a |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
 

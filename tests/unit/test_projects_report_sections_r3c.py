@@ -40,6 +40,7 @@ from gateway.routes.projects import reports as rep
 from sqlalchemy import text
 
 from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit.test_projects_report_sections_lockstep import LIVE_TEMPLATES
 
 _TENANT_URL = clone_url("report_sections_r3c")
 _projects_clone = module_clone("report_sections_r3c")
@@ -153,10 +154,7 @@ def test_t13_is_live_and_t7_waits_for_a_today_period() -> None:
     live = [k for k, t in rep.TEMPLATES.items() if t["available"]]
     # WS-27bn R3d added `team_pulse` at the head of the catalogue, and
     # R5b added `my_day` and `one_on_one`.
-    assert live == [
-        "team_pulse", "my_day", "weekly_delivery", "project_status",
-        "one_on_one", "data_hygiene",
-    ]
+    assert live == LIVE_TEMPLATES
     t7 = rep.TEMPLATES["exceptions"]
     assert t7["available"] is False
     assert t7["waits_for"] == (

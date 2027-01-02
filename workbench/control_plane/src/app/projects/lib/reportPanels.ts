@@ -20,6 +20,7 @@
  */
 import type {
   AgentRunsReport,
+  AllProjectsReport,
   CapacityReport,
   ConflictsReport,
   FinishedReport,
@@ -132,6 +133,20 @@ export function loadPanelData(
       : {}),
     // WS-27bn RA-6. Copied. Absent from an older server.
     ...(section.needs_owner ? { needs_owner: { ...section.needs_owner } } : {}),
+  };
+}
+
+/** EM-13b. `all_projects` as `AllProjectsPanel` takes it, with each list there. */
+export function allProjectsPanelData(
+  section: NonNullable<Sections["all_projects"]>
+): AllProjectsReport {
+  return {
+    ...section,
+    lines: asList<string>(section.lines),
+    projects: asList<AllProjectsReport["projects"][number]>(section.projects).map((p) => ({
+      ...p,
+      milestones: asList<AllProjectsReport["projects"][number]["milestones"][number]>(p.milestones),
+    })),
   };
 }
 

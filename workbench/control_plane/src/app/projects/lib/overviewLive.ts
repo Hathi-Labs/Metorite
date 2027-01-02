@@ -175,6 +175,7 @@ export function writeFiltersOpen(storage: () => SmallStorage | null, open: boole
  * difference). `reportsLiveOverview.test.ts` holds the two in step.
  */
 export const BODY_ORDER: readonly string[] = [
+  "all_projects",
   "milestones",
   "finished",
   "throughput",
@@ -195,7 +196,8 @@ export const BODY_ORDER: readonly string[] = [
  * WS-27bn RA-3. The sections the live Overview draws: every section, less
  * `waiting` when the scope has no agent run and nothing waits
  * (`waitingHidden`). WS-27bn RA-4 hides `agent_runs` by the same rule
- * (`agentRunsHidden`, the done-when of RA-4). A body of the hidden panels
+ * (`agentRunsHidden`, the done-when of RA-4). EM-13b hides `all_projects` when no
+ * project has a milestone, so Overview is then the one of before. A body of the hidden panels
  * alone keeps them, so the page never draws nothing. A saved report and the
  * builder draw every section.
  */
@@ -205,8 +207,10 @@ export function overviewShown(
   const hideWaiting = waitingHidden(sections.waiting);
   const hideRuns = agentRunsHidden(sections.agent_runs);
   const hideQuality = qualityHidden(sections.quality);
-  if (!hideWaiting && !hideRuns && !hideQuality) return sections;
+  const hideProjects = sections.all_projects?.total === 0;
+  if (!hideWaiting && !hideRuns && !hideQuality && !hideProjects) return sections;
   const rest = { ...sections };
+  if (hideProjects) delete rest.all_projects;
   if (hideWaiting) delete rest.waiting;
   if (hideRuns) delete rest.agent_runs;
   if (hideQuality) delete rest.quality;
@@ -493,3 +497,15 @@ export function createPreviewController<B>(
 }
 
 export type PreviewController<B> = ReturnType<typeof createPreviewController<B>>;
+
+/**
+ * EM-13b. What Overview knows about the milestone flag. It sends its first preview
+ * when this no longer waits. So a cold load asks one time, with the right sections.
+ * A failed read ends the wait, and it leaves the flag as the store has it.
+ */
+export function overviewFlag(
+  store: boolean,
+  read: { data?: { on: boolean }; loading: boolean },
+): { on: boolean; waits: boolean } {
+  return { on: store || read.data?.on === true, waits: !store && read.loading };
+}

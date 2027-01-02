@@ -173,6 +173,9 @@ describe("the builder tile", () => {
     expect(tiles()).not.toContain("milestones");
     expect(tiles(true)).toContain("milestones");
     expect(tiles(true).filter((k) => k !== "milestones")).toEqual(tiles());
-    expect([...tiles(true)].sort()).toEqual(REPORT_SECTIONS.map((s) => s.key).sort());
+    expect([...tiles(true)].sort()).toEqual(
+      // EM-13b: `all_projects` has its own switch.
+      REPORT_SECTIONS.map((s) => s.key).filter((k) => k !== "all_projects").sort()
+    );
   });
 });

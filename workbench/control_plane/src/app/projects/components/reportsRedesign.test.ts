@@ -350,8 +350,8 @@ describe("round 2, item 8: one name for each section", () => {
 
   it("each panel takes its card title from sectionName", () => {
     for (const { key } of REPORT_SECTIONS) {
-      // EM-13a: this panel opens with the answer, so it has no card title.
-      if (key === "milestones") continue;
+      // EM-13a, EM-13b: these two open with the answer, so they have no card title.
+      if (key === "milestones" || key === "all_projects") continue;
       expect(PANELS, key).toContain(`title={sectionName("${key}")}`);
     }
   });

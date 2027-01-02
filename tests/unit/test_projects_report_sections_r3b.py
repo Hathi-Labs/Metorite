@@ -43,6 +43,7 @@ from sqlalchemy import text
 
 REPO = Path(__file__).resolve().parents[2]
 from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+from tests.unit.test_projects_report_sections_lockstep import LIVE_TEMPLATES  # noqa: E402
 
 _TENANT_URL = clone_url("report_sections_r3b")
 _projects_clone = module_clone("report_sections_r3b")
@@ -93,10 +94,7 @@ def test_no_template_goes_live_and_team_pulse_is_live_since_r3d() -> None:
     # and R3d made `team_pulse` live, with `rebalance` in it. R5b made
     # `my_day` and `one_on_one` live.
     live = [k for k, t in rep.TEMPLATES.items() if t["available"]]
-    assert live == [
-        "team_pulse", "my_day", "weekly_delivery", "project_status",
-        "one_on_one", "data_hygiene",
-    ]
+    assert live == LIVE_TEMPLATES
     t1 = rep.TEMPLATES["team_pulse"]
     assert "waits_for" not in t1
     assert t1["sections"] == ["pulse", "conflicts", "rebalance"]

@@ -204,10 +204,11 @@ describe("R5g rule 3: Filters remembers its state, and storage may fail", () => 
 });
 
 describe("R5g rule 1: the grid leaves no half-empty row", () => {
-  it("names the fourteen sections in the order RenderedBody draws them", () => {
+  it("names the fifteen sections in the order RenderedBody draws them", () => {
     expect([...BODY_ORDER].sort()).toEqual(
       [
         "agent_runs",
+        "all_projects",
         "capacity",
         "conflicts",
         "finished",

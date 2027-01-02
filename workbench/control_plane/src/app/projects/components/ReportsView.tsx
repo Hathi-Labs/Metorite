@@ -82,6 +82,7 @@ import {
   hygieneRows,
   kindTitle,
 } from "../lib/hygiene";
+import { FLAG_KEY, askPlanFlag } from "../lib/milestoneProbe";
 import { headlineVerdict, shortDate } from "../lib/outlook";
 import { answerLine, waitingLists, waitingRowCount } from "../lib/waiting";
 import {
@@ -123,6 +124,7 @@ import {
   finishedPanelData,
   hygienePanelData,
   loadPanelData,
+  allProjectsPanelData,
   milestonePanelData,
   outlookPanelData,
   pulsePanelData,
@@ -159,6 +161,7 @@ import {
   hiddenTeamHint,
   homeEmptyLine,
   newBuilderState,
+  overviewAsks,
   overviewState,
   overviewTableShown,
   parseReportLink,
@@ -210,6 +213,7 @@ import {
   createPreviewController,
   gridSpans,
   overviewFilterCount,
+  overviewFlag,
   overviewShown,
   overviewSummary,
   previewRequest,
@@ -240,6 +244,7 @@ import {
   WaitingPanel,
   WhoDidTheWorkPanel,
 } from "./AnalyticsPanels";
+import { AllProjectsPanel, OpenProjectContext } from "./AllProjectsPanel";
 import { MilestoneReportPanel } from "./MilestoneReportPanel";
 import { ReportFileButtons } from "./ReportFileButtons";
 import SpaceSummary from "./SpaceSummary";
@@ -530,7 +535,10 @@ export function RenderedBody({
   const loadNames = usePersonNames(sections.load?.people.map((p) => p.assignee) ?? []);
   // R5g rule 1. Which panels take the full row. `gridSpans` leaves no row
   // with one panel alone.
-  const drawn = BODY_ORDER.filter((k) => (sections as Record<string, unknown>)[k]);
+  // EM-13b. In Overview the picture of all projects stands above the grid.
+  const drawn = BODY_ORDER.filter(
+    (k) => (sections as Record<string, unknown>)[k] && !(grid && k === "all_projects")
+  );
   // R5g round 1. A clear row takes a full row. Stretched beside a chart, a
   // one-line row reads as an empty card.
   const clearKeys = new Set(
@@ -562,6 +570,39 @@ export function RenderedBody({
     headerLine ??
     `${body.report.scope === "portfolio" ? "Whole organization" : "This project"} · ${periodLabel(body.period_start, body.period_end)}`;
 
+  /** EM-13b. Each project on one picture. The table says each lane in words. */
+  const allProjects = !sections.all_projects ? null : sectionIsClear(
+      "all_projects", sections.all_projects) ? (
+    <ClearRow sectionKey="all_projects" title="All projects" section={sections.all_projects} />
+  ) : (
+    <SectionFrame
+      sectionKey="all_projects"
+      table={
+        <Table title="All projects" count={sections.all_projects.projects.length}>
+          <ul className="space-y-2 text-xs">
+            {sections.all_projects.projects.map((p) => (
+              <li key={p.id} className="break-words">
+                <span className="font-medium text-foreground">{p.name}</span>
+                <span className="text-muted-foreground">{` · ${p.answer} ${p.progress}.`}</span>
+                <ul className="pl-3 text-muted-foreground">
+                  {p.milestones.map((m) => (
+                    <li key={m.id}>
+                      {[m.title, m.state?.word, m.due_words].filter(Boolean).join(" · ")}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </Table>
+      }
+    >
+      <LayoutBoundary layout="all_projects">
+        <AllProjectsPanel data={allProjectsPanelData(sections.all_projects)} />
+      </LayoutBoundary>
+    </SectionFrame>
+  );
+
   return (
     <div className="space-y-3">
       {!grid && (
@@ -572,6 +613,8 @@ export function RenderedBody({
           <HeaderMeta line={line} />
         </header>
       )}
+
+      {grid ? allProjects : null}
 
       {strip.length > 0 ? (
         // Six tiles divide by 2 and by 3, so no tile sits alone on a row.
@@ -617,9 +660,15 @@ export function RenderedBody({
 
       {noPlan ? <p className="text-xs text-muted-foreground">{noPlan}</p> : null}
 
-      {clear.clear && clear.keys.join() === "milestones" ? (
+      {clear.clear && ["milestones", "all_projects"].includes(clear.keys.join()) ? (
         // EM-13a. A report with no plan is not "All clear". The server says why.
-        <EmptyState icon="Diamond" message={clearLine("milestones", sections.milestones)} />
+        <EmptyState
+          icon="Diamond"
+          message={clearLine(
+            clear.keys[0],
+            sections.all_projects ?? sections.milestones
+          )}
+        />
       ) : clear.clear ? (
         <AllClear
           keys={clear.keys}
@@ -638,6 +687,8 @@ export function RenderedBody({
           grid ? "grid grid-cols-1 gap-3 xl:grid-cols-2" : "max-w-3xl space-y-3"
         }
       >
+
+      {grid ? null : allProjects}
 
       {/* EM-13a. The answer of the project status report, then the plan. The
           table says each lane in words. */}
@@ -1529,7 +1580,13 @@ export function ReportBuilder({
   onDraft?: (draft: BuilderState) => void;
 }) {
   const inOverview = mode === "reportsOverview";
-  const milestonesOn = useMilestoneFlag();
+  // EM-13b. Overview asks for its preview after the flag is known. So a cold load
+  // sends one request, and the picture does not push the page down later.
+  const flagRead = useCachedResource(inOverview ? FLAG_KEY : null, askPlanFlag);
+  const flagStore = useMilestoneFlag();
+  const flag = overviewFlag(flagStore, flagRead);
+  const milestonesOn = flag.on;
+  const flagWaits = inOverview && flag.waits;
   const [draft, setState] = useState<BuilderState>(initial);
   /** R5g round 1. The key of the choices now, for the guard of a late answer. */
   const keyRef = useRef("");
@@ -1615,6 +1672,8 @@ export function ReportBuilder({
   const state: BuilderState = {
     ...derived,
     name: builderName(derived, template, answer, scopes),
+    // EM-13b. Without the milestone flag Overview asks for the parts of before.
+    ...(inOverview ? { sections: overviewAsks(derived.sections, milestonesOn) } : {}),
   };
   const chipStatus = subjectChipStatus(answer, Boolean(subjects.error));
 
@@ -1665,6 +1724,7 @@ export function ReportBuilder({
   });
 
   useEffect(() => {
+    if (flagWaits) return;
     const { blocked } = previewRequest(previewKey);
     // A template about one person with no person yet, or about one project
     // with no project yet: the server would answer 422, so the preview asks
@@ -1679,7 +1739,7 @@ export function ReportBuilder({
       previewShown.current ? PREVIEW_DELAY_MS : 0
     );
     return () => clearTimeout(timer);
-  }, [previewKey, ctl]);
+  }, [previewKey, ctl, flagWaits]);
 
   // R5g rule 4. Overview is live (`startLive`). A timer refreshes every 5
   // minutes while the tab is visible, and a hidden tab stops it. A return to
@@ -1961,11 +2021,14 @@ export function ReportBuilder({
     });
 
   // EM-13a. The tile shows for one project, where the org plans with
-  // milestones. A person or a team has no plan. Overview gets it in EM-13b.
+  // milestones. A person or a team has no plan. EM-13b: the picture of all
+  // projects needs no project.
   const planTile =
     !inOverview &&
     !state.subject &&
     (state.sections.includes("milestones") || (milestonesOn && state.projectId !== null));
+  const allTile =
+    !state.subject && (milestonesOn || (!inOverview && state.sections.includes("all_projects")));
 
   const controls = (
     <div className="space-y-3 rounded-xl border border-border bg-card p-3">
@@ -1991,7 +2054,7 @@ export function ReportBuilder({
         </legend>
         {/* §6.6 C. Tiles in three groups, each in SECTIONS order. The
             tooltip is the panel's own sentence. */}
-        {sectionGroups(planTile).map((group) => (
+        {sectionGroups(planTile, allTile).map((group) => (
           <div key={group.label} className="space-y-1">
             <p className="text-xs text-muted-foreground">{group.label}</p>
             <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-1">
@@ -2066,7 +2129,8 @@ export function ReportBuilder({
   if (inOverview) {
     // R5g (§6.7). The live Overview, full page: one slim toolbar, Filters in
     // place under it, and the panels across the page.
-    const filterCount = overviewFilterCount(state);
+    // The choices, and not what the flag takes out of the request.
+    const filterCount = overviewFilterCount({ ...state, sections: draft.sections });
     const periodText = noPeriod
       ? AS_OF_TODAY
       : (periodOptions(state).find((o) => o.value === (periodKey(state) ?? SAVED_PERIOD))
@@ -2112,7 +2176,7 @@ export function ReportBuilder({
               <legend className="mb-1 text-xs font-medium text-muted-foreground">
                 What to include
               </legend>
-              {sectionGroups().map((group) => (
+              {sectionGroups(false, allTile).map((group) => (
                 <div key={group.label} className="flex flex-wrap items-center gap-1.5">
                   <span className="w-full text-xs text-muted-foreground sm:w-36">
                     {group.label}
@@ -3047,6 +3111,7 @@ export default function ReportsView({
 
   return (
     // WS-27bn RA-3. A row of a panel opens its task through the page.
+    <OpenProjectContext.Provider value={onOpenNode ?? null}>
     <OpenTaskContext.Provider value={onOpenTask ?? null}>
     {/* §6.6 E item 1. No heading here: the page header names the app. */}
     <div className="flex-1 overflow-y-auto p-4">
@@ -3183,5 +3248,6 @@ export default function ReportsView({
       </div>
     </div>
     </OpenTaskContext.Provider>
+    </OpenProjectContext.Provider>
   );
 }

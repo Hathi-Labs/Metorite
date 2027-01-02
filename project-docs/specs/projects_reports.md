@@ -27,7 +27,9 @@ Phases 2 and 3 are not built.
 
 **EM-13a BUILT 2026-12-31, and on for each company with the release that carries it** (task 7352, §6.9: the `milestones`
 section, the answer sentence, and T5 with the plan). The flag is
-`PROJECTS_PLAN_VIEW_ORGS`. EM-13b to EM-13e are not built.
+`PROJECTS_PLAN_VIEW_ORGS`. **EM-13b BUILT 2027-01-02** (task 7353, §6.10: the
+section `all_projects`, the picture in Overview, and T10). EM-13c to EM-13e are
+not built.
 
 **R5f BUILT 2026-09-30** (one Reports app: the Analytics app joins Reports,
 and Overview is the landing screen, §9 Q14). **R5f repair round 1 BUILT
@@ -332,7 +334,7 @@ a ◐ template as "coming soon".
 | T7 | `exceptions` | **Exceptions** | What is wrong right now, and nothing else? | any | today | `stuck`, `conflicts`, `hygiene` (only the high rows) | ◐ |
 | T8 | `capacity_outlook` | **Capacity outlook** | Do we have the people for the next weeks? | team · org | next 2 to 6 weeks | `capacity` (it carries absences), `outlook` | ◐ |
 | T9 | `stakeholder_update` | **Stakeholder update** | A short project summary to send outside the team | project | last 2 weeks | `finished`, `outlook`, with no per-person rows | ◐ |
-| T10 | `portfolio_health` | **Portfolio health** | Which projects are healthy? | org | this month | `outlook` for each child project, `capacity` | ◐ |
+| T10 | `portfolio_health` | **All projects** | Which projects are late, and what comes next? | org | today | `all_projects` (§6.10) | ✅ with `PROJECTS_PLAN_VIEW_ORGS` on (EM-13b). Off: ◐ |
 | T11 | `focus_switching` | **Focus and switching** | Who is spread over too many projects? | team · org | this week | `conflicts` (`parallel_person` only), `load` | ◐ (it waits for a conflict-kind filter) |
 | T12 | `retrospective` | **Retrospective** | What slipped in the period, and why? | project | a closed period | `finished`, `throughput`, `changes` (slips only) | ◐ |
 | T13 | `data_hygiene` | **Data hygiene** | Which tasks make every other report wrong? | project · org | today | `hygiene` | ✅ (since R3c) |
@@ -740,7 +742,9 @@ The owner asked to read the live analytics at once, on the full page, with no ex
 3. The last body stays on screen during a refresh. Only the Refresh spinner and the "Updated" time change.
 4. A refresh sends the key on screen. So Home still keeps the Overview state.
 
-**E. Home.** The gallery and "Your reports" stay under the dashboard. The template strip above the panels goes. The gallery under the dashboard has the same heading and the same templates. The "Change what you see" button goes, because "Filters" replaces it.
+**E. The picture of all projects** (EM-13b, §6.10). With `PROJECTS_PLAN_VIEW_ORGS` on, it stands above the KPI strip and takes the full width. With no milestone in the scope, it is not there.
+
+**F. Home.** The gallery and "Your reports" stay under the dashboard. The template strip above the panels goes. The gallery under the dashboard has the same heading and the same templates. The "Change what you see" button goes, because "Filters" replaces it.
 
 ### 6.8 People and agents in the Overview (product decision, 2026-10-25)
 
@@ -910,6 +914,78 @@ flag, the chat), `test_projects_report_milestones_r8.py` (two readers, two
 organizations, the flag off), `reportEmailMilestones.test.ts` (the email and
 the download say the answer of the chat, from one fixture) and
 `milestoneLanes.test.ts` (the axis).
+
+### 6.10 All projects on one picture (EM-13b, owner, 2026-12-30)
+
+**The read, in one line.** A lead opens Reports, reads which project is late, and
+opens that project.
+
+The mock is `ux-shots/milestones-report/index.html`. The owner approved it on
+2026-12-30. The section key is `all_projects`. It is behind
+`PROJECTS_PLAN_VIEW_ORGS`. Overview shows it by default, and
+`DEFAULT_SECTIONS` does not hold it. The template T10 "All projects" is the same
+picture as a saved report.
+
+**The order.**
+
+1. **The answer**, and one line under it with the counts.
+2. **One lane for each project**, on one date axis, the worst first. A line marks
+   today. A diamond is a milestone. A lane says its state, its sentence and how
+   many milestones are met. The picture shows no first date of a moved milestone.
+3. **The panels of before**, when the section is in Overview.
+
+**What a lane is.** A lane is a project that stands in a space or in a folder. Its
+subprojects are part of it. An old milestone that sits on a space itself has the
+lane of that space.
+
+A finished, stopped or archived project has no lane. A
+paused one has a lane (D-PM-32). A stopped subproject of a live project still
+counts, as it does in the project status report. A personal tree has no lane.
+
+**The worst first.** The order of the states is late, at risk, ready to check, on
+track, no tasks yet, no date, met. Two late projects stand by the most days late.
+Two others stand by the next date, and then by the name.
+
+**The rules of the answer.** `analytics_all_projects.answer_for` writes it. No
+model writes it.
+
+| # | When | The words |
+|---|---|---|
+| 1 | One or more are late | "“Shop fit-out” has a milestone that is 12 days late, and 2 more projects have a late one." |
+| 2 | One or more are at risk | "“New website” has a milestone at risk." It follows rule 1 |
+| 3 | Neither | "No milestone is late or at risk." Then a project that is ready to check, and then the next milestone and its project |
+| 4 | None is open | "All 6 milestones are met." |
+| 5 | The open ones have no date or no task | The words of §6.9 rule 5 |
+
+**The sentence of a lane** is the answer of the project status report of that
+project (§6.9), from the same function. They differ in two cases. The status
+report reads 200 milestones at most, and its picture counts no more. The status
+report of a space holds each project below it.
+
+**The reader decides.** A project that the reader cannot see has no lane and is
+not in a count. When a hidden project holds a subproject that the reader can see,
+that subproject has a lane with its own name. A finished or stopped project above
+it takes that lane away, also when the reader cannot see that project. A hidden milestone of a visible
+project moves the state and the counts. It gives no name, no date and no id.
+
+**The limits.** The picture shows 50 projects. The worst ones stay, and a line
+counts the rest. The report reads 5,000 milestones at most. With more, it gives
+the line "Choose one space or one project.", no lane and no count of projects. So
+a limit never gives a wrong number.
+
+**No milestone in the scope.** Overview is then the Overview of before. A report of
+this section alone says "No open project here has a milestone." The same words stand when each project
+of the scope is finished or stopped.
+
+**With the flag off**, the section is an unknown word and T10 is "coming soon". A
+report that holds the section still opens. It draws its other sections, or the
+classic parts when it has no other one.
+
+**Fences.** `test_projects_report_all_projects.py` (each rule, the flag, the
+chat), `test_projects_report_all_projects_r8.py` (two readers, two organizations,
+the flag off, and five mutations), `allProjectsReport.test.ts` (the picture and
+Overview) and `reportEmailAllProjects.test.ts` (the email and the download). The
+last three read one fixture, and the R8 file holds its form equal to a real reply.
 
 ## 7. Data and privacy rules
 

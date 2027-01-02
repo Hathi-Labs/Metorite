@@ -13,7 +13,7 @@ import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import { type FinishedAct, announceFinishedHome } from "@/lib/finishedProject";
-import type { MilestoneReportWords } from "@/lib/reportEmail";
+import type { AllProjectsWords, MilestoneReportWords } from "@/lib/reportEmail";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
 import type { AgentReadyFacts } from "./agentReady";
@@ -1747,6 +1747,28 @@ export interface MilestoneReport extends MilestoneReportWords {
   };
 }
 
+/**
+ * EM-13b. The report section `all_projects` (`analytics_all_projects.py`): one
+ * lane for each project, the worst first. The server makes every word.
+ */
+export interface AllProjectsReport extends AllProjectsWords {
+  /** Today in the zone of the reader, as `YYYY-MM-DD`. Null with no lane. */
+  today: string | null;
+  projects: (AllProjectsWords["projects"][number] & {
+    id: string;
+    met: number;
+    total: number;
+    /** The milestones with a date that the reader can see. */
+    milestones: {
+      id: string;
+      title: string;
+      state: { code: string; word: string } | null;
+      due_on: string;
+      due_words: string;
+    }[];
+  })[];
+}
+
 export interface RenderedReportBody {
   report: ReportRow;
   /** ⚠️ From the SERVER. Never re-derived from the browser's clock. */
@@ -1754,6 +1776,8 @@ export interface RenderedReportBody {
   /** INCLUSIVE — the last day the window contains. */
   period_end: string;
   sections: {
+    /** EM-13b. Opt-in: each project on one picture. */
+    all_projects?: AllProjectsReport;
     /** EM-13a. Opt-in, for one project: the answer, then the plan. */
     milestones?: MilestoneReport;
     finished?: {

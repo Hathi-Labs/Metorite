@@ -1,7 +1,8 @@
-"""How the chat says the report section ``milestones`` (WS-39 EM-13a,
-``projects_reports.md`` §6.9).
+"""How the chat says the report sections ``milestones`` (WS-39 EM-13a,
+``projects_reports.md`` §6.9) and ``all_projects`` (EM-13b, §6.10).
 
-The gateway makes every word (``analytics_milestones.py``), so the chat, the
+The gateway makes every word (``analytics_milestones.py`` and
+``analytics_all_projects.py``), so the chat, the
 app, the email and the download say one thing. This module only prints it.
 
 ⚠️ A title and a name are text that a person wrote, and the answer, the summary
@@ -20,6 +21,8 @@ from acb_common.paging import first_names
 from skill_projects.client import data
 
 SECTION = "milestones"
+#: The two sections of the plan, each with the title of its first table.
+PLAN_SECTIONS = {SECTION: "Project status", "all_projects": "All projects"}
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -40,7 +43,13 @@ def _state(row: dict[str, Any]) -> str:
 
 
 def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[str]], list[str]]]:
-    """``(heading, columns, cells, lines of the server)`` for each part."""
+    """``(heading, columns, cells, lines of the server)`` for each part. Only
+    ``all_projects`` has a list of projects."""
+    if "projects" in section:
+        yield ("Each project", ["Project", "State", "Where it stands", "Milestones"], [
+            [_plain(r.get("name")), _state(r), _plain(r.get("answer")), _plain(r.get("progress"))]
+            for r in _rows(section, "projects")], [_plain(x) for x in section.get("lines") or []])
+        return
     holds, changed, effort = (
         _dict(section.get(k)) for k in ("holds_up", "changed", "effort"))
     yield ("The plan", ["Milestone", "State", "Date", "Progress"], [
@@ -63,13 +72,19 @@ def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[
         [_plain(x) for x in [*said, *(effort.get("lines") or [])]])
 
 
-def plan_lines(section: dict[str, Any]) -> list[str]:
+def _bare(section: dict[str, Any]) -> bool:
+    """True when the server sent only its answer."""
+    return not (_rows(section, "milestones") or _rows(section, "projects")
+                or section.get("hidden"))
+
+
+def plan_lines(section: dict[str, Any], name: str = SECTION) -> list[str]:
     """The section for the model: the answer first, then each part. It prints
     each row. The gateway caps the parts and says what it left out."""
-    out = ["milestones:", f"  answer: {data(section.get('answer'))}"]
+    out = [f"{name}:", f"  answer: {data(section.get('answer'))}"]
     if section.get("summary"):
         out.append(f"  summary: {data(section['summary'])}")
-    if not _rows(section, "milestones") and not section.get("hidden"):
+    if _bare(section):
         return out
     for heading, _, cells, lines in _parts(section):
         out.append(f"  {heading}:")
@@ -85,12 +100,14 @@ def table_lines(section: dict[str, Any]) -> list[str]:
     return [line for _, _, _, lines in _parts(section) for line in lines]
 
 
-def plan_tables(section: dict[str, Any], rows_max: int) -> list[dict[str, Any]]:
+def plan_tables(
+    section: dict[str, Any], rows_max: int, name: str = SECTION,
+) -> list[dict[str, Any]]:
     """The section as the tables of the card: the answer, then each part."""
     said = [_plain(section.get(k)) for k in ("answer", "summary") if section.get(k)]
-    out = [{"title": "Project status", "columns": ["Answer"],
+    out = [{"title": PLAN_SECTIONS[name], "columns": ["Answer"],
             "rows": [{"cells": [line]} for line in said]}]
-    if not _rows(section, "milestones") and not section.get("hidden"):
+    if _bare(section):
         return out
     for heading, columns, cells, lines in _parts(section):
         blank = [""] * (len(columns) - 1)
@@ -104,4 +121,4 @@ def plan_tables(section: dict[str, Any], rows_max: int) -> list[dict[str, Any]]:
     return [t for t in out if t["rows"]]
 
 
-__all__ = ["SECTION", "plan_lines", "plan_tables", "table_lines"]
+__all__ = ["PLAN_SECTIONS", "SECTION", "plan_lines", "plan_tables", "table_lines"]

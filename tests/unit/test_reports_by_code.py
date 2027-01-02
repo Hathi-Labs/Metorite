@@ -502,23 +502,27 @@ def test_a_report_of_every_section_keeps_to_twelve_visuals() -> None:
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "report_milestones.json"
     payload["sections"]["milestones"] = json.loads(
         fixture.read_text(encoding="utf-8"))["sections"]["milestones"]
+    # EM-13b. The picture of all projects draws two.
+    payload["sections"]["all_projects"] = json.loads(
+        fixture.with_name("report_all_projects.json").read_text(encoding="utf-8"),
+    )["sections"]["all_projects"]
     # WS-27bn RA-3 adds `waiting`. Its card reads `questions`, which this
     # payload does not carry, so it adds no visual. RA-4 adds `agent_runs`,
     # and its card reads `silent`, which the payload does not carry either.
     # RA-5 adds `quality`, and its card reads `checks.failing`, which the
     # payload does not carry.
-    assert len(payload["sections"]) == 14
+    assert len(payload["sections"]) == 15
     spec = views._report_spec(payload)
     visuals = [s["visual"] for s in spec["sections"] if "visual" in s]
     assert len(visuals) + (1 if spec.get("kpis") else 0) <= 12
-    # Fourteen tables ask for a place, and three of the last ones say why they
-    # are out. The five tables of the milestones come first, so they stay.
+    # Sixteen tables ask for a place, and five of the last ones say why they are
+    # out. The tables of the two plan sections come first, so they stay.
     tables = [v for v in visuals if v["kind"] == "table"]
     assert len(tables) == 11
-    assert [t["columns"][0] for t in tables[:5]] == [
-        "Answer", "Milestone", "Task", "Milestone", "Milestone"]
+    assert [t["columns"][0] for t in tables[:7]] == [
+        "Answer", "Project", "Answer", "Milestone", "Task", "Milestone", "Milestone"]
     left = [s for s in spec["sections"] if views.REPORT_TABLE_LEFT_OUT in (s.get("text") or "")]
-    assert len(left) == 3
+    assert len(left) == 5
     reports.layout_of(reports.check_report(spec))
 
 
