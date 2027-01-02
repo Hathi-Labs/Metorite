@@ -331,6 +331,9 @@ async def test_r8_a_file_comes_in_all_or_nothing(pl, app_engine) -> None:
     rules = (await _ok(pl, _admin(o), "GET", f"{L}/{made}/rules"))["rules"]
     assert [(r["min_qty"], r["amount"], r["valid_to"]) for r in rules] == [
         (None, "90.00", None), ("100", "80.00", "2027-12-31"), ("1000", "72.50", None)]
+    said = _run(pl, "SELECT summary FROM crm_change_log WHERE entity_id = :i "
+                    "AND summary LIKE '%3 prices%'", i=made)
+    assert len(said) == 1, "one row of the Change history for the file"
     again = await _file(pl, o, made, good.encode())
     assert (again.status_code, again.json()["detail"]["code"]) == (409, "rule_taken")
     assert len(_records(pl, o)) == 4
@@ -414,13 +417,18 @@ async def test_r8_with_the_flag_off_nothing_is_there(pl, app_engine, monkeypatch
     # On, and the answers of before stay.
     monkeypatch.setattr(get_settings(), "crm_price_lists_orgs", "*", raising=False)
     made = (await _list(pl, o))["id"]
-    await _rule(pl, o, made, product, "1")
+    rule = (await _rule(pl, o, made, product, "1"))["id"]
     assert _objects(pl, o) == {"product", "price", "price_list", "price_rule"}
     assert off == [await _ok(pl, _admin(o), "GET", p) for p in (
         "/crm/products", f"/crm/prices?product={product}")]
     # Off again: the lists stay, and each other route works.
     monkeypatch.setattr(get_settings(), "crm_price_lists_orgs", "", raising=False)
     kept = _records(pl, o)
+    # ⚠️ With a list and a price that exist, so each 404 is the one of the flag.
+    for method, path, body in (("GET", f"{L}/{made}/rules", None),
+                               *await _paths(made, rule, product)):
+        r = await _call(pl, _admin(o), method, path, body)
+        assert (r.status_code, r.json()["detail"]) == (404, "Not Found"), path
     await _product(pl, o)
     assert _records(pl, o) == kept and len(kept) == 2
 
