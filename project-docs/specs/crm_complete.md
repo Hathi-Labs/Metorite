@@ -1202,6 +1202,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
   - **Old rates.** The list still has 12% and 28%, with the words "old rate", because some goods have them.
   - **Limits.** The chat has no tool for it yet. It shows no history of the changes. A member cannot add a product on the screen.
   - **Fences:** `test_crm_quotes_r8.py` (`test_r8_the_gst_fields_…`) and `productTax.live.test.tsx`.
+  - **The picture (task 7496).** The same tab and the same flag give a product one small picture. `organization_identity.md` §4a, OI-6b-5a, owns it.
 - **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
 - **The quote store of 10g needs only 10f-1.** A quote takes the price, and not the cost. The PDF of 10g-3 also needs OI-6a.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.
@@ -1298,7 +1299,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
 - **A downloaded quote does not change.** A save and a delete are 409 `quote_issued`, also when they waited for the last step of the download. The screen shows the quote as text. The list says "Downloaded" and offers no Delete.
 - **The two caps.** A deal has at most 50 quotes that nobody downloaded, and at most 200 quotes.
 - **The refusals.** 409 `quote_needs_price`, `quote_empty`, `company_details_missing` (no legal name) and `company_details_off`. 503 `company_details_unread` for a fault of the read. 422 `logo_type` for a GIF or a WebP logo. A fault of the renderer has its own status and the code `pdf_failed`. No answer and no log line holds a bank detail.
-- **The letters.** The page draws Devanagari, Tamil and Arabic through the shaper of MuPDF, so the letters join. All text of a member is escaped. The page has no link, and its one image is the logo of the organization.
+- **The letters.** The page draws Devanagari, Tamil and Arabic through the shaper of MuPDF, so the letters join. All text of a member is escaped. The page has no link. Its images are the logo of the organization, and the pictures of its products while an admin has their column on (`organization_identity.md` §4a, OI-6b-5b).
 - **The screen.** With unsaved changes, "Download" asks for a save and sends nothing. The form is off while the page is made. A lost answer reads the quote again, because the download can have landed. After a lost save, the read also says if that save landed.
 - **The ZIP export** reads all its files in one snapshot, and `quotes.csv` has the column `issued_at`.
 - **⚠️ Limits.**

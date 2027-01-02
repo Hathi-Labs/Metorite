@@ -367,6 +367,7 @@ class TestTheNumberOfTheCompany:
 
     DEV = "919811100001:7@s.whatsapp.net"
     NEW = "919811100001:8@s.whatsapp.net"
+    OF_B = "919811100002:7@s.whatsapp.net"
 
     @pytest.fixture()
     def paired(self, world: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
@@ -376,7 +377,9 @@ class TestTheNumberOfTheCompany:
                             ("team_chats_orgs", world.a), ("team_chats_connect_orgs", world.a),
                             ("whatsapp_team_number_orgs", world.a)):
             monkeypatch.setattr(s, name, value, raising=False)
-        gone = text("DELETE FROM team_chat_wa_devices WHERE organization_id = CAST(:o AS uuid)")
+        gone = text("DELETE FROM team_chat_wa_devices WHERE organization_id = CAST(:o AS uuid) "
+                    "OR device_jid = :b")
+        org["b"] = self.OF_B
         with world.p.admin_engine.begin() as c:
             c.execute(gone, org)
             c.execute(text("INSERT INTO team_chat_wa_devices (organization_id, device_jid, state, "
@@ -431,6 +434,44 @@ class TestTheNumberOfTheCompany:
                           "WHERE member_email = :m", m=CEE)
         assert (await _call(paired, "POST", INVITE, {"emails": [CEE]})).json()["invited"] == [CEE]
         assert len(await _bell(paired, CEE)) == 1
+
+    @pytest.mark.parametrize("state", ["logged_out", "banned"])
+    async def test_a_banned_or_logged_out_number_makes_each_member_link_again(
+        self, paired: Any, monkeypatch: pytest.MonkeyPatch, state: str,
+    ) -> None:
+        """WN-12. A short loss of the line changes nothing, and the number of org B
+        does not move."""
+        both = f"{paired.a},{paired.b}"
+        for name in ("team_chats_orgs", "team_chats_connect_orgs", "whatsapp_team_number_orgs"):
+            monkeypatch.setattr(get_settings(), name, both)
+        # The bot is on, so an admin can invite also with no number.
+        monkeypatch.setattr(get_settings(), "whatsapp_assistant_orgs", both)
+        monkeypatch.setattr(get_settings(), "whatsapp_assistant_display_number", "919800000000")
+        self._run(paired, "INSERT INTO team_chat_wa_devices (organization_id, device_jid, state, "
+                          "team_send_jid) VALUES (CAST(:o AS uuid), :d, 'connected', :d)",
+                  o=paired.b, d=self.OF_B)
+        self._linked_with(paired, CEE, self.DEV)
+        _link(paired, paired.b, OTHER)
+        self._run(paired, "UPDATE whatsapp_member_links SET device_jid = :d WHERE member_email = :m",
+                  d=self.OF_B, m=OTHER)
+        self._run(paired, "UPDATE whatsapp_member_links SET linked_at = now() - interval '9 days' "
+                          "WHERE member_email = ANY(ARRAY[:m, :o])", m=CEE, o=OTHER)
+
+        async def linked_of_b() -> bool:
+            got = await _call(paired, "GET", READ, org=paired.b, email=OTHER)
+            return {m["email"]: m["linked"] for m in got.json()["members"]}[OTHER]
+
+        move = "UPDATE team_chat_wa_devices SET state = :s WHERE device_jid = :d"
+        self._run(paired, move, s="disconnected", d=self.DEV)
+        assert await self._linked(paired) == {ADMIN: False, BEE: False, CEE: True}
+        self._run(paired, move, s=state, d=self.DEV)
+        assert await self._linked(paired) == {ADMIN: False, BEE: False, CEE: False}
+        assert await linked_of_b() is True
+        got = await _call(paired, "POST", INVITE, {"everyone": True})
+        assert CEE in got.json()["invited"]
+        assert len(await _bell(paired, CEE)) == 1
+        self._run(paired, move, s="connected", d=self.DEV)
+        assert await self._linked(paired) == {ADMIN: False, BEE: False, CEE: True}
 
     async def test_off_the_flag_a_company_link_is_no_link_and_a_bot_link_stays(
         self, paired: Any, monkeypatch: pytest.MonkeyPatch,

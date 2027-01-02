@@ -159,18 +159,44 @@ def words(text: Any) -> list[str]:
     return list(_words(str(text or "")))
 
 
-def exact_words(name: str) -> frozenset[str]:
-    """The folded words of *name*, for a match of WHOLE words. Case, a Latin accent and a
-    format character do not count. It keeps each mark of a script, such as a vowel sign of
-    Hindi. It is not :func:`fold`, which also joins near spellings. Two callers give or take
-    access by it: ``package_host/share_check`` and ``acb_skills/studio_writer_tools``."""
+#: The accents and the format characters (such as a zero-width space) that a search by a part of
+#: a name ignores. Each accent is its own character after NFKD. A vowel sign of Hindi is not one.
+MARKS = "[\u0300-\u036f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
+_MARKS = re.compile(MARKS)
+
+
+def bare_text(text: str) -> str:
+    """*text* in lower case with none of :data:`MARKS`, and "ß" as "ss": "Díaz" gives "diaz". A
+    search by a part of a name compares this on both sides. :func:`bare_sql` is its SQL half.
+    Python writes the last sigma of a Greek word as "ς" and SQL does not, so both take the plain sigma."""
+    return _MARKS.sub("", unicodedata.normalize("NFKD", text)).lower().replace("ß", "ss").replace("\u03c2", "\u03c3")
+
+
+def bare_sql(expr: str) -> str:
+    """The SQL of :func:`bare_text` for the column *expr*, which is never text of a caller. The
+    ladder has no ``unaccent``. It uses no index, so use it on the rows of one company."""
+    low = f"lower(regexp_replace(normalize({expr}, NFKD), '{MARKS}', '', 'g'))"
+    return f"replace(replace({low}, 'ß', 'ss'), '\u03c2', '\u03c3')"
+
+
+def name_parts(name: str) -> list[str]:
+    """The words of *name* in order, with their case. A sign such as an apostrophe ends a word. An
+    accent and a format character do not count. It keeps each mark of a script, such as a vowel
+    sign of Hindi."""
     out = []
-    for ch in unicodedata.normalize("NFKD", name.casefold()):
+    for ch in unicodedata.normalize("NFKD", name):
         kind = unicodedata.category(ch)
         if "\u0300" <= ch <= "\u036f" or kind == "Cf":
             continue
         out.append(ch if kind[0] in "LMN" else " ")
-    return frozenset("".join(out).casefold().split())
+    return "".join(out).split()
+
+
+def exact_words(name: str) -> frozenset[str]:
+    """The folded :func:`name_parts` of *name*, for a match of WHOLE words. Case does not count. It
+    is not :func:`fold`, which also joins near spellings. Two callers give or take access by it:
+    ``package_host/share_check`` and ``acb_skills/studio_writer_tools``."""
+    return frozenset(" ".join(name_parts(name.casefold())).casefold().split())
 
 
 def holds_letter(text: Any) -> bool:

@@ -640,12 +640,15 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # BRAIN-5f reads through the same class, so it is no path of its own.
     # BRAIN-10c adds the two reads by id to the list, and so the graph (BRAIN-7), My Day
     # (BRAIN-11) and the search by meaning. Each passes the viewer of the session member.
+    # OI-6b-5a (task 7496) adds the picture of a catalog product: each route reads
+    # the product with the Viewer of the session member before it touches the file.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/studio/app_exports.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/form_module.py",
                        "apps/services/gateway/gateway/routes/crm/own_modules.py",
                        "apps/services/gateway/gateway/routes/crm/prices.py",
+                       "apps/services/gateway/gateway/routes/crm/product_pictures.py",
                        "apps/services/gateway/gateway/routes/crm/products.py",
                        "apps/services/gateway/gateway/routes/workflows/record_values.py",
                        "apps/services/gateway/gateway/studio/ops_opening_load.py",

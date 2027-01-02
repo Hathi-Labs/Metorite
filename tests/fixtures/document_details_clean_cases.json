@@ -58,6 +58,13 @@
       "clean": "show"
     },
     {
+      "name": "an empty picture column hides",
+      "group": "format",
+      "field": "picture",
+      "raw": " ",
+      "clean": "hide"
+    },
+    {
       "name": "a column that is off stays off",
       "group": "format",
       "field": "hsn_sac",
