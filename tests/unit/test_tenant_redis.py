@@ -535,6 +535,7 @@ def test_binary_client_is_the_same_wrapper_over_a_second_small_pool(monkeypatch)
         assert binary_kwargs["max_connections"] == tr.BINARY_POOL_MAX_CONNECTIONS
         assert tr.BINARY_POOL_MAX_CONNECTIONS <= 4
         assert text_kwargs["decode_responses"] is True
+        assert text_kwargs["max_connections"] == tr.POOL_MAX_CONNECTIONS
         assert binary._client is not text_client._client
         assert again._client is binary._client
 
@@ -542,6 +543,44 @@ def test_binary_client_is_the_same_wrapper_over_a_second_small_pool(monkeypatch)
         assert tr._POOL is None and tr._BINARY_POOL is None
     finally:
         tr.reset_pool_for_tests()
+
+
+def test_the_slots_of_the_agent_edge_stay_under_the_main_pool() -> None:
+    """Task 7574. The pool refuses an act over its ceiling, and a request count
+    then lets its request pass. So all the slots of the edge process together
+    leave room for the acts that have none."""
+    from acb_auth import connector_link
+    from agent_edge import door_count, oauth_limit
+
+    slots = (oauth_limit.REDIS_AT_ONCE + door_count.MCP_AT_ONCE + door_count.POLL_AT_ONCE
+             + connector_link.DOOR_REDIS_SLOTS)
+    assert slots + 6 <= tr.POOL_MAX_CONNECTIONS
+
+
+#: Each line of the edge that makes a semaphore. Those with ``Redis`` are in the
+#: sum of the test above, and the others guard no Redis act.
+_EDGE_SEMAPHORES = {
+    "asyncio.Semaphore(REDIS_AT_ONCE)": "Redis",
+    "asyncio.Semaphore(MCP_AT_ONCE)": "Redis",
+    "asyncio.Semaphore(POLL_AT_ONCE)": "Redis",
+    "asyncio.Semaphore(DOOR_REDIS_SLOTS)": "Redis",
+    "asyncio.Semaphore(1)": "the database turn of oauth_turn",
+    "asyncio.Semaphore(STATUS_READ_CONCURRENCY)": "calls of the gateway",
+    "asyncio.Semaphore(ATTACHMENT_READS_AT_ONCE)": "calls of the gateway",
+}
+
+
+def test_a_new_semaphore_of_the_edge_says_if_it_guards_redis() -> None:
+    """A new slot goes into the sum above, or its entry here says why not."""
+    import re
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    files = [*(repo / "apps/services/agent_edge/agent_edge").rglob("*.py"),
+             repo / "packages/acb_auth/acb_auth/connector_link.py"]
+    found = {hit for path in files for hit in re.findall(
+        r"\b(?:asyncio\.)?(?:Bounded)?Semaphore\([^)]*\)", path.read_text(encoding="utf-8"))}
+    assert found == set(_EDGE_SEMAPHORES)
 
 
 # ---------------------------------------------------------------------------

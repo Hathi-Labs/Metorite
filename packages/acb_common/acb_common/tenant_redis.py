@@ -858,6 +858,13 @@ class TenantPipeline:
 #: does. Mirrors ``activity.py``'s pooled client settings.
 _POOL: Any = None
 
+#: Connection ceiling of the main pool, in each process. The pool refuses one
+#: more at once. A module that runs many acts at the same time takes slots of
+#: its own, and the slots of one process stay under this number. The agent edge
+#: has 18 (task 7574), and 6 stay free for the acts with no slot. A connection
+#: opens only when an act needs it. Fence: ``test_tenant_redis.py``.
+POOL_MAX_CONNECTIONS = 24
+
 #: The second pool, for values that are bytes (WS-17 EM-T2b). The main pool
 #: decodes every reply as UTF-8, so a binary value (an email attachment) either
 #: raises on read or, caught, turns each cache read into a silent miss. This
@@ -871,7 +878,7 @@ BINARY_POOL_MAX_CONNECTIONS = 4
 
 #: The third pool, for long blocking reads (H-201c). The live activity feed
 #: holds an ``XREAD BLOCK 15000`` open for each viewer. On the main pool of
-#: 16, a few open feeds take every connection, and each other caller then
+#: that time (16), a few open feeds take every connection, and each other caller then
 #: gets "Too many connections". This pool keeps those reads apart. It is the
 #: SAME wrapper over it, so the key discipline is identical.
 _BLOCKING_POOL: Any = None
@@ -922,7 +929,7 @@ def get_tenant_redis(*, binary: bool = False, blocking: bool = False) -> TenantR
         _POOL = aioredis.from_url(
             get_settings().redis_url,
             decode_responses=True,
-            max_connections=16,
+            max_connections=POOL_MAX_CONNECTIONS,
             health_check_interval=30,
         )
     return TenantRedis(_POOL)
