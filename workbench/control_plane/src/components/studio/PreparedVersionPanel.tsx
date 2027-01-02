@@ -65,6 +65,14 @@ type PreparedState = ReturnType<typeof usePreparedVersion>;
 
 function PreparedVersionPanel({ state }: { state: PreparedState }) {
   const { read, prepared: p, blocked, busy, problem, done } = state;
+  const reason = useRef<HTMLParagraphElement>(null);
+  const refusal = useRef<HTMLParagraphElement>(null);
+  // The body scrolls, and these lines are its last part (task 7437, as in `PublishDialog`). With a long list the
+  // owner would see nothing after a refused press, or a closed press with no reason. The refusal comes last, so it wins.
+  useEffect(() => {
+    reason.current?.scrollIntoView?.({ block: "nearest" });
+    refusal.current?.scrollIntoView?.({ block: "nearest" });
+  }, [read, problem]);
   if (read === null) return <p role="status" className="text-muted-foreground">Reading the prepared version…</p>;
   if (read.kind === "failed") {
     return (
@@ -122,7 +130,7 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
         </ul>
       </section>
       {stale ? <p className="break-words text-foreground">{stale}</p> : null}
-      {blocked ? <p role="alert" className="break-words text-destructive">{blocked}</p> : null}
+      {blocked ? <p ref={reason} role="alert" className="scroll-mb-3 break-words text-destructive">{blocked}</p> : null}
       {!blocked && p.needsApproval ? (
         <p role="status" className="break-words text-foreground">
           {waits ? "This version waits for the approval of another member. Come back when it is approved."
@@ -131,7 +139,7 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
         </p>
       ) : null}
       {busy ? <p role="status" className="text-muted-foreground">Working. A large app can take some minutes.</p> : null}
-      {problem ? <p role="alert" className="break-words text-destructive">{problem}</p> : null}
+      {problem ? <p ref={refusal} role="alert" className="scroll-mb-3 break-words text-destructive">{problem}</p> : null}
     </div>
   );
 }
