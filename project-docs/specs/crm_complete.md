@@ -1518,6 +1518,7 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - Only a product line can be optional. It has its own price and amount. It is in no subtotal, no tax, no place of supply and no total. `_sums` of `quotes.py` is the one place for the sums. `_tax_kept` and `_supply` leave it out of the place of supply.
 - The PDF prints these lines in a second table after the totals, with the title "Optional items". Their numbers go on from the first table.
 - A section whose products are all optional goes to that table with its notes. `_two_tables` and the screen have the same rule.
+- The two parts of the quote form are the two tables of the PDF. A move never puts an optional product under another section.
 - A save with no `optional` key keeps the stored mark, because an older screen does not know it. The next version and a copy keep it too.
 - The 10% rule, the limit of 100 lines and the size of a sum count these lines too. A download needs a price on each of them.
 - A person chooses a line on a draft: a save with `optional: false` takes it in. The choice of a customer on a public page is 10h.

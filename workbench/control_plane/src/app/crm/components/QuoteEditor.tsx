@@ -44,11 +44,10 @@ import {
   findProducts,
   FULL,
   MAX_LINES,
+  movedLines,
   OPTIONAL_HELP,
   OPTIONAL_TITLE,
-  optionalSections,
-  parts,
-  SECTION_GOES,
+  printed,
   NEEDS_PRICE,
   OLD_PRICE,
   PARTY_KEYS,
@@ -280,12 +279,13 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
   };
   const stored = new Map(saved.lines.map((l) => [l.id, l]));
   const full = draft.lines.length >= MAX_LINES;
-  const { counted, optional } = parts(draft.lines);
-  const goes = optionalSections(draft.lines);
+  // The two parts are the two tables of the PDF.
+  const { counted, optional } = printed(draft.lines);
   /** The gateway knows the mark of an optional product. */
   const marks = saved.optional_count !== undefined;
-  /** The part of the form that holds *line*. A move stays in it. */
-  const partWith = (line: LineDraft) => (line.optional ? optional : counted);
+  /** The part of the form that holds *line*. */
+  const partWith = (line: LineDraft) => (optional.includes(line) ? optional : counted);
+  const may = (line: LineDraft) => ({ up: movedLines(draft.lines, line, -1) !== null, down: movedLines(draft.lines, line, 1) !== null });
   /** The products of the last search, because a pick gives an id and a name only. */
   const found = useRef(new Map<string, CatalogProduct>());
 
@@ -295,15 +295,16 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     nextFocus(spot(key, "text"));
     setSaid(`Added a ${kind} as line ${counted.length + 1}.`);
   };
-  const move = (line: LineDraft, at: number, step: 1 | -1) => {
-    const to = at + step;
-    // The button at the end of the list turns off, so the other one takes the focus.
-    const own = partWith(line);
-    const last = to === 0 || to === own.length - 1;
-    const down = last ? step === -1 : step === 1;
-    nextFocus(spot(line.key, down ? "down" : "up"));
+  const move = (line: LineDraft, step: 1 | -1) => {
+    const lines = movedLines(draft.lines, line, step);
+    if (!lines) return;
+    const now = printed(lines);
+    const own = now.optional.includes(line) ? now.optional : now.counted;
+    // The button at the end of the way turns off, so the other one takes the focus.
+    const on = movedLines(lines, line, step) !== null;
+    nextFocus(spot(line.key, (step === 1) === on ? "down" : "up"));
     store.move(line.key, step);
-    setSaid(`Moved to line ${to + 1} of ${own.length}.`);
+    setSaid(`Moved to line ${own.indexOf(line) + 1} of ${own.length}.`);
   };
   const setOptional = (line: LineDraft, on: boolean) => {
     // The line goes to the other part of the form, so its own button keeps the focus there.
@@ -385,16 +386,14 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                   <Line
                     key={line.key}
                     line={line}
-                    at={n}
-                    count={counted.length}
+                    may={may(line)}
                     stored={line.id === null ? undefined : stored.get(line.id)}
                     currency={saved.currency}
                     dirty={dirty}
                     errors={errors}
                     store={store}
-                    onMove={(step) => move(line, n, step)}
+                    onMove={(step) => move(line, step)}
                     onRemove={() => remove(line, n)}
-                    goes={goes.has(line)}
                     onOptional={marks ? (on) => setOptional(line, on) : undefined}
                   />
                 ))}
@@ -453,16 +452,14 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                   <Line
                     key={line.key}
                     line={line}
-                    at={n}
-                    count={optional.length}
+                    may={may(line)}
                     stored={line.id === null ? undefined : stored.get(line.id)}
                     currency={saved.currency}
                     dirty={dirty}
                     errors={errors}
                     store={store}
-                    onMove={(step) => move(line, n, step)}
+                    onMove={(step) => move(line, step)}
                     onRemove={() => remove(line, n)}
-                    goes={false}
                     onOptional={marks ? (on) => setOptional(line, on) : undefined}
                   />
                 ))}
@@ -590,10 +587,10 @@ export function lineName(line: LineDraft): string {
   return line.text.trim().split("\n")[0].slice(0, 60) || `the ${line.kind}`;
 }
 
-function Line({ line, at, count, stored, currency, dirty, errors, store, onMove, onRemove, goes, onOptional }: {
+function Line({ line, may, stored, currency, dirty, errors, store, onMove, onRemove, onOptional }: {
   line: LineDraft;
-  at: number;
-  count: number;
+  /** The ways that the line can move in its part. */
+  may: { up: boolean; down: boolean };
   /** The line as the gateway holds it. Absent for a new line. */
   stored?: Quote["lines"][number];
   currency: string;
@@ -602,8 +599,6 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
   store: QuoteStore;
   onMove: (step: 1 | -1) => void;
   onRemove: () => void;
-  /** A section that the PDF shows with the optional products. */
-  goes: boolean;
   /** Absent while the gateway does not know an optional product. */
   onOptional?: (on: boolean) => void;
 }) {
@@ -612,8 +607,8 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
   const error = errors[`${line.key}.line`];
   const acts = (
     <span className="-mr-1 flex shrink-0 items-center">
-      <Button variant="ghost" size="icon-sm" icon="ChevronUp" data-spot={`${line.key}-up`} aria-label={`Move ${name} up`} title="Move up" disabled={at === 0} onClick={() => onMove(-1)} />
-      <Button variant="ghost" size="icon-sm" icon="ChevronDown" data-spot={`${line.key}-down`} aria-label={`Move ${name} down`} title="Move down" disabled={at === count - 1} onClick={() => onMove(1)} />
+      <Button variant="ghost" size="icon-sm" icon="ChevronUp" data-spot={`${line.key}-up`} aria-label={`Move ${name} up`} title="Move up" disabled={!may.up} onClick={() => onMove(-1)} />
+      <Button variant="ghost" size="icon-sm" icon="ChevronDown" data-spot={`${line.key}-down`} aria-label={`Move ${name} down`} title="Move down" disabled={!may.down} onClick={() => onMove(1)} />
       <Button variant="ghost" size="icon-sm" icon="Trash2" data-spot={`${line.key}-remove`} aria-label={`Remove ${name}`} title="Remove this line" onClick={onRemove} />
     </span>
   );
@@ -643,7 +638,6 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
             )
           }
         </Field>
-        {goes && line.kind === "section" ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{SECTION_GOES}</p> : null}
         {refused}
       </li>
     );

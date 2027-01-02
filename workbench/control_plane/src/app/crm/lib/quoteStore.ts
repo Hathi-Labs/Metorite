@@ -39,7 +39,9 @@ import {
   discountBp,
   discountText,
   MAX_LINES,
+  movedLines,
   PARTY_KEYS,
+  withLine,
   type LineBody,
   type NewQuote,
   type Party,
@@ -337,10 +339,10 @@ export type QuoteStore = {
   setParty: (side: "bill_to" | "ship_to", name: PartyKey, value: string) => void;
   setTaxOff: (off: boolean) => void;
   setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today" | "optional">>) => void;
-  /** Add a line at the end. It gives the key of the line, or null when the quote is full. */
+  /** Add a line at the end of the products that count. It gives the key of the line, or null when the quote is full. */
   addItem: (product: CatalogProduct) => string | null;
   addText: (kind: "section" | "note") => string | null;
-  /** Move a line one place in its own part: the products that count, or the optional ones. */
+  /** Move a line one place in its own part (`movedLines`). */
   move: (key: string, step: 1 | -1) => void;
   /** Remove a line. The undo puts it back, and answers false when the form moved on. */
   remove: (key: string) => Undo;
@@ -447,7 +449,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     const { draft } = state;
     if (!draft || draft.lines.length >= MAX_LINES || state.download.running) return null;
     const key = newKey();
-    edit({ ...draft, lines: [...draft.lines, { ...line, key }] }, () => false);
+    edit({ ...draft, lines: withLine(draft.lines, { ...line, key }) }, () => false);
     return key;
   };
 
@@ -710,13 +712,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     addText: (kind) => add({ ...BLANK_LINE, kind }),
     move: (key, step) => {
       if (!state.draft) return;
-      const lines = [...state.draft.lines];
-      const at = lines.findIndex((l) => l.key === key);
-      let to = at + step;
-      while (at >= 0 && lines[to] && lines[to].optional !== lines[at].optional) to += step;
-      if (at < 0 || to < 0 || to >= lines.length) return;
-      [lines[at], lines[to]] = [lines[to], lines[at]];
-      edit({ ...state.draft, lines }, () => false);
+      const line = state.draft.lines.find((l) => l.key === key);
+      const lines = line && movedLines(state.draft.lines, line, step);
+      if (lines) edit({ ...state.draft, lines }, () => false);
     },
     remove: (key) => {
       const { draft, saved } = state;

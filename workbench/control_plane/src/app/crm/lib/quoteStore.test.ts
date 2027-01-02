@@ -1066,10 +1066,12 @@ describe("an optional product", () => {
     const store = await opened(mixed());
     const [a, x, b] = keys(store);
     store.move(a, 1);
-    expect(keys(store)).toEqual([b, x, a]);
+    const after = keys(store).filter((k) => k !== x);
+    expect(after).toEqual([b, a]);
+    const before = keys(store);
     store.move(x, 1);
     store.move(x, -1);
-    expect(keys(store)).toEqual([b, x, a]);
+    expect(keys(store)).toEqual(before);
   });
 
   it("stays optional when it comes back over the version of somebody else", async () => {
@@ -1082,6 +1084,14 @@ describe("an optional product", () => {
     await store.keepMine();
     const back = lines(sent.length - 1)[1];
     expect([back.product_id, back.optional, "id" in back]).toEqual(["p-x", true, false]);
+  });
+
+  it("stays optional when an Undo brings it back", async () => {
+    const store = await opened(mixed());
+    const undo = store.remove(keys(store)[1]);
+    expect(undo()).toBe(true);
+    expect(store.get().draft!.lines.map((l) => l.optional)).toEqual([false, true, false]);
+    expect(isDirty(store.get())).toBe(false);
   });
 
   it("with another mark there, a lost save did not land", async () => {

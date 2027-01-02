@@ -2127,7 +2127,8 @@ def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
 
 def _quote_options(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     """The optional lines after the totals, in a table of their own. The title and the note
-    stay with the head of the table, its first section and up to four lines of its first name."""
+    stay with the head of the table, its first section and up to four lines of its first name.
+    A note of a section can take that room."""
     if not q.get("options"):
         return
     m, c = cv.MARGIN, cv.w.c
