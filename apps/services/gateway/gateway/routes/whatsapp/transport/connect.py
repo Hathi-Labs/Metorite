@@ -15,7 +15,6 @@ Two seams that turn "paste a curl command" into a guided, verifiable UI:
 
 from __future__ import annotations
 
-import json
 import os
 import secrets
 from datetime import UTC, datetime
@@ -31,6 +30,7 @@ from gateway.routes.whatsapp.core import (
     _instantiate_provider,
     _tenant_session,
     assert_account_owned,
+    read_sign_in,
     router,
 )
 from pydantic import BaseModel
@@ -583,13 +583,11 @@ async def retry_history_sync(
     if deadline is None or datetime.now(UTC) >= deadline:
         raise HTTPException(status_code=409, detail=HISTORY_WINDOW_PASSED)
 
-    from acb_llm.key_store import get_key_store
-    creds = json.loads(get_key_store().decrypt(row.credentials_encrypted))
+    _keys, creds = read_sign_in(row, account_id)
     token = creds.get("access_token") if isinstance(creds, dict) else None
     if not token:
-        raise HTTPException(
-            status_code=409, detail="This number has no stored token. "
-                                    "Disconnect it and connect it again.")
+        # Never "disconnect it": a Disconnect deletes the chats of the number.
+        raise reauth.SignInUnreadable()
     state, error = await start_history_sync(
         account_id, row.phone_number_id, str(token),
         stored=AccountRef(

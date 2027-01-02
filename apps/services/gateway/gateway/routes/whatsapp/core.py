@@ -156,6 +156,20 @@ def _instantiate_provider(name: str, creds: dict[str, Any]):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def read_sign_in(row: Any, account_id: str) -> tuple[Any, Any]:
+    """``(the key store, the stored sign-in)`` of an account row. A wrong key gives
+    ``reauth.SignInUnreadable`` (503) in plain words, and never a bare 500."""
+    from acb_llm.key_store import get_key_store
+    from gateway.routes.whatsapp import reauth
+    store = get_key_store()
+    try:
+        return store, json.loads(store.decrypt(row.credentials_encrypted))
+    except Exception as exc:
+        _log.error("whatsapp.sign_in_unreadable", account_id=account_id,
+                   error_class=type(exc).__name__)
+        raise reauth.SignInUnreadable() from None
+
+
 async def _provider_for_account(db: Any, account_id: str):
     """Load + decrypt creds and build the account's provider, per the
     ``provider`` column.
@@ -170,7 +184,8 @@ async def _provider_for_account(db: Any, account_id: str):
     ``NumberNeedsReauth`` (409) before the decrypt. The driver carries
     ``account_ref``, the row and the exact ciphertext that it uses. Each module
     that calls this gives the error of a driver call to ``reauth.note_refusal``
-    after its session closed.
+    after its session closed. A sign-in that does not decrypt raises
+    ``SignInUnreadable`` (503).
     """
     from gateway.routes.whatsapp import reauth
     from sqlalchemy import text
@@ -188,9 +203,7 @@ async def _provider_for_account(db: Any, account_id: str):
         raise HTTPException(status_code=409, detail=reason)
     if reauth.is_held(row):
         raise reauth.NumberNeedsReauth()
-    from acb_llm.key_store import get_key_store
-    store = get_key_store()
-    creds = json.loads(store.decrypt(row.credentials_encrypted))
+    store, creds = read_sign_in(row, str(row.id))
     provider = _instantiate_provider(
         getattr(row, "provider", None) or "cloud_api", creds)
     provider.account_ref = AccountRef(

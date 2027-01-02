@@ -172,7 +172,7 @@ def test_the_words_are_the_words_of_the_spec():
     spec = (_ROOT / "project-docs" / "specs" / "whatsapp_message_manager.md").read_text(
         encoding="utf-8")
     for words in (reauth.WORDS_SEND, reauth.WORDS_SEND_STALE, reauth.WORDS_CALL,
-                  reauth.WORDS_NEW_TOKEN):
+                  reauth.WORDS_NEW_TOKEN, reauth.WORDS_UNREADABLE):
         assert f'"{words}"' in spec, words
     assert reauth.NumberNeedsReauth().detail == reauth.WORDS_CALL
 
@@ -214,10 +214,14 @@ def test_each_module_that_builds_a_stored_driver_notes_a_refusal():
 def test_each_module_that_reads_a_stored_token_is_known():
     """A second read of the ciphertext would skip the gate of ``core``."""
     readers = {name for name, src in _sources().items() if ".decrypt(" in src}
-    assert readers == {"whatsapp/core.py", "whatsapp/transport/connect.py"}
-    connect = _sources()["whatsapp/transport/connect.py"]
-    gate, read = connect.index("reauth.is_held(row)"), connect.index(".decrypt(")
-    assert gate < read, "the retry decrypts before it asks for the state"
+    assert readers == {"whatsapp/core.py"}
+    # Task 7466: the one reader is ``core.read_sign_in``. Each caller asks for the state first.
+    users = {name for name, src in _sources().items() if "read_sign_in" in _calls(src)}
+    assert users == {"whatsapp/core.py", "whatsapp/transport/connect.py"}
+    for name in users:
+        src = _sources()[name]
+        gate, read = src.index("reauth.is_held(row)"), src.index("creds = read_sign_in(row")
+        assert gate < read, f"{name} decrypts before it asks for the state"
 
 
 def test_only_reauth_writes_the_state_and_only_two_statements_clear_it():

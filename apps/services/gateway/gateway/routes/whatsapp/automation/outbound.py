@@ -139,7 +139,7 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
             reachable = await _open_chats(db, account_id, targets)
     except reauth.NumberNeedsReauth:
         return _nothing_sent(reauth.WORDS_SEND, total)
-    except HTTPException as exc:  # the number is gone or retired
+    except HTTPException as exc:  # the number is gone or retired, or its sign-in does not decrypt
         return _nothing_sent(str(exc.detail), total)
     if total and not reachable:
         return _nothing_sent(WORDS_WINDOW_CLOSED, total, window_closed=total)
