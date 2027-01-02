@@ -41,7 +41,9 @@ gives the answer, and no later check runs:
 5. Body: over 1 MiB is 413. Not JSON is 400 ``-32700``. A batch, or a body
    that is not a JSON-RPC message, is 400 ``-32600``.
 6. Token: §7.1 steps 1 and 2 (:mod:`agent_edge.bearer`). 401, or 503 with
-   ``Retry-After: 2`` for a database outage (EA3-10).
+   ``Retry-After: 2`` for a database outage (EA3-10). EA-7b: while
+   ``agent_door_limit_enabled`` is on, a request count runs right before the
+   lookup (:mod:`agent_edge.door_count`). Past it, 429 with ``Retry-After``.
 
 **A large body (CIV-14b, spec §9.6 "The body size").** Only one
 ``tools/call`` of ``upload_task_image`` may pass 1 MiB, up to
@@ -147,7 +149,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
-from agent_edge import bearer, prompts, resources, tools
+from agent_edge import bearer, door_count, prompts, resources, tools
 
 _log = get_logger("agent_edge.mcp")
 
@@ -1130,21 +1132,30 @@ async def _caller_of(request: Request) -> tuple[bearer.Caller | None, Response |
     """Check 6, the token: ``(caller, None)``, or ``(None, refusal)``.
 
     THE one token check of a request. It reads the headers only, so a large
-    body runs it before the read (CIV-14b)."""
+    body runs it before the read (CIV-14b). EA-7b: the request count comes
+    right before the lookup, and a request with no lookup takes no count."""
     authorizations = request.headers.getlist("authorization")
+    entry = door_count.Entry()
     try:
         if len(authorizations) > 1:
             raise bearer.BearerRefused(401, sent=True, reason="two_tokens")
+        header = authorizations[0] if authorizations else None
+        entry = await door_count.enter_mcp(request, bearer.checked_token(header))
+        if entry.wait:
+            return None, http_error(429, INVALID_REQUEST, "Too many requests. Try again later.",
+                                    {"Retry-After": str(entry.wait),
+                                     "Cache-Control": "no-store"})
         # EA-19b: the client address that uvicorn read from the proxy, never
         # `X-Real-IP`, which a client could set. Only a box token reads it.
         caller = await bearer.authenticate(
-            authorizations[0] if authorizations else None,
-            request.client.host if request.client else None)
+            header, request.client.host if request.client else None)
     except bearer.BearerRefused as refused:
+        entry.failed(status=refused.status, outage=refused.outage)
         if refused.status == 503:
             return None, http_error(503, INTERNAL_ERROR, branded("Metorite is busy. Try again."),
                                     {"Retry-After": str(bearer.OUTAGE_RETRY_AFTER_S)})
         return None, challenge_401(sent=refused.sent)
+    entry.passed()
     return caller, None
 
 

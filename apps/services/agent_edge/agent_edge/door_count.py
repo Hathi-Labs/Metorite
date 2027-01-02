@@ -1,0 +1,262 @@
+"""The request counts of ``/mcp`` and of the pairing poll (WS-MCP EA-7b).
+
+Spec ``project-docs/specs/external_agent_access.md`` §15, row EA-7b. The count
+is ``acb_common.door_limiter``, the one shared limiter. The setting and the
+numbers are in ``acb_auth.agent_oauth``. The memo, the log rule and the source
+rule are the ones of ``agent_edge.oauth_limit``, so this module adds no second
+copy of them. ``AGENT_DOOR_LIMIT_ENABLED`` turns it on. While it is off, no
+function here calls Redis or keeps a value.
+
+## The rules
+
+1. **The count comes before the lookup.** ``mcp._caller_of`` calls
+   :func:`enter_mcp` before ``bearer.authenticate``, and only for a request
+   whose token gets a lookup. ``connector_pairing.poll`` calls
+   :func:`poll_refused` as its first act after the flag.
+2. **Two counts.** ``/mcp`` and ``/mcp/readonly`` share one count, and the poll
+   has its own. Neither shares a count, a memo or a slot with the OAuth routes.
+3. **A live token takes no room.** An agent sends many calls in normal work, and
+   hosted agents of many customers share a few addresses. So
+   :meth:`Entry.passed` takes the request out of the count again. A token that
+   the check refused stays in the count.
+4. **The memo of live tokens.** :data:`_live` holds the hash of each token that
+   passed the whole check in the last :data:`LIVE_FOR_S` seconds. A request with
+   such a token takes no count, and a full count of its address does not stop
+   it. :func:`remember_issued` puts a token in when the edge issues it, so a
+   client keeps its place after each refresh. The memo grants nothing:
+   ``bearer.authenticate`` still decides each request. Any 401 takes the token
+   out, and a 503 keeps it.
+5. **An outage.** :meth:`Entry.failed` gives the hour back and keeps the minute.
+   A client tries again some seconds after a 503, and an outage must not fill
+   the hour of an honest address.
+6. **Only a known count goes back.** When the counter did not answer in time, it
+   is unknown if the request counts. Then nothing goes back.
+7. **The count of all sources is for the operator.** Past its number, the edge
+   logs one line and refuses nothing.
+8. **The answers.** ``mcp.py`` answers 429 with ``Retry-After``, never a 401,
+   because a client drops a good token at a 401. The poll answers 400
+   ``slow_down``, because the program on the customer's machine stops at any
+   status but 200 and 400.
+9. **A fault of the counter lets the request pass**, in :data:`COUNT_TIMEOUT_S`
+   seconds at most.
+10. **No address, token, code or hash goes into a log line.**
+
+Fences: ``tests/unit/test_agent_door_count.py`` and the real Redis case of
+``tests/unit/test_public_door_r8.py``.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from dataclasses import dataclass, field
+
+from acb_auth import agent_oauth, agent_tokens
+from acb_common import door_limiter, get_logger
+from acb_common.door_limiter import Count, Window
+from fastapi import Request
+
+from agent_edge import oauth_limit
+
+_log = get_logger("agent_edge.door_count")
+
+#: The door id of the keys.
+DOOR_ID = "agent-door"
+
+SOURCE_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_SOURCE_PER_MINUTE),
+    Window("hour", 3_600, agent_oauth.DOOR_LIMIT_SOURCE_PER_HOUR),
+)
+SITE_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_SITE_PER_MINUTE),
+)
+#: The count for the operator (rule 7).
+ALL_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_ALARM_ALL_PER_MINUTE),
+)
+
+#: The longest time that a count may take, and that a give-back may take.
+COUNT_TIMEOUT_S = 0.25
+GIVE_BACK_TIMEOUT_S = 1.0
+
+
+@dataclass
+class _Door:
+    """One count: its action, its own slots and its own memo of refusals."""
+
+    action: str
+    slots: asyncio.Semaphore
+    refused: dict[tuple[str, str], float] = field(default_factory=dict)
+
+
+#: The Redis calls that run at the same time. With the slots of
+#: ``oauth_limit`` they stay under the connections of the shared pool.
+MCP_AT_ONCE = 4
+POLL_AT_ONCE = 2
+_mcp = _Door("mcp", asyncio.Semaphore(MCP_AT_ONCE))
+_poll = _Door("pair-poll", asyncio.Semaphore(POLL_AT_ONCE))
+
+#: The memo of live tokens (rule 4): the hash of a token, to the monotonic time
+#: when its entry ends. The oldest goes out first.
+LIVE_MAX = 10_000
+LIVE_FOR_S = 3_600.0
+_live: dict[str, float] = {}
+
+#: The live give-backs. The loop keeps only a weak reference to a task.
+_give_backs: set[asyncio.Task[None]] = set()
+
+
+async def _give_back(door: _Door, counts: tuple[Count, ...], at: float) -> None:
+    """Take a request out of *counts* again. A fault here changes no answer."""
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(GIVE_BACK_TIMEOUT_S), door.slots:
+            await door_limiter.give_back_public(DOOR_ID, counts, at=at)
+
+
+def _start_give_back(door: _Door, counts: tuple[Count, ...], at: float) -> None:
+    """Run :func:`_give_back` apart, so no request waits for it."""
+    task = asyncio.create_task(_give_back(door, counts, at))
+    _give_backs.add(task)
+    task.add_done_callback(_give_backs.discard)
+
+
+def _counts_of(door: _Door, request: Request) -> tuple[Count, ...]:
+    """The counts that can refuse *request*: its source, and its IPv6 site."""
+    source, site = oauth_limit.source_of(request, DOOR_ID)
+    counts = (Count(door.action, source, SOURCE_WINDOWS),)
+    if site is None:
+        return counts
+    return (*counts, Count(f"{door.action}-site", site, SITE_WINDOWS))
+
+
+async def _take(door: _Door, counts: tuple[Count, ...]) -> tuple[int, float]:
+    """Count one request: the seconds to wait, or 0, and the time of the count."""
+    async with door.slots:
+        # A request before this one may have learned the answer.
+        wait = oauth_limit._remembered(counts, door.refused)
+        if wait:
+            return wait, 0.0
+        at = door_limiter.now()
+        every = (*counts, Count(f"{door.action}-all", "all", ALL_WINDOWS))
+        *verdicts, alarm = await door_limiter.take_public(DOOR_ID, every, now=at)
+        # No await from here to the return, so nothing can lose the answer.
+        if not alarm.allowed and oauth_limit._due(f"{door.action}-alarm"):
+            _log.error("agent_edge.door_count_alarm", door=door.action,
+                       number=ALL_WINDOWS[0].limit)
+        wait = max(v.retry_after for v in verdicts)
+        if wait:
+            for count, verdict in zip(counts, verdicts, strict=True):
+                if not verdict.allowed:
+                    oauth_limit._remember(count, verdict.retry_after, door.refused)
+            _start_give_back(door, every, at)
+        return wait, at
+
+
+@dataclass(frozen=True)
+class _Taken:
+    """A request in the count. ``counts`` is empty when no count is known."""
+
+    wait: int = 0
+    counts: tuple[Count, ...] = ()
+    at: float = 0.0
+
+
+async def _enter(door: _Door, request: Request) -> _Taken:
+    """Count *request* at *door*. ``wait`` is 0 when it may go on."""
+    counts = _counts_of(door, request)
+    wait = oauth_limit._remembered(counts, door.refused)
+    if wait:
+        return _Taken(wait)
+    try:
+        wait, at = await asyncio.wait_for(_take(door, counts), COUNT_TIMEOUT_S)
+    except Exception as exc:  # rule 9
+        if oauth_limit._due(f"{door.action}-fault"):
+            # The text of LimiterUnavailable is the class name of the Redis error.
+            known = isinstance(exc, door_limiter.LimiterUnavailable)
+            _log.warning("agent_edge.door_count_unavailable", door=door.action,
+                         error=str(exc) if known else type(exc).__name__)
+        # A request that waited here may have an answer in the memo now.
+        return _Taken(oauth_limit._remembered(counts, door.refused))
+    if wait:
+        return _Taken(wait)
+    return _Taken(0, (*counts, Count(f"{door.action}-all", "all", ALL_WINDOWS)), at)
+
+
+def _note_live(token_hash: str) -> None:
+    """Put a token in the memo, or move it to the end of the order."""
+    _live.pop(token_hash, None)
+    while len(_live) >= LIVE_MAX:
+        del _live[next(iter(_live))]
+    _live[token_hash] = time.monotonic() + LIVE_FOR_S
+
+
+def remember_issued(token: str) -> None:
+    """Note an access token that the edge issues now (rule 4)."""
+    if agent_oauth.door_limit_enabled():
+        _note_live(agent_tokens.hash_token(token))
+
+
+def _is_live(token_hash: str) -> bool:
+    until = _live.get(token_hash)
+    if until is None:
+        return False
+    if until <= time.monotonic():
+        del _live[token_hash]
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One ``/mcp`` request between its count and the end of its token check.
+
+    ``wait`` is the seconds of ``Retry-After``, or 0 when the check may run.
+    The caller then ends the entry with :meth:`passed` or :meth:`failed`.
+    """
+
+    wait: int = 0
+    token_hash: str | None = None
+    counts: tuple[Count, ...] = ()
+    at: float = 0.0
+
+    def passed(self) -> None:
+        """The token is live (rules 3 and 4)."""
+        if self.token_hash is None:
+            return
+        _note_live(self.token_hash)
+        if self.counts:
+            _start_give_back(_mcp, self.counts, self.at)
+
+    def failed(self, *, status: int, outage: bool) -> None:
+        """The check refused the token with *status*. *outage* is true when the
+        store gave no answer on the token (rules 4 and 5)."""
+        if self.token_hash is None:
+            return
+        if status == 401:
+            _live.pop(self.token_hash, None)
+        if outage and self.counts:
+            hours = tuple(
+                Count(c.action, c.addr, tuple(w for w in c.windows if w.seconds > 60))
+                for c in self.counts if any(w.seconds > 60 for w in c.windows))
+            _start_give_back(_mcp, hours, self.at)
+
+
+async def enter_mcp(request: Request, token: str) -> Entry:
+    """Count one ``/mcp`` request whose *token* gets a lookup next (rule 1)."""
+    if not agent_oauth.door_limit_enabled():
+        return Entry()
+    token_hash = agent_tokens.hash_token(token)
+    if _is_live(token_hash):
+        return Entry(token_hash=token_hash)
+    taken = await _enter(_mcp, request)
+    return Entry(taken.wait, token_hash, taken.counts, taken.at)
+
+
+async def poll_refused(request: Request) -> bool:
+    """Count one poll of a pairing. True when it must wait (rule 8)."""
+    if not agent_oauth.door_limit_enabled():
+        return False
+    return (await _enter(_poll, request)).wait > 0
+
+
+__all__ = ["DOOR_ID", "Entry", "enter_mcp", "poll_refused", "remember_issued"]

@@ -16,7 +16,8 @@ The program on the customer's machine stops at any other status of a poll
 outage of the database, and never a 429.
 
 **The checks, in order.** The flag (404 while ``LINK_CONNECTOR_ORGS`` is
-empty), no query string (400), the type ``application/json`` (400), a body of
+empty), for a poll the request count of EA-7b (400 ``slow_down``, while
+``AGENT_DOOR_LIMIT_ENABLED`` is on), no query string (400), the type ``application/json`` (400), a body of
 at most :data:`MAX_BODY_BYTES` bytes, read with a cap (413), and a JSON
 object (400). Every answer carries ``Cache-Control: no-store``.
 
@@ -24,7 +25,8 @@ object (400). Every answer carries ``Cache-Control: no-store``.
 reads ``X-Real-IP``, because a client could set it.
 
 **The rules live in ``acb_auth.connector_pairing``.** This module reads the
-request and maps each answer. It holds no SQL, no code rule and no limit.
+request and maps each answer. It holds no SQL and no code rule. The request
+count of a poll lives in ``agent_edge.door_count``.
 No log line holds a code or a credential.
 """
 from __future__ import annotations
@@ -37,6 +39,8 @@ from acb_common import get_logger
 from acb_common.db_busy import is_db_outage
 from fastapi import Request
 from fastapi.responses import JSONResponse
+
+from agent_edge import door_count
 
 _log = get_logger("agent_edge.connector_pairing")
 
@@ -146,6 +150,9 @@ async def poll(request: Request) -> JSONResponse:
     """``POST /connectors/pair/poll``."""
     if not pairing.link_connector_any():
         return _not_found()
+    if await door_count.poll_refused(request):
+        # EA-7b. Never a 429: the program stops at it, and it waits at this.
+        return _answer({"error": pairing.SLOW_DOWN}, 400)
     try:
         body = await _read_body(request)
     except _Refused as refused:
