@@ -1,5 +1,5 @@
 -- ============================================================================
--- 941_crm_quotes_terms.sql — the own words of one quote (CRX rung 10j-3, task 7563,
+-- 942_crm_quotes_terms.sql — the own words of one quote (CRX rung 10j-3, task 7563,
 --   epic 2732).
 --
 -- What: `crm_quotes.terms`, an object with `payment_terms`, `delivery_terms` and `warranty`.
