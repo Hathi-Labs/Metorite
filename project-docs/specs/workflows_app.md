@@ -158,6 +158,13 @@ Timezones are IANA wall clocks (`Asia/Kolkata`), not offsets, so a 9am schedule 
 
 An external caller must be given the **gateway's own** origin (`public_api_base_url` + `/workflows/hooks/{token}`), which is what the editor now shows — the gateway names the URL rather than the browser assembling one from its own origin. The control-plane `/api` proxy parses and re-serialises JSON, which changes the bytes and makes any HMAC the sender computed unverifiable, and it drops non-JSON bodies entirely. `/api/workflows/hooks/[token]` exists as a raw-passthrough safety net for a URL someone copied off the control plane: it forwards the body byte-for-byte with the caller's own headers and attaches **no** platform credentials — the token in the path is the whole credential.
 
+**The signature, in two formats** (task 7556, `gateway/signed_webhook.py`). A trigger with a `secret` needs `X-CC-Signature`, an HMAC-SHA256 in hex.
+
+1. **With a time.** The sender puts the time in `X-CC-Timestamp`, in seconds since 1970. It signs `<time>.<raw body>`. The time may be 5 minutes from ours, and each signature works once. A second copy gets 409. With no Redis, the door answers 503 and starts nothing. A sender that tries again signs the event again with a new time.
+2. **With no time.** The signature covers the raw body only. Each sender from before uses this format, and it works as before. Somebody who captures such a request can send it again.
+
+The trigger setting `needs_time` refuses the second format with 401. It is off until the maker sets it in the trigger panel. In the second format, the door also refuses a body that starts with a time and a point. Without that rule, a captured request of the first format passes as one of the second. Fence: `tests/unit/test_workflow_hook_time.py`.
+
 ### 3.3 Trigger model
 
 RFC §7 verbatim, plus one product rule: **all trigger kinds converge on one entrypoint** (`start_run`) that seeds `variables.trigger` with a typed payload and creates a `workflow_runs` row. Kinds: `manual`, `api`, `webhook` (per-workflow secret token URL), `schedule` (cron expression parsed by APScheduler's `CronTrigger` inside the gateway's supervised asyncio scan loop — **not croniter**, which is not a dependency of this repo; see §3.3a and D6), `event` (bindings against normalized ingestion events — the successor to `agent_registry.json.webhook_routes`). Durable queueing/backoff for high-volume event triggers is BO‑20's scope; v1 executes runs as supervised asyncio tasks in-process and says so honestly in run status.

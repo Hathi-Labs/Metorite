@@ -245,6 +245,28 @@ export default function TriggerPanel({
                 }
                 className={inputCls}
               />
+              {Boolean(webhook.config.secret) && (
+                <>
+                  <p className="text-[10px] text-muted-foreground">
+                    Send the time in{" "}
+                    <code className="bg-secondary px-1 rounded">X-CC-Timestamp</code>{" "}
+                    (seconds since 1970), and sign{" "}
+                    <code className="bg-secondary px-1 rounded">time.body</code>. Each
+                    request then works once. A signature of the body alone can be sent again.
+                  </p>
+                  <label className="flex items-center gap-1.5 text-[11px] text-foreground">
+                    <Checkbox
+                      checked={Boolean(webhook.config.needs_time)}
+                      onChange={(e) =>
+                        upsert("webhook", {
+                          config: { ...webhook.config, needs_time: e.target.checked },
+                        })
+                      }
+                    />
+                    Refuse a request with no time
+                  </label>
+                </>
+              )}
               {!published && (
                 <p className="text-[10px] text-warning">
                   Fires only once the workflow is published.
