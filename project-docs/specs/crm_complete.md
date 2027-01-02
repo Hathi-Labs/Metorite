@@ -741,6 +741,7 @@ for each flag, in Backlog under epic 2732:
 - `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
 - `CRM_QUOTES_ORGS` with `CRM_QUOTE_TAX_ORGS` (10g, task 7463), after the owner preview. They flip only after 10j-1, 10j-3 and 10j-3b serve everywhere.
+- `CRM_PRICE_LISTS_ORGS` (10k, task 7586), due 2027-01-22. It flips after 10k-1 to 10k-4 serve, and after `CRM_QUOTES_ORGS`.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
 - `CRM_TARGETS_ORGS` (9c). Before the flip, the owner decides one question: does the purge of a member delete the targets of that member? Today the purge keeps them with the address (`crm_member_targets` of `_PURGE_KEEPS`), as it keeps a deal of the member.
 
@@ -1134,7 +1135,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
-| 10k. Price lists (task 7201) | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No |
+| 10k. Price lists (task 7201) | HIGH, migration, R8 (money) | `CRM_PRICE_LISTS_ORGS` | No |
 | 10l. Product variants (task 7202) | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No |
 | 10m. Sales order and pro-forma (task 7203) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
 | 10n. GST invoice and advance (CRX-3c, task 7204) | HIGH, migration, R8 (money) | not named yet | **Yes.** Each part that takes money |
@@ -1249,7 +1250,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
 
 #### The money contract of a quote
 - Money is a whole number of minor units. A quantity has up to three decimals. No float is in the code. The API sends each amount as a decimal text.
-- The server copies the price of the day into a line when a member adds it. A save keeps that price. Only `use_today_price` on the line changes it. That press also takes the name, the SKU, the HSN code, the GST rate and the unit of today.
+- The server copies the price of the day into a line when a member adds it. A save keeps that price. Only `use_today_price` on the line changes it. From 10k-2, a quantity outside the range of its price list changes it too. That press also takes the name, the SKU, the HSN code, the GST rate and the unit of today.
 - A line is price x quantity x (10000 - `discount_bp`) / 10000. Code rounds it one time, half up, to one minor unit. The subtotal is the sum of the rounded lines.
 - With one missing price the subtotal is null and the state is `needs_price`. It is never 0. A quote with no product line has the state `empty`.
 - The currency stays as it was at the create. There is no conversion. A sum of 10^12 units or more is 422.
@@ -1495,7 +1496,7 @@ Each default is in the code, or in the plan of its slice. Question 4 blocks the 
 ### 10j to 10n. From a quote to an invoice (D287)
 The plan is `project-docs/research/odoo_sales_2026-12.md`. Each task holds its acceptance. Each slice needs its own audit before the build.
 - **10j. Templates and optional lines.** A template holds lines and terms, and never a price. An optional line adds nothing to the total until a person chooses it. The slices and the rules stand in "The slices of 10j" below.
-- **10k. Price lists.** Rules by product, quantity and dates. Code picks the price, and the quote line shows the rule. It extends the object `price` of 10f-1. There is no second price store.
+- **10k. Price lists.** Rules by product, quantity and dates. Code picks the price, and the quote line shows the rule. The standard price of 10f-1 stays the one price of a product with no list. The lists are two Studio objects beside it, in the same store. The slices and the rules stand in "The slices of 10k" below.
 - **10l. Variants.** After 10k. A product with no options works as before.
 - **10m. Order and pro-forma.** One order record for the CRM and for OPM-11 (`operations_apps.md`). A confirmed order is locked. The pro-forma says that it is not a tax invoice.
 - **10n. Invoice.** The GST rules of `operations_apps.md` §9.1. The invoice takes off the advance. Online payment stays with the owner.
@@ -1559,6 +1560,69 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - CRM settings has the section "Quote templates" for an admin. It reads, renames and deletes. A Mirror CRM has it only while a template exists, and it can then only read and delete. An organization with the quotes off has no section and sends no request.
 
 **Fences:** `quoteTemplates.test.ts`, `recordQuotes.live.test.tsx`, `quoteStore.test.ts`, `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_templates_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
+
+### The slices of 10k. Audit of 2027-01-02 (task 7201)
+Each slice is dark behind `CRM_PRICE_LISTS_ORGS`, which also needs `CRM_QUOTES_ORGS`. The flag is new, because `CRM_PRICES_ORGS` is on for each organization since 2026-12-29.
+
+| Slice | Task | What it gives | Tier | State |
+|---|---|---|---|---|
+| 10k-1 | 7581 | The lists, their prices, the import and the pick | HIGH, R8 (money), no SQL migration | ◐ built 2027-01-02 on branch `price-lists-94c7ddf2`, dark |
+| 10k-2 | 7582 | A company has a list, and its quotes take the price of it | HIGH, migration, R8 (money) | ☐ after 10k-1 |
+| 10k-3 | 7583 | Price lists on the screen | STANDARD, UI | ☐ after 10k-2 |
+| 10k-4 | 7584 | The quote line says which price counts | STANDARD, UI | ☐ after 10k-2 |
+
+**Demo of the rung.** An admin makes the list "Dealers" and gives it to a company. A member makes a quote of 100 pieces for that company. The line has the price of the list, and it says "Dealers, from 100".
+
+**The store (10k-1).**
+- A list is a Studio record of the object `price_list`, and a price in it is one of `price_rule`. Both belong to the system package `crm`.
+- ⚠️ The object `price` does not change. A new field on it stops a gateway of the release before with 503.
+- The two objects join an organization only when a price list route asks for them. They take 5 hot fields. With no room, only these routes answer 409 `catalog_no_room`.
+- A price in a list has a product, a currency, an amount, a smallest quantity, a start day and a last day. A quantity of 0 is each quantity.
+- A price is a fixed amount. There is no percentage, no list for a region and no list for all companies.
+- A company has 50 lists at most. Two names that differ by case or spaces are one name.
+
+**The pick (`price_pick.py`, pure).**
+- The inputs are the list of the company, the product, the currency of the quote, the quantity and the UTC day.
+- A price is live from its start day to its last day, both included. For each quantity, the live price with the newest start day counts.
+- From these, the highest quantity that is at most the quantity of the line gives the price.
+- With no such price, the standard price counts. With no standard price, the line needs a price.
+- The answer has a range of quantities. Outside the range, a line needs a new pick.
+- `_crm_price_list_sums.py` holds 21 lines that a person counted.
+
+**The past never changes.**
+- A new price starts today or later.
+- A started price changes only its last day, to today or later, while it has not ended.
+- A price that has not started can change, and an admin can delete it. Without the delete, a price for the wrong product starts on its day.
+
+**Who does what.** Each CRM member reads the lists and their prices. Only an admin writes. A Mirror CRM reads, and each write is 409. Each write is a row of the Change history with no Undo. The chat has no tool for a list.
+
+**The routes of 10k-1.** `GET` and `POST /crm/price-lists`, `PATCH /crm/price-lists/{id}`, `GET` and `POST /crm/price-lists/{id}/rules`, `POST /crm/price-lists/{id}/import`, `PATCH` and `DELETE /crm/price-rules/{id}`.
+
+**The company and the quote (10k-2).**
+- `crm_companies.price_list_id` is nullable. Only an admin sets it, through its own route, and `OrganizationIn` does not have it.
+
+| Case | What a quote does |
+|---|---|
+| The company has a list | Each product line asks the pick |
+| The company has no list, or the deal has no company | The standard price |
+| The company is deleted | A stored line stays. A new line takes the standard price |
+| Two companies merge | The kept company keeps its own list. The compare screen names the list that goes |
+| The CRM is a Mirror | No quote. A write of the list is 409 |
+
+- A list that a company uses cannot be archived (409 `list_in_use`). One advisory lock holds the two writes apart.
+- A quote line keeps `price_list_id`, `price_list`, `price_from_qty` and `price_to_qty`. Inside the range, a new quantity keeps the price. Outside it, the line gets the price of today, or 422 `no_price_today`.
+- A copy of a quote to a company without that list gets the prices of today. So no dealer price goes to another company.
+- The 10% limit of a discount counts from the price of the list.
+- A list that changes between the card and the yes is 409 `quote_not_as_shown`.
+- The PDF and its file name never name the list. `quote_lines.csv` gets `price_list` and `price_from_qty` as its last columns.
+- The start over keeps the lists. The purge of an organization deletes them.
+- Files: `quotes.py`, `prices.py`, `price_lists.py`, `merge.py`, `quote_document.py` and the chat tools of the quotes. Fence: `test_crm_quote_lists_r8.py`.
+
+**The screens.** 10k-3 changes `ProductsScreen.tsx`, `lib/prices.ts` and the company card. 10k-4 changes `QuoteEditor.tsx`, `QuoteIssued.tsx`, `QuoteNext.tsx` and `lib/quotes.ts`. The browser works out no price.
+
+**Three defaults for the owner to see at the preview.** Each CRM member can read a dealer price. The 10% limit counts from the price of the list. A member who can move a deal to a dealer company gets the dealer prices.
+
+**Commands.** `uv run pytest tests/unit/test_crm_price_pick.py tests/unit/test_crm_price_lists_r8.py tests/unit/test_crm_prices_r8.py tests/unit/test_crm_product_owner.py tests/unit/test_crm_own_modules_r8.py tests/unit/test_crm_mirror_readonly.py`. The R8 files need `scripts/dev_db.sh`.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

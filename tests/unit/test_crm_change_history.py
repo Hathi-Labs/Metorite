@@ -105,6 +105,12 @@ LOGGED: dict[str, str] = {
     # pipeline (team). Undo puts the old values back.
     "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage value in one pipeline (team); Undo puts it back",
+    "POST /crm/price-lists": "a new price list (team); no Undo reverses it",
+    "PATCH /crm/price-lists/{list_id}": "a price list renamed (team)",
+    "POST /crm/price-lists/{list_id}/rules": "a new price of a list (team)",
+    "POST /crm/price-lists/{list_id}/import": "the prices of a file in one row (team)",
+    "PATCH /crm/price-rules/{rule_id}": "a price of a list changed or ended (team)",
+    "DELETE /crm/price-rules/{rule_id}": "a price of a list that had not started (team)",
     "POST /crm/quote-templates": "a new quote template (team); no Undo reverses it",
     "PATCH /crm/quote-templates/{template_id}": "a quote template renamed or replaced (team)",
     "DELETE /crm/quote-templates/{template_id}": "a quote template delete (team)",
@@ -297,7 +303,7 @@ def test_the_start_over_keeps_the_history() -> None:
 #: The areas that no Undo of the history reverses. Each row of them says
 #: ``reversible: false`` (task 3971 adds two, and CRM-M10-UX-7a adds ``form``).
 NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form", "module",
-                            "quote_template"})
+                            "quote_template", "price_list"})
 
 
 def test_each_area_has_an_undo_except_the_setup() -> None:

@@ -523,6 +523,8 @@
       "tests/unit/test_crm_pipelines_native.py",
       "tests/unit/test_crm_places_fill_r8.py",
       "tests/unit/test_crm_places_r8.py",
+      "tests/unit/test_crm_price_lists_r8.py",
+      "tests/unit/test_crm_price_pick.py",
       "tests/unit/test_crm_prices_r8.py",
       "tests/unit/test_crm_product_r8.py",
       "tests/unit/test_crm_public_form_deal.py",

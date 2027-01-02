@@ -580,12 +580,28 @@ def _cell_day(text: str) -> date:
     return ip.parse_date(text, None).date()
 
 
+#: What a file row gives: the product, the minor units, the currency, the two days, and a
+#: reader of each other cell. It answers the record data, or raises a refusal.
+_Build = Callable[[str, int, str, date, date | None, Callable[[str], str]], dict[str, Any]]
+
+
 def plan_prices(table: table_file.Table, skus: dict[str, str],
                 today: date) -> tuple[list[tuple[int, dict[str, Any]]], list[Problem], list[str]]:
     """The prices of a price list: ``(row, data)`` for each row, the problems,
     and the columns that the file lacks. *skus* maps each SKU of the org to the
     id of its product. Pure: no statement."""
-    found = table_file.match_headers(table.headers, IMPORT_NAMES)
+    return plan_rows(table, skus, today, names=IMPORT_NAMES, twin="product, currency and day",
+                     build=lambda pid, minor, currency, start, end, _cell_of: price_data(
+                         pid, minor, currency, start, end, today))
+
+
+def plan_rows(table: table_file.Table, skus: dict[str, str], today: date, *,
+              names: dict[str, tuple[str, ...]], build: _Build, twin: str,
+              ) -> tuple[list[tuple[int, dict[str, Any]]], list[Problem], list[str]]:
+    """The one reader of a file of prices. The price lists use it too (CRX 10k-1). *names*
+    holds the columns, *build* makes the data of a row, and *twin* names what two rows may
+    not share. Pure: no statement."""
+    found = table_file.match_headers(table.headers, names)
     col = {key: table.headers.index(head) for head, key in found.items()}
     missing = [k for k in IMPORT_NEEDS if k not in col]
     if missing:
@@ -623,29 +639,23 @@ def plan_prices(table: table_file.Table, skus: dict[str, str],
                                        "Write it as 2027-01-31."))
             continue
         try:
-            data = price_data(pid, minor, currency, start, end, today)
+            data = build(pid, minor, currency, start, end,
+                         lambda key, cells=cells: _cell(cells, col.get(key)))
         except HTTPException as exc:
             problems.append(Problem(n, str(exc.detail["message"])))
             continue
         slot = data["slot"]
         if slot in seen:
-            problems.append(Problem(n, f"Row {seen[slot]} has a price of this product, "
-                                       "currency and day already."))
+            problems.append(Problem(n, f"Row {seen[slot]} has a price of this {twin} "
+                                       "already."))
             continue
         seen[slot] = n
         out.append((n, data))
     return out, problems, []
 
 
-@router.post("/prices/import", status_code=201, dependencies=_GATES)
-async def import_prices(
-    request: Request,
-    sheet: str | None = Query(None, max_length=200),
-    user: UserContext = Depends(get_current_user),
-) -> dict[str, Any]:
-    """Read a price list, and add each of its prices, all or none. A row with a
-    problem refuses the file (422 ``rows_refused``), and writes nothing."""
-    viewer = _viewer(user)
+async def read_file(request: Request, sheet: str | None) -> table_file.Table:
+    """The table of the file in the body of *request*, before any session opens."""
     try:
         async with imports._READERS:
             async with asyncio.timeout(imports.READ_SECONDS):
@@ -660,35 +670,62 @@ async def import_prices(
     if len(table.rows) > MAX_IMPORT_ROWS:
         raise _refused(422, "file", f"A price list holds at most {MAX_IMPORT_ROWS} rows. "
                                     "Split it, and import each part.")
+    return table
+
+
+def check_rows(problems: Sequence[Problem], missing: Sequence[str]) -> None:
+    """Refuse the whole file for one bad row or one missing column."""
+    if missing:
+        raise _refused(422, "columns_missing",
+                       "The file needs a column of each: " + ", ".join(missing) + ".")
+    if problems:
+        raise HTTPException(status_code=422, detail={
+            "code": "rows_refused", "field": None,
+            "message": f"{len(problems)} rows have a problem, so no price was added.",
+            "problems": [{"row": p.row, "reason": p.reason} for p in problems[:LISTED]],
+        })
+
+
+async def write_rows(db: Any, viewer: Viewer, package_id: str, object_id: str,
+                     rows: Sequence[tuple[int, dict[str, Any]]]) -> None:
+    """Add each row of a file, in the open session *db*. It raises ``BatchError``."""
+    size = objects_store.MAX_WRITES_PER_BATCH
+    for start in range(0, len(rows), size):
+        await objects_store.apply_writes(
+            db, viewer.email, package_id=package_id, viewer=viewer,
+            writes=[objects_store.Write("create", object_id, data=d)
+                    for _, d in rows[start:start + size]])
+
+
+async def sku_ids(db: Any, viewer: Viewer) -> dict[str, str]:
+    """Each SKU of the bound org, with the id of its product."""
+    return {str(r.data.get("sku")): r.id for r in await read_products(db, viewer)}
+
+
+@router.post("/prices/import", status_code=201, dependencies=_GATES)
+async def import_prices(
+    request: Request,
+    sheet: str | None = Query(None, max_length=200),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Read a price list, and add each of its prices, all or none. A row with a
+    problem refuses the file (422 ``rows_refused``), and writes nothing."""
+    viewer = _viewer(user)
+    table = await read_file(request, sheet)
     today = _today()
     try:
         async with _tenant_session() as db:
             await assert_writable(db, current_tenant(), CATALOG_PRICE, None, creating=True)
             cat = await _catalog(db)
-            skus = {str(r.data.get("sku")): r.id for r in await read_products(db, viewer)}
-            rows, problems, missing = plan_prices(table, skus, today)
-            if missing:
-                raise _refused(422, "columns_missing",
-                               "The file needs a column of each: " + ", ".join(missing) + ".")
-            if problems:
-                raise HTTPException(status_code=422, detail={
-                    "code": "rows_refused", "field": None,
-                    "message": f"{len(problems)} rows have a problem, so no price was added.",
-                    "problems": [{"row": p.row, "reason": p.reason} for p in problems[:LISTED]],
-                })
-            size = objects_store.MAX_WRITES_PER_BATCH
-            for start in range(0, len(rows), size):
-                part = rows[start:start + size]
-                try:
-                    await objects_store.apply_writes(
-                        db, viewer.email, package_id=cat.package_id, viewer=viewer,
-                        writes=[objects_store.Write("create", cat.price.id, data=d)
-                                for _, d in part])
-                except objects_store.BatchError as exc:
-                    if isinstance(exc.cause, ConstraintViolation) and exc.cause.rule == ONE_START_RULE:
-                        raise _refused(409, "price_day_taken",
-                                       DAY_TAKEN_TEXT + " Look at the rows of the file.") from None
-                    raise _price_error(exc.cause) from None
+            rows, problems, missing = plan_prices(table, await sku_ids(db, viewer), today)
+            check_rows(problems, missing)
+            try:
+                await write_rows(db, viewer, cat.package_id, cat.price.id, rows)
+            except objects_store.BatchError as exc:
+                if isinstance(exc.cause, ConstraintViolation) and exc.cause.rule == ONE_START_RULE:
+                    raise _refused(409, "price_day_taken",
+                                   DAY_TAKEN_TEXT + " Look at the rows of the file.") from None
+                raise _price_error(exc.cause) from None
     except _REFUSALS as exc:
         raise _price_error(exc) from None
     _log.info("crm.prices.imported", count=len(rows))

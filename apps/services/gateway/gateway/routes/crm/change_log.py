@@ -185,6 +185,9 @@ AREAS: dict[str, str] = {
     # CRX 10j-4 (task 7564): a quote template. ``entity_id`` is its id. No Undo reverses a
     # write of one, so each row says ``reversible: false``, and no row holds its texts.
     "quote_template": "Quote template",
+    # CRX 10k-1 (task 7581): a price list, and each price in it. ``entity_id`` is the id of
+    # the list. No Undo reverses a write, because a quote can have the price already.
+    "price_list": "Price list",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
@@ -192,7 +195,7 @@ ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
     "module", "value_group", "import", "merge", "bulk_edit", "tag", "target",
-    "field", "quote_template",
+    "field", "quote_template", "price_list",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
@@ -323,7 +326,8 @@ def undo_areas() -> frozenset[str]:
 
 #: An area behind a flag → the one check of that flag. Off the flag, the area is
 #: unknown to the read and its rows have no Undo, as before the area shipped.
-#: ``targets.py`` registers ``target`` (CRX 9c), and ``quote_templates.py`` its own area. The tags, the value groups and
+#: ``targets.py`` registers ``target`` (CRX 9c), and ``quote_templates.py`` and
+#: ``price_lists.py`` their own areas. The tags, the value groups and
 #: the merge do not register yet.
 _GATES: dict[str, Callable[[str | None], bool]] = {}
 
