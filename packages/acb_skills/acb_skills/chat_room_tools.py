@@ -77,7 +77,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded, product_name
-from acb_common.name_match import exact_words, name_parts
+from acb_common.name_match import exact_words, search_words
 from acb_common.paging import paged
 
 from acb_skills import chat_pin_tools as _pin
@@ -113,8 +113,6 @@ HISTORY = ("full", "since_join")
 MAX_PERSON_CHARS = 200
 #: The most people of one answer of ``GET /chat/directory``. Such an answer can leave somebody out.
 DIRECTORY_MAX = 100
-#: The most words of one name that the search of a person sends, one after the other.
-MAX_NAME_WORDS = 4
 MAX_AGENT_CHARS = 64
 #: The people of one page of the directory, by default and at most. The route
 #: itself answers at most 100 people.
@@ -513,8 +511,7 @@ async def _named(member: str, text: str) -> tuple[list[dict[str, Any]] | None, s
     One person at most has an address, so an address takes each answer."""
     if run_member_address(text) is not None:
         return await _directory(member, text)
-    parts = name_parts(text)
-    for words in sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS] or [text]:
+    for words in search_words(text) or [text]:
         people, full, why = await _search(member, words)
         if not full:
             return people, why

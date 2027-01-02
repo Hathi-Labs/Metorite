@@ -192,6 +192,16 @@ def name_parts(name: str) -> list[str]:
     return "".join(out).split()
 
 
+#: The most words of one typed name that a search of a person sends, one after the other.
+SEARCH_WORDS = 4
+
+
+def search_words(name: str) -> list[str]:
+    """The :func:`name_parts` of *name* to search a directory with: the longest first, each once, at
+    most :data:`SEARCH_WORDS`. Each one stands in each name that :func:`exact_words` calls a fit."""
+    return sorted(dict.fromkeys(name_parts(name)), key=len, reverse=True)[:SEARCH_WORDS]
+
+
 def exact_words(name: str) -> frozenset[str]:
     """The folded :func:`name_parts` of *name*, for a match of WHOLE words. Case does not count. It
     is not :func:`fold`, which also joins near spellings. Three callers give or take access by it:
