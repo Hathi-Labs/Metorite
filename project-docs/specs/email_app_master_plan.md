@@ -3699,7 +3699,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). ✅ Slice 4e (an unsubscribe and the filters of a sender) is MERGED (#5596, `5b00de8ab4`, 2027-01-01). 🔨 Slice 4d (one mail to many, the post of a team channel) is BUILT on branch `em-t4a4-4d` (task 599, 2027-01-01). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). ✅ Slice 4e (an unsubscribe and the filters of a sender) is MERGED (#5596, `5b00de8ab4`, 2027-01-01). ✅ Slice 4d (one mail to many, the post of a team channel) is MERGED (#5616, `3da5d00747`, 2027-01-01). ✅ Slice 5 (the send of a saved draft) is MERGED (#5651, `72cefc63e0`, 2027-01-02, migration 938). 🔨 Slice 6 (three small sends) is BUILT on branch `em-t4a4-6`. Slice 7 (the rule routes) is open. No slice has a flag.
 
 | Slice | What | State |
 |---|---|---|
@@ -3713,7 +3713,9 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4c-3 | The context and model step of `draft_reply_smart`: the body fetch, the files and the model call. `_PhasedReply` already did it for `_compose_assist_run` | ✅ Merged |
 | 4d | `send_plain_to_many_as_owner`, with the seam of `channel_post`: `adapters.ReadySend` and `adapters.finish_send` | ✅ Merged |
 | 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | ✅ Merged |
-| 5 | `send_draft_endpoint`, with a stored claim (`draft_claim.py`, table `email_draft_sends`) and its crash rule | 🔨 Built |
+| 5 | `send_draft_endpoint`, with a stored claim (`draft_claim.py`, table `email_draft_sends`) and its crash rule | ✅ Merged |
+| 6 | Three small sends: `digest.send_digest`, `notes/dispatch._dispatch_email` and `tasks/invite_reply._send` | 🔨 Built |
+| 7 | The rule routes of `runner.py`: "Process past emails", the Apply of one mail, retry, approve and undo (item 3 below). `_reconcile_labels_bg` too, if it still holds its rows | Open |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
 
@@ -3965,6 +3967,30 @@ uv run pytest -q -rs tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_db_engine_seam.py
 uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_email_draft_reply_created.py
+```
+
+**Slice 6, as built (2027-01-02).** Three sends outside the composer hold no session while the mailbox signs in and sends. They are "send the digest now", the mail or the draft of a meeting note, and the reply to a mailed invite. A scan of each use of `provider_session` on `main` found them after slice 5. The slice has no migration and no flag.
+
+- **The same seam.** Each one loads the mailbox with its owner in a short session, closes it, and uses `core.signed_in_provider`.
+- **A token store that fails after the send changes no answer.** Before, the reply to an invite then said that the result was unknown, although the mail had gone.
+- **The stamp of the digest comes after the send.** It tries once more when the pool gave no connection. When it fails, the answer is "sent" with `recorded: false`, and the scheduled digest of that day can still go.
+- **The answers do not change.** A refused sign-in is 502 for the digest, `needs_reconnect` for an invite, and an error on the row for a note. The claim rule of a note stays (task 4778).
+
+**Slice 6 accepts when.** The tests are in `tests/unit/test_email_small_sends_no_session_r8.py`.
+
+1. R8: the sign-in and the send of each one see zero open sessions, and the pool has zero connections out. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good send, a failed one and a refused sign-in.
+3. R8: a database that goes away after the send changes no "sent".
+4. R8: a mailbox of another member gives no sign-in and no send.
+
+**Verify with** (slice 6, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_small_sends_no_session_r8.py \
+  tests/unit/test_email_sync_tail_split.py tests/unit/test_calendar_rsvp_itip.py \
+  tests/unit/test_notes_dispatch_once_r8.py tests/unit/test_notes_dispatch_email_bound_r8.py \
+  tests/unit/test_notes_background_draft_only.py tests/unit/test_email_background_writes.py
 ```
 
 **Slice 4e, as built (2027-01-01).** An unsubscribe, the filters of a sender and the Rules screen hold no session at the mail provider or at the site of the sender. It has no migration and no flag.

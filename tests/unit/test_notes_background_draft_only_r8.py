@@ -57,6 +57,7 @@ from email_ingestion.providers.base import BaseEmailProvider
 from gateway.routes.notes import dispatch
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` is a fixture, used by name.
@@ -136,7 +137,6 @@ def _drop(admin, owner: str, mid: str) -> None:
 def rig(monkeypatch):
     """Fake only the mailbox and the model. Returns a setter for the box.
     The flag of ``auto_dispatch`` is on for each org (task 4778 slice B2)."""
-    import gateway.routes.email.core as email_core
     from acb_common import get_settings
 
     state: dict[str, Any] = {"box": _Mailbox(), "accounts": []}
@@ -149,7 +149,7 @@ def rig(monkeypatch):
     async def _draft(*_a):
         return {"subject": "Price list", "body": "Here is the price list."}
 
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")

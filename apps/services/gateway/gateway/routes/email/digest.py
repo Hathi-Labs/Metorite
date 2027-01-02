@@ -23,15 +23,17 @@ from gateway.routes.email.automation.identity import (
 from gateway.routes.email.automation.label_settle import Mailbox, once_more
 from gateway.routes.email.automation.senders import canonical_cleanup_category
 from gateway.routes.email.core import (
+    SignInRefused,
     _assert_account_owner,
     _bound_org,
     _llm_json,
     _log,
+    _provider_for_account,
     _provider_for_account_any,
     _savepoint,
     _tenant_session,
-    provider_session,
     router,
+    signed_in_provider,
 )
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -1195,34 +1197,47 @@ async def send_digest(
 ):
     """Generate the digest and email it to the account's own address.
 
-    The model ask runs between the two blocks, with no session open (EM-T4a-3
-    item 5). The sign-in and the send stay in the second block, and EM-T4a-4
-    owns that I/O. The second block asks the ownership again, through
-    ``provider_session``."""
+    No session is open across the model ask (EM-T4a-3 item 5), and none across
+    the sign-in and the send (EM-T4a-4 slice 6). The second block loads the
+    mailbox with the member, so it asks the ownership again. The stamp comes
+    after the send. It runs once more when it got no connection, and a failed
+    one does not undo the answer.
+    Fence: ``tests/unit/test_email_small_sends_no_session_r8.py``."""
+    owner = user.email or "anonymous"
+
+    async def _stamp() -> None:
+        async with _tenant_session() as db:
+            await db.execute(text(
+                "UPDATE email_assistant_settings SET last_digest_at = now() "
+                "WHERE account_id = :aid"
+            ), {"aid": req.account_id})
+
     async with _tenant_session() as db:
-        await _assert_account_owner(db, req.account_id, user.email or "anonymous")
+        await _assert_account_owner(db, req.account_id, owner)
         days = 7 if req.period == "week" else 1
         cats = await _configured_categories(db, req.account_id)
         facts = await _digest_facts(db, req.account_id, days, cats)
     digest = await _finish_digest(req.account_id, facts)
     async with _tenant_session() as db:
-        async with provider_session(
-            db, user.email or "anonymous",
-            account_id=req.account_id, require_auth=False,
-        ) as sess:
-            if not sess.authed:
-                raise HTTPException(status_code=502, detail="Provider auth failed")
-            await sess.provider.send_message(
-                to=[sess.owner_email],
+        provider, store, address = await _provider_for_account(db, req.account_id, owner)
+    try:
+        async with signed_in_provider(provider, store, req.account_id):
+            await provider.send_message(
+                to=[address],
                 subject=f"📥 Your inbox digest — last {'week' if days > 1 else 'day'}",
                 body_text=digest["markdown"],
                 body_html=digest["html"],
             )
-            await db.execute(text(
-                "UPDATE email_assistant_settings SET last_digest_at = now() "
-                "WHERE account_id = :aid"
-            ), {"aid": req.account_id})
-        return {"sent": True, "to": sess.owner_email}
+    except (SignInRefused, ProviderSignInUnchecked):
+        raise HTTPException(status_code=502, detail="Provider auth failed") from None
+    answer = {"sent": True, "to": address}
+    try:
+        await once_more(_stamp)
+    except Exception as exc:  # the class only: the mail has gone
+        _log.error("email.digest_not_stamped", account_id=req.account_id,
+                   error=type(exc).__name__)
+        return {**answer, "recorded": False}
+    return answer
 
 
 async def _claim_digest(account_id: str, settings: Any) -> datetime | None:

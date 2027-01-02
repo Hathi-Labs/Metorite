@@ -83,6 +83,7 @@ from acb_common.db import bind_tenant, release_tenant
 from gateway.routes.notes import actions, dispatch
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` is a fixture, used by name.
@@ -181,7 +182,6 @@ def rig(monkeypatch):
     """Fake only the mailbox, the model and the audit sink. The flag of
     ``auto_dispatch`` is on for each org (task 4778 slice B2), so the
     background run is a real path in each case."""
-    import gateway.routes.email.core as email_core
     from acb_common import get_settings
 
     state: dict[str, Any] = {"box": _Mailbox()}
@@ -195,7 +195,7 @@ def rig(monkeypatch):
         await asyncio.sleep(0.2)
         return {"subject": "Price list", "body": "Here is the price list."}
 
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")

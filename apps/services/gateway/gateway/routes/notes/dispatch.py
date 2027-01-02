@@ -600,7 +600,11 @@ async def _dispatch_email(
     bound tenant, under RLS (task 4778). Fence:
     ``tests/unit/test_notes_dispatch_email_bound_r8.py``.
 
-    ``provider_session(db, owner_email, …)`` loads the account scoped to
+    No session is open while the provider signs in and sends (EM-T4a-4 slice 6).
+    A token store that fails after the send changes no answer. Fence:
+    ``tests/unit/test_email_small_sends_no_session_r8.py``.
+
+    ``_provider_for_account(db, …, owner_email)`` loads the account scoped to
     ``owner_email``, so this function will happily authenticate as whoever it
     is handed. The mailbox check is therefore made HERE, before anything is
     opened — ``_dispatch`` makes the same check for all three kinds, and this
@@ -617,7 +621,11 @@ async def _dispatch_email(
     if refusal:
         raise DispatchError(refusal)
 
-    from gateway.routes.email.core import provider_session
+    from gateway.routes.email.core import (
+        SIGN_IN_REFUSED,
+        _provider_for_account,
+        signed_in_provider,
+    )
     from gateway.routes.email.signature import build_signed_bodies, resolve_signature
 
     # Task 4778: the session is the tenant session of the request, or of the
@@ -642,63 +650,63 @@ async def _dispatch_email(
         draft = await _draft_email(action, meeting, recipient, excerpts)
 
     async with _tenant_session() as db:
-        async with provider_session(db, owner_email, account_id=account_id) as sess:
-            # WS-17 SG-2 (D-EM-66): the resolver gives the signature of new mail.
-            signature = await resolve_signature(db, account_id, "new")
+        provider, store, _address = await _provider_for_account(
+            db, account_id, owner_email)
+        # WS-17 SG-2 (D-EM-66): the resolver gives the signature of new mail.
+        signature = await resolve_signature(db, account_id, "new")
 
-            if recipient and check.sendable and draft and not draft_only:
-                body_text, body_html = build_signed_bodies(
-                    signature, draft["body"], None
-                )
-                # Review round 1 (task 4778, HRD-20): from here on, any
-                # raise can follow a send that landed. `_settle` then keeps
-                # the claim and never releases it.
-                if done is not None:
-                    done["sending"] = True
-                msg_id = await sess.provider.send_message(
-                    to=[recipient],
-                    subject=draft["subject"],
-                    body_text=body_text,
-                    body_html=body_html,
-                )
-                ref = f"sent:{msg_id}"
-            else:
-                # No safe recipient (or the drafter failed), an address that
-                # is not an attendee (task 4778), or a background dispatch
-                # (task 4728): leave a provider draft in the mailbox for the
-                # user to finish and send. Subject/body fall back to the
-                # commitment itself.
-                why = (
-                    "the address came from the meeting notes and is not an "
-                    "attendee of the meeting, so nothing was sent. Check the "
-                    "address before you send."
-                    if recipient and not check.sendable else
-                    "the recipient could not be determined automatically, so "
-                    "nothing was sent."
-                )
-                subject = (draft or {}).get(
-                    "subject", f"Follow-up: {action.description[:120]}"
-                )
-                body = (draft or {}).get("body") or (
-                    f"{action.description}\n\n"
-                    f"(Draft created from the meeting "
-                    f"'{meeting.title or 'Untitled meeting'}' — {why})"
-                )
-                body_text, body_html = build_signed_bodies(signature, body, None)
-                draft_id = await sess.provider.create_draft(
-                    to=[recipient] if recipient else [],
-                    subject=subject,
-                    body_text=body_text,
-                    body_html=body_html,
-                )
-                ref = f"draft:{draft_id}"
-            # Task 4778: the outside act happened. Say so before the
-            # credential persist and the commit, which can still fail.
+    async with signed_in_provider(
+            provider, store, account_id, refused=SIGN_IN_REFUSED):
+        if recipient and check.sendable and draft and not draft_only:
+            body_text, body_html = build_signed_bodies(
+                signature, draft["body"], None
+            )
+            # Review round 1 (task 4778, HRD-20): from here on, any
+            # raise can follow a send that landed. `_settle` then keeps
+            # the claim and never releases it.
             if done is not None:
-                done["ref"] = ref
-        # The last statement of the block: it lands the rotated credentials
-        # of the provider. The tenant seam commits again on exit.
-        await db.commit()
+                done["sending"] = True
+            msg_id = await provider.send_message(
+                to=[recipient],
+                subject=draft["subject"],
+                body_text=body_text,
+                body_html=body_html,
+            )
+            ref = f"sent:{msg_id}"
+        else:
+            # No safe recipient (or the drafter failed), an address that
+            # is not an attendee (task 4778), or a background dispatch
+            # (task 4728): leave a provider draft in the mailbox for the
+            # user to finish and send. Subject/body fall back to the
+            # commitment itself.
+            why = (
+                "the address came from the meeting notes and is not an "
+                "attendee of the meeting, so nothing was sent. Check the "
+                "address before you send."
+                if recipient and not check.sendable else
+                "the recipient could not be determined automatically, so "
+                "nothing was sent."
+            )
+            subject = (draft or {}).get(
+                "subject", f"Follow-up: {action.description[:120]}"
+            )
+            body = (draft or {}).get("body") or (
+                f"{action.description}\n\n"
+                f"(Draft created from the meeting "
+                f"'{meeting.title or 'Untitled meeting'}' — {why})"
+            )
+            body_text, body_html = build_signed_bodies(signature, body, None)
+            draft_id = await provider.create_draft(
+                to=[recipient] if recipient else [],
+                subject=subject,
+                body_text=body_text,
+                body_html=body_html,
+            )
+            ref = f"draft:{draft_id}"
+        # Task 4778: the outside act happened. Say so before the
+        # token store, which comes when the block ends.
+        if done is not None:
+            done["ref"] = ref
     return ref
 
 

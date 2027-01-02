@@ -34,6 +34,7 @@ from acb_common.itip import build_reply
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_calendar_mail_invites import (  # noqa: F401
     ANA,
@@ -208,7 +209,6 @@ class _Mailbox:
 
 @pytest.fixture
 def box(mail, monkeypatch):
-    from gateway.routes.email import core
     from gateway.routes.tasks import entries
 
     monkeypatch.setattr(entries, "events_enabled", lambda: True)
@@ -220,7 +220,7 @@ def box(mail, monkeypatch):
         fake.opened.append((user_email, account_id))
         yield SimpleNamespace(provider=fake)
 
-    monkeypatch.setattr(core, "provider_session", session)
+    put_mailbox(monkeypatch, session)
     mail.provider = fake
     return mail
 
@@ -402,7 +402,6 @@ async def test_a_second_press_sends_nothing_and_a_dead_sign_in_asks_to_reconnect
 ) -> None:
     from uuid import uuid4
 
-    from gateway.routes.email import core
     from gateway.routes.tasks import invite_reply
 
     user = SimpleNamespace(email=ANA, organization_id="o", run_agent=None)
@@ -422,7 +421,7 @@ async def test_a_second_press_sends_nothing_and_a_dead_sign_in_asks_to_reconnect
     async def no_db():
         yield None
 
-    monkeypatch.setattr(core, "provider_session", dead)
+    put_mailbox(monkeypatch, dead)
     monkeypatch.setattr(invite_reply, "_tenant_session", no_db)
     with pytest.raises(HTTPException) as refused:
         await invite_reply._send(user, ANA, str(uuid4()), HOST, "s", "c")
