@@ -850,8 +850,29 @@ def test_a_marker_with_no_map_is_no_file_of_the_app() -> None:
     with pytest.raises(revision_files.RevisionFilesDamaged):
         _run(store.get_revision(_FakeDb(row), ANA, str(uuid.uuid4()), 1))
     latest = _latest(1, doc, dict(revision_files.MARKER))
-    with pytest.raises(revision_files.RevisionFilesDamaged):
-        _run(store._latest_revision(_FakeDb(latest), str(uuid.uuid4())))
+    # The newest revision does not raise: a save must pass it. It has no files to give.
+    got = _run(store._latest_revision(_FakeDb(latest), str(uuid.uuid4())))
+    assert got.files is None and got.file_map == {}
+    assert _run(store._with_files(_FakeDb(), str(uuid.uuid4()), got)).unreadable is True
+
+
+def test_the_diff_after_a_damaged_revision_says_so_and_holds_the_cap(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    before = store._Latest(seq=4, manifest=_manifest(), manifest_hash="h", files=None,
+                           files_sha="s", file_map={}, unreadable=True)
+    said = revision_files.NO_FILE_DIFF_TEXT.format(seq=4)
+    files = store._Files(APP, "", "x")
+    assert _run(store._diff_from(before, _manifest(), files)) == said
+    named = {**_manifest(), "name": "Other name"}
+    got = _run(store._diff_from(before, named, files))
+    assert got.startswith(said + "\n") and "Other name" in got and "App.tsx" not in got
+
+    async def long(*_a: Any, **_kw: Any) -> str:
+        return "y" * store.MAX_DIFF_BYTES
+
+    monkeypatch.setattr(store.studio_child, "diff", long)
+    got = _run(store._diff_from(before, named, files))
+    assert got == f"{said}\n{store.DIFF_TOO_LARGE}"
 
 
 def test_the_refusal_of_a_damaged_revision_is_plain_words() -> None:

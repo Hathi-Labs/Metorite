@@ -566,6 +566,90 @@ def test_r8_f_a_draft_that_changed_outside_the_history_gets_a_true_diff(
     assert "screens/App.tsx" in rows[5]["diff"] and "lib/" not in rows[5]["diff"]
 
 
+@pytest.mark.parametrize("act", ["save", "manifest", "publish", "rollback", "revert"])
+@pytest.mark.parametrize("fault", ["missing", "changed", "no_map"])
+def test_r8_d_a_damaged_newest_revision_never_blocks_a_write(
+        world, fault: str, act: str) -> None:  # noqa: F811
+    """The draft changed outside the history, so each write first keeps it, and the diff of the
+    kept draft asks for the texts of the damaged revision 4. A publish writes the
+    kept draft only. Mutation: let ``_with_files`` raise ``RevisionFilesDamaged`` -> all are red."""
+    ana = _user("ana", world.a)
+    _flag("*")
+    gone = _h(THREE["lib/b.ts"])
+    sql = {
+        "missing": "DELETE FROM studio_draft_blobs WHERE app_id = CAST(:p AS uuid) AND sha256 = :s",
+        "changed": ("UPDATE studio_draft_blobs SET body = body || ' ' "
+                    "WHERE app_id = CAST(:p AS uuid) AND sha256 = :s"),
+        "no_map": ("UPDATE studio_draft_revisions SET files_map = NULL WHERE "
+                   "app_id = CAST(:p AS uuid) AND files_map ->> 'lib/b.ts' = :s"),
+    }[fault]
+    now = {**TWO, "lib/out.ts": "outside\n"}
+
+    async def publish(pid: str, files: dict[str, str]) -> Any:
+        return await _as(world.a, lambda db: store.publish_version(
+            db, ana.email, pid, "Note.", catalog={}, files_expected_hash=_sha(files),
+            studio_held=True))
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        sha = None
+        for files in (ONE, TWO):
+            sha = (await _put(ana, pid, files, based_on=sha))["draft_files_sha256"]
+        await publish(pid, TWO)  # version 1 holds TWO
+        await _put(ana, pid, THREE, based_on=sha)  # revision 4
+        await publish(pid, THREE)  # version 2, so version 1 is not live
+        await _as(world.a, lambda db: store._write_draft_files(
+            db, ana.email, pid, now, author=store.NO_HISTORY, expected_hash=_sha(THREE),
+            studio_held=True, modules=True))
+        _admin(world, sql, p=pid, s=gone)
+        broken = await _read(ana, pid, 4)
+        got: Any = None
+        if act == "save":
+            got = await _put(ana, pid, ONE, based_on=_sha(now))
+        elif act == "manifest":
+            stored = await _call(ana, packages.get_package, package_id=pid)
+            draft = _manifest(stored["package"]["manifest"]["id"])
+            draft["name"] = "Visits two"
+            got = await _call(ana, packages.save_draft, package_id=pid, request=_Request(draft))
+        elif act == "publish":
+            got = await publish(pid, now)
+        elif act == "revert":
+            got = await _revert(ana, pid, 2)
+        else:
+            old = await _as(world.a, lambda db: store.get_version(db, ana.email, pid, 1))
+            await _as(world.a, lambda db: store.check_rollback(
+                db, ana.email, pid, 1, catalog={}, fitted=old.manifest))
+            got = await _as(world.a, lambda db: store.rollback(
+                db, ana.email, pid, 1, catalog={}, studio_held=True,
+                author=store.member_author(ana.email)))
+        assert got is not None and not isinstance(got, HTTPException), got
+        draft_now = _stored(world, pid)
+        count = len(_revs(world, pid))
+        reads = [await _read(ana, pid, n) for n in range(5, count + 1)]
+        still = [await _read(ana, pid, 4), await _revert(ana, pid, 4)]
+        last = {**draft_now[0], "lib/next.ts": "next\n"}
+        again = await _put(ana, pid, last, based_on=draft_now[1])
+        assert not isinstance(again, HTTPException), again.detail
+        return pid, broken, draft_now, reads, still, last, await _read(ana, pid, len(_revs(world, pid)))
+
+    pid, broken, draft_now, reads, still, last, new = _run(world, go)
+    want = {"save": ONE, "manifest": now, "publish": now, "rollback": TWO, "revert": ONE}[act]
+    assert draft_now == (want, _sha(want))
+    assert [r["files"] for r in reads] == ([now] if act == "publish" else [now, want])
+    rows = _revs(world, pid)
+    assert rows[4]["author_kind"] == "system"
+    assert rows[4]["diff"] == revision_files.NO_FILE_DIFF_TEXT.format(seq=4)
+    assert (rows[4]["files_map"] or {}).keys() == now.keys()
+    assert "cannot be read" not in rows[5]["diff"], "the kept draft is whole"
+    # The damaged revision itself still refuses.
+    for got in (broken, *still):
+        assert isinstance(got, HTTPException) and got.status_code == 422, got
+        assert got.detail["message"] == revision_files.DAMAGED_TEXT
+    # The next save works as usual.
+    assert new["files"] == last
+    assert "lib/next.ts" in rows[-1]["diff"] and "cannot be read" not in rows[-1]["diff"]
+
+
 # ── g. Two writers at once ─────────────────────────────────────────────────
 
 

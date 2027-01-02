@@ -372,11 +372,11 @@ from acb_skills import studio_child
 from acb_skills.studio_checks import (
     _CODE_KEY_SHAPES,  # noqa: F401
     DIFF_FILE_TOO_LARGE,  # noqa: F401
-    DIFF_TOO_LARGE,  # noqa: F401
+    DIFF_TOO_LARGE,
     FILE_HIDDEN_TEXT,  # noqa: F401
     FILE_SECRET_TEXT,  # noqa: F401
     FILES_LIMIT_KIND,  # noqa: F401
-    MAX_DIFF_BYTES,  # noqa: F401
+    MAX_DIFF_BYTES,
     MAX_FLOAT,  # noqa: F401
     FilesLimitExceeded,  # noqa: F401
     PackageStoreError,
@@ -4798,6 +4798,8 @@ class _Latest:
     files_sha: str | None
     #: STU-CAP-3. The map of path to hash of a reference row.
     file_map: dict[str, Any] | None = None
+    #: STU-CAP-3. True when :func:`_with_files` could not read the texts.
+    unreadable: bool = False
 
 
 def _holds(latest: _Latest | None, manifest: dict[str, Any], files: _Files) -> bool:
@@ -4818,7 +4820,10 @@ async def _latest_revision(db: Any, pid: str) -> _Latest | None:
     sha = None if row[4] is None else str(row[4])
     file_map = dict(_jsonb(row[5])) if _is_reference(row, 5) else None
     if sha is not None and file_map is None:
-        doc = _whole_row(pid, row[3])
+        doc = _files_doc(row[3])
+        if doc == revision_files.MARKER:  # the map is gone, and a save must still pass
+            doc, file_map = {}, {}
+    if sha is not None and file_map is None:
         files = _Files(doc, json.dumps(doc, ensure_ascii=False), sha)
     return _Latest(seq=int(row[0]), manifest=dict(_jsonb(row[1])), manifest_hash=str(row[2]),
                    files=files, files_sha=sha, file_map=file_map)
@@ -4836,17 +4841,31 @@ def _whole_row(pid: str, value: Any) -> dict[str, str]:
 async def _with_files(db: Any, pid: str, before: _Latest | None,
                       draft: _Files | None = None) -> _Latest | None:
     """*before* with its files, for a diff (STU-CAP-3). Only a reference row needs a read.
-    When *draft* has the hash of the row, it IS the files, and no text is read. A text that
-    is missing raises, so a diff never names a part of the files."""
+    When *draft* has the hash of the row, it IS the files, and no text is read.
+
+    ⚠️ A damaged revision never raises here. It would refuse each later save, publish and
+    rollback of the app for ever, because no new revision could pass it. So it answers
+    ``unreadable``, and :func:`_diff_from` says so. ``revision_files`` logs the damage."""
     if before is None or before.file_map is None or before.files is not None:
         return before
     if draft is None or draft.sha != before.files_sha:
-        doc = await revision_files.read(db, pid, before.file_map, before.files_sha)
+        try:
+            doc = await revision_files.read(db, pid, before.file_map, before.files_sha)
+        except revision_files.RevisionFilesDamaged:
+            return dataclasses.replace(before, unreadable=True)
         draft = _Files(doc, json.dumps(doc, ensure_ascii=False), str(before.files_sha))
     return dataclasses.replace(before, files=draft)
 
 
 async def _diff_from(before: _Latest | None, manifest: dict[str, Any], files: _Files) -> str:
+    if before is not None and before.unreadable:
+        # The manifest is whole, so its diff stays true. The files have no diff.
+        head = await studio_child.diff(before.manifest, manifest, before.seq,
+                                       before_files=None, after_files=None)
+        said = revision_files.NO_FILE_DIFF_TEXT.format(seq=before.seq)
+        both = f"{said}\n{head}" if head else said
+        return both if len(both.encode("utf-8", "surrogatepass")) <= MAX_DIFF_BYTES else (
+            f"{said}\n{DIFF_TOO_LARGE}")
     return await studio_child.diff(
         None if before is None else before.manifest, manifest,
         None if before is None else before.seq,

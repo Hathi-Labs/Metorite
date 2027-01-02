@@ -49,6 +49,11 @@ DAMAGED_TEXT = (
     "part of them is missing. Nothing was written, and your draft did not change. Choose "
     "another point in the history, or tell the support team.")
 
+#: The diff of a save whose earlier revision is damaged. The save itself passes.
+NO_FILE_DIFF_TEXT = (
+    "The files of revision {seq} cannot be read, so this diff does not list the files that "
+    "changed. This revision holds all its files.")
+
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 _HELD_SQL = (
@@ -111,6 +116,8 @@ async def keep(db: Any, package_id: str, files: Mapping[str, str],
 async def read(db: Any, package_id: str, file_map: Mapping[str, Any],
                files_sha256: str | None) -> dict[str, str]:
     """The whole files of a reference row, proved by *files_sha256*. Any gap raises."""
+    if not file_map:  # an app with no files has no map
+        raise damaged(package_id, "map_missing")
     shas = sorted({str(sha) for sha in file_map.values()})
     rows = (await db.execute(text(_READ_SQL), {"id": package_id, "shas": shas})).all()
     bodies = {str(r[0]): str(r[1]) for r in rows}

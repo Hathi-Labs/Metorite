@@ -35,11 +35,12 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 
 1. **Three forms read back.** They are a revision from before G17b, a full row and a reference row. The reader has no flag.
 2. **The read proves the files.** No foreign key goes from a map to a text. So the reader builds the files and compares `files_sha256`. A missing text or a wrong hash refuses with 422 and plain words. It never gives a part of the files, and it writes nothing.
-3. **The marker protects old code (R6).** Old code reads `files` only, and `check_file_paths` refuses the path of the marker. So an undo in old code stops and changes nothing. Never make that path legal.
-4. **The writer holds the package row lock.** It asks which texts the app holds, and it sends only the others. It does not trust the map of an older revision.
-5. **The flag opens the writer only.** With the flag off, the row of a save is the row of before.
-6. **No text is shared between two apps.** So the delete of an app takes its texts, and no member learns that another app holds a text.
-7. **The reduced copy of production looks for live tokens in the texts** (step 7 of `infra/staging/minimise.sql`).
+3. **A damaged revision never blocks a write.** A save, a publish and a rollback after it pass. The diff of the next revision then says that the files before it cannot be read.
+4. **The marker protects old code (R6).** Old code reads `files` only, and `check_file_paths` refuses the path of the marker. So an undo in old code stops and changes nothing. Never make that path legal.
+5. **The writer holds the package row lock.** It asks which texts the app holds, and it sends only the others. It does not trust the map of an older revision.
+6. **The flag opens the writer only.** With the flag off, the row of a save is the row of before.
+7. **No text is shared between two apps.** So the delete of an app takes its texts, and no member learns that another app holds a text.
+8. **The reduced copy of production looks for live tokens in the texts** (step 7 of `infra/staging/minimise.sql`).
 
 ### The order of the flip
 
@@ -70,7 +71,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 1. With the flag off, a save writes the same row as before.
 2. With the flag on, a save of one changed file adds one text, and the revision holds no file text.
 3. The read and the revert of an old revision give the same bytes, for each of the three forms.
-4. A missing text, or a text with a wrong hash, refuses the read and the revert. The draft does not change.
+4. A missing text, or a text with a wrong hash, refuses the read and the revert. The draft does not change. A later save, publish or rollback still passes.
 5. The old code refuses the revert of a reference row, and the draft stays equal. The test holds a frozen copy of the old SQL and steps.
 6. After a flip on and off, the next save writes a full row, and its diff names only the changed file.
 7. Two saves at once, and a save beside a revert, give ordered revisions that read back.
