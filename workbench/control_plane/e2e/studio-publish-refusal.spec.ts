@@ -42,7 +42,7 @@ const prepared = (tables: number, blocked: boolean) => ({
 });
 const SERVER_NO = "An install of this app changed. Nothing was published.";
 
-interface Setup { refusal?: object; waits?: { tables: number; blocked: () => boolean } }
+interface Setup { refusal?: object; waits?: { tables: number; blocked: () => boolean; silent?: boolean } }
 
 /** The build page of a live app whose draft adds *tables* record types. Each publish gets 409. */
 async function openBox(page: Page, tables: number, { refusal, waits }: Setup = {}): Promise<void> {
@@ -67,7 +67,7 @@ async function openBox(page: Page, tables: number, { refusal, waits }: Setup = {
   await page.route((u) => u.pathname === `${base}/backups/b1/prepared`, (r) =>
     r.fulfill({ json: prepared(waits?.tables ?? 0, waits?.blocked() ?? false) }));
   await page.route((u) => u.pathname === `${base}/backups/b1/publish`, (r) =>
-    r.fulfill({ status: 409, json: { detail: { code: "installs_changed", message: SERVER_NO } } }));
+    r.fulfill(waits?.silent ? { status: 502, json: {} } : { status: 409, json: { detail: { code: "prepared_changed", message: SERVER_NO } } }));
   await page.goto(`/studio/build?pkg=${PKG}`);
   await page.getByRole("button", { name: /^Publish( changes)?$/ }).first().click({ timeout: 120_000 });
   await page.locator("[data-publish-dialog]").waitFor();
@@ -166,6 +166,16 @@ test.describe("a refused publish of a Studio app", () => {
     await openBox(page, 0, { waits: { tables: 40, blocked: () => true } });
     await expect(page.getByRole("button", { name: "Publish version 2" })).toBeDisabled();
     await expect(page.locator("[data-publish-dialog]").getByRole("alert")).toBeInViewport({ ratio: 1 });
+  });
+
+  // No read follows this end, so only the message itself can start the scroll.
+  test("shows after a long list that the press of a prepared version got no answer", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 720 });
+    await openBox(page, 0, { waits: { tables: 40, blocked: () => false, silent: true } });
+    await page.getByRole("button", { name: "Publish version 2" }).click();
+    const message = page.locator("[data-publish-dialog]").getByRole("alert");
+    await expect(message).toContainText("The server did not answer");
+    await expect(message).toBeInViewport({ ratio: 1 });
   });
 
   test("does not scroll a prepared version of normal length", async ({ page }) => {
