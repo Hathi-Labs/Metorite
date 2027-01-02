@@ -16,11 +16,13 @@ What it pins:
   does not.
 * An open run whose lease holds keeps a sign-in. A quiet or a closed run does
   not.
+* A sign-in whose refresh token still lives is never over, with any setting.
 * A revoked, an expired and a box connection are not in the rule.
 * The report reads each organization bound to it, skips one that has no agent
   access, writes nothing, and prints counts and organization ids only.
 
-Named mutations, each one turns a case red: drop ``last_used_at`` or
+Named mutations, each one turns a case red: drop ``renew`` from the
+``GREATEST`` or one line of its WHERE, drop ``last_used_at`` or
 ``acted_at`` from the ``GREATEST``, read ``last_activity_at`` for the act, drop
 the lease from ``live_run_sql``, drop ``credential``, ``revoked_at`` or
 ``expires_at`` from the WHERE, and drop ``SET TRANSACTION READ ONLY``.
@@ -33,6 +35,9 @@ Run::
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -144,6 +149,19 @@ async def _counts(w: Any, org: str | None = None) -> dict[str, int]:
         return {k: v for k, v in (await report.signins(org or w.a)).items() if v}
 
 
+def _refresh(w: Any, connection: str, ends_in: float, *, used: bool = False,
+             revoked: bool = False, kind: str = "refresh") -> None:
+    """A token of *connection* that ends in *ends_in* days."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO agent_token (organization_id, connection_id, kind, token_hash,"
+            " expires_at, resource, scope, used_at, revoked_at) VALUES (CAST(:o AS uuid),"
+            " CAST(:c AS uuid), :k, :h, now() + make_interval(secs => :e), 'r', 's',"
+            " CASE WHEN :used THEN now() END, CASE WHEN :revoked THEN now() END)"),
+            {"o": w.a, "c": connection, "k": kind, "h": uuid.uuid4().hex * 2,
+             "e": ends_in * DAY, "used": used, "revoked": revoked})
+
+
 # ── The numbers, with no database ───────────────────────────────────────────
 
 
@@ -152,16 +170,15 @@ def test_the_numbers_of_the_rule() -> None:
             agent_tokens.UNUSED_NOTICE_S) == (7 * DAY, 30 * DAY, 3 * DAY)
 
 
-def test_the_rule_never_ends_a_sign_in_that_can_still_renew(monkeypatch) -> None:
-    """The refresh token lives as long as the rule waits. A longer one on a box
-    gives a warning in the report."""
+def test_the_report_names_a_longer_refresh_lifetime(monkeypatch) -> None:
+    """The default refresh token lives no longer than the rule waits."""
     settings = get_settings()
     default = type(settings).model_fields["agent_refresh_token_ttl_s"].default
     assert default <= agent_tokens.UNUSED_IDLE_S
     monkeypatch.setattr(settings, "agent_refresh_token_ttl_s", agent_tokens.UNUSED_IDLE_S)
-    assert "WARNING" not in report.settings_line()
+    assert "NOTE" not in report.settings_line()
     monkeypatch.setattr(settings, "agent_refresh_token_ttl_s", agent_tokens.UNUSED_IDLE_S + 1)
-    assert report.settings_line().endswith("WARNING refresh_s is longer than idle_s")
+    assert report.settings_line().endswith("NOTE refresh_s is longer than idle_s")
 
 
 def test_a_failed_run_prints_the_class_only(monkeypatch, capsys) -> None:
@@ -171,6 +188,24 @@ def test_a_failed_run_prints_the_class_only(monkeypatch, capsys) -> None:
     monkeypatch.setattr(report, "report", broken)
     assert report.main([]) == 1
     assert capsys.readouterr().out == "The run failed: RuntimeError\n"
+
+
+def test_the_real_process_hides_the_log_on_its_output() -> None:
+    """The gateway code logs to stdout, and a failed connection there names the
+    host and the user. The script sends that log to stderr."""
+    dsn = "://secretuser:secretword@127.0.0.1:1/secretdb"
+    got = subprocess.run(
+        [sys.executable, str(_ROOT / "scripts" / "agent_signin_report.py")],
+        cwd=_ROOT, capture_output=True, text=True, encoding="utf-8", timeout=120,
+        check=False,
+        env={**os.environ, "DATABASE_URL": f"postgresql+asyncpg{dsn}",
+             "CHECKPOINT_DB_URL": f"postgresql{dsn}"})
+    lines = got.stdout.splitlines()
+    assert got.returncode == 1, got.stderr
+    assert len(lines) == 2, lines
+    assert lines[0].startswith("SETTINGS access_s=")
+    assert lines[1].startswith("The run failed: ")
+    assert "secret" not in got.stdout and "127.0.0.1" not in got.stdout
 
 
 # ── R8 ──────────────────────────────────────────────────────────────────────
@@ -201,10 +236,41 @@ class TestTheRule:
         _run(w, _signin(w, used=41), acted=40, active=0, status="completed")
         assert await _counts(w) == {"live": 2, "keep": 1, "over": 1}
 
+    @pytest.mark.parametrize(("ends_in", "want"), [
+        (20, "keep"), (2, "notice"), (-1, "over"),
+    ])
+    async def test_a_live_refresh_token_keeps_the_sign_in(self, w, ends_in, want):
+        """A box gave longer tokens, and then it lowered the setting again."""
+        _refresh(w, _signin(w, used=40), ends_in)
+        assert await _counts(w) == {"live": 1, want: 1}
+
+    @pytest.mark.parametrize("dead", [
+        {"used": True}, {"revoked": True}, {"kind": "access"}])
+    async def test_a_dead_token_keeps_nothing(self, w, dead):
+        _refresh(w, _signin(w, used=40), 20, **dead)
+        assert await _counts(w) == {"live": 1, "over": 1}
+
     async def test_an_open_run_with_a_live_lease_keeps_the_sign_in(self, w):
         """The lease reads each activity, so an answer of a person keeps it."""
         _run(w, _signin(w, used=40), acted=40, active=0.01)
         assert await _counts(w) == {"live": 1, "held": 1}
+
+    async def test_one_live_run_of_two_keeps_the_sign_in(self, w):
+        both = _signin(w, used=40)
+        _run(w, both, acted=40, active=0.01)
+        _run(w, both, acted=41, status="completed")
+        assert await _counts(w) == {"live": 1, "held": 1}
+
+    async def test_the_newest_act_of_two_runs_counts(self, w):
+        both = _signin(w, used=60)
+        _run(w, both, acted=10, status="completed")
+        _run(w, both, acted=50, status="completed")
+        assert await _counts(w) == {"live": 1, "keep": 1}
+
+    async def test_an_act_on_a_run_makes_a_sign_in_a_used_one(self, w):
+        """No stamp, and an act 28 days ago: 30 days count, and not 7."""
+        _run(w, _signin(w), acted=28, status="completed")
+        assert await _counts(w) == {"live": 1, "notice": 1}
 
     async def test_a_quiet_run_and_a_closed_run_do_not_keep_it(self, w):
         _run(w, _signin(w, used=40), acted=40, active=1)
@@ -262,6 +328,10 @@ class TestTheReport:
             "SKIPPED organizations=0",
             "TOTAL live=1 keep=0 notice=1 over=0 held=0 never_used=0 would_end=1"]
 
+    async def test_an_id_of_no_organization_is_an_error_and_no_zero(self, w, monkeypatch):
+        with pytest.raises(LookupError):
+            await self._lines(w, monkeypatch, str(uuid.uuid4()))
+
     async def test_a_new_token_of_an_old_box_starts_its_age_again(self, w):
         box = _signin(w, made=40, credential="box")
         with w.p.admin_engine.begin() as c:
@@ -295,8 +365,8 @@ class TestTheReport:
             "SKIPPED organizations=1",
             "TOTAL live=0 keep=0 notice=0 over=0 held=0 never_used=0 would_end=0"]
 
-    async def test_each_transaction_can_write_nothing(self, w, monkeypatch):
-        """The server itself refuses a write, in each session of the report."""
+    async def test_each_read_of_an_organization_can_write_nothing(self, w, monkeypatch):
+        """The server itself refuses a write, in each session of an organization."""
         modes: list[str] = []
         real = gateway_db.tenant_session
 

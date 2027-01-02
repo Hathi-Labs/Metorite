@@ -684,8 +684,13 @@ def unused_signins_sql(live_run_sql: str) -> str:
     The bind values are ``org``, ``never_s``, ``idle_s`` and ``notice_s``. Each row
     holds ``state`` (``keep``, ``notice`` or ``over``), ``never_used`` and
     ``live_run``. Use is the newest of ``created_at``, ``last_used_at`` and the
-    newest act of an agent on a run. An act of a person is no use. A box token is
+    newest act of an agent on a run. An act of a person is no use, except a
+    review that a person records, which is a run of its own (SF-10c). A box token is
     not here, because it has a fixed expiry (§10.9).
+
+    A sign-in is never ``over`` while its refresh token lives. The rule reads the
+    stored expiry of that token and not the setting, because a token keeps the
+    lifetime that it got when it was made.
     """
     return f"""
 SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
@@ -694,7 +699,8 @@ SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
             ELSE 'keep' END AS state,
        u.never_used, u.live_run
   FROM (
-    SELECT GREATEST(c.created_at, c.last_used_at, runs.acted_at) AS used_at,
+    SELECT GREATEST(c.created_at, c.last_used_at, runs.acted_at,
+                    renew.ends_at - CAST(:idle_s AS INTEGER) * interval '1 second') AS used_at,
            (c.last_used_at IS NULL AND runs.acted_at IS NULL) AS never_used,
            CASE WHEN c.last_used_at IS NULL AND runs.acted_at IS NULL
                 THEN CAST(:never_s AS INTEGER) ELSE CAST(:idle_s AS INTEGER)
@@ -709,6 +715,16 @@ SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
            AND r.connection_id IS NOT NULL
          GROUP BY r.connection_id
       ) runs ON runs.connection_id = c.id
+      LEFT JOIN LATERAL (
+        SELECT max(t.expires_at) AS ends_at
+          FROM agent_token t
+         WHERE t.connection_id = c.id
+           AND t.organization_id = c.organization_id
+           AND t.kind = 'refresh'
+           AND t.used_at IS NULL
+           AND t.revoked_at IS NULL
+           AND t.expires_at > now()
+      ) renew ON true
      WHERE c.organization_id = CAST(:org AS UUID)
        AND c.credential = 'oauth'
        AND c.revoked_at IS NULL

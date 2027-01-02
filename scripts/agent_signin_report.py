@@ -2,25 +2,29 @@
 """How many agent sign-ins the rule for unused sign-ins would end (EA-20a, task 7332).
 
 Spec: ``project-docs/specs/external_agent_access.md`` §10.10. The owner reads
-these counts BEFORE the rule goes on. This script writes nothing: each
-transaction is READ ONLY. It needs no flag.
+these counts BEFORE the rule goes on. This script writes nothing. It reads the
+list of organizations, and then each organization in READ ONLY transactions. It
+needs no flag.
 
 It reads the rule of the sweep (``agent_tokens.unused_signins_sql``), so it
-holds no second copy of it. It prints counts and organization ids only: no
+holds no second copy of it. Its output has counts and organization ids only: no
 address, no tool name, no computer name and no connection id. An error prints
 its class only.
 
+The log of the gateway code goes to stderr, and it can name the database host.
+So send stderr away when you share the output.
+
 Run it in the application folder, with the environment of the gateway::
 
-    python scripts/agent_signin_report.py
-    python scripts/agent_signin_report.py --org <uuid>
+    python scripts/agent_signin_report.py 2>/dev/null
+    python scripts/agent_signin_report.py --org <uuid> 2>/dev/null
 
 The lines:
 
 ``SETTINGS``  the lifetimes that this process reads, in seconds, and the switches
-              that the sweep needs. ``refresh_s`` must not be longer than
-              ``idle_s``. Else the rule would end a sign-in that still works, and
-              the line ends with ``WARNING``
+              that the sweep needs. When ``refresh_s`` is longer than ``idle_s``,
+              a sign-in waits for the end of its refresh token, and the line ends
+              with ``NOTE``
 ``ORG``       the sign-ins of one organization. ``live`` is all of them. ``keep``
               has nothing to do. ``notice`` gets its notice now, before the end.
               ``over`` is past the limit, and it gets its notice first too.
@@ -29,7 +33,8 @@ The lines:
               tool ever used
 ``BOX``       the box tokens of one organization. The rule does not touch them.
               ``never_used_30d`` is the count for the decision on EA-20d
-``SKIPPED``   an organization that has no agent access now. The sweep skips it
+``SKIPPED``   the organizations that ``AGENT_ACCESS_ORGS`` leaves out. The sweep
+              skips them too
 ``TOTAL``     the sums. ``would_end`` is ``notice`` and ``over``: the sign-ins that
               end when nobody uses them after the notice
 
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -131,7 +137,7 @@ def settings_line() -> str:
             f" never_s={agent_tokens.UNUSED_NEVER_S} notice_s={agent_tokens.UNUSED_NOTICE_S}"
             f" access={on(s.agent_access_enabled)} sweep={on(s.agent_run_sweep_enabled)}"
             f" runs={on(s.agent_runs_enabled)} box={on(agent_oauth.box_tokens_enabled())}"
-            + (" WARNING refresh_s is longer than idle_s"
+            + (" NOTE refresh_s is longer than idle_s"
                if refresh > agent_tokens.UNUSED_IDLE_S else ""))
 
 
@@ -147,10 +153,11 @@ async def report(say: Callable[[str], None], only: str | None = None) -> Counter
 
     say(settings_line())
     total: Counter[str] = Counter()
-    skipped = 0
+    skipped = seen = 0
     for org in await _organization_ids():
         if only and org != only.strip().lower():
             continue
+        seen += 1
         if not agent_oauth.org_allowed(org):
             skipped += 1
             continue
@@ -160,6 +167,8 @@ async def report(say: Callable[[str], None], only: str | None = None) -> Counter
             say(_line("ORG", STATES, mine, org))
         if box["live"]:
             say(_line("BOX", BOX_KEYS, box, org))
+    if only and not seen:
+        raise LookupError("no organization has this id")
     say(f"SKIPPED organizations={skipped}")
     say(_line("TOTAL", STATES, total) + f" would_end={total['notice'] + total['over']}")
     return total
@@ -170,11 +179,19 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--org", default=None, help="the id of one organization")
     args = ap.parse_args(argv)
-    try:
-        asyncio.run(report(print, args.org))
-    except Exception as exc:
-        print(f"The run failed: {type(exc).__name__}")
-        return 1
+    out = sys.stdout
+
+    def say(line: str) -> None:
+        print(line, file=out)
+
+    # The import of the gateway logs to stdout, and a failed login there names
+    # the host and the user of the database.
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            asyncio.run(report(say, args.org))
+        except Exception as exc:
+            say(f"The run failed: {type(exc).__name__}")
+            return 1
     return 0
 
 
