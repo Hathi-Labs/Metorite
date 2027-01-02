@@ -269,11 +269,17 @@ async def _save_module(
     return str(row.id) if row is not None else None
 
 
-def _module_problems(new_modules: list[dict[str, Any]]) -> list[str]:
+def _has_graph_shape(graph: Any) -> bool:
+    """The steps after it read ``nodes`` and ``edges`` as lists (task 6825)."""
+    return (isinstance(graph, dict) and isinstance(graph.get("nodes"), list)
+            and isinstance(graph.get("edges"), list))
+
+
+def _module_problems(new_modules: list[Any]) -> list[str]:
     problems: list[str] = []
     seen_names: set[str] = set()
     for module in new_modules:
-        name = str(module.get("name") or "").strip()
+        name = str(module.get("name") or "").strip() if isinstance(module, dict) else ""
         if not name:
             problems.append("a new_modules entry has no name")
             continue
@@ -504,7 +510,7 @@ async def _apply_round(
     problems.extend(_module_problems(new_modules))
 
     graph = result.get("graph")
-    if graph is not None and not isinstance(graph, dict):
+    if graph is not None and not _has_graph_shape(graph):
         problems.append("graph must be an object with nodes[] and edges[]")
         graph = None
 
