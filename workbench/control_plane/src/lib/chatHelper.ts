@@ -15,12 +15,12 @@
  * A SECOND flag, `CHAT_DIRECT_VIA_GATEWAY`, moves the direct mode of the chat
  * (`mode: "litellm"` of `app/api/agent/chat/route.ts`) to
  * `POST /chat/helper-stream` (task 6800). That door answers the OpenAI chat
- * stream, frame by frame. The flags are apart, because the owner approved the
- * first one on Aroh for the suggestions and the compaction only.
+ * stream, frame by frame. The flags are apart, because each one got its own
+ * approval on Aroh: the first on 2026-12-19, the second on 2026-12-27.
  *
  * With its flag off or unset, a route sends the same request as before, byte
  * for byte. Both flags are off in code. Aroh's `workbench.env.local.template`
- * sets the first one, and no template names the second one.
+ * sets both, and no other template names them.
  *
  * Fences: `app/api/chat/suggestions/route.gateway.test.ts`,
  * `app/api/chat/sessions/[sessionId]/compact/route.gateway.test.ts` and
