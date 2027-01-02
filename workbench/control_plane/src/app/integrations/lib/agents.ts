@@ -162,6 +162,12 @@ export interface AgentConnection {
   last_seen_addr?: string | null;
   /** When that address changed. The new-address mark reads it. Box only. */
   addr_changed_at?: string | null;
+  /**
+   * EA-20e (spec §10.10): nobody used this sign-in, and it ends on this day.
+   * `works` is false when the tool can no longer sign in with it. Absent for
+   * each other sign-in, and while the org has no end of unused sign-ins.
+   */
+  unused_end?: { ends_at: string; works: boolean };
   /** FORGE-W3 (spec §11.4): where this sign-in starts a run. Absent on an old gateway. */
   place?: AgentPlace | null;
 }
@@ -263,6 +269,18 @@ export function dayText(iso: string | null | undefined): string {
   if (!iso) return "Never";
   const t = Date.parse(iso);
   return Number.isNaN(t) ? "Never" : DAY.format(new Date(t));
+}
+
+/** The mark on a sign-in that nobody used and that ends soon, or `null` (EA-20e). */
+export function unusedEnd(row: Pick<AgentConnection, "unused_end">): { label: string; hint: string } | null {
+  const end = row.unused_end;
+  if (!end) return null;
+  return {
+    label: `Ends on ${dayText(end.ends_at)}`,
+    hint: end.works
+      ? "Nobody used it lately. To keep it, open the tool before that day."
+      : "It can no longer sign in, so it leaves this list. You need to do nothing.",
+  };
 }
 
 /** The rows that still show: every row but those the member just revoked. */

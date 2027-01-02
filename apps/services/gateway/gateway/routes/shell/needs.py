@@ -161,6 +161,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -1244,11 +1245,15 @@ class Provider:
     #: gate ``held_by``. ``cache.features_hash`` reads it with ``permission``,
     #: so a member who gains or loses it gets a new key at the next read.
     hash_permission: str | None = None
+    #: EA-20b. The rows are the member's own, and the app shows them to a member
+    #: with no feature. So ``held_by`` does not read ``features``.
+    every_member: bool = False
 
     def held_by(self, user: UserContext) -> bool:
         """The gate the app's router would have applied (the module note),
         and the provider's own ``permission``."""
-        if not all(user.has_permission(f"feature:{f}") for f in self.features):
+        if not self.every_member and not all(
+                user.has_permission(f"feature:{f}") for f in self.features):
             return False
         if self.permission and not user.has_permission(self.permission):
             return False
@@ -2193,6 +2198,86 @@ async def _own_calendars(user: UserContext) -> Found:
     return _own_reconnect_found("calendar", await dead_calendars(org, me))
 
 
+# ── The member's own agent sign-ins that end soon (EA-20b) ──────────────────
+#
+# external_agent_access.md §10.10, task 7332. ONE row for all of them, so a member
+# with many old sign-ins gets one line. It shows while a notice counts. A use
+# removes it, and so does the end. Two cases have two texts. A tool that can still
+# renew keeps its sign-in when the member opens it. An old one cannot sign in any
+# more, and the tool makes a NEW sign-in, so that text asks for nothing. Each
+# sign-in with a notice is in the row, so none of them ends with no word.
+# `waiting_since` is the newest notice, so a card that the member hid comes back
+# when the set of sign-ins gets a new newest one. This file writes no SQL.
+# `AGENT_UNUSED_SIGNIN_ORGS` gates it inside (SourceAbsent), before any SQL. The
+# verified host comes first, as in the list (§10.5). The name is a claim of the
+# program, so it stands only in `detail`, never in the title or in a card.
+# Fence: `test_agent_signin_sweep_r8.py` (R8).
+
+OWN_AGENTS_HREF = "/integrations?view=agents"
+OWN_AGENTS_WHY = {
+    "agents": "Nobody used it lately, so it ends soon. To keep one that still works, open the tool now.",
+    "agents_old": "It can no longer sign in, so it leaves your list soon. You need to do nothing.",
+}
+
+
+def _agent_program(row: Any) -> str:
+    """The verified host of a sign-in, and then the name that it gives itself."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", (row.client_origin or "").strip(),
+                  flags=re.I).rstrip("/")[:60] or "Unknown agent"
+    name = (row.client_name or "").strip()[:60]
+    return f"{host} ({name})" if name and name not in (host, row.client_origin) else host
+
+
+def _agent_programs(rows: list[Any]) -> str:
+    """Up to three programs of *rows*, and the number of the others."""
+    names = list(dict.fromkeys(_agent_program(r) for r in rows))
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+async def _own_agents(user: UserContext) -> Found:
+    from acb_auth import agent_oauth, agent_tokens
+    from gateway.routes.projects.filters import live_run_sql
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not agent_oauth.unused_signins_allowed(org):
+        raise SourceAbsent("AGENT_UNUSED_SIGNIN_ORGS does not hold the org")
+    rows = await agent_tokens.unused_notices(
+        org, str(getattr(user, "email", None) or ""), live_run_sql("r"))
+    if not rows:
+        return Found([], 0, capped=False)
+    # Each sign-in is told. One that still works comes first: only there can the
+    # member act.
+    works, old = [r for r in rows if r.works], [r for r in rows if not r.works]
+    n = len(rows)
+    left = max(1, math.ceil((rows[0].ends_at - _now()).total_seconds() / 86400))
+    when = "in 1 day" if left == 1 else f"in {left} days"
+    parts = []
+    if works:
+        title = "1 agent sign-in ends soon" if n == 1 else f"{n} agent sign-ins end soon"
+        parts.append(f"{_agent_programs(works)}: no use lately. To keep"
+                     f" {'it' if len(works) == 1 else 'them'}, open the tool.")
+    else:
+        title = ("1 old agent sign-in leaves your list" if n == 1
+                 else f"{n} old agent sign-ins leave your list")
+    if old:
+        parts.append(f"{_agent_programs(old)}: {'it' if len(old) == 1 else 'they'} can no"
+                     " longer sign in, so you need to do nothing.")
+    parts.append(f"{'It' if n == 1 else 'The first one'} ends {when}.")
+    detail, own = " ".join(parts), "agents" if works else "agents_old"
+    at = _iso(max(r.noticed_at for r in rows))
+    signal = Signal(
+        signal_id="own_account:integrations:agent_signins", app="integrations",
+        kind="connection_attention",
+        entity={"type": "connection", "id": "agent_signins", "label": title}, title=title,
+        facts={"own": own, "waiting_since": at}, href=OWN_AGENTS_HREF,
+        acts=(link("open", "Open", OWN_AGENTS_HREF),), at=at,
+    )
+    return Found([_item(
+        id=signal.signal_id, app=signal.app, kind=signal.kind, title=title,
+        detail=detail, href=OWN_AGENTS_HREF, at=at)], 1, capped=False, signals=lambda: [signal],
+        next_edge=_iso(_now() + timedelta(seconds=OWN_RECONNECT_EDGE_S)))
+
+
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
 #
 # crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
@@ -2447,6 +2532,11 @@ register(Provider("own_mailboxes", ("email",), _own_mailboxes,
                   CONNECTION_ATTENTION_KINDS, app="email"))
 register(Provider("own_calendars", ("tasks",), _own_calendars,
                   CONNECTION_ATTENTION_KINDS, app="calendar"))
+# EA-20b: the member's own agent sign-ins that end soon. Each member has
+# that list in Integrations, with no feature (`GET /agent-access/connections`), so
+# each member gets the notice. The flag lives inside (SourceAbsent).
+register(Provider("own_agents", ("integrations",), _own_agents,
+                  CONNECTION_ATTENTION_KINDS, app="integrations", every_member=True))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right

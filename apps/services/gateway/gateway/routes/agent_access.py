@@ -1026,7 +1026,10 @@ class MyAgentConnectionsOut(AgentConnectionsOut):
     """The member's own list. The admin list has no ``cloud_places``.
 
     READY-4 (``metorite_forge.md`` §21.12): the answer also has ``ready_mode``,
-    always true, but only while ``FORGE_READY_ORGS`` holds the organization."""
+    always true, but only while ``FORGE_READY_ORGS`` holds the organization.
+
+    EA-20e (``external_agent_access.md`` §10.10): a connection also has
+    ``unused_end`` (``ends_at`` and ``works``), but only while it ends soon."""
 
     #: CLD-3a. A cloud place has no connection, so it is never a row of
     #: ``connections``. The key is in the answer only while
@@ -1214,6 +1217,22 @@ async def _cloud_places_of(email: str) -> list[dict[str, Any]]:
         return []
 
 
+async def _unused_ends(org: str, email: str) -> dict[str, dict[str, Any]]:
+    """EA-20e (§10.10). When each unused sign-in of the member ends, by its id.
+    Empty while ``AGENT_UNUSED_SIGNIN_ORGS`` does not hold *org*. A read that
+    fails gives none, so the list of the connections still answers."""
+    from gateway.routes.projects.filters import live_run_sql
+
+    if not agent_oauth.unused_signins_allowed(org):
+        return {}
+    try:
+        return {row.id: {"ends_at": row.ends_at.isoformat(), "works": row.works}
+                for row in await agent_tokens.unused_notices(org, email, live_run_sql("r"))}
+    except Exception as exc:
+        _log.warning("agent_access.unused_ends_read_failed", error=type(exc).__name__)
+        return {}
+
+
 #: FORGE-READY (§21.6). The most tasks of one read: the cap of a bulk ask.
 _READY_TASKS_MAX = 20
 
@@ -1260,6 +1279,7 @@ async def list_my_connections(
     forge = forge_checks.forge_allowed(org)
     places = await _places_of(rows, email, datetime.now(UTC), grouped=grouped, forge=forge,
                               ready=ready)
+    ends = await _unused_ends(org, email)
     body = AgentConnectionsOut(
         connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
@@ -1268,6 +1288,9 @@ async def list_my_connections(
     out = body.model_dump()
     for connection in out["connections"]:
         _as_before(connection, grouped)
+        # EA-20e. The key is there only for a sign-in that ends soon.
+        if ends and (end := ends.get(connection["id"])) is not None:
+            connection["unused_end"] = end
     if grouped:
         out["cloud_places"] = await _cloud_places_of(email)
     if ready is not None:

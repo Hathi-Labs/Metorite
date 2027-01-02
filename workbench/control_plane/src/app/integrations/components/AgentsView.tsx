@@ -59,6 +59,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { invalidate, put } from "@/lib/dataCache";
+import { statusAccent } from "@/lib/statusAccent";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import AgentKitDownload from "./AgentKitDownload";
@@ -125,6 +126,7 @@ import {
   MY_AGENTS_KEY,
   ORG_AGENTS_KEY,
   agentClaim,
+  unusedEnd,
   agentHost,
   dayText,
   deleteSwitchHint,
@@ -399,6 +401,23 @@ function Fact({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** EA-20e: the day that an unused sign-in ends, and what the member can do. */
+function UnusedEndMark({ row }: { row: AgentConnection }) {
+  const mark = unusedEnd(row);
+  if (!mark) return null;
+  return (
+    <div data-testid="agent-unused-end" className="flex flex-col gap-1">
+      <span
+        className={`inline-flex w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${statusAccent({ color: "amber" }).chip}`}
+      >
+        <Icon name="Clock" size={12} className="shrink-0" />
+        <span className="truncate">{mark.label}</span>
+      </span>
+      <p className="text-xs text-muted-foreground">{mark.hint}</p>
+    </div>
+  );
+}
+
 export function AgentRow({
   row,
   showMember,
@@ -456,6 +475,7 @@ export function AgentRow({
         </div>
         {claim ? <p className="text-xs text-muted-foreground">{claim}</p> : null}
         <NewAddressMark row={row} own={!showMember} />
+        <UnusedEndMark row={row} />
         <div data-testid="agent-grant-chips" className="flex flex-wrap gap-1">
           {chips.scopes.map((words) => (
             <Badge key={words} tone="neutral">
@@ -474,7 +494,8 @@ export function AgentRow({
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
           <Fact label="Connected" value={dayText(row.created_at)} />
           <Fact label={lastUsedLabel()} value={lastUse(row) ? dayText(lastUse(row)) : NO_USE} />
-          <Fact label="Expires" value={dayText(row.expires_at)} />
+          {/* The mark above says the day that an unused sign-in ends. Two days would disagree. */}
+          {row.unused_end ? null : <Fact label="Expires" value={dayText(row.expires_at)} />}
         </dl>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 self-start">

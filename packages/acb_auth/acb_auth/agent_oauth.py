@@ -1011,6 +1011,22 @@ def limit_alerts_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def unused_signins_allowed(organization_id: object) -> bool:
+    """True when ``agent_unused_signin_orgs`` holds *organization_id* and agent
+    access is open for it (EA-20, ``external_agent_access.md`` §10.10).
+
+    The ONE reader of ``AGENT_UNUSED_SIGNIN_ORGS``. It gates the notice, the end
+    and the row in the bell. Only the gateway reads it, at each call, so a reload
+    applies a change. The default is empty. The caller passes an organization of
+    the session or of the sweep, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None or not org_allowed(org):
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_unused_signin_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def machine_state_allowed(organization_id: object) -> bool:
     """True when ``agent_machine_state_orgs`` allows *organization_id*
     (MCAP-6a, ``agent_coordination.md`` §3.12.19).

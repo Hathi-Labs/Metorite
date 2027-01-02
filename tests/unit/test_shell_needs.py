@@ -357,7 +357,7 @@ class TestTheFeatureGate:
                                       "studio_connections": "absent", "mcp_health": "absent",
                                      "whatsapp_invite": "absent",
                                       "whatsapp_numbers": "absent",
-                                      "own_mailboxes": "absent", "own_calendars": "absent",
+                                      "own_mailboxes": "absent", "own_calendars": "absent", "own_agents": "absent",
                                       "crm_forms": "absent"}}
         assert fakes.calls == []
 
@@ -583,7 +583,7 @@ class TestTheAnswer:
                                      "studio_connections": "absent", "mcp_health": "absent",
                                      "whatsapp_invite": "absent",
                                      "whatsapp_numbers": "absent",
-                                     "own_mailboxes": "absent", "own_calendars": "absent",
+                                     "own_mailboxes": "absent", "own_calendars": "absent", "own_agents": "absent",
                                      "crm_forms": "absent"}
 
 
@@ -867,6 +867,7 @@ class TestAFailingAppIsLeftOut:
         # OB-16a: the two own-account sources are absent while OWN_RECONNECT_ORGS is off.
         assert answer["sources"].pop("own_mailboxes") == "absent"
         assert answer["sources"].pop("own_calendars") == "absent"
+        assert answer["sources"].pop("own_agents") == "absent"
         # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
@@ -886,7 +887,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("whatsapp_invite") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         # OB-16a: this member holds no `feature:tasks`. They hold `feature:email`, and no
-        # run starts here, so `own_mailboxes` reads `failed`, as `email` does.
+        # run starts here, so `own_mailboxes` reads `failed`, as `email` does, and
+        # `own_agents` (EA-20b) reads `failed`, as `projects` does.
         assert answer["sources"].pop("own_calendars") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
@@ -1803,7 +1805,7 @@ class TestTheConnectionAskSource:
         # OB-16a: the member's own accounts sit between `whatsapp_numbers` and `studio`.
         assert order[order.index("whatsapp_numbers") + 1:order.index("studio")] == [
             "whatsapp_invite",  # WN-6
-            "own_mailboxes", "own_calendars"]
+            "own_mailboxes", "own_calendars", "own_agents"]
         assert order[-1] == "approvals"
 
 

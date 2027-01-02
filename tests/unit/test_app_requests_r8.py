@@ -231,6 +231,11 @@ SUBJECT_ALLOWED: dict[tuple[str, str], str] = {
         " let only a job child hold one, so no app run can match. A child"
         " mark here would break the child column fence of SW-39."
     ),
+    ("packages/acb_auth/acb_auth/agent_tokens.py", "unused_signins_sql"): (
+        "EA-20a. An act on any run is use of the sign-in: a task run, an app"
+        " run and a job child. It returns no run, only three values for each"
+        " sign-in. A subject mark here would end a sign-in that is in use."
+    ),
 }
 
 
