@@ -2035,6 +2035,12 @@ def test_the_report_card_titles_are_the_reports_apps_words() -> None:
         / "components" / "ReportsView.tsx"
     ).read_text(encoding="utf-8")
     for name, spec in REPORT_CARD_SECTIONS.items():
+        if name == "client_update":
+            # EM-13e. It stands alone as a page (`ClientUpdatePanel`), with no table.
+            # Its name is the one of its ready report.
+            from gateway.routes.projects.reports import TEMPLATES
+            assert spec["title"] == TEMPLATES["stakeholder_update"]["name"]
+            continue
         assert f'<Table title="{spec["title"]}"' in tsx, name
 
 

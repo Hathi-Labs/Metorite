@@ -81,8 +81,9 @@ def test_the_render_awaits_the_routes_own_rebalance_body() -> None:
 
 
 def test_rebalance_is_an_opt_in_section_and_the_last() -> None:
-    """(d). §8 R3 declares the order, and `rebalance` closes it."""
-    assert rep.SECTIONS[-1] == "rebalance"
+    """(d). §8 R3 declares the order, and `rebalance` closes it. EM-13e adds
+    `client_update` after it, which never stands beside another section."""
+    assert list(rep.SECTIONS[-2:]) == ["rebalance", "client_update"]
     assert "rebalance" not in rep.DEFAULT_SECTIONS
     assert "rebalance" not in rep.normalise_report_config({})["sections"]
     got = rep.normalise_report_config({"sections": ["rebalance", "stuck", "load"]})
