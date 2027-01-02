@@ -35,7 +35,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import send_later as sl
 
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_saver, put_session
 from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._held_card_fakes import email_tool_mode  # noqa: F401 - OA-7b: owner and pack
 
@@ -104,7 +104,7 @@ async def _send(drow: SimpleNamespace, provider: _Provider, digest: str | None,
     mp = pytest.MonkeyPatch()
     try:
         mp.setattr(d, "_tenant_session", tenant)
-        mp.setattr(d, "provider_session", provider_session)
+        put_session(mp, provider_session)
         mp.setattr(d, "_assert_account_owner", owner)
         await d.send_draft_endpoint(req, SimpleNamespace(add_task=lambda *a, **k: None),
                                     user=SimpleNamespace(email=F.MEMBER))
@@ -258,7 +258,7 @@ async def test_the_three_seals_agree_on_a_compact_draft_and_its_send_goes(monkey
         return value
 
     monkeypatch.setattr(d, "_tenant_session", tenant)
-    monkeypatch.setattr(d, "provider_session", provider_session)
+    put_session(monkeypatch, provider_session)
     monkeypatch.setattr(d, "_assert_account_owner", owner)
     monkeypatch.setattr(account_ref, "resolve_account_filter", account)
     monkeypatch.setattr(hc, "_tenant_session", tenant)

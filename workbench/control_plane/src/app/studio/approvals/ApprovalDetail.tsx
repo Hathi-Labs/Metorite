@@ -20,6 +20,9 @@
  * them. A version that is approved already, whose account waits, has "Approve
  * account" and no Reject.
  *
+ * BRAIN-10i: a version whose text goes to an outside AI service says so above
+ * the summary, with each record type and each field. No cap cuts that list.
+ *
  * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
  * a `<pre>` and `<span>`. They never go through HTML or markdown.
  *
@@ -51,6 +54,7 @@ import {
   packageLines,
   runLine,
   scopeWords,
+  sentSentences,
   standing,
   summarizeManifest,
   toolBlock,
@@ -64,6 +68,9 @@ import {
   type ToolLoad,
   type ToolReview,
 } from "@/lib/studio/approvalsModel";
+
+/** BRAIN-10i. The heading over the text that goes to the vendor of the embeddings. */
+const SENT_TITLE = "Text that leaves the company";
 
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString() : "unknown time");
 
@@ -199,6 +206,7 @@ export function ApprovalDetail({ row, me, onAct, tool, onRetryTool, chosen = {},
   const who = standing(row, me);
   const block = approveBlock(row.manifest, raw) ?? toolBlock(tool) ?? accountBlock(row, chosen);
   const needs = row.accounts ?? [];
+  const sent = sentSentences(row.manifest);
   return (
     <section aria-label="Pending version" className="flex flex-col gap-3 p-3 sm:p-4">
       <PageHeader
@@ -227,6 +235,7 @@ export function ApprovalDetail({ row, me, onAct, tool, onRetryTool, chosen = {},
         <div><dt className="text-muted-foreground">Published by</dt><dd className="break-words text-foreground">{clipSummary(row.published_by) || "unknown"}</dd></div>
       </dl>
       {needs.length > 0 ? <Accounts needs={needs} chosen={chosen} onChoose={onChoose} act={who.act} /> : null}
+      {sent.length > 0 ? <SummaryList title={SENT_TITLE} items={sent} more={0} /> : null}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <div className="flex flex-col gap-2">
           <h3 className="text-xs font-bold text-foreground">Objects and fields</h3>

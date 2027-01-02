@@ -1797,3 +1797,15 @@ def test_the_org_group_table_is_tenant_scoped() -> None:
     sql = migration.read_text(encoding="utf-8")
     assert "ALTER TABLE org_group FORCE  ROW LEVEL SECURITY" in sql
     assert "CREATE POLICY org_group_tenant_isolation ON org_group" in sql
+
+
+def test_the_email_draft_sends_table_is_tenant_scoped() -> None:
+    """Task 599 slice 5. ``email_draft_sends`` holds the claim of one send of a
+    draft. It must never be exempt, and the committed phases must carry it (R5)."""
+    gen = _generator()
+    assert "email_draft_sends" in gen.discover_tables()
+    assert "email_draft_sends" not in gen.EXEMPT
+    assert "email_draft_sends" not in gen.HOMONYM_BLOCKED
+    generated = _REPO / "infra" / "postgres" / "generated"
+    for phase in ("01_add_columns", "02_backfill", "03_constraints", "04_policies"):
+        assert "email_draft_sends" in (generated / f"{phase}.sql").read_text(encoding="utf-8")
