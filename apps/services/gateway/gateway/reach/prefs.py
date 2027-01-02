@@ -77,10 +77,14 @@ async def write(db: Any, uid: str, patch: dict[str, Any]) -> dict[str, Any]:
     session, and answer the stored object. A None in *patch* clears its key.
 
     The caller holds the lock of the member (``outbox.lock_member``), so two
-    writes never lose a key. A member with no row, in any spelling,
+    writes never lose a key. The feed preferences write the same rows and do not
+    take that lock. So this write locks the rows in their order first, and the two
+    writes never end in a deadlock (SH-12a). A member with no row, in any spelling,
     gets one with the calendar seed, as ``routes/shell/prefs._write`` does (D-PC-16)."""
+    from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
     from gateway.routes.tasks.settings import _seed_from_work_schedule, upsert_settings_sql
 
+    await db.execute(text(_LOCK_SPELLINGS_SQL.format(org=_BOUND_ORG)), {"uid": uid})
     params = {"uid": uid, "patch": json.dumps(patch),
               "old": json.dumps(await read(db, uid))}
     if (await db.execute(text(_HAS_ROW_SQL), {"uid": uid})).first() is None:

@@ -2657,7 +2657,7 @@ message, so a reload applies at once. The flip stays OWNER-GATE
 
 `REACH_PAUSE_ORGS` lets a member of each listed org pause the nudges
 (`proactive_reach.md` §19.4, NDG-6, task 7008). The pause holds each push and
-each WhatsApp message that Reach decides to send, for 24 hours at most. The
+each WhatsApp message that Reach decides to send, for 29 hours at most. The
 member's own reminders still come. `*` lists every org, and the default is
 empty. Empty answers 404 on `PUT /reach/pause`, and the chat has no
 `pause_nudges`. After a flip back, the held

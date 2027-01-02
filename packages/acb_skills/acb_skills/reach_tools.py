@@ -4,7 +4,7 @@ messages that Metorite starts (WN-3, task 7154), from the chat.
 Spec: ``project-docs/specs/proactive_reach.md`` §19.4. :func:`pause_nudges` sends
 the SAME routes that the chat header sends through its BFF (``GET`` and ``PUT
 /reach/pause``), as the verified member of the run. It adds no rule of its own:
-the route computes the end of the pause and holds the cap of 24 hours. It takes
+the route computes the end of the pause and holds the cap of its length. It takes
 no member and no org (R5).
 
 The rules are those of ``home_tools``, and this module uses its helpers: a run with

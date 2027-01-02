@@ -1,8 +1,8 @@
 """NDG-6 (task 7008): the rules of the pause, its routes and the WhatsApp pass.
 
 Spec: ``project-docs/specs/proactive_reach.md`` §19.4. Hermetic. The SQL is in
-``test_reach_pause_r8.py``. Mutations (R7), each red here: drop the cap in
-``end_of`` or in ``active_until``, count "tomorrow" from midnight, let
+``test_reach_pause_r8.py``. Mutations (R7), each red here: a cap of 24 or
+28 hours, drop the cap in ``active_until``, count "tomorrow" from midnight, let
 ``PauseBody`` take a time, or drop the pause branch of ``loop.member_pass``.
 """
 
@@ -38,11 +38,25 @@ def test_a_span_ends_after_its_minutes(length, minutes) -> None:
     ((29, 13, 30), (30, 9, 0)),
     ((29, 23, 59), (30, 9, 0)),
     ((29, 0, 30), (29, 9, 0)),   # after midnight, the morning that comes next
-    ((29, 6, 0), (30, 6, 0)),    # 27 hours away: the cap of 24 hours
+    ((29, 4, 59), (29, 9, 0)),
+    ((29, 5, 0), (30, 9, 0)),    # the longest one, 28 hours
+    ((29, 6, 0), (30, 9, 0)),    # the words of the menu hold (task 7285)
 ])
 def test_tomorrow_is_nine_in_the_zone_of_the_member(local, end) -> None:
     at = datetime(2026, 12, *local, tzinfo=IST)
     assert pause.end_of("tomorrow", at, IST) == datetime(2026, 12, *end, tzinfo=IST)
+
+
+@pytest.mark.parametrize("local", [(24, 5, 0), (24, 8, 59)])
+def test_tomorrow_is_nine_also_when_the_clocks_go_back(local) -> None:
+    """In Berlin the night to 2026-10-25 has one more hour, so it is 29 hours. A
+    read of the stored end keeps it."""
+    berlin = ZoneInfo("Europe/Berlin")
+    # In UTC, as the route sends it. A sum on a local time counts the wall clock.
+    at = datetime(2026, 10, *local, tzinfo=berlin).astimezone(UTC)
+    end = pause.end_of("tomorrow", at, berlin)
+    assert end.astimezone(berlin).isoformat() == "2026-10-25T09:00:00+01:00"
+    assert pause.active_until({pause.KEY: end.isoformat()}, at) == end
 
 
 @pytest.mark.parametrize("raw", [None, 5, "", "soon", "2026-12-29T09:00:00",
@@ -53,7 +67,7 @@ def test_a_value_that_is_no_running_pause_holds_nothing(raw) -> None:
 
 def test_a_stored_time_past_the_cap_ends_at_the_cap() -> None:
     assert pause.active_until({pause.KEY: "2099-01-01T00:00:00+00:00"}, NOW) == (
-        NOW + timedelta(hours=24))
+        NOW + timedelta(hours=29))
 
 
 def test_what_a_pause_holds() -> None:

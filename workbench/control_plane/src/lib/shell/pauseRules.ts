@@ -6,7 +6,7 @@
  * header, the chat's "…" control on a phone, and the Chat row of the sidebar.
  * The chat tool `pause_nudges` sends the same route.
  *
- * The server computes the end and holds the cap of 24 hours. This file sends
+ * The server computes the end and holds the cap of its length. This file sends
  * only the name of a length, and it shows the end in the zone of the member,
  * as the server wrote it. It draws nothing: `NudgePause.tsx` draws.
  *
