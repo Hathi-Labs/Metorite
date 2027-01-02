@@ -193,6 +193,22 @@ async def test_a_pass_runs_once_an_hour_and_one_failure_hides_no_other(monkeypat
     assert seen == ["a", "b"], "a pass ran while the gateway stops"
 
 
+async def test_a_stop_ends_the_pass_between_two_sign_ins(monkeypatch) -> None:
+    done: list[str] = []
+
+    async def due(*_: Any, **__: Any) -> list[str]:
+        return ["one", "two"]
+
+    async def settle(_org: str, connection: str, _live: str) -> str:
+        done.append(connection)
+        return "notice"
+
+    monkeypatch.setattr(agent_tokens, "unused_due", due)
+    monkeypatch.setattr(agent_tokens, "settle_unused", settle)
+    await agent_signin_sweep.run_org("a", agent_signin_sweep.Result(), lambda: bool(done))
+    assert done == ["one"]
+
+
 async def test_the_sweep_of_the_runs_calls_the_pass(monkeypatch) -> None:
     called: list[list[str]] = []
 
@@ -269,6 +285,7 @@ class TestTheSteps:
                     "system:agent-signins", "agent_connection.revoke",
                     f"agent_connection:{one}", {"reason": "unused"}, on.a)] if ends else [])
         assert await _pass(on) == (0, 0, 0)
+        assert len((await _bell(on, ALICE))[0]) == (0 if ends else 1)
 
     async def test_a_ripe_notice_ends_nothing_before_the_limit(self, on):
         one = _signin(on, used=29)
@@ -421,21 +438,21 @@ class TestTheBell:
         assert source == "ok"
         assert row["id"] == "own_account:integrations:agent_signins"
         assert row["title"] == "2 old agent sign-ins leave your list"
-        assert row["detail"] == (self.OLD + "they can no longer sign in. The first one goes"
-                                 " in 3 days. You need to do nothing.")
+        assert row["detail"] == (self.OLD + "they can no longer sign in, so you need to do"
+                                 " nothing. The first one ends in 3 days.")
         assert row["href"] == "/integrations?view=agents"
         _renew(on, never)
         [row], _ = await _bell(on, ALICE)
         assert row["title"] == "1 old agent sign-in leaves your list"
-        assert row["detail"] == (self.OLD + "it can no longer sign in. It goes in 3 days."
-                                 " You need to do nothing.")
+        assert row["detail"] == (self.OLD + "it can no longer sign in, so you need to do"
+                                 " nothing. It ends in 3 days.")
 
     async def test_a_sign_in_that_still_works_says_how_to_keep_it(self, on):
-        """It comes before the old ones, because only there can the member act."""
-        _signin(on, used=60)
+        """It comes before the old ones, because only there can the member act.
+        The row names the old one too, because that one ends as well."""
         one = _signin(on, used=28)
         _refresh(on, one, 2)
-        assert await _pass(on) == (2, 0, 0)
+        assert await _pass(on) == (1, 0, 0)
         [row], _ = await _bell(on, ALICE)
         assert row["title"] == "1 agent sign-in ends soon"
         assert row["detail"] == (self.OLD + "no use lately. To keep it, open the tool."
@@ -446,6 +463,13 @@ class TestTheBell:
         [row], _ = await _bell(on, ALICE)
         assert row["title"] == "2 agent sign-ins end soon"
         assert row["detail"].endswith("To keep them, open the tool. The first one ends in 2 days.")
+        _signin(on, used=60)
+        assert await _pass(on) == (1, 0, 0)
+        [row], _ = await _bell(on, ALICE)
+        assert row["title"] == "3 agent sign-ins end soon"
+        assert row["detail"] == (
+            self.OLD + "no use lately. To keep them, open the tool. " + self.OLD
+            + "it can no longer sign in, so you need to do nothing. The first one ends in 2 days.")
 
     async def test_the_row_goes_with_a_use_and_with_an_old_notice(self, on):
         one = _signin(on, used=60)
@@ -460,6 +484,17 @@ class TestTheBell:
                            " last_used_at = now() - interval '1 second'"
                            " WHERE id = CAST(:c AS uuid)"), {"c": one})
         assert await _bell(on, ALICE) == ([], "ok"), "a used sign-in reads as unused"
+
+    @pytest.mark.parametrize("run", [
+        {"acted": 0.1, "status": "completed"}, {"acted": 50, "active": 0.01}])
+    async def test_a_use_of_its_run_takes_the_row_away(self, on, run):
+        """That use stamps the run and not the sign-in."""
+        one = _signin(on, used=60)
+        _noticed(on, one, 10)
+        assert len((await _bell(on, ALICE))[0]) == 1
+        _run(on, one, **run)
+        assert await _pass(on) == (0, 0, 0)
+        assert await _bell(on, ALICE) == ([], "ok")
 
     async def test_a_card_holds_no_text_of_the_program(self, on):
         _signin(on, used=60)

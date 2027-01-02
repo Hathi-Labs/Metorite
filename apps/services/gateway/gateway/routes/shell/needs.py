@@ -2204,7 +2204,8 @@ async def _own_calendars(user: UserContext) -> Found:
 # with many old sign-ins gets one line. It shows while a notice counts. A use
 # removes it, and so does the end. Two cases have two texts. A tool that can still
 # renew keeps its sign-in when the member opens it. An old one cannot sign in any
-# more, and the tool makes a NEW sign-in, so that text asks for nothing.
+# more, and the tool makes a NEW sign-in, so that text asks for nothing. Each
+# sign-in with a notice is in the row, so none of them ends with no word.
 # `waiting_since` is the newest notice, so a card that the member hid comes back
 # when the set of sign-ins gets a new newest one. This file writes no SQL.
 # `AGENT_UNUSED_SIGNIN_ORGS` gates it inside (SourceAbsent), before any SQL. The
@@ -2214,7 +2215,7 @@ async def _own_calendars(user: UserContext) -> Found:
 
 OWN_AGENTS_HREF = "/integrations?view=agents"
 OWN_AGENTS_WHY = {
-    "agents": "Nobody used it lately, so it ends soon. To keep it, open the tool now.",
+    "agents": "Nobody used it lately, so it ends soon. To keep one that still works, open the tool now.",
     "agents_old": "It can no longer sign in, so it leaves your list soon. You need to do nothing.",
 }
 
@@ -2227,34 +2228,43 @@ def _agent_program(row: Any) -> str:
     return f"{host} ({name})" if name and name not in (host, row.client_origin) else host
 
 
+def _agent_programs(rows: list[Any]) -> str:
+    """Up to three programs of *rows*, and the number of the others."""
+    names = list(dict.fromkeys(_agent_program(r) for r in rows))
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
 async def _own_agents(user: UserContext) -> Found:
     from acb_auth import agent_oauth, agent_tokens
+    from gateway.routes.projects.filters import live_run_sql
 
     org = str(getattr(user, "organization_id", None) or "")
     if not agent_oauth.unused_signins_allowed(org):
         raise SourceAbsent("AGENT_UNUSED_SIGNIN_ORGS does not hold the org")
-    rows = await agent_tokens.unused_notices(org, str(getattr(user, "email", None) or ""))
+    rows = await agent_tokens.unused_notices(
+        org, str(getattr(user, "email", None) or ""), live_run_sql("r"))
     if not rows:
         return Found([], 0, capped=False)
-    # A sign-in that still works comes first: only there can the member act.
-    works = [r for r in rows if r.works]
-    told, n = works or rows, len(works or rows)
-    left = max(1, math.ceil((told[0].ends_at - _now()).total_seconds() / 86400))
+    # Each sign-in is told. One that still works comes first: only there can the
+    # member act.
+    works, old = [r for r in rows if r.works], [r for r in rows if not r.works]
+    n = len(rows)
+    left = max(1, math.ceil((rows[0].ends_at - _now()).total_seconds() / 86400))
     when = "in 1 day" if left == 1 else f"in {left} days"
-    names = list(dict.fromkeys(_agent_program(r) for r in told))
-    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    parts = []
     if works:
-        own = "agents"
         title = "1 agent sign-in ends soon" if n == 1 else f"{n} agent sign-ins end soon"
-        detail = f"{shown}: no use lately. To keep {'it' if n == 1 else 'them'}, open the tool."
-        detail += f" {'It' if n == 1 else 'The first one'} ends {when}."
+        parts.append(f"{_agent_programs(works)}: no use lately. To keep"
+                     f" {'it' if len(works) == 1 else 'them'}, open the tool.")
     else:
-        own = "agents_old"
         title = ("1 old agent sign-in leaves your list" if n == 1
                  else f"{n} old agent sign-ins leave your list")
-        detail = f"{shown}: {'it' if n == 1 else 'they'} can no longer sign in."
-        detail += f" {'It' if n == 1 else 'The first one'} goes {when}. You need to do nothing."
-    at = _iso(max(r.noticed_at for r in told))
+    if old:
+        parts.append(f"{_agent_programs(old)}: {'it' if len(old) == 1 else 'they'} can no"
+                     " longer sign in, so you need to do nothing.")
+    parts.append(f"{'It' if n == 1 else 'The first one'} ends {when}.")
+    detail, own = " ".join(parts), "agents" if works else "agents_old"
+    at = _iso(max(r.noticed_at for r in rows))
     signal = Signal(
         signal_id=f"{OWN_ACCOUNT}integrations:agent_signins", app="integrations",
         kind="connection_attention",
