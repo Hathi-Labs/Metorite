@@ -11,7 +11,7 @@ vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: 
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, GONE, holds, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, GONE, holds, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT, TEMPLATE_GONE } from "./quoteStore";
 import { DOWNLOAD_GONE, DOWNLOAD_LEFT, DOWNLOAD_UNSURE, MAKE_UNSURE, MAX_LINES, SAVE_FIRST, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -1203,7 +1203,7 @@ describe("the own words of a quote", () => {
 
 describe("a quote from a template", () => {
   const GONE_409 = (...ids: string[]) =>
-    json(409, { detail: { code: "template_product_gone", message: "Your CRM does not have these products now.", field: "without_gone", products: ids.map((product_id) => ({ product_id })) } });
+    json(409, { detail: { code: "template_product_gone", message: "Your CRM does not have these products now.", field: "without_gone", products: ids.map((product_id) => ({ product_id, sku: null, name: `Bolt ${product_id} (100)` })) } });
 
   it("names the template in the press, and a retry sends the same one", async () => {
     const store = createQuoteStore("d1");
@@ -1221,13 +1221,28 @@ describe("a quote from a template", () => {
     script.push(GONE_409("p1"), GONE_409("p2"), json(201, quote()));
     await store.make("INR", undefined, { template_id: "t1" });
     expect(sent[0].body).not.toHaveProperty("without_gone");
-    expect([store.get().making, store.get().without]).toEqual(["refused", { template_id: "t1", without_gone: ["p1"] }]);
-    await store.make("INR", undefined, store.get().without!);
-    expect(store.get().without).toEqual({ template_id: "t1", without_gone: ["p1", "p2"] });
-    await store.make("INR", undefined, store.get().without!);
+    expect([store.get().making, store.get().makingText]).toEqual(["refused", TEMPLATE_GONE]);
+    expect(store.get().gone).toEqual({ from: { template_id: "t1", without_gone: ["p1"] }, names: ["Bolt p1 (100)"] });
+    // A quote that did not open keeps the words, the names and the way on together.
+    script.unshift(json(403, {}));
+    await store.open("q1");
+    store.close();
+    expect([store.get().makingText, store.get().gone?.names]).toEqual([TEMPLATE_GONE, ["Bolt p1 (100)"]]);
+    sent.splice(1);
+    await store.make("INR", undefined, store.get().gone!.from);
+    expect(store.get().gone).toEqual({ from: { template_id: "t1", without_gone: ["p1", "p2"] }, names: ["Bolt p2 (100)"] });
+    await store.make("INR", undefined, store.get().gone!.from);
     expect(sent[2].body).toMatchObject({ template_id: "t1", without_gone: ["p1", "p2"] });
     expect(sent[2].body!.idem_key).not.toBe(sent[1].body!.idem_key);
-    expect([store.get().without, store.get().openId]).toEqual([null, "q1"]);
+    expect([store.get().gone, store.get().openId]).toEqual([null, "q1"]);
+  });
+
+  it("after a lost answer, an older gateway that does not know the key proves nothing", async () => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), json(422, { detail: [{ type: "extra_forbidden", loc: ["body", "template_id"], msg: "Extra inputs are not permitted" }] }));
+    await store.make("INR", undefined, { template_id: "t1" });
+    await store.makeAgain();
+    expect(store.get().making).toBe("unsure");
   });
 
   it("after a lost answer, a refused template proves that there is no quote", async () => {

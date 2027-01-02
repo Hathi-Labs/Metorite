@@ -7,7 +7,7 @@
  * There is no editor here. An admin saves a quote over a template (`QuoteTemplates.tsx`).
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -26,6 +26,7 @@ import {
   TEMPLATE_NAME_MAX,
   templateLine,
   TEMPLATES_EMPTY,
+  TEMPLATES_MIRROR,
   TEMPLATES_NOTE,
   tried,
   useTemplates,
@@ -62,8 +63,9 @@ function Body({ body }: { body: TemplateBody }) {
   );
 }
 
-function Row({ template, busy, onRename, onDelete }: {
+function Row({ template, mirror, busy, onRename, onDelete }: {
   template: Template;
+  mirror: boolean;
   busy: boolean;
   /** False: it did not save, so the box stays with the name. */
   onRename: (template: Template, name: string) => Promise<boolean>;
@@ -72,10 +74,14 @@ function Row({ template, busy, onRename, onDelete }: {
   const [draft, setDraft] = useState<string | null>(null);
   const [body, setBody] = useState<TemplateBody | string | null>(null);
   const name = (draft ?? "").trim();
+  /** The press that the next answer belongs to. A "Hide" during the read drops that answer. */
+  const turn = useRef(0);
   const show = async () => {
+    const mine = ++turn.current;
     if (body !== null) return setBody(null);
     setBody("Loading…");
-    setBody(await readTemplate(template.id).catch((e: unknown) => failureWords(e, TRY_AGAIN)));
+    const read = await readTemplate(template.id).catch((e: unknown) => failureWords(e, TRY_AGAIN));
+    if (mine === turn.current) setBody(read);
   };
   if (draft !== null) {
     return (
@@ -115,9 +121,11 @@ function Row({ template, busy, onRename, onDelete }: {
           <Button variant="ghost" size="sm" aria-expanded={body !== null} aria-label={`${body === null ? "Show" : "Hide"} ${template.name}`} onClick={() => void show()}>
             {body === null ? "Show" : "Hide"}
           </Button>
-          <Button variant="ghost" size="sm" disabled={busy} aria-label={`Rename ${template.name}`} onClick={() => setDraft(template.name)}>
-            Rename
-          </Button>
+          {mirror ? null : (
+            <Button variant="ghost" size="sm" disabled={busy} aria-label={`Rename ${template.name}`} onClick={() => setDraft(template.name)}>
+              Rename
+            </Button>
+          )}
           <Button variant="ghost" size="sm" disabled={busy} aria-label={`Delete ${template.name}`} onClick={() => onDelete(template)}>
             Delete
           </Button>
@@ -134,7 +142,8 @@ function Row({ template, busy, onRename, onDelete }: {
   );
 }
 
-export default function QuoteTemplatesCard() {
+/** `mirror`: the CRM reads from Zoho, so an admin can read and delete a template, and not change it. */
+export default function QuoteTemplatesCard({ mirror = false }: { mirror?: boolean }) {
   const list = useTemplates();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +161,7 @@ export default function QuoteTemplatesCard() {
   const words = error ?? (templates === null ? list.error : null);
   return (
     <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
-      <Card title="Quote templates" note={TEMPLATES_NOTE}>
+      <Card title="Quote templates" note={mirror ? TEMPLATES_MIRROR : TEMPLATES_NOTE}>
         {words ? (
           <div className={STATE_ROW} role="alert">
             <span className="text-destructive">{words}</span>
@@ -174,7 +183,7 @@ export default function QuoteTemplatesCard() {
         ) : (
           <ul className="divide-y divide-border/60">
             {templates.map((t) => (
-              <Row key={`${t.id}:${t.updated_at}`} template={t} busy={busy} onRename={(old, name) => write(() => renameTemplate(old, name))} onDelete={setGoing} />
+              <Row key={`${t.id}:${t.updated_at}`} template={t} mirror={mirror} busy={busy} onRename={(old, name) => write(() => renameTemplate(old, name))} onDelete={setGoing} />
             ))}
           </ul>
         )}

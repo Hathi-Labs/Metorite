@@ -84,8 +84,8 @@ export const SETTINGS_SECTIONS = [
   // are on (`SectionContext.tags`). The page draws its card (`TagsCard.tsx`).
   { id: "tags", label: "Tags", icon: "Tag", audience: "admin", modes: ["native"] },
   // CRX 10j-5 (task 7565): the quote templates, while the server says that the quotes are
-  // on (`SectionContext.quotes`). The page draws its card (`QuoteTemplatesCard.tsx`).
-  { id: "quote-templates", label: "Quote templates", icon: "Files", audience: "admin", modes: ["native"] },
+  // on (`SectionContext.quotes`). In Mirror it stays while a template exists, for a delete. The page draws its card (`QuoteTemplatesCard.tsx`).
+  { id: "quote-templates", label: "Quote templates", icon: "Files", audience: "admin", modes: ["native", "mirror"] },
   // CRX 6a (task 2735): the import of a file, while the server says that it is on
   // (`SectionContext.imports`). The page draws its card (`ImportCard.tsx`).
   { id: "import", label: "Import data", icon: "Upload", audience: "admin", modes: ["native"] },
@@ -132,6 +132,8 @@ export type SectionContext = {
   tags?: boolean;
   /** CRX 10j-5: `quotes` of `GET /crm/mode`. Absent, the section hides. */
   quotes?: boolean;
+  /** CRX 10j-5: the company has a template still. A Mirror CRM shows the section only then. */
+  templatesLeft?: boolean;
   /**
    * CRX 6d: the Recycle bin is on, or it is off and it still holds records. An admin
    * can then delete one for good. Absent, the section hides.
@@ -172,7 +174,7 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (section.id !== "rules" || ctx.rules === "on") &&
       (section.id !== "value-groups" || ctx.valueGroups === true) &&
       (section.id !== "tags" || ctx.tags === true) &&
-      (section.id !== "quote-templates" || ctx.quotes === true) &&
+      (section.id !== "quote-templates" || (ctx.quotes === true && (ctx.mode !== "mirror" || ctx.templatesLeft === true))) &&
       (section.id !== "lead-assign" || ctx.leadAssign === true) &&
       (section.id !== "import" || ctx.imports === true) &&
       (section.id !== "duplicates" || ctx.merge === true) &&

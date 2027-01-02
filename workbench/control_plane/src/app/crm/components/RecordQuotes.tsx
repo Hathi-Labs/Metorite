@@ -105,7 +105,8 @@ export default function RecordQuotes({ quotes, currency }: {
           // A refusal can say that the list is old.
           void store.make(currency, gate, { template_id: template.id }).then(() => store.get().making === "refused" && templates.refresh())
         }
-        onWithout={state.without ? (gate) => void store.make(currency, gate, state.without!) : undefined}
+        gone={state.gone?.names}
+        onWithout={(gate) => void store.make(currency, gate, state.gone!.from)}
         onAgain={(gate) => void store.makeAgain(gate)}
         onOpen={(id, gate, version) => void store.open(id, gate, version)}
         onDelete={setAsked}
@@ -145,6 +146,7 @@ export function RecordQuotesView({
   takeBack,
   templates = [],
   onPick,
+  gone,
   onWithout,
   onMake,
   onAgain,
@@ -163,7 +165,8 @@ export function RecordQuotesView({
   told?: string;
   templates?: readonly Template[];
   onPick?: (template: Template, gate: Gate) => void;
-  /** The template has products that are gone, and the member can go on without them. */
+  /** The names of the products of the template that are gone. The member can go on without them. */
+  gone?: readonly string[];
   onWithout?: (gate: Gate) => void;
   onMake: (gate: Gate) => void;
   onAgain: (gate: Gate) => void;
@@ -199,11 +202,20 @@ export function RecordQuotesView({
       {makingText ? (
         <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
           <span className="min-w-0 break-words">{makingText}</span>
+          {gone?.length ? (
+            <ul className="w-full list-disc pl-4" data-quotes-gone="">
+              {gone.map((name, n) => (
+                <li key={n} className="break-words">
+                  <bdi>{name}</bdi>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {making === "unsure" ? (
             <Button variant="secondary" size="sm" onClick={() => onAgain(openGate(box.current))}>
               Try again
             </Button>
-          ) : onWithout ? (
+          ) : gone?.length && onWithout ? (
             <Button variant="secondary" size="sm" onClick={() => onWithout(openGate(box.current))}>
               Make it without them
             </Button>

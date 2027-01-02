@@ -325,9 +325,11 @@ async def change_template(
 async def delete_template(
     template_id: str, user: UserContext = Depends(get_current_user),
 ) -> Response:
-    """Delete a template. Each quote from it stays. It has no Undo, so the screen asks first."""
+    """Delete a template. Each quote from it stays. It has no Undo, so the screen asks first.
+
+    It runs in each mode, because a template can hold the name of a person, and an admin
+    must be able to remove it."""
     async with _tenant_session() as db:
-        await assert_writable(db, current_tenant(), CRM_QUOTES)
         await _hold(db)
         old = await _one(db, template_id)
         await db.execute(text(f"DELETE FROM crm_quote_templates t WHERE {_ONE}"),

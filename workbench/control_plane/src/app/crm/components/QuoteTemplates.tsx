@@ -59,24 +59,32 @@ export function FreeWords({ words }: { words: { label: string; text: string }[] 
 export function SaveTemplate({ quote, dirty, off, onDirty }: { quote: Quote; dirty: boolean; off: boolean; onDirty: () => void }) {
   const list = useTemplates();
   const [open, setOpen] = useState(false);
+  /** A save runs. The dialog stays until the answer, so a refusal has its place. */
+  const [busy, setBusy] = useState(false);
   if (!list.data?.can_edit) return null;
   return (
     <>
       <Button variant="ghost" size="sm" icon="BookmarkPlus" disabled={off} onClick={() => (dirty ? onDirty() : setOpen(true))}>
         {SAVE_AS}
       </Button>
-      <Modal open={open} onClose={() => setOpen(false)} title={SAVE_AS} description={TEMPLATE_TAKES} size="xl">
-        {open ? <SaveForm quote={quote} templates={list.data.templates} refresh={list.refresh} onDone={() => setOpen(false)} /> : null}
+      <Modal open={open} onClose={() => !busy && setOpen(false)} title={SAVE_AS} description={TEMPLATE_TAKES} size="xl">
+        {open ? <SaveForm quote={quote} templates={list.data.templates} refresh={list.refresh} busy={busy} setBusy={setBusy} onDone={() => setOpen(false)} /> : null}
       </Modal>
     </>
   );
 }
 
-function SaveForm({ quote, templates, refresh, onDone }: { quote: Quote; templates: Template[]; refresh: () => void; onDone: () => void }) {
+function SaveForm({ quote, templates, refresh, busy, setBusy, onDone }: {
+  quote: Quote;
+  templates: Template[];
+  refresh: () => void;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  onDone: () => void;
+}) {
   const toast = useToast();
   const [name, setName] = useState("");
   const [over, setOver] = useState(NEW);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const old = templates.find((t) => t.id === over);
   const words = freeWords(quote);

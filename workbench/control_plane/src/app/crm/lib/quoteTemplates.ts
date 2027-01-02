@@ -53,6 +53,9 @@ export function useTemplates(on = true) {
   return useCachedResource<TemplateList>(on ? TEMPLATES_KEY : null, listTemplates);
 }
 
+/** True while the company still has a template. An admin of a Mirror CRM can then delete it. */
+export const useTemplatesLeft = (on: boolean) => (useTemplates(on).data?.templates.length ?? 0) > 0;
+
 // ── The words ──────────────────────────────────────────────────────────────
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -84,6 +87,7 @@ export const CHECK_WORDS = "These words go to each customer. Make sure that none
 export const TEMPLATE_LEFT = "This browser moved to another account, so nothing was saved. Reload the page.";
 export const TEMPLATE_UNSURE = "The server did not answer, so the change may be there already. Look at the list of templates, or try again.";
 export const TEMPLATES_NOTE = "A member starts a quote from a template, with the prices of that day. A change here changes no quote.";
+export const TEMPLATES_MIRROR = "Your CRM reads from Zoho now, so nobody can use these templates here. You can delete one, such as one with the name of a customer.";
 export const TEMPLATES_EMPTY = "No templates yet. Open a quote of a deal and press \"Save as a template\".";
 export const TEMPLATE_DELETE = "The quotes that came from it stay as they are. This cannot be undone.";
 

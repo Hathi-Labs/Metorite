@@ -1549,14 +1549,14 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - A template holds 0 to 365 days. A quote with no last day, or with a later one, gives a template with the usual days of the company. The screen of 10j-5 says so.
 - A line with a key that the code does not know is 409 `template_unreadable`. So a later slice ships the reader of a new key one release before its writer.
 - A note, a section and the own words can hold the name of a customer, and a template carries them to each customer. So the screen of 10j-5 shows them to the admin before the save.
-- The erase of a person does not read the templates. After such a request, an admin looks at each template, and deletes or replaces the one with the name. `GET /crm/quote-templates/{id}` gives an admin the lines and the words.
+- The erase of a person does not read the templates. After such a request, an admin looks at each template, and deletes or replaces the one with the name. So the delete works in each mode of the CRM. `GET /crm/quote-templates/{id}` gives an admin the lines and the words.
 
 **The templates on the screen (10j-5).**
 - An open quote has "Save as a template" for an admin. The dialog takes a new name, or a template that the quote replaces. Unsaved changes ask for a save first.
 - The dialog shows each section, note and own word that goes along, and the days. No check finds a customer name, so the admin reads them.
 - The quotes of a deal have "From a template" when the company has a template. One press on a template makes and opens the quote. This path does not use `dry_run` or `seen`, as "Make a quote" does not.
-- A product that is gone shows by name, with "Make it without them". The press sends only the ids that the member saw.
-- CRM settings has the section "Quote templates" for an admin of a Native CRM. It reads, renames and deletes. An organization with the quotes off has no section and sends no request.
+- Each product that is gone shows by name, with "Make it without them". The press sends only the ids that the member saw.
+- CRM settings has the section "Quote templates" for an admin. It reads, renames and deletes. A Mirror CRM has it only while a template exists, and it can then only read and delete. An organization with the quotes off has no section and sends no request.
 
 **Fences:** `quoteTemplates.test.ts`, `recordQuotes.live.test.tsx`, `quoteStore.test.ts`, `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_templates_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
 

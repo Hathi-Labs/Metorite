@@ -371,9 +371,13 @@ async def test_r8_the_gates_and_a_mirror_org(qt, app_engine, monkeypatch) -> Non
         assert (await _call(qt, _member(o), "POST", T, new)).status_code == 404, "404 before 403"
     _run(qt, "UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)", o=o)
     try:
-        for act, url, body in acts:
+        for act, url, body in acts[:2]:
             await _no(qt, admin, act, url, body, 409, "mirror_mode_quote")
         assert (await _ok(qt, admin, "GET", T))["templates"] == [made]
+        # A template can hold the name of a person, so a delete works in each mode.
+        assert (await _call(qt, _member(o), "DELETE", path, None)).status_code == 403
+        await _ok(qt, admin, "DELETE", path, None, 204)
+        assert (await _ok(qt, admin, "GET", T))["templates"] == []
     finally:
         _run(qt, "UPDATE crm_settings SET mode = 'native' WHERE organization_id = CAST(:o AS uuid)",
              o=o)

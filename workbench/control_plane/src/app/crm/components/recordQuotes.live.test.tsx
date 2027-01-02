@@ -34,8 +34,13 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
 // The one dialog primitive has a focus trap, which the small DOM cannot run. A capture in a real browser checks it.
 // This one keeps the control that the dialog names for the first focus.
 const firstFocus = vi.hoisted(() => ({ on: undefined as unknown }));
-type ModalProps = { open: boolean; title: string; description: string; children: unknown; initialFocus?: () => unknown };
+/** The Escape key, or the cross of the dialog on the page. */
+let closeModal: (() => void) | undefined;
+type ModalProps = { open: boolean; onClose?: () => void; title: string; description: string; children: unknown; initialFocus?: () => unknown };
 function DrawnModal(p: ModalProps) {
+  useEffect(() => {
+    closeModal = p.onClose;
+  });
   useEffect(() => {
     firstFocus.on = p.initialFocus?.();
     // It asks once, as the real one does.
@@ -861,17 +866,19 @@ describe("the templates", () => {
     expect(button("From a template")).toBeUndefined();
   });
 
-  it("names a product that is gone, and goes on without it after a press", async () => {
+  const GONE = ["Hex bolt pack (100)", "Two", "Three", "Four", "Five", "Six"];
+  it("names each product that is gone, and goes on without it after a press", async () => {
     templates.templates = [PLAN];
     await draw();
     await press("From a template");
-    script.push({ status: 409, body: { detail: { code: "template_product_gone", message: "Your CRM does not have these products now: Kite.", field: "without_gone", products: [{ product_id: "p9" }] } } });
+    script.push({ status: 409, body: { detail: { code: "template_product_gone", message: "Too long to show.", field: "without_gone", products: GONE.map((name, n) => ({ product_id: `p${n}`, sku: null, name })) } } });
     await act(async () => picker()!.querySelector("button")!.press());
     await settle();
-    expect(text()).toContain("Your CRM does not have these products now: Kite.");
+    // Each name shows, also one that looks like a status code, and more than five.
+    expect(miniDocument.querySelector("[data-quotes-gone]")!.querySelectorAll("li").map((li) => li.textContent)).toEqual(GONE);
     script.push({ status: 201, body: quote() });
     await press("Make it without them");
-    expect(sent.filter((s) => s.method === "POST").at(-1)!.body).toMatchObject({ template_id: "t1", without_gone: ["p9"] });
+    expect(sent.filter((s) => s.method === "POST").at(-1)!.body).toMatchObject({ template_id: "t1", without_gone: GONE.map((_, n) => `p${n}`) });
     expect(count("data-quote-form")).toBe(1);
   });
 
@@ -901,6 +908,23 @@ describe("the templates", () => {
     await act(async () => void miniDocument.querySelector("[data-save-template]")!.dispatchEvent(new MiniEvent("submit")));
     await settle();
     expect(modal()!.textContent).toContain("You have a template called Usual already.");
+  });
+
+  it("keeps the dialog while the save runs", async () => {
+    templates.can_edit = true;
+    await openQuote();
+    await press(SAVE_AS);
+    await act(async () => miniDocument.querySelector('[id="quote-template-name"]')!.enter("Usual"));
+    let answer = () => {};
+    held = new Promise((done) => (answer = done));
+    script.push({ status: 409, body: { detail: { code: "template_name_taken", message: "Taken already." } } });
+    await act(async () => void miniDocument.querySelector("[data-save-template]")!.dispatchEvent(new MiniEvent("submit")));
+    await act(async () => closeModal!());
+    expect(modal()).not.toBeNull();
+    held = null;
+    await act(async () => answer());
+    await settle();
+    expect(modal()!.textContent).toContain("Taken already.");
   });
 
   it("another member has no such act", async () => {
