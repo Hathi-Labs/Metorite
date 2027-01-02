@@ -213,8 +213,8 @@ def test_the_template_asks_for_the_plan_only_with_the_flag(monkeypatch) -> None:
 
     monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
     off = of(ORG)
-    # EM-13b, EM-13d. Off, these two wait. Their own tests read the cards.
-    waits = ("portfolio_health", "retrospective")
+    # EM-13b, EM-13d, EM-13e. Off, these three wait. Their own tests read the cards.
+    waits = ("portfolio_health", "retrospective", "stakeholder_update")
     assert {k: v for k, v in off.items() if k not in waits} == {
         k: v for k, v in rep.TEMPLATES.items() if k not in waits}
     for key in waits:

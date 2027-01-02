@@ -974,7 +974,9 @@ def _report_spec(payload: dict[str, Any]) -> dict[str, Any]:
     spec: dict[str, Any] = {
         "title": (_plain(report.get("name")) or "Report")[:120],
         "period": period,
-        "summary": f"This report covers {period}. The Reports app computed each number.",
+        # EM-13e. A client can read this line of a client update.
+        "summary": f"This update covers {period}." if "client_update" in (payload.get("sections") or {})
+        else f"This report covers {period}. The Reports app computed each number.",
         "sections": sections,
         "sources": [f"Projects Reports, {period}"],
     }

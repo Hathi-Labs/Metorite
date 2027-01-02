@@ -27,6 +27,8 @@ Run::
 * M6. ``C.client_update_body``: ``answer_of`` gets ``whole=True`` ->
   ``test_it_never_says_all_when_one_is_hidden``.
 * M7. ``C.client_update_body``: ``tz`` is UTC -> ``test_the_days_are_the_days_of_the_project``.
+* M8. ``analytics_milestones.met_between``: no test of ``start`` ->
+  ``test_one_that_a_person_closed_long_ago_is_not_news``.
 """
 
 from __future__ import annotations
@@ -137,6 +139,19 @@ class TestTheClientUpdate:
             assert [r["title"] for r in week["next"]["rows"]] == ["Opening"]
             assert any(line.startswith("“Lease” was done after this period")
                        for line in week["for_you"])
+
+    async def test_one_that_a_person_closed_long_ago_is_not_news(self, w):  # noqa: F811
+        async with _session(w) as call:
+            at = await _place(call, w)
+            lease, _ = await _make(call, w, at, "Lease", _iso(3), {})
+            await _done(call, w, at.space, lease)
+            await _make(call, w, at, "Opening", _iso(30), {"T": None})
+            got = await _section(call, w.alice, at.id)
+            assert [r["title"] for r in got["done"]["rows"]] == ["Lease"]
+            _exec(w, "UPDATE pm_tasks SET completed_at = now() - interval '60 days'"
+                     " WHERE id = CAST(:t AS uuid)", t=lease)
+            got = await _section(call, w.alice, at.id)
+            assert got["done"]["rows"] == [] and "Lease" not in got["answer"]
 
     async def test_it_never_says_all_when_one_is_hidden(self, w):  # noqa: F811
         """BOB sees each milestone done, and an open one is hidden from him."""

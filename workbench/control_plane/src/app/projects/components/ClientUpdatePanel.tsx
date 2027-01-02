@@ -97,7 +97,7 @@ export function ClientUpdatePanel({
           {data.for_you.map((line, n) => (
             <li key={n} className="break-words">{line}</li>
           ))}
-          <li>Read the names of the milestones before you send it. They go out as your team wrote them.</li>
+          <li>Read the names of the report, the project and the milestones before you send it. They go out as written.</li>
         </ul>
       </aside>
     </div>

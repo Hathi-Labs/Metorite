@@ -491,8 +491,10 @@ def normalise_report_config(
     config.update(_config_subject(raw, config["sections"]))
 
     config.update(_config_template(raw, config.get("subject")))
-    # EM-13e. What a person wrote for the client. An absent text adds no key.
-    config.update(config_texts(raw))
+    # EM-13e. What a person wrote for the client. An absent text adds no key, and a
+    # report of another kind keeps none.
+    if CLIENT_UPDATE in config["sections"]:
+        config.update(config_texts(raw))
 
     return config
 

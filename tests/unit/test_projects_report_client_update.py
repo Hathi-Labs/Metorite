@@ -144,6 +144,9 @@ def test_the_texts_of_a_person() -> None:
             _config(**bad)
         assert refused.value.status_code == 422
     assert len(_config(client_note="x" * 2000)["client_note"]) == 2000
+    # A report of another kind keeps no text to a client.
+    other = rep.normalise_report_config({"sections": ["finished"], "client_note": "Hello"})
+    assert "client_note" not in other
 
 
 def test_it_is_never_a_default_and_takes_no_person() -> None:
@@ -202,7 +205,7 @@ def test_the_card_and_the_kept_report() -> None:
     spec = json.dumps(views._report_spec(payload), ensure_ascii=False)
     assert payload["sections"]["client_update"]["answer"] in spec
     # Somebody can send a kept report, so the lines of the author are not in it.
-    for word in (FOR_YOU, "at risk", "moved"):
+    for word in (FOR_YOU, "at risk", "moved", "Reports app computed"):
         assert word not in spec
     nothing = {"rows": [], "lines": []}
     payload["sections"]["client_update"] = {

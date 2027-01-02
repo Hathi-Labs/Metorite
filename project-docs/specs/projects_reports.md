@@ -1128,8 +1128,9 @@ over 2 weeks with the current week.
 | `note`, `ask` | What happened, and what the client must do | A person |
 
 It holds no name of a person, no task, no count of tasks, no state word of the team,
-no description and no id. The title of a milestone goes out as the team wrote it,
-and a line on the page tells the author to read the titles first.
+no description and no id. The name of the report is the title of the page, and it is in
+the name of the file. It goes out as written, as do the names of the project and of the
+milestones. A line under the page tells the author to read these names first.
 
 **No model writes the texts.** They are `client_note` and `client_ask` in the config
 of the report, with at most 2000 characters each. The builder asks for them under
@@ -1162,6 +1163,9 @@ client reads.
 **The words of a person.** Cancel asks before it drops a text that is not saved. The
 chat saves the update over 2 weeks with the current week, and only for one project.
 
+**A kept report of the chat** holds the answer, the lists and the texts. A table of it
+shows 20 rows, and a longer text says that it is cut.
+
 **It stands alone.** The server refuses a report that holds `client_update` and another
 section, because each other section can name a person or a task. The builder offers no
 tile for it, and it hides the parts for it. A project with no milestone gets an empty
@@ -1178,7 +1182,7 @@ reads 200 milestones, and a line of `for_you` counts the ones past that.
 
 **Fences.** `test_projects_report_client_update.py` (each rule, each other section, the
 texts, the chat), `test_projects_report_client_update_r8.py` (two readers, two
-organizations, the words that must not go out, the schedule, the flag off, and seven
+organizations, the words that must not go out, the schedule, the flag off, and eight
 mutations), `clientUpdate.test.ts` (the page, the copy, the files and the builder) and
 `e2e/projects-report-client-update.spec.ts` (the texts reach the preview, and the
 clipboard holds only the page of the client).
