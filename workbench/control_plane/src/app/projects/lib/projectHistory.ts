@@ -27,7 +27,7 @@ export interface HistoryPerson {
 }
 
 /** Through what the person acted. Null is the app, and it says nothing. */
-export type HistoryVia = "chat" | "agent" | "import" | "automation" | "direct";
+export type HistoryVia = "chat" | "agent" | "import" | "automation";
 
 export interface HistoryChange {
   label: string;
@@ -58,8 +58,6 @@ const VIA_WORDS: Record<HistoryVia, string> = {
   agent: "by an agent",
   import: "by an import",
   automation: "automatically",
-  // Only the change log says it: a change with no server of ours (LOG-7).
-  direct: "directly in the database",
 };
 
 /** The channel in words, or null for the app and for a word of a newer server. */

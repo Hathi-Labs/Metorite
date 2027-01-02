@@ -4219,7 +4219,6 @@
     "close_cycle",
     "create_cycle",
     "cycle_detail",
-    "find_deleted_work",
     "list_cycles",
     "plan_cycle",
     "project_history",
@@ -4257,7 +4256,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 88,
+   "tools": 87,
    "via_loader": []
   },
   "studio_with_two_sticky_packs|held=on": {
@@ -4273,7 +4272,6 @@
     "close_cycle",
     "create_cycle",
     "cycle_detail",
-    "find_deleted_work",
     "list_cycles",
     "plan_cycle",
     "project_history",
@@ -4326,7 +4324,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 88,
+   "tools": 87,
    "via_loader": [
     "projects-assistant"
    ]

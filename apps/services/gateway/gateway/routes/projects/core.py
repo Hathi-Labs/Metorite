@@ -5136,10 +5136,6 @@ async def touch_task(db: Any, *task_ids: Any) -> None:
     satellite write and this bump land on the same instant inside one request,
     so a client cannot receive the parent row stamped before the child change
     that caused it.
-
-    A row that this transaction already stamped is skipped (LOG-4, task 7216). It
-    holds ``now()``, so a second write changes nothing. In a bulk edit of 500
-    tasks, those writes took a fifth of the request.
     """
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
@@ -5147,8 +5143,7 @@ async def touch_task(db: Any, *task_ids: Any) -> None:
     await db.execute(
         text(
             "UPDATE pm_tasks SET updated_at = now() "
-            "WHERE id = ANY(CAST(:touch_ids AS uuid[])) "
-            "AND updated_at IS DISTINCT FROM now()"
+            "WHERE id = ANY(CAST(:touch_ids AS uuid[]))"
         ),
         {"touch_ids": ids},
     )

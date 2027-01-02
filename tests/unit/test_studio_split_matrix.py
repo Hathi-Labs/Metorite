@@ -517,7 +517,7 @@ def test_the_core_stays_and_comes_first() -> None:
         ("studio_with_crm_records_and_calendar_day", 112, 99),
         ("studio_with_email_and_crm_records", 99, 109),
         ("studio_with_projects_reminders", 99, 99),
-        ("studio_with_two_sticky_packs", 98, 88),
+        ("studio_with_two_sticky_packs", 98, 87),
         ("studio_with_a_sticky_pair_and_two_word_packs", 112, 99),
     ],
 )

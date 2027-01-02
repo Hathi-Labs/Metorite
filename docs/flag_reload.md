@@ -2542,14 +2542,6 @@ SQL, and the screens keep the controls of today. Its one reader is
 call and needs no other flag. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`, task 6580).
 
-`PROJECTS_DELETED_LOOKUP_ORGS` opens the lookup of deleted work
-(`project_management_app.md` §3.8a.9, LOG-6). For each listed org, an admin
-finds a deleted project or task, and reads who deleted it and how it was. `*`
-lists every org, and the default is empty. Empty means that `GET /projects/deleted`
-and `GET /projects/deleted/{kind}/{item_id}` answer 404. Its one reader is
-`gateway.routes.projects.change_log.lookup_allowed`. A reload applies a change,
-and the flip stays OWNER-GATE (`enforcement-flip`).
-
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the

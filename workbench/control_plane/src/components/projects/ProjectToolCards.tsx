@@ -104,7 +104,6 @@ const INFO_META: Record<string, { icon: string; label: string }> = {
   // WS-39 LP-1a: the updates of a project, newest first.
   list_project_updates: { icon: "Megaphone", label: "Project updates" },
   project_history: { icon: "ScrollText", label: "Project history" },
-  find_deleted_work: { icon: "Trash2", label: "Deleted work" },
   // WS-39 SP-5a: the cycles of a project, and one cycle.
   list_cycles: { icon: "Calendar", label: "Cycles" },
   cycle_detail: { icon: "Calendar", label: "Cycle" },

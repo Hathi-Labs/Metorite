@@ -81,7 +81,6 @@ from skill_projects.inbox import (
     capture_intake,
     check_known_bug,
     create_area,
-    find_deleted_work,
     intake_queue,
     list_project_updates,
     list_templates,
@@ -257,8 +256,6 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "list_project_updates",
     # Class A — WS-39 LOG-1, who made a project, who leads it and who changed it
     "project_history",
-    # Class A — WS-39 LOG-6, an admin finds a deleted project or task
-    "find_deleted_work",
     # Class A — WS-39 TPL-1a, the templates of the organization
     "list_templates",
     # Class A — WS-39 SP-5a, the cycles (sprints) of a node and one cycle's status
