@@ -297,6 +297,31 @@ class TestCatchUpReads:
             # Org B sees no template brief of org A.
             assert not await outbox.full_brief_due(p.org_b, A, day, f"brief:other-{TAG}")
 
+    @pytest.mark.parametrize(("regime", "dom"), [("free_text", 3), ("template", 4)])
+    async def test_a_brief_asked_for_at_0010_is_not_the_one_of_0800(
+            self, promoted, regime, dom):  # noqa: F811
+        """Task 7319, on the real SQL. Each read sees only a brief of the morning."""
+        p, day = promoted, date(2026, 11, dom)
+        night = datetime(2026, 11, dom, 0, 10, tzinfo=UTC)
+        eight = datetime(2026, 11, dom, 8, 0, tzinfo=UTC)
+        who, key = A, f"brief:night-{regime}-{TAG}"
+        async with _as_member(p, p.org_a):
+            row = await outbox.plan(p.org_a, who, kind="brief", signal_ids=[],
+                                    key=f"brief-now:{regime}-{TAG}", body="b", local_date=day)
+            await outbox.finish(p.org_a, str(row), state="sent", regime=regime)
+            with p.admin_engine.begin() as c:
+                c.execute(text("UPDATE reach_outbox SET created_at = :t "
+                               "WHERE id = CAST(:i AS uuid)"), {"t": night, "i": row})
+            for since, seen in ((eight, False), (night, True), (None, True)):
+                assert await outbox.brief_planned(p.org_a, who, day, key, since=since) is seen
+                assert await outbox.full_brief_due(
+                    p.org_a, who, day, f"{key}:full", since=since) is (
+                        seen and regime == "template")
+            # The own row of the day counts at any time.
+            await outbox.plan(p.org_a, who, kind="brief", signal_ids=[], key=key, body="b",
+                              local_date=day)
+            assert await outbox.brief_planned(p.org_a, who, day, key, since=eight)
+
     async def test_a_free_text_brief_needs_no_full_brief(self, promoted):  # noqa: F811
         p = promoted
         day = date(2026, 10, 15)

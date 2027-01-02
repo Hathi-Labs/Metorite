@@ -421,11 +421,15 @@ _FINISH_PUSH_SQL = (
     "AND channel = 'web_push' AND state = 'planned'"
 )
 
+#: A row of the morning itself, and not of the night before it. A member can ask for a
+#: brief by hand at 00:10. That row holds the new date, and the morning still comes.
+_SINCE = "created_at >= COALESCE(CAST(:since AS timestamptz), '-infinity')"
+
 _BRIEF_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
     "AND kind = 'brief' AND local_date = :d "
-    "AND (dedupe_key = :key OR state = 'sent'))"
+    f"AND (dedupe_key = :key OR (state = 'sent' AND {_SINCE})))"
 )
 
 #: A template brief went out for the date, and its full brief did not yet
@@ -434,7 +438,7 @@ _BRIEF_SQL = (
 _FULL_DUE_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
-    "AND kind = 'brief' AND local_date = :d "
+    f"AND kind = 'brief' AND local_date = :d AND {_SINCE} "
     "AND ((state = 'sent' AND regime = 'template') OR (state = 'failed' "
     "AND NOT (COALESCE(reason, '') = 'send_unsure' AND COALESCE(regime, '') = 'free_text')))) "
     "AND NOT EXISTS (SELECT 1 FROM reach_outbox "
@@ -677,14 +681,16 @@ async def urgent_since(org: str, member: str, since: datetime) -> int:
                                      {"m": member, "since": since})).scalar() or 0)
 
 
-async def brief_planned(org: str, member: str, local_date: date, key: str) -> bool:
+async def brief_planned(org: str, member: str, local_date: date, key: str, *,
+                        since: datetime | None = None) -> bool:
     """True when the day's own brief row (*key*) exists in any state, or any
-    brief for *local_date* went out. A "Send my brief now" that a closed
+    brief for *local_date* went out after *since*, the start of that morning. A "Send my brief now" that a closed
     window skipped has its own key, so it does not cancel the held brief of
     the day (RE-2a verification, P3)."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_BRIEF_SQL),
-                                      {"m": member, "d": local_date, "key": key})).scalar())
+                                      {"m": member, "d": local_date, "key": key,
+                                       "since": since})).scalar())
 
 
 @dataclass(frozen=True)
@@ -715,12 +721,13 @@ async def sent_rows(org: str, member: str, since: datetime, until: datetime,
             for r in rows]
 
 
-async def full_brief_due(org: str, member: str, local_date: date, key: str) -> bool:
-    """True when the brief of *local_date* went out as the template and no
-    row with *key*, the full brief's key, exists yet (RE-2a)."""
+async def full_brief_due(org: str, member: str, local_date: date, key: str, *,
+                         since: datetime | None = None) -> bool:
+    """True when the brief of *local_date* went out as the template after *since*,
+    and no row with *key*, the full brief's key, exists yet (RE-2a)."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_FULL_DUE_SQL), {
-            "m": member, "d": local_date, "key": key})).scalar())
+            "m": member, "d": local_date, "key": key, "since": since})).scalar())
 
 
 # ── The web push rows (WS-66 RE-9b) ─────────────────────────────────────────

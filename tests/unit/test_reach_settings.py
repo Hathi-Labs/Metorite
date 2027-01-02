@@ -32,6 +32,7 @@ from tests.unit.test_reach_loop import (  # noqa: F401
     ORG,
     card,
     no_brief_yet,
+    seed_brief,
     world,
 )
 
@@ -432,6 +433,34 @@ class TestTheBriefTime:
         # The start of the day brings no second brief of the same date.
         world.working = True
         assert await self._brief(world, at(9, 30)) == "nothing"
+
+    @pytest.mark.parametrize("regime", ["free_text", "template"])
+    async def test_a_brief_asked_for_at_night_does_not_stop_the_morning(
+            self, world, monkeypatch, regime):  # noqa: F811
+        """Task 7319. The own time is 08:00, and the member asks at 00:10. Mutation: drop
+        ``since`` from ``brief_planned`` or from ``full_brief_due``, and this is red."""
+        from gateway.routes.shell import feed
+
+        async def working(user, day):
+            return True
+
+        monkeypatch.setattr(feed, "_working_day", working)
+        assert await self._brief(world, at(7, 59), brief_at="08:00") == "nothing"
+        seed_brief(world.outbox, at(0, 10).date(), regime)
+        world.outbox.rows[-1].update(key="brief-now:x", created_at=at(0, 10))
+        assert await self._brief(world, at(8, 0), brief_at="08:00") == "brief:sent"
+        # One brief for the morning: no full brief follows the one of the night.
+        assert await self._brief(world, at(8, 10), brief_at="08:00") == "nothing"
+
+    async def test_a_brief_asked_for_in_the_morning_is_the_one_of_the_day(
+            self, world):  # noqa: F811
+        seed_brief(world.outbox, at(8, 1).date())
+        world.outbox.rows[-1].update(key="brief-now:x", created_at=at(8, 1))
+        await loop.member_pass(ORG, ME)
+        world.now, world.mine = at(8, 5), chose(brief_at="08:00")
+        world.outbox.rows[:] = [r for r in world.outbox.rows if r["key"] == "brief-now:x"]
+        world.cards = [card("tasks:1", "overdue", title="Send the quote")]
+        assert await loop.member_pass(ORG, ME) == "nothing"
 
     async def test_a_late_time_has_its_own_three_hours(self, world):  # noqa: F811
         assert await self._brief(world, at(21, 0), brief_at="20:00") == "brief:sent"

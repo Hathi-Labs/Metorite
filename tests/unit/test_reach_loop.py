@@ -117,16 +117,17 @@ class FakeOutbox:
                    and r["member"] == member and r["created_at"] >= since
                    and r["key"].startswith("urgent:"))
 
-    async def brief_planned(self, org, member, local_date, key):
+    async def brief_planned(self, org, member, local_date, key, *, since):
         return any(r["kind"] == "brief" and r["local_date"] == local_date
-                   and r["member"] == member and (r["key"] == key or r["state"] == "sent")
+                   and r["member"] == member and (r["key"] == key or (
+                       r["state"] == "sent" and r["created_at"] >= since))
                    for r in self.rows)
 
 
-    async def full_brief_due(self, org, member, local_date, key):
+    async def full_brief_due(self, org, member, local_date, key, *, since):
         sent_template = any(
             r["kind"] == "brief" and r["local_date"] == local_date and r["member"] == member
-            and ((r["state"] == "sent" and r.get("regime") == "template")
+            and r["created_at"] >= since and ((r["state"] == "sent" and r.get("regime") == "template")
                  or (r["state"] == "failed" and not (
                      r["reason"] == "send_unsure" and r.get("regime") == "free_text")))
             for r in self.rows)
