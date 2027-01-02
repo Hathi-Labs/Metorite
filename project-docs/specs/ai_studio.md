@@ -3282,7 +3282,7 @@ A file of `media_set.files` is a restricted file (FO-G1, FO-10, task 4431).
 3. **Only the door serves a file.** The serve route of migration 523 (`GET /studio/packages/{id}/objects/{name}/records/{rid}/files/{fid}`, `routes/studio/files.py`) checks the role of the viewer. No file has a public link, and no thumbnail skips the door.
 4. **No file reaches a model,** an embed, a search index or a log.
 5. **Each serve writes a read audit row** (§19.11.5).
-6. **The upload.** The render of D13c (built, dark) is the one caller of `files_store.put_file` today. FO-10 and FO-67 depend on D13c.
+6. **The upload.** The render of D13c and the picture of a product (OI-6b-5a) call `files_store.put_file` today. Both are dark. FO-10 and FO-67 depend on D13c.
 7. **The store today.** `studio_record_files` keeps the bytes in a BYTEA column (`infra/postgres/523_studio_record_files.sql`, `gateway/studio/files_store.py`). It takes PDF, PNG and JPEG only, with a cap of 10,000,000 bytes. A CHECK holds `size_bytes = octet_length(content)`.
 8. **FO-10 encrypts in that store.** It does not wait for task 701. Ciphertext is longer than the plain file, so the CHECK must change. In an expand step (R6), `size_bytes` keeps the plain size. A new nullable column keeps the stored size. The cap stays on the plain size.
 9. **The move.** Task 701 (MT-1g) moves files to the one object store (`acb_common/object_store.py`, D108). No slice of MT-1g names `studio_record_files` yet. FO-10 adds that row to MT-1g in `saas_multitenancy.md`. The move keeps the ciphertext. After the move, the largest file follows the plan of the seat (PLN-14).

@@ -1436,15 +1436,28 @@ def test_no_v1_client_reads_the_identity_token() -> None:
 BODY = b'{"event_type":"taskCreated","payload":{}}'
 
 
-def _sign(secret: str, body: bytes = BODY) -> str:
-    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+#: The time of each signed request below. ``_clock`` holds our clock on it.
+SENT = "1800000000"
+
+
+@pytest.fixture(autouse=True)
+def _clock(request, monkeypatch) -> None:
+    if any(w in request.node.name for w in ("webhook", "secret_override", "env_lookup")):
+        from gateway.routes import agent
+
+        monkeypatch.setattr(agent.time, "time", lambda: float(SENT))
+
+
+def _sign(secret: str, body: bytes = BODY, sent: str = SENT) -> str:
+    signed = sent.encode() + b"." + body
+    return "sha256=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
 
 
 def test_webhook_accepts_a_valid_signature(monkeypatch) -> None:
     from gateway.routes.agent import verify_webhook_signature
 
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET", "wh-secret")
-    verify_webhook_signature("clickup", BODY, _sign("wh-secret"))  # must not raise
+    verify_webhook_signature("clickup", BODY, _sign("wh-secret"), SENT)  # must not raise
 
 
 def test_webhook_accepts_a_bare_hex_signature(monkeypatch) -> None:
@@ -1453,7 +1466,7 @@ def test_webhook_accepts_a_bare_hex_signature(monkeypatch) -> None:
 
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET", "wh-secret")
     bare = _sign("wh-secret").removeprefix("sha256=")
-    verify_webhook_signature("clickup", BODY, bare)
+    verify_webhook_signature("clickup", BODY, bare, SENT)
 
 
 def test_webhook_rejects_a_wrong_signature(monkeypatch) -> None:
@@ -1462,7 +1475,7 @@ def test_webhook_rejects_a_wrong_signature(monkeypatch) -> None:
 
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET", "wh-secret")
     with pytest.raises(HTTPException) as exc:
-        verify_webhook_signature("clickup", BODY, _sign("wrong-secret"))
+        verify_webhook_signature("clickup", BODY, _sign("wrong-secret"), SENT)
     assert exc.value.status_code == 401
 
 
@@ -1473,7 +1486,7 @@ def test_webhook_rejects_a_tampered_body(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET", "wh-secret")
     signature = _sign("wh-secret")
     with pytest.raises(HTTPException) as exc:
-        verify_webhook_signature("clickup", b'{"event_type":"evil"}', signature)
+        verify_webhook_signature("clickup", b'{"event_type":"evil"}', signature, SENT)
     assert exc.value.status_code == 401
 
 
@@ -1483,7 +1496,7 @@ def test_webhook_rejects_a_missing_signature(monkeypatch) -> None:
 
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET", "wh-secret")
     with pytest.raises(HTTPException) as exc:
-        verify_webhook_signature("clickup", BODY, None)
+        verify_webhook_signature("clickup", BODY, None, SENT)
     assert exc.value.status_code == 401
 
 
@@ -1499,7 +1512,7 @@ def test_webhook_fails_closed_when_unconfigured(monkeypatch) -> None:
     monkeypatch.delenv("AGENT_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("AGENT_WEBHOOK_SECRET_CLICKUP", raising=False)
     with pytest.raises(HTTPException) as exc:
-        verify_webhook_signature("clickup", BODY, _sign("anything"))
+        verify_webhook_signature("clickup", BODY, _sign("anything"), SENT)
     assert exc.value.status_code == 503
     assert "AGENT_WEBHOOK_SECRET" in exc.value.detail
 
@@ -1512,12 +1525,12 @@ def test_per_source_secret_overrides_the_global(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET", "global-secret")
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET_CLICKUP", "clickup-secret")
 
-    verify_webhook_signature("clickup", BODY, _sign("clickup-secret"))
+    verify_webhook_signature("clickup", BODY, _sign("clickup-secret"), SENT)
     # The global secret no longer works for this source...
     with pytest.raises(HTTPException):
-        verify_webhook_signature("clickup", BODY, _sign("global-secret"))
+        verify_webhook_signature("clickup", BODY, _sign("global-secret"), SENT)
     # ...but still does for a source with no override.
-    verify_webhook_signature("zoho", BODY, _sign("global-secret"))
+    verify_webhook_signature("zoho", BODY, _sign("global-secret"), SENT)
 
 
 def test_source_name_is_normalised_for_the_env_lookup(monkeypatch) -> None:
@@ -1525,4 +1538,4 @@ def test_source_name_is_normalised_for_the_env_lookup(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_WEBHOOK_SECRET_ZOHO_CRM", "zoho-secret")
     from gateway.routes.agent import verify_webhook_signature
 
-    verify_webhook_signature("zoho-crm", BODY, _sign("zoho-secret"))
+    verify_webhook_signature("zoho-crm", BODY, _sign("zoho-secret"), SENT)

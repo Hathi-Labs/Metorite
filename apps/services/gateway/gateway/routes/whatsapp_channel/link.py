@@ -181,7 +181,7 @@ SELECT l.id::text              AS id,
        l.organization_id::text AS organization_id,
        o.display_name          AS organization_name,
        l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id,
-       {consent.yes_sql("l")} AS nudges
+       {consent.binding_yes_sql("l")} AS nudges
   FROM whatsapp_member_links l
   JOIN organization o ON o.id = l.organization_id
  WHERE l.organization_id = CAST(:org AS uuid)
@@ -340,7 +340,8 @@ async def get_whatsapp_link(
     number = await number_of(org)
     async with tenant_session() as db:
         rows = (
-            await db.execute(text(_MY_LINKS_SQL), {"org": org, "email": email})
+            await db.execute(text(_MY_LINKS_SQL), {
+                "org": org, "email": email, "team": team_number_allowed(org)})
         ).mappings().all()
     return LinkState(
         enabled=number is not None,

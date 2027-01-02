@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Any
 
 from gateway.db import tenant_session
+from gateway.reach import consent
 from gateway.reach import flags as reach_flags
 from gateway.routes.whatsapp_channel import link
 from gateway.team_channels.flags import team_number_allowed
@@ -36,16 +37,12 @@ from sqlalchemy import text
 #: One invite of a member in this many days, and the row shows for as long.
 AGAIN_DAYS = 7
 
-_LINKED = """EXISTS (
+_LINKED = f"""EXISTS (
     SELECT 1 FROM whatsapp_member_links l
      WHERE l.organization_id = u.organization_id
        AND lower(l.member_email) = lower(u.email)
        AND l.status = 'active'
-       AND (l.device_jid IS NULL
-            OR (CAST(:team AS boolean) AND EXISTS (
-                SELECT 1 FROM team_chat_wa_devices d
-                 WHERE d.organization_id = l.organization_id
-                   AND d.device_jid = l.device_jid))))"""
+       AND {consent.usable_sql("l")})"""
 
 _ROSTER_SQL = f"""
 SELECT u.email, u.display_name, u.whatsapp_invited_at AS invited_at,

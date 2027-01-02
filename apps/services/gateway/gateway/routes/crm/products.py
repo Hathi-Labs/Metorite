@@ -7,6 +7,9 @@ Spec: ``project-docs/specs/operations_apps.md`` §5.1 and §17 (OPS-Q4), and
     POST /crm/products    one new product
     PATCH /crm/products/{id}    the GST rate and the HSN or SAC code of one product
 
+``product_pictures.py`` holds the picture of a product. With the quotes on, each row of
+the list has the key ``picture``: the id and the name of the file, or null.
+
 **The product is a Studio object** of the system package ``crm``
 (``acb_common.app_manifests.crm_objects``). Each handler calls
 ``packages_store.ensure_system_package`` first, then the object store
@@ -73,7 +76,7 @@ from gateway.routes.crm.core import (
     current_tenant,
     router,
 )
-from gateway.studio import objects_store, packages_store
+from gateway.studio import files_store, objects_store, packages_store
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic_core import to_jsonable_python
 
@@ -94,6 +97,9 @@ NO_CHANGE_TEXT = "Send the GST rate, the HSN or SAC code, or both."
 BUSY_TEXT = "The catalog is busy. Try again in a moment."
 NOT_READY_TEXT = "The catalog is not ready. Try again in a moment."
 NO_ROOM_TEXT = "The catalog has no room in your organization. {cap}"
+#: OI-6b-5a. The field key of the picture of a product in ``studio_record_files``. It is no
+#: field of the object, so no record write and no form of the object reaches it.
+PICTURE_KEY = "picture"
 #: The longest search text of the products list (CRX 10f-1).
 MAX_SEARCH_CHARS = 64
 #: The largest body of a new product, in bytes.
@@ -211,6 +217,11 @@ def product_out(record: objects_store.Record) -> dict[str, Any]:
     }
 
 
+def picture_out(file: files_store.ShownFile | None) -> dict[str, str] | None:
+    """The picture of a product as the routes name it, or None. No bytes."""
+    return None if file is None else {"id": file.id, "name": file.name}
+
+
 def _coded(code: str) -> dict[str, str]:
     """The stored value of an HSN or SAC code, or 422."""
     if not crm_objects.hsn_sac_ok(code):
@@ -269,12 +280,22 @@ async def list_products(
             page = await objects_store.query_records(
                 db, package_id=pid, object_id=obj.id, viewer=viewer, filter=found,
                 sort={"field": "sku", "dir": "asc"}, limit=limit, offset=offset)
+            # OI-6b-5a: which products have a picture. Dark with the quotes, no bytes.
+            pictures = None
+            if page is not None and flags.quotes_allowed(user.organization_id):
+                pictures = await files_store.field_files(
+                    db, package_id=pid, object_id=obj.id, field_key=PICTURE_KEY,
+                    record_ids=[r.id for r in page.records])
     except _REFUSALS as exc:
         raise _store_error(exc) from None
     if page is None:
         raise HTTPException(status_code=503, detail={
             "code": "catalog_not_ready", "message": NOT_READY_TEXT})
-    return {"products": [product_out(r) for r in page.records], "total": page.total,
+    rows = [product_out(r) for r in page.records]
+    if pictures is not None:
+        for row in rows:
+            row["picture"] = picture_out(pictures.get(row["id"]))
+    return {"products": rows, "total": page.total,
             "total_at_least": page.total_at_least, "offset": page.offset, "limit": page.limit}
 
 

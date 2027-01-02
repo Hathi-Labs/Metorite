@@ -6,6 +6,9 @@
  */
 import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
+// The card of the picture holds it, and Base UI's dialog asks the DOM for more than the small one has.
+vi.mock("@/components/ui/ConfirmDialog", () => ({ default: () => null }));
+
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act as reactAct, createElement } from "react";

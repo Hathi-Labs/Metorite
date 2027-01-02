@@ -428,7 +428,7 @@ def _gone() -> HTTPException:
 
 
 async def _writable(db: Any) -> None:
-    await refuse_in_mirror_mode(db, "mirror_mode_tags", _MIRROR)
+    await refuse_in_mirror_mode(db, "mirror_mode_tags", _MIRROR, lock=True)
 
 
 @router.get("/tags", response_model=TagsOut, response_model_exclude_none=True, dependencies=_GUARDS)

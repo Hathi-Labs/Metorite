@@ -1365,7 +1365,8 @@ Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
 ⚠️ It also lets each CRM member set the GST rate and the HSN code of a product, on the
-Products tab (`PATCH /crm/products/{id}`, slice 10f-3).
+Products tab (`PATCH /crm/products/{id}`, slice 10f-3). It also lets each one set the picture
+of a product (`PUT /crm/products/{id}/picture`, slice OI-6b-5a).
 The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
 The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
 has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.

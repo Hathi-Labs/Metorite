@@ -143,14 +143,15 @@ DEFAULTS_FIELDS = (
 SHOW, HIDE = "show", "hide"
 #: The layouts of a quote. ``pdf_render.QUOTE_LOOKS`` holds the sizes of each one.
 LAYOUTS = ("standard", "compact", "spacious")
-#: The layout of a quote, and the columns that an admin turns off. The other columns always
-#: print. :func:`_stored` writes the group only while a column is off or the layout is not
+#: The layout of a quote, and the columns that an admin turns on or off. The usual value of a
+#: field is its first word, so the pictures are off (OI-6b-5b). The other columns always print. :func:`_stored` writes the group only while a column is off or the layout is not
 #: the usual one.
 FORMAT_FIELDS = (
     FieldSpec("layout", "Layout of a quote", 10, picks=LAYOUTS),
     FieldSpec("hsn_sac", "HSN/SAC column", 4, picks=(SHOW, HIDE)),
     FieldSpec("unit", "Unit column", 4, picks=(SHOW, HIDE)),
     FieldSpec("discount", "Discount column", 4, picks=(SHOW, HIDE)),
+    FieldSpec("picture", "Picture column", 4, picks=(HIDE, SHOW)),
 )
 NO_GST, CHARGE_GST = "none", "gst"
 #: The tax of a quote. ⚠️ Only an admin turns GST on. ``seller_gstin`` names who sells:
@@ -535,11 +536,13 @@ async def read_details(db: Any) -> Details:
 def _stored(doc: Mapping[str, Any]) -> str:
     """The JSON of the row. It leaves each group of :data:`_LATER` out while it holds
     the usual values, so an older process can read the row after a rollback. The layout
-    came after the columns (OI-6b-2), so the usual one is not in the group either."""
+    and the pictures came after the columns (OI-6b-2, OI-6b-5b), so the usual ones are not
+    in the group either."""
     usual = empty_doc()
     kept = {k: v for k, v in doc.items() if k not in _LATER or v != usual[k]}
-    if "format" in kept and kept["format"]["layout"] == LAYOUTS[0]:
-        kept["format"] = {k: v for k, v in kept["format"].items() if k != "layout"}
+    if "format" in kept:
+        late = {k for k in ("layout", "picture") if kept["format"][k] == usual["format"][k]}
+        kept["format"] = {k: v for k, v in kept["format"].items() if k not in late}
     return json.dumps(kept)
 
 

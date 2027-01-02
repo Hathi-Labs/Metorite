@@ -62,7 +62,7 @@ const DOC: DetailsDoc = {
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
-  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
+  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show", picture: "hide" },
   tax: { mode: "none", seller_gstin: "" },
   numbers: { prefix: "", start: "1" },
 };

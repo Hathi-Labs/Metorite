@@ -96,6 +96,7 @@ from fastapi.exceptions import RequestValidationError
 from gateway import pdf_render
 from gateway.document_details import (
     CHARGE_GST,
+    SHOW,
     DetailsCorrupt,
     FieldSpec,
     SellerGone,
@@ -105,7 +106,14 @@ from gateway.document_details import (
     usual_validity_days,
 )
 from gateway.file_headers import type_guard
-from gateway.routes.crm import flags, prices, quote_document, quote_money, quote_tax
+from gateway.routes.crm import (
+    flags,
+    prices,
+    product_pictures,
+    quote_document,
+    quote_money,
+    quote_tax,
+)
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CRM_QUOTES,
@@ -135,6 +143,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 _log = get_logger("gateway.crm.quotes")
 
@@ -199,6 +208,7 @@ DETAILS_OFF_TEXT = ("Your organization does not have the company details yet, an
 NO_COMPANY_TEXT = ("The company details have no legal name, and a quote needs it. An admin adds "
                    "it in Settings, Organization, Company details.")
 DETAILS_UNREAD_TEXT = "We could not read your company details. Nothing was downloaded. Try again."
+PICTURES_TEXT = "We could not read the pictures of your products. Nothing was downloaded. Try again."
 #: The form opens, and an admin can repair it there.
 SELLER_GONE_TEXT = ("The GSTIN that sells has no address in your company details. Nothing was "
                     "downloaded. An admin corrects it in Settings, Organization, Company details.")
@@ -1239,6 +1249,20 @@ async def _number(db: Any, deal_id: str, series: Mapping[str, str]) -> str:
     return number
 
 
+async def _pictures(db: Any, quote: Mapping[str, Any], details: Mapping[str, Any]) -> dict[str, bytes]:
+    """The pictures of the products of today, while the admin has their column on
+    (OI-6b-5b). A read that fails is 503, and the quote stays open for changes: a page with
+    no picture would say that the products have none."""
+    if details["format"]["picture"] != SHOW:
+        return {}
+    ids = {x["product_id"] for x in quote["lines"] if x["kind"] == "item" and x["product_id"]}
+    try:
+        return await product_pictures.pictures_of(db, ids)
+    except (SQLAlchemyError, *_REFUSALS):
+        _log.warning("crm.quotes.pictures_unread", quote_id=quote["id"], exc_info=True)
+        raise _refused(503, "pictures_unread", PICTURES_TEXT) from None
+
+
 async def _issue(db: Any, quote_id: str, seen: Any) -> None:
     """Set ``issued_at`` on the quote that the page *seen* was laid out from. It locks the
     deal and the quote as a save does. A quote that changed since then is 409, and its page
@@ -1290,11 +1314,12 @@ async def quote_pdf(
                     raise _refused(409, "quote_tax_changed",
                                    TAX_FIXED_TEXT if out["issued_at"] else TAX_MOVED_TEXT)
                 deal = await load_row(db, DEALS.table, out["deal_id"])
+                pictures = await _pictures(db, out, details)
             if out["number"] is None and out["issued_at"] is None:
                 async with _tenant_session() as db:
                     out["number"] = await _number(db, out["deal_id"], details["numbers"])
             pdf = await lay_out("document", pdf_render.quote_source(
-                quote_document.quote_layout(out, details, await org_logo())))
+                quote_document.quote_layout(out, details, await org_logo(), pictures)))
         if row.issued_at is None:
             async with _tenant_session() as db:
                 await _issue(db, quote_id, row)

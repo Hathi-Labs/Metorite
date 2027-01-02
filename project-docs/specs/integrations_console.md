@@ -1874,7 +1874,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 | Tool | Inputs | Reads | Filter | Rows | Output of each row |
 |---|---|---|---|---|---|
 | `bc_companies` | none | API `companies` | The allow-list | All allowed | `name`, `display_name`, and `open: true`. The answer also has `mode`, `bc_version` and `program_version` |
-| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | `contains(displayName,'<q>') or startswith(number,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
+| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | With `query`, two reads: `startswith(number,'<q>')`, then `contains(displayName,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
 | `bc_vendors` | `company`, `query`, `limit` | API `vendors` | As `bc_customers` | `limit` | `number`, `name`, `balance`, `currency`, `blocked` |
 | `bc_items` | `company`, `query`, `limit` | API `items` | As `bc_customers` | `limit` | `number`, `name`, `inventory`, `unit_price`, `unit_cost`, `base_unit` |
 | `bc_gl_entries` | `company`, `from_date` and `to_date`, or `document_no`. Optional: `accounts` (a list, 20 at most), `after` | API `generalLedgerEntries` | `postingDate` in the range, `documentNumber eq '<d>'`, and `accountNumber eq '<a>'` joined by `or` | 200 | `entry`, `date`, `document_type`, `document_no`, `account`, `description`, `debit`, `credit` |
@@ -1931,9 +1931,12 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
 
+**The query of a list tool (task 7240).** BC refuses an `or` over two fields, so `bc_customers`, `bc_vendors` and `bc_items` read two times. The rows of the number come first. A row that both reads find comes one time. `limit` holds for the sum, and `more` is true when a read or the sum is cut. A text of more than 20 characters is longer than a number, so it reads the names only. That a real BC accepts both filters is to confirm with the recorder, which sends a query to each tool. Fence: `test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields`. The fake server of the tests refuses such an `or` too.
+
 **A wrong or blank input (BC-FIX R1).** Both could turn a read of one customer into a read of all, so both are refused.
 
 - Each schema says `additionalProperties: false`. Metorite then refuses an input name that the schema does not have, and the program refuses it too. Without that line, both drop the name in silence.
+- The Tally tools have the same line since task 7279. Only `status` and `bc_companies` have no input, so a wrong name there is dropped and can lose no filter. Fence: `test_a_wrong_input_name_is_refused_before_any_read`.
 - A text input with nothing in it is refused. A blank `company` and an empty `query` count as not given.
 - An empty list in `accounts` is refused too.
 - Metorite refuses the call before the program sees it. The model then gets a short error with no input name, and it must read the schema again. Only a direct call gets the list of right names.

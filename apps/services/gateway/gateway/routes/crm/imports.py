@@ -344,11 +344,17 @@ def _kinds(org: str | None) -> list[str]:
 
 async def _run(db: Any, run_id: str, *, lock: bool = False, kind: str | None = FILE) -> Any:
     """One run, or 404. ``lock=True`` reads it FOR UPDATE. ``kind=None`` reads a
-    run of any kind: a route names its own kind, so it never opens the other."""
+    run of any kind: a route names its own kind, so it never opens the other.
+
+    ⚠️ ``lock=True`` holds the settings row first, as the start over does (task 7491). The
+    start over deletes the rows of an import before the import, and a writer goes the other
+    way. Without it, each can hold what the other wants (40P01)."""
     try:
         uuid.UUID(str(run_id))
     except ValueError:
         raise _refuse(404, "no_import", "There is no such import.") from None
+    if lock:
+        await is_mirror_mode(db, _org(), lock=True)
     row = (await db.execute(
         text(_RUN_SQL + (" FOR UPDATE" if lock else "")), {"org": _org(), "id": run_id},
     )).first()
@@ -869,6 +875,8 @@ async def clean_up(org: str) -> None:
     because the rows are personal data."""
     await _end_stuck(org)
     async with _tenant_session(org) as db:
+        # The settings row first, as in `_run`.
+        await is_mirror_mode(db, org, lock=True)
         for sql in _SWEEP_SQL:
             await db.execute(text(sql), {"org": org})
 
