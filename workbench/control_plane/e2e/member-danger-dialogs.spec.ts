@@ -53,8 +53,8 @@ for (const { status, act, title } of ACTS) {
     const cancel = dialog.getByRole("button", { name: "Cancel", exact: true }).last();
     const confirm = dialog.getByRole("button", { name: act, exact: true });
     for (const part of [heading, cancel, confirm]) await expect(part).toBeInViewport({ ratio: 1 });
-    // Enter on open must not do the act. Suspend can be undone, so it keeps the usual focus.
-    if (act !== "Suspend") await expect(cancel).toBeFocused();
+    // Enter on open must not do the act.
+    await expect(cancel).toBeFocused();
     // The whole name shows, and no line of the dialog is wider than its box.
     await expect(dialog.getByText(NAME)).toBeInViewport({ ratio: 1 });
     expect(await dialog.evaluate((d) =>
