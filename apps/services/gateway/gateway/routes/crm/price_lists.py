@@ -37,7 +37,8 @@ the store (:func:`_turn`), so a write that waits over midnight changes no past d
 start day (409 ``rule_taken``). ``price_pick.py`` says which price a quantity gets.
 
 **A company** has one list or none (10k-2, migration 945). No other route writes that column,
-and no answer of a company holds it. A list that a company has cannot be archived (409
+and no answer of a company holds it, except the full download of an admin
+(``export.py``). A list that a company has cannot be archived (409
 ``list_in_use``), and an archived one goes to no company (409 ``list_archived``). One lock
 holds the two writes apart. A company can come back from the Recycle bin with an archived
 list, and then its quotes get the standard price.
@@ -98,6 +99,10 @@ AREA = "price_list"
 NAME_MAX = 80
 #: The most lists of one company.
 MAX_LISTS = 50
+#: The products of one read of the rules, so a long list stays below the last offset.
+PRODUCTS_AT_ONCE = 10
+#: How often a read starts again when a price goes between two pages.
+READ_TRIES = 3
 #: The prices of one page of a list.
 PAGE = 100
 
@@ -741,9 +746,13 @@ async def list_words(db: Any, user: UserContext, kept: Any, gone: Any) -> str | 
         return None
     names = []
     viewer = _viewer(user)
-    for row in (gone, kept):
-        found = await _held_list(db, row.price_list_id, viewer)
-        names.append(None if found is None else str(found.data["name"]))
+    try:
+        for row in (gone, kept):
+            found = await _held_list(db, row.price_list_id, viewer)
+            names.append(None if found is None else str(found.data["name"]))
+    except (*_REFUSALS, HTTPException):
+        # A busy catalog never stops the compare screen.
+        return "The price list of the company that goes does not come along."
     new = f"the prices of {quoted(names[1])}" if names[1] else "the standard prices"
     return (f"The price list {quoted(names[0] or '')} of the company that goes does not come "
             f"along. New quotes get {new}.")
@@ -778,24 +787,46 @@ async def list_of_deal(db: Any, company_id: Any) -> str | None:
 async def _rules_of(db: Any, store: _Lists, list_id: str, product_ids: Sequence[str],
                     currency: str, today: date, viewer: Viewer) -> dict[str, list[Rule]]:
     """Each rule of the products in one list and one currency that started by *today*. ⚠️ It
-    reads to the end: a page that is left out could hold the price that counts."""
-    out: dict[str, list[Rule]] = {i: [] for i in product_ids}
+    reads to the end: a page that is left out could hold the price that counts. Two pages share
+    a row. When an admin deletes a price between them, that row moves, and the read starts
+    again."""
+    out: dict[str, list[Rule]] = {}
+    for n in range(0, len(product_ids), PRODUCTS_AT_ONCE):
+        ids = product_ids[n:n + PRODUCTS_AT_ONCE]
+        for _ in range(READ_TRIES):
+            found = await _all_rules(db, store, list_id, ids, today, viewer)
+            if found is not None:
+                break
+        else:
+            raise objects_store.StoreBusy("The price list changed during each read.")
+        out.update({i: [] for i in ids})
+        for rec in (r for r in found if r.data["currency"] == currency):
+            out[str(rec.data["product"]["id"])].append(_rule(rec))
+    return out
+
+
+async def _all_rules(db: Any, store: _Lists, list_id: str, product_ids: Sequence[str],
+                     today: date, viewer: Viewer
+                     ) -> list[objects_store.Record] | None:
+    """The records of :func:`_rules_of`, or None when a row moved between two pages."""
     found = [{"field": "price_list", "op": "eq", "value": {"id": list_id}},
              {"field": "product", "op": "in", "value": [{"id": i} for i in product_ids]},
              {"field": "valid_from", "op": "lte", "value": today.isoformat()}]
-    offset = 0
+    out: list[objects_store.Record] = []
     while True:
         page = await objects_store.query_records(
             db, package_id=store.package_id, object_id=store.rule.id, viewer=viewer, filter=found,
-            sort={"field": "slot", "dir": "asc"}, limit=PAGE, offset=offset)
+            sort={"field": "slot", "dir": "asc"}, limit=PAGE, offset=max(0, len(out) - 1))
         if page is None:
             raise _refused(503, "catalog_not_ready", prices.NOT_READY_TEXT)
-        for rec in page.records:
-            if rec.data["currency"] == currency:
-                out[str(rec.data["product"]["id"])].append(_rule(rec))
+        rows = list(page.records)
+        if out:
+            if not rows or rows[0].id != out[-1].id:
+                return None
+            rows = rows[1:]
+        out += rows
         if len(page.records) < PAGE:
             return out
-        offset += PAGE
 
 
 async def priced(db: Any, viewer: Viewer, list_id: str | None, asks: Sequence[tuple[str, int]],
@@ -902,5 +933,12 @@ async def import_rules(
     return {"added": len(rows), "rows": len(table.rows)}
 
 
-__all__ = ["AREA", "IMPORT_NAMES", "MAX_LISTS", "Offer", "list_of_deal", "list_words", "priced",
+def hidden_columns(org: str | None, table: str) -> frozenset[str]:
+    """What the full export leaves out for an org off the flag, so its file is the one of
+    before."""
+    off = table == ORGANIZATIONS.table and not flags.price_lists_allowed(org)
+    return frozenset({"price_list_id"}) if off else frozenset()
+
+
+__all__ = ["AREA", "IMPORT_NAMES", "MAX_LISTS", "Offer", "hidden_columns", "list_of_deal", "list_words", "priced",
            "rule_data"]

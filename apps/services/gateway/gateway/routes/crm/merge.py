@@ -489,7 +489,11 @@ def _refusal(kept: Any, other: Any, counts: Iterable[tuple[str, int]]) -> str | 
 
 
 def _seen(*records: Any) -> list[str]:
-    return [wire(r.updated_at) for r in records]
+    """What the admin saw. A write of the price list of a company leaves ``updated_at`` alone,
+    so the list stands beside it (10k-2): else a merge drops a new list with no word."""
+    lists = [getattr(r, "price_list_id", None) for r in records]
+    return [wire(r.updated_at) + (f"|{held}" if held else "")
+            for r, held in zip(records, lists, strict=True)]
 
 
 @router.get("/duplicates/{entity}/compare", response_model=CompareOut, dependencies=_ADMIN)

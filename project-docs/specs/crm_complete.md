@@ -1609,7 +1609,8 @@ Each slice is dark behind `CRM_PRICE_LISTS_ORGS`, which also needs `CRM_QUOTES_O
 | The company has a list | Each product line asks the pick |
 | The company has no list, or the deal has no company | The standard price |
 | The company is deleted | A stored line stays. A new line takes the standard price |
-| Two companies merge | The kept company keeps its own list. The compare screen names the list that goes |
+| Two companies merge | The kept company keeps its own list. The compare screen names the list that goes. A list that changes after that screen stops the merge (409 `changed_since`) |
+| The deal gets another company | A stored line stays. The next version offers both prices, and the note `other_list` of the line names the list of the old one |
 | The CRM is a Mirror | No quote. A write of the list is 409 |
 
 - `PATCH /crm/price-lists/{id}` archives a list and brings it back. A list that a company uses cannot be archived (409 `list_in_use`). An archived list goes to no company (409 `list_archived`), and it gives no price. The lock of the store holds the two writes apart.
@@ -1626,7 +1627,7 @@ Each slice is dark behind `CRM_PRICE_LISTS_ORGS`, which also needs `CRM_QUOTES_O
 
 **The screens.** 10k-3 changes `ProductsScreen.tsx`, `lib/prices.ts` and the company card. 10k-4 changes `QuoteEditor.tsx`, `QuoteIssued.tsx`, `QuoteNext.tsx` and `lib/quotes.ts`. The browser works out no price.
 
-**Three defaults for the owner to see at the preview.** Each CRM member can read a dealer price. The 10% limit counts from the price of the list. A member who can move a deal to a dealer company gets the dealer prices.
+**Three defaults for the owner to see at the preview.** Each CRM member can read a dealer price. The 10% limit counts from the price of the list. A member who can move a deal to a dealer company gets the dealer prices, and a quote keeps them when the deal goes to another company.
 
 **Commands.** `uv run pytest tests/unit/test_crm_price_pick.py tests/unit/test_crm_price_lists_r8.py tests/unit/test_crm_prices_r8.py tests/unit/test_crm_product_owner.py tests/unit/test_crm_own_modules_r8.py tests/unit/test_crm_mirror_readonly.py`. The R8 files need `scripts/dev_db.sh`.
 

@@ -149,7 +149,7 @@ async def test_r8_a_quote_takes_the_prices_of_its_own_currency_from_each_page(
     from gateway.routes.crm import price_lists
 
     o = pl.org_a
-    monkeypatch.setattr(price_lists, "PAGE", 1)
+    monkeypatch.setattr(price_lists, "PAGE", 2)
     d = await _dealer(pl, o)
     await _price(pl, o, d["product"], "9", "USD")
     await _ok(pl, _admin(o), "POST", f"{L}/{d['list']}/rules", {
@@ -160,6 +160,32 @@ async def test_r8_a_quote_takes_the_prices_of_its_own_currency_from_each_page(
                            currency="USD")
     assert [_said(x) for x in dollars["lines"]] == [
         ("9.00", None, "0", "10"), ("7.00", "Dealers", "10", None)]
+
+
+async def test_r8_a_price_that_goes_between_two_pages_hides_no_other_price(
+        pl, app_engine, monkeypatch) -> None:
+    """Mutations: pages that share no row; a row that moved and is not seen."""
+    from gateway.routes.crm import price_lists
+    from gateway.studio import objects_store
+
+    o = pl.org_a
+    monkeypatch.setattr(price_lists, "PAGE", 2)
+    d = await _dealer(pl, o)
+    low = (await _rule(pl, o, d["list"], d["product"], "88", min_qty="10"))["id"]
+    real, rows = objects_store.query_records, []
+
+    async def read(*a: Any, **k: Any) -> Any:
+        got = await real(*a, **k)
+        if k.get("sort") == {"field": "slot", "dir": "asc"}:
+            rows.append(k["offset"])
+            if len(rows) == 1:
+                _run(pl, "DELETE FROM studio_records WHERE id = CAST(:i AS uuid)", i=low)
+        return got
+
+    monkeypatch.setattr(objects_store, "query_records", read)
+    quote = await _quote(pl, o, d["deal"], _item(d["product"], "1000"))
+    assert quote["lines"][0]["price"] == "72.50"
+    assert rows.count(0) == 2, "the read started again"
 
 
 # ── 3. A quantity that changes ──────────────────────────────────────────────
@@ -308,6 +334,7 @@ async def test_r8_off_the_flag_the_company_has_no_list_and_a_quote_is_as_before(
         assert (await _call(pl, _admin(o), method, _path(d["company"]), body)).status_code == 404
     if off == "crm_quotes_orgs":
         return
+    assert "price_list_id" not in (await _files(pl, _admin(o)))["companies.csv"][0]
     plain = await _quote(pl, o, d["deal"], _item(d["product"], "1000"))
     assert plain["lines"][0]["price"] == "100.00"
     assert not set(KEYS) & set(plain["lines"][0])
@@ -391,6 +418,38 @@ async def test_r8_a_merge_keeps_the_list_of_the_kept_company_and_says_so(pl, app
     assert quote["lines"][0]["price"] == "100.00"
 
 
+async def test_r8_a_list_that_changes_after_the_compare_stops_the_merge(pl, app_engine) -> None:
+    """Else the list goes with no word. Mutation: ``seen`` with no list."""
+    o = pl.org_a
+    d = await _dealer(pl, o)
+    other = (await _list(pl, o, "Export"))["id"]
+    kept, gone = (str(_make(pl, o, "crm_companies", name=n)) for n in ("Kept", "Gone"))
+    for company in (gone, kept):
+        seen = (await _compare(pl, o, "organizations", kept, gone))["seen"]
+        await _give(pl, o, company, other)
+        r = await _call(pl, _admin(o), "POST", f"/crm/organizations/{kept}/merge",
+                        {"other": gone, "picks": [], "seen": seen})
+        assert (r.status_code, r.json()["detail"]["code"]) == (409, "changed_since"), r.text
+    assert (await _ok(pl, _member(o), "GET", _path(d["company"])))["price_list"]
+
+
+async def test_r8_a_busy_catalog_never_stops_the_compare_screen(
+        pl, app_engine, monkeypatch) -> None:
+    from gateway.routes.crm import price_lists
+    from gateway.studio import objects_store
+
+    o = pl.org_a
+    d = await _dealer(pl, o)
+    kept = str(_make(pl, o, "crm_companies", name="Kept"))
+
+    async def busy(*_a: Any, **_k: Any) -> Any:
+        raise objects_store.StoreBusy("busy")
+
+    monkeypatch.setattr(price_lists, "_store", busy)
+    said = await _compare(pl, o, "organizations", kept, d["company"])
+    assert [n for n in said["notes"] if "does not come along" in n]
+
+
 async def test_r8_a_deleted_company_keeps_the_line_and_a_new_line_is_standard(
         pl, app_engine) -> None:
     o = pl.org_a
@@ -422,6 +481,24 @@ async def test_r8_a_next_version_of_the_same_company_offers_both_prices(
     made = await _ok(pl, _member(o), "POST", f"/crm/quotes/{quote['id']}/next", _next(
         today="2027-03-11", seen=got["draft"]["seen"], prices="old"), 201)
     assert _said(made["lines"][0]) == ("72.50", "Dealers", "1000", None)
+
+
+async def test_r8_a_next_version_after_the_deal_moved_names_the_list_of_the_old_price(
+        pl, app_engine) -> None:
+    """Mutation: a price of the dealer beside the one of today, with no word."""
+    o = pl.org_a
+    d = await _dealer(pl, o)
+    quote = await _quote(pl, o, d["deal"], _item(d["product"], "1000"))
+    company = str(_make(pl, o, "crm_companies", name="Direct"))
+    _run(pl, "UPDATE crm_deals SET company_id = CAST(:c AS uuid) WHERE id = CAST(:d AS uuid)",
+         c=company, d=d["deal"])
+    got = await _ok(pl, _member(o), "POST", f"/crm/quotes/{quote['id']}/next",
+                    _next(dry_run=True))
+    text = json.dumps(got)
+    assert '"other_list": "Dealers"' in text and '"100.00"' in text and '"72.50"' in text
+    made = await _ok(pl, _member(o), "POST", f"/crm/quotes/{quote['id']}/next", _next(
+        seen=got["draft"]["seen"], prices="new"), 201)
+    assert (made["lines"][0]["price"], made["lines"][0].get("price_list")) == ("100.00", None)
 
 
 @pytest.mark.parametrize("other", ["none", "list"])
@@ -509,6 +586,8 @@ async def test_r8_the_page_never_names_the_list_and_the_download_does(pl, app_en
     page = json.dumps(quote_document.quote_layout(quote, _details(), None), default=str)
     assert "3D printer" in page and "Dealers" not in page and d["list"] not in page
     assert "Dealers" not in quote_document.file_name(quote, "Pump")
-    line = (await _files(pl, _admin(o)))["quote_lines.csv"][0]
+    files = await _files(pl, _admin(o))
+    assert d["list"] in {r.get("price_list_id") for r in files["companies.csv"]}
+    line = files["quote_lines.csv"][0]
     assert [*line][-3:] == ["optional", "price_list", "price_from_qty"]
     assert (line["price_list"], line["price_from_qty"]) == ("Dealers", "1000")

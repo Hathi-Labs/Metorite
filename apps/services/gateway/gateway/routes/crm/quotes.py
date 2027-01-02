@@ -1248,7 +1248,8 @@ async def _both(db: Any, user: UserContext, row: Any, list_id: str | None, *,
 
     ⚠️ A copy to a company without the list of a line never offers the price of that list
     (10k-2). Both drafts then have the price of today, and ``lost_list`` of the note names the
-    list."""
+    list. A next version still offers the old price, because the company can have another list
+    now. ``other_list`` then names the list that gave it: the deal can have another company."""
     stored, today = _stored(row), prices._today()
     items = [x for x in stored if x.kind == "item"]
     offers = iter(await _offers(db, user, list_id, row.currency, items, today))
@@ -1257,7 +1258,8 @@ async def _both(db: Any, user: UserContext, row: Any, list_id: str | None, *,
     for line in stored:
         line = replace(line, id=str(uuid.uuid4()))
         got = next(offers) if line.kind == "item" else None
-        lost = None if own or line.price_list_id in (None, list_id) else line.price_list
+        other = None if line.price_list_id in (None, list_id) else line.price_list
+        lost = None if own else other
         if line.kind != "item":
             old = new = line
             changed: list[str] = []
@@ -1282,7 +1284,8 @@ async def _both(db: Any, user: UserContext, row: Any, list_id: str | None, *,
         out.old.append(old)
         out.new.append(new)
         out.notes.append({"changed": changed, "gone": line.kind == "item" and got is None,
-                          **({} if lost is None else {"lost_list": lost})})
+                          **({} if lost is None else {"lost_list": lost}),
+                          **({"other_list": other} if own and other is not None else {})})
     return out
 
 
