@@ -264,6 +264,8 @@ REVOKE_APPROVE_ROLLBACK = "approve_rollback"
 #: The bulk revoke of the box tokens of an organization
 #: (:func:`revoke_box_connections`, EA-19c).
 REVOKE_FLAG_OFF = "flag_off"
+#: The sweep ended a sign-in that nobody used (:func:`settle_unused`, EA-20c).
+REVOKE_UNUSED = "unused"
 
 #: Every reason a revoke may store. A reason outside this set raises.
 REVOKE_REASONS: frozenset[str] = frozenset({
@@ -275,6 +277,7 @@ REVOKE_REASONS: frozenset[str] = frozenset({
     REVOKE_OAUTH_REVOKE,
     REVOKE_APPROVE_ROLLBACK,
     REVOKE_FLAG_OFF,
+    REVOKE_UNUSED,
 })
 
 #: FORGE-4b. The reasons that only a deliberate act of a person of the
@@ -668,22 +671,28 @@ UNUSED_NEVER_S = 7 * 24 * 3600
 UNUSED_IDLE_S = 30 * 24 * 3600
 #: The notice comes this long before the end.
 UNUSED_NOTICE_S = 3 * 24 * 3600
+#: A notice counts for this long. After a pause of the sweep, the member gets a
+#: new one before the end.
+UNUSED_NOTICE_VALID_S = 7 * 24 * 3600
 
 
-def unused_signins_sql(live_run_sql: str) -> str:
+def unused_signins_sql(live_run_sql: str, *, one: bool = False) -> str:
     """One row for each live sign-in of a tool in the bound organization (EA-20a).
+    With *one*, only the sign-in of the bind value ``connection_id``.
 
     THE one rule for "unused" (spec §10.10). The dry run
-    (``scripts/agent_signin_report.py``) reads it, and the sweep of EA-20c must
-    read it too, so the two cannot differ. It writes nothing.
+    (``scripts/agent_signin_report.py``) reads it, and the sweep
+    (:func:`unused_due`, :func:`settle_unused`) reads it too, so the two cannot
+    differ. It writes nothing.
 
     *live_run_sql* is true for a run ``r`` that is open and whose lease holds.
     ``gateway.routes.projects.filters`` owns that text, and this package cannot
     import the gateway. Pass fixed SQL only, never a value.
 
-    The bind values are ``org``, ``never_s``, ``idle_s`` and ``notice_s``. Each row
-    holds ``state`` (``keep``, ``notice`` or ``over``), ``never_used`` and
-    ``live_run``. Use is the newest of ``created_at``, ``last_used_at`` and the
+    The bind values are ``org`` and those of :data:`UNUSED_BINDS`. Each row
+    holds ``id``, ``state`` (``keep``, ``notice`` or ``over``), ``never_used``,
+    ``live_run``, ``noticed`` (the member has a notice that counts) and ``ripe``
+    (that notice is old enough for the end). Use is the newest of ``created_at``, ``last_used_at`` and the
     newest act of an agent on a run. An act of a person is no use, except a
     review that a person records, which is a run of its own (SF-10c). A box token is
     not here, because it has a fixed expiry (§10.9).
@@ -692,14 +701,25 @@ def unused_signins_sql(live_run_sql: str) -> str:
     stored expiry of that token and not the setting, because a token keeps the
     lifetime that it got when it was made.
     """
+    this_run = "AND r.connection_id = CAST(:connection_id AS UUID)" if one else ""
+    this_row = "AND c.id = CAST(:connection_id AS UUID)" if one else ""
     return f"""
-SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
+SELECT u.id, u.noticed,
+       u.noticed AND u.idle_notice_at
+           <= now() - CAST(:notice_s AS INTEGER) * interval '1 second' AS ripe,
+       CASE WHEN u.used_at <= now() - u.life THEN 'over'
             WHEN u.used_at <= now() - u.life + CAST(:notice_s AS INTEGER) * interval '1 second'
             THEN 'notice'
             ELSE 'keep' END AS state,
        u.never_used, u.live_run
   FROM (
-    SELECT GREATEST(c.created_at, c.last_used_at, runs.acted_at,
+    SELECT w.*, COALESCE(
+               w.idle_notice_at > w.used_at
+               AND w.idle_notice_at
+                   > now() - CAST(:valid_s AS INTEGER) * interval '1 second', false) AS noticed
+      FROM (
+    SELECT CAST(c.id AS TEXT) AS id, c.idle_notice_at,
+           GREATEST(c.created_at, c.last_used_at, runs.acted_at,
                     renew.ends_at - CAST(:idle_s AS INTEGER) * interval '1 second') AS used_at,
            (c.last_used_at IS NULL AND runs.acted_at IS NULL
             AND renew.ends_at IS NULL) AS never_used,
@@ -715,6 +735,7 @@ SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
           FROM pm_agent_runs r
          WHERE r.organization_id = CAST(:org AS UUID)
            AND r.connection_id IS NOT NULL
+           {this_run}
          GROUP BY r.connection_id
       ) runs ON runs.connection_id = c.id
       LEFT JOIN LATERAL (
@@ -731,8 +752,116 @@ SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
        AND c.credential = 'oauth'
        AND c.revoked_at IS NULL
        AND c.expires_at > now()
+       {this_row}
+      ) w
   ) u
 """
+
+
+#: The numbers of the rule, as the bind values of :func:`unused_signins_sql`.
+UNUSED_BINDS: dict[str, int] = {
+    "never_s": UNUSED_NEVER_S, "idle_s": UNUSED_IDLE_S,
+    "notice_s": UNUSED_NOTICE_S, "valid_s": UNUSED_NOTICE_VALID_S,
+}
+
+
+def _unused_step(row: Any) -> str | None:
+    """What the sweep does with *row* now: ``notice``, ``end`` or nothing."""
+    if row is None or row.state == "keep" or row.live_run:
+        return None
+    if not row.noticed:
+        return "notice"
+    return "end" if row.state == "over" and row.ripe else None
+
+
+async def unused_due(organization_id: str, live_run_sql: str, *, limit: int) -> list[str]:
+    """The sign-ins of the organization that need a notice or the end now
+    (EA-20b and EA-20c), at most *limit*. It writes nothing."""
+    from sqlalchemy import text
+
+    async with _tenant_session(organization_id) as db:
+        rows = (await db.execute(
+            text(unused_signins_sql(live_run_sql)),
+            {"org": organization_id, **UNUSED_BINDS})).fetchall()
+    return [row.id for row in rows if _unused_step(row)][:limit]
+
+
+#: A renewal locks the connection first too (rule 3). The sweep never waits for
+#: it: it leaves the sign-in, and the next pass reads it again.
+_LOCK_UNUSED_SQL = """
+SELECT 1 FROM agent_connection
+ WHERE id = CAST(:connection_id AS UUID)
+   AND organization_id = CAST(:org AS UUID)
+   AND revoked_at IS NULL
+   FOR UPDATE SKIP LOCKED
+"""
+
+_STAMP_UNUSED_SQL = """
+UPDATE agent_connection
+   SET idle_notice_at = now()
+ WHERE id = CAST(:connection_id AS UUID)
+   AND organization_id = CAST(:org AS UUID)
+   AND revoked_at IS NULL
+"""
+
+
+async def settle_unused(
+    organization_id: str, connection_id: str, live_run_sql: str
+) -> str | None:
+    """Give one unused sign-in its notice, or end it, in ONE transaction.
+
+    Returns ``notice``, ``end`` or ``None``. It takes the lock first, and then a
+    second statement reads the whole rule again. So a renewal that committed
+    after :func:`unused_due` keeps the sign-in, and two sweeps do one step.
+    The reason is ``unused``, and no job of a machine stops on it (rule 15).
+    """
+    from sqlalchemy import text
+
+    which = {"org": organization_id, "connection_id": connection_id}
+    async with _tenant_session(organization_id) as db:
+        if (await db.execute(text(_LOCK_UNUSED_SQL), which)).first() is None:
+            return None
+        step = _unused_step((await db.execute(
+            text(unused_signins_sql(live_run_sql, one=True)),
+            {**which, **UNUSED_BINDS})).first())
+        if step == "notice":
+            await db.execute(text(_STAMP_UNUSED_SQL), which)
+        elif step == "end":
+            await _revoke_in(db, organization_id, connection_id, reason=REVOKE_UNUSED)
+    return step
+
+
+#: The sign-ins of one member with a notice that counts. A use stamps
+#: ``last_used_at``, and a run has no act long after the last stamp (an access
+#: token lives one hour). So this read needs no run.
+_UNUSED_NOTICES_SQL = """
+SELECT c.client_name, c.idle_notice_at AS noticed_at,
+       GREATEST(c.idle_notice_at + CAST(:notice_s AS INTEGER) * interval '1 second',
+                COALESCE(c.last_used_at + CAST(:idle_s AS INTEGER) * interval '1 second',
+                         c.created_at + CAST(:never_s AS INTEGER) * interval '1 second'))
+           AS ends_at
+  FROM agent_connection c
+ WHERE c.organization_id = CAST(:org AS UUID)
+   AND c.member_email = CAST(:member AS TEXT)
+   AND c.credential = 'oauth'
+   AND c.revoked_at IS NULL
+   AND c.expires_at > now()
+   AND c.idle_notice_at > GREATEST(c.created_at, c.last_used_at)
+   AND c.idle_notice_at > now() - CAST(:valid_s AS INTEGER) * interval '1 second'
+ ORDER BY ends_at, c.id
+"""
+
+
+async def unused_notices(organization_id: str, member_email: str) -> list[Any]:
+    """The member's own sign-ins that end soon (EA-20b): ``client_name``,
+    ``noticed_at`` and ``ends_at``, the first end first."""
+    from sqlalchemy import text
+
+    member = member_email.strip().lower()
+    async with _tenant_session(organization_id) as db:
+        return list((await db.execute(
+            text(_UNUSED_NOTICES_SQL),
+            {"org": organization_id, "member": member, **UNUSED_BINDS})).fetchall())
 
 
 #: FORGE-4b. One row when a person revoked this box connection. Runs bound to

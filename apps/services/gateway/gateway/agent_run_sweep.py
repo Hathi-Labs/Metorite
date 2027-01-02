@@ -107,6 +107,7 @@ from acb_auth import agent_oauth
 from acb_common import get_logger, get_settings
 from sqlalchemy import text
 
+from gateway import agent_signin_sweep
 from gateway.db import get_db, tenant_session
 from gateway.routes.projects import agent_notices, agent_runs, machine_outages
 from gateway.routes.projects.core import record_activity
@@ -816,6 +817,9 @@ async def run_tick() -> TickResult:
         except Exception as exc:  # one org must not hide the others
             result.failed += 1
             _log.warning("projects.agent_run_sweep.org_failed", error=type(exc).__name__)
+    # EA-20: the sign-ins that nobody uses. Its own flag, its own sessions, and
+    # once an hour. It is last, so it reads the runs after the closes above.
+    await agent_signin_sweep.run(orgs, _stopping.is_set)
     if (result.closed or result.cleared or result.nudged or result.recovered
             or result.failed or result.early or result.steer_unread
             or result.digested or result.rolled_up or result.digests_closed

@@ -93,9 +93,7 @@ async def signins(org: str) -> Counter[str]:
     async with tenant_session(org) as db:
         await db.execute(text("SET TRANSACTION READ ONLY"))
         rows = (await db.execute(sql, {
-            "org": org, "never_s": agent_tokens.UNUSED_NEVER_S,
-            "idle_s": agent_tokens.UNUSED_IDLE_S,
-            "notice_s": agent_tokens.UNUSED_NOTICE_S})).fetchall()
+            "org": org, **agent_tokens.UNUSED_BINDS})).fetchall()
     out: Counter[str] = Counter(live=len(rows))
     for row in rows:
         if row.state == "keep":

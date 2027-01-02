@@ -418,6 +418,7 @@
       "tests/unit/test_agent_run_dispatch_r8.py",
       "tests/unit/test_agent_run_place_model_r8.py",
       "tests/unit/test_agent_run_role_r8.py",
+      "tests/unit/test_agent_signin_sweep_r8.py",
       "tests/unit/test_agent_switch_index_r8.py",
       "tests/unit/test_agent_token_live_index_r8.py",
       "tests/unit/test_agent_unused_signins_r8.py",
