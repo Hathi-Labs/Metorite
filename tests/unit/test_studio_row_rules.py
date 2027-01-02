@@ -642,11 +642,14 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # (BRAIN-11) and the search by meaning. Each passes the viewer of the session member.
     # OI-6b-5a (task 7496) adds the picture of a catalog product: each route reads
     # the product with the Viewer of the session member before it touches the file.
+    # CRX 10k-1 (task 7581) adds the price lists of the CRM: each read, create, change,
+    # delete and import passes a Viewer of the session member.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/studio/app_exports.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/form_module.py",
                        "apps/services/gateway/gateway/routes/crm/own_modules.py",
+                       "apps/services/gateway/gateway/routes/crm/price_lists.py",
                        "apps/services/gateway/gateway/routes/crm/prices.py",
                        "apps/services/gateway/gateway/routes/crm/product_pictures.py",
                        "apps/services/gateway/gateway/routes/crm/products.py",
