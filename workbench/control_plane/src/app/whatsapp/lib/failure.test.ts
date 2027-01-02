@@ -24,6 +24,12 @@ describe("the words of a failed WhatsApp call", () => {
     for (const status of [400, 500, 502]) expect(failureWords(status)).not.toMatch(/nothing was/i);
   });
 
+  it.each([500, 502, 503, 504])("asks to check first after a bare %i, because Meta may have the message", (status) => {
+    for (const detail of [undefined, "gateway unreachable"]) {
+      expect(failureWords(status, detail)).toContain("Check what was saved or sent before you try again.");
+    }
+  });
+
   it("knows the words that name no reason", () => {
     for (const words of ["", UNCLEAR, NO_ANSWER, failureWords(502)]) expect(namesNoReason(words)).toBe(true);
     expect(namesNoReason("Ask an admin.")).toBe(false);

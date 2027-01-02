@@ -1522,3 +1522,16 @@ async def test_a_sign_in_that_does_not_decrypt_answers_in_plain_words(world, mon
     (line,) = [e for e in events if e["event"] == "whatsapp.sign_in_unreadable"]
     assert line["error_class"] == "InvalidToken" and line["account_id"] == n.id
     _clean(events, err.detail)
+
+
+async def test_a_history_retry_with_no_token_never_asks_for_a_disconnect(world, monkeypatch):
+    """A Disconnect deletes the chats. The old words asked for it."""
+    from gateway.routes.whatsapp import reauth
+
+    monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
+    n = world.number()
+    _exec(world.p, "UPDATE wa_accounts SET history_sync_state = 'failed', created_at = now(), "
+          "credentials_encrypted = :c WHERE id = CAST(:i AS uuid)", i=n.id, c=n.encrypt(""))
+    err = await _refused(_history(n))
+    assert (err.status_code, err.detail) == (503, reauth.WORDS_UNREADABLE)
+    assert world.meta.requests == []

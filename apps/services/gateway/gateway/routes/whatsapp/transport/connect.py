@@ -586,9 +586,8 @@ async def retry_history_sync(
     _keys, creds = read_sign_in(row, account_id)
     token = creds.get("access_token") if isinstance(creds, dict) else None
     if not token:
-        raise HTTPException(
-            status_code=409, detail="This number has no stored token. "
-                                    "Disconnect it and connect it again.")
+        # Never "disconnect it": a Disconnect deletes the chats of the number.
+        raise reauth.SignInUnreadable()
     state, error = await start_history_sync(
         account_id, row.phone_number_id, str(token),
         stored=AccountRef(
