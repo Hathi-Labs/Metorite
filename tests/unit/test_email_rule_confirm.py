@@ -813,6 +813,8 @@ def _channels(monkeypatch, **got: Any) -> None:
     ("normal", {"available": False, "own_mailbox": False}, "shared mailbox"),
     ("push", {"push_device": True, "auto_run": False}, "do not run on new mail"),
     ("normal", {"available": True, "linked": False}, "link WhatsApp"),
+    ("normal", {"available": True, "linked": False, "whatsapp_needs_yes": True},
+     "send START"),
     ("normal", {"available": False, "linked": False}, "WhatsApp messages are not on"),
 ])
 async def test_a_notify_rule_with_no_channel_saves_nothing_and_says_why(

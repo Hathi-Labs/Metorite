@@ -150,6 +150,9 @@ OWNER_FILES: dict[str, str] = {
 #: Task 7187 (2026-12-29) put ``gateway_path`` and ``path_id`` around the route
 #: and the ids of 16 tools. A refusal is one fixed sentence and never holds the
 #: value, so each stays as it was classified.
+#: Task 7152 (2026-12-30): with no yes, ``create_rule`` answers one more fixed
+#: sentence, "send START", chosen by a boolean. The brand name comes from the
+#: deployment. No outside text reaches the answer, so it stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -161,7 +164,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "51183b6540a81a27e9ddf5a6feeb2d3c1a2fcb1a0117fddd62951fbf62b9703d",
         (EA, "create_rule"):
-            "dc0b2c1f8a4b07be2a2b6138896ffa45a7f3eb8fd0f2b164cc480e344e9b02e8",
+            "39a4077f43e5b4b69bfb4f39784fbaf0ef72a1204f37664d5edc937b491b7b7f",
         (EA, "delete_knowledge"):
             "5406c2dca05c197c03232d14ddd54c3010cec569cd272b567f8d78e2bde6a147",
         (EA, "delete_rule"):
@@ -195,7 +198,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "528a95adc10a71b21a6b1cac198525480559a2a8e7dfb1aaaa10f006eef260d0",
         (EA, "create_rule"):
-            "cb8603f7d089806081297322d6196fcad1182eeffd87904ae652cfe30747b869",
+            "3ec54f658a1c6c40d6c0ae3863767ac3f47f51ec0279275316e635f125a80213",
         (EA, "delete_knowledge"):
             "dc0e59e22d577dae0e63069cd866d3c936b56ac11ffbdb8afd05bc1b0aa877af",
         (EA, "delete_rule"):

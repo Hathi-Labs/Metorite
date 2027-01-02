@@ -1,7 +1,7 @@
 """The Reach loop (WS-59 RE-1a, ``proactive_reach.md`` §7.2 and §7.3).
 
-Every 60 seconds, for each org of ``REACH_ORGS`` and each member of
-``REACH_MEMBERS``, the loop runs one member pass:
+Every 60 seconds, for each member of ``REACH_MEMBERS``, the loop runs one member
+pass in each org that ``REACH_ORGS`` names. With ``*``, that is the member's own org:
 
 1. **Who.** ``member_context`` resolves the member, as the WhatsApp run does.
    A member whose home org is not this org is skipped (``other_org``), and so
@@ -56,8 +56,9 @@ Every 60 seconds, for each org of ``REACH_ORGS`` and each member of
 then starts no task. The org list and the member list are empty by default,
 and empty allows nobody.
 
-**No unbound read.** The loop takes its orgs from ``REACH_ORGS``, so it adds
-no tenant-discovery site. Every statement runs in ``tenant_session(org)``.
+**No new unbound read.** The loop takes its orgs from ``REACH_ORGS``. With
+``*`` it asks ``acb_auth.access.resolve_identity`` for the org of each member of
+``REACH_MEMBERS``, as the sign-in does. So it adds no tenant-discovery site. Every statement runs in ``tenant_session(org)``.
 
 **The ledger** (WS-BRIEF AUTO-2, ``docs/job_queue.md`` §9). With
 ``UNATTENDED_LEDGER`` on, each brief send commits a row of
@@ -889,13 +890,31 @@ async def _note_failure(org: str, error: object) -> None:
         _log.warning("reach.incident_failed", error_class=type(exc).__name__)
 
 
+async def _home(member: str) -> str | None:
+    """The one org of *member*, or None. A member with two active orgs has no
+    answer here, and a failed read gives None, so the next tick asks again."""
+    from acb_auth import access
+
+    try:
+        _, org = await asyncio.wait_for(access.resolve_identity(member), MEMBER_TIMEOUT_S)
+    except Exception as exc:  # one member must not stop the others
+        _log.warning("reach.home_unreadable", error_class=type(exc).__name__)
+        return None
+    return str(org).lower() if org else None
+
+
 async def run_tick(now: datetime | None = None) -> dict[tuple[str, str], str]:
-    """One pass over each allowed org and member, one member at a time."""
+    """One pass over each allowed org and member, one member at a time. With
+    ``*``, a member has a pass in their own org too (WN-1)."""
     if not flags.enabled():
         return {}
     done: dict[tuple[str, str], str] = {}
-    for org in sorted(flags.orgs()):
-        for member in sorted(flags.members()):
+    each = flags.each_org()
+    for member in sorted(flags.members()):
+        orgs = set(flags.orgs())
+        if each and (home := await _home(member)) is not None:
+            orgs.add(home)
+        for org in sorted(orgs):
             if _stopping.is_set():
                 return done
             done[(org, member)] = await _one(org, member, now)

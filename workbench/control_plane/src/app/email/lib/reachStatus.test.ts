@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ACTION_TYPES } from "../components/automation/ai-settings/actionFormat";
 import {
-  actionOptions, defaultChannel, LINK_FIRST, notifyChannel, notifyChannels, PUSH_FIRST,
+  actionOptions, defaultChannel, LINK_FIRST, notifyChannel, notifyChannels, PUSH_FIRST, START_FIRST,
   readReachStatus, REACH_OFF,
 } from "./reachStatus";
 
@@ -17,6 +17,16 @@ describe("Tell me on WhatsApp in the Rules UI (WS-59 RE-5, P1-4)", () => {
     const got = actionOptions(ACTION_TYPES, { ...REACH_OFF, available: true }, "LABEL");
     expect(got.find((o) => o.type === "NOTIFY_ME")).toEqual({
       type: "NOTIFY_ME", disabled: true, hint: LINK_FIRST,
+    });
+  });
+
+  it("asks a linked member with no yes to send START", () => {
+    const reach = readReachStatus(200, {
+      available: true, linked: false, whatsapp_needs_yes: true,
+    });
+    const got = actionOptions(ACTION_TYPES, reach, "LABEL");
+    expect(got.find((o) => o.type === "NOTIFY_ME")).toEqual({
+      type: "NOTIFY_ME", disabled: true, hint: START_FIRST,
     });
   });
 
