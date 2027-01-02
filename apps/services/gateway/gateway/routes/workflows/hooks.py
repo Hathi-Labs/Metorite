@@ -3,17 +3,16 @@
 ``POST /workflows/hooks/{hook_token}``: the token IS the credential — an
 unguessable per-workflow ``secrets.token_urlsafe(24)`` minted at creation.
 Defense in depth on top of the token: optional HMAC (an enabled webhook
-trigger whose config carries ``secret`` requires ``X-CC-Signature``, same
-scheme as the agent webhook), a per-token rate limit, a body-size cap, and
+trigger whose config carries ``secret`` requires ``X-CC-Signature``, see
+:func:`verify_hook_signature`), a per-token rate limit, a body-size cap, and
 the run only fires when the workflow is published with an enabled webhook
 trigger. Listed in ``main.PUBLIC_ROUTES`` and the router's exempt set.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
+import re
 import time
 from collections import deque
 from typing import Any
@@ -29,6 +28,7 @@ from fastapi import HTTPException, Request
 # reads, and it reads the token in `_tenant_session(org)`. `hook_token` is
 # UNIQUE over all orgs, so the first hit is the row. A token of an org that is
 # not listed answers 404 "Unknown hook", the same as a bad token.
+from gateway import signed_webhook
 from gateway.routes.workflows import unattended
 from gateway.routes.workflows.core import (
     HOOK_RATE_LIMIT_PER_MINUTE,
@@ -51,6 +51,14 @@ from sqlalchemy import text
 
 _RATE: dict[str, deque[float]] = {}
 
+#: The Redis namespace of the signatures that the hook of a workflow used.
+_HOOK_USED = "workflow-webhook"
+
+#: ``<time>.`` at the start of a body, for each time from the year 2001 on. A longer
+#: number counts too: a sender may sign milliseconds by mistake, and that request
+#: must not pass in the older format.
+_TIMED_BODY = re.compile(rb"[0-9]{10,}\.")
+
 #: The longest delivery key that the door accepts. A longer key answers 400,
 #: because a cut key could make two deliveries equal.
 MAX_DELIVERY_KEY_CHARS = 200
@@ -71,14 +79,32 @@ def _rate_limited(token: str) -> bool:
     return False
 
 
-def verify_hook_signature(secret: str, body: bytes, presented: str | None) -> None:
-    """HMAC-SHA256 over the raw body — same scheme as the agent webhook."""
-    supplied = (presented or "").strip()
-    if supplied.startswith("sha256="):
-        supplied = supplied[len("sha256=") :]
-    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    if not supplied or not hmac.compare_digest(expected, supplied):
-        raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+def verify_hook_signature(
+    secret: str, body: bytes, presented: str | None, sent_at: str | None,
+    *, needs_time: bool = False,
+) -> str | None:
+    """Check the signature, or raise 401. Gives back a signature that works once.
+
+    Two formats (task 7556). With ``X-CC-Timestamp`` the signature covers
+    ``<time>.<body>``, as on the agent webhook, and the caller must claim it.
+    With no time it covers the body only, which each sender from before uses.
+    Such a request gives back ``None``: it has no time, so it can come again.
+    *needs_time* is the setting of the trigger that refuses this format.
+
+    ⚠️ The two must not pass for each other. A captured request with a time is
+    also a good signature of the BODY ``<time>.<body>`` in the old format. So
+    that format refuses a body that starts with a time.
+    """
+    if (sent_at or "").strip():
+        return signed_webhook.timed_signature(secret, body, presented, sent_at)
+    signed_webhook.signature_of(secret, body, presented)
+    if needs_time or _TIMED_BODY.match(body):
+        raise HTTPException(
+            status_code=401,
+            detail=f"Send the time in {signed_webhook.TIMESTAMP_HEADER}, and sign "
+            "'<time>.<body>'.",
+        )
+    return None
 
 
 def delivery_key(request: Request) -> str | None:
@@ -95,6 +121,15 @@ def delivery_key(request: Request) -> str | None:
             raise HTTPException(status_code=400, detail=f"{name} is too long")
         return value
     return None
+
+
+def _payload_of(body: bytes) -> dict[str, Any]:
+    """The body as the payload of the trigger. A body that is no JSON goes under ``raw``."""
+    try:
+        payload = json.loads(body.decode()) if body else {}
+    except (ValueError, UnicodeDecodeError):
+        return {"raw": body.decode(errors="replace")[:10000]}
+    return payload if isinstance(payload, dict) else {"body": payload}
 
 
 async def _read_hook(org: str, hook_token: str) -> tuple[Any, Any, Any, Any] | None:
@@ -192,11 +227,14 @@ async def workflow_hook(hook_token: str, request: Request) -> dict[str, Any]:
         )
     config = parse_jsonb(trigger.config, {}) or {}
     secret = str(config.get("secret") or "")
+    signature = None
     if secret:
-        verify_hook_signature(
+        signature = verify_hook_signature(
             secret,
             body,
-            request.headers.get("X-CC-Signature"),
+            request.headers.get(signed_webhook.SIGNATURE_HEADER),
+            request.headers.get(signed_webhook.TIMESTAMP_HEADER),
+            needs_time=bool(config.get("needs_time")),
         )
     if serialized is None:
         raise HTTPException(status_code=500, detail="Published version missing")
@@ -213,12 +251,11 @@ async def workflow_hook(hook_token: str, request: Request) -> dict[str, Any]:
     await _refuse_paused(row_org, str(row.id), facts)
     variables = parse_jsonb(row.variables, {})
 
-    try:
-        payload = json.loads(body.decode()) if body else {}
-        if not isinstance(payload, dict):
-            payload = {"body": payload}
-    except (ValueError, UnicodeDecodeError):
-        payload = {"raw": body.decode(errors="replace")[:10000]}
+    payload = _payload_of(body)
+    if signature is not None:
+        # Last, so a refusal above does not use the signature up. The workflow is a
+        # part of the key: one signed event may go to two hooks with one secret.
+        await signed_webhook.claim(row_org, _HOOK_USED, str(row.id), signature)
 
     try:
         run_id = await start_run(
