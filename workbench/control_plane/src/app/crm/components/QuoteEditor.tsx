@@ -804,7 +804,7 @@ function TermFields({ admin, draft, errors, store }: {
       {edits ? (
         TERM_KEYS.map((name) => (
           <Field key={name} id={`quote-terms-${name}`} label={TERM_LABELS[name]} error={errors[`terms.${name}`]}>
-            {(p) => <Textarea {...p} rows={2} value={draft.terms[name]} onChange={(e) => store.setTerm(name, e.target.value)} />}
+            {(p) => <Textarea {...p} rows={3} value={draft.terms[name]} onChange={(e) => store.setTerm(name, e.target.value)} />}
           </Field>
         ))
       ) : (

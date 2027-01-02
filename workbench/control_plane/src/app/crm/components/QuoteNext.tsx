@@ -232,15 +232,17 @@ function Compare({ draft, copy, taxed }: { draft: NextDraft; copy: boolean; taxe
         </>
       )}
       {own.length > 0 ? (
-        <dl className="space-y-2 border-t border-border pt-3 text-xs" data-quote-terms="">
+        <div className="space-y-2 border-t border-border pt-3 text-xs" data-quote-terms="">
           <p className="text-foreground">These terms of the quote go along:</p>
-          {own.map((name) => (
-            <div key={name} className="min-w-0">
-              <dt className="text-[11px] text-muted-foreground">{TERM_LABELS[name]}</dt>
-              <dd className="whitespace-pre-line break-words text-foreground">{draft.new.terms![name]}</dd>
-            </div>
-          ))}
-        </dl>
+          <dl className="space-y-2">
+            {own.map((name) => (
+              <div key={name} className="min-w-0">
+                <dt className="text-[11px] text-muted-foreground">{TERM_LABELS[name]}</dt>
+                <dd className="whitespace-pre-line break-words text-foreground">{draft.new.terms![name]}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
       ) : null}
     </div>
   );

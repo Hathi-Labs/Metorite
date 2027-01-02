@@ -340,7 +340,7 @@ export const PARTY_LABELS: Record<PartyKey, string> = {
 
 export const TERMS_TITLE = "Terms of this quote";
 export const TERM_LABELS: Record<TermKey, string> = { payment_terms: "Payment terms", delivery_terms: "Delivery terms", warranty: "Warranty" };
-export const TERMS_HELP = "An empty one prints the words of your Company details.";
+export const TERMS_HELP = "Leave one empty to print the words of your Company details.";
 export const TERMS_ADMIN = "Only an admin of the CRM can change these.";
 export const COMPANY_TERMS = "The words of your Company details";
 
