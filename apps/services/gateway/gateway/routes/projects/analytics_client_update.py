@@ -28,8 +28,9 @@ never stand in for this section, with the flag off or with no milestone.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from gateway.routes.projects import rollup
@@ -47,7 +48,7 @@ from gateway.routes.projects.analytics_milestones import (
     span_words,
 )
 from gateway.routes.projects.core import load_visible_project
-from gateway.routes.projects.due_day import day_of
+from gateway.routes.projects.due_day import day_of, zone_name
 from gateway.routes.projects.flags import plan_view_allowed
 
 #: The key of the section, and the template that is this section.
@@ -76,13 +77,15 @@ NOT_ON_LINE = "Milestones are not on in your organization, so the update has no 
 
 class Item(NamedTuple):
     """One milestone that the reader can see. ``met_on`` is the day it was met in
-    the period. ``met`` with no ``met_on`` is an earlier one, or an unknown day."""
+    the period. ``met`` with no ``met_on`` is an earlier one, or an unknown day.
+    ``after`` says that it was met after the last day of the period."""
 
     title: str
     due: date | None
     met: bool = False
     in_period: bool = False
     met_on: date | None = None
+    after: bool = False
 
 
 def config_texts(raw: dict[str, Any]) -> dict[str, str]:
@@ -113,13 +116,16 @@ def _sorted(items: list[Item], today: date) -> tuple[list[Item], list[Item], lis
     return done, [i for i in dated if i.due < today], [i for i in dated if i.due >= today]
 
 
-def answer_of(items: list[Item], today: date) -> str:
+def answer_of(items: list[Item], today: date, *, whole: bool = True) -> str:
     """The first line of the update. In order: what is done, what is past its
     date, what comes next. It hides no date that passed. ``""`` when there is
-    nothing to say."""
+    nothing to say.
+
+    ⚠️ *whole* is False when the project has a milestone that is not in *items*. Then
+    it never says "All", because an open one can stand outside the list."""
     done, late, coming = _sorted(items, today)
     out: list[str] = []
-    if items and all(i.met for i in items):
+    if whole and items and all(i.met for i in items):
         if len(items) == 1:
             return f"{_named(items[0].title)} is done."
         return f"All {len(items)} milestones are done."
@@ -176,6 +182,16 @@ def for_you_of(
     if hidden:
         out.append(f"{_s(hidden, 'milestone')} that you cannot see"
                    f" {'is' if hidden == 1 else 'are'} not in the update.")
+    if (hidden or over) and items and all(i.met for i in items):
+        out.append("Each milestone that you can see is done. The update does not say that"
+                   " all are done, because it does not hold each one.")
+    later = [i for i in items if i.after]
+    if len(later) == 1:
+        out.append(f"{_named(later[0].title)} was done after this period, so it is not in the"
+                   " update. Choose a period that ends later to show it.")
+    elif later:
+        out.append(f"{len(later)} milestones were done after this period, so they are not in the"
+                   " update. Choose a period that ends later to show them.")
     if over:
         out.append(f"The project has {_s(over, 'more milestone')} than the update can read.")
     return out
@@ -205,12 +221,18 @@ async def client_update_body(
     days = {i: day_of(zone, r.due_at) if r.due_at else None for i, r in plan.items()}
     states = await rollup.milestone_states(db, vis, list(plan)) if plan else {}
     codes = {i: (states[i] or {}).get("code") for i in plan}
-    met = await met_between(
-        db, vis, plan, states,
-        datetime.combine(period[0], datetime.min.time(), tzinfo=UTC),
-        datetime.combine(period[1], datetime.max.time(), tzinfo=UTC))
+    # The days of the project, and not of UTC: the client reads the period and the
+    # day of each milestone beside each other.
+    tz = ZoneInfo(zone_name(zone))
+    first = datetime.combine(period[0], time.min, tzinfo=tz)
+    last = datetime.combine(period[1], time.max, tzinfo=tz)
+    met = await met_between(db, vis, plan, states, first, last)
+    after = {} if period[1] >= today else await met_between(
+        db, vis, plan, states, last + timedelta(microseconds=1),
+        datetime.combine(today, time.max, tzinfo=tz))
     items = [Item(r.title, days[i], codes[i] == "met" or i in met, i in met,
-                  day_of(zone, met[i]) if met.get(i) else None) for i, r in plan.items()]
+                  day_of(zone, met[i]) if met.get(i) else None, i in after)
+             for i, r in plan.items()]
     moves, _ = await read_moves(db, list(plan), weeks, skip_current_week, zone)
     moved = []
     for i, r in plan.items():
@@ -218,12 +240,13 @@ async def client_update_body(
         if codes[i] != "met" and days[i] and recent and recent[0].old != recent[-1].new:
             moved.append((r.title, recent[0].old, recent[-1].new))
     done, then = lists_of(items, today)
+    hidden, over = len(found) - len(plan), found[0].total - len(found)
     return {
         **said,
-        "answer": answer_of(items, today),
+        "answer": answer_of(items, today, whole=not hidden and over <= 0),
         "done": done, "next": then,
         "for_you": for_you_of(
-            items, today, hidden=len(found) - len(plan), over=found[0].total - len(found),
+            items, today, hidden=hidden, over=over,
             risk=[r.title for i, r in plan.items() if codes[i] == "at_risk"], moved=moved),
     }
 

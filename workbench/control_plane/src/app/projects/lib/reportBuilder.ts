@@ -1425,3 +1425,13 @@ export function withQuestion(state: BuilderState, template: ReportTemplate): Bui
     clientAsk: state.clientAsk,
   };
 }
+
+/** EM-13e. True when a text to the client is not the one that is saved. */
+export function clientWordsChanged(
+  now: Pick<BuilderState, "clientNote" | "clientAsk">,
+  saved: Pick<BuilderState, "clientNote" | "clientAsk">,
+): boolean {
+  const words = (s: string | undefined) => (s ?? "").trim();
+  return words(now.clientNote) !== words(saved.clientNote)
+    || words(now.clientAsk) !== words(saved.clientAsk);
+}

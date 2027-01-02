@@ -28,12 +28,14 @@ import {
   CLIENT_UPDATE,
   builderStateFrom,
   builderStateFromTemplate,
+  clientWordsChanged,
   configFor,
   newBuilderState,
   periodKey,
   sectionGroups,
   withQuestion,
 } from "../lib/reportBuilder";
+import { downloadReportFile, fileDeps } from "../lib/reportFiles";
 import { RenderedBody } from "./ReportsView";
 
 const BODY = JSON.parse(
@@ -112,6 +114,23 @@ describe("the page", () => {
     }
   });
 
+  it("makes the file from the page on the screen, with no new render", async () => {
+    const save = vi.fn();
+    await downloadReportFile("r", "md", { ...fileDeps(SENT), save });
+    expect(await (save.mock.calls[0][0] as Blob).text()).toBe(reportDocument(SENT).markdown);
+    const view = readFileSync(resolve(process.cwd(), "src/app/projects/components/ReportsView.tsx"), "utf-8");
+    expect(view).toContain("shown={body.sections.client_update ? body : undefined}");
+  });
+
+  it("gives no copy while the page waits for the last words", () => {
+    const button = (updating: boolean) =>
+      renderToStaticMarkup(createElement(RenderedBody, { body: BODY, updating })).match(
+        /<button[^>]*>(?:(?!<\/button>).)*Copy text/,
+      )![0];
+    expect(button(true)).toMatch(/ disabled=""/);
+    expect(button(false)).not.toMatch(/ disabled=""/);
+  });
+
   it("says why an update is empty, and still has the page", () => {
     const none = { rows: [], lines: [] };
     const empty: RenderedReportBody = {
@@ -126,7 +145,10 @@ describe("the page", () => {
     const said = words(draw(empty));
     expect(said).toContain("There is nothing to show yet.");
     expect(said).toContain("This project has no milestone yet.");
-    expect(reportText(empty as unknown as RenderedReport)).not.toContain("no milestone");
+    for (const said of leaving(empty as unknown as RenderedReport)) {
+      expect(said).not.toContain("no milestone");
+      expect(said).not.toMatch(/ · (\n|<)/);
+    }
   });
 });
 
@@ -154,6 +176,13 @@ describe("the builder", () => {
     expect([back.clientNote, back.clientAsk]).toEqual(["Hello", "Sign"]);
     const opened = builderStateFrom(BODY.report as unknown as ReportRow);
     expect(configFor(opened)).toEqual(BODY.report.config);
+  });
+
+  it("knows when words of a person are not saved", () => {
+    const saved = { clientNote: "Hello", clientAsk: "" };
+    expect(clientWordsChanged({ clientNote: "Hello ", clientAsk: "" }, saved)).toBe(false);
+    expect(clientWordsChanged({ clientNote: "Hello you", clientAsk: "" }, saved)).toBe(true);
+    expect(clientWordsChanged({ clientNote: "Hello", clientAsk: "Sign" }, saved)).toBe(true);
   });
 
   it("offers no tile, because the update stands alone", () => {

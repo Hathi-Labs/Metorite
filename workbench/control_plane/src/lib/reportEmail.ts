@@ -1352,7 +1352,7 @@ function textOf(layout: ReportLayout): string {
 function htmlOf(layout: ReportLayout): string {
   const blocks: string[] = [
     `<h2>${escapeHtml(layout.title)}</h2>`,
-    `<p>${escapeHtml(layout.period)} · ${escapeHtml(layout.scope)}</p>`,
+    `<p>${[layout.period, layout.scope].filter(Boolean).map(escapeHtml).join(" · ")}</p>`,
   ];
   for (const part of layout.parts) {
     const lead = escapeHtml(part.head.lead);
@@ -1385,7 +1385,7 @@ function markdownOf(layout: ReportLayout): string {
   const out: string[] = [
     `# ${escapeMarkdown(layout.title)}`,
     "",
-    `${escapeMarkdown(layout.period)} · ${escapeMarkdown(layout.scope)}`,
+    [layout.period, layout.scope].filter(Boolean).map(escapeMarkdown).join(" · "),
   ];
   for (const part of layout.parts) {
     const lead = escapeMarkdown(part.head.lead);

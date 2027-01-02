@@ -164,6 +164,7 @@ import {
   errorChip,
   MAX_CLIENT_TEXT,
   hiddenTeamHint,
+  clientWordsChanged,
   isClientUpdate,
   homeEmptyLine,
   newBuilderState,
@@ -507,8 +508,11 @@ export function RenderedBody({
   lead,
   showTitle = true,
   layout = "column",
+  updating = false,
 }: {
   body: RenderedReportBody | PreviewReportBody;
+  /** EM-13e. The body is older than the choices on screen. */
+  updating?: boolean;
   /**
    * The line under the title (§6.5 item 13): "About [subject] ·
    * [scope] · [period]", from `reportHeaderLine`. The caller knows the
@@ -623,6 +627,7 @@ export function RenderedBody({
           <ClientUpdatePanel
             data={clientUpdatePanelData(sections.client_update)}
             body={{ ...body, sections: { client_update: clientUpdatePanelData(sections.client_update) } }}
+            updating={updating}
           />
         </LayoutBoundary>
       </div>
@@ -1640,6 +1645,7 @@ export function ReportBuilder({
   onDraft?: (draft: BuilderState) => void;
 }) {
   const inOverview = mode === "reportsOverview";
+  const [confirmLeave, setConfirmLeave] = useState(false);
   // EM-13b. Overview asks for its preview after the flag is known. So a cold load
   // sends one request, and the picture does not push the page down later.
   const flagRead = useCachedResource(inOverview ? FLAG_KEY : null, askPlanFlag);
@@ -1880,6 +1886,8 @@ export function ReportBuilder({
   const chipPreviewError = currentError !== null && errorChip(currentError) !== "other";
   // R5g round 1. Only other choices dim the body. A refresh keeps the key.
   const updating = !prompt && bodyDimmed(live, previewKey);
+  /** EM-13e. Words that a person typed are not gone with one click. */
+  const leave = () => (clientWordsChanged(draft, initial) ? setConfirmLeave(true) : onCancel());
   const sectionNote = subjectSectionNote(state);
   // A new project-only report asks for a project. An edit keeps its scope.
   const onlyProjects = projectOnly(template) && !isEdit;
@@ -1963,7 +1971,7 @@ export function ReportBuilder({
           Delete report
         </Button>
       )}
-      <Button variant="ghost" size="sm" onClick={onCancel}>
+      <Button variant="ghost" size="sm" onClick={leave}>
         Cancel
       </Button>
       <Button
@@ -2260,6 +2268,7 @@ export function ReportBuilder({
             name: inOverview ? OVERVIEW_NAME : state.name.trim() || NEW_REPORT_NAME,
           },
         }}
+        updating={updating}
         headerLine={headerLine}
         hiddenHint={hiddenHint}
         // §6.6 D. The header row above names the report, so the
@@ -2356,7 +2365,7 @@ export function ReportBuilder({
   return (
     <div className="space-y-3">
       <BuilderHeader
-        onBack={onCancel}
+        onBack={leave}
         title={
           <TitleField
             value={state.name}
@@ -2403,6 +2412,16 @@ export function ReportBuilder({
         </section>
       </div>
 
+      <ConfirmDialog
+        open={confirmLeave}
+        title="Discard what you wrote?"
+        body="Your words to the client are not saved. This cannot be undone."
+        confirmLabel="Discard"
+        cancelLabel="Keep writing"
+        defaultFocus="cancel"
+        onConfirm={onCancel}
+        onCancel={() => setConfirmLeave(false)}
+      />
       {editing && (
         <ConfirmDialog
           open={confirmDelete}
@@ -3386,7 +3405,10 @@ export default function ReportsView({
                   again on the click, so the file carries the numbers of that
                   moment. WS-27bn R2: Home returns to the Reports home. */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <ReportFileButtons reportId={selected} />
+                <ReportFileButtons
+                  reportId={selected}
+                  shown={body.sections.client_update ? body : undefined}
+                />
                 {selectedRow && (
                   <ReportActions
                     row={selectedRow}

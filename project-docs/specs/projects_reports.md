@@ -1137,18 +1137,30 @@ of the report, with at most 2000 characters each. The builder asks for them unde
 has no parameter for a text.
 
 **For you only.** The key `for_you` tells the author what the update leaves out: a
-date that moved, a milestone at risk, a milestone with no date, and the count of the
-ones that the author cannot see. The app shows these lines outside the page. The
+date that moved, a milestone at risk, a milestone with no date, one that was done after
+the period, and the count of the ones that the author cannot see. The app shows these lines outside the page. The
 chat prints them last, under "For you only, never for the client". The type
 `ClientUpdateWords` in `reportEmail.ts` does not name the key, so no copy and no file
 can print it. A report that the chat keeps leaves the lines out too.
 
 **The rules of the answer.** In this order: what was done in the period, what is past
 its date, and what comes next. A date that passed is never left out. When each
-milestone is done, the answer says only that.
+milestone is done, the answer says only that. It says "All" only when the update holds
+each milestone of the project. With a hidden one it names the done ones, and `for_you`
+says why.
 
 **What you see is what goes out.** The page, "Copy text", the Markdown file and the PDF
-are drawings of one `reportLayout`. So the author sees each word that leaves.
+are drawings of one `reportLayout`. In the Reports app each of them comes from the body
+on the screen, and no new render runs. "Copy text" waits while the preview updates. The
+file buttons of a card in the chat render the report again, as for each other report. So
+read that file before you send it.
+
+**The days are the days of the project.** The period starts and ends at midnight in the
+zone of the project. So the day of a done milestone is always in the period that the
+client reads.
+
+**The words of a person.** Cancel asks before it drops a text that is not saved. The
+chat saves the update over 2 weeks with the current week, and only for one project.
 
 **It stands alone.** The server refuses a report that holds `client_update` and another
 section, because each other section can name a person or a task. The builder offers no
@@ -1166,7 +1178,7 @@ reads 200 milestones, and a line of `for_you` counts the ones past that.
 
 **Fences.** `test_projects_report_client_update.py` (each rule, each other section, the
 texts, the chat), `test_projects_report_client_update_r8.py` (two readers, two
-organizations, the words that must not go out, the schedule, the flag off, and five
+organizations, the words that must not go out, the schedule, the flag off, and seven
 mutations), `clientUpdate.test.ts` (the page, the copy, the files and the builder) and
 `e2e/projects-report-client-update.spec.ts` (the texts reach the preview, and the
 clipboard holds only the page of the client).

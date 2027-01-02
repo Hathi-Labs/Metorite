@@ -5480,6 +5480,12 @@ async def report_save(
     scope = "the portfolio"
     if report_id.strip():
         return await _report_change(report_id, project_id, payload, config)
+    if "client_update" in asked:
+        # EM-13e. What was done this week is news for the client, so the period
+        # ends today, as in the ready report.
+        if not project_id.strip():
+            return "A client update is for one project. Pass project_id."
+        config = {"weeks": 2, **config, "skip_current_week": False}
     if config:
         payload["config"] = config
     if project_id.strip():

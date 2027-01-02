@@ -71,6 +71,18 @@ def test_each_rule_of_the_answer(items: list[cu.Item], said: str) -> None:
     assert cu.answer_of(items, TODAY) == said
 
 
+def test_it_says_all_only_when_it_holds_each_milestone() -> None:
+    """An open milestone can stand outside the list, so "All" would be false."""
+    both = [_done("A", 3), _done("B", 9)]
+    assert cu.answer_of(both, TODAY) == "All 2 milestones are done."
+    assert cu.answer_of(both, TODAY, whole=False) == "“B” and “A” are done."
+    assert cu.answer_of([_done("A", now=False)] * 2, TODAY, whole=False) == ""
+    for more in ({"hidden": 1}, {"over": 1}):
+        assert "Each milestone that you can see is done." in " ".join(
+            cu.for_you_of(both, TODAY, **more))
+    assert "Each milestone" not in " ".join(cu.for_you_of([*both, NEXT], TODAY, hidden=1))
+
+
 def test_the_two_lists(monkeypatch) -> None:
     done, then = cu.lists_of(
         [NEXT, _done("A", 3), _done("B", None), _done("Old", now=False), LATE,
@@ -100,6 +112,12 @@ def test_the_author_reads_what_the_update_leaves_out() -> None:
     assert cu.for_you_of([_open("A", None), _open("B", None)], TODAY) == [
         "2 milestones have no date, so they are not in the update."]
     assert cu.for_you_of([NEXT], TODAY) == []
+    later = cu.Item("Lease", None, True, False, None, True)
+    assert cu.for_you_of([later, NEXT], TODAY) == [
+        "“Lease” was done after this period, so it is not in the update."
+        " Choose a period that ends later to show it."]
+    assert cu.for_you_of([later, later], TODAY)[0].startswith(
+        "2 milestones were done after this period, so they are not in")
 
 
 # ── It stands alone ─────────────────────────────────────────────────────────
@@ -200,6 +218,35 @@ def test_an_empty_update_says_why() -> None:
     assert _report_section("client_update", section) == [
         "client_update:", f"  {FOR_YOU}:", f"  - {data(cu.NO_MILESTONE_LINE)}"]
     assert [t["title"] for t in plan_tables(section, 5, "client_update")] == [FOR_YOU]
+
+
+def test_the_chat_saves_it_for_one_project_and_up_to_today(monkeypatch) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def yes(**_: Any) -> bool:
+        return True
+
+    async def post(_path: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent.append(body)
+        return {"name": body["name"], "id": "r"}
+
+    async def get(_path: str) -> dict[str, Any]:
+        return {"name": "Clinic"}
+
+    monkeypatch.setattr(writes, "plan_view_on", lambda: True)
+    monkeypatch.setattr(writes, "_confirm", yes)
+    monkeypatch.setattr(writes, "post", post)
+    monkeypatch.setattr(writes, "get", get)
+    said = asyncio.run(writes.report_save("Client", sections="client_update"))
+    assert said == "A client update is for one project. Pass project_id."
+    assert sent == []
+    asyncio.run(writes.report_save("Client", project_id=ORG, sections="client_update"))
+    asyncio.run(writes.report_save("Client", project_id=ORG, sections="client_update", weeks=4))
+    asyncio.run(writes.report_save("Other", project_id=ORG, sections="finished"))
+    assert [r["config"] for r in sent] == [
+        {"sections": ["client_update"], "weeks": 2, "skip_current_week": False},
+        {"sections": ["client_update"], "weeks": 4, "skip_current_week": False},
+        {"sections": ["finished"]}]
 
 
 def test_the_chat_refuses_it_with_the_flag_off(monkeypatch) -> None:

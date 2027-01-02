@@ -80,6 +80,15 @@ test("the question asks for a project and two texts, and the preview gets them",
   });
   await expect(paper.getByText("The walls start on Monday.")).toBeVisible();
   await expect(paper.getByText("Confirm the colours.")).toBeVisible();
+
+  // One click never loses what a person wrote.
+  await page.getByRole("button", { name: "Cancel" }).click();
+  const dialog = page.getByRole("dialog", { name: "Discard what you wrote?" });
+  await dialog.getByText("Keep writing").click();
+  await expect(page.getByLabel("Your note")).toHaveValue("The walls start on Monday.");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByRole("button", { name: "Discard" }).click();
+  await expect(page.getByLabel("Your note")).toBeHidden();
 });
 
 test("Copy text holds the page of the client, and no line of the author", async ({ page, context }) => {

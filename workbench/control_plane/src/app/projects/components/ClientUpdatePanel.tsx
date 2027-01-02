@@ -4,8 +4,9 @@
  * The client update (WS-39 EM-13e, `projects_reports.md` §6.13).
  *
  * ⚠️ **What you see is what goes out.** The page draws `reportLayout`, the one
- * layout that the copy, the Markdown file and the PDF print. So nothing leaves
- * the company that its author did not see here.
+ * layout that the copy, the Markdown file and the PDF print. The Reports app makes
+ * each of them from the body on the screen (`ReportFileButtons` `shown`). So nothing
+ * leaves the company that its author did not see here.
  *
  * The lines "For you only" stand outside the page. The layout cannot hold them,
  * because its type does not name them (`ClientUpdateWords`).
@@ -23,9 +24,12 @@ const COPY = { idle: "Copy text", done: "Copied", failed: "Copy failed" } as con
 export function ClientUpdatePanel({
   data,
   body,
+  updating = false,
 }: {
   data: ClientUpdateReport;
   body: RenderedReport;
+  /** The page waits for the last words of the author, so a copy has to wait too. */
+  updating?: boolean;
 }) {
   const [copied, setCopied] = useState<{ text: string; ok: boolean } | null>(null);
   const layout = reportLayout(body, Infinity);
@@ -59,6 +63,7 @@ export function ClientUpdatePanel({
             variant="secondary"
             size="sm"
             icon={state === "done" ? "Check" : "Copy"}
+            disabled={updating}
             onClick={copy}
           >
             {COPY[state]}

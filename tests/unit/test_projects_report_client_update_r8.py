@@ -24,6 +24,9 @@ Run::
   ``test_the_classic_parts_never_stand_in``.
 * M4. ``R.set_schedule``: no check of the section -> ``test_it_never_goes_on_a_schedule``.
 * M5. ``R.update_report``: no check of ``stored.enabled`` -> the same test.
+* M6. ``C.client_update_body``: ``answer_of`` gets ``whole=True`` ->
+  ``test_it_never_says_all_when_one_is_hidden``.
+* M7. ``C.client_update_body``: ``tz`` is UTC -> ``test_the_days_are_the_days_of_the_project``.
 """
 
 from __future__ import annotations
@@ -132,6 +135,43 @@ class TestTheClientUpdate:
             week = await _section(call, w.alice, at.id, weeks=1, skip_current_week=True)
             assert week["done"]["rows"] == []
             assert [r["title"] for r in week["next"]["rows"]] == ["Opening"]
+            assert any(line.startswith("“Lease” was done after this period")
+                       for line in week["for_you"])
+
+    async def test_it_never_says_all_when_one_is_hidden(self, w):  # noqa: F811
+        """BOB sees each milestone done, and an open one is hidden from him."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            for name in ("Lease", "Design"):
+                made, ids = await _make(call, w, at, name, _iso(3), {f"{name} step": None})
+                await _done(call, w, at.space, ids[f"{name} step"], made)
+            assert (await _section(call, w.bob, at.id))["answer"] == "All 2 milestones are done."
+            dark = await _node(call, w.alice, "Dark part", at.id)
+            await _make(call, w, at, "Secret", _iso(9), {"Call": None}, project=dark)
+            _only_alice(w, dark)
+            got = await _section(call, w.bob, at.id)
+            assert "All" not in got["answer"] and got["answer"].endswith("are done.")
+            assert any(line.startswith("Each milestone that you can see") for line in got["for_you"])
+
+    async def test_the_days_are_the_days_of_the_project(self, w, monkeypatch):  # noqa: F811
+        """A milestone that closed on a Monday at 01:00 in India closed on a Sunday in
+        UTC. The client reads its day and the period beside each other."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            lease, ids = await _make(call, w, at, "Lease", _iso(3), {"Sign": None})
+            await _done(call, w, at.space, ids["Sign"], lease)
+            week = await _section(call, w.alice, at.id, weeks=1, skip_current_week=True)
+            assert week["done"]["rows"] == []
+            _exec(w, "UPDATE pm_projects SET timezone = 'Asia/Kolkata' WHERE id = CAST(:p AS uuid)"
+                     " OR id = CAST(:s AS uuid)", p=at.id, s=at.space)
+            # 01:00 on the Monday of this week, in India.
+            _exec(w, "UPDATE pm_tasks SET completed_at = (date_trunc('week', now() AT TIME ZONE 'UTC')"
+                     " + interval '1 hour') AT TIME ZONE 'Asia/Kolkata'"
+                     " WHERE completed_at IS NOT NULL AND project_id = CAST(:p AS uuid)", p=at.id)
+            week = await _section(call, w.alice, at.id, weeks=1, skip_current_week=True)
+            assert week["done"]["rows"] == [], week
+            now = await _section(call, w.alice, at.id, weeks=1)
+            assert [r["title"] for r in now["done"]["rows"]] == ["Lease"]
 
     async def test_it_never_goes_on_a_schedule(self, w):  # noqa: F811
         async with _session(w) as call:
