@@ -660,6 +660,63 @@ SELECT CAST(connection_id AS TEXT) AS connection_id,
    AND kind = 'access'
 """
 
+#: EA-20a (spec §10.10): when a sign-in counts as unused, in seconds.
+#: A sign-in that was never used.
+UNUSED_NEVER_S = 7 * 24 * 3600
+#: A sign-in with a use. The refresh token lives as long
+#: (``agent_refresh_token_ttl_s``), so such a tool cannot renew any more.
+UNUSED_IDLE_S = 30 * 24 * 3600
+#: The notice comes this long before the end.
+UNUSED_NOTICE_S = 3 * 24 * 3600
+
+
+def unused_signins_sql(live_run_sql: str) -> str:
+    """One row for each live sign-in of a tool in the bound organization (EA-20a).
+
+    THE one rule for "unused" (spec §10.10). The dry run
+    (``scripts/agent_signin_report.py``) reads it, and the sweep of EA-20c must
+    read it too, so the two cannot differ. It writes nothing.
+
+    *live_run_sql* is true for a run ``r`` that is open and whose lease holds.
+    ``gateway.routes.projects.filters`` owns that text, and this package cannot
+    import the gateway. Pass fixed SQL only, never a value.
+
+    The bind values are ``org``, ``never_s``, ``idle_s`` and ``notice_s``. Each row
+    holds ``state`` (``keep``, ``notice`` or ``over``), ``never_used`` and
+    ``live_run``. Use is the newest of ``created_at``, ``last_used_at`` and the
+    newest act of an agent on a run. An act of a person is no use. A box token is
+    not here, because it has a fixed expiry (§10.9).
+    """
+    return f"""
+SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
+            WHEN u.used_at <= now() - u.life + CAST(:notice_s AS INTEGER) * interval '1 second'
+            THEN 'notice'
+            ELSE 'keep' END AS state,
+       u.never_used, u.live_run
+  FROM (
+    SELECT GREATEST(c.created_at, c.last_used_at, runs.acted_at) AS used_at,
+           (c.last_used_at IS NULL AND runs.acted_at IS NULL) AS never_used,
+           CASE WHEN c.last_used_at IS NULL AND runs.acted_at IS NULL
+                THEN CAST(:never_s AS INTEGER) ELSE CAST(:idle_s AS INTEGER)
+                END * interval '1 second' AS life,
+           COALESCE(runs.live_run, false) AS live_run
+      FROM agent_connection c
+      LEFT JOIN (
+        SELECT r.connection_id, max(r.last_agent_activity_at) AS acted_at,
+               bool_or({live_run_sql}) AS live_run
+          FROM pm_agent_runs r
+         WHERE r.organization_id = CAST(:org AS UUID)
+           AND r.connection_id IS NOT NULL
+         GROUP BY r.connection_id
+      ) runs ON runs.connection_id = c.id
+     WHERE c.organization_id = CAST(:org AS UUID)
+       AND c.credential = 'oauth'
+       AND c.revoked_at IS NULL
+       AND c.expires_at > now()
+  ) u
+"""
+
+
 #: FORGE-4b. One row when a person revoked this box connection. Runs bound to
 #: the tenant of the token row. ⚠️ ``revoked_at`` is the one of the
 #: connection, never the one of the token (rule 15).
