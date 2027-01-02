@@ -57,7 +57,8 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
         <p className="text-sm text-foreground">{label}</p>
         {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>
+      {/* It may shrink, so on a phone its own controls wrap and none goes past the card. */}
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
     </div>
   );
 }
@@ -136,21 +137,24 @@ export default function NotificationsPane({ settings }: { settings: Notification
         error={errorOf("whatsapp")}
       >
         {whatsapp.linked ? (
-          <Row
-            label="Send me WhatsApp messages"
-            hint={
-              whatsapp.nudges
-                ? "On. Turn this off, or send STOP, to end them at any time."
-                : `Turn this on to agree that ${productName()} sends you WhatsApp messages about things that need you. You can end them at any time.`
-            }
-          >
-            <Switch
+          // A box of its own, so the row is the last one in it and takes no second gap.
+          <div>
+            <Row
               label="Send me WhatsApp messages"
-              checked={whatsapp.nudges}
-              disabled={busy !== null}
-              onChange={(next) => void run("whatsapp", () => saveNudges(next))}
-            />
-          </Row>
+              hint={
+                whatsapp.nudges
+                  ? "On. Turn this off, or send STOP, to end them at any time."
+                  : `Turn this on to agree that ${productName()} sends you WhatsApp messages about things that need you. You can end them at any time.`
+              }
+            >
+              <Switch
+                label="Send me WhatsApp messages"
+                checked={whatsapp.nudges}
+                disabled={busy !== null}
+                onChange={(next) => void run("whatsapp", () => saveNudges(next))}
+              />
+            </Row>
+          </div>
         ) : links.view ? (
           <p className="text-xs text-muted-foreground">{noSwitch(links.view)}</p>
         ) : links.error ? (

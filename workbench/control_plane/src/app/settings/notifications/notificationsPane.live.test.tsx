@@ -37,6 +37,8 @@ afterEach(async () => {
 interface World {
   email: Channel;
   sent: unknown[];
+  /** Each save is refused. */
+  refuse?: boolean;
   /** The answer of the link route. */
   links: () => Promise<Response>;
 }
@@ -54,6 +56,7 @@ async function openPage(world: World) {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (!url.endsWith("/reach/settings")) return world.links();
     if (init?.method === "PUT") {
+      if (world.refuse) return Response.json({}, { status: 500 });
       const body = JSON.parse(String(init.body)) as { channels: { email: Channel } };
       world.sent.push(body);
       world.email = body.channels.email;
@@ -95,4 +98,12 @@ it("says that WhatsApp is not on only after an answer", async () => {
   await act(async () => land(Response.json({}, { status: 503 })));
   await vi.waitFor(() => expect(box.textContent).toContain("Your linked phones did not load."));
   expect(box.textContent).not.toContain("is not on for your company");
+});
+
+it("shows a refused save in the card of its own section, and nowhere else", async () => {
+  const box = await openPage({ email: "both", sent: [], links: closed, refuse: true });
+  await act(async () => switches.get("Hide details on WhatsApp")!.onChange(true));
+  const cards = () => [...box.querySelectorAll("section")].filter((s) => s.querySelector('[role="alert"]'));
+  await vi.waitFor(() => expect(cards()).toHaveLength(1));
+  expect(cards()[0].textContent).toContain("Privacy");
 });

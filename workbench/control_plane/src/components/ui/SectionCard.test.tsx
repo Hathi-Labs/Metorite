@@ -34,6 +34,7 @@ describe("SectionCard, the one section of a settings page (task 7095)", () => {
     }
     // No card inside the card (task 7320): rows and dividers only.
     expect(read("app/settings/notifications/NotificationsPane.tsx")).not.toMatch(/rounded-(lg|xl) border|bg-card/);
+    expect(read("app/people/components/WhatsAppLinkSection.tsx")).toContain('className={manage ? "border-t border-border pt-3" :');
   });
 
   it("puts the task list and the task table on the shared card", () => {
