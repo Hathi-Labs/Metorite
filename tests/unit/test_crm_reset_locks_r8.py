@@ -161,6 +161,9 @@ async def _feed(p: Any, stop: Any) -> Act:
 async def _erase(p: Any, stop: Any) -> Act:
     """Two merges into one record. The erase of the second one then reads the first one."""
     kept, one, two = (_make(p, p.org_a, "crm_companies", name=n) for n in ("Kite", "Kito", "Kita"))
+    # The start over reads the bin in the order of the record ids. It must hold the entry of
+    # the first merge when it waits on the second one.
+    one, two = sorted((one, two))
     for other in (one, two):
         await _merge(p, p.org_a, "organizations", kept, other)
     entry = _sql(p, "SELECT id FROM crm_deleted_records WHERE record_id = CAST(:r AS uuid) "
