@@ -26,6 +26,7 @@ export type ChangeKind =
   | "order" | "other-parts"
   | "export-add" | "export-remove" | "copy-add" | "copy-remove"
   | "send-add" | "send-remove"
+  | "object-writer" | "object-final" | "object-not-final" | "object-notes" | "object-other"
   | "part";
 
 export interface Change {
@@ -245,7 +246,36 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
   return out;
 }
 
-function diffObjects(out: Change[], before: unknown, after: unknown): void {
+/**
+ * Task 6867. Who can write the records of a record type that both versions hold: `writer` and `append_only` (OPM-1a).
+ * The lines stand with the ones of `diffOpened`, before the rest, and no cut hides one (`OPENS`). The twin on a restore is
+ * `_rev_write_lines` of `studio_tools.py`.
+ */
+function diffWrites(before: unknown, after: unknown): Change[] {
+  const objects = list(after);
+  const was = byKey(list(before), "name");
+  return [...byKey(objects, "name")].flatMap(([key, a]) => {
+    const b = was.get(key);
+    if (!b) return [];
+    const name = told(objects, a, "name");
+    const out: Change[] = [];
+    if (!same(b.writer, a.writer)) out.push({ kind: "object-writer", name, from: cutName(b.writer, 99), to: cutName(a.writer, 99) });
+    if ((b.append_only === true) !== (a.append_only === true)) out.push({ kind: a.append_only === true ? "object-final" : "object-not-final", name });
+    return out;
+  });
+}
+
+/** The keys of a record type with lines of their own. Each other key gives "object-other", a new one too. */
+const OBJECT_KEYS: ReadonlySet<string> = new Set(["name", "label", "fields", "rules", "access", "writer", "append_only", "notes_of"]);
+
+/** True when a key with no line of its own changed. An empty list and a key that is not there are the same. */
+function otherKeys(b: Record<string, unknown>, a: Record<string, unknown>, searchSaid: boolean): boolean {
+  const value = (v: unknown) => (Array.isArray(v) && v.length === 0 ? null : v);
+  return [...new Set([...Object.keys(b), ...Object.keys(a)])]
+    .some((k) => !OBJECT_KEYS.has(k) && !(k === "search" && searchSaid) && !same(value(b[k]), value(a[k])));
+}
+
+function diffObjects(out: Change[], before: unknown, after: unknown, searchSaid: (object: string) => boolean): void {
   compareKeyed(list(before), list(after), "name", {
     add: (o) => out.push({ kind: "object-add", name: shown(o, "name") }),
     remove: (o) => out.push({ kind: "object-remove", name: shown(o, "name") }),
@@ -256,6 +286,11 @@ function diffObjects(out: Change[], before: unknown, after: unknown): void {
       if (reordered(b.fields, a.fields, "key")) out.push({ kind: "order", name: `the fields of ${q(name)}` });
       if (!same(b.rules, a.rules)) out.push({ kind: "object-rules", name });
       if (!same(b.access, a.access)) out.push({ kind: "object-access", name });
+      if (!same(b.notes_of, a.notes_of)) {
+        const parent = (v: unknown, items: Record<string, unknown>[]) => (v ? shown(byKey(items, "name").get(str(v)) ?? { name: v }, "name") : "");
+        out.push({ kind: "object-notes", name, from: parent(b.notes_of, list(before)), to: parent(a.notes_of, list(after)) });
+      }
+      if (otherKeys(b, a, searchSaid(str(a.name)))) out.push({ kind: "object-other", name });
     },
   });
 }
@@ -338,6 +373,7 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
   out.push(...diffOpened(b?.objects, a.objects, levels));
   out.push(...diffExports(b, a));
   out.push(...diffSent(b, a));
+  if (b) out.push(...diffWrites(b.objects, a.objects));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -346,7 +382,11 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
   }
   if (str(b.name) !== str(a.name)) out.push({ kind: "app-name", name: cleanName(b.name), from: cleanName(b.name), to: cleanName(a.name) });
   if (str(b.purpose) !== str(a.purpose)) out.push({ kind: "app-purpose", name: "purpose" });
-  diffObjects(out, b.objects, a.objects);
+  const sentWas = sentOf(b);
+  const sentNow = sentOf(a);
+  /** `diffSent` says the change of `search` already. An order of the fields is no change there. */
+  const searchSaid = (o: string) => !same([...(sentWas.get(o) ?? [])].sort(), [...(sentNow.get(o) ?? [])].sort());
+  diffObjects(out, b.objects, a.objects, searchSaid);
   if (reordered(b.objects, a.objects, "name")) out.push({ kind: "order", name: "the record types" });
   diffViews(out, b.views, a.views);
   if (reordered(b.views, a.views, "id")) out.push({ kind: "order", name: "the views" });
@@ -389,6 +429,13 @@ export function changeLine(c: Change, first = false): string {
     case "object-label": return `renames the record type ${q(c.from ?? "")} to ${q(c.to ?? "")}`;
     case "object-rules": return `changes the rules of ${n}`;
     case "object-access": return `changes who can see ${n}`;
+    case "object-writer": return `changes who can write to ${n}: ${!c.from ? `only the module ${q(c.to ?? "")} from now on`
+      : c.to ? `the module ${q(c.to)}, and no longer ${q(c.from)}` : `no longer only the module ${q(c.from)}`}`;
+    case "object-final": return `makes each saved record of ${n} final: nobody can change or delete it`;
+    case "object-not-final": return `lets people change and delete the saved records of ${n}`;
+    case "object-notes": return !c.from ? `makes ${n} hold the comments of ${q(c.to ?? "")}`
+      : c.to ? `makes ${n} hold the comments of ${q(c.to)}, and no longer of ${q(c.from)}` : `stops ${n} from holding the comments of ${q(c.from)}`;
+    case "object-other": return `changes other settings of ${n}`;
     case "field-add": return `adds the field ${n} to ${q(c.in ?? "")}`;
     case "field-remove": return `removes the field ${n} from ${q(c.in ?? "")}`;
     case "field-label": return `renames the field ${q(c.from ?? "")} to ${q(c.to ?? "")}${inn}`;
@@ -426,19 +473,21 @@ export function changeLine(c: Change, first = false): string {
   }
 }
 
-/** The changes that can let somebody read more, a vendor too. {@link shownCount} hides none of them. Add each new kind that opens data. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add"]);
+/** The changes that can let somebody read more, a vendor too, and each change of who writes. No cut hides one of them. Add each new kind that opens data. */
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final"]);
 
-/** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
-export const shownCount = (changes: Change[], limit: number): number =>
-  Math.min(changes.length, changes.reduce((n, c, i) => (OPENS.has(c.kind) ? Math.max(n, i + 1) : n), limit));
+/** The first `limit` changes, and after them only the ones of {@link OPENS}. */
+const shownOf = (changes: Change[], limit: number): Change[] => changes.filter((c, i) => i < limit || OPENS.has(c.kind));
+
+/** How many changes `diffLines` shows. */
+export const shownCount = (changes: Change[], limit: number): number => shownOf(changes, limit).length;
 
 /**
  * At most `limit` lines, then "and N more changes". Each change that opens data shows, past `limit` too. `first` words a
  * first version ("makes ...").
  */
 export function diffLines(changes: Change[], limit = 12, first = false): string[] {
-  const lines = changes.slice(0, shownCount(changes, limit)).map((c) => changeLine(c, first));
+  const lines = shownOf(changes, limit).map((c) => changeLine(c, first));
   const more = changes.length - lines.length;
   if (more > 0) lines.push(`and ${more} more change${more === 1 ? "" : "s"}`);
   return lines;

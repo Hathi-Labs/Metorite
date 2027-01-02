@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { cleanName, diffLines, diffManifests, NO_ROLE_LOSES, shownCount, type Change } from "./manifestDiff";
@@ -66,11 +69,15 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
   });
-  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final"] as const)("never cuts a %s line, which can open data", (kind) => {
     const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
     const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
     const changes = [...plain(12), opens, ...plain(3)];
     const said = diffLines(changes, 12);
+    // Task 6867. A plain change between two that open data stays hidden. Mutation: show all up to the last one.
+    const late = [...changes, opens];
+    expect(shownCount(late, 12)).toBe(14);
+    expect(diffLines(late, 12).slice(12)).toEqual([said[12], said[12], "and 3 more changes"]);
     expect(shownCount(changes, 12)).toBe(13);
     expect(said).toHaveLength(14);
     expect(said[12]).toBe(diffLines([opens], 1)[0]);
@@ -302,5 +309,58 @@ describe("diffManifests", () => {
     expect(line).not.toContain("‮");
     expect(line.match(/«/g)).toHaveLength(1);
     expect(line.length).toBeLessThan(70);
+  });
+});
+
+// Task 6867. Mutations: drop a line of `diffWrites` or of `diffObjects`, or stand `diffWrites` after `diffObjects`.
+describe("who writes the records, and the other settings of a record type", () => {
+  const pay = (more: object, app: object = {}) => ({
+    ...base(), ...app, objects: [{ name: "pay", label: "Pay", fields: [{ key: "sum", type: "number" }], ...more }, { name: "claims", label: "Claims", fields: [] }, { name: "trips", fields: [] }],
+  });
+  const OTHER = { name: "Trips" };
+  const RENAME = "renames the app from «Visits» to «Trips»";
+  it("says who can write, first, also beside another change", () => {
+    expect(lines(pay({ writer: "pay.post" }), pay({}, OTHER))).toEqual(["changes who can write to «Pay»: no longer only the module «pay.post»", RENAME]);
+    expect(lines(pay({}), pay({ writer: "pay.post" }, OTHER))).toEqual(["changes who can write to «Pay»: only the module «pay.post» from now on", RENAME]);
+    expect(lines(pay({ writer: "a" }), pay({ writer: "b" }, OTHER))).toEqual(["changes who can write to «Pay»: the module «b», and no longer «a»", RENAME]);
+  });
+  it("says when a saved record becomes final, and when that ends", () => {
+    expect(lines(pay({}), pay({ append_only: true }, OTHER))).toEqual(["makes each saved record of «Pay» final: nobody can change or delete it", RENAME]);
+    expect(lines(pay({ append_only: true }), pay({}, OTHER))).toEqual(["lets people change and delete the saved records of «Pay»", RENAME]);
+  });
+  it("says whose comments a record type holds", () => {
+    expect(lines(pay({}), pay({ notes_of: "claims" }, OTHER))).toEqual([RENAME, "makes «Pay» hold the comments of «Claims»"]);
+    expect(lines(pay({ notes_of: "claims" }), pay({ notes_of: "trips" }))).toEqual(["makes «Pay» hold the comments of «trips», and no longer of «Claims»"]);
+    expect(lines(pay({ notes_of: "claims" }), pay({}))).toEqual(["stops «Pay» from holding the comments of «Claims»"]);
+  });
+  it("gives no line for a default that a version writes out", () => {
+    const full = { writer: null, append_only: false, notes_of: null, record: null, samples: [], search: null };
+    expect(lines(pay({}), pay(full, OTHER))).toEqual([RENAME]);
+    expect(lines(pay(full), pay({}, OTHER))).toEqual([RENAME]);
+  });
+  it("names both the label and the key when two record types share the label", () => {
+    const two = (writer?: string) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields: [], writer }, { name: "pay2", label: "Pay", fields: [] }] });
+    expect(lines(two("x"), two())[0]).toBe("changes who can write to «Pay (pay)»: no longer only the module «x»");
+  });
+  it("says a change of the search once", () => {
+    const find = (fields: string[] | null, listed = true) => pay(fields ? { search: { fields, semantic: true } } : {}, listed ? { shell: { search: ["pay"] } } : {});
+    expect(lines(find(null), find(["sum"])).filter((l) => l.includes("«Pay»"))).toHaveLength(1);
+    expect(lines(find(["a", "b"]), find(["b", "a"]))).toEqual(["changes other settings of «Pay»"]);
+    expect(lines(find(null, false), find(["sum"], false))).toEqual(["changes other settings of «Pay»"]);
+  });
+  // A key that the server adds to a record type needs a value here, so nobody forgets its line.
+  const VALUES: Record<string, unknown> = {
+    label: "Payments", fields: [], rules: [{ kind: "unique" }], access: [{ role: "clerk", read: "all" }], record: { tabs: ["files"] },
+    append_only: true, writer: "pay.post", notes_of: "claims", samples: [{ sum: 1 }], search: { fields: ["sum"], semantic: true },
+  };
+  const file = resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_manifest.schema.json");
+  const keys = Object.keys(JSON.parse(readFileSync(file, "utf-8")).$defs.ObjectDef.properties).filter((k) => k !== "name");
+  it("knows each key of a record type of the manifest", () => {
+    expect(Object.keys(VALUES).sort()).toEqual([...keys].sort());
+  });
+  it.each([...keys, "a_new_key"])("says something about a change of %s beside another change", (key) => {
+    const said = lines(pay({}), pay({ [key]: VALUES[key] ?? 1 }, OTHER));
+    expect(said).toContain(RENAME);
+    expect(said.filter((l) => l !== RENAME && /«Pay(ments)?»/.test(l))).not.toEqual([]);
   });
 });
