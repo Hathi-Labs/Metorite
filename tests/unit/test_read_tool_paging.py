@@ -329,7 +329,7 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/studio_writer_tools.py::_everyone_of::exc.rows[:MAX_KEPT_SHOWN]":
         "The people and groups that fit one name, and more counts the rest. Nothing is written, "
         "and the admin then sends the address (J7-CHAT).",
-    "packages/acb_skills/acb_skills/studio_writer_tools.py::_by_name::sorted(dict.fromkeys(entry.split()), key=len, reverse=True)[:MAX_NAME_WORDS]":
+    "packages/acb_skills/acb_skills/studio_writer_tools.py::_by_name::sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS]":
         "The words of one typed name, not rows: the four longest go to the directory, and each "
         "word must still fit the name that comes back (J7-CHAT).",
     "packages/acb_skills/acb_skills/studio_writer_tools.py::_rows::now.writers[:MAX_KEPT_SHOWN]":

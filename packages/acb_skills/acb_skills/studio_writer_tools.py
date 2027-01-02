@@ -28,7 +28,7 @@ from typing import Any
 from urllib.parse import quote
 
 from acb_common.card_body import one_line
-from acb_common.name_match import exact_words
+from acb_common.name_match import exact_words, name_parts
 
 from acb_skills import studio_tools as st
 from acb_skills.tool_annotations import annotate
@@ -277,19 +277,24 @@ def _exact(entry: str) -> str | None:
 async def _by_name(entry: str, listed: frozenset[str] | None) -> Who:
     """The one person or group whose display name holds each word of *entry*. With
     *listed*, only the subjects of the list count (a remove)."""
-    wanted = exact_words(entry)
-    if not wanted:
+    wanted, parts = exact_words(entry), name_parts(entry)
+    if not wanted or not parts:
         raise _Unclear(_NONE_NAME)
-    # The route finds one raw part of the text, with each accent as written. So "diaz" misses
-    # "Díaz", and the other words of the name find that twin. The longest word alone says if the
-    # answer was full, because a short word such as "de" fills a page in a large company.
-    first, *more = sorted(dict.fromkeys(entry.split()), key=len, reverse=True)[:MAX_NAME_WORDS]
+    # The route finds one part of the text, and an accent does not count (task 7520). A word of
+    # ``name_parts`` holds no apostrophe, so a straight and a curly one in "O'Brien" find each
+    # other. The longest word alone refuses a fit when its answer was full, because "de" fills a
+    # page in a large company.
+    first, *more = sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS]
     rows, full = await _directory(first)
+    cut = full
     for word in more:
-        rows += (await _directory(word))[0]
+        found, also = await _directory(word)
+        rows, cut = rows + found, cut or also
     fits = [w for w in {w.subject: w for w in rows}.values() if w.name and wanted <= exact_words(w.name)
             and (listed is None or w.subject in listed)]
     if full:
+        raise _Unclear(_TOO_MANY)
+    if not fits and cut:
         raise _Unclear(_TOO_MANY)
     if not fits:
         raise _Unclear(_NONE_NAME if listed is None else _NONE_LISTED)
