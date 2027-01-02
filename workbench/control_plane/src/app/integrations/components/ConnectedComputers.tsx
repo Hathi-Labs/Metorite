@@ -180,7 +180,9 @@ function NotActive({
       </div>
       <div id={panel} hidden={!open} className="border-t border-border">
         <p className="px-3 pt-2 text-xs text-muted-foreground">
-          Each one still has access until it expires or you remove it.
+          {all.some((row) => row.unused_end)
+            ? "Each one stays until it ends or you remove it."
+            : "Each one still has access until it expires or you remove it."}
         </p>
         {quiet.length > 0 ? (
           <ul className="flex flex-col gap-2 p-2">

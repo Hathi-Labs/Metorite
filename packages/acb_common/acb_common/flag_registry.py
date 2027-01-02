@@ -223,19 +223,6 @@ class FlagRegistry(BaseSettings):
     # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
-    # ── Unused agent sign-ins end by themselves (WS-55 EA-20,
-    #    external_agent_access.md §10.10, task 7332) ─────────────────────────
-    #
-    # A comma list of organization ids, or `*` for each one. Empty means off, the
-    # default. On, a sign-in with no use gets one notice in the bell, and it ends
-    # 72 hours later at the earliest. The sweep also needs
-    # `agent_run_sweep_enabled` and `agent_runs_enabled`. The one reader is
-    # `acb_auth.agent_oauth.unused_signins_allowed`. A SIGHUP reload applies a
-    # change. The owner reads the counts of `scripts/agent_signin_report.py`
-    # first. A flip is OWNER-GATE (`enforcement-flip`).
-    # Fence: tests/unit/test_agent_signin_sweep_r8.py.
-    agent_unused_signin_orgs: str = ""
-
     # ── Agents: the state of a machine (WS-MCP MCAP-6a, task 7136,
     #    agent_coordination.md §3.12.19) ────────────────────────────────────
     #
@@ -365,6 +352,19 @@ class FlagRegistry(BaseSettings):
     # `acb_auth.agent_oauth.resources_allowed` is the one reader, at each call.
     # 🔴 A change on a box is gate `enforcement-flip`.
     agent_resources_orgs: str = ""
+
+    # ── Unused agent sign-ins end by themselves (WS-55 EA-20,
+    #    external_agent_access.md §10.10, task 7332) ─────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off, the
+    # default. On, a sign-in with no use gets one notice in the bell, and it ends
+    # 72 hours later at the earliest. The sweep also needs
+    # `agent_run_sweep_enabled` and `agent_runs_enabled`. The one reader is
+    # `acb_auth.agent_oauth.unused_signins_allowed`. A SIGHUP reload applies a
+    # change. The owner reads the counts of `scripts/agent_signin_report.py`
+    # first. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_signin_sweep_r8.py.
+    agent_unused_signin_orgs: str = ""
 
     # ── The write fence of an agent session (WS-MCP SW-16b) ─────────────────
     #

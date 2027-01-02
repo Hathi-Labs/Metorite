@@ -568,6 +568,7 @@ class TestTheCard:
         with monkeypatch.context() as m:
             m.setattr(agent_tokens, "unused_notices", broken)
             assert "unused_end" not in (await _cards(on, ALICE))[one]
+        with monkeypatch.context() as m:
             m.setattr(get_settings(), "agent_unused_signin_orgs", "")
             assert "unused_end" not in (await _cards(on, ALICE))[one]
         assert "unused_end" in (await _cards(on, ALICE))[one]

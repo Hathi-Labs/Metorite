@@ -68,8 +68,16 @@ describe("the card of an unused sign-in", () => {
 });
 
 describe("the closed line of the list", () => {
+  it("does not say that a sign-in that can no longer sign in has access", () => {
+    expect(list([agent({ unused_end: end(false) })])).not.toContain("still has access");
+    expect(list([agent()])).toContain("still has access");
+  });
+
   it("shows that a sign-in inside ends soon", () => {
     expect(list([agent(), agent({ id: "c2", unused_end: end(false) })])).toContain("Ends soon");
     expect(list([agent(), agent({ id: "c2" })])).not.toContain("Ends soon");
+    // A sign-in of the last 14 days stands under its computer, with a badge of its own.
+    const recent = agent({ last_used_at: new Date(Date.now() - 3 * 86_400_000).toISOString(), unused_end: end(true) });
+    expect(list([recent]).match(/Ends soon/g)).toHaveLength(2);
   });
 });

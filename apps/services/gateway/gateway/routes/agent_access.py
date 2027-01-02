@@ -1026,7 +1026,10 @@ class MyAgentConnectionsOut(AgentConnectionsOut):
     """The member's own list. The admin list has no ``cloud_places``.
 
     READY-4 (``metorite_forge.md`` §21.12): the answer also has ``ready_mode``,
-    always true, but only while ``FORGE_READY_ORGS`` holds the organization."""
+    always true, but only while ``FORGE_READY_ORGS`` holds the organization.
+
+    EA-20e (``external_agent_access.md`` §10.10): a connection also has
+    ``unused_end`` (``ends_at`` and ``works``), but only while it ends soon."""
 
     #: CLD-3a. A cloud place has no connection, so it is never a row of
     #: ``connections``. The key is in the answer only while
@@ -1286,7 +1289,7 @@ async def list_my_connections(
     for connection in out["connections"]:
         _as_before(connection, grouped)
         # EA-20e. The key is there only for a sign-in that ends soon.
-        if (end := ends.get(connection["id"])) is not None:
+        if ends and (end := ends.get(connection["id"])) is not None:
             connection["unused_end"] = end
     if grouped:
         out["cloud_places"] = await _cloud_places_of(email)

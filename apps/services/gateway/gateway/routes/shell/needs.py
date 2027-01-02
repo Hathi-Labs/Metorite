@@ -2266,11 +2266,12 @@ async def _own_agents(user: UserContext) -> Found:
     detail, own = " ".join(parts), "agents" if works else "agents_old"
     at = _iso(max(r.noticed_at for r in rows))
     signal = Signal(
-        signal_id=f"{OWN_ACCOUNT}integrations:agent_signins", app="integrations",
+        signal_id="own_account:integrations:agent_signins", app="integrations",
         kind="connection_attention",
         entity={"type": "connection", "id": "agent_signins", "label": title}, title=title,
         facts={"own": own, "waiting_since": at}, href=OWN_AGENTS_HREF,
-        acts=(link("open", "Open", OWN_AGENTS_HREF),), at=at)
+        acts=(link("open", "Open", OWN_AGENTS_HREF),), at=at,
+    )
     return Found([_item(
         id=signal.signal_id, app=signal.app, kind=signal.kind, title=title,
         detail=detail, href=OWN_AGENTS_HREF, at=at)], 1, capped=False, signals=lambda: [signal],

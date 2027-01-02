@@ -422,6 +422,9 @@ def test_one_channel_writes_the_machine_record() -> None:
         # run to the limit of its machine. It reads the record, and it writes
         # nothing. The write stays in box_health.py.
         "apps/services/gateway/gateway/routes/projects/limit_pause.py",
+        # EA-20a (task 7332): the report of unused sign-ins. It asks only if a
+        # box ever reported, it prints counts, and its transaction is READ ONLY.
+        "scripts/agent_signin_report.py",
         _limits_migration_path().relative_to(_REPO).as_posix(),
         # FLEET-3 (task 5083): the CHECK of the limits takes 3 items. It
         # changes the CHECK only, and it reads and writes no row.
