@@ -8,6 +8,8 @@
  * its own question. This file holds no copy of the catalogue. A question that
  * cannot be asked yet is not here: the gallery shows it under "Coming later".
  */
+import { radioKeyTarget } from "@/components/onboarding/ModeQuestion";
+
 import type { ReportTemplate } from "../lib/api";
 
 export function ReportQuestions({
@@ -20,9 +22,19 @@ export function ReportQuestions({
   value: string | null;
   onChoose: (template: ReportTemplate) => void;
 }) {
+  // One tab stop: the checked row, or the first row before a choice. The arrow
+  // keys move the focus and the choice, as in `ModeQuestion`.
+  const stop = Math.max(0, questions.findIndex((t) => t.key === value));
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const to = radioKeyTarget(e.key, index, questions.length);
+    if (to === null) return;
+    e.preventDefault();
+    onChoose(questions[to]);
+    e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="radio"]')[to]?.focus();
+  };
   return (
     <div role="radiogroup" aria-label="What do you want to know?" className="space-y-1">
-      {questions.map((t) => {
+      {questions.map((t, i) => {
         const on = t.key === value;
         return (
           <button
@@ -30,7 +42,10 @@ export function ReportQuestions({
             type="button"
             role="radio"
             aria-checked={on}
-            onClick={() => onChoose(t)}
+            tabIndex={i === stop ? 0 : -1}
+            // A second click must not take back the changes of the member.
+            onClick={() => (on ? undefined : onChoose(t))}
+            onKeyDown={(e) => onKeyDown(e, i)}
             className={`cc-link tech-transition flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left ${
               on ? "bg-primary/10" : "hover:bg-muted"
             }`}

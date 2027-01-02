@@ -1011,15 +1011,20 @@ the report then has the default parts and no question.
 
 **A choice** brings the parts, the period and the name of the template. What the
 member chose before stays when the question can use it: a typed name, a project,
-and a person or a team. Parts that the member changed go, because they belong to
-the last question.
+and a person, a team or "Everyone". Parts and a period that the member changed
+go, because they belong to the last question. A second click on the same question
+changes nothing.
+
+A person or a team can turn a chosen part off (§5). With the fold closed, the
+line that says so stands under the fold.
 
 **A report that comes with a choice** shows its preview at once: one from the
 gallery, from a link, or from "Save as report" in Overview. The last one has no
 question, so its fold is open.
 
 **The builder of before stays** for an edit of a saved report, with the flag off,
-and when the templates did not load.
+and when the templates did not load. It also stays when the flag or the templates
+arrive after the member changed a choice.
 
 **Fence.** `reportQuestions.test.ts`.
 

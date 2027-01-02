@@ -1,25 +1,24 @@
 /**
  * WS-39 EM-13c: a new report starts from a question (`projects_reports.md` §6.11).
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ReportTemplate } from "../lib/api";
 import {
+  NO_SUBJECT_NOTE,
   QUESTION_PROMPT,
   builderStateFromTemplate,
   configFor,
   newBuilderState,
-  overviewState,
   reportQuestions,
   saveAsReportState,
-  startsBlank,
   withQuestion,
 } from "../lib/reportBuilder";
+const flag = vi.hoisted(() => ({ on: true }));
+vi.mock("@/lib/useMilestoneFlag", () => ({ useMilestoneFlag: () => flag.on }));
+
 import { ReportQuestions } from "./ReportQuestions";
 import { ReportBuilder } from "./ReportsView";
 
@@ -106,19 +105,19 @@ describe("a choice of a question", () => {
     expect(withQuestion(changed, TEAM).sections).toEqual(["pulse"]);
     expect(withQuestion(changed, LATER)).toBe(changed);
   });
+
+  it("keeps a chosen Everyone, so the team of a lead does not come back", () => {
+    const everyone = { ...newBuilderState(), subject: null, subjectTouched: true };
+    const back = withQuestion(withQuestion(everyone, STATUS), TEAM);
+    expect(back).toMatchObject({ subject: null, subjectTouched: true });
+  });
 });
 
 describe("the builder", () => {
-  it("is blank only for the button New report", () => {
-    expect(startsBlank(newBuilderState())).toBe(true);
-    expect(startsBlank(builderStateFromTemplate(TEAM)!)).toBe(false);
-    expect(startsBlank(saveAsReportState(overviewState()))).toBe(false);
-    expect(startsBlank({ ...newBuilderState(), projectId: "p1" })).toBe(false);
-  });
-
-  // The server render reads the flag as off, so this is the builder of before.
-  it("is the builder of before with the flag off", () => {
-    const html = renderToStaticMarkup(
+  type Props = Parameters<typeof ReportBuilder>[0];
+  const draw = (on: boolean, more: Partial<Props> = {}) => {
+    flag.on = on;
+    return renderToStaticMarkup(
       createElement(ReportBuilder, {
         initial: newBuilderState(),
         editing: null,
@@ -127,18 +126,55 @@ describe("the builder", () => {
         onSaved: () => undefined,
         onDeleted: () => undefined,
         onCancel: () => undefined,
-      } as unknown as Parameters<typeof ReportBuilder>[0]),
+        ...more,
+      } as Props),
     );
-    expect(html).not.toContain("What do you want to know?");
-    expect(html).not.toContain(QUESTION_PROMPT);
-    expect(html).toContain("What to include");
+  };
+  const saveOff = (html: string) =>
+    /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Save report/.test(html);
+
+  it("asks the question first for the button New report, and cannot save yet", () => {
+    const html = draw(true, { startBlank: true });
+    expect(html).toContain("What do you want to know?");
+    expect(html).toContain(QUESTION_PROMPT);
+    expect(html).not.toContain("Who is it about?");
+    expect(html).toContain("Choose the parts yourself");
+    expect(html).not.toContain("How long it took");
+    expect(saveOff(html)).toBe(true);
   });
 
-  it("asks only for a new report, where the flag is on and the templates came", () => {
-    const view = readFileSync(resolve(__dirname, "ReportsView.tsx"), "utf-8");
-    expect(view).toContain(
-      "const asks = !inOverview && !isEdit && milestonesOn && questions.length > 0;",
-    );
-    expect(view).toContain("const questionPrompt = asks && !chosen ? QUESTION_PROMPT : null;");
+  it("shows a template at once, with its question checked and the parts folded", () => {
+    const html = draw(true, { initial: builderStateFromTemplate(TEAM)! });
+    expect(html).not.toContain(QUESTION_PROMPT);
+    expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
+    expect(html).toContain("Who is it about?");
+    expect(html).not.toContain("How long it took");
+    expect(saveOff(html)).toBe(false);
+  });
+
+  it("shows Save as report at once with the parts open, also with the default parts", () => {
+    // The same values as a blank report. Only `startBlank` tells them apart.
+    const html = draw(true, { initial: saveAsReportState(newBuilderState()) });
+    expect(html).not.toContain(QUESTION_PROMPT);
+    expect(html).not.toContain('aria-checked="true"');
+    expect(html).toContain("How long it took");
+    expect(saveOff(html)).toBe(false);
+  });
+
+  it("says that a part went off when the fold is closed", () => {
+    const initial = { ...withQuestion(newBuilderState(), TEAM), sections: ["pulse", "outlook"] };
+    expect(draw(true, { initial })).not.toContain(NO_SUBJECT_NOTE);
+    expect(draw(true, { initial: { ...initial, subject: team } })).toContain(NO_SUBJECT_NOTE);
+  });
+
+  it("is the builder of before with the flag off, or with no template", () => {
+    for (const html of [
+      draw(false, { startBlank: true }),
+      draw(true, { startBlank: true, templates: undefined }),
+    ]) {
+      expect(html).not.toContain("What do you want to know?");
+      expect(html).not.toContain(QUESTION_PROMPT);
+      expect(html).toContain("What to include");
+    }
   });
 });

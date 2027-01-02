@@ -1360,24 +1360,6 @@ export function reportQuestions(
 }
 
 /**
- * True for the state of the button "New report", with no choice in it. A state
- * from a link, from a template or from Overview holds a choice, so the builder
- * shows its report at once.
- */
-export function startsBlank(state: BuilderState): boolean {
-  const blank = newBuilderState();
-  return (
-    state.template === null &&
-    state.subject === null &&
-    state.projectId === null &&
-    !state.nameTouched &&
-    state.weeks === blank.weeks &&
-    state.skipCurrentWeek === blank.skipCurrentWeek &&
-    state.sections.join() === blank.sections.join()
-  );
-}
-
-/**
  * Answer "What do you want to know?" with *template*. The parts, the period and
  * the name of the template come in. What the member chose before stays when the
  * question can use it: a typed name, a project, and a person or a team.
@@ -1393,7 +1375,8 @@ export function withQuestion(state: BuilderState, template: ReportTemplate): Bui
     ...whole,
     name: state.nameTouched ? state.name : whole.name,
     nameTouched: state.nameTouched,
-    subjectTouched: whole.subject !== null,
+    // "Everyone" is a choice too, so the next question does not put the team back.
+    subjectTouched: state.subjectTouched && (whole.subject !== null || state.subject === null),
     projectId: keepsProject ? state.projectId : null,
     includeSubtree: keepsProject ? state.includeSubtree : true,
   };

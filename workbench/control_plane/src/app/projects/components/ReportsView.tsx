@@ -191,7 +191,6 @@ import {
   sectionGroups,
   selfSubject,
   startingTeam,
-  startsBlank,
   subjectChipNote,
   subjectChipShown,
   subjectChipStatus,
@@ -1553,8 +1552,11 @@ export function ReportBuilder({
   onNewReport,
   initialPreview = null,
   onDraft,
+  startBlank = false,
 }: {
   initial: BuilderState;
+  /** EM-13c. The button "New report": the member chose nothing yet. */
+  startBlank?: boolean;
   /** The saved report under edit, or `null` for a new one. */
   editing: ReportRow | null;
   roots: Parameters<typeof scopeOptions>[0];
@@ -1594,11 +1596,9 @@ export function ReportBuilder({
   const flagWaits = inOverview && flag.waits;
   const [draft, setState] = useState<BuilderState>(initial);
   /** EM-13c. True once the member, a link or Overview chose what to show. */
-  const [chosen, setChosen] = useState(() => !startsBlank(initial));
+  const [chosen, setChosen] = useState(!startBlank);
   /** EM-13c. The fold of the parts. Open for a report that came with its own. */
-  const [partsOpen, setPartsOpen] = useState(
-    () => !startsBlank(initial) && initial.template === null
-  );
+  const [partsOpen, setPartsOpen] = useState(!startBlank && initial.template === null);
   /** R5g round 1. The key of the choices now, for the guard of a late answer. */
   const keyRef = useRef("");
   // A ref, so a new callback on each render of the parent does not ask the
@@ -1696,7 +1696,12 @@ export function ReportBuilder({
   // EM-13c. A new report starts from a question, where the organization plans
   // with milestones. An edit keeps the builder of before.
   const questions = reportQuestions(templates);
-  const asks = !inOverview && !isEdit && milestonesOn && questions.length > 0;
+  const canAsk = !inOverview && !isEdit && milestonesOn && questions.length > 0;
+  // The flag and the templates can arrive after the builder opened. A member who
+  // changed a choice by then keeps the builder that they began with.
+  const [asking, setAsking] = useState(canAsk);
+  if (canAsk && !asking && draft === initial) setAsking(true);
+  const asks = canAsk && asking;
   const questionPrompt = asks && !chosen ? QUESTION_PROMPT : null;
   const personPrompt = subjectPrompt(state, template, chipStatus === "failed");
   const projectPrompt = scopePrompt(state, template, isEdit);
@@ -2092,6 +2097,7 @@ export function ReportBuilder({
 
       <div className="border-t border-border pt-3">
       {asks ? (
+        <>
         <CollapsibleSection
           label="Choose the parts yourself"
           heading="section"
@@ -2107,6 +2113,11 @@ export function ReportBuilder({
             {partTiles}
           </div>
         </CollapsibleSection>
+        {/* A chosen part never goes off without a word, also in a closed fold. */}
+        {!partsOpen && state.sections.some((key) => sectionBlockedBySubject(state, key)) && (
+          <p className="mt-1 text-xs text-muted-foreground">{sectionNote}</p>
+        )}
+        </>
       ) : (
       /* `min-w-0`: a fieldset keeps a min-content width by default, and a
           truncated tile then pushes the card wider than its column. */
@@ -2965,7 +2976,7 @@ function RailList({
 /** What the right pane shows: a saved render, or the builder. */
 type Pane =
   | { kind: "view" }
-  | { kind: "new"; initial: BuilderState }
+  | { kind: "new"; initial: BuilderState; blank?: boolean }
   | { kind: "edit"; row: ReportRow };
 
 /**
@@ -3210,6 +3221,7 @@ export default function ReportsView({
             <ReportBuilder
               key={`new:${pane.initial.template ?? "blank"}:${subjectValue(pane.initial.subject)}:${pane.initial.projectId ?? ""}`}
               initial={pane.initial}
+              startBlank={pane.blank}
               editing={null}
               roots={roots}
               templates={templates}
@@ -3250,7 +3262,7 @@ export default function ReportsView({
                 onSaveAs={(state) =>
                   setPane({ kind: "new", initial: saveAsReportState(state) })
                 }
-                onNewReport={() => setPane({ kind: "new", initial: newBuilderState() })}
+                onNewReport={() => setPane({ kind: "new", initial: newBuilderState(), blank: true })}
                 onPreview={(preview, key, at) => {
                   setOverviewPreview({ key, body: preview, at });
                   setOverviewFinished(preview.sections.finished?.total_completed ?? null);
