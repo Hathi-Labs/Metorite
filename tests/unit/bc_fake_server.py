@@ -254,9 +254,8 @@ class FakeBc:
     #: A delay for each path that ends with the key, for one slow entity.
     delay_paths: dict[str, float] = field(default_factory=dict)
     bad_body: bool = False
-    #: True: an ``or`` over two fields answers 400, as BC does. False only for
-    #: the older ``query`` tests of ``bc_customers``, ``bc_vendors`` and ``bc_items``.
-    strict_or: bool = False
+    #: An ``or`` over two fields answers 400, as BC does.
+    strict_or: bool = True
     next_link_to: str | None = None  # a foreign nextLink, for the refusal
     #: True: the nextLink holds the decoded path, with a raw space, a raw quote
     #: and raw characters outside ASCII, as a BC server may send it. False:
