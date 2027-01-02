@@ -59,6 +59,11 @@ export type McpCatalogEntry = {
   checked: string;
   /** `key` only: the header that carries the token. */
   header?: { name: string; prefix: string; hint: string };
+  /**
+   * Each customer has an address of its own, so `url` of the variant is empty. The member types
+   * the address of the service, and the server is at that host plus `path` (task 7128).
+   */
+  own_address?: { label: string; placeholder: string; path: string; needs: string };
 };
 
 export function mcpCatalog(): readonly McpCatalogEntry[] {

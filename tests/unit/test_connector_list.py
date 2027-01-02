@@ -133,6 +133,7 @@ def test_mcp_catalog_entry_shape() -> None:
     assert entries
     for e in entries:
         want = _ENTRY_KEYS | ({"header"} if e["signin"] == "key" else set())
+        want |= {"own_address"} & set(e)
         assert set(e) == want, e["id"]
         assert e["signin"] in cl.MCP_SIGNINS, e["id"]
         assert e["label"].strip() and e["line"].strip() and e["domain"].strip(), e["id"]
@@ -164,7 +165,8 @@ def test_mcp_catalog_names_pass_the_server_name_rule_and_are_unique() -> None:
 
 
 def test_mcp_catalog_urls_are_https_and_unique() -> None:
-    urls = [v["url"] for e in cl.mcp_catalog() for v in e["variants"]]
+    fixed = [e for e in cl.mcp_catalog() if "own_address" not in e]
+    urls = [v["url"] for e in fixed for v in e["variants"]]
     assert len(urls) == len(set(urls))
     for url in urls + [e["docs_url"] for e in cl.mcp_catalog()]:
         parts = urlsplit(url)
@@ -172,6 +174,25 @@ def test_mcp_catalog_urls_are_https_and_unique() -> None:
         assert parts.username is None and parts.password is None, url
         # §3.10.3: a URL with a placeholder is per customer, and does not ship.
         assert not set("<>{}[] ") & set(url), url
+
+
+def test_an_entry_with_an_own_address_holds_no_url_and_says_what_to_type() -> None:
+    """Task 7128: the server of Odoo is at the address of each customer plus ``/mcp``."""
+    own = [e for e in cl.mcp_catalog() if "own_address" in e]
+    assert [e["id"] for e in own] == ["odoo"]
+    for e in own:
+        assert [v["url"] for v in e["variants"]] == [""], e["id"]
+        assert set(e["own_address"]) == {"label", "placeholder", "path", "needs"}, e["id"]
+        assert re.fullmatch(r"https://[a-z.]+", e["own_address"]["placeholder"]), e["id"]
+        for text in e["own_address"].values():
+            assert ";" not in text, e["id"]
+    [odoo] = own
+    assert odoo["own_address"]["path"] == "/mcp"
+    assert "19.4" in odoo["own_address"]["needs"]
+    assert "older Odoo has no MCP server" in odoo["own_address"]["needs"]
+    assert odoo["signin"] == "key" and odoo["header"]["prefix"] == "Bearer "
+    for step in ("My Preferences", "Security", "API key", "scope MCP"):
+        assert step in odoo["header"]["hint"], step
 
 
 def test_mcp_catalog_dates_and_connectors() -> None:
