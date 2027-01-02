@@ -2152,7 +2152,7 @@ export function ReportBuilder({
         </label>
       ))}
       <p className="text-xs text-muted-foreground">
-        Only you write these. Metorite sends nothing: copy the update or download it.
+        Only you write these. Nothing is sent from here: copy the update or download it.
       </p>
     </div>
   );

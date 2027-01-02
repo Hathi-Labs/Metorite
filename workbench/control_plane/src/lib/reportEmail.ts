@@ -1482,7 +1482,7 @@ export async function sendReportEmail(
   if (opts.rendered.sections.client_update) {
     // EM-13e. A person copies a client update and sends it. The server refuses
     // its schedule too.
-    throw new Error("A client update is never sent by Metorite.");
+    throw new Error("A client update is never sent from here.");
   }
   const { subject, text, html } = reportEmail(opts.rendered);
   await send({

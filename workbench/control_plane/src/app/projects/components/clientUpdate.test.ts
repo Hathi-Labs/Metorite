@@ -90,7 +90,7 @@ describe("what leaves the company", () => {
     const send = vi.fn();
     const env = { PROJECT_REPORT_EMAIL_ENABLED: "true" } as never;
     await expect(sendReportEmail(send, { to: "a@example.test", rendered: SENT, env })).rejects.toThrow(
-      "A client update is never sent by Metorite.",
+      "A client update is never sent from here.",
     );
     expect(send).not.toHaveBeenCalled();
   });
