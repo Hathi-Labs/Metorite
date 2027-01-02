@@ -535,6 +535,7 @@
       "tests/unit/test_crm_quote_numbers_r8.py",
       "tests/unit/test_crm_quote_optional_r8.py",
       "tests/unit/test_crm_quote_pdf_r8.py",
+      "tests/unit/test_crm_quote_templates_r8.py",
       "tests/unit/test_crm_quote_terms_r8.py",
       "tests/unit/test_crm_quote_tools.py",
       "tests/unit/test_crm_quotes_r8.py",

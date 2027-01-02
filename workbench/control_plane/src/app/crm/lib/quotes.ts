@@ -91,7 +91,13 @@ export type ItemLine = {
 export type TextLine = { id: string; kind: "section" | "note"; text: string };
 export type QuoteLine = ItemLine | TextLine;
 
-export type Quote = QuoteRow & { bill_to: Party; ship_to: Party; lines: QuoteLine[] };
+/** The own words of one quote (10j-3). An empty one prints the words of the company details. */
+export type Terms = { payment_terms: string; delivery_terms: string; warranty: string };
+export type TermKey = keyof Terms;
+export const TERM_KEYS: readonly TermKey[] = ["payment_terms", "delivery_terms", "warranty"];
+
+/** Absent `terms`: this gateway does not know them, and refuses them in a save. */
+export type Quote = QuoteRow & { bill_to: Party; ship_to: Party; terms?: Terms; lines: QuoteLine[] };
 
 /** One line of a save. No key is a price or a sum, because the gateway refuses each. */
 export type LineBody =
@@ -107,6 +113,8 @@ export type QuoteBody = {
   lines: LineBody[];
   /** Only for a quote that has a `tax`. Without the key, the gateway keeps what it has. */
   tax_off?: boolean;
+  /** Only for a quote that has `terms`. Without the key, the gateway keeps what it has. */
+  terms?: Terms;
 };
 
 /**
@@ -114,7 +122,9 @@ export type QuoteBody = {
  * second quote. It names no `valid_until`: the gateway fills it from the company details, and an
  * empty text would stop that.
  */
-export type NewQuote = { idem_key: string; currency: string; quote_date: string };
+export type NewQuote = { idem_key: string; currency: string; quote_date: string } & Partial<FromTemplate>;
+/** The template of a new quote, and the products of it that are gone and that the member goes without. */
+export type FromTemplate = { template_id: string; without_gone?: string[] };
 
 /** A new press. The day is the local day of the member, because the gateway knows UTC only. */
 export function newPress(currency: string, now: Date = new Date()): NewQuote {
@@ -133,7 +143,7 @@ export function quoteCurrency(deal: Record<string, unknown> | null | undefined):
 export type Changed = "price" | "name" | "sku" | "unit" | "hsn_sac" | "gst_bp";
 /** A line of a quote that does not exist yet. */
 export type DraftLine = Omit<ItemLine, "id" | "price_day" | "old_price"> | Omit<TextLine, "id">;
-export type DraftSide = { quote_date: string; valid_until: string | null; state: QuoteState; subtotal: string | null; tax?: QuoteTax; currency: string; lines: DraftLine[] };
+export type DraftSide = { quote_date: string; valid_until: string | null; state: QuoteState; subtotal: string | null; tax?: QuoteTax; currency: string; terms?: Terms; lines: DraftLine[] };
 /**
  * The next version, or a copy, as the gateway would make it now: with the `old` prices and with the
  * `new` ones. `asks`: a line differs, so the member picks. `ended`: the last day of the old quote, when it is past.
@@ -329,6 +339,12 @@ export const PARTY_LABELS: Record<PartyKey, string> = {
   pin: "PIN code",
   gstin: "GSTIN",
 };
+
+export const TERMS_TITLE = "Terms of this quote";
+export const TERM_LABELS: Record<TermKey, string> = { payment_terms: "Payment terms", delivery_terms: "Delivery terms", warranty: "Warranty" };
+export const TERMS_HELP = "Leave one empty to print the words of your Company details.";
+export const TERMS_ADMIN = "Only an admin of the CRM can change these.";
+export const COMPANY_TERMS = "The words of your Company details";
 
 export const QUOTES_EMPTY = "No quotes yet. Make one, and add your products to it.";
 export const QUOTES_FAILED = "Could not load the quotes.";

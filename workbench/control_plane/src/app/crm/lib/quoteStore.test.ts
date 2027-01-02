@@ -11,7 +11,7 @@ vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: 
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, GONE, holds, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, GONE, holds, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT, TEMPLATE_GONE } from "./quoteStore";
 import { DOWNLOAD_GONE, DOWNLOAD_LEFT, DOWNLOAD_UNSURE, MAKE_UNSURE, MAX_LINES, SAVE_FIRST, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -1096,5 +1096,160 @@ describe("an optional product", () => {
     const draft = store.get().draft!;
     expect(holds(mixed(), draft)).toBe(true);
     expect(holds(mixed({ lines: [item("a"), item("x"), item("b")] }), draft)).toBe(false);
+  });
+
+  /** Mutations: `markOver` gives the mark of the form, in `keepMine` or in `landed`. */
+  it("keeps the stored mark, when the gateway of this form gave none", async () => {
+    const plain = quote({ lines: [item("a"), item("x"), item("b")] });
+    const stored = mixed({ updated_at: "T2", updated_by: "ravi@example.com" });
+    const store = await opened(plain);
+    store.setLine(keys(store)[0], { qty: "5" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, stored));
+    await failed(store.save());
+    script.push(json(200, mixed({ updated_at: "T3" })));
+    await store.keepMine();
+    expect(lines(sent.length - 1).map((l) => l.optional)).toEqual([false, true, false]);
+    // The same for a word that came while a save ran.
+    const { store: other, answer } = await slowMark(plain, stored);
+    other.setLine(keys(other)[2], { qty: "7" });
+    await answer();
+    script.push(json(200, mixed({ updated_at: "T3" })));
+    await other.save();
+    expect(lines(sent.length - 1).map((l) => l.optional)).toEqual([false, true, false]);
+  });
+});
+
+/** A save of *first* whose answer *then* waits for `answer`. */
+async function slowMark(first: Quote, then: Quote) {
+  const store = await opened(first);
+  store.setLine(keys(store)[0], { qty: "5" });
+  let go = () => {};
+  hold = new Promise((r) => (go = r));
+  script.push(json(200, then));
+  const work = store.save();
+  return { store, answer: async () => { go(); hold = undefined; await work; } };
+}
+
+describe("the own words of a quote", () => {
+  const NO_TERMS = { payment_terms: "", delivery_terms: "", warranty: "" };
+  const own = (terms: Partial<typeof NO_TERMS> = {}, more: Partial<Quote> = {}) => quote({ terms: { ...NO_TERMS, ...terms }, ...more });
+
+  it("is an unsaved change, and a save sends each of the three", async () => {
+    const store = await opened(own({ warranty: "1 year" }));
+    store.setTerm("payment_terms", "Half now");
+    expect(isDirty(store.get())).toBe(true);
+    script.push(json(200, own({ payment_terms: "Half now", warranty: "1 year" }, { updated_at: "T2" })));
+    await store.save();
+    expect(sent[0].body!.terms).toEqual({ payment_terms: "Half now", delivery_terms: "", warranty: "1 year" });
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("sends no terms to a gateway that does not know them", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "2" });
+    script.push(json(200, own({ warranty: "1 year" }, { updated_at: "T2" })));
+    await store.save();
+    expect(sent[0].body).not.toHaveProperty("terms");
+    expect(store.get().draft!.terms.warranty).toBe("1 year");
+  });
+
+  it("with another word there, a lost save did not land", async () => {
+    const draft = (await opened(own({ warranty: "1 year" }))).get().draft!;
+    expect([own({ warranty: "1 year " }), own({ warranty: "2 years" }), own({ warranty: "1 year", delivery_terms: "x" }), quote()].map((q) => holds(q, draft))).toEqual([true, false, false, true]);
+  });
+
+  it("puts the refusal of a word at its field, and an edit there clears it", async () => {
+    const store = await opened(own());
+    store.setTerm("warranty", "1 year");
+    script.push(refusal(422, "terms_need_admin", "Only an admin changes the terms.", "terms.warranty"));
+    await failed(store.save());
+    expect(store.get().errors).toEqual({ "terms.warranty": "Only an admin changes the terms." });
+    store.setTerm("payment_terms", "x");
+    expect(store.get().errors).not.toEqual({});
+    store.setTerm("warranty", "");
+    expect(store.get().errors).toEqual({});
+  });
+
+  /** Mutation: the old words of the form go over the new ones. Then a member who is no admin can never save. */
+  it("keeps a new word of somebody else that this member did not change", async () => {
+    const store = await opened(own({ warranty: "1 year" }));
+    store.setTerm("payment_terms", "Half now");
+    const theirs = own({ payment_terms: "All now", warranty: "2 years" }, { updated_at: "T2", updated_by: "ravi@example.com" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, theirs));
+    await failed(store.save());
+    expect(store.get().conflict!.terms).toEqual(["warranty"]);
+    script.push(json(200, own({}, { updated_at: "T3" })));
+    await store.keepMine();
+    expect(sent.at(-1)!.body!.terms).toEqual({ payment_terms: "Half now", delivery_terms: "", warranty: "2 years" });
+  });
+
+  it("says nothing of the terms in a conflict that did not touch them", async () => {
+    const store = await opened(own());
+    store.setTerm("payment_terms", "Half now");
+    script.push(refusal(409, "quote_changed", "x"), json(200, own({}, { updated_at: "T2", updated_by: "ravi@example.com" })));
+    await failed(store.save());
+    expect(store.get().conflict!.terms).toEqual([]);
+  });
+
+  /** Mutations: `landed` takes the stored words over the typed ones, or keeps the empty ones of an old gateway. */
+  it.each([[own({ warranty: "1 year" }), "2 years"], [quote(), "1 year"]])("an answer keeps a term typed meanwhile, or brings the first ones", async (first, want) => {
+    const { store, answer } = await slowMark(first, own({ warranty: "1 year" }, { updated_at: "T2" }));
+    store.setLine(keys(store)[0], { qty: "9" });
+    if (first.terms) store.setTerm("warranty", "2 years");
+    await answer();
+    expect(store.get().draft!.terms.warranty).toBe(want);
+  });
+});
+
+describe("a quote from a template", () => {
+  const GONE_409 = (...ids: string[]) =>
+    json(409, { detail: { code: "template_product_gone", message: "Your CRM does not have these products now.", field: "without_gone", products: ids.map((product_id) => ({ product_id, sku: null, name: `Bolt ${product_id} (100)` })) } });
+
+  it("names the template in the press, and a retry sends the same one", async () => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), json(200, quote()));
+    await store.make("INR", undefined, { template_id: "t1" });
+    await store.makeAgain();
+    expect(sent[0].body).toMatchObject({ template_id: "t1" });
+    expect(sent[1].body).toEqual(sent[0].body);
+    expect(store.get().openId).toBe("q1");
+  });
+
+  /** Mutations: the accepted ids of before get lost; an id goes along with no press of the member. */
+  it("goes on without the products that are gone, and only those that the member saw", async () => {
+    const store = createQuoteStore("d1");
+    script.push(GONE_409("p1"), GONE_409("p2"), json(201, quote()));
+    await store.make("INR", undefined, { template_id: "t1" });
+    expect(sent[0].body).not.toHaveProperty("without_gone");
+    expect([store.get().making, store.get().makingText]).toEqual(["refused", TEMPLATE_GONE]);
+    expect(store.get().gone).toEqual({ from: { template_id: "t1", without_gone: ["p1"] }, names: ["Bolt p1 (100)"] });
+    // A quote that did not open keeps the words, the names and the way on together.
+    script.unshift(json(403, {}));
+    await store.open("q1");
+    store.close();
+    expect([store.get().makingText, store.get().gone?.names]).toEqual([TEMPLATE_GONE, ["Bolt p1 (100)"]]);
+    sent.splice(1);
+    await store.make("INR", undefined, store.get().gone!.from);
+    expect(store.get().gone).toEqual({ from: { template_id: "t1", without_gone: ["p1", "p2"] }, names: ["Bolt p2 (100)"] });
+    await store.make("INR", undefined, store.get().gone!.from);
+    expect(sent[2].body).toMatchObject({ template_id: "t1", without_gone: ["p1", "p2"] });
+    expect(sent[2].body!.idem_key).not.toBe(sent[1].body!.idem_key);
+    expect([store.get().gone, store.get().openId]).toEqual([null, "q1"]);
+  });
+
+  it("after a lost answer, an older gateway that does not know the key proves nothing", async () => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), json(422, { detail: [{ type: "extra_forbidden", loc: ["body", "template_id"], msg: "Extra inputs are not permitted" }] }));
+    await store.make("INR", undefined, { template_id: "t1" });
+    await store.makeAgain();
+    expect(store.get().making).toBe("unsure");
+  });
+
+  it("after a lost answer, a refused template proves that there is no quote", async () => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), refusal(404, "template_not_found", "This template was deleted."));
+    await store.make("INR", undefined, { template_id: "t1" });
+    await store.makeAgain();
+    expect([store.get().making, store.get().makingText]).toEqual(["refused", "This template was deleted."]);
   });
 });

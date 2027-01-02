@@ -201,6 +201,9 @@ written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
 the page of ``POST /crm/quotes/{id}/pdf`` (10g-3, migration 916). An org outside
 ``CRM_QUOTES_ORGS``, ``CRM_PRICES_ORGS`` or ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``quote_templates.py`` is CRX rung 10j-4 (task 7564) — ``/crm/quote-templates``, the lines and
+the terms that a company uses again (migration 943). It has the gates of the quotes.
+
 ``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
 /crm/modules/{module}/records``, the modules that a company makes. A module is
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
@@ -383,6 +386,7 @@ from gateway.routes.crm import product_pictures as _product_pictures  # noqa: F4
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
+from gateway.routes.crm import quote_templates as _quote_templates  # noqa: F401
 from gateway.routes.crm import quotes as _quotes  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
 from gateway.routes.crm import recycle as _recycle  # noqa: F401

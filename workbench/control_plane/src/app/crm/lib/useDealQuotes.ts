@@ -17,11 +17,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
+import { hasCapability } from "@/lib/access";
 import { accountHasLeft } from "@/lib/accountLeave";
 import { takeBackLeave } from "@/lib/accountQuestion";
 import { useLeaveGuard } from "@/lib/studio/useLeaveGuard";
 import { useCachedResource } from "@/lib/useCachedResource";
 
+import { ADMIN_CAPABILITY } from "./connect";
 import { holdQuote, releaseQuote } from "./quoteGuard";
 import { bindPresses } from "./quoteNext";
 import { listQuotes, type QuoteRow } from "./quotes";
@@ -31,6 +33,8 @@ export type DealQuotes = {
   store: QuoteStore;
   state: QuoteFormState;
   dirty: boolean;
+  /** An admin of the CRM. The gateway checks it again at each save. */
+  admin: boolean;
   /** Null while the first read runs. */
   rows: QuoteRow[] | null;
   /** The read failed, and there is nothing to show. */
@@ -76,5 +80,5 @@ export function useDealQuotes(recordId: string, on: boolean): DealQuotes | null 
   }, [dirty, dealId]);
 
   if (!dealId) return null;
-  return { store, state, dirty, rows: list.data ?? null, failed: !list.data && list.error !== null, refresh };
+  return { store, state, dirty, admin: hasCapability(access, ADMIN_CAPABILITY), rows: list.data ?? null, failed: !list.data && list.error !== null, refresh };
 }

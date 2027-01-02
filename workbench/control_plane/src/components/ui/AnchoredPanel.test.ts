@@ -229,6 +229,8 @@ describe("containFocus (task 4909)", () => {
       "app/crm/components/ModuleHelpLine.tsx",
       // CRX 10g-2 (task 7295): the state of an address of a quote, as on the Company details form.
       "app/crm/components/QuoteEditor.tsx",
+      // CRX 10j-5 (task 7565): "Save it as" in the save dialog. Tab stays in the list, and Enter and Escape give the focus back.
+      "app/crm/components/QuoteTemplates.tsx",
       "app/crm/components/forms/PlacePicker.tsx",
       // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
       "app/projects/components/AgentOpenSession.tsx",

@@ -1508,12 +1508,12 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 
 | Slice | Task | What it gives | Tier | State |
 |---|---|---|---|---|
-| 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-5506591a`, dark |
-| 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-optional-screen-cf2f6214`, dark |
-| 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-terms-339ae3a3`, dark |
-| 10j-3b | 7569 | The own words of a quote on the quote screen | STANDARD, UI | ☐ after 10j-3 |
-| 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ☐ after 10j-3 |
-| 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
+| 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ☑ on main (PR 5691), dark |
+| 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ☑ on main (PR 5697), dark |
+| 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ☑ on main (PR 5697), dark |
+| 10j-3b | 7569 | The own words of a quote on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-templates-screen-c20c959a`, dark |
+| 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-screen-c20c959a`, dark |
+| 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-templates-screen-c20c959a`, dark |
 
 **An optional line (10j-1).**
 - Only a product line can be optional. It has its own price and amount. It is in no subtotal, no tax, no place of supply and no total. `_sums` of `quotes.py` is the one place for the sums. `_tax_kept` and `_supply` leave it out of the place of supply.
@@ -1531,14 +1531,34 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - The next version keeps them. A copy goes to another customer, so it starts with the words of the company.
 - The bank details stay in the company details. A quote has no field for them.
 - A member who makes a next version of an old version gets the words of that version back. An admin wrote them, so no gate stops it.
+- The screen (10j-3b) shows the three words on a draft and on a downloaded quote. An empty one names the company details. An admin has a box for each, and another member reads the text.
+- "Keep what I typed" after a 409 keeps a new term of the other member, when this member did not change that term. The box names each such term.
+- An admin who loses the right keeps the boxes while one of them holds a changed word. So the admin can put the old word back and save the rest.
 - ⚠️ **Before the flip.** A gateway of before 10j-3 makes a next version with no own words. And no screen shows the words before 10j-3b. So `CRM_QUOTES_ORGS` stays off until both serve on production.
 
-**Safe defaults of the later slices.**
-- A template keeps a discount of 10% or less, and it has no price, tax rate or address.
+**The templates (10j-4).**
+- An admin saves a stored quote as a template, in `crm_quote_templates`. Each member sees the list and makes a quote from one.
+- A template holds the lines, the days and the own words of the quote. It holds no price, tax rate, HSN code, unit, currency or address.
+- A quote from a template goes through `_fill`, the one path to a price, so it gets the prices of that day. With `dry_run` and `seen`, the member sees the draft first.
+- A quote has no link to its template. A change or a delete of a template changes no quote.
+- A product that is gone is 409 `template_product_gone`, with the id, the SKU and the name of each one. The member sends these ids in `without_gone`. A product that went after that look is 409 again.
+- A discount above 10% does not go into a template, also on an optional line. A member could not save a quote from it.
+- A company has 50 templates at most. Two names that differ by case or spaces are one name.
 - There is no editor for a template. An admin saves a quote over it.
-- The start over keeps the templates.
+- The start over keeps the templates. Each write is a row of the Change history, with no text of a line and with no Undo.
+- A template holds 0 to 365 days. A quote with no last day, or with a later one, gives a template with the usual days of the company. The screen of 10j-5 says so.
+- A line with a key that the code does not know is 409 `template_unreadable`. So a later slice ships the reader of a new key one release before its writer.
+- A note, a section and the own words can hold the name of a customer, and a template carries them to each customer. So the screen of 10j-5 shows them to the admin before the save.
+- The erase of a person does not read the templates. After such a request, an admin looks at each template, and deletes or replaces the one with the name. So the delete works in each mode of the CRM. `GET /crm/quote-templates/{id}` gives an admin the lines and the words.
 
-**Fences:** `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
+**The templates on the screen (10j-5).**
+- An open quote has "Save as a template" for an admin. The dialog takes a new name, or a template that the quote replaces. Unsaved changes ask for a save first.
+- The dialog shows each section, note and own word that goes along, and the days. No check finds a customer name, so the admin reads them.
+- The quotes of a deal have "From a template" when the company has a template. One press on a template makes and opens the quote. This path does not use `dry_run` or `seen`, as "Make a quote" does not.
+- Each product that is gone shows by name, with "Make it without them". The press sends only the ids that the member saw.
+- CRM settings has the section "Quote templates" for an admin. It reads, renames and deletes. A Mirror CRM has it only while a template exists, and it can then only read and delete. An organization with the quotes off has no section and sends no request.
+
+**Fences:** `quoteTemplates.test.ts`, `recordQuotes.live.test.tsx`, `quoteStore.test.ts`, `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_templates_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 
