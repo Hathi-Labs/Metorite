@@ -1518,10 +1518,10 @@ Each item in the array must have EXACTLY these fields:
   ]
 }
 
-- env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, GOOGLE_SHEETS_SA_JSON_PATH
+- env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, SLACK_BOT_TOKEN
 - env_vars: use [] for a public API that needs no key
-- sensitive=true for secrets/tokens; sensitive=false for plain IDs
-- env_vars: never an address, a URL, a host or a domain. This form cannot save one
+- sensitive=true for secrets/tokens; sensitive=false for plain URLs/IDs
+- env_vars: list each value that the service needs, also the address of the customer's own server
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
     )
@@ -1564,13 +1564,13 @@ Each item in the array must have EXACTLY these fields:
         # an operator find this line from what the member reads out.
         raise _discover_failed(exc, query, user.email) from exc
 
-    refused: list[str] = []
-    results = _discovered_definitions(content, refused)
-    if not results and refused:
+    left_out: list[str] = []
+    results = _discovered_definitions(content, left_out)
+    if not results and left_out:
         # Each definition asked only for keys that the save refuses. "Try
         # again" would send the member in a circle (task 7128).
-        _log.info("integrations.discover_only_addresses", query=query, actor=user.email)
-        raise HTTPException(status_code=422, detail=DISCOVER_ONLY_ADDRESSES)
+        _log.info("integrations.discover_none_can_save", query=query, actor=user.email)
+        raise HTTPException(status_code=422, detail=DISCOVER_NONE_CAN_SAVE)
     if not results:
         _log.warning(
             "integrations.discover_unreadable",
@@ -1599,14 +1599,17 @@ Each item in the array must have EXACTLY these fields:
         "results": results,
         "query": query,
         "web_enhanced": bool(web_context),
+        # The services that need only values that the save refuses.
+        "left_out": left_out,
         # A saved key does not connect the chat, and the window says so.
         "chat_use": dict(CUSTOM_ROW_CHAT_USE),
     }
 
 
-#: Task 7128: the service needs only values that no member may save here.
-DISCOVER_ONLY_ADDRESSES = (
-    "This service needs its own address, and this form cannot save an address. "
+#: Task 7128: the service needs only values that no member may save here. An
+#: address is one cause, and a key of the platform is another, so it names none.
+DISCOVER_NONE_CAN_SAVE = (
+    "This form cannot save the values that this service needs. "
     "If the service has an MCP server, add that server in Integrations."
 )
 
@@ -1666,7 +1669,7 @@ def _discover_failed(exc: Exception, query: str, actor: str | None) -> HTTPExcep
 
 
 def _discovered_definitions(
-    content: str, refused: list[str] | None = None,
+    content: str, left_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The model's answer as a list of API definitions. Empty when unreadable.
 
@@ -1679,7 +1682,7 @@ def _discovered_definitions(
     🔒 An entry whose key the save refuses is dropped (task 7128), by the one rule
     of the save: ``env_guard`` and ``_is_platform_key``. Its label goes to
     ``not_saved`` of the item, so the window can say that it does not ask for
-    it. *refused* collects each such key.
+    it. *left_out* collects the label of each item with no entry left.
     """
     body = "\n".join(
         ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
@@ -1703,8 +1706,8 @@ def _discovered_definitions(
         named = [v for v in item["env_vars"] if _has_key_name(v)]
         entries = [v for v in named if _can_save_key(v["key"])]
         blocked = [v for v in named if not _can_save_key(v["key"])]
-        if refused is not None:
-            refused.extend(v["key"] for v in blocked)
+        if blocked and not entries and left_out is not None:
+            left_out.append(str(item["label"])[:80])
         if entries or not item["env_vars"]:
             # A `not_saved` of the model never passes.
             clean = {k: v for k, v in item.items() if k != "not_saved"}

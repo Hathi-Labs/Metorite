@@ -545,7 +545,8 @@ export function removeCopy(
 
 /**
  * The server address from the address of the member's own service, or null when it is no
- * https address of a host. A page of the service is fine: only its host counts.
+ * https address of a host. A page of the service is fine: only its host counts. A port is
+ * refused here too, because the gateway calls an MCP server on port 443 only.
  */
 export function ownServerUrl(entry: McpCatalogEntry, typed: string): string | null {
   const text = typed.trim();
@@ -556,8 +557,8 @@ export function ownServerUrl(entry: McpCatalogEntry, typed: string): string | nu
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || url.username || url.password || !/[^.]\.[^.]/.test(url.hostname)) return null;
-  return `https://${url.host}${entry.own_address.path}`;
+  if (url.protocol !== "https:" || url.username || url.password || url.port || !/[^.]\.[^.]/.test(url.hostname)) return null;
+  return `https://${url.hostname}${entry.own_address.path}`;
 }
 
 /** The line under the address field: the address that the add uses, or what to type. */
@@ -567,7 +568,7 @@ export function ownAddressLine(entry: McpCatalogEntry, typed: string): string {
   const own = entry.own_address;
   if (!own) return "";
   return typed.trim()
-    ? `Type the https address, such as ${own.placeholder}.`
+    ? `Type the https address with no port, such as ${own.placeholder}.`
     : `Type the address that you open in the browser. The server is at that address plus ${own.path}.`;
 }
 

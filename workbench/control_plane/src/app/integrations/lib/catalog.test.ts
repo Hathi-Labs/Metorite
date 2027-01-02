@@ -325,14 +325,15 @@ describe("a server at the address of the customer (task 7128)", () => {
     ]) {
       expect(ownServerUrl(odoo, typed), typed).toBe("https://acme.odoo.com/mcp");
     }
-    expect(ownServerUrl(odoo, "https://erp.acme.test:8443/web")).toBe("https://erp.acme.test:8443/mcp");
+    expect(ownServerUrl(odoo, "https://erp.acme.test:443/web")).toBe("https://erp.acme.test/mcp");
   });
 
   it("refuses an address that is no https host, and says what to type", () => {
-    for (const typed of ["", "  ", "acme", "http://acme.odoo.com", "ftp://acme.odoo.com", "https://a:b@acme.odoo.com", "my odoo.com", "https://"]) {
+    for (const typed of ["", "  ", "acme", "http://acme.odoo.com", "ftp://acme.odoo.com", "https://a:b@acme.odoo.com", "my odoo.com", "https://", "https://erp.acme.test:8443"]) {
       expect(ownServerUrl(odoo, typed), typed).toBeNull();
     }
     expect(ownAddressLine(odoo, "")).toContain("/mcp");
+    expect(ownAddressLine(odoo, "https://erp.acme.test:8443")).toContain("no port");
     expect(ownAddressLine(odoo, "http://acme.odoo.com")).toContain("https://yourcompany.odoo.com");
     expect(ownAddressLine(odoo, "acme.odoo.com")).toBe("The server address is https://acme.odoo.com/mcp.");
     expect(ownServerUrl(entry("notion"), "acme.odoo.com")).toBeNull();

@@ -208,15 +208,30 @@ async def test_a_definition_from_discovery_saves_as_it_is(monkeypatch):
     assert [v["key"] for v in json.loads(writes[0]["env_vars"])] == ["ODOO_API_KEY"]
 
 
-async def test_a_service_that_needs_only_an_address_is_told_so(monkeypatch):
-    only = {**_ODOO, "env_vars": [_ODOO["env_vars"][0]]}
+@pytest.mark.parametrize("key", ["ODOO_URL", "OPENAI_API_KEY", "GOOGLE_SHEETS_SA_JSON_PATH"])
+async def test_a_service_with_no_key_that_can_save_is_told_so(monkeypatch, key):
+    only = {**_ODOO, "env_vars": [{"key": key, "label": "Value", "sensitive": True}]}
     with pytest.raises(HTTPException) as caught:
         await _discover(monkeypatch, json.dumps([only]))
     assert caught.value.status_code == 422
-    assert caught.value.detail == integrations.DISCOVER_ONLY_ADDRESSES
-    # It does not read as a public API, and another result of the answer stays.
+    assert caught.value.detail == integrations.DISCOVER_NONE_CAN_SAVE
+    # The cause differs, so the text names none.
+    assert "address" not in caught.value.detail
+    # It does not read as a public API, and the answer names what it left out.
     _calls, out = await _discover(monkeypatch, json.dumps([only, _SALESFORCE]))
     assert [r["service_id"] for r in out["results"]] == ["salesforce"]
+    assert out["left_out"] == ["Odoo"]
+
+
+async def test_the_prompt_asks_for_the_address_and_shows_only_keys_that_save(monkeypatch):
+    """The window can name an address only when the model lists it."""
+    calls, _out = await _discover(monkeypatch, json.dumps([_SALESFORCE]))
+    prompt = calls[0]["messages"][0]["content"]
+    assert "also the address of the customer's own server" in prompt
+    [line] = [x for x in prompt.splitlines() if x.startswith("- env var keys:")]
+    examples = line.split("e.g. ")[1].split(", ")
+    assert len(examples) == 2
+    assert all(integrations._can_save_key(k) for k in examples), examples
 
 
 async def test_a_not_saved_list_of_the_model_never_passes(monkeypatch):

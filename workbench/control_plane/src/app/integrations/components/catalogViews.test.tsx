@@ -358,10 +358,11 @@ describe("the panel of a server at the address of the customer (task 7128)", () 
 describe("the discovery window (task 7128)", () => {
   it("says that the chat does not use the API, and what it cannot save", () => {
     const html = renderToStaticMarkup(
-      createElement(DiscoverLimits, { note: "The chat cannot use a custom API yet.", notSaved: ["Odoo address"] }),
+      createElement(DiscoverLimits, { note: "The chat cannot use a custom API yet.", notSaved: ["Odoo address"], leftOut: ["Drive"] }),
     );
     expect(html).toContain("The chat cannot use a custom API yet.");
     expect(html).toContain("This form cannot save: Odoo address.");
+    expect(html).toContain("because this form cannot save their values: Drive.");
     expect(renderToStaticMarkup(createElement(DiscoverLimits, { note: "" }))).toBe("");
   });
 });

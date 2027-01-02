@@ -2685,14 +2685,15 @@ ship either, because the connect would always fail.
 **An address of each customer (task 7128).** The server of Odoo is at the address of the
 customer's own Odoo plus `/mcp`. Such an entry has the field `own_address`:
 `{label, placeholder, path, needs}`. Its variant has an empty `url`. The panel asks for the
-address, takes its https host and adds `path`. `needs` names the minimum version, and the
+address, takes its https host with no port and adds `path`. `needs` names the minimum version, and the
 panel shows it again when no MCP server answers. An entry with a key inside its URL still
 does not ship.
 
 **What AI discovery offers (task 7128).** `POST /integrations/discover` returns no key that
 `POST /integrations/custom` refuses. Both use `env_guard`. The labels of the other keys go in
-`not_saved`, and the window names them. When nothing else is left, the answer is a 422 that
-names the MCP way. The window also shows `chat_use`, because no chat path reads a saved
+`not_saved`, and the window names them. The prompt asks for the address too, because the
+window can name only what the model lists. A service with no other key goes to `left_out`.
+When no service is left, the answer is a 422 that names the MCP way. The window also shows `chat_use`, because no chat path reads a saved
 custom API. Fences: `test_integrations_discover_routed.py`, `test_connector_list.py`,
 `catalog.test.ts` and `catalogViews.test.tsx`.
 
