@@ -884,7 +884,7 @@ async def unused_notices(
     """The member's own sign-ins that end soon (EA-20b), the first end first:
     ``id``, ``client_name``, ``client_origin``, ``noticed_at``, ``ends_at`` and
     ``works``. A person who reviewed the work of an agent used it too, and that
-    stamps the run only. So each row passes the whole rule."""
+    stamps the run only. So the whole rule decides about each row."""
     from sqlalchemy import text
 
     member = member_email.strip().lower()
@@ -892,14 +892,14 @@ async def unused_notices(
         rows = (await db.execute(
             text(_UNUSED_NOTICES_SQL),
             {"org": organization_id, "member": member, **UNUSED_BINDS})).fetchall()
-        rule = text(unused_signins_sql(live_run_sql, one=True))
-        found = []
-        for row in rows:
-            now = (await db.execute(rule, {
-                "org": organization_id, "connection_id": row.id, **UNUSED_BINDS})).first()
-            if now is not None and now.state != "keep" and not now.live_run:
-                found.append(row)
-    return found
+        if not rows:
+            return []
+        # One read for all rows. No index serves a read of the runs for each one.
+        rule = (await db.execute(
+            text(unused_signins_sql(live_run_sql)),
+            {"org": organization_id, **UNUSED_BINDS})).fetchall()
+    ends = {row.id for row in rule if row.state != "keep" and not row.live_run}
+    return [row for row in rows if row.id in ends]
 
 
 #: FORGE-4b. One row when a person revoked this box connection. Runs bound to
