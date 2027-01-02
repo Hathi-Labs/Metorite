@@ -83,6 +83,7 @@ hidden_at
 history_before
 history_set_at
 ical_dtstamp
+idle_notice_at
 import_reached_at
 import_since
 initial_done_at
