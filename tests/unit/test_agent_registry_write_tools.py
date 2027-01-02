@@ -504,8 +504,8 @@ async def test_no_capability_list_fails_closed(gw: WriteGateway, card: Card) -> 
 @pytest.mark.parametrize("status", [500, 501])
 async def test_a_server_fault_of_the_put_names_the_operator(gw: WriteGateway, card: Card,
                                                             status: int) -> None:
-    """A 500 of the PUT is the key of a row that another org holds. A new try
-    and the Skills panel fail the same way, so the answer names the operator.
+    """The tool cannot know the cause of a 500 of the PUT, and the Skills panel
+    uses the same route, so the answer names the operator.
     Mutation: name the panel, or say "try again" -> red."""
     gw.force["set_agent_skills"] = (status, {"detail": "Internal Server Error"})
     with _run():

@@ -697,6 +697,10 @@ def _drop_withheld(tools: list[Any], withheld: frozenset[str]) -> list[Any]:
     return [fn for fn in tools if getattr(fn, "__name__", "") not in withheld]
 
 
+#: The tenant that the session bound, or NULL.
+_BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+
 def _load_disabled_skill_families(agent_name: str | None) -> frozenset[str]:
     """Family slugs an admin explicitly disabled for *agent_name* (WS-23 S2).
 
@@ -718,6 +722,12 @@ def _load_disabled_skill_families(agent_name: str | None) -> frozenset[str]:
     hop). flag OFF → the unbound ``get_session`` (byte-identical); flag ON + no
     resolvable org → fail closed (empty set = today's no-rows behaviour), never an
     unbound read on a FORCE-RLS'd catalog.
+
+    Task 3861: two orgs can hold one family of one agent, so the statement names
+    the bound org, for a role that bypasses RLS. An UNBOUND read (flag OFF) keeps
+    each stored row: a strict filter would match none, and that would turn a
+    disabled family back on. Such a read under a role that bypasses RLS is the
+    union of all orgs, and it can only narrow the tools.
     """
     if not agent_name:
         return frozenset()
@@ -733,7 +743,8 @@ def _load_disabled_skill_families(agent_name: str | None) -> frozenset[str]:
                 text(
                     "SELECT family FROM agent_skill_setting "
                     "WHERE agent_name = :name AND instance = '' "
-                    "  AND enabled = false"
+                    "  AND enabled = false "
+                    f"  AND ({_BOUND_ORG} IS NULL OR organization_id = {_BOUND_ORG})"
                 ),
                 {"name": agent_name},
             ).fetchall()

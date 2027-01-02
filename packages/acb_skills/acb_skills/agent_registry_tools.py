@@ -1404,9 +1404,9 @@ _SAME_NAME = "The agent already has that name. Nothing changed."
 #: The route of the rename also needs the org of the platform operator
 #: (``AGENT_REGISTRY_ORGS``). No route reads that gate, so the card says it.
 OPERATOR_ONLY = "Only the platform operator's organization can rename an agent."
-#: A 500 of the skills PUT. ``agent_skill_setting`` keys a row with no org, so a
-#: family that another org holds for the same agent fails on the key. A new try,
-#: and the Skills panel, fail the same way. So the answer names the operator.
+#: A 500 of the skills PUT. Nothing tells the tool why the route failed, and the
+#: Skills panel uses the same route. So the answer names the operator. The
+#: switch of another org is no cause since migration 934 (task 3861).
 _SAVE_FAILED = "The Agent Registry could not save this change. Ask the platform operator."
 #: No answer (0), or a 502, 503 or 504. The route can still have saved: a 503
 #: of a busy database can come after the COMMIT, and a timeout does not stop

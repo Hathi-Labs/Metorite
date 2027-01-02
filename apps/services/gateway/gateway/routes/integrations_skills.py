@@ -160,18 +160,21 @@ def _disabled_families_by_agent(
     empty: the catalog then shows declared scope only, exactly S1's view.
 
     H-201: the read binds the caller's tenant (``agent_skill_setting`` has
-    FORCE RLS). With no tenant it reads nothing and returns empty.
+    FORCE RLS). With no tenant it reads nothing and returns empty. The
+    statement names the tenant too, for a role that bypasses RLS (task 3861).
     """
     if not organization_id:
         return {}
     try:
         from acb_graph import tenant_session  # noqa: PLC0415
+        from gateway.routes.agent_skills import _BOUND_ORG
         from sqlalchemy import text as _text  # noqa: PLC0415
         with tenant_session(organization_id) as s:
             rows = s.execute(
                 _text(
                     "SELECT agent_name, family FROM agent_skill_setting "
-                    "WHERE instance = '' AND enabled = false"
+                    f"WHERE organization_id = {_BOUND_ORG} "
+                    "AND instance = '' AND enabled = false"
                 ),
             ).fetchall()
         out: dict[str, set[str]] = {}

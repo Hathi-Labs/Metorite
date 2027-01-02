@@ -2177,14 +2177,12 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
   checks `AGENT_REGISTRY_ORGS` (`_require_registry_operator`), and no route
   reads that gate for the chat. So the card, the pack rules and the
   instructions say it, and a member of another org gets a 403 after the card.
-- **Finding: the key of `agent_skill_setting` (a separate migration slice).**
-  The primary key is `(agent_name, instance, family)`, with no org. So org A
-  cannot turn off a family that org B holds for the same agent. The PUT then
-  fails with a 500, and nothing changes in either org. The Skills panel fails
-  the same way. So the tool answers "The Agent Registry could not save this
-  change. Ask the platform operator." A migration that keys the table by
-  tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
-  this case, and the test fails when that migration lands.
+- **Finding, closed 2027-01-01 by task 3861: the key of `agent_skill_setting`.**
+  The key had no org. So org A could not turn off a family that org B held for
+  the same agent, and the PUT answered 500. Migration 934 puts the org in the
+  key (`skills_registry.md` §3.1). Now the write lands in org A, and the row of
+  org B stays the same. For any other 500 the tool still answers "The Agent
+  Registry could not save this change. Ask the platform operator."
 - **A lost answer.** A 503 of a busy database can come after the COMMIT, and a
   timeout does not stop the route. So after no answer, or a 502, 503 or 504,
   each write reads again. When the stored state matches the change, the tool
@@ -2244,7 +2242,7 @@ The acceptance criteria. Each has a test in
   COVERED, and `DEBT_CEILING["agents"]` goes from 11 to 9.
 - **A10.** `tests/unit/test_agent_registry_write_tools_r8.py` (R8) proves that
   the skills write through the real route changes only the org of the member.
-  The row of org B stays the same. The file also pins the key finding above.
+  The row of org B stays the same, also when both orgs hold one family.
 
 **Done when** each criterion above holds, the commands below pass with no R8
 skip, and the owner approves the card previews and the merge (D-PAR-4).
