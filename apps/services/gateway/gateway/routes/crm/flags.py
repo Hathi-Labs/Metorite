@@ -178,6 +178,14 @@ gateway reads them.
   leaves out ``prices``. :func:`prices_allowed` is the one check. A name in the
   list spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_prices_r8.py``.
+* ``CRM_PRICE_LISTS_ORGS`` — the organization ids with price lists: a price by
+  list, product, quantity and dates (CRX rung 10k-1, task 7581, ``crm_complete.md``
+  §16). The grammar is the one of ``CRM_ORGS``. It acts only where the quotes are on
+  too. An empty list allows no organization: each ``/crm/price-lists`` and
+  ``/crm/price-rules`` path answers 404, and ``GET /crm/mode`` leaves out
+  ``price_lists``. The stored lists stay. :func:`price_lists_allowed` is the one
+  check. Its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_price_lists_r8.py``.
 * ``CRM_QUOTES_ORGS`` — the organization ids whose members make a quote on a deal
   (CRX rung 10g-1, task 7089, ``crm_complete.md`` 10g). The grammar is the one of
   ``CRM_ORGS``. It acts only where the prices and the products are on too, because a
@@ -1168,6 +1176,24 @@ def quotes_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_price_lists_orgs() -> frozenset[str]:
+    """The organization ids with price lists (CRX 10k-1). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_price_lists_orgs or ""))
+
+
+def price_lists_allowed(organization_id: str | None) -> bool:
+    """True when this org has price lists (CRX 10k-1, task 7581).
+
+    It needs the quotes (:func:`quotes_allowed`, so the prices and the products too)
+    AND a place on ``CRM_PRICE_LISTS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not quotes_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_price_lists_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_quote_tax_orgs() -> frozenset[str]:
     """The organization ids whose quotes keep their tax (CRX 10g-6c). Empty means none."""
     return _parse_orgs(str(get_settings().crm_quote_tax_orgs or ""))
@@ -2012,6 +2038,16 @@ async def require_crm_quotes(
     before the handler reads the body or a path id. It reads ``user.organization_id``
     and nothing else from the request."""
     if not quotes_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_price_lists(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has price lists (CRX 10k-1). It runs before
+    the handler reads the body or a path id. It reads ``user.organization_id`` and
+    nothing else from the request."""
+    if not price_lists_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

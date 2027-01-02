@@ -718,7 +718,8 @@ def test_the_crm_tag_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_quotes", "crm_quote_lines", "crm_quote_numbers"])
+@pytest.mark.parametrize("table", [
+    "crm_quotes", "crm_quote_lines", "crm_quote_numbers", "crm_quote_templates"])
 def test_the_crm_quote_tables_are_tenant_scoped(table: str) -> None:
     """CRX 10g-1 (task 7089, ``crm_complete.md`` §16). A quote holds the prices and the
     buyer of one organization. No table may be exempt, and the committed policy

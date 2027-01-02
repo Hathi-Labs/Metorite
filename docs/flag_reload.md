@@ -1358,6 +1358,14 @@ Its one reader is `gateway.routes.crm.flags.prices_allowed`. Each request asks
 it, so a reload applies a change. A name in the list spends nothing, so the flip
 is `enforcement-flip`. The owner approves the flip first (D218).
 
+`CRM_PRICE_LISTS_ORGS` lets an admin make price lists, with a price by product,
+quantity and dates (`crm_complete.md` §16, slice 10k-1). The org must also be on
+`CRM_QUOTES_ORGS`. Then the routes `/crm/price-lists` and `/crm/price-rules` answer,
+and `GET /crm/mode` says `price_lists` in Native mode. `*` lists every org, and the
+default is empty. Empty answers 404 on each of these routes. A flip back deletes no
+list. The gateway reads the list on each request, so a reload applies a change. The
+flip is `enforcement-flip`, and it comes after the one of `CRM_QUOTES_ORGS`.
+
 `CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
 (`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`
 and `POST /crm/products` read and add products. `*` lists every org, and the

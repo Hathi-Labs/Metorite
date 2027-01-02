@@ -1807,6 +1807,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_places_r8.py.
     crm_places_orgs: str = ""
 
+    # `crm_price_lists_orgs` (CRX rung 10k-1, task 7581, 2027-01-02) lists the
+    # organization ids with price lists, a price by list, product, quantity and dates
+    # (`crm_complete.md` §16), in the grammar of `crm_orgs`. An org needs a place on
+    # `crm_quotes_orgs` too. Default empty means NO organization (fail closed): each
+    # `/crm/price-lists` and `/crm/price-rules` path answers 404, and `GET /crm/mode`
+    # leaves out `price_lists`. The one reader is
+    # `gateway.routes.crm.flags.price_lists_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_price_lists_r8.py.
+    crm_price_lists_orgs: str = ""
+
     # `crm_prices_orgs` (CRX rung 10f-1, task 6199, 2026-12-12) lists the
     # organization ids whose members read and change the prices of the catalog
     # products (`crm_complete.md` 10f), in the grammar of `crm_orgs`. Default

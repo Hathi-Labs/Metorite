@@ -218,6 +218,19 @@ _QUOTE_NEXT = (
     "ends the changes of no version."
 )
 
+#: CRX 10j-4 (task 7564): the quote templates.
+_QUOTE_TEMPLATES = (
+    "CRX 10j-4: an admin saves a quote that is on the screen as a template, and a member picks "
+    "one on the deal, where each line and each price shows (crm_complete.md 10j). The chat makes "
+    "a draft from the products that the member names (crm_make_quote)."
+)
+
+_PRICE_LISTS = (
+    "CRX 10k-1: an admin sets the prices of a list on the screen, where each price, quantity "
+    "and day shows together (crm_complete.md 10k). A chat that changes a dealer price by a "
+    "misread number costs money, so no tool writes one."
+)
+
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
 _OWN_MODULES = (
@@ -514,6 +527,15 @@ CRM = App(
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
         Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
         Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
+        # ── price_lists.py (CRX 10k-1, dark behind CRM_PRICE_LISTS_ORGS) ──
+        Route("GET", "/crm/price-lists", "", "X", reason=_PRICE_LISTS),
+        Route("POST", "/crm/price-lists", "", "X", reason=_PRICE_LISTS),
+        Route("PATCH", "/crm/price-lists/{list_id}", "", "X", reason=_PRICE_LISTS),
+        Route("GET", "/crm/price-lists/{list_id}/rules", "", "X", reason=_PRICE_LISTS),
+        Route("POST", "/crm/price-lists/{list_id}/rules", "", "X", reason=_PRICE_LISTS),
+        Route("POST", "/crm/price-lists/{list_id}/import", "", "X", reason=_PRICE_IMPORT),
+        Route("PATCH", "/crm/price-rules/{rule_id}", "", "X", reason=_PRICE_LISTS),
+        Route("DELETE", "/crm/price-rules/{rule_id}", "", "X", reason=_PRICE_LISTS),
         # ── quotes.py (CRX 10g-1, dark behind CRM_QUOTES_ORGS) ──
         # 10g-4 (task 7297): the pack crm-quotes reads the list and makes a draft.
         Route("GET", "/crm/deals/{deal_id}/quotes", "crm_deal_quotes", "A",
@@ -526,6 +548,12 @@ CRM = App(
         Route("POST", "/crm/quotes/{quote_id}/pdf", "", "X", reason=_QUOTE_PDF),
         Route("POST", "/crm/quotes/{quote_id}/next", "", "X", reason=_QUOTE_NEXT),
         Route("POST", "/crm/quotes/{quote_id}/copy", "", "X", reason=_QUOTE_NEXT),
+        # ── quote_templates.py (CRX 10j-4, dark behind CRM_QUOTES_ORGS) ──
+        Route("GET", "/crm/quote-templates", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("GET", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("POST", "/crm/quote-templates", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("PATCH", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("DELETE", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

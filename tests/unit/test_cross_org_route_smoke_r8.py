@@ -128,7 +128,7 @@ MUST_PROVE = ("/observability/runs", "/observability/avatars",
               "/email/accounts", "/tasks/settings", "/projects/tasks",
               "/projects/assigned-to-me",
               "/crm/leads", "/crm/contacts", "/crm/organizations", "/crm/deals",
-              "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home",
+              "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home", "/crm/quote-templates",
               "/crm/export/leads.csv", "/crm/export/contacts.csv",
               "/crm/export/organizations.csv", "/crm/export/deals.csv",
               "/studio/packages", "/studio/actions", "/studio/approvals", "/studio/skills")
@@ -441,6 +441,9 @@ def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
         "created_by, updated_by, organization_id) VALUES (CAST(:i AS uuid), CAST(:d AS uuid), "
         "1, 'INR', current_date, :i, :e, :e, CAST(:o AS uuid))",
         i=row["quote"], d=row["deal"], e=org.email)
+    put("INSERT INTO crm_quote_templates (name, name_fold, lines, created_by, updated_by, "
+        "organization_id) VALUES (:n, :n, '[]'::jsonb, :e, :e, CAST(:o AS uuid))",
+        n=name, e=org.email)
 
 
 def _seed_studio(put: Callable[..., None], org: Org, other: Org) -> None:

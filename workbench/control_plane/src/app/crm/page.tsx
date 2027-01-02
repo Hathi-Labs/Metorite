@@ -93,6 +93,8 @@ import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
 import BulkDialog, { BulkBar, type BulkWhat } from "./components/BulkEdit";
 import RecordTags from "./components/RecordTags";
+import QuoteTemplatesCard from "./components/QuoteTemplatesCard";
+import { useTemplatesLeft } from "./lib/quoteTemplates";
 import TagsCard from "./components/TagsCard";
 import LeadAssignCard from "./components/LeadAssignCard";
 import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
@@ -251,6 +253,7 @@ import {
   usePlacesFlagKnown,
   useTargetsFlag,
   useQuotesFlag,
+  useQuotesKept,
   useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
@@ -387,6 +390,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const taskLinksFlag = useTaskLinksFlag();
   // CRX 10g-2 (task 7295): the quotes of a deal, on its Overview.
   const quotesFlag = useQuotesFlag();
+  // CRX 10j-5: a Mirror CRM keeps the templates of before, and an admin can delete one.
+  const templatesLeft = useTemplatesLeft(useQuotesKept(ctx.isAdmin) && view.tab === "settings");
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
   // CRX 9d (task 6150): the rules of a stage on the screen. Native and
@@ -1252,12 +1257,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       valueGroups: valueGroups.on,
       imports: importFlag,
       tags: tags.on,
+      quotes: quotesFlag,
+      templatesLeft,
       recycle: recycleFlag || binLeft,
       targets: targetsFlag,
       merge: mergeFlag,
       leadAssign: leadAssignFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, targetsFlag, leadAssignFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, quotesFlag, templatesLeft, recycleFlag, binLeft, mergeFlag, targetsFlag, leadAssignFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1925,6 +1932,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "tags" ? (
             // CRX 6e: an admin section of its own, as the value groups are.
             <TagsCard />
+          ) : view.tab === "settings" && settingsSection === "quote-templates" ? (
+            // CRX 10j-5: an admin section of its own, as the tags are.
+            <QuoteTemplatesCard mirror={ctx.mode === "mirror"} />
           ) : view.tab === "settings" && settingsSection === "lead-assign" ? (
             // CRX 10b: an admin section of its own, as the tags are.
             <LeadAssignCard />

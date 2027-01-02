@@ -86,7 +86,8 @@ def test_a_second_product_fails_the_fence(tmp_path: Path) -> None:
 def test_the_crm_system_manifest_declares_the_product() -> None:
     assert crm_objects.MANIFEST["kind"] == "system"
     assert crm_objects.MANIFEST["id"] == "crm"
-    assert _object_names(crm_objects.MANIFEST) == {crm_objects.PRODUCT, crm_objects.PRICE}
+    assert _object_names(crm_objects.MANIFEST) == {
+        crm_objects.PRODUCT, crm_objects.PRICE, crm_objects.PRICE_LIST, crm_objects.PRICE_RULE}
     assert validate_manifest(crm_objects.MANIFEST) == []
 
 

@@ -44,6 +44,8 @@ _SWITCHES = frozenset({
     "crm_lead_points_orgs",
     # CRX rung 10f-1: the list of the prices of the products.
     "crm_prices_orgs",
+    # CRX rung 10k-1: the list of the price lists.
+    "crm_price_lists_orgs",
     # CRX rung 10g-1: the list of the quotes of a deal.
     "crm_quotes_orgs",
     # CRX rung 10g-6c: the list of the quotes that keep their tax.

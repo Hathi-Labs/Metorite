@@ -119,6 +119,52 @@ PRICE_OBJECT: dict = {
     "rules": [{"name": "one_start", "kind": "unique", "fields": ["slot"]}],
 }
 
+#: The names of the price list objects (CRX 10k-1, task 7581).
+PRICE_LIST = "price_list"
+PRICE_RULE = "price_rule"
+
+#: A price list of a company, such as "Dealers". ``fold`` is the name in one
+#: form, which the route writes, so two names that differ by case or spaces
+#: clash in the rule ``one_name``. ``archived`` belongs to 10k-2. It is here
+#: now, because a later field would stop a gateway of an older release.
+PRICE_LIST_OBJECT: dict = {
+    "name": PRICE_LIST,
+    "label": "Price list",
+    "fields": [
+        {"key": "name", "type": "text", "label": "Name", "required": True},
+        {"key": "fold", "type": "text", "label": "Name in one form", "required": True,
+         "hot": True},
+        {"key": "archived", "type": "checkbox", "label": "Archived"},
+    ],
+    "rules": [{"name": "one_name", "kind": "unique", "fields": ["fold"]}],
+}
+
+#: One price of one product in one list, from one quantity and one day.
+#: ``min_qty`` is a whole number of thousandths, and 0 is each quantity.
+#: ``slot`` is the list, the product, the currency, the quantity and the start
+#: day in one text. The rule ``one_step`` keeps one price of the five.
+PRICE_RULE_OBJECT: dict = {
+    "name": PRICE_RULE,
+    "label": "Price of a list",
+    "fields": [
+        {"key": "price_list", "type": "relation", "label": "Price list", "to": PRICE_LIST,
+         "required": True, "hot": True},
+        {"key": "product", "type": "relation", "label": "Product", "to": PRODUCT,
+         "required": True, "hot": True},
+        {"key": "amount", "type": "money", "label": "Price", "required": True},
+        {"key": "currency", "type": "select", "label": "Currency", "required": True,
+         "options": list(PRICE_CURRENCIES)},
+        {"key": "min_qty", "type": "number", "label": "From quantity, in thousandths",
+         "required": True},
+        {"key": "valid_from", "type": "date", "label": "Starts", "required": True, "hot": True},
+        {"key": "valid_to", "type": "date", "label": "Ends"},
+        {"key": "slot", "type": "text",
+         "label": "List, product, currency, quantity and start day",
+         "required": True, "hot": True},
+    ],
+    "rules": [{"name": "one_step", "kind": "unique", "fields": ["slot"]}],
+}
+
 #: The objects of this package that an app of a member may name in a relation,
 #: as ``crm.product`` (``studio_fields.SYSTEM_OBJECT_TARGETS``). A price is not
 #: one: an app names the product, and the CRM reads its price. So the price adds
@@ -131,14 +177,16 @@ LINK_TARGETS: tuple[str, ...] = (PRODUCT,)
 #: flag gets it. It must never refuse the product or a module of an org near
 #: the cap of 96 hot fields. ``packages_store._sync_system`` leaves it out
 #: until both hold, and the prices routes then answer 409 ``catalog_no_room``.
-WAIT_FOR_ROOM: tuple[str, ...] = (PRICE,)
+#: The two objects of the price lists (CRX 10k-1) wait in the same way. Only the
+#: routes of the price lists ask for them, behind ``CRM_PRICE_LISTS_ORGS``.
+WAIT_FOR_ROOM: tuple[str, ...] = (PRICE, PRICE_LIST, PRICE_RULE)
 
 #: The manifest of the Studio objects of the system package ``crm``.
 MANIFEST: dict = {
     "studio": 1,
     "kind": "system",
     "id": PACKAGE,
-    "objects": [PRODUCT_OBJECT, PRICE_OBJECT],
+    "objects": [PRODUCT_OBJECT, PRICE_OBJECT, PRICE_LIST_OBJECT, PRICE_RULE_OBJECT],
 }
 
 
@@ -146,6 +194,13 @@ def price_slot(product_id: str, currency: str, valid_from: str) -> str:
     """The ``slot`` of a price: one text for the product, the currency and the
     start day, so the rule ``one_start`` keeps one price of the three."""
     return f"{product_id}|{currency}|{valid_from}"
+
+
+def rule_slot(list_id: str, product_id: str, currency: str, min_qty: int,
+              valid_from: str) -> str:
+    """The ``slot`` of a price rule. The quantity has a fixed width, so a sort on
+    the slot puts the rules of one product together, the smallest quantity first."""
+    return f"{list_id}|{product_id}|{currency}|{min_qty:015d}|{valid_from}"
 
 
 def hsn_sac_ok(code: object) -> bool:

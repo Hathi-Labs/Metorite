@@ -46,6 +46,10 @@ and the count of lines hold for it too, so a later choice never makes a quote th
 can save. A save with no ``optional`` key keeps the stored mark, because an older screen
 does not know it.
 
+**A quote from a template** (10j-4, task 7564). The create with ``template_id`` takes the lines,
+the days and the own words of a template of ``quote_templates.py``. :func:`_fill` gives each
+line the price of today, as for a line of the body. A quote keeps no link to its template.
+
 **The own words of a quote** (10j-3, task 7563). ``terms`` holds the payment terms, the delivery
 terms and the warranty of one quote. An empty one prints the words of the company details.
 Only an admin changes them (422 ``terms_need_admin``), and a save with no ``terms`` key, or with
@@ -304,7 +308,11 @@ class QuoteIn(BaseModel):
     the server fills it (:func:`_usual_end`). An explicit null stays null.
 
     ``dry_run`` answers the draft of this body and writes no quote. ``seen`` is the
-    answer of that look, and the create is 409 when the draft is another one now."""
+    answer of that look, and the create is 409 when the draft is another one now.
+
+    ``template_id`` takes the lines, the days and the own words of a template (10j-4), so
+    ``lines`` must be empty. ``without_gone`` names the products of it that are gone and that
+    the member goes without."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -317,6 +325,8 @@ class QuoteIn(BaseModel):
     lines: list[LineIn] = Field(default_factory=list)
     dry_run: StrictBool = False
     seen: StrictStr | None = Field(default=None, max_length=64)
+    template_id: uuid.UUID | None = None
+    without_gone: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_LINES)
 
 
 class QuoteSave(BaseModel):
@@ -662,12 +672,16 @@ def _stored(row: Any) -> list[_Line]:
 
 
 async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line],
-                body: Sequence[LineIn], stored: Mapping[str, _Line]) -> list[_Line]:
+                body: Sequence[LineIn], stored: Mapping[str, _Line],
+                gone: list[int] | None = None) -> list[_Line]:
     """The lines to store. A line that the quote has keeps its product and its price. A
     new item, and one with ``use_today_price``, gets the price of today.
 
     *stored* holds the lines of THIS quote only, so the id of a line of another quote
-    is 422 and no value of it shows."""
+    is 422 and no value of it shows.
+
+    A product that is not in the CRM is 422. With a list *gone*, the place of its line goes
+    into that list, and the caller decides (10j-4)."""
     out: list[_Line] = []
     asks: list[int] = []
     seen: set[str] = set()
@@ -697,6 +711,9 @@ async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line
         raise prices._price_error(exc) from None
     for n in asks:
         got = found.get(str(out[n].product_id))
+        if got is None and gone is not None:
+            gone.append(n)
+            continue
         if got is None:
             raise _refused(422, "product_not_found", prices.NO_PRODUCT_TEXT,
                            f"lines.{n}.product_id")
@@ -1018,14 +1035,22 @@ async def create_quote(
     quote as it is now, with 200 and no write.
 
     With ``dry_run`` the answer is 200 with ``made``, the quote that this key made or
-    null, and ``draft``, the one that this body would make (:func:`_draft_out`)."""
+    null, and ``draft``, the one that this body would make (:func:`_draft_out`).
+
+    With ``template_id`` the lines come from that template, with the prices of today."""
+    # That module reads this one.
+    from gateway.routes.crm import quote_templates
+
     body = await prices._read_body(request, QuoteIn, most=MAX_BODY_BYTES,
                                    check=_check_shape)
     currency = prices._currency(body.currency)
     day = body.quote_date or prices._today()
     _check_days(day, body.valid_until)
     bill, ship = _party(body.bill_to, "bill_to"), _party(body.ship_to, "ship_to")
-    checked = _checked_lines(body.lines, admin=_is_admin(user))
+    if body.template_id is not None and body.lines:
+        raise _refused(422, "template_and_lines", "A quote from a template has the lines of the "
+                       "template. Send no line.", "lines")
+    checked, said = _checked_lines(body.lines, admin=_is_admin(user)), body.lines
     async with _tenant_session() as db:
         await assert_writable(db, current_tenant(), CRM_QUOTES, creating=True)
         look = body.dry_run
@@ -1040,13 +1065,27 @@ async def create_quote(
             "AND idem_key = CAST(:key AS uuid)"), args)).first()
         if old is None:
             n = await _room(db, args)
-            lines = await _fill(db, user, currency, checked, body.lines, {})
+            start = (None if body.template_id is None
+                     else await quote_templates.start(db, body.template_id))
+            gone: list[int] = []
+            if start is not None:
+                checked, said = _checked_lines(start.lines, admin=_is_admin(user)), start.lines
+            lines = await _fill(db, user, currency, checked, said, {},
+                                None if start is None else gone)
+            if start is not None and gone:
+                start.without(gone, body.without_gone)
+                lines = [x for n, x in enumerate(lines) if n not in gone]
             _check_size(lines)
-            until = (body.valid_until if "valid_until" in body.model_fields_set
-                     else await _usual_end(db, day))
+            terms = start.terms if start is not None else dict.fromkeys(_TERMS, "")
+            if "valid_until" in body.model_fields_set:
+                until = body.valid_until
+            else:
+                until = ((start.until(day) if start is not None else None)
+                         or await _usual_end(db, day))
             tax = _tax_kept(await _seller_now(db), bill, ship, lines, off=False)
             if look or body.seen is not None:
-                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines, tax)
+                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines, tax,
+                                         terms)
                 if look:
                     response.status_code = 200
                     return {"made": None, "draft": draft}
@@ -1055,7 +1094,8 @@ async def create_quote(
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
-                "who": actor(user).lower(), "replaces": None, "terms": None, **tax.args()})).scalar()
+                "who": actor(user).lower(), "replaces": None,
+                "terms": _terms_json(terms), **tax.args()})).scalar()
         if made is None and (old is None or str(old.deal_id) != found):
             raise _refused(409, "idem_key_used", "This key made a quote of another deal. "
                            "Send a new key.", "idem_key")

@@ -418,7 +418,7 @@ def _next_release() -> dict[str, Any]:
 
     doc = copy.deepcopy(crm_objects.MANIFEST)
     doc["objects"][0]["fields"].append({"key": "brand", "type": "text", "label": "Brand"})
-    doc["objects"].append({"name": "price_list", "label": "Price list", "fields": [
+    doc["objects"].append({"name": "brand_page", "label": "Brand page", "fields": [
         {"key": "name", "type": "text", "label": "Name", "required": True}]})
     return doc
 
@@ -445,9 +445,9 @@ async def test_r8_a_new_release_keeps_the_modules_and_the_products_answer(
                            "ON o.id = f.object_id JOIN apps a ON a.id = o.package_id "
                            "WHERE a.organization_id = CAST(:o AS uuid) AND f.key = 'brand'",
                        o=org) == 1, "the new release reached the org"
-    assert _object_names(ns, ns.org_a) == ["product", "price_list", first, second]
-    assert _object_names(ns, ns.org_b) == ["product", "price_list"]
-    assert set(_stored_objects(ns, ns.org_a)) == {"product", "price_list", first, second}
+    assert _object_names(ns, ns.org_a) == ["product", "brand_page", first, second]
+    assert _object_names(ns, ns.org_b) == ["product", "brand_page"]
+    assert set(_stored_objects(ns, ns.org_a)) == {"product", "brand_page", first, second}
     assert await _names(ns, ns.org_a, f"{MODULES}/{first}/records") == ["kept"]
     again = await _call(ns, _member(ns.org_a), "PATCH",
                         f"{MODULES}/{first}/records/{kept['id']}", {"name": "still kept"})
@@ -982,7 +982,7 @@ async def test_r8_a_stricter_rule_never_takes_the_products_away(ns, app_engine, 
     monkeypatch.setattr(store, "SYSTEM_MANIFESTS", {"crm": _next_release()})
     r = await _call(ns, _member(ns.org_a), "GET", "/crm/products")
     assert r.status_code == 200, r.text
-    assert _object_names(ns, ns.org_a) == ["product", "price_list", module]
+    assert _object_names(ns, ns.org_a) == ["product", "brand_page", module]
     await _make(ns, ns.org_a, "New name")
     path = f"{MODULES}/{module}/records/{kept['id']}"
     again = await _call(ns, _member(ns.org_a), "PATCH", path, {"fields": {"stage": "Done"}})
