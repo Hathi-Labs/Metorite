@@ -107,6 +107,16 @@ from sqlalchemy import text
 VALID_STATUSES = ("invited", "active", "suspended", "removed")
 
 
+async def _lock_settings_rows(db: Any, email: str) -> None:
+    """Lock the settings rows of every spelling of *email* in ONE order (task 7541).
+
+    It comes before a write that touches more than one of them. A save of the
+    member at that moment then waits, and Postgres stops neither of the two."""
+    from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
+
+    await db.execute(text(_LOCK_SPELLINGS_SQL.replace("{org}", _BOUND_ORG)), {"uid": email})
+
+
 async def forget_member_profile(db: Any, email: str) -> None:
     """Forget the member's assistant profile in the bound org (WS-63 PZ-9).
 
@@ -122,6 +132,7 @@ async def forget_member_profile(db: Any, email: str) -> None:
     block again. A read before the commit can cache the old block until
     its TTL. The member has no access by then, so no turn of theirs runs.
     """
+    await _lock_settings_rows(db, email)
     await db.execute(
         text(CLEAR_FOR_MEMBER_SQL_TEMPLATE.replace("{org}", _BOUND_ORG)),
         {"email": email},
@@ -1801,6 +1812,10 @@ async def purge_member_rows(
         _log.warning("email.teardown.unplanned_mailbox",
                      planned=len(plans), deleted=deleted["email_accounts"])
 
+    # Task 7541: the deletes take each spelling of the settings row, and the rows
+    # of ``reach_outbox`` before it. A save of the member takes the settings first.
+    # The lock comes late, so a save waits only for the deletes.
+    await _lock_settings_rows(db, addr)
     for rows in _PURGE_DELETES:
         await db.execute(
             text(rows.delete_sql), _purge_params(rows, uid=uid, email=addr)

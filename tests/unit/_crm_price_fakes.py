@@ -25,7 +25,8 @@ LATER_ID = "9c2e3f40-5162-4374-ac85-d6e7f8091a2b"
 TODAY = "2027-03-10"
 
 PRODUCT: dict[str, Any] = {"id": PRODUCT_ID, "sku": "PRN-1", "name": "3D printer",
-                           "hsn_sac": None, "gst_rate": "18", "unit": "NOS"}
+                           "hsn_sac": None, "gst_rate": "18", "unit": "NOS",
+                           "updated_at": "2027-03-01T10:00:00+00:00"}
 
 PRICES: list[dict[str, Any]] = [
     {"id": LATER_ID, "product_id": PRODUCT_ID, "amount": "1300.00", "currency": "INR",
@@ -47,6 +48,8 @@ def price_answer(call: dict) -> Any:
         rows = [copy.deepcopy(PRODUCT)] if q in PRODUCT["sku"].casefold() else []
         return {"products": rows, "total": len(rows), "total_at_least": None,
                 "offset": int(params.get("offset") or 0), "limit": int(params.get("limit") or 50)}
+    if method == "PATCH" and path == f"/crm/products/{PRODUCT_ID}":
+        return {**copy.deepcopy(PRODUCT), **body, "updated_at": "2027-03-10T10:00:00+00:00"}
     if method == "GET" and path == "/crm/prices":
         return {"prices": copy.deepcopy(PRICES), "today": TODAY}
     if method == "POST" and path == "/crm/prices":

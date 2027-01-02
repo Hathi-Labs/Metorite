@@ -418,7 +418,9 @@ WITH_BOB = [{"name": "M", "tasks": [{"title": "Do it", "owner": BOB}]}]
 
 def test_new_access_needs_a_second_card_that_names_the_person(on, monkeypatch) -> None:
     cards, out, sent = _drive(monkeypatch, _call(WITH_BOB), YES, YES, gateway=_gateway(_needs_access))
-    assert "person join" in cards[1]["title"] and BOB in cards[1]["context"]
+    # This press saves the plan too, and the park line names it by this title.
+    assert cards[1]["title"] == "Save this plan and let this person join the project?"
+    assert BOB in cards[1]["context"]
     assert "edit" not in cards[1]
     first, second = (s["json"] for s in sent)
     assert "confirm_access" not in first and second["confirm_access"] == [BOB]
@@ -923,15 +925,36 @@ def test_a_space_or_a_folder_shows_no_card(on, monkeypatch, node, word) -> None:
     assert cards == [] and sent == [] and word in out and "Nothing was saved." in out
 
 
-def test_the_own_root_of_a_member_is_no_space(on, monkeypatch) -> None:
+@pytest.mark.parametrize(("types", "cards"), [([], 0), ([{"name": "Bug", "is_epic": False}], 0),
+                                              ([{"name": "Epic", "is_epic": True}], 1)])
+def test_a_milestone_in_a_personal_project_asks_for_its_type_first(on, monkeypatch, types, cards) -> None:
+    """A personal tree holds no milestone type by design, and one can be made
+    by hand. Mutation: refuse each personal project, or refuse none."""
     def answer(call: dict[str, Any]) -> Any:
+        if call["method"] == "GET" and call["path"] == f"/projects/nodes/{PID}":
+            return {"id": PID, "name": "Mine", "kind": "project",
+                    "parent_project_id": None, "personal": True}
+        if call["method"] == "GET" and call["path"] == f"/projects/nodes/{PID}/types":
+            return {"rows": types}
+        return _gateway()(call)
+
+    shown, out, sent = _drive(monkeypatch, _call(), *[NO] * cards, gateway=answer)
+    assert len(shown) == cards and sent == []
+    assert ("is a personal project" in out and "Nothing was saved." in out) is (cards == 0)
+
+
+def test_loose_tasks_in_a_personal_project_read_no_types(on, monkeypatch) -> None:
+    def answer(call: dict[str, Any]) -> Any:
+        assert not call["path"].endswith("/types")
         if call["method"] == "GET" and call["path"] == f"/projects/nodes/{PID}":
             return {"id": PID, "name": "Mine", "kind": "project",
                     "parent_project_id": None, "personal": True}
         return _gateway()(call)
 
-    cards, _out, _sent = _drive(monkeypatch, _call(), NO, gateway=answer)
-    assert len(cards) == 1
+    shown, _out, _sent = _drive(
+        monkeypatch, {"into_project_id": PID, "tasks": json.dumps([{"title": "Buy paint"}])},
+        NO, gateway=answer)
+    assert len(shown) == 1
 
 
 def test_an_archived_project_shows_no_card(on, monkeypatch) -> None:

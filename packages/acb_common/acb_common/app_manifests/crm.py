@@ -497,6 +497,9 @@ CRM = App(
         # CRX 10f-1: the Products tab reads the list, so crm_list_products reaches it.
         Route("GET", "/crm/products", "crm_list_products", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        # CRX 10f-3: dark behind CRM_QUOTES_ORGS, so its tool is in the pack crm-quotes.
+        Route("PATCH", "/crm/products/{product_id}", "crm_set_product_tax", "B",
+              off_door=_DOOR_WRITE),
         # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
         Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),

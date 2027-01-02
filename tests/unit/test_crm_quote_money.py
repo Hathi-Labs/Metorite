@@ -131,7 +131,7 @@ def test_no_float_is_in_the_money_code() -> None:
     """The fence of "no float": no float literal, no `float(`, no true division, and no
     `round(` in the money rule and in the routes of a quote. One division is legal: the
     `Decimal` of a quantity on its way to the table."""
-    for name, divisions in (("quote_money.py", 0), ("quotes.py", 1)):
+    for name, divisions in (("quote_money.py", 0), ("quote_tax.py", 0), ("quotes.py", 1)):
         tree = ast.parse((_CRM / name).read_text(encoding="utf-8"))
         nodes = list(ast.walk(tree))
         assert not [n for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, float)]

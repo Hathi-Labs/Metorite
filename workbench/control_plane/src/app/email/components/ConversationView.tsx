@@ -11,6 +11,7 @@ import { Email } from "../lib/types";
 import { fullDateLabel, initials, buildOptimisticSent } from "../lib/utils";
 import { getEmail, fetchFullBody, detectReplyCommitment } from "../lib/api";
 import { withFailedFiles } from "../lib/attachmentRow";
+import { DraftFilesNote } from "./DraftFilesNote";
 import { useDraftSession } from "../lib/useDraftSession";
 import { splitQuotedText } from "../lib/quoting";
 import { useEmailStore, withPatch } from "../lib/emailStore";
@@ -29,7 +30,7 @@ import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import {
   FILES_MAX_LABEL, FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
   sendsFilesDirect,
-  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
+  DRAFT_HOLDS_REMOVED_FILE, filesAfterFailure, filesForSave, filesSaved, filesTried, withUnsure, type DraftFiles,
   isForwardSubject, saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
 import {
@@ -469,6 +470,8 @@ export function DraftCard({
   const readingRef = useRef(0);
   // The files that an earlier save of this card already put on the draft.
   const draftFilesRef = useRef<DraftFiles | null>(null);
+  // `hasAttachments` before the first save of files by this card (task 7413).
+  const [hadFile, setHadFile] = useState<boolean | null>(null);
   // The card is read-only while it sends, its file controls too. The ref also
   // stops a handler of an older draw.
   const addFiles = async (files: FileList | File[] | null) => {
@@ -683,6 +686,9 @@ export function DraftCard({
     try {
       // The provider ADDS the files of each save, so a retry of a failed send
       // sends only the files that the draft does not hold (task 4965).
+      // The record of an earlier composer joins this one (task 7413).
+      draftFilesRef.current = withUnsure(
+        draftFilesRef.current, accountId, { id: draft.id, session: 0 });
       const { freshAtt, freshArt, removed } = filesForSave(
         draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts);
       if (direct) {
@@ -731,6 +737,14 @@ export function DraftCard({
         // reply, which used to start a fresh (unthreaded) message.
         // A save with the text at open keeps the HTML of a Gmail draft
         // (EM-G3a-f7, D-G3a-f7-2).
+        if (attachments.length + artifacts.length > 0) setHadFile((was) => was ?? draft.hasAttachments);
+        // The record comes before the save. The card always continues a draft,
+        // so it says so (task 7413).
+        const before = draftFilesRef.current;
+        const tried = filesTried(
+          before, { id: draft.id, session: 0 }, attachments, artifacts,
+          draft.hasAttachments, accountId, true);
+        draftFilesRef.current = tried;
         const saved = await saveDraft(draftSavePayload({
           accountId,
           draftId: draft.id,
@@ -740,10 +754,14 @@ export function DraftCard({
           subject: draft.subject || "",
           attachments: freshAtt.length ? freshAtt : undefined,
           artifacts: freshArt.length ? freshArt : undefined,
-        }, openedText, combinedBody(), provider));
+        }, openedText, combinedBody(), provider)).catch((err: unknown) => {
+          draftFilesRef.current = filesAfterFailure(
+            draftFilesRef.current, tried, before, provider, err, accountId);
+          throw err;
+        });
         draftFilesRef.current = filesSaved(
           draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts,
-          draft.hasAttachments);
+          draft.hasAttachments, accountId);
         stored = true;
         if (noticeAfterSave(saved)) markLost();
         // A `lost` stops the first press, and the card shows the notice. The
@@ -788,6 +806,8 @@ export function DraftCard({
       // and a 413 shows "This mail is too large to send." (EM-G3c-2 item 14).
       // The 409 of a Gmail draft whose HTML the gateway cannot read shows the
       // notice, and the next press sends the text only (D-G3a-f7-11).
+      // No file of this card is on the draft, so the line follows the row again.
+      if (!draftFilesRef.current) setHadFile(null);
       if (isHtmlUnavailable(err)) stopSend();
       else setSendError(sendFailureText(err));
     } finally {
@@ -983,6 +1003,10 @@ export function DraftCard({
           />
         </div>
       )}
+      <DraftFilesNote
+        draft={draft} provider={provider} hadFile={hadFile}
+        attachments={attachments} artifacts={artifacts} className="mt-2"
+      />
       {!sending && <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="mt-2" />}
       <div className="flex items-center gap-2 mt-2">
         <Button layout="flex items-center" onClick={send} disabled={sending || recipients().length === 0}>

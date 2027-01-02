@@ -576,6 +576,8 @@ No CRM agent exists to hand a task to.
 - crm_make_quote makes a draft from the products and quantities of the member. Its card is
   the question. Never write a price, a tax or a total: the CRM sets each one.
 - Say each amount as the tool gave it. Do not add, change or round one.
+- crm_set_product_tax sets the GST rate and the HSN or SAC code of a product, and it says
+  the values of now. Never guess a rate or a code: the member gives it.
 - When a deal or a product is not clear, ask the member with the matches. Never pick one.
 - A downloaded or replaced quote is not a draft, and it does not change now.
 - A draft goes to no customer. A change, a discount and a delete are on the deal page.
@@ -723,6 +725,18 @@ No CRM agent exists to hand a task to.
 _PRICE_ACT = re.compile(
     r"(?i)\b(?:price\s+list|list\s+price|prices?\s+of|(?:add|change|set|update|raise|lower)"
     r"\s+(?:a|the|its|our|my)\s+(?:new\s+)?prices?)\b"
+)
+
+#: "what is the GST rate of PRN-1?", "set PRN-1 to 18% GST", "the HSN code of the printer".
+#: Both packs load: one reads the products, and one sets the values. The word GST alone is
+#: wide, so a sentence about a return, a payment, a day or a GST number is no match.
+_PRODUCT_TAX_ACT = re.compile(
+    r"(?i)\b(?:hsn|sac\s+codes?|gst\s+(?:rates?|percent(?:age)?|slabs?))\b"
+    r"|(?:^|[.?!\n])(?![^.?!\n]*\b(?:fil(?:e|ed|ing)|pay|paid|payments?|returns?|refunds?|remind(?:er)?s?"
+    r"|tasks?|to-?dos?|due|numbers?|no(?!\s+gst\b)|details|registration|registered|portal|invoices?|months?|weeks?"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow)\b)[^.?!\n]*"
+    r"(?:%\s*gst|['\u2019]s\s+gst|\bgst\s+(?:of|for|on)\s+\w+|\bgst\s+(?:do|does|has|have)"
+    r"|\b(?:no|what|which)\s+gst|\b(?:set|change|update|clear|remove)\s+(?:the\s+|its\s+)?gst)\b"
 )
 
 #: "make a quote for the Acme deal", "I need a quote for Asha Traders", "send Asha Traders a
@@ -4052,7 +4066,7 @@ PACKS: dict[str, Pack] = {
         slug="crm-prices",
         when="Load to read the catalog products, or to read, add or change the price of one.",
         rules=_CRM_PRICES_RULES,
-        references=(_PRICE_ACT,),
+        references=(_PRICE_ACT, _PRODUCT_TAX_ACT),
         words=("price list", "price lists", "catalog product", "catalog products",
                "catalogue product", "catalogue products", "product price", "product prices",
                "price of today"),
@@ -4066,9 +4080,9 @@ PACKS: dict[str, Pack] = {
     # of it reaches a turn.
     "crm-quotes": Pack(
         slug="crm-quotes",
-        when="Load to see if a deal has a quote, or to make a draft quote for one.",
+        when="Load to see or make a quote of a deal, or to set the GST rate or HSN code of a product.",
         rules=_CRM_QUOTES_RULES,
-        references=(_QUOTE_ACT,),
+        references=(_QUOTE_ACT, _PRODUCT_TAX_ACT),
         # Only words that no saying uses. :data:`_QUOTE_ACT` holds the wide cue.
         words=("sales quotation", "sales quotations", "price quotation", "price quotations"),
         delegation_refusal=_CRM_DELEGATION_REFUSED,

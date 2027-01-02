@@ -1364,6 +1364,8 @@ slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
 Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+⚠️ It also lets each CRM member set the GST rate and the HSN code of a product, on the
+Products tab (`PATCH /crm/products/{id}`, slice 10f-3).
 The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
 The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
 has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.
@@ -1372,6 +1374,17 @@ Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks i
 so a reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`. The owner approves the flip first (D218). Name organizations,
 and do not write `*`. A company that still makes its quotes in Odoo stays off.
+
+`CRM_QUOTE_TAX_ORGS` makes each quote keep the state that sells and the place of supply
+(`crm_complete.md` §16, slice 10g-6c). The org must also be on `CRM_QUOTES_ORGS`. A tax
+sum needs GST on in the company details too (`ORG_DOCUMENT_DETAILS_ORGS`). Then the
+answer of a quote holds `tax`. `*` lists every org, and the default is empty.
+⚠️ A write and a first download read it. A quote that was there before the flip gets its
+tax at its next save. After a flip back, a quote keeps its tax until its next save. Its
+first download then asks for that save. A downloaded quote keeps its tax.
+
+Its one reader is `gateway.routes.crm.flags.quote_tax_allowed`. A reload applies a
+change. The flip is `enforcement-flip`, and an accountant checks the tax rule first.
 
 `CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
 §12, slice 6d). For each listed org, a deleted record stays for 30 days, and a

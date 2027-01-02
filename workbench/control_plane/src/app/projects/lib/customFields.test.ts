@@ -9,6 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 
+import { setMilestoneFlag } from "@/lib/planFlag";
+
 import {
   CHOICE_TYPES,
   FIELD_TYPES,
@@ -186,6 +188,20 @@ describe("changeLabel", () => {
     expect(changeLabel("due_at", defs)).toBe("Due date");
     expect(changeLabel("start_date", defs)).toBe("Start date");
     expect(changeLabel("estimate_mins", defs)).toBe("Estimate");
+  });
+
+  it("says the org's word for a part of a milestone (EM-6b)", () => {
+    const own = [def({ field_key: "epic", name: "Epic size" })];
+    try {
+      expect(changeLabel("epic_outcome", defs)).toBe("Epic outcome");
+      setMilestoneFlag(true);
+      expect(changeLabel("epic_outcome", defs)).toBe("Milestone outcome");
+      expect(changeLabel("epic_contract", defs)).toBe("Milestone contract");
+      // A person wrote this name, so it stays.
+      expect(changeLabel("custom.epic", own)).toBe("Epic size");
+    } finally {
+      setMilestoneFlag(false);
+    }
   });
 
   it("uses the word the product uses, not the word the column uses", () => {

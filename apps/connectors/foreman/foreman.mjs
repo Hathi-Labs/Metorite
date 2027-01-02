@@ -24,6 +24,7 @@ import { allowFolder, allowedAround, allowedFolders, bindings, commandFolders, c
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
 import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
+import { statusCommand } from './src/status.mjs';
 import { updateCommand } from './src/screen/update.mjs';
 import { offerApp } from './src/screen/offer.mjs';
 
@@ -51,6 +52,9 @@ foreman connect --runner                Save the runner token of this machine at
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
+foreman status                          Show in one look what runs here, the link to Metorite and what needs a person.
+foreman pause | resume                  Start no new agent here, or take new agents again. Agents that run go on.
+foreman log [--tail N]                  Show the last lines of the watcher.
 foreman service install | uninstall | status
                                         Start foreman watch when you sign in, and again after a crash. With no window.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
@@ -231,6 +235,7 @@ export async function main(argv) {
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
     case 'service': return serviceCommand(rest, out);
     case 'uninstall': if (rest.length || argv.some((a) => a !== 'uninstall' && a !== '--json')) throw new Error('Give nothing but --json with "foreman uninstall". Foreman removed nothing.'); return uninstallCommand(out);
+    case 'status': case 'pause': case 'resume': case 'log': return statusCommand(cmd, values, rest, out);
     case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }

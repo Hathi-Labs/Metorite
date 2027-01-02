@@ -27,6 +27,7 @@ import type {
   SignatureSettingsBody,
 } from "./signatureForm";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
+import { DRAFT_HOLDS_REMOVED_FILE, draftIsUnsure, forgetUnsure } from "./draftAutosave";
 import { announceRulesChanged } from "./rulesChanged";
 import { detailText } from "@/lib/apiError";
 
@@ -1236,6 +1237,7 @@ export async function updateEmailLabels(
 
 export async function deleteEmail(id: string): Promise<void> {
   await gatewayFetch(`/email/messages/${id}`, { method: "DELETE" });
+  forgetUnsure(id);
   // The message can be the draft of a chat reply card. The card reads its
   // state again at once (owner report, 2026-11-03).
   announceDraftLeft(id);
@@ -1524,6 +1526,8 @@ export async function sendDraft(
   allowTextOnly?: boolean,
 ): Promise<DraftSent> {
   if (_sentStays.has(draftId)) throw new Error(SENT_DRAFT_STAYS);
+  // Each send asks the record of the page first (task 7413).
+  if (draftIsUnsure(accountId, draftId)) throw new Error(DRAFT_HOLDS_REMOVED_FILE);
   const out = await gatewayFetch<DraftSent>("/email/drafts/send", {
     method: "POST",
     body: JSON.stringify({
@@ -1541,6 +1545,7 @@ export async function sendDraft(
     const { useEmailStore } = await import("./emailStore");
     useEmailStore.setState({ sentDraftNotice: SENT_DRAFT_STAYS });
   }
+  forgetUnsure(draftId, accountId);
   // A chat reply card that wrote this draft must stop its Send now, or the
   // reply goes out twice (owner report, 2026-11-03).
   announceDraftLeft(draftId);

@@ -24,6 +24,9 @@ each one reads the messages that the program got.
 | Z8 | The kept answers hold the org, the row, a time limit and a size limit, and only a list that ended | ``test_the_kept_answers_never_cross_a_key``, ``test_a_new_header_attaches_live``, ``test_a_stale_entry_attaches_live``, ``test_only_a_list_that_ended_is_kept``, ``test_the_oldest_entry_leaves`` |
 | Z9 | A row with a skill pin and a URL row do not change | ``test_a_skill_pin_attaches_live``, ``test_a_url_row_is_never_kept`` |
 | Z10 | The run closes the live connect, also after a Stop | ``test_the_run_closes_the_live_connect``, ``test_a_stop_in_the_health_write_leaks_nothing`` |
+| Z10b | A Stop that the run takes during the live connect sends no call, and closes what the connect opened | ``test_the_end_of_the_run_stops_the_live_connect``, ``test_the_end_of_the_run_stops_the_health_write``, ``test_a_real_cancel_beside_the_close_still_raises``, ``test_a_connect_that_ends_after_the_run_is_closed`` |
+| Z10c | No call goes out on a tool that the run closed | ``test_a_call_after_the_end_of_the_run_sends_nothing`` |
+| Z10d | A Stop after a failed live connect leaves nothing open | ``test_a_stop_after_a_failed_connect_leaks_nothing`` |
 | Z11 | The default is empty, and only the operator writes the flag | ``test_the_default_is_empty`` |
 | Z12 | A second attach on one agent keeps the wake of the first | ``test_a_second_attach_keeps_the_first_wake`` |
 """
@@ -631,6 +634,142 @@ async def test_a_stop_in_the_health_write_leaks_nothing(health, monkeypatch):
             assert live is not turn.tool
         assert live.is_connected is False
         assert client.is_closed
+
+
+@pytest.fixture
+def clients(monkeypatch) -> list[Any]:
+    """Each HTTP client that a connect opened, live or not."""
+    seen: list[Any] = []
+    real = _maf_mcp._watch_status
+
+    def _watch(client: Any) -> Any:
+        seen.append(client)
+        return real(client)
+
+    monkeypatch.setattr(_maf_mcp, "_watch_status", _watch)
+    return seen
+
+
+def _lines(logs: list[dict[str, Any]]) -> list[str]:
+    return [e["outcome"] for e in logs if e["event"] == "mcp.call"]
+
+
+@pytest.mark.parametrize("at", ["initialize", "tools/list"])
+async def test_the_end_of_the_run_stops_the_live_connect(clients, at):
+    """Task 7539. A Stop of a streamed chat does not cancel the call. It ends the
+    run, and the run closes its tools. Two calls wait for the one connect."""
+    async with asyncio.timeout(30), Program(delay_s=0.3).running() as program:
+        await _warm(program)
+        clients.clear()
+        turn = Turn()
+        await turn.__aenter__()
+        with structlog.testing.capture_logs() as logs:
+            calls = [asyncio.create_task(turn.call()) for _ in range(2)]
+            while at not in [json.loads(i["body"]).get("method") for i in program.seen]:
+                await asyncio.sleep(0.01)
+            await _maf_mcp.close_mcp_tools(turn.opened)
+            assert [c.done() for c in calls] == [True, True], "the close left the connect open"
+            assert await asyncio.gather(*calls) == [_maf_mcp.STOPPED_TEXT] * 2
+        await asyncio.sleep(1.5)
+        assert "tools/call" not in _methods(program)
+        assert _lines(logs) == ["stopped", "stopped"]
+        assert turn.opened == [] and len(clients) == 2
+        assert all(c.is_closed for c in clients)
+
+
+@pytest.mark.parametrize("down", [False, True])
+async def test_the_end_of_the_run_stops_the_health_write(health, clients, monkeypatch, down):
+    """Task 7539: the connect ended, well or not, and its health write waits."""
+    from acb_common import mcp_health
+
+    shop = Shop()
+    async with asyncio.timeout(20), Program(answer=shop).running() as program:
+        await _warm(program)
+        shop.down = down
+        writes = asyncio.Event()
+
+        async def record(*_a: Any) -> None:
+            writes.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(mcp_health, "record", record)
+        turn = Turn()
+        await turn.__aenter__()
+        call = asyncio.create_task(turn.call())
+        await writes.wait()
+        await _maf_mcp.close_mcp_tools(turn.opened)
+        assert call.done(), "the close left the call open"
+        assert await call == _maf_mcp.STOPPED_TEXT
+        assert "tools/call" not in _methods(program)
+        assert all(c.is_closed for c in clients)
+
+
+async def test_a_real_cancel_beside_the_close_still_raises():
+    """Task 7539: the close takes back its own cancel only."""
+    async with asyncio.timeout(20), Program(delay_s=0.3).running() as program:
+        await _warm(program)
+        turn = Turn()
+        await turn.__aenter__()
+        call = asyncio.create_task(turn.call())
+        while not program.seen:
+            await asyncio.sleep(0.01)
+        call.cancel()  # the call has no time to end before the close cancels it too
+        await _maf_mcp.close_mcp_tools(turn.opened)
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+
+async def test_a_connect_that_ends_after_the_run_is_closed(clients):
+    """Task 7539: a connect that the cancel did not stop gives no tool to the run."""
+    async with asyncio.timeout(20), Program().running() as program:
+        await _warm(program)
+        turn = Turn()
+        await turn.__aenter__()
+        wake = lazy.wake_of(turn.tool)
+        await _maf_mcp.close_mcp_tools(turn.opened)
+        assert await wake._connect() is None
+        assert turn.opened == [] and all(c.is_closed for c in clients)
+
+
+@pytest.mark.parametrize("flag", ["*", ""])
+async def test_a_call_after_the_end_of_the_run_sends_nothing(monkeypatch, flag):
+    """Task 7539: both a deferred tool and a tool that attached live."""
+    monkeypatch.setattr(get_settings(), "mcp_link_lazy_orgs", flag, raising=False)
+    async with asyncio.timeout(20), Program().running() as program:
+        await _warm(program)
+        turn = Turn()
+        await turn.__aenter__()
+        await _maf_mcp.close_mcp_tools(turn.opened)
+        program.seen.clear()
+        with structlog.testing.capture_logs() as logs:
+            assert await turn.call() == _maf_mcp.STOPPED_TEXT
+        assert _methods(program) == [] and _lines(logs) == ["stopped"]
+
+
+async def test_a_stop_after_a_failed_connect_leaks_nothing(health, clients, monkeypatch):
+    """Task 7334: the close comes before the health write, which can wait."""
+    from acb_common import mcp_health
+
+    shop = Shop()
+    async with asyncio.timeout(20), Program(answer=shop).running() as program:
+        await _warm(program)
+        clients.clear()
+        shop.down = True
+        writes = asyncio.Event()
+
+        async def record(*_a: Any) -> None:
+            writes.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(mcp_health, "record", record)
+        async with Turn() as turn:
+            call = asyncio.create_task(turn.call())
+            await writes.wait()
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+            assert clients[-1].is_closed and len(clients) == 2
+            assert lazy._KEPT == {}
 
 
 async def test_the_run_closes_the_live_connect():
