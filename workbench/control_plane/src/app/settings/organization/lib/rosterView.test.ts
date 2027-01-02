@@ -101,7 +101,9 @@ describe("purgeAlternative", () => {
 describe("removeCopy", () => {
   it("an invite is revoked, with no seal preview and no Suspend advice", () => {
     const c = removeCopy(member("ben@acme.test", "invited"));
-    expect(c.title).toContain("Revoke the invite");
+    expect(c.title).toBe("Revoke this invite?");
+    // No name on record: the body has the address, so there is no second line.
+    expect(c.subject).toBeNull();
     expect(c.confirm).toBe("Revoke invite");
     expect(c.showSeal).toBe(false);
     // Suspend is not offered on an invited row, so the dialog must not
@@ -128,7 +130,8 @@ describe("removeCopy", () => {
       ...member("ana@acme.test", "active"),
       display_name: "Ana",
     });
-    expect(c.title).toBe("Remove Ana?");
+    // The title is one line that cuts, so the name stands on the line that wraps (task 4642).
+    expect([c.title, c.subject]).toEqual(["Remove this member?", "Ana"]);
     expect(c.confirm).toBe("Remove");
     expect(c.showSeal).toBe(true);
     expect(plainText(c.after)).toContain("use Suspend instead");
@@ -157,7 +160,7 @@ describe("the Danger zone copy (task 7049)", () => {
 
   it("the Suspend question names the person and the way back", () => {
     const c = suspendCopy({ ...member("ana@acme.test", "active"), display_name: "Ana" });
-    expect(c.title).toBe("Suspend Ana?");
+    expect([c.title, c.subject]).toEqual(["Suspend this member?", "Ana"]);
     expect(c.body).toContain("ana@acme.test");
     expect(c.body).toContain("Activate");
   });

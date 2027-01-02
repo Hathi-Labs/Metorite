@@ -101,6 +101,8 @@ export function purgeAlternative(member: Member): CopyPart[] {
 /** The words of the Remove dialog for one person. */
 export type RemoveCopy = {
   title: string;
+  /** The person, when they have a name beside the address. See `subjectOf`. */
+  subject: string | null;
   /** What happens. The dialog draws the address first, then this text. */
   effect: string;
   /** How to come back from it, or what to use instead. */
@@ -111,15 +113,23 @@ export type RemoveCopy = {
 };
 
 /**
+ * The name of the person, for the `subject` line of a dialog. That line wraps, and the
+ * title of a dialog is one line that cuts a long name (task 4642). With no name the body
+ * has the address, so there is no second line.
+ */
+const subjectOf = (member: Member): string | null => member.display_name || null;
+
+/**
  * An invited person never signed in. So they have no access to lose and no
  * personal workspace to seal, and Suspend is not offered on their row. The
  * dialog for them says what the act really is: the invitation ends.
  */
 export function removeCopy(member: Member): RemoveCopy {
-  const name = member.display_name || member.email;
+  const subject = subjectOf(member);
   if (member.status === "invited") {
     return {
-      title: `Revoke the invite for ${name}?`,
+      title: "Revoke this invite?",
+      subject,
       // ⚠️ No word about a seat. An invited person holds no Core seat yet,
       // so "their seat goes back to the pool" would be false (review round 1).
       effect:
@@ -135,7 +145,8 @@ export function removeCopy(member: Member): RemoveCopy {
     };
   }
   return {
-    title: `Remove ${name}?`,
+    title: "Remove this member?",
+    subject,
     effect:
       "loses access immediately and every role assignment they hold is " +
       "dropped. A phone linked to WhatsApp is unlinked. Access to a " +
@@ -166,9 +177,10 @@ export const DANGER_LINES = {
 } as const;
 
 /** The words of the Suspend dialog. Before task 7049, Suspend acted on one click. */
-export function suspendCopy(member: Member): { title: string; body: string; confirmLabel: string } {
+export function suspendCopy(member: Member): { title: string; subject: string | null; body: string; confirmLabel: string } {
   return {
-    title: `Suspend ${member.display_name || member.email}?`,
+    title: "Suspend this member?",
+    subject: subjectOf(member),
     body: `${member.email} loses access immediately. Their roles stay, and Activate in the member list gives the access back. An admin must name them again in each team chat that they could read.`,
     confirmLabel: "Suspend",
   };
