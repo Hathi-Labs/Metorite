@@ -367,14 +367,21 @@ async def test_r8_the_label_learner_has_its_note_before_the_push(w, acts) -> Non
     removal for an act of the member, and the rule then skips the sender."""
     w.patch.setattr(get_settings(), "email_own_label_orgs", w.org)
     w.run, seen = _ran(w, acts), []
-    w.sender.during["labels"] = lambda: seen.extend(h.rows(
-        w.p, "SELECT label, removed FROM email_own_label_changes "
-        "WHERE account_id = CAST(:a AS uuid)", a=w.aid))
+
+    def _notes() -> list[tuple[str, bool]]:
+        return [tuple(r) for r in h.rows(
+            w.p, "SELECT label, removed FROM email_own_label_changes "
+            "WHERE account_id = CAST(:a AS uuid)", a=w.aid)]
+
+    def _a_sync_ends_it() -> None:
+        seen.extend(_notes())
+        h.seed(w.p, "DELETE FROM email_own_label_changes "
+               "WHERE account_id = CAST(:a AS uuid)", a=w.aid)
+
+    w.sender.during["labels"] = _a_sync_ends_it
     await _run(w, "undo")
-    assert [tuple(r) for r in seen] == [("newsletter", True)]
-    left = h.rows(w.p, "SELECT count(*) FROM email_own_label_changes "
-                  "WHERE account_id = CAST(:a AS uuid)", a=w.aid)
-    assert left[0][0] == 1, "one act leaves one note"
+    assert seen == [("newsletter", True)]
+    assert _notes() == [], "a second note would hide an act of the member"
     assert _mail(w)[2] == ["Tips"]
 
 
