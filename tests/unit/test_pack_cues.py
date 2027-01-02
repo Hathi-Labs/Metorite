@@ -59,7 +59,7 @@ WHEN = {
     # SF-2: a known bug. AGA-11: the agents at work and their runs.
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
-    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, for the history of a project, or for deleted work.",
+    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, or for the history of a project and who changed it.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
     "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
     # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.

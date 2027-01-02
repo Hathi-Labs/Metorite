@@ -186,7 +186,6 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   project_authorities: { kind: "read", verb: V.read, object: "the authority pages of a project" },
   list_project_updates: { kind: "read", verb: V.read, object: "the updates of a project" },
   project_history: { kind: "read", verb: V.read, object: "the history of a project" },
-  find_deleted_work: { kind: "read", verb: V.read, object: "deleted projects and tasks" },
   list_cycles: { kind: "read", verb: V.read, object: "the cycles of a project" },
   cycle_detail: { kind: "read", verb: V.read, object: "a cycle" },
   // WS-39 TPL-1a: the templates of the organization.

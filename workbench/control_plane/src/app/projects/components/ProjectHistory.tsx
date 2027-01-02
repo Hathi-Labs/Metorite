@@ -16,11 +16,11 @@
  * `lib/projectHistory.ts`. A row follows `crm/components/ChangeHistory.tsx`.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { PersonName } from "@/components/PersonName";
 import Button from "@/components/ui/Button";
-import Modal from "@/components/ui/Modal";
+import Modal, { focusLandmark } from "@/components/ui/Modal";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -42,7 +42,6 @@ import {
   sideWords,
   viaWords,
 } from "../lib/projectHistory";
-import { useOlderFocus } from "../lib/useOlderFocus";
 
 /** The first page. One key, so the line and the dialog share one read. */
 function useHistory(projectId: string) {
@@ -192,7 +191,31 @@ export function HistoryView({
   loadingMore?: boolean;
   moreFailed?: boolean;
 }) {
-  const { list, bar } = useOlderFocus<HTMLOListElement>(loadingMore, rows?.length ?? 0, "li");
+  const list = useRef<HTMLOListElement>(null);
+  const moreBar = useRef<HTMLDivElement>(null);
+  /** The number of rows when the older page was asked for. Null at rest. */
+  const asked = useRef<number | null>(null);
+  const count = rows?.length ?? 0;
+
+  // "Show more" is disabled while it loads, and it goes with the last page. A
+  // browser then drops the focus to the body, and a keyboard loses its place.
+  // So the focus goes to the first older row, or back to the button when no
+  // row came. A focus that the reader moved stays.
+  useEffect(() => {
+    if (loadingMore) {
+      asked.current ??= count;
+      return;
+    }
+    const from = asked.current;
+    asked.current = null;
+    const active = document.activeElement;
+    if (from === null || (active && active !== document.body && !moreBar.current?.contains(active))) return;
+    const target =
+      count > from
+        ? list.current?.querySelectorAll<HTMLElement>("li")[from]
+        : moreBar.current?.querySelector<HTMLElement>("button");
+    if (target) focusLandmark(target);
+  }, [loadingMore, count]);
 
   if (!rows && !error) return <SkeletonRows count={4} className="p-4" label="Loading the history" />;
   return (
@@ -216,7 +239,7 @@ export function HistoryView({
         </ol>
       ) : null}
       {onMore ? (
-        <div ref={bar} className="flex flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
+        <div ref={moreBar} className="flex flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
           <Button size="sm" variant="secondary" loading={loadingMore} onClick={onMore}>
             {moreFailed ? "Try again" : "Show more"}
           </Button>

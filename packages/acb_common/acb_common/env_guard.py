@@ -629,9 +629,6 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # org. A tenant must not open it for another org, so only the operator
     # writes it.
     "PROJECTS_HISTORY_ORGS",
-    # WS-39 LOG-6: PROJECTS_DELETED_LOOKUP_ORGS opens the lookup of deleted work
-    # for the admins of an org. Only the operator writes it.
-    "PROJECTS_DELETED_LOOKUP_ORGS",
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
@@ -1113,7 +1110,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
-    "PATH", "HOME", "USER", "LOGNAME", "SUDO_USER", "SHELL", "PWD", "TMPDIR", "TEMP",
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
     "PS4", "SHELLOPTS", "CDPATH", "GLOBIGNORE", "POSIXLY_CORRECT",
     "EPOCHREALTIME",

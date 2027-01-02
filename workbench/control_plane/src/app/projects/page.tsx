@@ -5964,7 +5964,6 @@ function ProjectsWorkspace() {
         initialSpaceId={settingsSeed.spaceId ?? (selected ? spaceOf(allRoots, selected).id : null)}
         initialSection={settingsSeed.section ?? null}
         mayImport={mayImport}
-        deletedOn={tree.data?.deleted_lookup === true}
         onStartImport={() => {
           setImportRunId(null);
           setImporting(true);

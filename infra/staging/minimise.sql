@@ -30,7 +30,7 @@
 --      It deletes the messages, the imports and the readers of each team
 --      chat (TC-2a).
 --      It deletes the company details of each organization, which hold a bank
---      account (OI-6a). It empties the change log of projects (LOG-3).
+--      account (OI-6a).
 --      It blanks the token of each public form and page, and it deletes the
 --      signature images and the webhook addresses of mail rules (task 7111).
 --      It takes each web address, and each key of a web step, out of the
@@ -181,11 +181,6 @@ BEGIN
   IF bad IS NOT NULL THEN
     RAISE EXCEPTION 'unclassified table(s) with no organization_id: %. Classify each in infra/staging/minimise.sql.', bad;
   END IF;
-
-  -- The change log of projects (LOG-3, project_management_app.md §3.8a.6) holds
-  -- the text of deleted work, private work too. No copy of it leaves production.
-  -- It goes before the first delete, and again before step 6.
-  TRUNCATE public.pm_change_log;
 
   -- 3. Every other organization's rows go, NULL-org rows included.
   FOR t IN
@@ -364,9 +359,6 @@ BEGIN
   -- points to a row. The public address of an image stays in the text of the
   -- signature and of each sent mail, and each recipient has it already.
   DELETE FROM public.email_signature_images;
-
-  -- Again, so that a token in a logged text cannot stop step 7 (LOG-3).
-  TRUNCATE public.pm_change_log;
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

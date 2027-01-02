@@ -1478,14 +1478,6 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     # `CRM_TARGETS_ORGS` whether a purge deletes them (`crm_complete.md` §8).
     _PersonRows("crm_member_targets", "crm_targets",
                 f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
-    # WS-39 LOG-3 (project_management_app.md §3.8a.11): the changes of shared
-    # projects that the member made, and of their tasks. LOG-5 adds the policies,
-    # the rules and the stand-ins. A row goes after one year. `NOT is_private`
-    # is in the clause, because a role that bypasses RLS ignores the policy that
-    # hides private rows, and an admin may not learn that they exist.
-    _PersonRows("project_changes", "pm_change_log",
-                "NOT is_private AND lower(actor) = :email"
-                f" AND organization_id = {_BOUND_ORG}"),
 )
 
 

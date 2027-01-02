@@ -322,8 +322,6 @@ _BASE: dict[str, dict[str, Any]] = {
     "list_project_updates": {"project_id": UUID},
     # WS-39 LOG-1: the page and the cursor are the witnesses of the read.
     "project_history": {"project_id": UUID},
-    # WS-39 LOG-6: each filter is a witness of the read.
-    "find_deleted_work": {},
     "post_project_update": {"project_id": UUID, "health": "at_risk",
                             "body": "The vendor slipped a week."},
     # WS-39 SP-5a: the cycles. The date, the name and the goal are the witnesses of a plan.
@@ -584,15 +582,6 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
-    # WS-39 LOG-6: the filters of the list, then the page of one item.
-    ("GET", "/projects/deleted", "kind"): {"kind": "task"},
-    ("GET", "/projects/deleted", "by"): {"by": "priya@x.io"},
-    ("GET", "/projects/deleted", "since"): {"since": "2026-12-01"},
-    ("GET", "/projects/deleted", "until"): {"until": "2027-01-01"},
-    ("GET", "/projects/deleted/{kind}/{item_id}", "limit"): {
-        "kind": "task", "item_id": UUID, "limit": 5},
-    ("GET", "/projects/deleted/{kind}/{item_id}", "before"): {
-        "kind": "task", "item_id": UUID, "before": "WyJ4IiwgMV0"},
     # WS-AP AP-9d: the words of a reply to a person ask go as the reason.
     ("POST", "/projects/decisions/{decision_id}/answer", "reason"): {
         "decision_id": tw.REPLY_ASK_ID, "answer_key": "reply",

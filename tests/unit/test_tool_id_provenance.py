@@ -79,8 +79,6 @@ PRINTED: dict[str, tuple[str, list[str]]] = {
     "run_id": ("run_id:", ["skill_projects.reads:_question_lines",
                            "skill_projects.agent_starts:_session_lines",
                            "skill_projects.agent_starts:_silent_lines"]),
-    # WS-39 LOG-6: the list of deleted work prints the id that opens one item.
-    "item_id": ("item_id=", ["skill_projects.inbox:_deleted_line"]),
     "option_ids": ("option['id']", ["skill_projects.reads:_option_text"]),
     # AP-10a (task 4371): withdraw_ask with no ask_id reads the asks of the
     # member on the task. With several open asks it prints each ask_id and

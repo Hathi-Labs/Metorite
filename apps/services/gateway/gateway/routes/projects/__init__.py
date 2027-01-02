@@ -61,7 +61,6 @@ from gateway.routes.projects import batch as _batch  # noqa: F401
 from gateway.routes.projects import bulk as _bulk  # noqa: F401
 from gateway.routes.projects import calendar as _calendar  # noqa: F401
 from gateway.routes.projects import candidates as _candidates  # noqa: F401
-from gateway.routes.projects import change_log as _change_log  # noqa: F401
 from gateway.routes.projects import checks as _checks  # noqa: F401
 from gateway.routes.projects import claim_scope as _claim_scope  # noqa: F401
 from gateway.routes.projects import claim_gate as _claim_gate  # noqa: F401
