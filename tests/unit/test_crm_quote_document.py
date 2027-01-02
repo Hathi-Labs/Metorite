@@ -40,7 +40,8 @@ BLANK = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
 
 def _item(name: str = "Printer", **more: Any) -> dict[str, Any]:
     return {"kind": "item", "name": name, "hsn_sac": "8485", "unit": "NOS", "qty": "3",
-            "price": "1250.50", "discount_bp": 750, "amount": "3470.14", "product_id": None, **more}
+            "price": "1250.50", "discount_bp": 750, "amount": "3470.14", "product_id": None,
+            "optional": False, **more}
 
 
 def _note(text: str, kind: str = "note") -> dict[str, Any]:
@@ -559,6 +560,45 @@ def test_long_terms_break_over_pages_and_lose_no_word(name: str) -> None:
     assert all(f" {n}." in text for n in range(70))
     first = next(page for page in doc if " 0." in page.get_text())
     assert "3,470.14" in first.get_text(), "the terms start under the totals"
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_the_optional_lines_stand_after_the_totals(look: str) -> None:
+    """CRX 10j-1. The numbers go on, and the columns of the two tables stand in one line."""
+    doc = _pdf(_quote(_item("Laser", optional=True, amount="98765432.10"), _item("Printer"),
+                      _note("Ships in two boxes.")), _look(look))
+    # The text of a PDF has no order of the page, so each word is found by its place.
+    places = [doc[0].search_for(x)[0].y0 for x in ("Printer", "Ships in two boxes.", "Subtotal (INR)",
+                                      quote_document.OPTIONS_TITLE, quote_document.OPTIONS_NOTE,
+                                      "Laser", "Payment terms")]
+    assert places == sorted(places) and len(set(places)) == len(places)
+    text = doc[0].get_text()
+    assert "9,87,65,432.10" in text and text.count("Amount (INR)") == 2
+    found = {word: box for box, word in _words(doc[0]) if word in ("Laser", "Printer")}
+    assert found["Laser"].x0 == pytest.approx(found["Printer"].x0, abs=0.5)
+    numbers = {word: box for box, word in _words(doc[0])
+               if word in ("1", "2") and box.x0 < 60}
+    assert numbers["1"].y0 < numbers["2"].y0
+    _is_clean(doc)
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_the_title_of_the_optional_lines_never_ends_a_page(look: str) -> None:
+    """Mutation: no room is kept for the head of the table and its first line."""
+    for lines in range(1, 45):
+        doc = _pdf(_quote(*[_item() for _ in range(lines)], _item("Laser", optional=True)),
+                   _look(look))
+        page = next(p for p in doc if quote_document.OPTIONS_TITLE in p.get_text())
+        assert "Laser" in page.get_text(), lines
+
+
+def test_a_quote_has_at_most_100_lines_with_the_optional_ones() -> None:
+    with pytest.raises(PdfRenderError, match="at most 100"):
+        _pdf(_quote(*[_item() for _ in range(60)], *[_item(optional=True) for _ in range(41)]))
+
+
+def test_a_quote_with_no_optional_line_has_no_such_key() -> None:
+    assert "options" not in quote_document.quote_layout(_quote(), _details(), None)
 
 
 @pytest.mark.parametrize("look", LOOKS)

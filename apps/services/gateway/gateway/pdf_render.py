@@ -1598,6 +1598,8 @@ _QUOTE_SIZES = (8.5, 8.0, 7.5, 7.0, 6.5, 6.0)
 _QUOTE_CHARS = 4000
 _QUOTE_KEYS = frozenset({"format", "look", "title", "running", "logo", "pictures", "seller", "facts",
                          "parties", "heads", "lines", "totals", "blocks"})
+#: The keys that a quote can leave out. ``options`` is the second table (CRX 10j-1).
+_QUOTE_MAY = frozenset({"logo", "pictures", "options"})
 
 
 @dataclass(frozen=True)
@@ -1689,12 +1691,16 @@ def _quote_keys(heads: Any) -> tuple[str, ...]:
 
 def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
     """Check the shape and the caps of a quote, and return clean text."""
-    if set(layout) - {"logo", "pictures"} != _QUOTE_KEYS - {"logo", "pictures"}:
+    if set(layout) - _QUOTE_MAY != _QUOTE_KEYS - _QUOTE_MAY:
         raise PdfRenderError("The quote does not have its keys.")
     if not isinstance(layout["look"], str) or layout["look"] not in QUOTE_LOOKS:
         raise PdfRenderError("The quote names no layout.")
-    raw = layout["lines"]
-    if not isinstance(raw, list) or len(raw) > MAX_QUOTE_LINES:
+    raw, more = layout["lines"], layout.get("options")
+    if more is not None and (not isinstance(more, dict) or set(more) != {"title", "note", "lines"}):
+        raise PdfRenderError("The optional lines of the quote do not have their keys.")
+    extra = more["lines"] if more else []
+    if (not isinstance(raw, list) or not isinstance(extra, list)
+            or len(raw) + len(extra) > MAX_QUOTE_LINES):
         raise PdfRenderError(f"A quote has at most {MAX_QUOTE_LINES} lines.", status=413)
     columns = _quote_keys(layout["heads"])
     lines = []
@@ -1704,6 +1710,9 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
             raise PdfRenderError("A line of the quote has no kind.")
         lines.append(_quote_words(
             one, ("kind", *columns) if kind == "item" else ("kind", "text"), "A line"))
+    options = [_quote_words(one, ("kind", *columns), "An optional line") for one in extra]
+    if any(one["kind"] != "item" for one in options):
+        raise PdfRenderError("An optional line of the quote is no product.")
     return {
         "look": layout["look"],
         "title": _record_text(layout["title"], "The title", MAX_RECORD_LABEL_CHARS),
@@ -1717,7 +1726,11 @@ def _quote_clean(layout: dict[str, Any]) -> dict[str, Any]:
                               MAX_QUOTE_TOTALS),
         "blocks": _quote_list(layout["blocks"], ("title", "text"), "A block", 8),
         "logo": _record_logo(layout.get("logo")),
-        "pictures": _quote_pictures(layout.get("pictures", {}), lines),
+        "pictures": _quote_pictures(layout.get("pictures", {}), lines + options),
+        "options": options,
+        "options_title": _record_text(more["title"] if more else "", "The title",
+                                      MAX_RECORD_LABEL_CHARS),
+        "options_note": _record_text(more["note"] if more else "", "The title", _QUOTE_CHARS),
     }
 
 
@@ -1980,7 +1993,7 @@ def _quote_columns(cv: _QuoteCanvas, q: dict[str, Any]) -> tuple[float, dict[str
 def _quote_places(cv: _QuoteCanvas, q: dict[str, Any], keys: list[str],
                   least: float) -> tuple[float, dict[str, tuple[float, float]]]:
     """The columns *keys* in the largest size that gives the name *least* points."""
-    items = [x for x in q["lines"] if x["kind"] == "item"]
+    items = [x for x in (*q["lines"], *q["options"]) if x["kind"] == "item"]
     largest = _QUOTE_SIZES[0] * cv.look.text
     for size in (largest, *(s for s in _QUOTE_SIZES if s < largest)):
         wide: dict[str, float] = {}
@@ -2006,7 +2019,9 @@ def _quote_places(cv: _QuoteCanvas, q: dict[str, Any], keys: list[str],
     return size, places
 
 
-def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
+def _quote_table(cv: _QuoteCanvas, q: dict[str, Any], lines: list[dict[str, str]]) -> None:
+    """The table of *lines*. The two tables of a quote have the same columns, because
+    :func:`_quote_columns` reads the lines of both."""
     c, (size, places) = cv.w.c, _quote_columns(cv, q)
 
     def cells(row: dict[str, str], *, bold: bool = False) -> list[_Words | _Picture]:
@@ -2037,11 +2052,11 @@ def _quote_table(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
 
     # A section that stands first stays with the head and its product, also when it is long.
     picture = _QUOTE_PICTURE if "picture" in places else 0.0
-    opening = q["lines"][0] if q["lines"] else {"kind": ""}
+    opening = lines[0] if lines else {"kind": ""}
     cv.ensure(cv.room(70) + (section(opening["text"])[1] if opening["kind"] == "section" else 0.0))
     head()
     cv.head = head
-    for line in q["lines"]:
+    for line in lines:
         if line["kind"] == "section":
             # A section never ends a page: it keeps the room of its first line.
             t, high = section(line["text"])
@@ -2112,8 +2127,25 @@ def _quote_head(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
     cv.skip(4)
 
 
+def _quote_options(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
+    """The optional lines after the totals, in a table of their own. The title and the note
+    stay with the head of the table and its first line."""
+    if not q.get("options"):
+        return
+    m, c = cv.MARGIN, cv.w.c
+    title = cv.words(m, cv.inner, q["options_title"], c["fg"], size=11, bold=True)
+    note = cv.words(m, cv.inner, q["options_note"], c["muted"])
+    cv.skip(14)
+    cv.ensure(cv.room(70) + 12 * cv.look.gap + cv.whole(title) + cv.whole(note)
+              + (_QUOTE_PICTURE if q["pictures"] else 0.0))
+    cv.row(title)
+    cv.skip(2)
+    cv.row(note)
+    _quote_table(cv, q, q["options"])
+
+
 def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
-    """The totals, then the terms and the bank."""
+    """The totals, the optional lines, then the terms and the bank."""
     m, c, k = cv.MARGIN, cv.w.c, cv.look.text
     x = cv.width - m - 260 * k
     cv.skip(4)
@@ -2128,6 +2160,7 @@ def _quote_foot(cv: _QuoteCanvas, q: dict[str, Any]) -> None:
         else:
             cv.row(cv.words(x, 260 * k, total["label"], right=True, **look))
         cv.skip(4)
+    _quote_options(cv, q)
     for block in q["blocks"]:
         cv.skip(10)
         title = cv.words(m, cv.inner, block["title"], c["fg"], size=9, bold=True)
@@ -2148,7 +2181,7 @@ def _quote_to_pdf(layout: dict[str, Any]) -> bytes:
     try:
         cv = _QuoteCanvas(w, q["running"], QUOTE_LOOKS[q["look"]], q["pictures"])
         _quote_head(cv, q)
-        _quote_table(cv, q)
+        _quote_table(cv, q, q["lines"])
         _quote_foot(cv, q)
         cv.flush()
         total = w.doc.page_count

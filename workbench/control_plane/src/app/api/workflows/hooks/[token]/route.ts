@@ -32,6 +32,11 @@ export const runtime = "nodejs";
 const FORWARDED = [
   "content-type",
   "x-cc-signature",
+  // The signature covers this time, so it must arrive with it (task 7556).
+  "x-cc-timestamp",
+  // The two names of a delivery id. The gateway starts one run for each id.
+  "idempotency-key",
+  "x-cc-delivery",
   "x-hub-signature-256",
   "user-agent",
 ];
