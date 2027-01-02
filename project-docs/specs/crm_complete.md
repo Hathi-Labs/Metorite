@@ -740,6 +740,7 @@ for each flag, in Backlog under epic 2732:
 - `CRM_SAVED_FUNNELS_ORGS` (5e).
 - `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
+- `CRM_QUOTES_ORGS` with `CRM_QUOTE_TAX_ORGS` (10g, task 7463), after the owner preview. They flip only after 10j-1 serves everywhere.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
 - `CRM_TARGETS_ORGS` (9c). Before the flip, the owner decides one question: does the purge of a member delete the targets of that member? Today the purge keeps them with the address (`crm_member_targets` of `_PURGE_KEEPS`), as it keeps a deal of the member.
 
@@ -1493,7 +1494,7 @@ Each default is in the code, or in the plan of its slice. Question 4 blocks the 
 
 ### 10j to 10n. From a quote to an invoice (D287)
 The plan is `project-docs/research/odoo_sales_2026-12.md`. Each task holds its acceptance. Each slice needs its own audit before the build.
-- **10j. Templates and optional lines.** A template holds lines and terms, and never a price. An optional line adds nothing to the total until a person chooses it.
+- **10j. Templates and optional lines.** A template holds lines and terms, and never a price. An optional line adds nothing to the total until a person chooses it. The slices and the rules stand in "The slices of 10j" below.
 - **10k. Price lists.** Rules by product, quantity and dates. Code picks the price, and the quote line shows the rule. It extends the object `price` of 10f-1. There is no second price store.
 - **10l. Variants.** After 10k. A product with no options works as before.
 - **10m. Order and pro-forma.** One order record for the CRM and for OPM-11 (`operations_apps.md`). A confirmed order is locked. The pro-forma says that it is not a tax invoice.
@@ -1501,6 +1502,33 @@ The plan is `project-docs/research/odoo_sales_2026-12.md`. Each task holds its a
 - **A company on Odoo.** 10m and 10n refuse a new order or invoice until its switch (`crm_connectors.md` §9, ODO-3).
 
 **Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f-1, then 10g. 10f-2 after C8b. Then 10m, 10n and 10h. 10j to 10l come after 10g. **In parallel:** 10b with 10f, because they share no file.
+
+### The slices of 10j. Audit of 2027-01-02 (task 7200)
+Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for the owner.
+
+| Slice | Task | What it gives | Tier | State |
+|---|---|---|---|---|
+| 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-5506591a`, dark |
+| 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ☐ after 10j-1 |
+| 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ☐ after 10j-1 |
+| 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ☐ after 10j-3 |
+| 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
+
+**An optional line (10j-1).**
+- Only a product line can be optional. It has its own price and amount. It is in no subtotal, no tax, no place of supply and no total. `_sums` of `quotes.py` is the one place that leaves it out.
+- The PDF prints these lines in a second table after the totals, with the title "Optional items". Their numbers go on from the first table.
+- A save with no `optional` key keeps the stored mark, because an older screen does not know it. The next version and a copy keep it too.
+- The 10% rule, the limit of 100 lines and the size of a sum count these lines too. A download needs a price on each of them.
+- A person chooses a line on a draft: a save with `optional: false` takes it in. The choice of a customer on a public page is 10h.
+- ⚠️ **Before the flip.** A gateway of before 10j-1 writes the lines again with no mark, and the line then counts. So `CRM_QUOTES_ORGS` stays off until 10j-1 serves on production.
+
+**Safe defaults of the later slices.**
+- Only an admin changes the words of a quote, and an empty one prints the words of the company.
+- A template keeps a discount of 10% or less, and it has no price, tax rate or address.
+- There is no editor for a template. An admin saves a quote over it.
+- The start over keeps the templates.
+
+**Fences:** `test_crm_quote_optional_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

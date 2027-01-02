@@ -39,6 +39,13 @@ the days, the two addresses, each line and each sum of that draft. The create th
 draft that is not the same in the transaction of the write is 409 ``quote_not_as_shown``.
 So a member who approved a card never gets other money. The body holds no price for it.
 
+**An optional line** (10j-1, task 7561). A product line with ``optional`` shows apart, and it
+is in no subtotal, no tax, no place of supply and no total. :func:`_sums` is the one place
+that leaves it out. It still has its own price and amount. The 10% rule, the size of a sum
+and the count of lines hold for it too, so a later choice never makes a quote that no one
+can save. A save with no ``optional`` key keeps the stored mark, because an older screen
+does not know it.
+
 **Two saves.** A save carries the ``updated_at`` that the member read. The row lock
 puts two saves in turn, and the second one is 409 ``quote_changed``.
 
@@ -203,6 +210,8 @@ TODAY_TEXT = "The date of your computer is not right. Set it, then try again."
 OLD_DISCOUNT_TEXT = ("This quote has a discount above 10%, so an admin makes the new one. "
                      "Ask an admin of the CRM.")
 EMPTY_TEXT = "This quote has no products. Add one and save, then download the quote."
+ALL_OPTIONAL_TEXT = ("Each product in this quote is optional, so it has no total. Add one product to "
+                     "the quote and save, then download it.")
 DETAILS_OFF_TEXT = ("Your organization does not have the company details yet, and a quote needs "
                     "them. So no quote can be downloaded now.")
 NO_COMPANY_TEXT = ("The company details have no legal name, and a quote needs it. An admin adds "
@@ -249,7 +258,8 @@ class LineIn(BaseModel):
     ``id`` names a line that the quote has: it keeps its product and its price.
     With no ``id`` the line is new, and an item gets the price of today.
     ``use_today_price`` also takes the name, the SKU, the HSN code, the GST rate and the
-    unit of today."""
+    unit of today. With no ``optional``, a line that the quote has keeps its mark, and a
+    new one counts."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -260,6 +270,7 @@ class LineIn(BaseModel):
     discount_bp: StrictInt = Field(default=0, ge=0, le=quote_money.DISCOUNT_WHOLE)
     text: StrictStr | None = None
     use_today_price: bool = False
+    optional: StrictBool | None = None
 
 
 class QuoteIn(BaseModel):
@@ -370,6 +381,7 @@ class _Line:
     price_day: str | None = None
     discount_bp: int = 0
     gst_bp: int | None = None
+    optional: bool = False
 
     def item(self) -> quote_money.Item:
         assert self.qty is not None
@@ -409,7 +421,7 @@ def _checked_line(line: LineIn, at: str, *, admin: bool) -> _Line:
     ident = str(line.id) if line.id else str(uuid.uuid4())
     if line.kind != "item":
         if (line.product_id is not None or line.qty is not None or line.discount_bp
-                or line.use_today_price):
+                or line.use_today_price or line.optional):
             raise _refused(422, "line_words_only", "A section or a note has only text.", at)
         said, words = clean_field(_WORDS[line.kind], line.text or "")
         if words is None and not said:
@@ -426,6 +438,7 @@ def _checked_line(line: LineIn, at: str, *, admin: bool) -> _Line:
     if line.discount_bp > FREE_DISCOUNT_BP and not admin:
         raise _refused(422, "discount_needs_approval", DISCOUNT_TEXT, f"{at}.discount_bp")
     return _Line("item", ident, qty=qty, discount_bp=line.discount_bp,
+                 optional=bool(line.optional),
                  product_id=str(line.product_id) if line.product_id else None)
 
 
@@ -449,7 +462,8 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 
 #: What a sum needs of an item, and the rest of a line.
 _SUM_KEYS = ("'kind', l.kind, 'qty', CAST(l.qty * 1000 AS bigint), "
-             "'price_minor', l.price_minor, 'discount_bp', l.discount_bp, 'gst_bp', l.gst_bp")
+             "'price_minor', l.price_minor, 'discount_bp', l.discount_bp, 'gst_bp', l.gst_bp, "
+             "'optional', l.optional")
 _LINE_KEYS = (_SUM_KEYS + ", 'id', l.id, 'product_id', l.product_id, 'sku', l.sku, "
               "'name', l.name, 'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
               "'price_id', l.price_id, 'price_day', l.price_day")
@@ -515,11 +529,11 @@ _ISSUE_SQL = (f"UPDATE crm_quotes SET issued_at = clock_timestamp() WHERE {_MINE
 _LINE_SQL = (
     "INSERT INTO crm_quote_lines (organization_id, id, quote_id, position, kind, product_id, "
     "sku, name, hsn_sac, unit, text, qty, price_minor, price_id, price_day, discount_bp, "
-    "gst_bp) VALUES "
+    "gst_bp, optional) VALUES "
     "(CAST(:org AS uuid), CAST(:id AS uuid), CAST(:quote AS uuid), :position, :kind, "
     "CAST(:product_id AS uuid), :sku, :name, :hsn_sac, :unit, :text, CAST(:qty AS numeric), "
     "CAST(:price_minor AS bigint), CAST(:price_id AS uuid), CAST(:price_day AS date), "
-    ":discount_bp, CAST(:gst_bp AS int))"
+    ":discount_bp, CAST(:gst_bp AS int), :optional)"
 )
 
 
@@ -611,7 +625,8 @@ async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line
             if old.kind != line.kind or line.product_id not in (None, old.product_id):
                 raise _refused(422, "line_fixed", LINE_FIXED_TEXT, f"lines.{n}")
             if line.kind == "item":
-                line = replace(old, qty=line.qty, discount_bp=line.discount_bp)
+                line = replace(old, qty=line.qty, discount_bp=line.discount_bp,
+                               optional=old.optional if said.optional is None else line.optional)
         elif line.kind == "item" and line.product_id is None:
             raise _refused(422, "product_invalid", "Pick a product.", f"lines.{n}.product_id")
         if line.kind == "item" and (old is None or said.use_today_price):
@@ -655,6 +670,7 @@ async def _put_lines(db: Any, quote_id: str, lines: Sequence[_Line]) -> None:
             "product_id": x.product_id, "sku": x.sku, "name": x.name, "hsn_sac": x.hsn_sac,
             "unit": x.unit, "text": x.text, "price_minor": x.price_minor,
             "price_id": x.price_id, "discount_bp": x.discount_bp, "gst_bp": x.gst_bp,
+            "optional": x.optional,
             "qty": None if x.qty is None else Decimal(x.qty) / quote_money.QTY_PARTS,
             "price_day": date.fromisoformat(x.price_day) if x.price_day else None,
         } for n, x in enumerate(lines)])
@@ -713,10 +729,11 @@ async def _seller_now(db: Any) -> str | None:
 
 def _tax_kept(seller: str | None, bill: Mapping[str, str], ship: Mapping[str, str],
               lines: Iterable[_Line], *, off: bool) -> _TaxKept:
-    """The tax of a write with these addresses and lines. Each write works it out again."""
+    """The tax of a write with these addresses and lines. Each write works it out again. An
+    optional line says nothing of the place: it is not sold yet."""
     if not flags.quote_tax_allowed(_org()):
         return _TaxKept(False, None, None, off)
-    codes = [x.hsn_sac for x in lines if x.kind == "item"]
+    codes = [x.hsn_sac for x in lines if x.kind == "item" and not x.optional]
     return _TaxKept(True, seller, quote_tax.place_of_supply(bill, ship, codes), off)
 
 
@@ -748,6 +765,27 @@ def _money(minor: int | None) -> str | None:
     return None if minor is None else prices.amount_text(minor)
 
 
+@dataclass(frozen=True)
+class _Sums:
+    """The sums of a quote. ``amounts`` has one of each item, by the id of its line. The rest
+    is of the lines that count, so without the optional ones."""
+
+    amounts: dict[str, int | None]
+    counted: list[_Line]
+    each: list[int | None]
+    subtotal: int | None
+    state: str
+
+
+def _sums(lines: Sequence[_Line]) -> _Sums:
+    """⚠️ The one place that leaves an optional line out. The list reads no id of a line, so
+    no count here goes by the id."""
+    counted = [x for x in lines if x.kind == "item" and not x.optional]
+    got = quote_money.add_up([x.item() for x in counted])
+    return _Sums({x.id: quote_money.line_minor(x.item()) for x in lines if x.kind == "item"},
+                 counted, list(got.lines), got.subtotal, got.state)
+
+
 def _line_out(line: _Line, amount: int | None) -> dict[str, Any]:
     if line.kind != "item":
         return {"id": line.id, "kind": line.kind, "text": line.text}
@@ -757,7 +795,7 @@ def _line_out(line: _Line, amount: int | None) -> dict[str, Any]:
         "qty": quote_money.qty_text(line.qty or 0), "price": _money(line.price_minor),
         "price_id": line.price_id, "price_day": line.price_day,
         "discount_bp": line.discount_bp, "gst_bp": line.gst_bp, "amount": _money(amount),
-        "needs_price": line.price_minor is None,
+        "needs_price": line.price_minor is None, "optional": line.optional,
     }
 
 
@@ -766,7 +804,7 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
     null while a price is missing."""
     stored = _stored(row)
     items = [x for x in stored if x.kind == "item"]
-    sums = quote_money.add_up([x.item() for x in items])
+    sums = _sums(stored)
     out: dict[str, Any] = {
         "id": str(row.id), "deal_id": str(row.deal_id), "version": row.version,
         "number": row.number,
@@ -774,18 +812,18 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
         "quote_date": wire(row.quote_date), "valid_until": wire(row.valid_until),
         "issued_at": wire(row.issued_at), "replaced_by": from_jsonb(row.replaced_by),
         "state": sums.state, "subtotal": _money(sums.subtotal), "item_count": len(items),
+        "optional_count": sum(x.optional for x in items),
         "created_by": row.created_by, "created_at": wire(row.created_at),
         "updated_by": row.updated_by, "updated_at": wire(row.updated_at),
         # ⚠️ Old code can save a new address and keep the old states. Then they do not fit.
         **_tax_out(_TaxKept(bool(row.tax_fits), row.tax_seller_state, row.tax_place_state,
-                            bool(row.tax_off)), row.currency, items, sums.lines),
+                            bool(row.tax_off)), row.currency, sums.counted, sums.each),
     }
     if lines:
         for key in ("bill_to", "ship_to"):
             held = from_jsonb(getattr(row, key)) or {}
             out[key] = {k: held.get(k, "") for k in _PARTY}
-        amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
-        out["lines"] = [_line_out(x, amounts.get(x.id)) for x in stored]
+        out["lines"] = [_line_out(x, sums.amounts.get(x.id)) for x in stored]
         # A price that the server read for this quote has the day of the create or a later one.
         made = row.created_at.astimezone(UTC).date().isoformat()
         for x in out["lines"]:
@@ -805,17 +843,15 @@ async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date |
     company = None if deal.company_id is None else (await db.execute(text(
         "SELECT name FROM crm_companies WHERE organization_id = CAST(:org AS uuid) "
         "AND id = CAST(:id AS uuid)"), {"org": _org(), "id": str(deal.company_id)})).scalar()
-    items = [x for x in lines if x.kind == "item"]
-    sums = quote_money.add_up([x.item() for x in items])
-    amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
+    sums = _sums(lines)
     out: dict[str, Any] = {
         "deal": {"id": str(deal.id), "name": deal.name, "company": company},
         "currency": currency, "quote_date": day.isoformat(), "valid_until": wire(until),
         "bill_to": {k: bill.get(k, "") for k in _PARTY},
         "ship_to": {k: ship.get(k, "") for k in _PARTY},
         "state": sums.state, "subtotal": _money(sums.subtotal),
-        **_tax_out(tax, currency, items, sums.lines),
-        "lines": [{k: v for k, v in _line_out(x, amounts.get(x.id)).items()
+        **_tax_out(tax, currency, sums.counted, sums.each),
+        "lines": [{k: v for k, v in _line_out(x, sums.amounts.get(x.id)).items()
                    if k not in ("id", "price_id", "price_day")} for x in lines],
     }
     out["seen"] = hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
@@ -828,7 +864,8 @@ _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_dat
                "valid_until", "issued_at", "state", "subtotal", "created_by", "created_at",
                "updated_by", "updated_at")
 _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
-                   "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp")
+                   "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp",
+                   "optional")
 COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY),
                "tax", "total", "number")
 COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
@@ -1300,8 +1337,10 @@ async def quote_pdf(
                     _still_draft(row)
                 out = quote_out(row)
                 if out["state"] == quote_money.EMPTY:
-                    raise _refused(409, "quote_empty", EMPTY_TEXT)
-                if out["state"] != quote_money.PRICED:
+                    raise _refused(409, "quote_empty",
+                                   ALL_OPTIONAL_TEXT if out["optional_count"] else EMPTY_TEXT)
+                # The page prints the price of an optional line too.
+                if any(x.get("needs_price") for x in out["lines"]):
                     raise _refused(409, "quote_needs_price", NEEDS_PRICE_TEXT)
                 details = await _company(db)
                 # ⚠️ The page prints the GSTIN of today. Another state would sell with a tax

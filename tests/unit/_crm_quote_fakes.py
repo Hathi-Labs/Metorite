@@ -26,7 +26,7 @@ NO_PARTY = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
 def quote_row(version: int = 1, **more: Any) -> dict[str, Any]:
     return {"id": QUOTE_ID, "deal_id": DEAL_ID, "version": version, "currency": "INR",
             "quote_date": "2027-03-10", "valid_until": None, "state": "priced",
-            "subtotal": "3751.50", "item_count": 1,
+            "subtotal": "3751.50", "item_count": 1, "optional_count": 0,
             "issued_at": None, "replaced_by": None, **more}
 
 
@@ -35,7 +35,7 @@ def draft_of(body: dict[str, Any], price: str | None = "1250.50",
     lines = [{"kind": "item", "product_id": x["product_id"], "sku": PRODUCT["sku"],
               "name": PRODUCT["name"], "hsn_sac": None, "gst_bp": None, "unit": PRODUCT["unit"],
               "qty": x["qty"], "price": price, "discount_bp": 0, "amount": amount,
-              "needs_price": price is None} for x in body["lines"]]
+              "needs_price": price is None, "optional": False} for x in body["lines"]]
     return {"deal": {"id": DEAL_ID, "name": DEAL["name"], "company": "Asha Traders"},
             "currency": body["currency"], "quote_date": body["quote_date"], "valid_until": None,
             "bill_to": dict(NO_PARTY), "ship_to": dict(NO_PARTY),
