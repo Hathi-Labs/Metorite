@@ -562,8 +562,9 @@ def build(
             fact["after"] = request.split("?", 1)[0]
             links.append(fact)
         # The detect and ``bc_companies`` send the same read. Keep one copy. Two
-        # calls can read one entity with two filters, and the scrub hides them.
-        same = json.dumps([request, x.variant, x.status, None if companies else x.call])
+        # calls, or the two reads of a query, can read one entity with two filters.
+        # The scrub hides the filters, so the request as it was sent tells them apart.
+        same = json.dumps([x.target, x.variant, x.status, None if companies else x.call])
         if same in seen:
             continue
         seen.add(same)
