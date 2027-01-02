@@ -185,6 +185,11 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "member reads as not in Drafts. It writes nothing and calls no "
         "provider (R8: test_reply_card_left_drafts_r8.py)."
     ),
+    "undo_execution": (
+        "_applied_execution reads the run with mailbox_predicate('ea', "
+        "level='manage') for the session's own email, before the sign-in and "
+        "again after it (R8: test_email_rule_routes_no_session_r8.py)."
+    ),
     "draft_reply_smart": (
         "_draft_reply_context calls _assert_account_owner at the send level "
         "before it reads the mail (R8: test_email_draft_reply_no_session_r8.py)."
@@ -593,6 +598,17 @@ class TestEveryEmailHandlerProvesOwnership:
         assert len(blocks) == 2
         for name, called in blocks.items():
             assert "_assert_account_owner" in called, name
+
+    def test_the_read_of_an_undo_proves_ownership_itself(self):
+        """``undo_execution`` is exempt above, because this read holds the
+        proof, and the route reads the run with nothing else."""
+        tree = ast.parse((_EMAIL / "automation" / "runner.py").read_text(
+            encoding="utf-8-sig"))
+        found = {fn.name: _called_names(fn) for fn in ast.walk(tree)
+                 if isinstance(fn, ast.AsyncFunctionDef)}
+        assert "mailbox_predicate" in found["_applied_execution"]
+        assert "_applied_execution" in found["undo_execution"]
+        assert "execute" not in found["undo_execution"]
 
     def test_the_signature_writer_proves_mailbox_access_itself(self):
         """WS-17 SG-3a (§23.4, §23.3.10). The read and the write of the

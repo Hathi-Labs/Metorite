@@ -19,7 +19,12 @@ from gateway.routes.email.account_ref import resolve_account_filter
 # senders, rules) and the tests address these through the runner seam, and the
 # apply loop below calls them via this module's namespace — so a test patching
 # ``runner.apply_label`` still intercepts every caller.
-from gateway.routes.email.automation import mark_done, notify_flag, rule_once
+from gateway.routes.email.automation import (
+    mark_done,
+    notify_flag,
+    own_labels,
+    rule_once,
+)
 from gateway.routes.email.automation.actions import (  # noqa: F401
     _apply_rule_actions,
     _email_looks_sensitive,
@@ -38,6 +43,7 @@ from gateway.routes.email.automation.engine import (
     _MOVE_ACTIONS,
     UNANSWERED,
     LLMUnavailable,
+    MatchRead,
     _email_payload_from_id,
     _is_conversation_status_rule,
     _match_email_to_rule,
@@ -47,6 +53,8 @@ from gateway.routes.email.automation.engine import (
     classify_matches,
     email_dict_from_row,
     read_classification,
+    read_rule_match,
+    read_tells,
     resolve_classification,
     runs_beside,
     tells_only,
@@ -59,6 +67,7 @@ from gateway.routes.email.automation.jobs import JobTracker
 from gateway.routes.email.automation.label_settle import (
     LabelStep,
     Mailbox,
+    once_more,
     settle_step,
 )
 from gateway.routes.email.automation.learning import (
@@ -83,6 +92,7 @@ from gateway.routes.email.automation.rules import (
 )
 from gateway.routes.email.automation.senders import _maybe_block_cold, read_cold_check
 from gateway.routes.email.core import (
+    SignInRefused,
     _assert_account_owner,
     _attachment_summaries,
     _date_range_clause,
@@ -95,6 +105,7 @@ from gateway.routes.email.core import (
     _savepoint,
     _tenant_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
@@ -148,6 +159,25 @@ class RuleTestRequest(BaseModel):
     body: str | None = None
 
 
+async def _read_preview(
+    db: Any, account_id: str, email: dict[str, str], message_id: str | None,
+) -> tuple[MatchRead, MatchRead | None]:
+    """What :func:`_ask_preview` needs to name the rule of one mail. It reads
+    the rules that run beside another only when a model could still say "none"."""
+    read = await read_rule_match(db, account_id, email, message_id=message_id)
+    return read, None if read.decided else await read_tells(db, read)
+
+
+async def _ask_preview(
+    read: MatchRead, tells: MatchRead | None,
+) -> dict[str, Any] | None:
+    """The first rule that fits, or None. Call it with NO session open: it asks
+    the model (EM-T4a-4 slice 7a). With no rule that files the mail, it is the
+    first rule that runs beside another."""
+    matches = await ask_rule_match(read) or await ask_tells(tells)
+    return matches[0] if matches else None
+
+
 @router.post("/rules/test")
 async def test_rules(
     req: RuleTestRequest,
@@ -157,7 +187,8 @@ async def test_rules(
 
     A selected message must be a mail of ``account_id``, or the answer is
     404 (D-EM-19, EM-T8e-1): the rules of one mailbox never judge the mail
-    of another."""
+    of another. No session is open while the model answers. Fence:
+    ``tests/unit/test_email_rule_routes_no_session_r8.py``."""
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
         if req.email_id:
@@ -167,23 +198,24 @@ async def test_rules(
         else:
             email = {"subject": req.subject or "", "from": req.from_email or "",
                      "body": req.body or "", "to": ""}
-        try:
-            match = await _match_email_to_rule(
-                db, req.account_id, email, message_id=req.email_id or None)
-        except LLMUnavailable:
-            return {"matched": False, "rule": None,
-                    "reason": "The AI classifier is temporarily unavailable — "
-                              "try again in a moment.",
-                    "actions": []}
-        if not match:
-            return {"matched": False, "rule": None, "reason": "No rule matched.",
-                    "actions": []}
-        return {
-            "matched": True,
-            "rule": {"id": match["rule"]["id"], "name": match["rule"]["name"]},
-            "reason": match["reason"],
-            "actions": match["rule"]["actions"],
-        }
+        reads = await _read_preview(
+            db, req.account_id, email, req.email_id or None)
+    try:
+        match = await _ask_preview(*reads)
+    except LLMUnavailable:
+        return {"matched": False, "rule": None,
+                "reason": "The AI classifier is temporarily unavailable — "
+                          "try again in a moment.",
+                "actions": []}
+    if not match:
+        return {"matched": False, "rule": None, "reason": "No rule matched.",
+                "actions": []}
+    return {
+        "matched": True,
+        "rule": {"id": match["rule"]["id"], "name": match["rule"]["name"]},
+        "reason": match["reason"],
+        "actions": match["rule"]["actions"],
+    }
 
 
 class RuleTestRecentRequest(BaseModel):
@@ -200,6 +232,9 @@ async def test_rules_recent(
 
     Returns, per email, which rule would match and the actions it would take —
     inbox-zero's "test on your real inbox" preview. Applies nothing.
+
+    One session reads the mails and the rules, and it closes before the model
+    gets the first question.
     """
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
@@ -215,30 +250,30 @@ async def test_rules_recent(
         org_domains = await resolve_org_domains(db, req.account_id)
         selves = await resolve_self_addresses(db, req.account_id)
         attach = await _attachment_summaries(db, [r.id for r in rows])
-        results = []
-        for r in rows:
-            frm = r.from_address if isinstance(r.from_address, dict) \
-                else json.loads(r.from_address or "{}")
-            email = email_dict_from_row(
-                r, self_email, about, extra_domains=org_domains,
-                attachments=attach.get(str(r.id), ""), self_addresses=selves)
-            try:
-                match = await _match_email_to_rule(
-                    db, req.account_id, email, message_id=str(r.id))
-            except LLMUnavailable:
-                match = None  # preview only — a transient outage, not a verdict
-            results.append({
-                "email_id": str(r.id),
-                "subject": r.subject or "(no subject)",
-                "from": frm.get("name") or frm.get("email", ""),
-                "matched": bool(match),
-                "rule": {"id": match["rule"]["id"], "name": match["rule"]["name"]}
-                if match else None,
-                "reason": match["reason"] if match else "",
-                "actions": [a["type"] for a in match["rule"]["actions"]]
-                if match else [],
-            })
-        return {"results": results}
+        reads = [await _read_preview(db, req.account_id, email_dict_from_row(
+            r, self_email, about, extra_domains=org_domains,
+            attachments=attach.get(str(r.id), ""), self_addresses=selves,
+        ), str(r.id)) for r in rows]
+    results = []
+    for r, read in zip(rows, reads, strict=True):
+        frm = r.from_address if isinstance(r.from_address, dict) \
+            else json.loads(r.from_address or "{}")
+        try:
+            match = await _ask_preview(*read)
+        except LLMUnavailable:
+            match = None  # preview only — a transient outage, not a verdict
+        results.append({
+            "email_id": str(r.id),
+            "subject": r.subject or "(no subject)",
+            "from": frm.get("name") or frm.get("email", ""),
+            "matched": bool(match),
+            "rule": {"id": match["rule"]["id"], "name": match["rule"]["name"]}
+            if match else None,
+            "reason": match["reason"] if match else "",
+            "actions": [a["type"] for a in match["rule"]["actions"]]
+            if match else [],
+        })
+    return {"results": results}
 
 
 #: The rules applied at or after ``:since`` on the named mailboxes of the
@@ -798,86 +833,126 @@ async def reject_execution(
         return {"ok": True, "status": "REJECTED"}
 
 
+async def _applied_execution(db: Any, exec_id: str, owner: str) -> Any:
+    """The APPLIED run that *owner* can undo, or 404 or 400. ``labels`` holds
+    the labels that its rule puts on a mail."""
+    row = (await db.execute(text(
+        # The id of the mail NOW. Outlook gives a moved mail a new id, and
+        # the old one answers 404. The audit row serves a mail that we no
+        # longer hold (EM-T4a-3 PR 4a).
+        """SELECT er.status, er.message_id, em.folder,
+                  COALESCE(em.provider_message_id, er.provider_message_id)
+                    AS provider_message_id,
+                  er.actions_taken, er.account_id, ea.provider,
+                  ea.credentials_encrypted,
+                  ARRAY(SELECT a.label FROM email_actions a
+                         WHERE a.rule_id = er.rule_id AND a.type = 'LABEL'
+                           AND a.label <> '') AS labels
+           FROM email_executed_rules er
+           JOIN email_accounts ea ON er.account_id = ea.id
+           LEFT JOIN email_messages em ON er.message_id = em.id
+           WHERE er.id = :eid AND """
+        + mailbox_predicate("ea", uid="uid", level="manage")
+    ), {"eid": exec_id, "uid": owner})).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    if row.status != "APPLIED":
+        raise HTTPException(
+            status_code=400, detail="Only applied executions can be undone")
+    return row
+
+
 @router.post("/rules/history/{exec_id}/undo")
 async def undo_execution(
     exec_id: str,
     user: UserContext = Depends(get_current_user),
 ):
     """Reverse an APPLIED rule execution where possible: restore the message to
-    the inbox (archive/move/trash/spam) and remove any labels the rule added."""
+    the inbox (archive/move/trash/spam) and remove any labels the rule added.
+
+    No session is open at the mail provider (EM-T4a-4 slice 7a). The run is read
+    again after the sign-in, so an undo that came first answers 400 here, and
+    the move gets the id that the mail has now. The new place is stored right
+    after the move. The status comes last, so an undo that stops can be tried
+    again. Fence: ``tests/unit/test_email_rule_routes_no_session_r8.py``."""
+    from acb_llm.key_store import get_key_store
+
+    owner = user.email or "anonymous"
     async with _tenant_session() as db:
-        row = (await db.execute(text(
-            # The id of the mail NOW. Outlook gives a moved mail a new id, and
-            # the old one answers 404. The audit row serves a mail that we no
-            # longer hold (EM-T4a-3 PR 4a).
-            """SELECT er.status, er.rule_id, er.message_id,
-                      COALESCE(em.provider_message_id, er.provider_message_id)
-                        AS provider_message_id,
-                      er.actions_taken, er.account_id, ea.provider,
-                      ea.credentials_encrypted
-               FROM email_executed_rules er
-               JOIN email_accounts ea ON er.account_id = ea.id
-               LEFT JOIN email_messages em ON er.message_id = em.id
-               WHERE er.id = :eid AND """
-            + mailbox_predicate("ea", uid="uid", level="manage")
-        ), {"eid": exec_id, "uid": user.email or "anonymous"})).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Execution not found")
-        if row.status != "APPLIED":
-            raise HTTPException(
-                status_code=400,
-                detail="Only applied executions can be undone")
-        taken = row.actions_taken if isinstance(row.actions_taken, list) \
-            else json.loads(row.actions_taken or "[]")
+        row = await _applied_execution(db, exec_id, owner)
+    store = get_key_store()
+    provider = _instantiate_provider(
+        row.provider, json.loads(store.decrypt(row.credentials_encrypted)))
+    account_id = str(row.account_id)
+    try:
+        async with signed_in_provider(provider, store, account_id):
+            async with _tenant_session() as db:
+                row = await _applied_execution(db, exec_id, owner)
+            return await _undo(provider, exec_id, row)
+    except SignInRefused:
+        raise HTTPException(status_code=502, detail="Provider auth failed") from None
 
-        from acb_llm.key_store import get_key_store  # noqa: PLC0415
-        store = get_key_store()
-        creds = json.loads(store.decrypt(row.credentials_encrypted))
-        provider = _instantiate_provider(row.provider, creds)
-        if not await provider.authenticate():
-            raise HTTPException(status_code=502, detail="Provider auth failed")
 
-        pmid = row.provider_message_id
-        reversed_actions: list[str] = []
-        # The one set of moving actions. The rule match reads the same set for
-        # its higher threshold (`engine._MOVE_ACTIONS`).
-        if any(t in _MOVE_ACTIONS
-               for t in taken):
-            new_pid = await provider.move_to_folder(pmid, "inbox")
-            if row.message_id:
-                await db.execute(text(
-                    "UPDATE email_messages SET folder='inbox', updated_at=now() "
-                    "WHERE id=:id"
-                ), {"id": str(row.message_id)})
-            if new_pid and new_pid != pmid:
-                if row.message_id:
-                    await _rekey(db, str(row.message_id), pmid, new_pid)
-                pmid = new_pid
-            reversed_actions.append("restored to inbox")
-        if "LABEL" in taken and row.rule_id:
-            lbl_rows = (await db.execute(text(
-                "SELECT label FROM email_actions WHERE rule_id = :rid "
-                "AND type = 'LABEL' AND label IS NOT NULL"
-            ), {"rid": str(row.rule_id)})).fetchall()
-            labels = [r.label for r in lbl_rows if r.label]
-            if labels:
-                try:
-                    await provider.set_labels(pmid, add=[], remove=labels)
-                    reversed_actions.append(
-                        f"removed label(s): {', '.join(labels)}")
-                except Exception:  # noqa: BLE001
-                    pass
-                else:
-                    # Outside the ``try``: a database error must not hide in
-                    # it. A refused push keeps the label here too (task 6640).
-                    if row.message_id:
-                        await mirror_removal(db, str(row.message_id), labels)
-        await db.execute(text(
-            "UPDATE email_executed_rules SET status='UNDONE' WHERE id=:eid"
-        ), {"eid": exec_id})
-        # A 401 during the undo refreshes the token (EM-T4c). Keep it.
-        await _persist_rotated_creds(db, store, str(row.account_id), provider)
-        return {"status": "UNDONE", "reversed": reversed_actions}
+async def _before_labels(
+    row: Any, labels: list[str], *, moved: bool, new_pid: str,
+) -> None:
+    """The block of :func:`_undo` between the move and the label push: the new
+    place of the mail, and the note of the label learner. A sync can read the
+    mail between that push and our last block (task 6680)."""
+    mid = str(row.message_id)
+    async with _tenant_session() as db:
+        if moved:
+            # A member who moved the mail during the call wins here.
+            await db.execute(text(
+                "UPDATE email_messages SET folder='inbox', updated_at=now() "
+                "WHERE id=:id AND folder IS NOT DISTINCT FROM :was"
+            ), {"id": mid, "was": row.folder})
+        if new_pid != row.provider_message_id:
+            await _rekey(db, mid, row.provider_message_id, new_pid)
+        await own_labels.note(db, mid, removed=labels)
+
+
+async def _undo(provider: Any, exec_id: str, row: Any) -> dict[str, Any]:
+    """The provider half of :func:`undo_execution`, with each store in its own
+    short session."""
+    taken = row.actions_taken if isinstance(row.actions_taken, list) \
+        else json.loads(row.actions_taken or "[]")
+    pmid, mid = row.provider_message_id, str(row.message_id or "")
+    labels = list(row.labels) if "LABEL" in taken else []
+    reversed_actions: list[str] = []
+    # The one set of moving actions. The rule match reads the same set for
+    # its higher threshold (`engine._MOVE_ACTIONS`).
+    moved, new_pid = any(t in _MOVE_ACTIONS for t in taken), pmid
+    if moved:
+        new_pid = await provider.move_to_folder(pmid, "inbox") or pmid
+        reversed_actions.append("restored to inbox")
+    if mid and (moved or labels):
+        await once_more(partial(
+            _before_labels, row, labels, moved=moved, new_pid=new_pid))
+    gone: list[str] = []
+    if labels:
+        try:
+            await provider.set_labels(new_pid, add=[], remove=labels)
+        except Exception:
+            # A refused push keeps the label here too (task 6640).
+            _log.warning("email.undo_label_kept", execution_id=exec_id)
+        else:
+            gone = labels
+            reversed_actions.append(f"removed label(s): {', '.join(gone)}")
+
+    async def _undone() -> None:
+        async with _tenant_session() as db:
+            if gone and mid:
+                # One note is enough. A second one can outlive the sync that
+                # ended the first, and then it hides an act of the member.
+                await mirror_removal(db, mid, gone, told=False)
+            await db.execute(text(
+                "UPDATE email_executed_rules SET status='UNDONE' "
+                "WHERE id=:eid AND status='APPLIED'"
+            ), {"eid": exec_id})
+
+    await once_more(_undone)
+    return {"status": "UNDONE", "reversed": reversed_actions}
 
 
 class RuleRunRequest(BaseModel):

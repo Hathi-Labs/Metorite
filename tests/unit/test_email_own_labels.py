@@ -23,7 +23,6 @@ _ROUTES = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes"
 #: each function that calls IT must name ``mirror_label``.
 _NOTED = {
     ("email/automation/actions.py", "remove_label"): "mirror_removal",
-    ("email/automation/runner.py", "undo_execution"): "mirror_removal",
     ("email/transport/messages.py", "update_message"): "note",
     ("email/automation/replyzero.py", "_reconcile_thread_labels"): "note_all",
     ("tasks/capture_email.py", "_tag_thread_task_category"): "note",
@@ -31,6 +30,7 @@ _NOTED = {
 #: ``{(file, function): the function of the file that leaves the note}``. No
 #: session is open at the call, so the block right before it leaves the note.
 _NOTED_BEFORE = {
+    ("email/automation/runner.py", "_undo"): "_before_labels",
     ("email/automation/label_settle.py", "_push_rounds"): "_mirror_step",
     ("email/automation/label_sweep.py", "_send"): "_settle_here",
     ("email/automation/followups.py", "_remind"): "_look_and_mirror",
