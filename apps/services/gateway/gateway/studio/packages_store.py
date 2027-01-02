@@ -4525,7 +4525,7 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
 # same. ``save_draft_files`` writes a revision too. A NULL in ``files`` is a
 # revision from before G17b, and it never holds a draft.
 #
-# STU-CAP-3 (migration 939 at merge): a reference row holds its files as a map
+# STU-CAP-3 (`*_studio_draft_blobs.sql`): a reference row holds its files as a map
 # of path to hash in ``files_map``, and ``files`` holds a marker. Read the files
 # of a revision only through ``get_revision`` and ``_with_files``.
 #

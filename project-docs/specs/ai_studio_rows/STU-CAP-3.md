@@ -10,7 +10,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 
 ## What
 
-🔨 **Slice A BUILT, dark behind `STUDIO_DRAFT_BLOBS_ORGS` (2027-01-01, task 7361).** The migration is number 939 at merge.
+🔨 **Slice A BUILT, dark behind `STUDIO_DRAFT_BLOBS_ORGS` (2027-01-01, task 7361).** The migration is `944_studio_draft_blobs.sql`.
 
 **Why.** Each save of a draft is a revision with the whole app (G17b). An app holds up to 5 MiB. So 200 small saves of one app took about 395 MiB, and no limit counts that table.
 
@@ -58,7 +58,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 
 ### Paths
 
-- `infra/postgres/939_studio_draft_blobs.sql`
+- `infra/postgres/944_studio_draft_blobs.sql`
 - `apps/services/gateway/gateway/studio/revision_files.py`
 - `apps/services/gateway/gateway/studio/packages_store.py`
 - `apps/services/gateway/gateway/routes/studio/packages.py`
@@ -73,7 +73,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 3. The read and the revert of an old revision give the same bytes, for each of the three forms.
 4. A missing text, or a text with a wrong hash, refuses the read and the revert. The draft does not change. A later save, publish or rollback still passes.
 5. The old code refuses the revert of a reference row, and the draft stays equal. The test holds a frozen copy of the old SQL and steps.
-6. After a flip on and off, the next save writes a full row, and its diff names only the changed file.
+6. After a flip on and off, the next save writes a full row. Its diff names only the changed file.
 7. Two saves at once, and a save beside a revert, give ordered revisions that read back.
 8. Organization B reads and writes no text of organization A.
 9. The delete of the app and of the organization leaves no text.
