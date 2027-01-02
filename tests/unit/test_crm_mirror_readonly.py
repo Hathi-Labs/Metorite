@@ -197,8 +197,9 @@ _EXEMPT = {
     # deal that goes for good, in each mode. `test_crm_quotes_r8.py` proves both.
     "quotes.py",
     # CRX 10j-4 (task 7564): the quote templates. They write `crm_quote_templates` and no
-    # record table. Each write route calls the same guard first, and
-    # `test_crm_quote_templates_r8.py` proves it.
+    # record table. The create and the change call the same guard first. The
+    # delete has none: a template can hold the name of a person, and an admin must be able to
+    # remove it in each mode. `test_crm_quote_templates_r8.py` proves both.
     "quote_templates.py",
 }
 

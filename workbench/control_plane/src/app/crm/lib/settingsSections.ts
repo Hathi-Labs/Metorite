@@ -130,7 +130,7 @@ export type SectionContext = {
   imports?: boolean;
   /** CRX 6e: `tags` of `GET /crm/mode`. Absent, the section hides. */
   tags?: boolean;
-  /** CRX 10j-5: `quotes` of `GET /crm/mode`. Absent, the section hides. */
+  /** CRX 10j-5: `quotes` of `GET /crm/mode`, which only a Native CRM has. Absent, the section hides. */
   quotes?: boolean;
   /** CRX 10j-5: the company has a template still. A Mirror CRM shows the section only then. */
   templatesLeft?: boolean;
@@ -174,7 +174,7 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (section.id !== "rules" || ctx.rules === "on") &&
       (section.id !== "value-groups" || ctx.valueGroups === true) &&
       (section.id !== "tags" || ctx.tags === true) &&
-      (section.id !== "quote-templates" || (ctx.quotes === true && (ctx.mode !== "mirror" || ctx.templatesLeft === true))) &&
+      (section.id !== "quote-templates" || (ctx.mode === "mirror" ? ctx.templatesLeft : ctx.quotes) === true) &&
       (section.id !== "lead-assign" || ctx.leadAssign === true) &&
       (section.id !== "import" || ctx.imports === true) &&
       (section.id !== "duplicates" || ctx.merge === true) &&

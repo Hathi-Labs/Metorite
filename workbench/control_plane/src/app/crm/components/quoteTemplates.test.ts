@@ -21,7 +21,7 @@ beforeEach(() => vi.mocked(call).mockReset().mockResolvedValue(undefined));
 it("the section shows to an admin with the quotes on, and in Mirror only while a template is left to delete", () => {
   const has = (ctx: Partial<Parameters<typeof visibleSections>[0]>) =>
     visibleSections({ isAdmin: true, mode: "native", quotes: true, ...ctx }).some((s) => s.id === "quote-templates");
-  expect([has({}), has({ quotes: false }), has({ quotes: undefined }), has({ isAdmin: false }), has({ mode: "mirror" }), has({ mode: "mirror", templatesLeft: true })]).toEqual([true, false, false, false, false, true]);
+  expect([has({}), has({ quotes: false }), has({ quotes: undefined }), has({ isAdmin: false }), has({ mode: "mirror" }), has({ mode: "mirror", quotes: undefined, templatesLeft: true })]).toEqual([true, false, false, false, false, true]);
 });
 
 it.each([

@@ -362,6 +362,7 @@ async def test_r8_the_gates_and_a_mirror_org(qt, app_engine, monkeypatch) -> Non
     made = await _keep(qt, o, quote)
     path, new = f"{T}/{made['id']}", {"name": "B", "quote": _of(quote)}
     rename = {"updated_at": made["updated_at"], "name": "B"}
+    assert "quotes_kept" not in await _ok(qt, admin, "GET", "/crm/mode")
     acts = (("POST", T, new), ("PATCH", path, rename), ("DELETE", path, None))
     with monkeypatch.context() as off:
         off.setattr(get_settings(), "crm_quotes_orgs", qt.org_b, raising=False)
@@ -374,6 +375,8 @@ async def test_r8_the_gates_and_a_mirror_org(qt, app_engine, monkeypatch) -> Non
         for act, url, body in acts[:2]:
             await _no(qt, admin, act, url, body, 409, "mirror_mode_quote")
         assert (await _ok(qt, admin, "GET", T))["templates"] == [made]
+        said = await _ok(qt, admin, "GET", "/crm/mode")
+        assert (said.get("quotes"), said["quotes_kept"]) == (None, True), "the screen asks for the list"
         # A template can hold the name of a person, so a delete works in each mode.
         assert (await _call(qt, _member(o), "DELETE", path, None)).status_code == 403
         await _ok(qt, admin, "DELETE", path, None, 204)

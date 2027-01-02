@@ -625,6 +625,11 @@ class CrmModeModel(BaseModel):
     quotes: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 10j-5 (task 7565): ``true`` in a Mirror CRM on the same three flags. It makes no
+    #: quote, and an admin can still delete the quote templates of before.
+    quotes_kept: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
     #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
     recycle: bool | None = Field(
@@ -755,6 +760,7 @@ async def get_crm_mode(
         prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
                 else None),
         quotes=True if mode == "native" and quotes_allowed(org) else None,
+        quotes_kept=True if mode == "mirror" and quotes_allowed(org) else None,
         company_map=True if mode != "mirror" and company_map_allowed(org) else None,
         task_links=True if task_links_allowed(org) else None,
         lead_assign=True if mode == "native" and lead_assign_allowed(org) else None,

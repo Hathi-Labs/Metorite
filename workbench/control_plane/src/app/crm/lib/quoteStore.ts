@@ -447,7 +447,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
 
   const send = async (gate: Gate = () => "open") => {
     if (press === null || state.making === "running") return;
-    if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT });
+    if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT, gone: null });
     const at = form;
     const asked = press;
     set({ making: "running", makingText: "", gone: null, told: "" });

@@ -12,8 +12,9 @@ Spec: ``project-docs/specs/crm_complete.md`` §16, "The slices of 10j".
 one, for each member. It calls :func:`start`.
 
 **The gates.** The CRM router, then ``flags.require_crm_quotes`` (404), then
-``admin:access:manage`` for a write (403). A Mirror CRM reads the list, and each write is 409
-``mirror_mode_quote``.
+``admin:access:manage`` for a write (403). In a Mirror CRM a create and a change are 409
+``mirror_mode_quote``. The list and the delete work in each mode, because a template can
+hold the name of a person.
 
 **A template holds no price.** It has the products, the quantities, the discounts, the words,
 the days and the own words of a quote. It has no price, tax rate, HSN code, unit, currency or

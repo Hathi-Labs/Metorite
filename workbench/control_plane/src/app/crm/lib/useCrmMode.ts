@@ -454,6 +454,11 @@ export function useQuotesFlag(): boolean {
   return useModeBody(true)?.quotes === true;
 }
 
+/** CRX 10j-5 (task 7565): true in a Mirror CRM that can still have quote templates of before. */
+export function useQuotesKept(enabled: boolean): boolean {
+  return useModeBody(enabled)?.quotes_kept === true;
+}
+
 /** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
 export function useStageTimeFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_time === true;

@@ -253,6 +253,7 @@ import {
   usePlacesFlagKnown,
   useTargetsFlag,
   useQuotesFlag,
+  useQuotesKept,
   useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
@@ -390,7 +391,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 10g-2 (task 7295): the quotes of a deal, on its Overview.
   const quotesFlag = useQuotesFlag();
   // CRX 10j-5: a Mirror CRM keeps the templates of before, and an admin can delete one.
-  const templatesLeft = useTemplatesLeft(ctx.isAdmin && ctx.mode === "mirror" && quotesFlag && view.tab === "settings");
+  const templatesLeft = useTemplatesLeft(useQuotesKept(ctx.isAdmin) && view.tab === "settings");
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
   // CRX 9d (task 6150): the rules of a stage on the screen. Native and
