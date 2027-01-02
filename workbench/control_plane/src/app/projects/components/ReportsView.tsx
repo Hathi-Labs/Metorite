@@ -213,6 +213,7 @@ import {
   createPreviewController,
   gridSpans,
   overviewFilterCount,
+  overviewFlag,
   overviewShown,
   overviewSummary,
   previewRequest,
@@ -1583,8 +1584,9 @@ export function ReportBuilder({
   // sends one request, and the picture does not push the page down later.
   const flagRead = useCachedResource(inOverview ? FLAG_KEY : null, askPlanFlag);
   const flagStore = useMilestoneFlag();
-  const milestonesOn = flagStore || flagRead.data?.on === true;
-  const flagWaits = inOverview && !flagStore && !flagRead.data && !flagRead.error;
+  const flag = overviewFlag(flagStore, flagRead);
+  const milestonesOn = flag.on;
+  const flagWaits = inOverview && flag.waits;
   const [draft, setState] = useState<BuilderState>(initial);
   /** R5g round 1. The key of the choices now, for the guard of a late answer. */
   const keyRef = useRef("");

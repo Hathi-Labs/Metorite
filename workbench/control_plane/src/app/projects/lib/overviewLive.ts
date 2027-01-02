@@ -497,3 +497,15 @@ export function createPreviewController<B>(
 }
 
 export type PreviewController<B> = ReturnType<typeof createPreviewController<B>>;
+
+/**
+ * EM-13b. What Overview knows about the milestone flag. It sends its first preview
+ * when this no longer waits. So a cold load asks one time, with the right sections.
+ * A failed read ends the wait, and it leaves the flag as the store has it.
+ */
+export function overviewFlag(
+  store: boolean,
+  read: { data?: { on: boolean }; loading: boolean },
+): { on: boolean; waits: boolean } {
+  return { on: store || read.data?.on === true, waits: !store && read.loading };
+}

@@ -6,6 +6,9 @@
  * a fake one drives each rule here. The preview controller takes its fetch,
  * so each answer arrives when the test says.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -13,6 +16,7 @@ import {
   type LiveTimerEnv,
   bodyDimmed,
   createPreviewController,
+  overviewFlag,
   startLive,
   startTicker,
 } from "./overviewLive";
@@ -390,5 +394,25 @@ describe("R5g round 1: a tick never drops the answer to a filter", () => {
     const cur = { key: key(12) };
     expect(controller({ key: key(12), body: "old" }, cur).ctl.needed(key(12), false)).toBe(false);
     expect(controller(null, cur).ctl.needed(key(12), false)).toBe(true);
+  });
+});
+
+describe("EM-13b: the first preview waits for the milestone flag", () => {
+  it("waits only while nobody knows the flag", () => {
+    expect(overviewFlag(false, { loading: true })).toEqual({ on: false, waits: true });
+    expect(overviewFlag(false, { data: { on: true }, loading: false })).toEqual({ on: true, waits: false });
+    expect(overviewFlag(false, { data: { on: false }, loading: false })).toEqual({ on: false, waits: false });
+    // The store knows, so no read is needed.
+    expect(overviewFlag(true, { loading: true })).toEqual({ on: true, waits: false });
+    // A failed read has no data and no more loading. Overview asks all the same.
+    expect(overviewFlag(false, { loading: false })).toEqual({ on: false, waits: false });
+  });
+
+  it("the request reads the wait, and it runs again when the wait ends", () => {
+    const view = readFileSync(resolve(process.cwd(), "src/app/projects/components/ReportsView.tsx"), "utf-8");
+    const at = view.indexOf("if (flagWaits) return;");
+    expect(at).toBeGreaterThan(0);
+    expect(view.slice(at, at + 1000)).toContain("[previewKey, ctl, flagWaits]");
+    expect(view).toContain("const flagWaits = inOverview && flag.waits;");
   });
 });
