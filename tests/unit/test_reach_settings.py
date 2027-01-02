@@ -452,6 +452,29 @@ class TestTheBriefTime:
         # One brief for the morning: no full brief follows the one of the night.
         assert await self._brief(world, at(8, 10), brief_at="08:00") == "nothing"
 
+    @pytest.mark.parametrize(("state", "regime"), [("sent", "template"), ("failed", None)])
+    async def test_a_later_time_keeps_the_full_brief_of_the_day(
+            self, world, state, regime):  # noqa: F811
+        """The automatic brief went as the template at 09:30, or failed. Then the member
+        moves the time to 11:00. The full brief still comes when the window opens."""
+        assert await self._brief(world, at(9, 29), brief_at="09:30") == "nothing"
+        seed_brief(world.outbox, at(9, 30).date())
+        world.outbox.rows[-1].update(state=state, regime=regime, reason="send_retry",
+                                     created_at=at(9, 30))
+        assert await self._brief(world, at(11, 5), brief_at="11:00") == "brief_full:sent"
+        assert await self._brief(world, at(11, 6), brief_at="11:00") == "nothing"
+
+    async def test_a_later_time_after_a_full_brief_sends_no_second_one(
+            self, world):  # noqa: F811
+        """The member asked by hand at 09:40, and the template went. The full brief
+        followed at 09:45. No row with the own key of the day exists."""
+        assert await self._brief(world, at(9, 29), brief_at="09:30") == "nothing"
+        seed_brief(world.outbox, at(9, 40).date(), "template")
+        world.outbox.rows[-1].update(key="brief-now:x", created_at=at(9, 40))
+        assert await self._brief(world, at(9, 45), brief_at="09:30") == "brief_full:sent"
+        world.outbox.rows[-1]["created_at"] = at(9, 45)
+        assert await self._brief(world, at(11, 5), brief_at="11:00") == "nothing"
+
     async def test_a_brief_asked_for_in_the_morning_is_the_one_of_the_day(
             self, world):  # noqa: F811
         seed_brief(world.outbox, at(8, 1).date())

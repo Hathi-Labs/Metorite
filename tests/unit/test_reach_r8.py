@@ -317,10 +317,16 @@ class TestCatchUpReads:
                 assert await outbox.full_brief_due(
                     p.org_a, who, day, f"{key}:full", since=since) is (
                         seen and regime == "template")
-            # The own row of the day counts at any time.
-            await outbox.plan(p.org_a, who, kind="brief", signal_ids=[], key=key, body="b",
-                              local_date=day)
-            assert await outbox.brief_planned(p.org_a, who, day, key, since=eight)
+            # A brief of the loop counts at any time, by its key or as a sent one.
+            own = await outbox.plan(p.org_a, who, kind="brief", signal_ids=[], key=key,
+                                    body="b", local_date=day)
+            await outbox.finish(p.org_a, str(own), state="sent", regime="template")
+            with p.admin_engine.begin() as c:
+                c.execute(text("UPDATE reach_outbox SET created_at = :t "
+                               "WHERE id = CAST(:i AS uuid)"), {"t": night, "i": own})
+            for k in (key, "brief:other"):
+                assert await outbox.brief_planned(p.org_a, who, day, k, since=eight)
+            assert await outbox.full_brief_due(p.org_a, who, day, f"{key}:full", since=eight)
 
     async def test_a_free_text_brief_needs_no_full_brief(self, promoted):  # noqa: F811
         p = promoted

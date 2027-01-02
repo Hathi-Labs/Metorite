@@ -421,9 +421,14 @@ _FINISH_PUSH_SQL = (
     "AND channel = 'web_push' AND state = 'planned'"
 )
 
-#: A row of the morning itself, and not of the night before it. A member can ask for a
-#: brief by hand at 00:10. That row holds the new date, and the morning still comes.
-_SINCE = "created_at >= COALESCE(CAST(:since AS timestamptz), '-infinity')"
+#: The key kind of a brief that the member asks for by hand (``POST /reach/brief``).
+BY_HAND = "brief-now"
+
+#: A member can ask for a brief by hand at 00:10. That row holds the new date, and the
+#: morning still comes. So a brief by hand counts only from the start of the morning. A
+#: brief of the loop counts at any time, because the member can move the morning later.
+_SINCE = (f"(dedupe_key NOT LIKE '{BY_HAND}:%' "
+          "OR created_at >= COALESCE(CAST(:since AS timestamptz), '-infinity'))")
 
 _BRIEF_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox "
@@ -684,7 +689,8 @@ async def urgent_since(org: str, member: str, since: datetime) -> int:
 async def brief_planned(org: str, member: str, local_date: date, key: str, *,
                         since: datetime | None = None) -> bool:
     """True when the day's own brief row (*key*) exists in any state, or any
-    brief for *local_date* went out after *since*, the start of that morning. A "Send my brief now" that a closed
+    brief for *local_date* went out. A brief by hand counts only after *since*,
+    the start of that morning. A "Send my brief now" that a closed
     window skipped has its own key, so it does not cancel the held brief of
     the day (RE-2a verification, P3)."""
     async with tenant_session(org) as db:
@@ -723,8 +729,9 @@ async def sent_rows(org: str, member: str, since: datetime, until: datetime,
 
 async def full_brief_due(org: str, member: str, local_date: date, key: str, *,
                          since: datetime | None = None) -> bool:
-    """True when the brief of *local_date* went out as the template after *since*,
-    and no row with *key*, the full brief's key, exists yet (RE-2a)."""
+    """True when the brief of *local_date* went out as the template and no
+    row with *key*, the full brief's key, exists yet (RE-2a). *since* is as in
+    :func:`brief_planned`."""
     async with tenant_session(org) as db:
         return bool((await db.execute(text(_FULL_DUE_SQL), {
             "m": member, "d": local_date, "key": key, "since": since})).scalar())
