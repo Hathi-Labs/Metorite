@@ -35,7 +35,7 @@ cannot save a quote that keeps such a line.
 
 **A look before the write** (CRX 10g-4). The create with ``dry_run`` answers the draft
 that the same body would make now, and writes no quote. Its ``seen`` names the deal,
-the days, the two addresses, each line and each sum of that draft. The create then carries ``seen``, and a
+the days, the two addresses, the own words, each line and each sum of that draft. The create then carries ``seen``, and a
 draft that is not the same in the transaction of the write is 409 ``quote_not_as_shown``.
 So a member who approved a card never gets other money. The body holds no price for it.
 
@@ -50,7 +50,7 @@ does not know it.
 terms and the warranty of one quote. An empty one prints the words of the company details.
 Only an admin changes them (422 ``terms_need_admin``), and a save with no ``terms`` key, or with
 the same words, passes for each member. The next version keeps them. ⚠️ A copy goes to another
-customer, so it starts with the words of the company. No bank detail is ever in a quote.
+customer, so it starts with the words of the company. A quote has no field for a bank detail.
 
 **Two saves.** A save carries the ``updated_at`` that the member read. The row lock
 puts two saves in turn, and the second one is 409 ``quote_changed``.

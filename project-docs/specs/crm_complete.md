@@ -740,7 +740,7 @@ for each flag, in Backlog under epic 2732:
 - `CRM_SAVED_FUNNELS_ORGS` (5e).
 - `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
-- `CRM_QUOTES_ORGS` with `CRM_QUOTE_TAX_ORGS` (10g, task 7463), after the owner preview. They flip only after 10j-1 serves everywhere.
+- `CRM_QUOTES_ORGS` with `CRM_QUOTE_TAX_ORGS` (10g, task 7463), after the owner preview. They flip only after 10j-1, 10j-3 and 10j-3b serve everywhere.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
 - `CRM_TARGETS_ORGS` (9c). Before the flip, the owner decides one question: does the purge of a member delete the targets of that member? Today the purge keeps them with the address (`crm_member_targets` of `_PURGE_KEEPS`), as it keeps a deal of the member.
 
@@ -1511,6 +1511,7 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 | 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-5506591a`, dark |
 | 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-optional-screen-cf2f6214`, dark |
 | 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-terms-339ae3a3`, dark |
+| 10j-3b | 7569 | The own words of a quote on the quote screen | STANDARD, UI | ☐ after 10j-3 |
 | 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ☐ after 10j-3 |
 | 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
 
@@ -1528,7 +1529,9 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - `crm_quotes.terms` holds the payment terms, the delivery terms and the warranty. An empty one prints the words of the company.
 - Only an admin changes them. A save with no `terms` key, or with the same words, passes for each member.
 - The next version keeps them. A copy goes to another customer, so it starts with the words of the company.
-- The bank details stay in the company details. No quote holds them.
+- The bank details stay in the company details. A quote has no field for them.
+- A member who makes a next version of an old version gets the words of that version back. An admin wrote them, so no gate stops it.
+- ⚠️ **Before the flip.** A gateway of before 10j-3 makes a next version with no own words. And no screen shows the words before 10j-3b. So `CRM_QUOTES_ORGS` stays off until both serve on production.
 
 **Safe defaults of the later slices.**
 - A template keeps a discount of 10% or less, and it has no price, tax rate or address.

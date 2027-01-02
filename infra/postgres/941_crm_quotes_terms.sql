@@ -11,7 +11,7 @@
 --   code never reads it, and its UPDATE leaves it alone. A page and a next version of old
 --   code have the words of the company, so `CRM_QUOTES_ORGS` stays off until the new code serves.
 -- The rule of the column: an object of 16 KB at most. quotes.py checks each key and its length.
---   ⚠️ No bank detail ever stands here. It stays in the company details, for admins only.
+--   ⚠️ It has no key for a bank detail. That stays in the company details, for admins only.
 -- Idempotent: IF NOT EXISTS for the column together with its rule. A second run changes
 --   nothing.
 -- Never wait for the lock: the file sets `lock_timeout` first.
