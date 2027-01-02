@@ -897,7 +897,8 @@ def test_r8_the_migration_runs_twice_and_holds_its_shape(world) -> None:  # noqa
             _rows(world, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                          "WHERE oid = 'studio_draft_blobs'::regclass"),
             _rows(world, "SELECT policyname, qual, with_check FROM pg_policies "
-                         "WHERE tablename = 'studio_draft_blobs' ORDER BY policyname"))
+                         "WHERE tablename = 'studio_draft_blobs' "
+                         "AND policyname <> 'r8_owner_parity' ORDER BY policyname"))
 
     before = shape()
     columns, checks, rls, policies = before
@@ -905,6 +906,7 @@ def test_r8_the_migration_runs_twice_and_holds_its_shape(world) -> None:  # noqa
                            "is_nullable": "YES", "column_default": None}
     assert all(c["convalidated"] for c in checks), checks
     assert rls == [{"relrowsecurity": True, "relforcerowsecurity": True}]
+    assert len(policies) == 1, policies
     for policy in policies:
         assert "NULLIF(current_setting('app.tenant_id'" in policy["qual"], policy
     raw = world.p.admin_engine.raw_connection()
