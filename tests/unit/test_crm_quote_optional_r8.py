@@ -122,7 +122,8 @@ async def test_r8_each_answer_leaves_the_line_out(tx, app_engine) -> None:
     lines = [x for x in (await _files(tx, _admin(o)))["quote_lines.csv"]
              if x["quote_id"] == made["id"]]
     assert [x["optional"].lower() for x in lines] == ["true", "false", ""]
-    assert [*lines[0]][-1] == "optional", "a new column comes last"
+    assert [*lines[0]][-3:] == [
+        "optional", "price_list", "price_from_qty"], "a new column comes last"
 
     pdf = (await _pdf(tx, member, made)).content
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:

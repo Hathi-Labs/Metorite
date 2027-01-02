@@ -62,7 +62,7 @@ from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from acb_common.studio_query import QueryError
 from fastapi import Depends, HTTPException, Query
-from gateway.routes.crm import change_log, flags, imports, recycle, tags
+from gateway.routes.crm import change_log, flags, imports, price_lists, recycle, tags
 from gateway.routes.crm import import_plan as ip
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change
@@ -446,7 +446,8 @@ async def _app_links(db: Any, entity: Entity, record_id: str) -> tuple[int, int]
         return await objects_store.count_core_links(db, _HOST_KIND[entity.slug], record_id)
 
 
-async def _notes(db: Any, entity: Entity, kept: Any, other: Any, fixed: int = 0) -> list[str]:
+async def _notes(db: Any, user: UserContext, entity: Entity, kept: Any, other: Any,
+                 fixed: int = 0) -> list[str]:
     said: list[str] = []
     if fixed:
         said.append(f"{fixed:,} app {'record' if fixed == 1 else 'records'} can never change, so "
@@ -466,6 +467,8 @@ async def _notes(db: Any, entity: Entity, kept: Any, other: Any, fixed: int = 0)
         if flags.touch_allowed(_org()) and all(
                 isinstance(_value(r, "first_touch"), dict) for r in (kept, other)):
             said.append("The older first visit stays as the place that the lead came from.")
+    if entity is ORGANIZATIONS and (words := await price_lists.list_words(db, user, kept, other)):
+        said.append(words)
     held = (await db.execute(text(
         "SELECT count(*) FROM package_field_value WHERE record_kind = :k "
         "AND record_id = CAST(:id AS uuid)"),
@@ -524,7 +527,7 @@ async def compare_records(
             other=await _read_out(db, kind, str(gone.id)), fields=fields,
             moves=_moved_words([*counts, ("crm_record_tags", await tags.to_copy(
                 db, kind.slug, str(gone.id), str(kept.id)))]), notes=await _notes(
-                db, kind, kept, gone, fixed),
+                db, user, kind, kept, gone, fixed),
             refusal=_refusal(kept, gone, counts) or slow, seen=_seen(kept, gone))
 
 

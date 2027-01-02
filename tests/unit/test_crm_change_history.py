@@ -106,7 +106,8 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage value in one pipeline (team); Undo puts it back",
     "POST /crm/price-lists": "a new price list (team); no Undo reverses it",
-    "PATCH /crm/price-lists/{list_id}": "a price list renamed (team)",
+    "PATCH /crm/price-lists/{list_id}": "a price list renamed or archived (team)",
+    "PUT /crm/organizations/{record_id}/price-list": "the price list of a company (team)",
     "POST /crm/price-lists/{list_id}/rules": "a new price of a list (team)",
     "POST /crm/price-lists/{list_id}/import": "the prices of a file in one row (team)",
     "PATCH /crm/price-rules/{rule_id}": "a price of a list changed or ended (team)",

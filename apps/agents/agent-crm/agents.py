@@ -14217,7 +14217,10 @@ def _quote_line(line: dict[str, Any], currency: str) -> str:
     head = f"{name} (SKU {sku}) · quantity {line.get('qty')}" + (f" {unit}" if line.get("unit") else "")
     if line.get("needs_price"):
         return f"{head} · needs a price"
-    return (f"{head} · price {_quote_money(currency, line.get('price'))}"
+    # A price of a list says which one (CRX 10k-2), so the member sees why it is not the usual one.
+    source = (f" from the price list {_quote_seen(line['price_list'], _QUOTE_NAME)}"
+              if line.get("price_list") else "")
+    return (f"{head} · price {_quote_money(currency, line.get('price'))}{source}"
             f" · total {_quote_money(currency, line.get('amount'))}")
 
 

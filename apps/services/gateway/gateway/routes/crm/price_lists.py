@@ -4,12 +4,16 @@ Spec: ``project-docs/specs/crm_complete.md`` §16, "The slices of 10k".
 
     GET    /crm/price-lists                      the lists of the company
     POST   /crm/price-lists                      make a list (an admin)
-    PATCH  /crm/price-lists/{list_id}            rename it (an admin)
+    PATCH  /crm/price-lists/{list_id}            rename it, or archive it (an admin)
     GET    /crm/price-lists/{list_id}/rules      the prices of a list, in pages
     POST   /crm/price-lists/{list_id}/rules      add a price (an admin)
     POST   /crm/price-lists/{list_id}/import     add each price of a file (an admin)
     PATCH  /crm/price-rules/{rule_id}            change a price, or set its last day (an admin)
     DELETE /crm/price-rules/{rule_id}            delete a price, on its start day or before (an admin)
+    GET    /crm/organizations/{record_id}/price-list    the list of a company
+    PUT    /crm/organizations/{record_id}/price-list    give it a list, or none (an admin)
+
+:func:`priced` gives the quotes of ``quotes.py`` their prices.
 
 **The gates.** The CRM router, then ``flags.require_crm_price_lists`` (404), then
 ``admin:access:manage`` for a write (403). In a Mirror CRM each write is 409
@@ -32,6 +36,12 @@ the store (:func:`_turn`), so a write that waits over midnight changes no past d
 **One step.** ``slot`` keeps one price of a list, a product, a currency, a quantity and a
 start day (409 ``rule_taken``). ``price_pick.py`` says which price a quantity gets.
 
+**A company** has one list or none (10k-2, migration 945). No other route writes that column,
+and no answer of a company holds it. A list that a company has cannot be archived (409
+``list_in_use``), and an archived one goes to no company (409 ``list_archived``). One lock
+holds the two writes apart. A company can come back from the Recycle bin with an archived
+list, and then its quotes get the standard price.
+
 **The import** reads the file with ``prices.plan_rows``, the one reader of a file of prices.
 It is all or nothing. ⚠️ A heading that it does not know refuses the file: a quantity column
 that drops out would sell one piece at the price of a hundred.
@@ -47,7 +57,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -66,16 +76,20 @@ from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, log_change, quoted
 from gateway.routes.crm.core import (
     CATALOG_PRICE,
+    ORGANIZATIONS,
     _tenant_session,
     assert_writable,
     current_tenant,
+    load_row,
+    require_row,
     router,
 )
 from gateway.routes.crm.own_modules import _clean, _plain
-from gateway.routes.crm.price_pick import Rule
+from gateway.routes.crm.price_pick import Rule, pick
 from gateway.routes.crm.products import _REFUSALS, NO_ROOM_TEXT, _refused, _store_error, _viewer
 from gateway.studio import objects_store, packages_store
-from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictInt, StrictStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
+from sqlalchemy import text
 
 _log = get_logger("gateway.crm.price_lists")
 
@@ -133,10 +147,23 @@ class ListIn(BaseModel):
 
 
 class ListPatch(BaseModel):
+    """A new name, or the archive, or both."""
+
     model_config = ConfigDict(extra="forbid")
 
     updated_at: AwareDatetime
-    name: StrictStr
+    name: StrictStr | None = None
+    archived: StrictBool | None = None
+
+
+class CompanyList(BaseModel):
+    """The list of a company. Null is the standard price. ``was`` is the list that the admin
+    saw, so a change of somebody else in between is 409."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    price_list_id: uuid.UUID | None
+    was: uuid.UUID | None
 
 
 class RuleIn(BaseModel):
@@ -208,7 +235,8 @@ def _state(rule: Rule, today: date) -> str:
 
 
 def _list_out(rec: objects_store.Record) -> dict[str, Any]:
-    return {"id": rec.id, "name": rec.data["name"], "updated_at": rec.updated_at}
+    return {"id": rec.id, "name": rec.data["name"], "archived": bool(rec.data.get("archived")),
+            "updated_at": rec.updated_at}
 
 
 def _rule_out(rec: objects_store.Record, today: date) -> dict[str, Any]:
@@ -291,7 +319,8 @@ def _id(raw: str, code: str, message: str) -> str:
 
 
 async def _list(db: Any, store: _Lists, raw: str, viewer: Viewer) -> objects_store.Record:
-    """The list of the path. 404 when the bound org has none with this id."""
+    """The list of the path, also an archived one. 404 when the bound org has none with this
+    id. An archived list takes changes of its prices, because it can come back."""
     found = await objects_store.get_record(
         db, store.price_list.id, _id(raw, "price_list_not_found", NO_LIST_TEXT),
         package_id=store.package_id, viewer=viewer)
@@ -331,6 +360,13 @@ async def _note(db: Any, user: UserContext, action: str, said: str, list_id: str
     """The row of the Change history. No Undo reverses it."""
     await log_change(db, user, Change(AREA, action, said, change_log.TEAM, list_id,
                                       reversible=False, **more))
+
+
+_MINE = "organization_id = CAST(:org AS uuid)"
+
+
+def _org() -> str:
+    return str(current_tenant())
 
 
 change_log.gated(AREA, flags.price_lists_allowed)
@@ -396,13 +432,13 @@ async def make_price_list(
 
 
 @router.patch("/price-lists/{list_id}", dependencies=_ADMIN)
-async def rename_price_list(
+async def change_price_list(
     list_id: str, request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Rename a list. No price of it changes."""
+    """Rename a list, or archive it. No price of it changes."""
     viewer = _viewer(user)
     body = await prices._read_body(request, ListPatch)
-    name = _checked_name(body.name)
+    name = None if body.name is None else _checked_name(body.name)
     found = _id(list_id, "price_list_not_found", NO_LIST_TEXT)
     try:
         async with _tenant_session() as db:
@@ -413,17 +449,33 @@ async def rename_price_list(
                 updated_at=body.updated_at)
             if old is None:
                 raise _refused(404, "price_list_not_found", NO_LIST_TEXT)
-            if old.data["name"] == name:
+            was, had = str(old.data["name"]), bool(old.data.get("archived"))
+            name = was if name is None else name
+            archived = had if body.archived is None else body.archived
+            if (name, archived) == (was, had):
                 return _list_out(old)
+            if archived and not had:
+                # lock_record holds the org lock, and a write of a company takes it too.
+                used = (await db.execute(text(
+                    f"SELECT count(*) FROM crm_companies WHERE {_MINE} "
+                    "AND price_list_id = CAST(:id AS uuid)"), {"org": _org(), "id": found})).scalar()
+                if used:
+                    raise _refused(409, "list_in_use", (
+                        f"{used} {'company has' if used == 1 else 'companies have'} this price "
+                        "list. Give them another one first."))
             rec = await objects_store.update_record(
                 db, viewer.email, store.price_list.id, found,
-                {"name": name, "fold": ip.fold(name)},
+                {"name": name, "fold": ip.fold(name), "archived": archived},
                 package_id=store.package_id, viewer=viewer)
             if rec is None:
                 raise _refused(404, "price_list_not_found", NO_LIST_TEXT)
-            await _note(db, user, change_log.CHANGE,
-                        f"Renamed the price list {quoted(old.data['name'])} to {quoted(name)}",
-                        found, before={"name": old.data["name"]}, after={"name": name})
+            said = [*([f"Renamed the price list {quoted(was)} to {quoted(name)}"]
+                      if name != was else []),
+                    *([f"{'Archived' if archived else 'Brought back'} the price list {quoted(name)}"]
+                      if archived != had else [])]
+            await _note(db, user, change_log.CHANGE, ". ".join(said), found,
+                        before={"name": was, "archived": had},
+                        after={"name": name, "archived": archived})
     except _REFUSALS as exc:
         raise _error(exc, of_list=True) from None
     return _list_out(rec)
@@ -606,6 +658,178 @@ async def delete_rule(rule_id: str, user: UserContext = Depends(get_current_user
         raise _error(exc) from None
 
 
+# ── The list of a company (10k-2) ───────────────────────────────────────────
+
+
+def _company_out(found: objects_store.Record | None, user: UserContext) -> dict[str, Any]:
+    return {"price_list": None if found is None else _list_out(found),
+            "can_edit": bool(user.has_permission(ADMIN_PERMISSION))}
+
+
+async def _held_list(db: Any, raw: Any, viewer: Viewer) -> objects_store.Record | None:
+    """The stored list with the id *raw*, or None. A company with no list asks no store."""
+    if raw is None:
+        return None
+    store = await _store(db)
+    return await objects_store.get_record(db, store.price_list.id, str(raw),
+                                          package_id=store.package_id, viewer=viewer)
+
+
+@router.get("/organizations/{record_id}/price-list", dependencies=_GATES)
+async def get_company_list(
+    record_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The price list of one company, or null for the standard price."""
+    viewer = _viewer(user)
+    try:
+        async with _tenant_session() as db:
+            row = await require_row(db, ORGANIZATIONS.table, record_id, ORGANIZATIONS.label)
+            found = await _held_list(db, row.price_list_id, viewer)
+    except _REFUSALS as exc:
+        raise _error(exc) from None
+    return _company_out(found, user)
+
+
+@router.put("/organizations/{record_id}/price-list", dependencies=_ADMIN)
+async def set_company_list(
+    record_id: str, request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Give a company a price list, or none. Each quote that exists keeps its prices."""
+    viewer = _viewer(user)
+    body = await prices._read_body(request, CompanyList)
+    wanted = None if body.price_list_id is None else str(body.price_list_id)
+    try:
+        async with _tenant_session() as db:
+            await _writable(db)
+            # ⚠️ The company first, and then the store: the order of a merge (merge.py).
+            row = await require_row(db, ORGANIZATIONS.table, record_id, ORGANIZATIONS.label,
+                                    lock=True)
+            store = await _store(db)
+            # The lock of the archive, so no company gets a list that goes.
+            await _turn(db, store)
+            had = None if row.price_list_id is None else str(row.price_list_id)
+            if had != (None if body.was is None else str(body.was)):
+                raise _refused(409, "company_list_changed", (
+                    "Somebody changed the price list of this company a moment ago. Read it again."))
+            found = None if wanted is None else await _list(db, store, wanted, viewer)
+            if found is not None and found.data.get("archived") and wanted != had:
+                raise _refused(409, "list_archived", "This price list is archived. Pick another "
+                               "one, or bring it back first.", "price_list_id")
+            if wanted != had:
+                await db.execute(text(
+                    f"UPDATE crm_companies SET price_list_id = CAST(:list AS uuid) WHERE {_MINE} "
+                    "AND id = CAST(:id AS uuid)"),
+                    {"org": _org(), "list": wanted, "id": str(row.id)})
+                old = await _held_list(db, had, viewer)
+                said = (f"Gave the price list {quoted(found.data['name'])} to {quoted(row.name)}"
+                        if found is not None else
+                        f"Took the price list {quoted(old.data['name'] if old else '')} "
+                        f"from {quoted(row.name)}")
+                await _note(db, user, change_log.CHANGE, said, wanted or str(had),
+                            before={"company_id": str(row.id), "price_list_id": had},
+                            after={"company_id": str(row.id), "price_list_id": wanted})
+    except _REFUSALS as exc:
+        raise _error(exc) from None
+    _log.info("crm.price_lists.company", company_id=str(row.id), list_id=wanted)
+    return _company_out(found, user)
+
+
+async def list_words(db: Any, user: UserContext, kept: Any, gone: Any) -> str | None:
+    """What a merge says of the list of the company that goes, or None when nothing is lost.
+    ``merge.py`` shows it before the admin merges."""
+    if not flags.price_lists_allowed(_org()) or gone.price_list_id in (None, kept.price_list_id):
+        return None
+    names = []
+    viewer = _viewer(user)
+    for row in (gone, kept):
+        found = await _held_list(db, row.price_list_id, viewer)
+        names.append(None if found is None else str(found.data["name"]))
+    new = f"the prices of {quoted(names[1])}" if names[1] else "the standard prices"
+    return (f"The price list {quoted(names[0] or '')} of the company that goes does not come "
+            f"along. New quotes get {new}.")
+
+
+# ── The prices of a quote (10k-2) ───────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Offer:
+    """A product with its price for one quantity. ``minor`` is None when it has no price.
+    ``from_qty`` is None for a company with no list, and each quantity then has this price."""
+
+    product: objects_store.Record
+    minor: int | None
+    price_id: str | None
+    list_id: str | None = None
+    list_name: str | None = None
+    from_qty: int | None = None
+    to_qty: int | None = None
+
+
+async def list_of_deal(db: Any, company_id: Any) -> str | None:
+    """The price list of the company of a deal, or None for the standard price. Off the flag
+    it reads nothing."""
+    if company_id is None or not flags.price_lists_allowed(_org()):
+        return None
+    row = await load_row(db, ORGANIZATIONS.table, str(company_id))
+    return None if row is None or row.price_list_id is None else str(row.price_list_id)
+
+
+async def _rules_of(db: Any, store: _Lists, list_id: str, product_ids: Sequence[str],
+                    currency: str, today: date, viewer: Viewer) -> dict[str, list[Rule]]:
+    """Each rule of the products in one list and one currency that started by *today*. ⚠️ It
+    reads to the end: a page that is left out could hold the price that counts."""
+    out: dict[str, list[Rule]] = {i: [] for i in product_ids}
+    found = [{"field": "price_list", "op": "eq", "value": {"id": list_id}},
+             {"field": "product", "op": "in", "value": [{"id": i} for i in product_ids]},
+             {"field": "valid_from", "op": "lte", "value": today.isoformat()}]
+    offset = 0
+    while True:
+        page = await objects_store.query_records(
+            db, package_id=store.package_id, object_id=store.rule.id, viewer=viewer, filter=found,
+            sort={"field": "slot", "dir": "asc"}, limit=PAGE, offset=offset)
+        if page is None:
+            raise _refused(503, "catalog_not_ready", prices.NOT_READY_TEXT)
+        for rec in page.records:
+            if rec.data["currency"] == currency:
+                out[str(rec.data["product"]["id"])].append(_rule(rec))
+        if len(page.records) < PAGE:
+            return out
+        offset += PAGE
+
+
+async def priced(db: Any, viewer: Viewer, list_id: str | None, asks: Sequence[tuple[str, int]],
+                 currency: str, today: date) -> list[Offer | None]:
+    """One answer for each ``(product, quantity)`` of *asks*, in their order, with the price of
+    *today*. None: the product is not in the CRM. ⚠️ The one path from a quote to a price.
+    ``price_pick.pick`` holds the rule of the lists, and ``prices.current_ids`` the one of the
+    standard price. It raises the refusals of the store."""
+    ids = [p for p, _ in asks]
+    base = await prices.priced_products(db, viewer, ids, currency, today)
+    held = await _held_list(db, list_id, viewer) if base else None
+    if held is not None and held.data.get("archived"):
+        held = None
+    rules: dict[str, list[Rule]] = {}
+    if held is not None:
+        rules = await _rules_of(db, await _store(db), held.id, list(base), currency, today, viewer)
+    out: list[Offer | None] = []
+    for product_id, qty in asks:
+        got = base.get(product_id)
+        if got is None:
+            out.append(None)
+            continue
+        offer = Offer(got.product, None if got.price is None else int(got.price.data["amount"]["minor"]),
+                      None if got.price is None else got.price.id)
+        if held is not None:
+            best = pick(rules[product_id], qty, today)
+            offer = replace(offer, from_qty=best.from_qty, to_qty=best.to_qty)
+            if best.rule is not None:
+                offer = replace(offer, minor=best.rule.minor, price_id=best.rule.id,
+                                list_id=held.id, list_name=str(held.data["name"]))
+        out.append(offer)
+    return out
+
+
 # ── The import ──────────────────────────────────────────────────────────────
 
 
@@ -678,4 +902,5 @@ async def import_rules(
     return {"added": len(rows), "rows": len(table.rows)}
 
 
-__all__ = ["AREA", "IMPORT_NAMES", "MAX_LISTS", "rule_data"]
+__all__ = ["AREA", "IMPORT_NAMES", "MAX_LISTS", "Offer", "list_of_deal", "list_words", "priced",
+           "rule_data"]

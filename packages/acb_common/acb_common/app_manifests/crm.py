@@ -536,6 +536,8 @@ CRM = App(
         Route("POST", "/crm/price-lists/{list_id}/import", "", "X", reason=_PRICE_IMPORT),
         Route("PATCH", "/crm/price-rules/{rule_id}", "", "X", reason=_PRICE_LISTS),
         Route("DELETE", "/crm/price-rules/{rule_id}", "", "X", reason=_PRICE_LISTS),
+        Route("GET", "/crm/organizations/{record_id}/price-list", "", "X", reason=_PRICE_LISTS),
+        Route("PUT", "/crm/organizations/{record_id}/price-list", "", "X", reason=_PRICE_LISTS),
         # ── quotes.py (CRX 10g-1, dark behind CRM_QUOTES_ORGS) ──
         # 10g-4 (task 7297): the pack crm-quotes reads the list and makes a draft.
         Route("GET", "/crm/deals/{deal_id}/quotes", "crm_deal_quotes", "A",

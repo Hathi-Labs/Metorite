@@ -125,6 +125,7 @@ from gateway.document_details import (
 from gateway.file_headers import type_guard
 from gateway.routes.crm import (
     flags,
+    price_lists,
     prices,
     product_pictures,
     quote_document,
@@ -216,6 +217,8 @@ TAX_FIXED_TEXT = ("The GST settings of the company changed after this version wa
                   "version does not change. Make the next version, or open the newest one.")
 NO_TODAY_TEXT = ("This product has no price today in the currency of the quote. "
                  "Add one in Products.")
+NO_QTY_PRICE_TEXT = ("This product has no price today for this quantity. Keep the old quantity, or "
+                     "add a price in Products.")
 LINE_GONE_TEXT = "This line is not in the quote now. Read the quote again."
 LINE_FIXED_TEXT = "A line keeps its kind and its product. Remove it, and add a new line."
 TOO_MUCH_TEXT = "This sum is too large for a quote."
@@ -419,6 +422,18 @@ class _Line:
     discount_bp: int = 0
     gst_bp: int | None = None
     optional: bool = False
+    #: The list that gave the price, and the range of quantities, in thousandths, in which the
+    #: price holds (10k-2). With no range, each quantity keeps the price.
+    price_list_id: str | None = None
+    price_list: str | None = None
+    price_from_qty: int | None = None
+    price_to_qty: int | None = None
+
+    def outside(self, qty: int | None) -> bool:
+        """True when the price of this line does not hold for *qty*."""
+        return (qty is not None and self.price_from_qty is not None
+                and (qty < self.price_from_qty
+                     or (self.price_to_qty is not None and qty >= self.price_to_qty)))
 
     def item(self) -> quote_money.Item:
         assert self.qty is not None
@@ -530,7 +545,10 @@ _SUM_KEYS = ("'kind', l.kind, 'qty', CAST(l.qty * 1000 AS bigint), "
              "'optional', l.optional")
 _LINE_KEYS = (_SUM_KEYS + ", 'id', l.id, 'product_id', l.product_id, 'sku', l.sku, "
               "'name', l.name, 'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
-              "'price_id', l.price_id, 'price_day', l.price_day")
+              "'price_id', l.price_id, 'price_day', l.price_day, "
+              "'price_list_id', l.price_list_id, 'price_list', l.price_list, "
+              "'price_from_qty', CAST(l.price_from_qty * 1000 AS bigint), "
+              "'price_to_qty', CAST(l.price_to_qty * 1000 AS bigint)")
 
 
 def _select(fields: str, keys: str, only: str = "") -> str:
@@ -594,11 +612,12 @@ _ISSUE_SQL = (f"UPDATE crm_quotes SET issued_at = clock_timestamp() WHERE {_MINE
 _LINE_SQL = (
     "INSERT INTO crm_quote_lines (organization_id, id, quote_id, position, kind, product_id, "
     "sku, name, hsn_sac, unit, text, qty, price_minor, price_id, price_day, discount_bp, "
-    "gst_bp, optional) VALUES "
+    "gst_bp, optional, price_list_id, price_list, price_from_qty, price_to_qty) VALUES "
     "(CAST(:org AS uuid), CAST(:id AS uuid), CAST(:quote AS uuid), :position, :kind, "
     "CAST(:product_id AS uuid), :sku, :name, :hsn_sac, :unit, :text, CAST(:qty AS numeric), "
     "CAST(:price_minor AS bigint), CAST(:price_id AS uuid), CAST(:price_day AS date), "
-    ":discount_bp, CAST(:gst_bp AS int), :optional)"
+    ":discount_bp, CAST(:gst_bp AS int), :optional, CAST(:price_list_id AS uuid), :price_list, "
+    "CAST(:price_from_qty AS numeric), CAST(:price_to_qty AS numeric))"
 )
 
 
@@ -671,11 +690,38 @@ def _stored(row: Any) -> list[_Line]:
     return [_Line(**x) for x in from_jsonb(row.lines) or []]
 
 
+def _with(line: _Line, offer: price_lists.Offer, today: date) -> _Line:
+    """*line* with each value of the catalog of today. One moment for the whole line: no new
+    price beside an old HSN code or unit. With no price today, it has none."""
+    product = product_out(offer.product)
+    priced = offer.minor is not None
+    return replace(
+        line, sku=product["sku"], name=product["name"] or product["sku"],
+        hsn_sac=product["hsn_sac"], unit=product["unit"],
+        gst_bp=quote_money.rate_bp(product["gst_rate"]), price_minor=offer.minor,
+        price_id=offer.price_id, price_day=today.isoformat() if priced else None,
+        price_list_id=offer.list_id, price_list=offer.list_name,
+        price_from_qty=offer.from_qty, price_to_qty=offer.to_qty)
+
+
+async def _offers(db: Any, user: UserContext, list_id: str | None, currency: str,
+                  lines: Sequence[_Line], today: date) -> list[price_lists.Offer | None]:
+    """The price of today for each item of *lines*, in their order."""
+    try:
+        return await price_lists.priced(
+            db, _viewer(user), list_id, [(str(x.product_id), x.qty or 0) for x in lines],
+            currency, today)
+    except _REFUSALS as exc:
+        raise prices._price_error(exc) from None
+
+
 async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line],
-                body: Sequence[LineIn], stored: Mapping[str, _Line],
+                body: Sequence[LineIn], stored: Mapping[str, _Line], list_id: str | None,
                 gone: list[int] | None = None) -> list[_Line]:
     """The lines to store. A line that the quote has keeps its product and its price. A
-    new item, and one with ``use_today_price``, gets the price of today.
+    new item, and one with ``use_today_price``, gets the price of today. So does a line whose
+    new quantity is outside the range of its price (10k-2): else one piece keeps the price of
+    a thousand. *list_id* is the price list of the company now.
 
     *stored* holds the lines of THIS quote only, so the id of a line of another quote
     is 422 and no value of it shows.
@@ -698,36 +744,27 @@ async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line
                                optional=old.optional if said.optional is None else line.optional)
         elif line.kind == "item" and line.product_id is None:
             raise _refused(422, "product_invalid", "Pick a product.", f"lines.{n}.product_id")
-        if line.kind == "item" and (old is None or said.use_today_price):
+        if line.kind == "item" and (old is None or said.use_today_price
+                                    or old.outside(line.qty)):
             asks.append(n)
         out.append(line)
     if not asks:
         return out
     today = prices._today()
-    try:
-        found = await prices.priced_products(
-            db, _viewer(user), [str(out[n].product_id) for n in asks], currency, today)
-    except _REFUSALS as exc:
-        raise prices._price_error(exc) from None
-    for n in asks:
-        got = found.get(str(out[n].product_id))
+    offers = await _offers(db, user, list_id, currency, [out[n] for n in asks], today)
+    for n, got in zip(asks, offers, strict=True):
         if got is None and gone is not None:
             gone.append(n)
             continue
         if got is None:
             raise _refused(422, "product_not_found", prices.NO_PRODUCT_TEXT,
                            f"lines.{n}.product_id")
-        if body[n].id is not None and got.price is None:
-            # The old price stays. A press of the button never removes one.
-            raise _refused(422, "no_price_today", NO_TODAY_TEXT, f"lines.{n}")
-        # One moment for the whole line: no new price beside an old HSN code or unit.
-        product = product_out(got.product)
-        out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
-                         hsn_sac=product["hsn_sac"], unit=product["unit"],
-                         gst_bp=quote_money.rate_bp(product["gst_rate"]))
-        if got.price is not None:
-            out[n] = replace(out[n], price_minor=int(got.price.data["amount"]["minor"]),
-                             price_id=got.price.id, price_day=today.isoformat())
+        if body[n].id is not None and got.minor is None and (
+                body[n].use_today_price or out[n].price_minor is not None):
+            # The old price stays. No press and no new quantity takes one away.
+            raise _refused(422, "no_price_today", NO_TODAY_TEXT if body[n].use_today_price
+                           else NO_QTY_PRICE_TEXT, f"lines.{n}")
+        out[n] = _with(out[n], got, today)
     return out
 
 
@@ -742,8 +779,10 @@ async def _put_lines(db: Any, quote_id: str, lines: Sequence[_Line]) -> None:
             "product_id": x.product_id, "sku": x.sku, "name": x.name, "hsn_sac": x.hsn_sac,
             "unit": x.unit, "text": x.text, "price_minor": x.price_minor,
             "price_id": x.price_id, "discount_bp": x.discount_bp, "gst_bp": x.gst_bp,
-            "optional": x.optional,
-            "qty": None if x.qty is None else Decimal(x.qty) / quote_money.QTY_PARTS,
+            "optional": x.optional, "price_list_id": x.price_list_id, "price_list": x.price_list,
+            **{k: None if v is None else Decimal(v) / quote_money.QTY_PARTS for k, v in (
+                ("qty", x.qty), ("price_from_qty", x.price_from_qty),
+                ("price_to_qty", x.price_to_qty))},
             "price_day": date.fromisoformat(x.price_day) if x.price_day else None,
         } for n, x in enumerate(lines)])
 
@@ -869,6 +908,12 @@ def _line_out(line: _Line, amount: int | None) -> dict[str, Any]:
         "price_id": line.price_id, "price_day": line.price_day,
         "discount_bp": line.discount_bp, "gst_bp": line.gst_bp, "amount": _money(amount),
         "needs_price": line.price_minor is None, "optional": line.optional,
+        # Only a company with a price list has these, so each other answer is as before.
+        **({} if line.price_from_qty is None else {
+            "price_list_id": line.price_list_id, "price_list": line.price_list,
+            "price_from_qty": quote_money.qty_text(line.price_from_qty),
+            "price_to_qty": (None if line.price_to_qty is None
+                             else quote_money.qty_text(line.price_to_qty))}),
     }
 
 
@@ -941,7 +986,7 @@ _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_dat
                "updated_by", "updated_at")
 _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
                    "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp",
-                   "optional")
+                   "optional", "price_list", "price_from_qty")
 COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY),
                "tax", "total", "number", *_TERMS)
 COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
@@ -1071,6 +1116,7 @@ async def create_quote(
             if start is not None:
                 checked, said = _checked_lines(start.lines, admin=_is_admin(user)), start.lines
             lines = await _fill(db, user, currency, checked, said, {},
+                                await price_lists.list_of_deal(db, deal.company_id),
                                 None if start is None else gone)
             if start is not None and gone:
                 start.without(gone, body.without_gone)
@@ -1137,8 +1183,10 @@ async def save_quote(
         if row.updated_at != body.updated_at:
             raise _refused(409, "quote_changed", CHANGED_TEXT)
         terms = _terms_to_store(body.terms, _terms_of(row), admin=_is_admin(user))
+        deal = await require_row(db, DEALS.table, str(row.deal_id), DEALS.label)
         lines = await _fill(db, user, row.currency, checked, body.lines,
-                            {x.id: x for x in _stored(row)})
+                            {x.id: x for x in _stored(row)},
+                            await price_lists.list_of_deal(db, deal.company_id))
         _check_size(lines)
         tax = _tax_kept(await _seller_now(db), bill, ship, lines,
                         off=bool(row.tax_off) if body.tax_off is None else body.tax_off)
@@ -1172,6 +1220,9 @@ async def delete_quote(
 
 #: What the catalog owns of a line, beside its price and its GST rate.
 _OF_PRODUCT = ("sku", "name", "hsn_sac", "unit")
+#: A line whose price no list gave.
+_NO_LIST = {"price_list_id": None, "price_list": None, "price_from_qty": None,
+            "price_to_qty": None}
 
 
 @dataclass(frozen=True)
@@ -1184,53 +1235,54 @@ class _Both:
     notes: list[dict[str, Any]]
 
 
-async def _both(db: Any, user: UserContext, row: Any) -> _Both:
-    """The two versions of each line of *row*. The server reads each value.
+async def _both(db: Any, user: UserContext, row: Any, list_id: str | None, *,
+                own: bool) -> _Both:
+    """The two versions of each line of *row*. The server reads each value. *list_id* is the
+    price list of the company that gets the new quote, and *own* says that it is the next
+    version on the same deal.
 
     ⚠️ An old price that is not the price of today gets a ``price_day`` before today, so
     ``old_price`` marks it. That day is only a mark. Somebody can correct a price on the day
     of the quote, and the old one was then the price of no earlier day. So the screen shows
-    no day beside "Old price". A price that is the same today gets the day of today."""
+    no day beside "Old price". A price that is the same today gets the day of today.
+
+    ⚠️ A copy to a company without the list of a line never offers the price of that list
+    (10k-2). Both drafts then have the price of today, and ``lost_list`` of the note names the
+    list."""
     stored, today = _stored(row), prices._today()
-    try:
-        found = await prices.priced_products(
-            db, _viewer(user), [str(x.product_id) for x in stored if x.kind == "item"],
-            row.currency, today)
-    except _REFUSALS as exc:
-        raise prices._price_error(exc) from None
+    items = [x for x in stored if x.kind == "item"]
+    offers = iter(await _offers(db, user, list_id, row.currency, items, today))
     before = (today - timedelta(days=1)).isoformat()
     out = _Both([], [], [])
     for line in stored:
         line = replace(line, id=str(uuid.uuid4()))
-        got = found.get(str(line.product_id)) if line.kind == "item" else None
+        got = next(offers) if line.kind == "item" else None
+        lost = None if own or line.price_list_id in (None, list_id) else line.price_list
         if line.kind != "item":
             old = new = line
             changed: list[str] = []
         else:
-            new = replace(line, price_minor=None, price_id=None, price_day=None)
-            if got is not None:
-                product = product_out(got.product)
-                new = replace(new, sku=product["sku"], name=product["name"] or product["sku"],
-                              hsn_sac=product["hsn_sac"], unit=product["unit"],
-                              gst_bp=quote_money.rate_bp(product["gst_rate"]))
-                if got.price is not None:
-                    new = replace(new, price_minor=int(got.price.data["amount"]["minor"]),
-                                  price_id=got.price.id, price_day=today.isoformat())
+            new = (_with(line, got, today) if got is not None else
+                   replace(line, price_minor=None, price_id=None, price_day=None, **_NO_LIST))
             changed = [k for k in _OF_PRODUCT if (getattr(line, k) or "") != (getattr(new, k) or "")]
             # ⚠️ Never ``or``: a rate of 0 is a rate, and no rate is not 0. A line with no rate
             # asks too, so no rate comes in that the member did not see.
             if line.gst_bp != new.gst_bp:
                 changed.append("gst_bp")
             old = line
+            of_price = {k: getattr(new, k) for k in ("price_minor", "price_id", "price_day", *_NO_LIST)}
             if line.price_minor != new.price_minor:
                 changed.append("price")
-                if line.price_day is not None:
+                if lost is not None:
+                    old = replace(line, **of_price)
+                elif line.price_day is not None:
                     old = replace(line, price_day=min(line.price_day, before))
             elif new.price_minor is not None:
-                old = replace(line, price_id=new.price_id, price_day=new.price_day)
+                old = replace(line, **of_price)
         out.old.append(old)
         out.new.append(new)
-        out.notes.append({"changed": changed, "gone": line.kind == "item" and got is None})
+        out.notes.append({"changed": changed, "gone": line.kind == "item" and got is None,
+                          **({} if lost is None else {"lost_list": lost})})
     return out
 
 
@@ -1272,7 +1324,8 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
             if abs((body.today - prices._today()).days) > 1:
                 raise _refused(422, "day_not_today", TODAY_TEXT, "today")
             n = await _room(db, args)
-            both = await _both(db, user, row)
+            both = await _both(db, user, row, await price_lists.list_of_deal(db, deal.company_id),
+                               own=own)
             if not _is_admin(user) and any(x.discount_bp > FREE_DISCOUNT_BP for x in both.old):
                 raise _refused(422, "discount_needs_approval", OLD_DISCOUNT_TEXT)
             ended = row.valid_until is not None and row.valid_until < body.today

@@ -940,7 +940,7 @@ async def test_r8_the_download_and_the_counts_hold_the_quotes(
                      ("0", "3", "1250.50", "750", "3470.14", "", "1800"),
                      ("1", "", "", "", "", "'=1+1", "")]
         assert len(got["quote_lines.csv"]) == 4
-        assert [*lines[0]][-3:] == ["amount", "gst_bp", "optional"], "a new column comes last"
+        assert [*lines[0]][-3:] == ["optional", "price_list", "price_from_qty"], "a new column comes last"
         counted = await _ok(qs, admin, "GET", "/crm/settings/counts")
         assert counted["counts"]["quotes"] == 2
         assert counted["total"] == sum(counted["counts"].values())

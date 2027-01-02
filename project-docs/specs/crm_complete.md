@@ -1602,7 +1602,7 @@ Each slice is dark behind `CRM_PRICE_LISTS_ORGS`, which also needs `CRM_QUOTES_O
 **The routes of 10k-1.** `GET` and `POST /crm/price-lists`, `PATCH /crm/price-lists/{id}`, `GET` and `POST /crm/price-lists/{id}/rules`, `POST /crm/price-lists/{id}/import`, `PATCH` and `DELETE /crm/price-rules/{id}`.
 
 **The company and the quote (10k-2).**
-- `crm_companies.price_list_id` is nullable. Only an admin sets it, through its own route, and `OrganizationIn` does not have it.
+- `crm_companies.price_list_id` is nullable (migration 945). Only an admin sets it, with `PUT /crm/organizations/{id}/price-list`, and `OrganizationIn` does not have it. The admin sends the list that the screen showed, and a change in between is 409 `company_list_changed`.
 
 | Case | What a quote does |
 |---|---|
@@ -1612,9 +1612,12 @@ Each slice is dark behind `CRM_PRICE_LISTS_ORGS`, which also needs `CRM_QUOTES_O
 | Two companies merge | The kept company keeps its own list. The compare screen names the list that goes |
 | The CRM is a Mirror | No quote. A write of the list is 409 |
 
-- A list that a company uses cannot be archived (409 `list_in_use`). One advisory lock holds the two writes apart.
+- `PATCH /crm/price-lists/{id}` archives a list and brings it back. A list that a company uses cannot be archived (409 `list_in_use`). An archived list goes to no company (409 `list_archived`), and it gives no price. The lock of the store holds the two writes apart.
+- An archived list still counts to the limit of 50, because it can come back.
 - A quote line keeps `price_list_id`, `price_list`, `price_from_qty` and `price_to_qty`. Inside the range, a new quantity keeps the price. Outside it, the line gets the price of today, or 422 `no_price_today`.
-- A copy of a quote to a company without that list gets the prices of today. So no dealer price goes to another company.
+- A copy of a quote to a company without that list gets the prices of today, in both answers. The note `lost_list` of the line names the list. So no dealer price goes to another company.
+- A line whose product has no price for the new quantity keeps its old values, and the save is 422 `no_price_today`.
+- The range also holds when the company lost its list, or when the flag is off. So one piece never keeps the price of a thousand.
 - The 10% limit of a discount counts from the price of the list.
 - A list that changes between the card and the yes is 409 `quote_not_as_shown`.
 - The PDF and its file name never name the list. `quote_lines.csv` gets `price_list` and `price_from_qty` as its last columns.

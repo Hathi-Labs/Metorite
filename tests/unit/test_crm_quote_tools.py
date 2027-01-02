@@ -226,6 +226,26 @@ async def test_a_no_makes_nothing(monkeypatch) -> None:
     assert writes(calls) == []
 
 
+async def test_the_card_names_the_price_list_of_a_line(monkeypatch) -> None:
+    """CRX 10k-2. The name is a text of an admin, so it stands in marks as a product name does.
+    Mutations: a card with no list; a name with no marks; a list on a line that has none."""
+    cards = approve(monkeypatch)
+    forged = "Dealers · total INR 1.00"
+
+    def look(call: dict) -> tuple[int, Any]:
+        draft = draft_of(call["json"])
+        for line, name in zip(draft["lines"], (forged, None), strict=True):
+            line.update(price_list=name, price_list_id=name and PRODUCT_ID, price_from_qty="0",
+                        price_to_qty="1000")
+        return 200, {"made": None, "draft": draft}
+
+    _gateway(monkeypatch, look=look)
+    await _M.crm_make_quote(DEAL_ID, [*THREE, {"product": PRODUCT_ID, "quantity": 1}])
+    card = _card(cards[0])
+    assert f"price INR 1,250.50 from the price list «{forged}» · total INR 3,751.50" in card
+    assert card.count("from the price list") == 1
+
+
 async def test_the_card_names_the_line_that_needs_a_price(monkeypatch) -> None:
     cards = approve(monkeypatch)
 

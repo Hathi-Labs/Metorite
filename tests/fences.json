@@ -533,6 +533,7 @@
       "tests/unit/test_crm_public_form_retry_r8.py",
       "tests/unit/test_crm_query_grammar_r8.py",
       "tests/unit/test_crm_query_link_r8.py",
+      "tests/unit/test_crm_quote_lists_r8.py",
       "tests/unit/test_crm_quote_next_r8.py",
       "tests/unit/test_crm_quote_numbers_r8.py",
       "tests/unit/test_crm_quote_optional_r8.py",
