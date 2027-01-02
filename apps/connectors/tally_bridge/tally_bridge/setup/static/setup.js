@@ -506,7 +506,8 @@
       return load().then(function () {
         // load() paints the state; the answer of this call stays on top.
         if (message) { banner(message); }
-        return res.ok;
+        // True when nothing is left to say, so no caller hides the message.
+        return !message;
       });
     }, function () {
       banner("The connector did not answer. Try again.");
@@ -628,13 +629,13 @@
   });
   $("link-confirm").addEventListener("click", function () {
     busy($("link-confirm"), true);
-    linkCall("/setup/api/link/confirm", { company: $("link-confirm-name").value }).then(function (ok) {
+    linkCall("/setup/api/link/confirm", { company: $("link-confirm-name").value }).then(function () {
       checkConfirm();
     });
   });
   $("link-refuse").addEventListener("click", function () {
-    linkCall("/setup/api/link/unlink", {}).then(function () {
-      banner("Refused. Nothing from your books was shared. Check the domain, then start again.");
+    linkCall("/setup/api/link/unlink", {}).then(function (clean) {
+      if (clean) { banner("Refused. Nothing from your books was shared. Check the domain, then start again."); }
       show("welcome");
     });
   });

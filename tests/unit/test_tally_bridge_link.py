@@ -64,6 +64,7 @@ class FakeLink:
         self.bad_answer = 0  # answer the next N polls with a bad deadline_s
         self.revoke_on_reply = False  # a reply answers 401 revoked; polls still pass
         self.hold = 0.0  # seconds that each poll is held before its answer, as Metorite does
+        self.revoke_status = 200  # another status: the server does not take the revoke
         self.revoke_delay = 0.0  # seconds that a revoke takes, as a network call does
 
     def _auth(self, request: Request) -> bool:
@@ -119,6 +120,8 @@ class FakeLink:
     async def revoke(self, request: Request) -> JSONResponse:
         if self.revoke_delay:
             await asyncio.sleep(self.revoke_delay)
+        if self.revoke_status != 200:
+            return JSONResponse({"error": "x"}, status_code=self.revoke_status)
         self.revokes += 1
         self.revoked = True
         return JSONResponse({"ok": True})
@@ -318,6 +321,32 @@ def test_unlink_deletes_here_even_when_metorite_cannot_be_reached():
     store = _confirmed()
     assert linkcli.do_unlink(Settings(link_url="https://link.test"), store, api) == 1
     assert store.state is None
+
+
+@pytest.mark.parametrize("status", [204, 400, 401, 403, 404, 429, 500, 503])
+def test_unlink_says_so_when_the_server_did_not_take_the_revoke(capsys, status):
+    """Task 7573: only a 200, and a 401 ``revoked``, mean that the credential
+    ended. The program deletes its copy in each case, so its text is the one
+    sign that an admin must act."""
+    link = FakeLink()
+    link.revoke_status = status
+    store = MemoryLinkStore(LinkState(CREDENTIAL, "conn-1", "Acme Traders", confirmed=True))
+    assert linkcli.do_unlink(Settings(link_url="https://link.test"), store, link.api()) == 1
+    err = capsys.readouterr().err
+    assert "did not take the revoke" in err and "An admin can disconnect" in err
+    assert CREDENTIAL not in err
+    assert link.revokes == 0 and store.state is None
+
+
+def test_unlink_of_a_credential_that_ended_before_is_a_success(capsys):
+    async def revoked(_: Request) -> JSONResponse:
+        return JSONResponse({"error": "revoked"}, status_code=401)
+
+    api = LinkApi("https://link.test", transport=httpx.ASGITransport(app=Starlette(
+        routes=[Route(p.LINK_REVOKE, revoked, methods=["POST"])])))
+    store = MemoryLinkStore(LinkState(CREDENTIAL, "conn-1", "Acme Traders", confirmed=True))
+    assert linkcli.do_unlink(Settings(link_url="https://link.test"), store, api) == 0
+    assert capsys.readouterr().err == "" and store.state is None
 
 
 def test_pair_refuses_a_machine_that_is_already_linked():
