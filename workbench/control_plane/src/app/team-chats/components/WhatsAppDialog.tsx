@@ -66,7 +66,7 @@ import {
   teamLine,
   type Screen,
 } from "../lib/connect";
-import { errorWords, keepDays, type Keep, type Person } from "../lib/words";
+import { LEFT_LINE, errorWords, keepDays, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
 import { UnknownPeople } from "./GroupPeople";
 import PeoplePicker from "./PeoplePicker";
@@ -509,15 +509,15 @@ export function TeamMessages({ on, busy, onSet }: { on: boolean; busy: boolean; 
 /** Step 3: the groups of the number, each with Pick or Unlink. */
 export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) => void }) {
   const [groups, setGroups] = useState<WaGroup[] | null>(null);
-  /** The flag of the files, from the newest list. The one of the page can be older. */
-  const [filesOn, setFilesOn] = useState(false);
+  /** The flag of the files or of Mira's answers, from the newest list. The one of the page can be older. */
+  const [flagOn, setFlagOn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Why a press did nothing. */
   const [note, setNote] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [unlinking, setUnlinking] = useState<string | null>(null);
   /** The open question, as it was at its press. No later list changes it. Null count: a group that is gone. */
-  const [asking, setAsking] = useState<{ id: string; title: string; count: number | null } | null>(null);
+  const [asking, setAsking] = useState<{ id: string; title: string; count: number | null; answers: boolean } | null>(null);
   const pressed = useRef<HTMLButtonElement>(null);
   const life = useRef<AbortController | null>(null);
   const { start, end } = one;
@@ -535,7 +535,7 @@ export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) 
     readWhatsAppGroups(stop.signal).then(
       (found) => {
         setGroups(found.groups);
-        setFilesOn(found.filesOn);
+        setFlagOn(found.filesOn || found.answersOpen);
         setError(null);
       },
       (err) => {
@@ -545,8 +545,8 @@ export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) 
     return () => stop.abort();
   }, [round]);
 
-  // A file can come in at any minute, and another admin can unlink. So the press reads the
-  // list again while the flag is on or files are here. Else the list is enough.
+  // A file can come in at any minute, and another admin can unlink or turn on Mira's answers.
+  // So the press reads the list again while a flag is on, or while a group has one of the two.
   async function press(group: WaGroup) {
     const here = life.current?.signal;
     if (here === undefined || here.aborted || !start("unlink")) return;
@@ -555,11 +555,12 @@ export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) 
     setNote(null);
     try {
       let count: number | null = 0;
-      if (countsAgain(filesOn, groups ?? [])) {
+      let answers = false;
+      if (countsAgain(flagOn, groups ?? [])) {
         const found = await readWhatsAppGroups(here);
         if (here.aborted) return;
         setGroups(found.groups);
-        setFilesOn(found.filesOn);
+        setFlagOn(found.filesOn || found.answersOpen);
         setError(null);
         const now = found.groups.find((g) => g.id === group.id);
         if (now && !now.linked) {
@@ -567,14 +568,15 @@ export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) 
           return;
         }
         count = now ? (now.live_files ?? 0) : null;
+        answers = (now ?? group).answers_on === true;
       }
-      if (count === 0) {
+      if (count === 0 && !answers) {
         await unlinkWhatsAppGroup(group.id);
         setRound((n) => n + 1);
       } else {
         // The question holds the act until its answer.
         asks = true;
-        setAsking({ id: group.id, title: group.title, count });
+        setAsking({ id: group.id, title: group.title, count, answers });
       }
     } catch (err) {
       if (!isAbort(err)) setError(asTeamChatError(err).message);
@@ -619,7 +621,7 @@ export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) 
                   {g.title || "A group with no name"}
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  {groupSize(g.size)}
+                  {g.left ? LEFT_LINE : groupSize(g.size)}
                   {g.file_channel_id ? " · Also here from a file" : ""}
                 </span>
               </div>
@@ -685,8 +687,8 @@ export function Groups({ one, onPick }: { one: OneAct; onPick: (group: WaGroup) 
           open
           title="Unlink this group?"
           subject={asking.title || "A group with no name"}
-          body={unlinkQuestion(asking.count).body}
-          confirmLabel={unlinkQuestion(asking.count).button}
+          body={unlinkQuestion(asking.count, asking.answers).body}
+          confirmLabel={unlinkQuestion(asking.count, asking.answers).button}
           defaultFocus="cancel"
           busy={unlinking === asking.id}
           finalFocus={pressed}

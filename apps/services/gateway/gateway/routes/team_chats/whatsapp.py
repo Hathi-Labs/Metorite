@@ -40,6 +40,10 @@ Rules that must stay true:
   ``TEAM_CHATS_FILES_ORGS``. ``live_files`` says how many before the act: on each
   group of the list, and for the whole number in the status. With none, the key is
   absent.
+* An unlink also ends Mira's answers in the group. ``answers_on`` on a group of the
+  list says it, and it is absent while they are off (task 7439).
+* **A linked group that the number left stays in the list**, with ``left``, so an
+  admin can unlink it (task 7405).
 
 Fence: ``tests/unit/test_wa_connect_routes_r8.py``.
 """
@@ -68,11 +72,20 @@ from gateway.routes.team_chats.core import (
 )
 from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_admin, files, policy, store, wa_control, wa_link
+from gateway.team_channels import (
+    answer_settings,
+    chat_admin,
+    files,
+    policy,
+    store,
+    wa_control,
+    wa_link,
+)
 from gateway.team_channels import people as team_people
 from gateway.team_channels.flags import (
     team_chats_connect_allowed,
     team_chats_files_allowed,
+    team_chats_reply_allowed,
     team_number_allowed,
 )
 from gateway.team_channels.store import TeamChannelError
@@ -318,6 +331,10 @@ async def cancel_whatsapp(user: UserContext = Depends(get_current_user)) -> dict
 
 # ── The groups ──────────────────────────────────────────────────────────────
 
+#: The most groups that one answer of the service holds (``maxGroups`` of ``devices.go``).
+MAX_LISTED = 2000
+
+
 def _title(raw: Any) -> str:
     title = " ".join(str(raw or "").split())
     return title[:MAX_TITLE]
@@ -333,26 +350,44 @@ async def _groups(user: UserContext) -> dict[str, Any]:
         kept = await wa_link.kept_groups(db)
         # An unlink deletes these, also for an org that left the flag (§7.15.9).
         live_files = await files.live_counts(db)
+        # It ends these too, also for an org that left their flag (§7.12.9).
+        answers_on = await answer_settings.groups_on(db)
+
+    def goes(channel: str) -> dict[str, Any]:
+        """What an unlink of a linked group ends, beside its new messages."""
+        count = live_files.get(channel, 0)
+        return {**({"live_files": count} if count else {}),
+                **({"answers_on": True} if channel in answers_on else {})}
+
+    joined = answer.body.get("groups") or []
     out: list[dict[str, Any]] = []
-    for group in answer.body.get("groups") or []:
+    for group in joined:
         jid = str(group.get("id") or "")
         title = _title(group.get("title"))
         is_linked = jid in linked
-        count = live_files.get(linked[jid], 0) if is_linked else 0
         out.append({
             "id": jid, "title": title, "size": int(group.get("size") or 0),
             "linked": is_linked,
             "file_channel_id": None if is_linked else from_file.get(chat_admin.title_key(title)),
             # The channel of an earlier link. A link again uses it, with its readers.
             "kept_channel_id": None if is_linked else kept.get(jid),
-            **({"live_files": count} if count else {}),
+            **(goes(linked[jid][0]) if is_linked else {}),
         })
+    # A full answer of the service can leave a group out, so it proves no exit.
+    if len(joined) < MAX_LISTED:
+        here = {g["id"] for g in out}
+        out += [{"id": jid, "title": _title(title), "size": 0, "linked": True, "left": True,
+                 "file_channel_id": None, "kept_channel_id": None, **goes(channel)}
+                for jid, (channel, title) in linked.items() if jid not in here]
     out.sort(key=lambda g: (g["title"].casefold(), g["id"]))
     found: dict[str, Any] = {"groups": out}
     # The chat tools read this list before a card, so it says too that Metorite keeps
     # the photos and the files (§7.15.9). Off the flag, the key is absent.
     if team_chats_files_allowed(user.organization_id):
         found["files_on"] = True
+    # The same for the answers of Mira: another admin can turn them on at any minute.
+    if team_chats_reply_allowed(user.organization_id):
+        found["answers_open"] = True
     return found
 
 

@@ -122,6 +122,8 @@ _CHANGED = ("The group or its readers changed while the card was open, so nothin
             "the groups again, then ask again.")
 _FILES_CAME = ("Photos or files came in while the card was open, and the card did not name them, "
                "so nothing changed. Ask again, and a new card says how many it deletes.")
+_ANSWERS_CAME = ("An admin turned on Mira's answers in this group while the card was open, and the "
+                 "card did not name them, so nothing changed. Ask again for a new card.")
 _MAYBE = ("There was no answer, so the change may have worked. List the groups before you try "
           "again.")
 _NO_ANSWER = "The WhatsApp groups did not answer. Nothing changed. Try again in a minute."
@@ -180,6 +182,11 @@ class _Group:
     #: The files that an unlink deletes. Not a part of the race rule: a busy group gets
     #: more of them while the card is open. The unlink compares none with some.
     live_files: int = field(default=0, compare=False)
+    #: Mira answers there, and an unlink ends it. The unlink compares off with on.
+    answers_on: bool = field(default=False, compare=False)
+    #: The number is not in this linked group any more. It changes nothing that an
+    #: unlink does, so it is not a part of the race rule.
+    left: bool = field(default=False, compare=False)
 
     @property
     def handle(self) -> str:
@@ -243,7 +250,8 @@ async def _groups(member: str) -> tuple[list[_Group], bool]:
             id=row["id"], title=str(row.get("title") or ""),
             size=size if isinstance(size, int) else 0, linked=row.get("linked") is True,
             file=row.get("file_channel_id") or None, kept=row.get("kept_channel_id") or None,
-            live_files=live if isinstance(live, int) else 0))
+            live_files=live if isinstance(live, int) else 0,
+            answers_on=row.get("answers_on") is True, left=row.get("left") is True))
     return out, body.get("files_on") is True
 
 
@@ -342,6 +350,8 @@ def _joined(names: list[str]) -> str:
 #: ``test_the_words_of_the_files_are_the_ones_of_the_page``.
 COPIES_STAY = "Copies of files that a person saved stay with that person."
 FILES_NOT_BACK = "A new link does not bring back a deleted file."
+ANSWERS_GO = "Mira's answers in this group end, and she forgets what she may share."
+LEFT_LINE = "The number is not in this group any more."
 
 
 def group_files_go(count: int) -> str:
@@ -438,7 +448,9 @@ async def whatsapp_groups(
     rows = []
     for g in page.items:
         row: dict[str, Any] = {"id": g.handle, "name": _ct._line(g.title, 120) or "no name",
-                               "people": g.size, "linked": g.linked}
+                               **({} if g.left else {"people": g.size}), "linked": g.linked}
+        if g.left:
+            row["state"] = LEFT_LINE
         if g.channel is not None:
             row["history"] = "from an earlier link" if g.kept else "from a file"
         rows.append(row)
@@ -539,11 +551,13 @@ async def unlink_whatsapp_group(group: str) -> dict[str, Any]:
         await _approved(
             "Unlink this WhatsApp group?", _title(picked) or "A group with no name",
             "Approve to stop the new messages of this group. Reject to leave it as now.",
-            [("group", f"Group: «{_title(picked)}», {_people_count(picked.size)}"),
+            [("group", f"Group: «{_title(picked)}»" + (
+                f". {LEFT_LINE}" if picked.left else f", {_people_count(picked.size)}")),
              ("history", "The messages that are here stay. The same people can still read them."),
              *([("files", f"{group_files_go(picked.live_files)} {COPIES_STAY} "
                           f"{FILES_NOT_BACK}")]
                if picked.live_files else []),
+             *([("answers", ANSWERS_GO)] if picked.answers_on else []),
              ("again", "An admin can link the group again. The messages of the time between do "
                        "not come in.")])
         found, files_now = await _groups(member)
@@ -552,6 +566,8 @@ async def unlink_whatsapp_group(group: str) -> dict[str, Any]:
             raise _Stop(_CHANGED)
         if again.live_files and not picked.live_files:
             raise _Stop(_FILES_CAME)
+        if again.answers_on and not picked.answers_on:
+            raise _Stop(_ANSWERS_CAME)
         if await _cr._write_held():
             raise _Stop(_HELD)
         await _sent("unlink", UNLINK_PATH, member, {"group_id": picked.id})
@@ -559,7 +575,8 @@ async def unlink_whatsapp_group(group: str) -> dict[str, Any]:
         return _refusal(str(exc))
     return {"ok": True, "unlinked": True, "decision": "approved",
             "answer": "The group is unlinked. No new message of it comes in, and the history "
-                      "stays." + (f" {group_files_go(again.live_files)}" if again.live_files else "")}
+                      "stays." + (f" {group_files_go(again.live_files)}" if again.live_files else "")
+                      + (f" {ANSWERS_GO}" if again.answers_on else "")}
 
 
 #: The tools of the pack, in the order of its skill family.

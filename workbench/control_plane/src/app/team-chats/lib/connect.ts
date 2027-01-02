@@ -15,7 +15,7 @@
  */
 
 import type { Hole, TeamChat, WaGroup, WaState, WaStatus } from "./api";
-import { COPIES_STAY, FILES_NOT_BACK, filesGo, groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
+import { ANSWERS_GO, COPIES_STAY, FILES_NOT_BACK, filesGo, groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
 export const POLL_MS = 2_000;
@@ -244,30 +244,37 @@ export async function askDisconnect(
 /** The line under the groups of the number: what an Unlink with no question does. */
 export const UNLINK_LINE = "Unlink stops new messages. The messages that are here stay until you remove the group.";
 
-/** False when each linked group has files, because each Unlink then asks and says it. */
-export function unlinkLineShows(groups: readonly WaGroup[] | null): boolean {
-  const linked = (groups ?? []).filter((g) => g.linked);
-  return linked.length === 0 || linked.some((g) => !g.live_files);
+/** True when an Unlink of this group ends more than its new messages, so the page asks first. */
+function asksFirst(g: WaGroup): boolean {
+  return (g.live_files ?? 0) > 0 || g.answers_on === true;
 }
 
-/** True when a press on Unlink reads the list again first: a file can come in, or some are here. */
-export function countsAgain(filesOn: boolean, groups: readonly WaGroup[]): boolean {
-  return filesOn || groups.some((g) => (g.live_files ?? 0) > 0);
+/** False when an Unlink of each linked group asks first, because the question then says it. */
+export function unlinkLineShows(groups: readonly WaGroup[] | null): boolean {
+  const linked = (groups ?? []).filter((g) => g.linked);
+  return linked.length === 0 || linked.some((g) => !asksFirst(g));
 }
 
 /**
- * The question before an Unlink that deletes `count` files, and its button. A count of
+ * True when a press on Unlink reads the list again first. `open` is the flag of the files
+ * or of Mira's answers: a file can come in, and another admin can turn her answers on.
+ */
+export function countsAgain(open: boolean, groups: readonly WaGroup[]): boolean {
+  return open || groups.some(asksFirst);
+}
+
+/**
+ * The question before an Unlink that deletes `count` files, and its button. `answers` is
+ * true when Mira answers in the group, because the Unlink ends that too. A count of
  * null is a group that the number left: the list does not hold it any more, so nobody
  * knows how many files it has. Its link can still be open, so the question lets it end.
  */
-export function unlinkQuestion(count: number | null): { body: string; button: string } {
+export function unlinkQuestion(count: number | null, answers = false): { body: string; button: string } {
   const gone = count === null ? "This group is not in the list any more. " : "";
+  const files = count === 0 ? "" : ` ${filesGo(count ?? 0, "to the group")} ${COPIES_STAY} ${FILES_NOT_BACK}`;
   return {
-    body:
-      `${gone}New messages stop coming in. The messages that are here stay. ${filesGo(count ?? 0, "to the group")} ` +
-      `${COPIES_STAY} ${FILES_NOT_BACK}`,
-    button:
-      count === null ? "Unlink" : `Unlink and delete ${count === 1 ? "1 file" : `${count.toLocaleString("en-US")} files`}`,
+    body: `${gone}New messages stop coming in. The messages that are here stay.${files}${answers ? ` ${ANSWERS_GO}` : ""}`,
+    button: !count ? "Unlink" : `Unlink and delete ${count === 1 ? "1 file" : `${count.toLocaleString("en-US")} files`}`,
   };
 }
 

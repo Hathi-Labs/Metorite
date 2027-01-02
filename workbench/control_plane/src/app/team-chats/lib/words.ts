@@ -271,6 +271,12 @@ export const COPIES_STAY = "Copies of files that a person saved stay with that p
 /** A link again brings the new messages only. The card of `unlink_whatsapp_group` holds a copy. */
 export const FILES_NOT_BACK = "A new link does not bring back a deleted file.";
 
+/** An unlink ends Mira's answers in the group too. The card of `unlink_whatsapp_group` holds a copy. */
+export const ANSWERS_GO = "Mira's answers in this group end, and she forgets what she may share.";
+
+/** A linked group that the number left. The list of the chat tool `whatsapp_groups` holds a copy. */
+export const LEFT_LINE = "The number is not in this group any more.";
+
 /**
  * What a Disconnect ("in") and an unlink ("to the group") do to the files (§7.15.4,
  * D275 point 2). A count of 0 gives no number: the page does not know it, or a file

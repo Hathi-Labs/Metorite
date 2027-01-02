@@ -207,7 +207,7 @@ describe("the requests", () => {
     await connectWhatsApp();
     await cancelWhatsApp();
     answer = () => json({ groups: [] });
-    expect(await readWhatsAppGroups()).toEqual({ groups: [], filesOn: false });
+    expect(await readWhatsAppGroups()).toEqual({ groups: [], filesOn: false, answersOpen: false });
     answer = () => json({ chat: {}, joined: false });
     await linkWhatsAppGroup({ group_id: "1@g.us", title: "T", readers: ["a@x.test"], keep_days: 90, notice_confirmed: true });
     answer = () => json({ status: "unlinked" });
@@ -309,6 +309,21 @@ describe("what a Disconnect and an Unlink do to the files (team_chats.md §7.15.
         "Copies of files that a person saved stay with that person. A new link does not bring back a deleted file.",
       button: "Unlink",
     });
+  });
+
+  it("an Unlink that ends Mira's answers says it, with files and with none", () => {
+    const answers = "Mira's answers in this group end, and she forgets what she may share.";
+    expect(unlinkQuestion(0, true)).toEqual({
+      body: `New messages stop coming in. The messages that are here stay. ${answers}`,
+      button: "Unlink",
+    });
+    expect(unlinkQuestion(3, true)).toEqual({
+      body: `${unlinkQuestion(3).body} ${answers}`,
+      button: "Unlink and delete 3 files",
+    });
+    const g = { id: "g", title: "t", size: 2, linked: true, file_channel_id: null };
+    expect(countsAgain(false, [g, { ...g, answers_on: true }])).toBe(true);
+    expect([unlinkLineShows([{ ...g, answers_on: true }]), unlinkLineShows([g, { ...g, answers_on: true }])]).toEqual([false, true]);
   });
 
   it("a press counts again on the flag, and while any group has files", () => {

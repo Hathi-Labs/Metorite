@@ -107,6 +107,13 @@ async def answers_on(db: Any, channel_id: Any) -> bool:
     return await linked_answers(db, channel_id) is True
 
 
+async def groups_on(db: Any) -> set[str]:
+    """The channel of each linked group whose answers are not off. An unlink ends them
+    (§7.12.9), so the list of the groups names them. It reads no flag and no pause."""
+    sql = f"SELECT c.id::text {_FROM_SQL} AND {_ON}"
+    return {str(r[0]) for r in (await db.execute(text(sql))).all()}
+
+
 async def pauses(db: Any, channel_id: Any) -> tuple[bool, bool]:
     """If an admin paused the answers in this group, and in every group."""
     row = (await db.execute(text(_PAUSES_SQL), {"cid": _channel_uuid(channel_id)})).one()
