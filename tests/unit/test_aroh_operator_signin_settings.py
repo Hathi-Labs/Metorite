@@ -48,6 +48,11 @@ SETTINGS: dict[str, tuple[str, str, str, bool, bool]] = {
     "BOOTSTRAP_EMAIL": ("first@staff.example", "OPERATOR_BOOTSTRAP_EMAIL",
                         "first@staff.example", True, False),
 }
+#: OPC-PK-2c: `off` and `none` for the passkey sign-in, which has its own file,
+#: test_aroh_operator_passkey_settings.py.
+PASSKEY_DARK = {
+    "PASSKEY_SIGNIN": "off", "SIGNIN_BRAND_NAME": "none", "MAIL_TRANSPORT": "none",
+    "MAIL_FROM": "none", "MAIL_SMTP_HOST": "none", "MAIL_SMTP_PORT": "none"}
 ALL_ON = {k: v[0] for k, v in SETTINGS.items()}
 IN_CONSOLE = {v[1] for v in SETTINGS.values() if v[3]}
 IN_APP = {v[1] for v in SETTINGS.values() if v[4]}
@@ -93,9 +98,10 @@ def _metadata(settings: dict[str, str]) -> dict[str, str]:
 @needs_bash
 def test_infra_writes_each_key_even_when_nothing_is_set() -> None:
     """`configure` never removes a key, so an old value needs an explicit off."""
-    assert _metadata({}) == {
+    dark = {_meta(k): v for k, v in PASSKEY_DARK.items()}
+    assert _metadata({}) == dark | {
         _meta(k): "off" if k in {"IDENTITY", "PASSPHRASE_FALLBACK"} else "none" for k in SETTINGS}
-    assert _metadata(ALL_ON) == {_meta(k): v for k, v in ALL_ON.items()}
+    assert _metadata(ALL_ON) == dark | {_meta(k): v for k, v in ALL_ON.items()}
 
 
 BAD = [

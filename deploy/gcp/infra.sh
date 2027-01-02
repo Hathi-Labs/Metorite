@@ -158,6 +158,22 @@ AROH_OPERATOR_ADMISSION_MODE="${AROH_OPERATOR_ADMISSION_MODE:-}"
 AROH_OPERATOR_GOOGLE_HD="${AROH_OPERATOR_GOOGLE_HD:-}"
 AROH_OPERATOR_STAFF_DOMAINS="${AROH_OPERATOR_STAFF_DOMAINS:-}"
 AROH_OPERATOR_BOOTSTRAP_EMAIL="${AROH_OPERATOR_BOOTSTRAP_EMAIL:-}"
+# The sign-in with a code by mail and a passkey (OPC-PK-2c, task 7294).
+# ⚠️ Do not turn it on before you read operator_passkey_signin.md §13.2. Each
+# flip needs a yes of the owner.
+#   PASSKEY_SIGNIN       on or off. `on` needs IDENTITY and PASSPHRASE_FALLBACK on,
+#                        ADMISSION_MODE=registry, and the mail values below.
+#   SIGNIN_BRAND_NAME    the name that the passkey prompt and the mail show.
+#   MAIL_TRANSPORT       resend (the key is the secret resend-api-key) or smtp.
+#   MAIL_FROM            one sender address, in lower case.
+#   MAIL_SMTP_HOST, MAIL_SMTP_PORT   the relay, for smtp only.
+# The way back is two words: set PASSKEY_SIGNIN and IDENTITY to off, and release.
+AROH_OPERATOR_PASSKEY_SIGNIN="${AROH_OPERATOR_PASSKEY_SIGNIN:-}"
+AROH_OPERATOR_SIGNIN_BRAND_NAME="${AROH_OPERATOR_SIGNIN_BRAND_NAME:-}"
+AROH_OPERATOR_MAIL_TRANSPORT="${AROH_OPERATOR_MAIL_TRANSPORT:-}"
+AROH_OPERATOR_MAIL_FROM="${AROH_OPERATOR_MAIL_FROM:-}"
+AROH_OPERATOR_MAIL_SMTP_HOST="${AROH_OPERATOR_MAIL_SMTP_HOST:-}"
+AROH_OPERATOR_MAIL_SMTP_PORT="${AROH_OPERATOR_MAIL_SMTP_PORT:-}"
 # The role super_admin of the operator console (OPC-ID-9a, task 7017): on or
 # off. `on` renders OPERATOR_SUPER_ADMIN=1 for the Customer Console. Then only a
 # super admin changes the staff list. Ishaan approves each flip.
@@ -266,6 +282,7 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_CHAT_SUMMARY_ORGS" \
          "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_GITHUB_APP_ORGS" \
+         "$AROH_OPERATOR_SIGNIN_BRAND_NAME" "$AROH_OPERATOR_MAIL_FROM" \
          "$AROH_OPERATOR_GOOGLE_HD" "$AROH_OPERATOR_STAFF_DOMAINS" "$AROH_OPERATOR_BOOTSTRAP_EMAIL" "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
@@ -315,28 +332,68 @@ operator_domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+
   || fail "AROH_OPERATOR_GOOGLE_HD is not one domain"
 [ -z "$AROH_OPERATOR_STAFF_DOMAINS" ] || [[ "$AROH_OPERATOR_STAFF_DOMAINS" =~ ^$operator_domain(;$operator_domain)*$ ]] \
   || fail "AROH_OPERATOR_STAFF_DOMAINS is not a list of domains separated by ';'"
+# The passkey sign-in (OPC-PK-2c, task 7294). render_env.sh has the same patterns,
+# and the Console accepts each value that they accept (operator_mail.py).
+# LC_ALL=C: in another locale, a range such as a-z can take an accented letter.
+operator_value_ok() {  # VALUE REGEX [REGEX]
+  [ -z "$1" ] || ( LC_ALL=C; [[ "$1" =~ $2 ]] && [[ "$1" =~ ${3:-.} ]] )
+}
+operator_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+operator_host="$operator_label(\.$operator_label)+"
+operator_address="^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@$operator_host\$"
+operator_port='^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$'
+operator_brand='^[A-Za-z0-9]([A-Za-z0-9 ._&-]{0,62}[A-Za-z0-9.])?$'
+case "$AROH_OPERATOR_PASSKEY_SIGNIN" in ""|on|off) ;; *) fail "AROH_OPERATOR_PASSKEY_SIGNIN must be on or off" ;; esac
+case "$AROH_OPERATOR_MAIL_TRANSPORT" in ""|resend|smtp) ;; *) fail "AROH_OPERATOR_MAIL_TRANSPORT must be resend or smtp" ;; esac
+operator_value_ok "$AROH_OPERATOR_SIGNIN_BRAND_NAME" "$operator_brand" \
+  || fail "AROH_OPERATOR_SIGNIN_BRAND_NAME is not a plain name of 64 characters or less"
+operator_value_ok "$AROH_OPERATOR_MAIL_FROM" "$operator_address" '^[^@]{1,64}@.{1,253}$' \
+  || fail "AROH_OPERATOR_MAIL_FROM is not a lower-case address"
+operator_value_ok "$AROH_OPERATOR_MAIL_SMTP_HOST" "^(localhost|$operator_host)\$" '^.{1,253}$' \
+  || fail "AROH_OPERATOR_MAIL_SMTP_HOST is not localhost or a domain name"
+operator_value_ok "$AROH_OPERATOR_MAIL_SMTP_PORT" "$operator_port" \
+  || fail "AROH_OPERATOR_MAIL_SMTP_PORT is not a port from 1 to 65535"
+operator_value_ok "$AROH_OPERATOR_BOOTSTRAP_EMAIL" "$operator_address" '^[^@]{1,64}@.{1,253}$' \
+  || fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not a lower-case address"
 # The Console ignores a first admin outside the staff domains, with only a log
-# line. So refuse that pair here.
-if [ -n "$AROH_OPERATOR_BOOTSTRAP_EMAIL" ]; then
-  [[ "$AROH_OPERATOR_BOOTSTRAP_EMAIL" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]] \
-    || fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not a lower-case address"
+# line. So refuse that pair here. It is a rule of the Google sign-in only: the
+# passkey sign-in takes any domain, and so does the way back from it.
+operator_way_back="To go back from the passkey sign-in, set AROH_OPERATOR_IDENTITY=off too"
+if [ -n "$AROH_OPERATOR_BOOTSTRAP_EMAIL" ] && [ "$AROH_OPERATOR_IDENTITY" = on ] \
+   && [ "$AROH_OPERATOR_PASSKEY_SIGNIN" != on ]; then
   case ";$AROH_OPERATOR_STAFF_DOMAINS;" in
     *";${AROH_OPERATOR_BOOTSTRAP_EMAIL##*@};"*) ;;
-    *) fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not on a domain of AROH_OPERATOR_STAFF_DOMAINS" ;;
+    *) fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not on a domain of AROH_OPERATOR_STAFF_DOMAINS. $operator_way_back" ;;
   esac
 fi
 # The lock-out fence: the named sign-in with a part missing admits nobody. Aroh
 # has no Supabase, so only Google works. The fallback stays on until OPC-ID-8
 # (task 6978) removes the staff secret, and that slice changes this check.
-if [ "$AROH_OPERATOR_IDENTITY" = on ]; then
+# With the passkey sign-in on, its own list below is the check.
+if [ "$AROH_OPERATOR_IDENTITY" = on ] && [ "$AROH_OPERATOR_PASSKEY_SIGNIN" != on ]; then
   if [ "$AROH_OPERATOR_TOKEN_SOURCE" != google ] || [ "$AROH_OPERATOR_SIGNIN_PROVIDER" != google ]; then
-    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_TOKEN_SOURCE=google and AROH_OPERATOR_SIGNIN_PROVIDER=google"
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_TOKEN_SOURCE=google and AROH_OPERATOR_SIGNIN_PROVIDER=google. $operator_way_back"
   fi
   if [ -z "$AROH_OPERATOR_GOOGLE_HD" ] || [ -z "$AROH_OPERATOR_STAFF_DOMAINS" ]; then
-    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_GOOGLE_HD and AROH_OPERATOR_STAFF_DOMAINS"
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_GOOGLE_HD and AROH_OPERATOR_STAFF_DOMAINS. $operator_way_back"
   fi
   [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] \
     || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_PASSPHRASE_FALLBACK=on: with no way back, one wrong value locks out every operator"
+fi
+if [ "$AROH_OPERATOR_PASSKEY_SIGNIN" = on ]; then
+  operator_lacks=""
+  [ "$AROH_OPERATOR_IDENTITY" = on ] || operator_lacks="$operator_lacks AROH_OPERATOR_IDENTITY=on"
+  [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] || operator_lacks="$operator_lacks AROH_OPERATOR_PASSPHRASE_FALLBACK=on"
+  [ "$AROH_OPERATOR_ADMISSION_MODE" = registry ] || operator_lacks="$operator_lacks AROH_OPERATOR_ADMISSION_MODE=registry"
+  # The word `none` in the metadata means blank, so it is no name.
+  case "$AROH_OPERATOR_SIGNIN_BRAND_NAME" in ""|none) operator_lacks="$operator_lacks AROH_OPERATOR_SIGNIN_BRAND_NAME" ;; esac
+  [ -n "$AROH_OPERATOR_MAIL_FROM" ] || operator_lacks="$operator_lacks AROH_OPERATOR_MAIL_FROM"
+  [ -n "$AROH_OPERATOR_MAIL_TRANSPORT" ] || operator_lacks="$operator_lacks AROH_OPERATOR_MAIL_TRANSPORT"
+  if [ "$AROH_OPERATOR_MAIL_TRANSPORT" = smtp ]; then
+    [ -n "$AROH_OPERATOR_MAIL_SMTP_HOST" ] || operator_lacks="$operator_lacks AROH_OPERATOR_MAIL_SMTP_HOST"
+    [ -n "$AROH_OPERATOR_MAIL_SMTP_PORT" ] || operator_lacks="$operator_lacks AROH_OPERATOR_MAIL_SMTP_PORT"
+  fi
+  [ -z "$operator_lacks" ] || fail "AROH_OPERATOR_PASSKEY_SIGNIN=on needs:$operator_lacks"
 fi
 # The role super_admin needs people with names, and no shared door beside them
 # (operator_signin_and_record.md §11.3). ⚠️ The check above refuses the fallback
@@ -518,6 +575,12 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-operator-google-hd=${AROH_OPERATOR_GOOGLE_HD:-none}"
   m="$m,aroh-operator-staff-domains=${AROH_OPERATOR_STAFF_DOMAINS:-none}"
   m="$m,aroh-operator-bootstrap-email=${AROH_OPERATOR_BOOTSTRAP_EMAIL:-none}"
+  m="$m,aroh-operator-passkey-signin=${AROH_OPERATOR_PASSKEY_SIGNIN:-off}"
+  m="$m,aroh-operator-signin-brand-name=${AROH_OPERATOR_SIGNIN_BRAND_NAME:-none}"
+  m="$m,aroh-operator-mail-transport=${AROH_OPERATOR_MAIL_TRANSPORT:-none}"
+  m="$m,aroh-operator-mail-from=${AROH_OPERATOR_MAIL_FROM:-none}"
+  m="$m,aroh-operator-mail-smtp-host=${AROH_OPERATOR_MAIL_SMTP_HOST:-none}"
+  m="$m,aroh-operator-mail-smtp-port=${AROH_OPERATOR_MAIL_SMTP_PORT:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
@@ -781,6 +844,10 @@ SECRETS=(
   "resend-api-key:operator"
   "operator-google-id:operator"
   "operator-google-secret:operator"
+  # The code hash of the passkey sign-in. An owner gate says that a person adds it
+  # (operator_passkey_signin.md §16), so never `gen`. Its form is the output of
+  # `openssl rand -hex 32`. Not base64: a `+`, `/` or `=` stops each render.
+  "operator-code-secret:operator"
   "gmail-oauth-id:operator"
   "gmail-oauth-secret:operator"
   "outlook-oauth-id:operator"

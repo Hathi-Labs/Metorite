@@ -25,6 +25,10 @@ OPC-PK-2b-ii (§14).
 Account lists, adds and removes the own passkeys. Team, Staff shows the count and
 Reset. The page has no Reactivate act yet, so line 113 comes with that act (task 6977).
 
+**OPC-PK-2c: BUILT, 2026-12-30** (task 7294), dark. Both boxes have a name for
+each setting of §5, and no config sets a value. A config with a part missing
+does not lock the staff out (§5.4).
+
 **Decided for both consoles (D278).** Ishaan decided it for Aroh on
 2026-12-28 (answer 5c963222). Vijay decided it for the Metorite console on
 2026-12-29, 01:07 IST (answer a2d462ac). Each code slice serves both consoles.
@@ -616,12 +620,19 @@ Ishaan's answer to question P-10.
 
 ### 5.4 Where each value comes from
 
-- **Aroh.** Each value is one `AROH_OPERATOR_*` setting of the deploy config. `operator_setting` in `deploy/gcp/render_env.sh` renders it into both env templates. The two secrets come from the secret store, with the prefix of the stack.
-- **The lock-out check of `render_env.sh`.** Today it needs the Google parts. OPC-PK-2c changes it: with passkey sign-in on, it needs each part of §5.1 and the fallback.
-- **Two more checks, in `deploy/gcp/infra.sh`.** Near lines 259 to 266, it refuses a first admin outside the staff domains. Near lines 267 to 280, it refuses the named sign-in with no Google parts. OPC-PK-2c changes both for a config with passkey sign-in on. Check the line numbers again at dispatch.
-- **The store secrets.** The secret list of `infra.sh` names `operator-google-id` and `operator-google-secret`. OPC-PK-2c adds the code secret to that list. OPC-PK-3a removes the 2 Google names.
-- **The mail key is the Resend key of the box (Ishaan, answer 3453b81c, §18.4).** The secret `resend-api-key` is in the list of `infra.sh` already, and it feeds the customer app. OPC-PK-2c renders the same secret into the env of the Console, as `OPERATOR_MAIL_RESEND_KEY`. It makes no new secret.
-- **Metorite.** `deploy/hostinger/customer_console.env.example` and `operator_console.env.example` name each value.
+- **Aroh.** Each value is one `AROH_OPERATOR_*` setting of the deploy config, but not the origin and not the 2 secrets. `operator_setting` in `deploy/gcp/render_env.sh` renders it into the env templates.
+- **The origin has no setting.** Both programs get `OPERATOR_URL`, which the render makes from the base host of the box.
+- **The patterns.** `infra.sh` and `render_env.sh` hold the same patterns. The Console accepts each value that they accept. A test sends the same values to all three.
+- **The check of `render_env.sh`.** It looks at the passkey sign-in first. The sign-in stays on only with the named sign-in, the fallback, the mode `registry` and each part of §5.1. A blank first admin is legal, and it gets a note.
+- **With a part missing**, the render writes the passkey setting blank. It prints one line that names each part and no value. The Google check then runs as before, and it turns the named sign-in off when a Google part is missing. The passphrase opens the console.
+- **A secret that the render cannot read.** With the passkey sign-in on, HTTP 400, 403 or 404 means that the secret is missing. After each other answer, the render reads again, 3 times in all. Then it stops, and a release keeps the live release. So a failed read does not turn the sign-in off. A `redeploy` with a new commit is different: a stop there needs a second run.
+- **With the passkey sign-in on**, the Google check does not run. The Google parts can stay in the config.
+- **An unknown word or a wrong value stops the render.** `infra.sh configure` refuses it before that.
+- **The checks of `infra.sh`.** With passkey sign-in `on`, it refuses a config with a part missing. It needs no Google part, and it takes a first admin of any domain. It cannot read the 2 secrets, so the render checks them.
+- **A first admin outside the staff domains.** `infra.sh` refuses it only while the Google sign-in is on. So the way back of §13.3 passes.
+- **The store secrets.** The secret list of `infra.sh` names `operator-code-secret`. `infra.sh` never makes its value: a person adds it (§16). §16 gives its form. The render writes it with the sign-in off too, because a deactivation reads it. OPC-PK-3a removes the 2 Google names.
+- **The mail key is the Resend key of the box (Ishaan, answer 3453b81c, §18.4).** The secret `resend-api-key` is in the list of `infra.sh` already, and it feeds the customer app. The render writes the same secret into the env of the Console, as `OPERATOR_MAIL_RESEND_KEY`. It does so only while the passkey sign-in is on and the transport is `resend`. It makes no new secret.
+- **Metorite.** `deploy/hostinger/customer_console.env.example` and `operator_console.env.example` name each value. No script checks the files of that box, so a person reads both before a restart.
 - **The client address.** OPC-PK-2d adds `header_up X-Real-IP {remote_host}` to the operator site of both Caddy files (§8.3). It is an owner gate (§16).
 - **The local stack.** `scripts/dev_up.sh --operator` gives each value of §5 for `localhost`, on a port of the worktree. It starts the console only, with a file for its mail. A plain start does not start it.
 
@@ -1261,7 +1272,7 @@ step alone admits nobody.
 2. **OPC-PK-2a-i merges next.** It needs the tables of OPC-PK-1b.
 3. **OPC-PK-2a-ii merges after it, and before any flip.** With no reset and no deactivation rule, a box must not turn the setting on.
 4. **OPC-PK-2b-i merges after OPC-PK-2a-i, and OPC-PK-2b-ii after OPC-PK-2a-ii.** With the setting off, the page is the page of today. Rule 3 stays: no flip before OPC-PK-2a-ii.
-5. **OPC-PK-2c merges last of the dark build.** It gives the deploy config its names. No config sets a value.
+5. **OPC-PK-2c merges after OPC-PK-2a-ii.** It needs no other slice. It gives the deploy config its names. No config sets a value.
 6. **OPC-PK-2d merges when its owners said yes.** It needs no other slice, and each flip needs it. It is not dark: the next release restarts Caddy.
 
 **Both boxes restart the Console before the app.** So for a short time an old
@@ -1283,7 +1294,7 @@ old code runs on the new tables.
 1. Read the staff list of the box: the active admins, and the rows with no window.
 2. Read `OPERATOR_PASSPHRASE_FALLBACK` on the box. If it is not `1`, stop. On Hostinger no script checks it, so a person reads the file and posts the line on the task.
 3. Set each value of §5 in the deploy config. Keep `OPERATOR_PASSPHRASE_FALLBACK` on.
-4. On Aroh, run `infra.sh configure`, and release a commit that is newer than the live one.
+4. On Aroh, run `infra.sh configure <full live sha>`, and release a commit that is newer than the live one.
 5. Read the setting on the box. Call route 5: it must answer 200.
 6. Prove the client address: send route 1 from outside the box, with a false `X-Real-IP`. Read the log line of the Console. It must hold the real address of the sender, and not the false one.
 7. On an empty list, the first admin signs in by §3.5. On a list with rows, open the window of each admin by §3.7.
@@ -1321,7 +1332,7 @@ person. The Console logs the counted address in a form that §7 permits.
 
 | Case | The way back |
 |---|---|
-| The new sign-in fails for each person | Set `OPERATOR_PASSKEY_SIGNIN` to `off` in the deploy config, and release. The passphrase opens the console (R-7) |
+| The new sign-in fails for each person | Set the passkey sign-in to `off`, and release. On Aroh, set 2 words (see below). The passphrase opens the console (R-7) |
 | The mail does not arrive | The same. A person with a passkey is not touched: a passkey needs no mail |
 | A wrong value gives 503 | Correct the value in the config, and release. The 503 body names the setting |
 | One person cannot get in | Another admin resets the passkeys (§3.4) |
@@ -1330,9 +1341,29 @@ person. The Console logs the counted address in a form that §7 permits.
 | The host of the console changes | Each passkey is dead, because the RP ID is the host. A person with the passphrase or the shared key resets each person, and each one sets up a new passkey |
 | A slice must go | Revert its pull request. The tables stay, and nothing reads them |
 
+**On Aroh, the way back is 2 words in the deploy config.**
+
+1. Set `AROH_OPERATOR_PASSKEY_SIGNIN=off`.
+2. Set `AROH_OPERATOR_IDENTITY=off`.
+3. Run `infra.sh configure <full live sha>`.
+4. Release a commit that is newer than the live one. A release of the live commit changes nothing.
+
+Each other value can stay. With the first word only, `infra.sh` refuses a
+config that the Google sign-in cannot use. Its message names the second word.
+With complete Google parts, it accepts the first word alone.
+
+A person can also write only the first word by hand in the metadata. Then the
+Google parts decide:
+
+- **All of them are there.** The named sign-in stays on, with Google. The passphrase still works beside it.
+- **One is missing.** The render turns the named sign-in off. The passphrase is the door.
+
+The test is `test_the_way_back_is_two_words` in
+`tests/unit/test_aroh_operator_passkey_settings.py`.
+
 **Way 2 for a first admin who cannot start (F2 of the second audit).**
 
-1. Set `OPERATOR_PASSKEY_SIGNIN` to `off`, and release.
+1. Set `OPERATOR_PASSKEY_SIGNIN` to `off`, and release. On Aroh, change the 2 words here and in step 3.
 2. Add the person with the shared key. The INSERT opens the window (§3.1).
 3. Set the setting to `on`, and release, inside 72 hours.
 4. The person asks for a code. The count of the new row starts at `setup_opened_at`, so the older wrong tries do not count.
@@ -1432,7 +1463,7 @@ OPC-PK-4 is one. So the plan has 11 slices.
 | **OPC-PK-2a-ii** | 7029 | Routes 7 to 9, the rescue act, and the passkeys and challenges in the PATCH statements that OPC-PK-1b built for a deactivation and a reactivation, "signed in" on the Staff list. A reactivation ends the sessions, the passkeys, the codes, the tickets and the challenges (§3.6). **It merges before any flip** | `CC/operator_passkey.py`, `CC/main.py`, `CC/store.py`, `CC/operator_roles.py`, `CC/operator_rescue.py` | None | The same | PK, for routes 7 to 9, and `tests/unit/test_operator_matrix_coverage.py` | HIGH (identity, a staff write) | OPC-PK-2a-i |
 | **OPC-PK-2b-i** | 7081 | The sign-in pages of §12, the app routes for routes 1 to 6 (§4.4), the cookies, the client address header, the Activity words, and the console on the local stack with a mail sink. The app never sends `X-Forwarded-For` to the Console: uvicorn trusts loopback, and would replace the peer with that value. The sign-in pages send a header that forbids each frame | `OC/app/login/`, `OC/app/api/operator/signin/` (new), `OC/lib/passkeySignin.ts` (new), `OC/lib/webauthn.ts` (new), `OC/lib/signinPost.ts` (new), `OC/proxy.ts` (new), `OC/lib/console.ts`, `OC/lib/activityWords.ts`, `scripts/dev_up.sh`, `scripts/dev_mail_sink.py` (new), `tests/unit/test_dev_operator_stack.py` (new) | None | The same | APP, E2E, the parity test, `npm run typecheck` | HIGH (identity, a new screen) | OPC-PK-2a-i |
 | **OPC-PK-2b-ii** | 7081 | The passkey list of Account, the count and Reset on Team, Staff, and the app routes for routes 7 to 9. The dialog of a reactivation (line 113) comes with task 6977 | `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/app/ui/Account.tsx`, `OC/lib/staffList.ts` | None | The same | APP, E2E | HIGH (identity, a staff write) | OPC-PK-2a-ii, OPC-PK-2b-i |
-| **OPC-PK-2c** | 7029 | The names of §5 in the deploy config of both boxes, the 3 lock-out checks, the secret list | `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example` | None | The same. No config sets a value | `tests/unit/test_aroh_operator_signin_settings.py`, with new cases | HIGH (the deploy path) | OPC-PK-2a-ii |
+| **OPC-PK-2c** | 7294 | The names of §5 in the deploy config of both boxes, the lock-out checks of both scripts, the way back in 2 words, the secret list | `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh`, `deploy/gcp/envfile.sh` (a comment), `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example`, `tests/fences.json` | None | The same. No config sets a value | `tests/unit/test_aroh_operator_passkey_settings.py` (new), and `tests/unit/test_aroh_operator_signin_settings.py` | HIGH (the deploy path) | OPC-PK-2a-ii |
 | **OPC-PK-2d** | 7042 | **Aroh half: BUILT, 2026-12-30. Metorite half: OPEN.** `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_aroh_operator_site.py` for Aroh, `tests/unit/test_caddy_auth_gate.py` for Metorite, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Metorite half: Vijay's `CADDY-AUTH-APPROVED` line. Aroh half: Vijay approved the merge (answer ee9dc7e3, 2026-12-30). The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
 | **OPC-PK-3a** | 7030 | Remove the direct Google token source of AROH-5: its button, the 2 routes, the module, the settings. The Supabase path stays | `OC/app/api/operator/google/`, `OC/lib/googleSignin.ts`, `OC/app/login/page.tsx`, `CC/operator_google.py`, `CC/operator_signin.py`, the 4 deploy files, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh` | None | None | PATHS, `tests/unit/test_operator_signin.py` | HIGH (identity, the deploy path) | The check of §13.4: Vijay confirms that the live token source of the Metorite console is not `google`. The flip on Aroh production, and Ishaan's yes |
 | **OPC-PK-3b** | Not made | Remove the Supabase path of the operator console: the provider button, the mail form of D71.3, `OPERATOR_SUPABASE_*`, `OPERATOR_SIGNIN_PROVIDER`, `OPERATOR_ALLOW_EMAIL_OTP`, `OPERATOR_DIRECTORY_SIGNIN` | `OC/lib/otp.ts`, `OC/app/login/EmailCodeForm.tsx`, `OC/app/login/callback/`, `CC/operator_signin.py`, `CC/operators.py` | None | None | PATHS | HIGH | The check of §13.4: the setting is on at each box. Vijay's yes for this merge |
@@ -1457,9 +1488,9 @@ OPC-PK-4 is one. So the plan has 11 slices.
 OPC-PK-2a-i, OPC-PK-2a-ii, OPC-PK-2b-ii, OPC-PK-2c and OPC-PK-3a. Large:
 OPC-PK-1b and OPC-PK-2b-i.
 
-**Task numbers.** OPC-PK-1a and OPC-PK-1b share task 7028. OPC-PK-2a-i to
-OPC-PK-2c share task 7029, but OPC-PK-2b has task 7081. The orchestrator can give a part its own task.
-OPC-PK-2d has task 7042. OPC-PK-3b, the flip on production and the demo have no task yet
+**Task numbers.** OPC-PK-1a and OPC-PK-1b share task 7028. OPC-PK-2a-i and
+OPC-PK-2a-ii share task 7029. OPC-PK-2b has task 7081, OPC-PK-2c has task 7294, and OPC-PK-2d has task 7042.
+The orchestrator can give a part its own task. OPC-PK-3b, the flip on production and the demo have no task yet
 (§18).
 
 **The model for each slice** follows `next-ticket.md` step 1c. Each HIGH
@@ -1719,7 +1750,7 @@ task. `work_plan.md` §6, entry "WS-31 / CP-12", holds the same list.
 | Step | Gate | Who says yes |
 |---|---|---|
 | Set a value of §5 on a box | `env-write` | Ishaan for Aroh. Vijay for Metorite |
-| Put `OPERATOR_CODE_SECRET` and the mail key in the secret store | `secrets` | The same. A person adds the value, through `scripts/secrets.sh`. No value in chat |
+| Put `OPERATOR_CODE_SECRET` and the mail key in the secret store | `secrets` | The same. A person adds the value, through `scripts/secrets.sh`. The form of the code secret is the output of `openssl rand -hex 32`. A `+`, `/` or `=` in it stops the render. No value in chat |
 | Flip `OPERATOR_PASSKEY_SIGNIN` on the Aroh test stack | `enforcement-flip` | Ishaan |
 | Flip it on Aroh production | `enforcement-flip` | Ishaan, after the walk of §15.1 |
 | Flip it on Metorite production | `enforcement-flip`, and the amendment of D70 and D71 | Vijay only |
