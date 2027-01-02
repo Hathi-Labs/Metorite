@@ -146,8 +146,8 @@ def _org() -> str | None:
     return current_tenant()
 
 
-async def _gate(db: Any) -> None:
-    await refuse_in_mirror_mode(db, "mirror_mode_merge", _MIRROR)
+async def _gate(db: Any, *, lock: bool = False) -> None:
+    await refuse_in_mirror_mode(db, "mirror_mode_merge", _MIRROR, lock=lock)
 
 
 # ── The list ────────────────────────────────────────────────────────────────
@@ -669,7 +669,7 @@ _NOUNS = {"leads": "leads", "contacts": "people", "organizations": "companies"}
 
 async def _merge(db: Any, user: UserContext, entity: Entity, keep_id: str,
                  body: MergeIn) -> MergeOut:
-    await _gate(db)
+    await _gate(db, lock=True)
     # In turn with the imports and with each other merge, before any record lock.
     await db.execute(text(imports._TURN_SQL), {"key": f"crm:import:{_org()}"})
     kept, other = await _two(db, entity, keep_id, body.other, lock=True)
@@ -816,7 +816,7 @@ def _few(labels: list[str]) -> str:
 async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
     """Take a merge back. See the module doc."""
     entry_id = str(logged.entity_id or "")
-    await _gate(db)
+    await _gate(db, lock=True)
     await db.execute(text(imports._TURN_SQL), {"key": f"crm:import:{_org()}"})
     row = await recycle.merged_row(db, entry_id)
     if row is None:

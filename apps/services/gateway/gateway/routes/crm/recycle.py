@@ -1021,7 +1021,7 @@ async def restore_in(
 
 
 async def _restore(db: Any, entry_id: str, user: UserContext, merge: bool) -> RestoreOut:
-    await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
+    await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR, lock=True)
     entry = await _entry(db, entry_id)
     who = actor(user).lower()
     if not user.has_permission(ADMIN_PERMISSION) and (
