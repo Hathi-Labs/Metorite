@@ -24,6 +24,7 @@ vi.mock("@/components/RollupCard", async (load) => ({
 
 import ProjectToolCards from "./ProjectToolCards";
 
+const PARENT = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 const A = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const B = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
@@ -42,17 +43,25 @@ describe("the folded line of a write receipt", () => {
     cards.length = 0;
   });
 
+  // The form of `writes.py` `add_subtasks`.
   // Mutations: draw the detail for a receipt with task rows, or drop the title.
   it("names each task by its number and its title", () => {
     expect(line(
-      "update_task",
-      `Updated:\n- #12 «Fix the gate» · Doing\n  full_id: ${A}\n- #15 «Paint the wall»\n  full_id: ${B}`,
+      "add_subtasks",
+      `Added to «To Do» under #9 «Open the shop»:\n  full_id: ${PARENT}\n`
+        + `- #12 «Fix the gate» · status «To Do» · todo\n  full_id: ${A}\n`
+        + `- #15 «Paint the wall» · status «To Do» · todo\n  full_id: ${B}`,
     )).toBe("#12 Fix the gate · #15 Paint the wall");
   });
 
+  // The form of `milestones.py` `_receipt`. Its second line is for Mira.
   // Mutations: drop `unfenced`, or drop the cut at the first line.
   it("shows the first line of a receipt with no task row, without marks", () => {
-    expect(line("update_type", `Updated type «Bug».\nIt has a new colour.\n  type_id: ${A}`))
-      .toBe("Updated type Bug.");
+    expect(line(
+      "propose_plan",
+      "Done. «First sale» has 2 tasks.\n"
+        + "Say this in one or two short sentences, with a link named Open the plan.\n"
+        + `  link: /projects?project=${PARENT}&view=plan\n  plan_id: ${A}\n  milestone_id: ${B}`,
+    )).toBe("Done. First sale has 2 tasks.");
   });
 });
