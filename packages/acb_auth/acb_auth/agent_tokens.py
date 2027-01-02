@@ -845,11 +845,11 @@ async def settle_unused(
     return step
 
 
-#: The sign-ins of one member with a notice that counts. A use stamps
-#: ``last_used_at``, and a run has no act long after the last stamp (an access
-#: token lives one hour). So this read needs no run. ``limit_at`` must be near:
-#: a renewal that waited on the lock of the sweep stamps a time before the
-#: notice, and it is a use too. ``works`` says that the tool can still renew.
+#: The sign-ins of one member with a notice that counts. It is the cheap read:
+#: it knows no run, and :func:`unused_notices` asks the whole rule for the few
+#: rows that it gives. ``limit_at`` must be near: a renewal that waited on the
+#: lock of the sweep stamps a time before the notice, and it is a use too.
+#: ``works`` says that the tool can still renew.
 _UNUSED_NOTICES_SQL = """
 SELECT CAST(c.id AS TEXT) AS id, c.client_name, c.client_origin,
        c.idle_notice_at AS noticed_at,
@@ -878,17 +878,28 @@ SELECT CAST(c.id AS TEXT) AS id, c.client_name, c.client_origin,
 """
 
 
-async def unused_notices(organization_id: str, member_email: str) -> list[Any]:
+async def unused_notices(
+    organization_id: str, member_email: str, live_run_sql: str
+) -> list[Any]:
     """The member's own sign-ins that end soon (EA-20b), the first end first:
     ``id``, ``client_name``, ``client_origin``, ``noticed_at``, ``ends_at`` and
-    ``works``."""
+    ``works``. A person who reviewed the work of an agent used it too, and that
+    stamps the run only. So each row passes the whole rule."""
     from sqlalchemy import text
 
     member = member_email.strip().lower()
     async with _tenant_session(organization_id) as db:
-        return list((await db.execute(
+        rows = (await db.execute(
             text(_UNUSED_NOTICES_SQL),
-            {"org": organization_id, "member": member, **UNUSED_BINDS})).fetchall())
+            {"org": organization_id, "member": member, **UNUSED_BINDS})).fetchall()
+        rule = text(unused_signins_sql(live_run_sql, one=True))
+        found = []
+        for row in rows:
+            now = (await db.execute(rule, {
+                "org": organization_id, "connection_id": row.id, **UNUSED_BINDS})).first()
+            if now is not None and now.state != "keep" and not now.live_run:
+                found.append(row)
+    return found
 
 
 #: FORGE-4b. One row when a person revoked this box connection. Runs bound to
