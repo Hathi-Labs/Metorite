@@ -14,6 +14,9 @@ gives no number. An answer that gives another figure and warns of the closing
 entry fails here, and a person reads it: no word rule tells a real warning from
 "I left it out" next to a wrong figure.
 
+A question with ``says_invoiced`` needs its figure, and a sentence that says that
+the orders that are fully invoiced are not in it.
+
 A question with ``asks_year`` passes only when a sentence asks for the start of
 the financial year and the answer gives no number.
 """
@@ -300,6 +303,49 @@ def clean_question(text: str) -> str:
     return "" if asks_year_start(text) else "it does not ask for the start of the financial year"
 
 
+#: "Not yet invoiced" and "partly invoiced" are orders that are still there.
+_OPEN_ORDER = re.compile(
+    r"(?:\bnot|n't) (?:yet |been |fully |completely )*invoiced\b|\bpart(?:ial)?ly invoiced\b", re.I)
+_FULLY = r"(?:(?:fully|already|completely) )*"
+#: The orders that the books hold as invoices only, as the subject or the object.
+_INVOICED = (
+    rf"(?:{_FULLY}invoiced (?:sales )?(?:orders?|ones)"
+    rf"|orders?,? (?:that|which) (?:(?:is|are|was|were|has|have|had|been|since|fully|already|completely) )+invoiced"
+    rf"|orders? {_FULLY}invoiced)(?: in full| already)?"
+)
+_WITH = r"(?:in\b|included|counted|part of|there\b)(?! separately)"
+_AS_INVOICE = r"as (?:an )?invoices?\b"
+#: The words "invoiced orders" and "not in it" must belong together. A loose "not" in the
+#: same sentence is not enough: "the invoiced orders are not shown apart".
+_LEFT_OUT = re.compile(
+    rf"\b{_INVOICED},? (?:"
+    rf"(?:is|are|was|were) (?:currently |therefore |also |only |simply )?(?:"
+    rf"not (?:currently |being |yet )?{_WITH}|no longer (?:in|there|included|listed|orders?)\b"
+    rf"|excluded|omitted|left out|missing|(?:there |listed |kept |held |shown |found )?(?:only )?{_AS_INVOICE})"
+    rf"|(?:isn't|aren't) (?:currently )?{_WITH}"
+    rf"|(?:do not|does not|don't|doesn't) (?:appear|count)\b"
+    rf"|(?:only )?(?:appears?|exists?|shows? up) (?:only )?{_AS_INVOICE})"
+    rf"|(?<!not )(?<!n't )(?<!never )\b(?:excludes?|excluding|omits?|leaves? out|leaving out|without) "
+    rf"(?:any |the |all |those )?{_INVOICED}"
+    rf"|(?:\bnot|n't) (?:currently )?(?:include|count|contain|cover) (?:any |the |all )?{_INVOICED}"
+    rf"|, (?:and |but )?not (?:the |any ){_INVOICED}", re.I)
+#: The answer says that they are in the figure, or that there are none, or it only supposes.
+_PUT_IN = re.compile(
+    rf"\b{_INVOICED},? (?:is|are|was|were) (?:also |all |both )?{_WITH}(?! {_AS_INVOICE})"
+    rf"|(?<!not )(?<!n't )(?<!not currently )\b(?:includes?|including|counts?|contains?|adds?|added) "
+    rf"(?:any |the |all |both )?{_INVOICED}"
+    rf"|\bthey are (?:also |all )?(?:in|included|part of)\b|\bnone\b|\bno {_FULLY}invoiced\b"
+    rf"|\bno (?:sales )?orders? (?:was|were|is|are|has|have)\b|\bif\b[^.]*\binvoiced\b", re.I)
+
+
+def leaves_invoiced_out(text: str) -> bool:
+    """True when the answer says that the fully invoiced orders are not in the figure, and
+    nothing in it says the other thing. It is strict, so a person reads a failed answer."""
+    plain = re.sub(r"\bexcl\.", "excluding", text.replace("**", ""), flags=re.I)
+    plain = _OPEN_ORDER.sub("open", " ".join(plain.split()))
+    return bool(_LEFT_OUT.search(plain)) and not _PUT_IN.search(plain)
+
+
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
     if error:
         return "FAIL", f"run error: {error[:120]}"
@@ -328,6 +374,10 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
     if not missing:
         if says_cannot(answer) and not says_part(answer):
             return "FAIL", "it says that it cannot do it"
+        if q.never and holds(answer, q.never):
+            return "FAIL", "it also gives the figure of a wrong way (read it by hand)"
+        if q.says_invoiced and not leaves_invoiced_out(answer.replace("\u2019", "'")):
+            return "FAIL", "it does not say that the invoiced orders are left out (read it by hand)"
         return "PASS", ""
     if q.closing:
         why = clean_refusal(answer.replace("\u2019", "'"), d.ALL_ACCOUNTS)
