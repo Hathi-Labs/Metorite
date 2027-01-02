@@ -98,6 +98,18 @@ EXCLUDED: dict[str, str] = {
         "each deployment names its own organizations here, so no value of "
         "Metorite crosses"
     ),
+    # Three agent settings and one of Projects (task 7489). Each one needs its own yes of Ishaan,
+    # whatever Metorite holds. Fence: tests/unit/test_aroh_agent_settings.py.
+    "AGENT_WRITE_FENCE_ORGS": "it waits for its own decision on Aroh (task 7195)",
+    "AGENT_CLAIM_SCOPE_MODES": (
+        "it waits for its own decision on Aroh (task 7195). Its form is `*=warn`, "
+        "and the reader drops a pair in another form"
+    ),
+    "AGENT_OAUTH_LIMIT_ENABLED": (
+        "it waits for its own decision on Aroh (task 7461). It is a setting of the "
+        "edge and no per-org flag, so its line goes into the edge template"
+    ),
+    "PROJECTS_DELETED_LOOKUP_ORGS": "the lookup of deleted work needs its own decision for Aroh",
 }
 
 #: The per-org flags that Aroh opens for every org by its own decision,
