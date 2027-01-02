@@ -1863,6 +1863,9 @@ async def purge_member_rows(
     # FO-77: the matches and the guests that this member set stay.
     from gateway.team_channels import people as team_chat_people
     await team_chat_people.forget_member(db, uid)
+    # Task 7484: an invitation that this admin sent stays, and it names them no more.
+    from gateway.routes.whatsapp_channel.team import forget_inviter
+    await forget_inviter(db, org_id, addr)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

@@ -1038,6 +1038,10 @@ class _FakeDB:
             self.send_later.append(s)
             return _Rows([], rowcount=0)
 
+        # Task 7484: the name of the admin on an invite. Real rows:
+        # `test_whatsapp_team_r8.py` (R8).
+        if s.startswith("UPDATE app_user SET whatsapp_invited_by = NULL"):
+            return _Rows([], rowcount=0)
         # WS-63 PZ-9: a removal forgets the member's assistant profile. The
         # fake records the statement and the address. What it does to real
         # rows is proven on a real Postgres in

@@ -67,6 +67,13 @@ UPDATE app_user u
 RETURNING u.email
 """
 
+#: A purge of the admin takes the address off each invite that they sent. The time of
+#: the invite stays, because the limit of days reads it.
+_FORGET_INVITER_SQL = """
+UPDATE app_user SET whatsapp_invited_by = NULL
+ WHERE organization_id = CAST(:org AS uuid) AND lower(whatsapp_invited_by) = :email
+"""
+
 #: The invite that still waits on a member. A phone linked after the invite answers it,
 #: also when the member removed that phone since: a removal is no new question.
 _OPEN_SQL = f"""
@@ -83,6 +90,16 @@ SELECT u.whatsapp_invited_at
        AND lower(l.member_email) = lower(u.email)
        AND l.linked_at >= u.whatsapp_invited_at)
 """
+
+
+async def forget_inviter(db: Any, org: Any, email: str) -> int:
+    """Take *email* off each invite of *org*, for the purge of a member
+    (``routes/admin/members.purge_member_rows``). Returns the count."""
+    who = (email or "").strip().lower()
+    if not who:
+        return 0
+    result: Any = await db.execute(text(_FORGET_INVITER_SQL), {"org": str(org), "email": who})
+    return int(result.rowcount or 0)
 
 
 async def link_open(org: str | None, db: Any = None) -> bool:

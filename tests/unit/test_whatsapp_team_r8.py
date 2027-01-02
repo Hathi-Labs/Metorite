@@ -517,3 +517,37 @@ def test_nothing_of_the_invite_can_send() -> None:
         src = (_REPO / "apps/services/gateway/gateway/routes" / name).read_text(encoding="utf-8")
         for word in ("send_text", "whatsapp_ingestion", "web_push", "outbox", "smtp", "notify("):
             assert word not in src, (name, word)
+
+
+async def test_a_purge_of_the_admin_takes_the_name_off_each_invite(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 7484: the invite and its time stay, and the other org keeps its row.
+    Mutation: drop ``forget_inviter`` from ``purge_member_rows``, and this is red."""
+    from acb_common.db import tenant_session
+    from gateway.routes.admin import members
+
+    async def _an_owner_stays(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(members, "assert_owner_survives", _an_owner_stays)
+    w = world
+    with w.p.admin_engine.begin() as c:
+        for email, by in ((BEE, ADMIN.capitalize()), (CEE, GONE), (OTHER, ADMIN)):
+            c.execute(text("UPDATE app_user SET whatsapp_invited_at = now(), "
+                           "whatsapp_invited_by = :by WHERE email = :e"), {"e": email, "by": by})
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(w.a)
+        try:
+            async with tenant_session(w.a) as db:
+                member = await members.get_member(db, w.a, ADMIN)
+                await members.purge_member_rows(db, w.a, member, actor_email=GONE)
+        finally:
+            release_tenant(token)
+    assert _invited(w) == {BEE: None, CEE: GONE, OTHER: ADMIN}
+    with w.p.admin_engine.begin() as c:  # the owner role bypasses RLS: the clause alone
+        c.execute(text("UPDATE app_user SET whatsapp_invited_by = :a WHERE email = :b"),
+                  {"a": ADMIN, "b": BEE})
+        assert c.execute(text(team._FORGET_INVITER_SQL),
+                         {"org": w.a, "email": ADMIN}).rowcount == 1
+    assert _invited(w) == {BEE: None, CEE: GONE, OTHER: ADMIN}
