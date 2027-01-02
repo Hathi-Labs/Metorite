@@ -16,9 +16,12 @@ door read a text.
 
 **The answer.** ``{on, wait_s, gone}`` and no other key. A 404 means off.
 
-**No second try, and no limiter (edge rule 8).** The key of a batch makes a
-second call of the Foreman safe. The write cap of the connection is the limit,
-and the sync shares it.
+**No second try.** The key of a batch makes a second call of the Foreman safe.
+
+**The limits (edge rule 8).** The write cap of the connection is the limit of a
+live token, and the sync shares it. The token check also holds the request count
+(EA-7c). Past either one: 429 ``rate_limited`` with ``Retry-After``. A Foreman
+then keeps the batch and sends it again.
 
 ⚠️ **The log.** Ids and error classes only. The body is the text of an agent, so
 no line and no answer holds a part of it.
@@ -101,7 +104,7 @@ async def log(request: Request) -> Response:
         return await _serve(request)
     except _Refused as refused:
         return _answer({"error": refused.error}, refused.status,
-                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else None)
+                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else refused.retry_after)
     except Exception as exc:  # the class only: a message can echo a value
         _log.warning("agent_edge.foreman_log_failed", error=type(exc).__name__)
         return _answer({"error": UNAVAILABLE}, 503, OUTAGE_RETRY_AFTER_S)

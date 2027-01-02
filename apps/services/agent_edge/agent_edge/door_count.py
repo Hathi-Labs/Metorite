@@ -1,8 +1,9 @@
-"""The request counts of ``/mcp`` and of the pairing poll (WS-MCP EA-7b).
+"""The request counts of ``/mcp``, of the pairing poll and of the machine routes.
 
-Spec ``project-docs/specs/external_agent_access.md`` §15, row EA-7b. The count
-is ``acb_common.door_limiter``, the one shared limiter. The setting and the
-numbers are in ``acb_auth.agent_oauth``. The memo, the log rule and the source
+Spec ``project-docs/specs/external_agent_access.md`` §15, rows EA-7b and EA-7c
+(WS-MCP). The machine routes are the three that ``foreman_door._caller`` serves.
+The count is ``acb_common.door_limiter``, the one shared limiter. The setting and
+the numbers are in ``acb_auth.agent_oauth``. The memo, the log rule and the source
 rule are the ones of ``agent_edge.oauth_limit``, so this module adds no second
 copy of them. ``AGENT_DOOR_LIMIT_ENABLED`` turns it on. While it is off, no
 function here calls Redis or keeps a value.
@@ -11,10 +12,16 @@ function here calls Redis or keeps a value.
 
 1. **The count comes before the lookup.** ``mcp._caller_of`` calls
    :func:`enter_mcp` before ``bearer.authenticate``, and only for a request
-   whose token gets a lookup. ``connector_pairing.poll`` calls
-   :func:`poll_refused` as its first act after the flag.
-2. **Two counts.** ``/mcp`` and ``/mcp/readonly`` share one count, and the poll
-   has its own. Neither shares a count, a memo or a slot with the OAuth routes.
+   whose token gets a lookup. ``foreman_door._caller``, the one token check of
+   the machine routes, calls :func:`enter_machine` in the same place. One
+   request takes one count, also when it makes a second lookup.
+   ``connector_pairing.poll`` calls :func:`poll_refused` as its first act after
+   the flag.
+2. **Three counts.** ``/mcp`` and ``/mcp/readonly`` share one count, the machine
+   routes share one, and the poll has its own. So a full count of ``/mcp`` does
+   not stop a machine. The machine routes use the slots of ``/mcp``, because the
+   shared pool has room for no more. None shares a count, a memo or a slot with
+   the OAuth routes.
 3. **A live token takes no room.** An agent sends many calls in normal work, and
    hosted agents of many customers share a few addresses. So
    :meth:`Entry.passed` takes the request out of the count again. A token that
@@ -24,8 +31,11 @@ function here calls Redis or keeps a value.
    such a token takes no count, and a full count of its address does not stop
    it. :func:`remember_issued` puts a token in when the edge issues it, so a
    client keeps its place after each refresh. The memo grants nothing:
-   ``bearer.authenticate`` still decides each request. Any 401 takes the token
-   out, and a 503 keeps it.
+   ``bearer.authenticate`` still decides each request. ``/mcp`` and the machine
+   routes read the same tokens, so they share the memo. A 401 takes the token
+   out, and a 503 keeps it. ⚠️ The 401 ``revoked`` of a machine route keeps it
+   too (:meth:`Entry.revoked`), for :data:`REVOKED_FOR_S` at most. A Foreman
+   acts on two such answers in a row, so the second one must not wait.
 5. **An outage.** :meth:`Entry.failed` gives the hour back and keeps the minute.
    A client tries again some seconds after a 503, and an outage must not fill
    the hour of an honest address.
@@ -34,14 +44,18 @@ function here calls Redis or keeps a value.
 7. **The count of all sources is for the operator.** Past its number, the edge
    logs one line and refuses nothing.
 8. **The answers.** ``mcp.py`` answers 429 with ``Retry-After``, never a 401,
-   because a client drops a good token at a 401. The poll answers 400
+   because a client drops a good token at a 401. A machine route answers 429
+   ``rate_limited`` with ``Retry-After``, :data:`MACHINE_WAIT_MAX_S` at most, so
+   a machine asks again soon. It never answers 400, 401, 403, 404 or 503 for a
+   count, because a Foreman reads each of them as another fact. The poll answers 400
    ``slow_down``, because the program on the customer's machine stops at any
    status but 200 and 400.
 9. **A fault of the counter lets the request pass**, in :data:`COUNT_TIMEOUT_S`
    seconds at most.
 10. **No address, token, code or hash goes into a log line.**
 
-Fences: ``tests/unit/test_agent_door_count.py`` and the real Redis case of
+Fences: ``tests/unit/test_agent_door_count.py``,
+``tests/unit/test_agent_door_count_machines.py`` and the real Redis case of
 ``tests/unit/test_public_door_r8.py``.
 """
 from __future__ import annotations
@@ -49,7 +63,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from acb_auth import agent_oauth, agent_tokens
 from acb_common import door_limiter, get_logger
@@ -95,11 +109,19 @@ MCP_AT_ONCE = 4
 POLL_AT_ONCE = 2
 _mcp = _Door("mcp", asyncio.Semaphore(MCP_AT_ONCE))
 _poll = _Door("pair-poll", asyncio.Semaphore(POLL_AT_ONCE))
+#: The machine routes (EA-7c): their own count, and the slots of ``/mcp``.
+_machine = _Door("machine", _mcp.slots)
+
+#: The longest ``Retry-After`` of a machine route. A refusal comes from memory,
+#: so a second try costs no Redis call and no lookup.
+MACHINE_WAIT_MAX_S = 60
 
 #: The memo of live tokens (rule 4): the hash of a token, to the monotonic time
 #: when its entry ends. The oldest goes out first.
 LIVE_MAX = 10_000
 LIVE_FOR_S = 3_600.0
+#: The longest rest of an entry after a ``revoked`` answer (rule 4).
+REVOKED_FOR_S = 600.0
 _live: dict[str, float] = {}
 
 #: The live give-backs. The loop keeps only a weak reference to a task.
@@ -208,16 +230,18 @@ def _is_live(token_hash: str) -> bool:
 
 @dataclass(frozen=True)
 class Entry:
-    """One ``/mcp`` request between its count and the end of its token check.
+    """One request between its count and the end of its token check.
 
     ``wait`` is the seconds of ``Retry-After``, or 0 when the check may run.
-    The caller then ends the entry with :meth:`passed` or :meth:`failed`.
+    The caller then ends the entry with :meth:`passed`, :meth:`failed` or
+    :meth:`revoked`. ``door`` is the door that counted it.
     """
 
     wait: int = 0
     token_hash: str | None = None
     counts: tuple[Count, ...] = ()
     at: float = 0.0
+    door: _Door = field(default_factory=lambda: _mcp)
 
     def passed(self) -> None:
         """The token is live (rules 3 and 4)."""
@@ -225,7 +249,7 @@ class Entry:
             return
         _note_live(self.token_hash)
         if self.counts:
-            _start_give_back(_mcp, self.counts, self.at)
+            _start_give_back(self.door, self.counts, self.at)
 
     def failed(self, *, status: int, outage: bool) -> None:
         """The check refused the token with *status*. *outage* is true when the
@@ -238,18 +262,36 @@ class Entry:
             hours = tuple(
                 Count(c.action, c.addr, tuple(w for w in c.windows if w.seconds > 60))
                 for c in self.counts if any(w.seconds > 60 for w in c.windows))
-            _start_give_back(_mcp, hours, self.at)
+            _start_give_back(self.door, hours, self.at)
+
+    def revoked(self) -> None:
+        """A person ended the connection of the token (rule 4). The entry stays
+        a short time and never gets a later end. A token with no entry gets none."""
+        until = None if self.token_hash is None else _live.get(self.token_hash)
+        if until is not None and self.token_hash is not None:
+            _live[self.token_hash] = min(until, time.monotonic() + REVOKED_FOR_S)
 
 
-async def enter_mcp(request: Request, token: str) -> Entry:
-    """Count one ``/mcp`` request whose *token* gets a lookup next (rule 1)."""
+async def _enter_with(door: _Door, request: Request, token: str) -> Entry:
+    """Count *request* at *door*, or let a live *token* skip the count."""
     if not agent_oauth.door_limit_enabled():
         return Entry()
     token_hash = agent_tokens.hash_token(token)
     if _is_live(token_hash):
-        return Entry(token_hash=token_hash)
-    taken = await _enter(_mcp, request)
-    return Entry(taken.wait, token_hash, taken.counts, taken.at)
+        return Entry(token_hash=token_hash, door=door)
+    taken = await _enter(door, request)
+    return Entry(taken.wait, token_hash, taken.counts, taken.at, door)
+
+
+async def enter_mcp(request: Request, token: str) -> Entry:
+    """Count one ``/mcp`` request whose *token* gets a lookup next (rule 1)."""
+    return await _enter_with(_mcp, request, token)
+
+
+async def enter_machine(request: Request, token: str) -> Entry:
+    """Count one request of a machine route (EA-7c, rules 1, 2 and 8)."""
+    entry = await _enter_with(_machine, request, token)
+    return replace(entry, wait=min(entry.wait, MACHINE_WAIT_MAX_S))
 
 
 async def poll_refused(request: Request) -> bool:
@@ -259,4 +301,5 @@ async def poll_refused(request: Request) -> bool:
     return (await _enter(_poll, request)).wait > 0
 
 
-__all__ = ["DOOR_ID", "Entry", "enter_mcp", "poll_refused", "remember_issued"]
+__all__ = ["DOOR_ID", "Entry", "enter_machine", "enter_mcp", "poll_refused",
+           "remember_issued"]

@@ -88,10 +88,13 @@ _JSON = "application/json"
 
 
 class _Refused(Exception):
-    def __init__(self, status: int, error: str) -> None:
+    def __init__(self, status: int, error: str,
+                 retry_after: int | None = None) -> None:
         super().__init__(error)
         self.status = status
         self.error = error
+        #: The ``Retry-After`` of a request count (``foreman_door``, EA-7c).
+        self.retry_after = retry_after
 
 
 def _answer(body: dict[str, Any], status: int = 200,

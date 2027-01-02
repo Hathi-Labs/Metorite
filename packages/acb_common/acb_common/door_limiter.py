@@ -35,7 +35,8 @@ this cost).
 **A count with no organization.** :func:`take_public` is the one other entry
 (WS-55 EA-7a). It is right only for a public route that learns the organization
 from a lookup of its own, and that must count BEFORE that lookup. The two OAuth
-routes, ``/mcp`` and the pairing poll of the agent edge are the cases. The count goes through :func:`take` and
+routes, ``/mcp``, the pairing poll and the three machine routes of the agent
+edge are the cases. The count goes through :func:`take` and
 the same wrapper, in the one reserved scope :data:`PUBLIC_SCOPE`. An
 organization id is a UUID, and the scope is not one, so no key of it can be a
 key of an organization. The wrapper does not change, and it still refuses a key
@@ -44,7 +45,7 @@ an organization id, a client id or a plain address in a key of this scope.
 It takes one or more :class:`Count` parts in one ``MULTI`` block. A caller that
 refuses the request calls :func:`give_back_public` with the same parts and the
 same time, so a window holds the requests that passed and no other.
-``agent_edge/door_count.py`` also takes a request with a live token out (EA-7b). The two are
+``agent_edge/door_count.py`` also takes a request with a live token out (EA-7b, EA-7c). The two are
 apart, because the caller keeps the answer before the second one starts.
 
 **The address.** :func:`normalize_address` counts an IPv6 address by its /64,

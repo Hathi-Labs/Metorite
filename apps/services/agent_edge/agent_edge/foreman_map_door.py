@@ -37,7 +37,8 @@ so a token answers here as it answers at the sync door. The gateway gives the
 ONE 404 of the map while ``AGENTS_VIEW_ORGS`` or ``AGENT_MAP_ORGS`` leaves the
 organization out, and this door gives the same 404 body.
 
-**No second try, no limiter (edge rule 8).** An outage, a time-out or a 5xx
+**No second try.** The token check also holds the request count (edge rule 8,
+EA-7c): past it, 429 ``rate_limited`` with ``Retry-After``. An outage, a time-out or a 5xx
 gives 503 with the words of the sync door. A log line holds no value.
 """
 from __future__ import annotations
@@ -180,7 +181,7 @@ async def read(request: Request) -> Response:
         return await _serve(request)
     except _Refused as refused:
         return _answer({"error": refused.error}, refused.status,
-                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else None)
+                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else refused.retry_after)
     except Exception as exc:  # the class only: a message can echo a value
         _log.warning("agent_edge.foreman_map_failed", error=type(exc).__name__)
         return _answer({"error": UNAVAILABLE}, 503, OUTAGE_RETRY_AFTER_S)

@@ -20,8 +20,13 @@ suspended person.
 **No second try.** The gateway can take an order and then answer too late. The
 order then waits for the end of its lease. A second call would get no order.
 
-**No limiter (edge rule 8).** The write cap of the connection is the limit,
-and its 429 goes to the Foreman with its ``Retry-After``.
+**The limits (edge rule 8).** The write cap of the connection is the limit of
+a live token, and its 429 goes to the Foreman with its ``Retry-After``. Before
+the token lookup, :func:`_caller` also counts the request by its source
+address (EA-7c, ``agent_edge.door_count``), while ``AGENT_DOOR_LIMIT_ENABLED``
+is on. Past it, the answer is the same 429 ``rate_limited``. Never another
+status: a Foreman rolls an update back at a 400, and it reads each 401 as a
+fact on its token.
 
 **The log.** Ids and error classes only. A body holds the folder labels and
 the machine number of a person, so no line holds a value or a key of it.
@@ -42,7 +47,7 @@ from fastapi import Request
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
 
-from agent_edge import bearer, foreman_update, tools
+from agent_edge import bearer, door_count, foreman_update, tools
 from agent_edge.connector_link import (
     _JSON,
     OUTAGE_RETRY_AFTER_S,
@@ -66,6 +71,7 @@ BODY_BYTES = 128 * 1024
 INVALID_TOKEN = "invalid_token"
 REVOKED = "revoked"
 UNAVAILABLE = "temporarily_unavailable"
+RATE_LIMITED = "rate_limited"
 #: The ``reason`` of :func:`bearer.authenticate` for a token that the store
 #: does not find live. It is the ONLY refusal that may become ``revoked``.
 NOT_LIVE = "not_live"
@@ -101,21 +107,40 @@ async def _person_revoked(raw: str | None) -> bool:
 
 
 async def _caller(request: Request) -> bearer.Caller:
-    """The live caller, or raise 401 or 503 (C2, C3, C4). Headers only."""
+    """The live caller, or raise 401, 429 or 503 (C2, C3, C4). Headers only.
+
+    THE one token check of the three routes of a machine. EA-7c: the request
+    count comes right before the lookup, and a request with no lookup takes no
+    count. Each path after the count ends its entry."""
     sent = request.headers.getlist("authorization")
     if len(sent) != 1:
         raise _Refused(401, INVALID_TOKEN)
+    entry = door_count.Entry()
     try:
+        entry = await door_count.enter_machine(request, bearer.checked_token(sent[0]))
+        if entry.wait:
+            raise _Refused(429, RATE_LIMITED, entry.wait)
         # The client address that uvicorn read from the proxy, as `mcp.py`
         # passes it. Only the stamp of a box reads it.
-        return await bearer.authenticate(
+        caller = await bearer.authenticate(
             sent[0], request.client.host if request.client else None)
-    except bearer.BearerRefused as refused:
-        status, reason = refused.status, refused.reason
-    if status == 503:
+    except bearer.BearerRefused as exc:
+        refused = exc
+    else:
+        entry.passed()
+        return caller
+    if refused.reason == NOT_LIVE:
+        try:
+            revoked = await _person_revoked(bearer.token_of(sent[0]))
+        except _Refused:  # an outage of the second lookup
+            entry.failed(status=503, outage=True)
+            raise
+        if revoked:
+            entry.revoked()
+            raise _Refused(401, REVOKED)
+    entry.failed(status=refused.status, outage=refused.outage)
+    if refused.status == 503:
         raise _Refused(503, UNAVAILABLE)
-    if reason == NOT_LIVE and await _person_revoked(bearer.token_of(sent[0])):
-        raise _Refused(401, REVOKED)
     raise _Refused(401, INVALID_TOKEN)
 
 
@@ -201,7 +226,7 @@ def _refusal(answer: Answer) -> Response:
         # Never a 503: a Foreman would send the same bad body for ever.
         return _answer({"error": "invalid_request"}, status)
     elif status == 429:
-        return _answer({"error": "rate_limited"}, 429, answer.retry_after)
+        return _answer({"error": RATE_LIMITED}, 429, answer.retry_after)
     return _answer({"error": UNAVAILABLE}, 503,
                    answer.retry_after or OUTAGE_RETRY_AFTER_S)
 
@@ -232,7 +257,7 @@ async def sync(request: Request) -> Response:
         return await _serve(request)
     except _Refused as refused:
         return _answer({"error": refused.error}, refused.status,
-                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else None)
+                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else refused.retry_after)
     except Exception as exc:  # the class only: a message can echo a value
         _log.warning("agent_edge.foreman_sync_failed", error=type(exc).__name__)
         return _answer({"error": UNAVAILABLE}, 503, OUTAGE_RETRY_AFTER_S)
