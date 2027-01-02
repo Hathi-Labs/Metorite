@@ -85,6 +85,5 @@ for (const [name, answer, words] of [
     await send(page, answer);
     await expect(page.getByText(words)).toBeVisible();
     await expect(page.getByText(/HTTP/)).toHaveCount(0);
-    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/inbox-390-${answer.status}.png` });
   });
 }

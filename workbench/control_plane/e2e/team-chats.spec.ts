@@ -1355,5 +1355,4 @@ test("the tab Files shows the whole time under a photo on a phone", async ({ pag
     await expect(line).toHaveText(/\d:\d\d/);
     expect(await line.evaluate((p) => p.scrollWidth <= p.clientWidth)).toBe(true);
   }
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/files-390.png` });
 });
