@@ -244,7 +244,12 @@ async def _tools(o: Options, server: Any, capture: Capture, say: Callable[[str],
             say("      no customer number: give --customer to record the ledger of this company")
         if n:
             continue
-        await one("bc_items", {**at, "limit": 3})
+        items = await one("bc_items", {**at, "limit": 3})
+        # A query sends two filters. Business Central must accept each one.
+        for tool, found in (("bc_customers", customers), ("bc_vendors", vendors), ("bc_items", items)):
+            number = _first_number(found)
+            if number:
+                await one(tool, {**at, "query": number, "limit": 3})
         await _entries(one, capture, at, dates)
         if vendor:
             await one("bc_vendor_ledger", {**at, "vendor": vendor, **dates})

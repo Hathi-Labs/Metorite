@@ -380,9 +380,19 @@ async def test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields(fake
         cut = await ask(limit=limit)
         assert [r["number"] for r in cut["rows"]] == ["AX10", "AX101"][:limit]
         assert cut["more"] is True and cut["cut_by"] == "limit" and cut["kept"] == limit
-    before = len(fake.seen)
-    _ok(await _call(_server(fake.url), tool, {"company": TRADING}))
-    assert sum(s.path.endswith(f"/{entity}") for s in fake.seen[before:]) == 1  # no query, one read
+    # No number starts with this word, so only the read of the names is cut.
+    cut = await ask(query="SYNTHETIC", limit=2)
+    assert cut["count"] == 2 and cut["more"] is True and cut["cut_by"] == "limit"
+
+    async def reads(**args) -> list:
+        before = len(fake.seen)
+        _ok(await _call(_server(fake.url), tool, {"company": TRADING, **args}))
+        return [s.query.get("$filter") for s in fake.seen[before:] if s.path.endswith(f"/{entity}")]
+
+    assert await reads() == [None]
+    assert len(await reads(query="A" * 20)) == 2
+    # A number has 20 characters at most, and BC can refuse a longer text there.
+    assert await reads(query="A" * 21) == [f"contains(displayName,'{'A' * 21}')"]
 
 
 async def test_a_list_tool_says_more_past_its_limit(fake):

@@ -1931,7 +1931,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
 
-**The query of a list tool (task 7240).** BC refuses an `or` over two fields, so `bc_customers`, `bc_vendors` and `bc_items` read two times. The rows of the number come first. A row that both reads find comes one time. `limit` holds for the sum, and `more` is true when a read or the sum is cut. Fence: `test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields`. The fake server of the tests refuses such an `or` too.
+**The query of a list tool (task 7240).** BC refuses an `or` over two fields, so `bc_customers`, `bc_vendors` and `bc_items` read two times. The rows of the number come first. A row that both reads find comes one time. `limit` holds for the sum, and `more` is true when a read or the sum is cut. A text of more than 20 characters is longer than a number, so it reads the names only. That a real BC accepts both filters is to confirm with the recorder, which sends a query to each tool. Fence: `test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields`. The fake server of the tests refuses such an `or` too.
 
 **A wrong or blank input (BC-FIX R1).** Both could turn a read of one customer into a read of all, so both are refused.
 
