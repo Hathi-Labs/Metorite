@@ -583,3 +583,58 @@ async def _drop(raw: Any, client: TenantRedis, door: str) -> None:
     keys = await _public_keys(client, door)
     if keys:
         await raw.delete(*keys)
+
+    async def test_a_live_token_leaves_no_count_on_mcp(self, monkeypatch) -> None:
+        """WS-MCP EA-7b: a live token leaves each window of a real Redis, a
+        refused one stays, and the count has an end."""
+        import asyncio
+
+        import redis.asyncio as aioredis
+        from agent_edge import door_count, oauth_limit
+
+        raw = aioredis.from_url(REDIS_URL, decode_responses=True)
+        client = TenantRedis(raw)
+        door = f"t-{uuid.uuid4()}"
+        monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: client)
+        monkeypatch.setattr(get_settings(), "agent_door_limit_enabled", True)
+        monkeypatch.setattr(door_count, "DOOR_ID", door)
+        monkeypatch.setattr(door_count, "SOURCE_WINDOWS", (
+            door_limiter.Window("minute", 60, 3), door_limiter.Window("hour", 3_600, 100)))
+        monkeypatch.setattr(door_count, "COUNT_TIMEOUT_S", 60.0)
+        monkeypatch.setattr(door_count, "GIVE_BACK_TIMEOUT_S", 60.0)
+        monkeypatch.setattr(door_count, "_live", {})
+        monkeypatch.setattr(door_count, "_give_backs", set())
+        monkeypatch.setattr(door_count, "_mcp", door_count._Door("mcp", asyncio.Semaphore(4)))
+        monkeypatch.setattr(oauth_limit, "_last_line", {})
+        hold_door_clock(monkeypatch)
+        request: Any = SimpleNamespace(client=SimpleNamespace(host="203.0.113.77"))
+
+        async def settle() -> None:
+            while door_count._give_backs:
+                await asyncio.gather(*door_count._give_backs)
+                await asyncio.sleep(0)
+
+        try:
+            for n in range(6):  # twice the limit, and each token is a new one
+                entry = await door_count.enter_mcp(request, f"live-{n}")
+                assert entry.wait == 0
+                entry.passed()
+                await settle()
+            keys = await _public_keys(client, door)
+            assert len(keys) == 3
+            assert [await raw.get(k) for k in keys] == ["0"] * 3
+            waits = []
+            for n in range(4):
+                entry = await door_count.enter_mcp(request, f"bad-{n}")
+                waits.append(entry.wait)
+                if not entry.wait:
+                    entry.failed(status=401, outage=False)
+            await settle()
+            assert waits == [0, 0, 0, 60]
+            assert [await raw.get(k) for k in keys] == ["3"] * 3
+            assert all([await raw.ttl(k) > 0 for k in keys]), "each count has an end"
+            assert (await door_count.enter_mcp(request, "live-0")).wait == 0
+            assert oauth_limit._last_line == {}, "no count had a fault"
+        finally:
+            await _drop(raw, client, door)
+            await raw.aclose()

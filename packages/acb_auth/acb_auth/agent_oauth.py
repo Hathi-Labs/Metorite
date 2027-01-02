@@ -666,6 +666,28 @@ def oauth_limit_enabled() -> bool:
     return bool(get_settings().agent_oauth_limit_enabled)
 
 
+#: WS-MCP EA-7b (spec §15). The numbers of the request counts on ``/mcp`` and on
+#: the pairing poll. Each has its own count of a source. A request with a live
+#: token does not stay in the count of ``/mcp``. A program polls 12 times a
+#: minute, so one source has room for 250 pairings at the same time.
+DOOR_LIMIT_SOURCE_PER_MINUTE = 3_000
+DOOR_LIMIT_SOURCE_PER_HOUR = 30_000
+#: The requests of one IPv6 /48, the network of one site, in one minute.
+DOOR_LIMIT_SITE_PER_MINUTE = 4 * DOOR_LIMIT_SOURCE_PER_MINUTE
+#: The count of all sources is for the operator: past this number in one
+#: minute, the edge logs one line.
+DOOR_ALARM_ALL_PER_MINUTE = 9_000
+
+
+def door_limit_enabled() -> bool:
+    """True when ``agent_door_limit_enabled`` is on (EA-7b, spec §15).
+
+    The ONE reader of the setting. ``agent_edge.door_count`` calls it, and
+    nothing else does.
+    """
+    return bool(get_settings().agent_door_limit_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
