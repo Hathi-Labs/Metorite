@@ -9,7 +9,7 @@ worst project comes first.
 ``plan_apply.lane_milestones``, the state of each one is
 ``rollup.milestone_states``, and the sentence of a lane is
 ``analytics_milestones.answer_of``. So a lane says what the Project status
-report of that project says.
+report of that project says. §6.10 names the two cases where they differ.
 
 ⚠️ **Every word is made here**, and the app, the email, the download and the
 chat print it. A name and a title are text that a person wrote.
@@ -54,7 +54,7 @@ MAX_LANES = 50
 #: and asks for a smaller scope, because a cut list would give a wrong state.
 MAX_MILESTONES = 5000
 
-NONE_LINE = "No project has a milestone yet."
+NONE_LINE = "No open project here has a milestone."
 TOO_MANY_LINE = (f"There are more than {MAX_MILESTONES} milestones here."
                  " Choose one space or one project.")
 
@@ -228,7 +228,7 @@ async def _lanes(
     )).fetchall())
 
 
-def _empty(answer: str, total: int = 0) -> dict[str, Any]:
+def _empty(answer: str, total: int | None = 0) -> dict[str, Any]:
     return {"total": total, "answer": answer, "summary": "", "today": None,
             "projects": [], "lines": []}
 
@@ -271,7 +271,8 @@ async def all_projects_body(
     if not found:
         return _empty(NONE_LINE)
     if found[0].total > MAX_MILESTONES:
-        return _empty(TOO_MANY_LINE, found[0].total)
+        # Nobody counts the projects here, and 0 would say that there is none.
+        return _empty(TOO_MANY_LINE, None)
     states = await rollup.milestone_states(db, vis, [str(r.id) for r in found])
     rows: dict[str, list[Any]] = {}
     for row in found:

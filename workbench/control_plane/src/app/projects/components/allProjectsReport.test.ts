@@ -65,7 +65,7 @@ describe("the picture of all projects", () => {
   });
 
   it("draws only the answer when the server sends no lane", () => {
-    const html = draw({ ...ALL, answer: "There are too many.", summary: "", projects: [] });
+    const html = draw({ ...ALL, answer: "There are too many.", summary: "", today: null, total: null, projects: [] });
     expect(words(html)).toContain("There are too many.");
     expect(html).not.toContain("data-today");
   });
@@ -87,12 +87,12 @@ describe("the Overview with the picture", () => {
   });
 
   it("is the Overview of before when no project has a milestone", () => {
-    const none = { ...ALL, total: 0, answer: "No project has a milestone yet.", projects: [] };
+    const none = { ...ALL, total: 0, answer: "No open project here has a milestone.", projects: [] };
     expect(body({ finished, all_projects: none }, "grid")).toBe(body({ finished }, "grid"));
     expect(Object.keys(overviewShown({ finished, all_projects: none }))).toEqual(["finished"]);
     // A report of this section alone says why it is empty, and not "All clear".
     const alone = words(body({ all_projects: none }));
-    expect(alone).toContain("No project has a milestone yet.");
+    expect(alone).toContain("No open project here has a milestone.");
     expect(alone).not.toContain("All clear");
   });
 

@@ -82,6 +82,7 @@ import {
   hygieneRows,
   kindTitle,
 } from "../lib/hygiene";
+import { FLAG_KEY, askPlanFlag } from "../lib/milestoneProbe";
 import { headlineVerdict, shortDate } from "../lib/outlook";
 import { answerLine, waitingLists, waitingRowCount } from "../lib/waiting";
 import {
@@ -1578,7 +1579,12 @@ export function ReportBuilder({
   onDraft?: (draft: BuilderState) => void;
 }) {
   const inOverview = mode === "reportsOverview";
-  const milestonesOn = useMilestoneFlag();
+  // EM-13b. Overview asks for its preview after the flag is known. So a cold load
+  // sends one request, and the picture does not push the page down later.
+  const flagRead = useCachedResource(inOverview ? FLAG_KEY : null, askPlanFlag);
+  const flagStore = useMilestoneFlag();
+  const milestonesOn = flagStore || flagRead.data?.on === true;
+  const flagWaits = inOverview && !flagStore && !flagRead.data && !flagRead.error;
   const [draft, setState] = useState<BuilderState>(initial);
   /** R5g round 1. The key of the choices now, for the guard of a late answer. */
   const keyRef = useRef("");
@@ -1716,6 +1722,7 @@ export function ReportBuilder({
   });
 
   useEffect(() => {
+    if (flagWaits) return;
     const { blocked } = previewRequest(previewKey);
     // A template about one person with no person yet, or about one project
     // with no project yet: the server would answer 422, so the preview asks
@@ -1730,7 +1737,7 @@ export function ReportBuilder({
       previewShown.current ? PREVIEW_DELAY_MS : 0
     );
     return () => clearTimeout(timer);
-  }, [previewKey, ctl]);
+  }, [previewKey, ctl, flagWaits]);
 
   // R5g rule 4. Overview is live (`startLive`). A timer refreshes every 5
   // minutes while the tab is visible, and a hidden tab stops it. A return to

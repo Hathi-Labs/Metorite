@@ -935,7 +935,10 @@ picture as a saved report.
 3. **The panels of before**, when the section is in Overview.
 
 **What a lane is.** A lane is a project that stands in a space or in a folder. Its
-subprojects are part of it. A finished, stopped or archived project has no lane. A
+subprojects are part of it. An old milestone that sits on a space itself has the
+lane of that space.
+
+A finished, stopped or archived project has no lane. A
 paused one has a lane (D-PM-32). A stopped subproject of a live project still
 counts, as it does in the project status report. A personal tree has no lane.
 
@@ -950,32 +953,37 @@ model writes it.
 |---|---|---|
 | 1 | One or more are late | "“Shop fit-out” has a milestone that is 12 days late, and 2 more projects have a late one." |
 | 2 | One or more are at risk | "“New website” has a milestone at risk." It follows rule 1 |
-| 3 | Neither | "No milestone is late or at risk." Then the next milestone and its project |
+| 3 | Neither | "No milestone is late or at risk." Then a project that is ready to check, and then the next milestone and its project |
 | 4 | None is open | "All 6 milestones are met." |
 | 5 | The open ones have no date or no task | The words of §6.9 rule 5 |
 
 **The sentence of a lane** is the answer of the project status report of that
-project (§6.9), from the same function. So the two cannot differ.
+project (§6.9), from the same function. They differ in two cases. The status
+report reads 200 milestones at most, and its picture counts no more. The status
+report of a space holds each project below it.
 
 **The reader decides.** A project that the reader cannot see has no lane and is
 not in a count. When a hidden project holds a subproject that the reader can see,
-that subproject has a lane with its own name. A hidden milestone of a visible
+that subproject has a lane with its own name. A finished or stopped project above
+it takes that lane away, also when the reader cannot see that project. A hidden milestone of a visible
 project moves the state and the counts. It gives no name, no date and no id.
 
 **The limits.** The picture shows 50 projects. The worst ones stay, and a line
 counts the rest. The report reads 5,000 milestones at most. With more, it gives
-the line "Choose one space or one project." and no lane. So a limit never gives a
-wrong number.
+the line "Choose one space or one project.", no lane and no count of projects. So
+a limit never gives a wrong number.
 
 **No milestone in the scope.** Overview is then the Overview of before. A report of
-this section alone says "No project has a milestone yet."
+this section alone says "No open project here has a milestone." The same words stand when each project
+of the scope is finished or stopped.
 
 **With the flag off**, the section is an unknown word and T10 is "coming soon". A
-report that holds the section still opens, and it draws the classic parts.
+report that holds the section still opens. It draws its other sections, or the
+classic parts when it has no other one.
 
 **Fences.** `test_projects_report_all_projects.py` (each rule, the flag, the
 chat), `test_projects_report_all_projects_r8.py` (two readers, two organizations,
-the flag off, and four mutations), `allProjectsReport.test.ts` (the picture and
+the flag off, and five mutations), `allProjectsReport.test.ts` (the picture and
 Overview) and `reportEmailAllProjects.test.ts` (the email and the download). The
 last three read one fixture, and the R8 file holds its form equal to a real reply.
 

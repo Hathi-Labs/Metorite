@@ -20,6 +20,7 @@ Run::
 * M2. ``L``: no ``NOT w.off`` -> ``test_a_finished_project_has_no_lane``.
 * M3. ``L``: ``AND n.seen`` out of ``loose`` -> ``test_a_visible_part_of_a_hidden_project``.
 * M4. ``L``: the lane is always ``w.lane`` -> ``test_the_scope_of_the_report_binds``.
+* M5. ``L``: no ``n.personal_owner IS NULL`` -> ``test_a_personal_tree_has_no_lane``.
 """
 
 from __future__ import annotations
@@ -169,6 +170,19 @@ class TestThePicture:
             alice = await _section(call, w.alice)
             assert [(p["id"], p["total"]) for p in alice["projects"]] == [(at.id, 2)]
 
+    async def test_a_personal_tree_has_no_lane(self, w):  # noqa: F811
+        """Also not for its owner: this is the picture of the company."""
+        async with _session(w) as call:
+            at, own = await _place(call, w), await _place(call, w)
+            await _make(call, w, at, "Ours", _iso(5), {"T": None})
+            await _make(call, w, own, "Mine", _iso(-5), {"T": None})
+            assert (await _section(call, w.alice))["total"] == 2
+            _only_alice(w, own.space)
+            _only_alice(w, own.id)
+            got = await _section(call, w.alice)
+            assert [p["id"] for p in got["projects"]] == [at.id]
+            assert "no milestone yet" not in got["summary"]
+
     async def test_the_scope_of_the_report_binds(self, w):  # noqa: F811
         async with _session(w) as call:
             at, other = await _place(call, w), await _place(call, w)
@@ -199,7 +213,8 @@ class TestThePicture:
             monkeypatch.setattr(ap, "MAX_MILESTONES", 1)
             got = await _section(call, w.alice)
             assert (got["projects"], got["answer"]) == ([], ap.TOO_MANY_LINE)
-            assert got["total"] == 2
+            # Not a count of milestones, and not 0, which says that there is none.
+            assert got["total"] is None
 
 
 @_DB_GATE

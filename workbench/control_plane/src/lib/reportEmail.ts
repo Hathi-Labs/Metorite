@@ -113,8 +113,8 @@ export interface MilestoneReportWords {
 
 /** EM-13b. The words of the report section `all_projects`, all from the server. */
 export interface AllProjectsWords {
-  /** The projects that have a milestone. */
-  total: number;
+  /** The projects that have a milestone. Null when there are too many milestones to read. */
+  total: number | null;
   answer: string;
   summary: string;
   projects: {
@@ -531,6 +531,7 @@ function allProjectsParts(all: AllProjectsWords, maxRows: number): ReportPart[] 
   };
   if (all.projects.length === 0) return [answer];
   const rows = all.projects.slice(0, maxRows);
+  const rest = (all.total ?? 0) - rows.length;
   return [
     answer,
     {
@@ -538,9 +539,7 @@ function allProjectsParts(all: AllProjectsWords, maxRows: number): ReportPart[] 
       items: rows.map((p) => `${p.name}: ${p.answer} ${p.progress}.`),
       // One count of the rest. The line of the server counts after its own cut.
       notes:
-        all.total > rows.length
-          ? [`…and ${all.total - rows.length} more ${all.total - rows.length === 1 ? "project" : "projects"}`]
-          : all.lines,
+        rest > 0 ? [`…and ${rest} more ${rest === 1 ? "project" : "projects"}`] : all.lines,
     },
   ];
 }

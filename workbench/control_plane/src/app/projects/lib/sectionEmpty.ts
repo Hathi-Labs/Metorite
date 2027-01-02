@@ -24,7 +24,7 @@ type Sections = RenderedReportBody["sections"];
 /** The friendly line of each section when it is clear. Short and active. */
 export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
   // EM-13a. The server says which case it is, so `clearLine` prints its answer.
-  all_projects: "No project has a milestone yet.",
+  all_projects: "No open project here has a milestone.",
   milestones: "This project has no milestone yet.",
   finished: "Nothing finished in this period yet.",
   throughput: "No finished work to time yet.",

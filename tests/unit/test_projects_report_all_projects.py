@@ -183,6 +183,14 @@ def test_the_chat_prints_the_answer_and_each_project() -> None:
         "all_projects:", f"  answer: {data(ap.NONE_LINE)}"]
 
 
+def test_too_many_milestones_shows_no_count() -> None:
+    body = _fixture()
+    body["sections"]["all_projects"] = {**ap._empty(ap.TOO_MANY_LINE, None)}
+    spec = json.dumps(views._report_spec(body), ensure_ascii=False)
+    assert ap.TOO_MANY_LINE in spec
+    assert "Projects with milestones" not in spec
+
+
 def test_the_card_and_the_kept_report_say_the_answer() -> None:
     payload = _fixture()
     section = payload["sections"]["all_projects"]
