@@ -3718,9 +3718,9 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 7a | The two previews of the rules (`runner.test_rules`, `test_rules_recent`) and Undo (`undo_execution`) | 🔨 Built |
 | 7b | `replyzero._reconcile_labels_bg`, which still holds its rows, on `label_settle` (task 7576) | Open |
 | 7c | The "member run", with Repair and Approve (task 7566) | Needs its rules first |
-| 7d | The Apply of one mail, `runner.run_rules_on_message` (task 7577) | After 7c |
+| 7d | The Apply of one mail, `runner.run_rules_on_message` (task 7577). Its Test half does no act, so it can use `_read_preview` and `_ask_preview` before 7c | After 7c |
 | 7e | "Process past emails" and its status projection (task 7578) | After 7c |
-| 7f | The old forms go: `OneBlock`, `_OneBlockDraft`, `core.hydrate_message_body`, `core.provider_session` (task 7578) | Last |
+| 7f | The old forms go: `OneBlock`, `_OneBlockDraft`, `core.hydrate_message_body`, `core.provider_session` (task 7578). `rule_draft.base_reply_context` calls `hydrate_message_body` too, and must change first | Last |
 | 8 | Three calls that the review of slice 6 found: "Load older" (`transport/folders.py`), the second block of the Fix route (`actions.correct_applied_labels`) and `_tag_thread_task_category` (`tasks/capture_email.py`) (task 7579). It does not wait for slice 7 | Open |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -3982,9 +3982,11 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
 - **The previews.** One session reads the mail, the rules and the facts of the sender. It closes, and then `ask_rule_match` and `ask_tells` ask the model. The answers keep each key and value.
 - **Undo reads the run two times.** The second read comes after the sign-in. So an undo that came first answers 400 here, and the move gets the id that the mail has now.
 - **Undo stores each step on its own.** The folder and the new id go in right after the move. The label and the status come last, in one session. Each one tries once more when the pool gave no connection.
-- **The member wins.** Undo writes the folder only while the row holds the folder that it read.
+- **The member wins in our copy.** Undo writes the folder only while the row holds the folder that it read.
+- **The note of the label learner goes in before the push** (task 6680). A sync can read the mail right after the push, and the row is free then.
 - **Before, the row of the mail stayed locked** during the label call, and a fault there lost the new id of an Outlook mail.
 - **One limit stays.** Two undos that both pass the second read each call the provider. Both end as UNDONE. On Outlook the later move can answer 404, and a second press then says that the run is undone.
+- **A second limit, on Outlook.** A member moves the mail right after Undo moved it. The push of the member uses the old id and fails. The app then shows the folder of the member, and the mail is in the inbox until the next sync.
 
 **Slice 7a accepts when.** The tests are in `tests/unit/test_email_rule_routes_no_session_r8.py`.
 
@@ -3994,6 +3996,7 @@ uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
 4. R8: Undo uses the id and the status of now. A move by the member during the call wins. A refused label push keeps the label here.
 5. R8: one busy moment after a provider call loses nothing. A rotated token is stored after a good call, a failed one and a refused sign-in.
 6. R8: a mailbox of another member or of another organization gives 404, with no ask and no sign-in.
+7. R8: the note of a label is stored when the label call starts.
 
 **Verify with** (slice 7a, on a scratch database).
 

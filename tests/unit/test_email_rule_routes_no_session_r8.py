@@ -13,6 +13,7 @@ Mutations (R7). Each one turns the named tests red:
 * Drop ``folder IS NOT DISTINCT FROM :was``: ``a_move_by_the_member_wins``.
 * Store the new id with the status, after the label call: ``a_lost_label_call``.
 * Drop a ``once_more``: ``one_busy_moment``.
+* Drop the note of ``_before_labels``: ``the_label_learner``.
 * Ask the rules that run beside another first: ``a_rule_that_files``.
 
 Run: ``uv run pytest tests/unit/test_email_rule_routes_no_session_r8.py -q``
@@ -28,6 +29,7 @@ import pytest
 pytest.importorskip("asyncpg")
 
 import httpx
+from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_llm import key_store
 from email_ingestion.providers.base import ProviderSignInUnchecked
@@ -357,6 +359,20 @@ async def test_r8_a_lost_label_call_keeps_the_place_and_the_label(w) -> None:
     assert got == {"status": "UNDONE", "reversed": ["restored to inbox"]}
     assert seen == [("inbox", NEW_ID)]
     assert _mail(w) == ("inbox", NEW_ID, ["Newsletter", "Tips"])
+
+
+@pytest.mark.parametrize("acts", [["LABEL"], ["ARCHIVE", "LABEL"]], ids=["label", "both"])
+async def test_r8_the_label_learner_has_its_note_before_the_push(w, acts) -> None:
+    """A sync can read the mail right after the push. With no note it takes the
+    removal for an act of the member, and the rule then skips the sender."""
+    w.patch.setattr(get_settings(), "email_own_label_orgs", w.org)
+    w.run, seen = _ran(w, acts), []
+    w.sender.during["labels"] = lambda: seen.extend(h.rows(
+        w.p, "SELECT label, removed FROM email_own_label_changes "
+        "WHERE account_id = CAST(:a AS uuid)", a=w.aid))
+    await _run(w, "undo")
+    assert [tuple(r) for r in seen] == [("newsletter", True)]
+    assert _mail(w)[2] == ["Tips"]
 
 
 @pytest.mark.parametrize("step", ["move", "labels"])

@@ -19,7 +19,12 @@ from gateway.routes.email.account_ref import resolve_account_filter
 # senders, rules) and the tests address these through the runner seam, and the
 # apply loop below calls them via this module's namespace — so a test patching
 # ``runner.apply_label`` still intercepts every caller.
-from gateway.routes.email.automation import mark_done, notify_flag, rule_once
+from gateway.routes.email.automation import (
+    mark_done,
+    notify_flag,
+    own_labels,
+    rule_once,
+)
 from gateway.routes.email.automation.actions import (  # noqa: F401
     _apply_rule_actions,
     _email_looks_sensitive,
@@ -888,41 +893,51 @@ async def undo_execution(
         raise HTTPException(status_code=502, detail="Provider auth failed") from None
 
 
+async def _before_labels(
+    row: Any, labels: list[str], *, moved: bool, new_pid: str,
+) -> None:
+    """The block of :func:`_undo` between the move and the label push: the new
+    place of the mail, and the note of the label learner. A sync can read the
+    mail between that push and our last block (task 6680)."""
+    mid = str(row.message_id)
+    async with _tenant_session() as db:
+        if moved:
+            # A member who moved the mail during the call wins here.
+            await db.execute(text(
+                "UPDATE email_messages SET folder='inbox', updated_at=now() "
+                "WHERE id=:id AND folder IS NOT DISTINCT FROM :was"
+            ), {"id": mid, "was": row.folder})
+        if new_pid != row.provider_message_id:
+            await _rekey(db, mid, row.provider_message_id, new_pid)
+        await own_labels.note(db, mid, removed=labels)
+
+
 async def _undo(provider: Any, exec_id: str, row: Any) -> dict[str, Any]:
     """The provider half of :func:`undo_execution`, with each store in its own
     short session."""
     taken = row.actions_taken if isinstance(row.actions_taken, list) \
         else json.loads(row.actions_taken or "[]")
     pmid, mid = row.provider_message_id, str(row.message_id or "")
+    labels = list(row.labels) if "LABEL" in taken else []
     reversed_actions: list[str] = []
     # The one set of moving actions. The rule match reads the same set for
     # its higher threshold (`engine._MOVE_ACTIONS`).
-    if any(t in _MOVE_ACTIONS for t in taken):
+    moved, new_pid = any(t in _MOVE_ACTIONS for t in taken), pmid
+    if moved:
         new_pid = await provider.move_to_folder(pmid, "inbox") or pmid
-
-        async def _moved() -> None:
-            async with _tenant_session() as db:
-                # A member who moved the mail during the call wins.
-                await db.execute(text(
-                    "UPDATE email_messages SET folder='inbox', updated_at=now() "
-                    "WHERE id=:id AND folder IS NOT DISTINCT FROM :was"
-                ), {"id": mid, "was": row.folder})
-                if new_pid != pmid:
-                    await _rekey(db, mid, pmid, new_pid)
-
-        if mid:
-            await once_more(_moved)
-        pmid = new_pid
         reversed_actions.append("restored to inbox")
+    if mid and (moved or labels):
+        await once_more(partial(
+            _before_labels, row, labels, moved=moved, new_pid=new_pid))
     gone: list[str] = []
-    if "LABEL" in taken and row.labels:
+    if labels:
         try:
-            await provider.set_labels(pmid, add=[], remove=list(row.labels))
+            await provider.set_labels(new_pid, add=[], remove=labels)
         except Exception:
             # A refused push keeps the label here too (task 6640).
             _log.warning("email.undo_label_kept", execution_id=exec_id)
         else:
-            gone = list(row.labels)
+            gone = labels
             reversed_actions.append(f"removed label(s): {', '.join(gone)}")
 
     async def _undone() -> None:
