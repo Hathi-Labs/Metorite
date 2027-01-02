@@ -393,7 +393,13 @@ def _now() -> datetime:
 
 
 def _instant(value: Any) -> datetime | None:
-    """A stored time as an aware datetime, or None. A naive one is UTC."""
+    """A stored time as an aware datetime, or None. A naive one is UTC.
+
+    A time at the end of the calendar, such as a due date in the year 9999,
+    counts as the nearer instant of ``due_day.inside``. Without that, one such
+    row stops the whole feed, because its local date does not exist."""
+    from gateway.routes.projects.due_day import inside
+
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
@@ -403,7 +409,7 @@ def _instant(value: Any) -> datetime | None:
             at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         except ValueError:
             return None
-    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return inside(at)
 
 
 def _iso(value: Any) -> str | None:
