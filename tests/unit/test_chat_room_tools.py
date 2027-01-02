@@ -57,6 +57,7 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 from acb_common import assistant_profile as ap
 from acb_common import bind_run_context, get_settings, run_context_scope
 from acb_common.db import bind_tenant, release_tenant
+from acb_common.name_match import bare_text
 from acb_skills import ask_tools, egress
 from acb_skills import chat_parity as cp
 from acb_skills import chat_pin_tools as cpt
@@ -236,8 +237,10 @@ class Gateway:
                     else httpx.Response(200, json=copy.deepcopy(room)))
         if handler == "directory":
             q = (parse_qs(request.url.query.decode()).get("q") or [""])[0].lower()
-            hit = [p for p in self.people
-                   if q in p["subject"].lower() or q in p["displayName"].lower()]
+            # The search of the real route: no accent counts, and an apostrophe does. At most 100.
+            want = bare_text(q)
+            hit = [p for p in self.people if want in bare_text(p["subject"])
+                   or want in bare_text(p["displayName"])][:cr.DIRECTORY_MAX]
             return httpx.Response(200, json={"people": copy.deepcopy(hit),
                                              "groups": copy.deepcopy(self.groups)})
         if handler == "list_agents":
@@ -629,6 +632,98 @@ async def test_a_person_that_the_directory_does_not_name_once_is_not_added(
     _refused(out, words)
     assert card.cards == [] and gw.writes() == []
     assert gw.handlers()[-1] == "directory"
+
+
+def _add(gw: Gateway, *names: str) -> list[str]:
+    """One person of the directory for each name, and their addresses."""
+    found = [f"near{i}@par11b.test" for i in range(len(names))]
+    gw.people += [{"subject": s, "displayName": n, "kind": "person"}
+                  for s, n in zip(found, names, strict=True)]
+    return found
+
+
+#: Two people whose names a member reads as one (task 7548).
+TWINS = [("Ana Diaz", "Ana Díaz"), ("Mia O'Brien", "Mia O\u2019Brien"), ("Jo Strauss", "Jo Strauß"),
+         ("Lee Chan", "Chan, Lee")]
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("names", TWINS)
+async def test_two_people_with_near_names_give_a_choice_and_no_card(
+    gw: Gateway, card: Card, names: tuple[str, str], first: int,
+) -> None:
+    """Task 7548. Mutations: `_match` compares with `casefold`, or `_named` sends the whole name."""
+    found = _add(gw, *names)
+    with _main_chat():
+        _refused(await _pack("share_chat", chat_id=CID, person=names[first]), cr._MANY)
+        assert card.cards == [] and gw.writes() == []
+        # An exact address still wins alone.
+        out = await _pack("share_chat", chat_id=CID, person=found[first])
+    assert out["ok"] is True, out
+    assert gw.writes()[0]["body"]["subject"] == found[first]
+
+
+async def test_a_second_person_who_comes_while_the_card_waits_stops_the_share(
+    gw: Gateway, card: Card,
+) -> None:
+    _add(gw, "Ana Diaz")
+    card.while_open = lambda: gw.people.append(
+        {"subject": "late@par11b.test", "displayName": "Ana Díaz", "kind": "person"})
+    with _main_chat():
+        out = await _pack("share_chat", chat_id=CID, person="Ana Diaz")
+    _refused(out, cr._CHANGED)
+    assert gw.writes() == []
+
+
+async def test_a_name_of_more_words_is_another_name(gw: Gateway, card: Card) -> None:
+    """The whole name counts, so "Ana Diaz" names one person here."""
+    found = _add(gw, "Ana Diaz", "Ana Maria Diaz", "Ana Diazo")
+    with _main_chat():
+        out = await _pack("share_chat", chat_id=CID, person="ana díaz")
+    assert out["ok"] is True, out
+    assert gw.writes()[0]["body"]["subject"] == found[0]
+
+
+async def test_a_name_with_no_letter_names_only_its_equal(gw: Gateway, card: Card) -> None:
+    """Mutation: with no branch for it, one sign fits each name of signs."""
+    found = _add(gw, "★", "☂")
+    with _main_chat():
+        out = await _pack("share_chat", chat_id=CID, person="★")
+    assert out["ok"] is True, out
+    assert gw.writes()[0]["body"]["subject"] == found[0]
+
+
+async def test_a_full_answer_of_the_directory_tries_the_next_word(gw: Gateway, card: Card) -> None:
+    """One answer holds 100 people, so it can leave the second Ana out. Mutation: read the first
+    answer only -> a card for one of the two."""
+    _add(gw, *["Fernandez"] * cr.DIRECTORY_MAX, "Ana Fernandez", "Ana Fernández")
+    with _main_chat():
+        _refused(await _pack("share_chat", chat_id=CID, person="Ana Fernandez"), cr._MANY)
+        asked = [c["query"] for c in gw.calls if c["handler"] == "directory"]
+        assert asked == ["q=Fernandez", "q=Ana"]
+        # Each word gives a full answer, so nobody can say that one person fits alone.
+        _add(gw, *["Ana"] * cr.DIRECTORY_MAX)
+        _refused(await _pack("share_chat", chat_id=CID, person="Ana Fernandez"), cr._TOO_COMMON)
+    assert card.cards == [] and gw.writes() == []
+
+
+def test_the_cap_of_the_directory_is_the_one_of_the_route() -> None:
+    from gateway.routes import rooms
+
+    sql = inspect.getsource(rooms._directory)
+    assert f"ORDER BY COALESCE(display_name, email) LIMIT {cr.DIRECTORY_MAX}" in sql
+
+
+@pytest.mark.parametrize("name", ["change_chat_role", "remove_from_chat"])
+async def test_two_people_of_the_chat_with_near_names_change_nobody(
+    gw: Gateway, card: Card, name: str,
+) -> None:
+    gw.rooms[CID]["participants"] += [_person("d1@par11b.test", "member", "Ana Diaz"),
+                                      _person("d2@par11b.test", "member", "Ana Díaz")]
+    role = {"role": "viewer"} if name == "change_chat_role" else {}
+    with _main_chat():
+        _refused(await _pack(name, chat_id=CID, person="Ana Diaz", **role), cr._MANY_IN_ROOM)
+    assert card.cards == [] and gw.writes() == []
 
 
 @pytest.mark.parametrize("person", ["org", "group:eng", "Everyone", "the whole organization",

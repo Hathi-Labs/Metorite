@@ -49,6 +49,7 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from acb_common import get_settings
+from acb_common.name_match import bare_text
 from acb_skills import ask_tools, egress
 from acb_skills import chat_pin_tools as pin
 from acb_skills import skill_families as sf
@@ -64,6 +65,7 @@ from tests.unit.test_chat_room_tools import (
     MEMBER,
     ORG,
     TOKEN,
+    TWINS,
     _block_text,
     _main_chat,
     _switch,
@@ -128,9 +130,10 @@ class Gateway:
             return httpx.Response(status, json=body)
         if path == "/chat/directory":
             q = (parse_qs(request.url.query.decode()).get("q") or [""])[0].lower()
+            want = bare_text(q)  # the search of the real route
             return httpx.Response(200, json={"groups": [], "people": [
                 {"subject": e, "displayName": n, "kind": "person"}
-                for e, n in self.people if q in e or q in n.lower()]})
+                for e, n in self.people if want in bare_text(e) or want in bare_text(n)]})
         answers = {"/team-chats/whatsapp/groups": {"groups": self.groups, **self.files},
                    "/team-chats": {"chats": self.chats, "can_manage": True},
                    "/team-chats/whatsapp/link": {"chat": {"id": KEPT_CHAT}, "joined": False},
@@ -391,6 +394,28 @@ async def test_a_bad_link_shows_no_card(gw: Gateway, card: Any, args: Any, words
     with _main_chat():
         out = await _tool("link_whatsapp_group", **{**CALLS["link_whatsapp_group"], **args})
     _no(out, words)
+    assert not card.cards and not gw.writes()
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("names", TWINS)
+async def test_two_readers_with_near_names_give_a_choice_and_no_card(
+    gw: Gateway, card: Any, names: tuple[str, str], first: int,
+) -> None:
+    """Task 7548. An exact address still wins alone."""
+    found = ["near0@par11b.test", "near1@par11b.test"]
+    gw.people += list(zip(found, names, strict=True))
+    _no(await _ask("link_whatsapp_group", group="Dispatch", readers=[names[first]]),
+        "More than one person")
+    assert not card.cards and not gw.writes()
+    out = await _ask("link_whatsapp_group", group="Dispatch", readers=[found[first]])
+    assert out["ok"] is True, out
+    assert gw.writes()[0][2]["readers"] == [found[first]]
+
+
+async def test_a_name_that_too_many_people_have_asks_for_the_address(gw: Gateway, card: Any) -> None:
+    gw.people += [(f"b{i}@par11b.test", "Berg") for i in range(100)]
+    _no(await _ask("link_whatsapp_group", group="Dispatch", readers=["Berg"]), "Send the address")
     assert not card.cards and not gw.writes()
 
 

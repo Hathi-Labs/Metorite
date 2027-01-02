@@ -2586,6 +2586,10 @@ PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
      name that two people share get words and no write. An address with a
      capital letter gets words and no write, because the room rule compares
      the exact address and the route writes it in lower case.
+  4a. Near names count as one name (task 7548). Case, an accent, an
+     apostrophe and the order of the words do not count, so "Ana Diaz" and
+     "Ana Díaz" get the words of two people. An exact address wins alone.
+     The readers of a WhatsApp group follow the same rule.
   5. Each write reads the room and shows ONE card that the server built. The
      card is bound to the member, and its default is deny. After the approve
      the tool reads the room again, and sends nothing when the room changed.

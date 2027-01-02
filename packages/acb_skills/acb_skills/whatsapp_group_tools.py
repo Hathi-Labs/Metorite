@@ -313,7 +313,9 @@ async def _person(member: str, asked: str) -> _Person:
                  else _cr._person_text(asked))
     if bad:
         raise _Stop(_ONE_PERSON)
-    people, _why = await _cr._directory(member, text)
+    people, why = await _cr._named(member, text)
+    if why == _cr._TOO_COMMON:
+        raise _Stop(why)
     # The sentences of ``chat_room_tools`` speak of a chat and its Share sheet.
     if people is None:
         _log.info("whatsapp_group_tool.refused", act="directory")

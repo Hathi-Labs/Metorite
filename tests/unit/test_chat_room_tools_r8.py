@@ -278,6 +278,35 @@ async def test_c_an_address_outside_the_directory_gets_no_share(tool, person: st
     assert not [p for m, p in tool.seen if m == "POST"]
 
 
+@pytest.mark.parametrize(("typed", "names"), [
+    ("Ana Diaz", ("Ana Diaz", "Ana Díaz")), ("Mia O'Brien", ("Mia O'Brien", "Mia O\u2019Brien")),
+    ("Mia O\u2019Brien", ("Mia O'Brien", "Mia O\u2019Brien")),
+])
+async def test_c_two_people_with_near_names_get_no_share(tool, typed: str, names) -> None:
+    """Task 7548, with the search of the real route. The address of one still works."""
+    from acb_skills.chat_room_tools import _MANY, share_chat
+
+    people = [f"near{i}.par11b@co11.test" for i in range(2)]
+    add = text("INSERT INTO app_user (email, display_name, role, status, organization_id) "
+               "VALUES (:e, :n, 'employee', 'active', CAST(:o AS uuid))")
+    with tool.admin_engine.begin() as c:
+        for email, name in zip(people, names, strict=True):
+            c.execute(add, {"e": email, "n": name, "o": tool.org_a})
+    try:
+        sid = _chat(tool, org=tool.org_a, owner=_ALICE)
+        _turns(tool, sid, tool.org_a)
+        with _pack_call(_ALICE, tool.org_a):
+            out = await share_chat(chat_id=sid, person=typed)
+            assert out == {"ok": False, "error": _MANY}
+            assert _subjects(tool, sid) == [(_ALICE, "owner")] and tool.cards == []
+            out = await share_chat(chat_id=sid, person=people[1])
+        assert out["ok"] is True, out
+        assert _subjects(tool, sid) == sorted([(_ALICE, "owner"), (people[1], "member")])
+    finally:
+        with tool.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM app_user WHERE email = ANY(:e)"), {"e": people})
+
+
 # ── d to g. Round 2: the cards say what the room rule does ──────────────────
 
 

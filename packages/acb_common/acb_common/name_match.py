@@ -194,8 +194,8 @@ def name_parts(name: str) -> list[str]:
 
 def exact_words(name: str) -> frozenset[str]:
     """The folded :func:`name_parts` of *name*, for a match of WHOLE words. Case does not count. It
-    is not :func:`fold`, which also joins near spellings. Two callers give or take access by it:
-    ``package_host/share_check`` and ``acb_skills/studio_writer_tools``."""
+    is not :func:`fold`, which also joins near spellings. Three callers give or take access by it:
+    ``package_host/share_check``, ``acb_skills/studio_writer_tools`` and ``acb_skills/chat_room_tools``."""
     return frozenset(" ".join(name_parts(name.casefold())).casefold().split())
 
 
