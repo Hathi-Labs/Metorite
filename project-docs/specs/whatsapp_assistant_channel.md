@@ -505,6 +505,10 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   purge first end each match and each guest mark that the link outvotes. The group
   then pauses until an admin looks again. A person with no active member row gets no
   new code. Fence: `tests/unit/test_member_leaves_group_r8.py`.
+- **A link that goes leaves no old match** *(task 7530, 2027-01-02)*. The same rule
+  binds each door that ends a link of a member who stays. The doors are the removal
+  in Settings, a new link with the bot, and a new link with the company number. Each
+  door takes the turn of the org before it locks a link. Fence: the same file.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path

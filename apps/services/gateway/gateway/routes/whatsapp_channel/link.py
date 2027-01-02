@@ -445,13 +445,18 @@ async def remove_whatsapp_link(
 
     A link of another member and a link of another org both answer 404, with the
     same words as an id that does not exist."""
+    from gateway.team_channels import people
+
     email = _member(user)
     org = _open_org()
     async with tenant_session() as db:
+        # The link is also the proof of who a person in a group is (task 7530).
+        await people.before_unlink(db, email)
         await db.execute(text(_LOCK_SQL), {"org": org, "email": email})
         gone = (await db.execute(text(_REMOVE_SQL), {
             "id": str(link_id), "org": org, "email": email})).first()
-    if gone is None:
-        raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
+        if gone is None:
+            # Inside the session, so a 404 also keeps each match as it was.
+            raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
     _log.info("whatsapp_channel.link_removed", organization_id=org, link_id=gone[0])
     _audit(email=email, org=org, link_id=gone[0], action="removed", payload={"via": "app"})
