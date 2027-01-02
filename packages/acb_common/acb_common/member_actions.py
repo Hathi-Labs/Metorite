@@ -154,6 +154,11 @@ def job_acts() -> Iterator[None]:
         _IN_JOB.reset(token)
 
 
+def in_job() -> bool:
+    """True inside :func:`job_acts`: no member looks at the answer now."""
+    return _IN_JOB.get()
+
+
 def sent_to(addresses: Any, refused: Any = ()) -> list[str]:
     """The addresses of a send that the mail server took: each address with
     an "@", less each address in *refused*. *refused* is the ``last_refused``
