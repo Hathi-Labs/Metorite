@@ -239,8 +239,9 @@ _LIST_NOTE = ("The block holds the rows of the Integrations app. Outside systems
               "agents and members wrote the names and descriptions.")
 _DISCOVER_NOTE = ("A model and a web search wrote this proposal. Nothing was saved. A person "
                   "saves an API on the Integrations page, and types its keys there. That page "
-                  "cannot save the values in not_saved. The chat cannot use a saved API, so "
-                  "a service with an MCP server is better added as an MCP server.")
+                  "cannot save the values in not_saved, and it lists no service in left_out. "
+                  "The chat cannot use a saved API, so a service with an MCP server is better "
+                  "added as an MCP server.")
 _REQUESTS_NOTE = ("Approve or decline a request on its card in the app. The chat does not "
                   "decide a request, because it acts as you and would approve its own "
                   "change.")
@@ -901,8 +902,11 @@ async def discover_api_setup(query: str) -> dict[str, Any]:
                      for v in env if isinstance(v, dict)] if isinstance(env, list) else [],
             "not_saved": [_text(v) for v in r.get("not_saved") or [] if isinstance(v, str)],
         })
+    left_out = [_text(v) for v in reply.data.get("left_out") or [] if isinstance(v, str)]
+    if left_out:
+        rows.append({"left_out": left_out})
     block, said = _frame("API SETUP PROPOSAL", rows, _DISCOVER_NOTE)
-    return {"ok": True, "rows": block, "found": len(rows), "note": said,
+    return {"ok": True, "rows": block, "found": len(found), "note": said,
             "web_search": reply.data.get("web_enhanced") is True}
 
 
