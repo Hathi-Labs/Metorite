@@ -11,6 +11,8 @@ import {
   appLink,
   buildCards,
   cardForm,
+  ownAddressLine,
+  ownServerUrl,
   cardState,
   entryRows,
   filterKind,
@@ -306,6 +308,47 @@ describe("the form that a card fills in (C4)", () => {
     const notion = entry("notion");
     expect(cardForm(notion, notion.variants[0], "stray").headerValue).toBe("");
     expect(mcpBody(cardForm(notion, notion.variants[0], "stray"))).toMatchObject({ headers: {} });
+  });
+});
+
+describe("a server at the address of the customer (task 7128)", () => {
+  const odoo = entry("odoo");
+
+  it("finds Odoo by its name", () => {
+    expect(searchCards(cards, "Odoo")[0].label).toBe("Odoo");
+  });
+
+  it("makes the server address from what a member pastes", () => {
+    for (const typed of [
+      "https://acme.odoo.com", "https://acme.odoo.com/", "acme.odoo.com", " https://acme.odoo.com/mcp ",
+      "https://acme.odoo.com/odoo/discuss?debug=1#x",
+    ]) {
+      expect(ownServerUrl(odoo, typed), typed).toBe("https://acme.odoo.com/mcp");
+    }
+    expect(ownServerUrl(odoo, "https://erp.acme.test:8443/web")).toBe("https://erp.acme.test:8443/mcp");
+  });
+
+  it("refuses an address that is no https host, and says what to type", () => {
+    for (const typed of ["", "  ", "acme", "http://acme.odoo.com", "ftp://acme.odoo.com", "https://a:b@acme.odoo.com", "my odoo.com", "https://"]) {
+      expect(ownServerUrl(odoo, typed), typed).toBeNull();
+    }
+    expect(ownAddressLine(odoo, "")).toContain("/mcp");
+    expect(ownAddressLine(odoo, "http://acme.odoo.com")).toContain("https://yourcompany.odoo.com");
+    expect(ownAddressLine(odoo, "acme.odoo.com")).toBe("The server address is https://acme.odoo.com/mcp.");
+    expect(ownServerUrl(entry("notion"), "acme.odoo.com")).toBeNull();
+  });
+
+  it("sends the made address with the key", () => {
+    const body = mcpBody(cardForm(odoo, odoo.variants[0], "k1", "acme.odoo.com"));
+    expect(body).toMatchObject({ name: "odoo", url: "https://acme.odoo.com/mcp", headers: { Authorization: "Bearer k1" } });
+  });
+
+  it("names the version when no server answers, and only then", () => {
+    for (const error of ["not_mcp", "redirect", "connect_failed"]) {
+      expect(testOutcome({ ok: false, error }, odoo), error).toContain("19.4");
+    }
+    expect(testOutcome({ ok: false, error: "unauthorized" }, odoo)).not.toContain("19.4");
+    expect(testOutcome({ ok: false, error: "not_mcp" }, entry("notion"))).not.toContain("19.4");
   });
 });
 

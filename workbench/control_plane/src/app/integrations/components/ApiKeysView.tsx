@@ -53,6 +53,21 @@ interface DiscoveredDef {
   docs_url: string;
   instructions: string;
   env_vars: { key: string; label: string; sensitive: boolean }[];
+  /** Task 7128: what the service also needs, such as its address, that this form cannot save. */
+  not_saved?: string[];
+}
+
+/** Task 7128: what a saved API does not do. The gateway writes the first sentence. */
+export function DiscoverLimits({ note, notSaved = [] }: { note: string; notSaved?: readonly string[] }) {
+  if (!note && notSaved.length === 0) return null;
+  return (
+    <div className="space-y-1 rounded-lg bg-secondary px-3 py-2 text-xs text-foreground" data-discover-limits="">
+      {note ? <p className="break-words">{note}</p> : null}
+      {notSaved.length > 0 ? (
+        <p className="break-words">This form cannot save: {notSaved.join(", ")}.</p>
+      ) : null}
+    </div>
+  );
 }
 
 export const CATEGORIES = [
@@ -520,6 +535,7 @@ export function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSav
   const [step, setStep]         = useState<DiscoverStep>("search");
   const [discovering, setDisc]  = useState(false);
   const [results, setResults]   = useState<DiscoveredDef[]>([]);
+  const [chatNote, setChatNote] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [savingDefs, setSavingDefs]   = useState(false);
   const [configQueue, setConfigQueue] = useState<DiscoveredDef[]>([]);
@@ -550,6 +566,7 @@ export function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSav
       const apiResults: DiscoveredDef[] = d.results ?? (d.definition ? [d.definition] : []);
       if (!apiResults.length) throw new Error("No APIs found for that query.");
       setResults(apiResults);
+      setChatNote(d.chat_use && !d.chat_use.usable ? String(d.chat_use.note ?? "") : "");
       setSelected(apiResults.length === 1 ? new Set([apiResults[0].service_id]) : new Set());
       setStep("select");
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
@@ -663,6 +680,7 @@ export function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSav
               {results.length > 1 && (
                 <p className="text-sm text-muted-foreground">Select the APIs you want to add.</p>
               )}
+              <DiscoverLimits note={chatNote} />
               <div className={`grid gap-3 ${results.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
                 {results.map((r) => {
                   const isSel = selected.has(r.service_id);
@@ -750,6 +768,7 @@ export function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSav
                   )}
                 </div>
               )}
+              <DiscoverLimits note={chatNote} notSaved={current.not_saved} />
               {current.env_vars.map((v) => (
                 <div key={v.key}>
                   <label className="flex items-center gap-1 text-xs text-muted-foreground mb-1">

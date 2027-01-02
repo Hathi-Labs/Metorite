@@ -18,6 +18,7 @@ import { mcpCatalog } from "@/lib/connectors";
 import { NOT_CONNECTED_YET, SIGNIN_OFF, WAY_OFF_LINE, buildCards } from "../lib/catalog";
 import type { Connection } from "../lib/connections";
 import { ONLY_A_MANAGER_CONNECTS, ProviderCard, YourServers, type CardActions } from "./CatalogView";
+import { DiscoverLimits } from "./ApiKeysView";
 import { McpConnectForm, McpConnectResult } from "./McpConnectPanel";
 
 const noop = () => undefined;
@@ -330,5 +331,37 @@ describe("the wiring", () => {
   it("draws one logo component in both views", () => {
     for (const f of ["CatalogView.tsx", "ApiKeysView.tsx"]) expect(read(f)).toContain('from "./ServiceLogo"');
     expect(read("ApiKeysView.tsx")).not.toContain("logo.clearbit.com");
+  });
+});
+
+describe("the panel of a server at the address of the customer (task 7128)", () => {
+  const button = (html: string) => html.slice(html.lastIndexOf("<button"));
+
+  it("asks for the address, and shows the version, the ending and the key steps", () => {
+    const html = drawForm("odoo", { token: "k1" });
+    for (const words of ["Address of your Odoo", "Odoo 19.4 or newer", "An older Odoo has no MCP server", "/mcp", "scope MCP"]) {
+      expect(html, words).toContain(words);
+    }
+    expect(html).not.toContain("data-address");
+    expect(button(html)).toContain("disabled");
+    honest(html);
+  });
+
+  it("can add with an address and a key", () => {
+    const html = drawForm("odoo", { token: "k1", address: "acme.odoo.com" });
+    expect(html).toContain("https://acme.odoo.com/mcp");
+    expect(button(html)).not.toMatch(/\sdisabled=""/);
+    expect(button(drawForm("odoo", { address: "acme.odoo.com" }))).toMatch(/\sdisabled=""/);
+  });
+});
+
+describe("the discovery window (task 7128)", () => {
+  it("says that the chat does not use the API, and what it cannot save", () => {
+    const html = renderToStaticMarkup(
+      createElement(DiscoverLimits, { note: "The chat cannot use a custom API yet.", notSaved: ["Odoo address"] }),
+    );
+    expect(html).toContain("The chat cannot use a custom API yet.");
+    expect(html).toContain("This form cannot save: Odoo address.");
+    expect(renderToStaticMarkup(createElement(DiscoverLimits, { note: "" }))).toBe("");
   });
 });
