@@ -509,6 +509,11 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   binds each door that ends a link of a member who stays. The doors are the removal
   in Settings, a new link with the bot, and a new link with the company number. Each
   door takes the turn of the org before it locks a link. Fence: the same file.
+- **A group that goes leaves no old match** *(task 7555, 2027-01-02)*. WhatsApp can
+  hide the phone in one group and show it in another. Then the other group is the
+  proof of who the person is. So an unlink, a removal of that group and a new list
+  without the person also end a match that a verified phone outvoted. An admin then
+  matches the person again. Fence: the same file.
 - **R6.** The migration only adds. The number is taken at build time (R1).
 
 ### 5.4 The inbound path

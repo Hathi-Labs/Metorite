@@ -69,6 +69,7 @@ from gateway.routes.team_chats.core import (
 from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_admin, files, policy, store, wa_control, wa_link
+from gateway.team_channels import people as team_people
 from gateway.team_channels.flags import (
     team_chats_connect_allowed,
     team_chats_files_allowed,
@@ -431,6 +432,8 @@ async def _unlink(request: Request, user: UserContext) -> dict[str, Any]:
     async with write_session(turn=False) as db:
         channel = await wa_link.linked_channel(db, store.group_jid(asked.group_id))
         if channel:
+            # Before the lock of the channel, as in a match (task 7555).
+            await team_people.before_group_goes(db, channel)
             await store.lock_channel(db, channel)
         ended = await wa_link.unlink_group(db, asked.group_id)
         if ended and channel:

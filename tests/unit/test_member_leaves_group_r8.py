@@ -14,6 +14,8 @@ Mutations, each red here:
 * drop it from ``company._link``: ``test_an_address_that_moves_to_a_new_phone``;
 * drop it from ``inbound._activate``: ``test_a_new_link_of_the_same_phone``;
 * move it there before the refusals: ``test_a_refused_code_ends_no_match``;
+* drop ``before_group_goes`` from ``whatsapp._unlink`` or from ``archive_channel``, or
+  the call from ``people.keep``: ``test_a_group_that_was_the_proof_goes``, one case each;
 * take the turn after the lock of the code: ``test_a_new_link_and_a_removal_end``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
@@ -49,6 +51,8 @@ from tests.unit.test_team_channel_unmatched_r8 import (  # noqa: F401 - the fixt
     BINA,
     BINA_LID,
     CARL,
+    GROUP_A,
+    GROUP_B,
     _admin,
     _as,
     _audience,
@@ -328,3 +332,55 @@ async def test_a_new_link_and_a_removal_end_with_no_deadlock(
         said = await asyncio.wait_for(new, 10)
         await asyncio.gather(*company._LATER)
     assert said in ("linked", (company.LINKED, "linked"))
+
+
+# ── The group that was the proof goes (task 7555) ───────────────────────────
+
+CARL_ROW = {"phone": CARL, "lid": CARL_LID}
+
+
+@pytest.mark.parametrize("fresh", [True, False], ids=["account", "phone"])
+@pytest.mark.parametrize("door", ["unlink", "remove", "leave", "hide", "moved"])
+async def test_a_group_that_was_the_proof_goes(
+    grp: Any, door: str, fresh: bool,  # noqa: F811
+) -> None:
+    """Group A shows the phone of Bina, who is Ben. Group B hides it. An admin matched
+    Bina to the owner before. In B only the row of A says that it is Ben."""
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, CARL_ROW)
+    _in_group(grp, {"lid": BINA_LID}, CARL_ROW, group=GROUP_B)
+    one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
+    people = {p["phone"]: p["id"] for p in (await _seen(grp, two))["people"]}
+    for pid in people.values():
+        r = await _post(grp, "match", person_id=pid, member=_email("owner"))
+        assert r.status_code == 200, r.text
+    _verify(grp, "ben", BINA)
+    if fresh:
+        await _post(grp, "refresh", chat_id=one)
+    assert await _tag_by(grp, two, "wa_user_id", BINA_LID) == (_email("ben") if fresh else None)
+    before = (await _audience(grp, two)).participants_version
+    if door == "unlink":
+        r = await _http(grp, "admin", "POST", "/team-chats/whatsapp/unlink",
+                        json={"group_id": GROUP_A})
+    elif door == "remove":
+        r = await _http(grp, "admin", "DELETE", f"/team-chats/{one}")
+    else:
+        _in_group(grp, CARL_ROW, *{
+            "leave": [], "hide": [{"phone": BINA}],
+            "moved": [{"phone": BINA, "lid": "300000000000008@lid"}]}[door])
+        r = await _post(grp, "refresh", chat_id=one)
+    assert r.status_code == 200, r.text
+    assert await _tag_by(grp, two, "wa_user_id", BINA_LID) is None, "Ben acts as the owner"
+    aud = await _audience(grp, two)
+    assert aud.reason == "outsider" and aud.participants_version > before
+    assert _matches(grp) == [CARL_LID], "the match of another person ended"
+
+
+async def test_a_list_that_still_shows_the_person_ends_no_match(grp: Any) -> None:  # noqa: F811
+    """A new list with the same people changes nobody, and a person with no verified
+    phone keeps the match when they leave."""
+    cid = await _matched(grp)
+    await _post(grp, "refresh", chat_id=cid)
+    assert _matches(grp) == [BINA_LID, CARL_LID]
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA, "lid": BINA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert _matches(grp) == [BINA_LID, CARL_LID]

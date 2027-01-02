@@ -1064,7 +1064,7 @@ async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
     # Inside the function: that module imports this one.
     from gateway.team_channels import people
 
-    await people.before_remove(db)
+    await people.before_group_goes(db, cid)
     if (await db.execute(text(_ARCHIVE_SQL), {"cid": cid})).first() is None:
         return None
     gone: list[int] = []
