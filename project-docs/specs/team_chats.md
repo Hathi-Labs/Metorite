@@ -775,7 +775,7 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 | `GET /team-chats/whatsapp` | The state, the name of the number, the last message and the open holes. `live_files` in the two states with a Disconnect (§7.12.9). `qr` only for the admin who started the pairing. Another admin gets `pairing_by_other` true |
 | `POST /team-chats/whatsapp/connect` | Body `{"risk_read": true}`. Starts a pairing. 409 `pairing_by_other` when another admin pairs. 409 `exists` when a device is connected |
 | `POST /team-chats/whatsapp/cancel` | Ends the pairing of this admin |
-| `GET /team-chats/whatsapp/groups` | `files_on` true on the flag of the files (§7.15.9), and the groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again). `live_files` on a linked group (§7.12.9) |
+| `GET /team-chats/whatsapp/groups` | `files_on` true on the flag of the files (§7.15.9), and the groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again). `live_files` and `answers_on` on a linked group (§7.12.9). `left` on a linked group that the number is not in any more |
 | `POST /team-chats/whatsapp/link` | `{"group_id","title","readers":[emails],"keep_days","notice_confirmed":true,"join_channel_id"?}`. 422 with no reader or no notice |
 | `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The messages stay. The photos and files that the number brought go, on the flag of the files and off it (§7.15.4) |
 | `POST /team-chats/whatsapp/disconnect` | Logs the device out. The messages stay. The photos and files that the number brought go, on the flag of the files and off it (§7.15.4) |
@@ -802,7 +802,7 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 |---|---|
 | `whatsapp_groups` | The groups of the connected number, with the size and `linked`. It changes nothing |
 | `link_whatsapp_group` | Links one group for the people that the admin names, after one card |
-| `unlink_whatsapp_group` | Ends the link of one group, after one card. The messages stay. The card says how many photos and files go (§7.12.9) |
+| `unlink_whatsapp_group` | Ends the link of one group, after one card. The messages stay. The card says how many photos and files go, and that Mira's answers end (§7.12.9) |
 
 1. **Dark.** The pack is hidden for an org off `TEAM_CHATS_CONNECT_ORGS` or `TEAM_CHATS_ORGS`. `TOOL_PACKS` must also name `whatsapp-groups`, because the pack follows no parent. A sub-agent and a read-only turn hold none of the tools.
 2. **The route decides.** Each tool calls its route of §7.12.6 as the member. A member without `admin:access:manage` gets a refusal, no title and no card.
@@ -950,17 +950,19 @@ The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A t
 1. **The count.** `files.live_counts` counts the files with bytes that the live number brought, for each group. `GET /team-chats/whatsapp/groups` gives it as `live_files` on each linked group. `GET /team-chats/whatsapp` gives the sum of the whole number. With 0, the key is absent. Only an admin of the org gets it.
 2. **The files decide, and not the flag alone.** An org that left the flag still has its files, and both acts delete them. So the count reads no flag. The notice of a group still reads the flag only.
 3. **The question of an Unlink.** The shared `ConfirmDialog` names the group and how many files go. It says that the messages, the files of an export and the saved copies stay. Its button says "Unlink and delete 3 files". The focus opens on Cancel.
-4. **No question.** A group with no file of the live number unlinks at once.
+4. **No question.** A group with no file of the live number, and with Mira's answers off, unlinks at once.
 5. **A new file.** A press reads the list again before it asks or unlinks, when the newest list says `files_on` or any group has files. With no answer, it unlinks nothing. The flag of the page itself does not count, because it can be older. With the flag off and no file, there is no request more. One gap stays: the flag goes on under an open dialog, and a file comes in before the press. The page then unlinks with no question.
 6. **Disconnect** always asks. Its count is the one of the whole number, also for a group that the number left. On the flag it names the files with no count too, because a file can come in while the question is open. It reads the flag from the page, and the page renews it with each list of the groups. So the gap of item 5 is here too: until then, the question can name no file.
 7. **One act at a time.** From the press on Unlink or Disconnect to the end of its read, its question and its request, no other Unlink, Disconnect or Pick starts. The buttons are off. Cancel, Escape, a failed read, a failed request and a closed dialog end the act. A press that still reads when the dialog closes unlinks nothing.
 8. **An open question does not change.** It holds the group, the count and the button of its press. A later list changes none of them, and the confirm sends the id of that group.
-9. **A group that is not in the new list.** The number left it, but its link can still be open. The question then says "This group is not in the list any more." and gives no number, and its button is "Unlink". The page opens no such question after a reload, because the list holds only the groups that the number is in. A group that another admin unlinked gets the words "This group is not linked." and no question.
-10. **The line under the list** names no file. It goes when each linked group has files, because each Unlink then asks.
+9. **A group that is not in the new list.** The number left it, but its link can still be open. The question then says "This group is not in the list any more." and gives no number, and its button is "Unlink". Item 13 keeps such a group in the list, so this question is rare. A group that another admin unlinked gets the words "This group is not linked." and no question.
+10. **The line under the list** names no file. It goes when an Unlink of each linked group asks first.
 11. **The card of `unlink_whatsapp_group`** says the same with the count. After Approve the tool reads the count again. When files came in and the card named none, it sends nothing and says to ask again. A card that named some stays good with another count. An exact match would block a busy group for ever.
 12. **The read is cheap.** It is one grouped statement in the session of the route. An index gives the message of each file. So it grows with the files of the org, and never with its messages.
+13. **A linked group that the number left** (task 7405). It stays in the list with `left`, after a reload too. The row says "The number is not in this group any more." It has Unlink and no Pick, and the chat tool gives the same words. An Unlink follows items 3 to 8. The service lists 2,000 groups at most. A full list proves no exit, so the route then adds no such row.
+14. **Mira's answers** (task 7439). An unlink also deletes the settings of her answers in the group. `answers_on` on a linked group says that they are not off. It reads no flag and no pause. The page then asks also with 0 files: "Mira's answers in this group end, and she forgets what she may share." The card says the same. When an admin turned them on while the card was open, the tool sends nothing. `answers_open` is the flag `TEAM_CHATS_REPLY_ORGS` for this org. While it is true, a press reads the list again (item 5).
 
-Fences: `test_wa_connect_routes_r8.py` (R8: the count, who gets it and the plan), `test_whatsapp_group_tools.py` and its R8 half, `connect.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`.
+Fences: `test_wa_connect_routes_r8.py` (R8: the count, who gets it, the plan and item 13), `test_team_chats_reply_settings_r8.py` (R8: item 14), `test_whatsapp_group_tools.py` and its R8 half, `connect.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`.
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 

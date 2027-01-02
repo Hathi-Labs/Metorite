@@ -295,6 +295,31 @@ async def test_a_new_link_starts_off_again(ans) -> None:
     assert (await _save(ans, cid)).status_code == 200 and await _on(ans, cid)
 
 
+@_DB_GATE
+async def test_the_list_of_the_groups_says_where_an_unlink_ends_the_answers(ans, monkeypatch) -> None:
+    """Task 7439. Only for an admin, while the answers are on, and off the flag too."""
+    from acb_common import get_settings
+
+    async def listed(who: str = "admin") -> tuple[Any, Any]:
+        r = await _http(ans, who, "GET", "/team-chats/whatsapp/groups")
+        assert r.status_code == 200, r.text
+        row = next((g for g in r.json()["groups"] if g["id"] == GROUP_A), {})
+        return row.get("answers_on", "no key"), r.json().get("answers_open", "no key")
+
+    cid = await _link(ans)
+    assert await listed() == ("no key", True)
+    assert (await _save(ans, cid)).status_code == 200
+    assert await listed() == (True, True)
+    # A pause is not off: an unlink still ends the settings.
+    assert (await _pause(ans, cid, "group", True)).status_code == 200
+    assert await listed() == (True, True)
+    assert (await _http(ans, "asha", "GET", "/team-chats/whatsapp/groups")).status_code == 403
+    monkeypatch.setattr(get_settings(), "team_chats_reply_orgs", "", raising=False)
+    assert await listed() == (True, "no key")
+    await _http(ans, "admin", "POST", "/team-chats/whatsapp/unlink", json={"group_id": GROUP_A})
+    assert await listed() == ("no key", "no key")
+
+
 # ── What Mira may share ─────────────────────────────────────────────────────
 
 @_DB_GATE

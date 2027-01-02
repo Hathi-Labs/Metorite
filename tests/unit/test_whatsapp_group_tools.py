@@ -748,9 +748,51 @@ def test_the_notice_is_the_one_of_the_page() -> None:
     assert [wg._joined(n) for n in (["A"], ["A", "B"])] == ["A", "A and B"]
 
 
+# ── A group that the number left, and Mira's answers (tasks 7405 and 7439) ────
+
+async def test_a_group_that_the_number_left_is_in_the_list_and_can_be_unlinked(
+    gw: Gateway, card: Any,
+) -> None:
+    gw.groups[1].update(left=True, size=0)
+    listed = await _ask("whatsapp_groups")
+    assert str(listed["groups"]).count(wg.LEFT_LINE) == 1
+    _no(await _ask("link_whatsapp_group", group="Sales", readers=[ARUN]), "linked already")
+    out = await _ask("unlink_whatsapp_group", group="Sales")
+    assert out["ok"] is True and gw.writes() == [("POST", wg.UNLINK_PATH, {"group_id": SALES})]
+    [shown] = card.cards
+    assert f"Group: «Sales». {wg.LEFT_LINE}" in shown["context"].splitlines()
+
+
+@pytest.mark.parametrize("files", [0, 3])
+async def test_an_unlink_says_that_the_answers_of_mira_end(
+    gw: Gateway, card: Any, files: int,
+) -> None:
+    gw.groups[1]["live_files"] = files
+    off = await _ask("unlink_whatsapp_group", group="Sales")
+    gw.groups[1]["answers_on"] = True
+    on = await _ask("unlink_whatsapp_group", group="Sales")
+    before, after = (c["context"].splitlines() for c in card.cards)
+    assert [line for line in after if line not in before] == [wg.ANSWERS_GO]
+    assert [line for line in after if line in before] == before
+    assert on["answer"] == f"{off['answer']} {wg.ANSWERS_GO}"
+
+
+@pytest.mark.parametrize(("before", "after", "goes"), [
+    (False, True, False), (True, False, True), (True, True, True)])
+async def test_answers_that_an_admin_turned_on_while_the_card_was_open(
+    gw: Gateway, card: Any, before: bool, after: bool, goes: bool,
+) -> None:
+    gw.groups[1]["answers_on"] = before
+    card.while_open = lambda: gw.groups[1].update(answers_on=after)
+    out = await _ask("unlink_whatsapp_group", group="Sales")
+    assert len(card.cards) == 1 and len(gw.writes()) == goes
+    if not goes:
+        _no(out, "turned on Mira's answers in this group while the card was open")
+
+
 def test_the_words_of_the_files_are_the_ones_of_the_page() -> None:
     src = WORDS_TS.read_text(encoding="utf-8")
-    for name in ("FILES_NOT_BACK", "COPIES_STAY"):
+    for name in ("FILES_NOT_BACK", "COPIES_STAY", "ANSWERS_GO", "LEFT_LINE"):
         [text] = re.findall(rf'^export const {name} =\s*"([^"]*)";', src, re.M)
         assert getattr(wg, name) == text, name
     body = src.split("export function filesGo(", 1)[1].split("\n}", 1)[0]

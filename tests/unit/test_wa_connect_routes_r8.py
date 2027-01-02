@@ -588,13 +588,13 @@ async def test_the_counts_name_the_files_that_an_unlink_deletes(wa, monkeypatch)
     monkeypatch.setattr(get_settings(), "team_chats_files_orgs", "", raising=False)
     # The number left a group, or lost its line. A Disconnect still takes each file.
     wa.svc.device(wa.a)["groups"] = [{"id": GROUP_A, "title": TITLE, "size": 3}]
-    assert await _counts(wa) == ({GROUP_A: 3}, 5)
+    assert await _counts(wa) == ({GROUP_A: 3, GROUP_B: 2}, 5)
     wa.svc.device(wa.a)["state"] = "disconnected"
     assert (await _get(wa, "admin")).json()["live_files"] == 5
     wa.svc.device(wa.a)["state"] = "connected"
     # The acts take what the counts said, and nothing else.
     assert (await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})).status_code == 200
-    assert await _counts(wa) == ({}, 2)
+    assert await _counts(wa) == ({GROUP_B: 2}, 2)
     assert _count(wa, "team_channel_files", where="state = 'stored'") == 4 + 2
     assert (await _post(wa, "admin", "/disconnect")).status_code == 200
     assert _count(wa, "team_channel_files") == 4
@@ -625,6 +625,51 @@ async def test_nobody_else_gets_the_counts(wa) -> None:
     async with _as(wa, wa.b) as db:
         assert await files.live_counts(db) == {}
         assert (await db.execute(text(bare))).all() == []
+
+
+@_DB_GATE
+async def test_a_linked_group_that_the_number_left_stays_in_the_list(wa, monkeypatch) -> None:
+    """Task 7405. An admin sees it and unlinks it. Another company sees its own only."""
+    from gateway.routes.team_chats import whatsapp as routes
+
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE), (GROUP_B, "Other"))
+    wa.svc.connect(wa.b, "Shop B", (GROUP_B, "Their group"))
+    chat = await _linked(wa)
+    seed_files(wa, wa.a, chat, 3)
+    wa.svc.device(wa.a)["groups"] = [{"id": GROUP_B, "title": "Other", "size": 3}]
+
+    async def rows(who: str = "admin") -> dict[str, Any]:
+        r = await _get(wa, who, "/groups")
+        assert r.status_code == 200, r.text
+        return {g["id"]: g for g in r.json()["groups"]}
+
+    listed = await rows()
+    assert set(listed) == {GROUP_A, GROUP_B} and "left" not in listed[GROUP_B]
+    assert listed[GROUP_A] == {
+        "id": GROUP_A, "title": TITLE, "size": 0, "linked": True, "left": True,
+        "file_channel_id": None, "kept_channel_id": None, "live_files": 3}
+    theirs = await rows("bea")
+    assert set(theirs) == {GROUP_B} and TITLE not in str(theirs)
+    r = await _get(wa, "asha", "/groups")
+    assert r.status_code == 403 and TITLE not in r.text
+    # A full answer of the service can miss a group that the number is in.
+    monkeypatch.setattr(routes, "MAX_LISTED", 1)
+    assert set(await rows()) == {GROUP_B}
+    monkeypatch.undo()
+
+
+@_DB_GATE
+async def test_an_unlink_of_a_left_group_takes_it_off_the_list(wa) -> None:
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    await _linked(wa)
+    wa.svc.device(wa.a)["groups"] = []
+    assert [g["id"] for g in (await _get(wa, "admin", "/groups")).json()["groups"]] == [GROUP_A]
+    assert (await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})).status_code == 200
+    assert (await _get(wa, "admin", "/groups")).json()["groups"] == []
+    # The number is in the group again: it is an earlier link, and no left group.
+    wa.svc.device(wa.a)["groups"] = [{"id": GROUP_A, "title": TITLE, "size": 3}]
+    [again] = (await _get(wa, "admin", "/groups")).json()["groups"]
+    assert again["linked"] is False and again["kept_channel_id"] and "left" not in again
 
 
 @_DB_GATE

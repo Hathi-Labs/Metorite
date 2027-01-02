@@ -532,7 +532,7 @@ test.describe("the words on the photos and files", () => {
 test.describe("an Unlink that deletes photos and files", () => {
   test.setTimeout(90_000);
 
-  type Row = { id: string; title: string; linked: boolean; live_files?: number };
+  type Row = { id: string; title: string; linked: boolean; live_files?: number; answers_on?: boolean; left?: boolean };
   const ASKS = /^New messages stop coming in\./;
 
   /** The dialog of the number. `rows` is the list now, and `calls` holds each request of the number. */
@@ -577,7 +577,10 @@ test.describe("an Unlink that deletes photos and files", () => {
       if (path === "/unlink") {
         const { group_id } = JSON.parse(request.postData() ?? "{}") as { group_id: string };
         number.unlinked.push(group_id);
-        number.rows = number.rows.map((r) => (r.id === group_id ? { id: r.id, title: r.title, linked: false } : r));
+        // The server drops a group that the number left. Nothing holds it in the list after its link.
+        number.rows = number.rows
+          .filter((r) => !(r.id === group_id && r.left))
+          .map((r) => (r.id === group_id ? { id: r.id, title: r.title, linked: false } : r));
         return route.fulfill({ json: { status: "unlinked" } });
       }
       return route.fulfill({ json: status });
@@ -767,6 +770,41 @@ test.describe("an Unlink that deletes photos and files", () => {
     await question(page).getByRole("button", { name: "Unlink", exact: true }).click();
     await expect.poll(() => number.unlinked).toEqual([SALES.id]);
     await expect(button(page, "Pick Dispatch")).toBeEnabled();
+  });
+
+  const ANSWERS = "Mira's answers in this group end, and she forgets what she may share.";
+
+  test("a group that the number left stays in the list, and an Unlink ends its link", async ({ page }) => {
+    const number = await openNumber(page, false, [{ ...DISPATCH, left: true, live_files: 2 }, { ...SALES, left: true }]);
+    const list = page.getByRole("region", { name: "Groups of the number" });
+    await expect(list.getByText("The number is not in this group any more.")).toHaveCount(2);
+    await expect(list.getByText(/people/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Pick / })).toHaveCount(0);
+    await button(page, "Unlink Dispatch").click();
+    await expect(question(page).getByText(ASKS)).toContainText("The 2 photos and files");
+    await question(page).getByRole("button", { name: "Unlink and delete 2 files" }).click();
+    await expect(button(page, "Unlink Dispatch")).toHaveCount(0);
+    // With no file and no answers, it asks nothing.
+    await button(page, "Unlink Sales").click();
+    await expect(page.getByText("This number is in no group yet.")).toBeVisible();
+    expect(number.unlinked).toEqual([DISPATCH.id, SALES.id]);
+  });
+
+  test("an Unlink of a group where Mira answers asks first, also with no file", async ({ page }) => {
+    const number = await openNumber(page, false, [{ ...DISPATCH, answers_on: true }, SALES]);
+    await button(page, "Unlink Dispatch").click();
+    await expect(question(page).getByText(ASKS)).toHaveText(
+      `New messages stop coming in. The messages that are here stay. ${ANSWERS}`,
+    );
+    await question(page).getByRole("button", { name: "Cancel" }).last().click();
+    expect(number.unlinked).toEqual([]);
+    // Another admin adds files and turns the answers on in the other group.
+    number.rows = [DISPATCH, { ...SALES, answers_on: true, live_files: 3 }];
+    await button(page, "Unlink Sales").click();
+    await expect(question(page).getByText(ASKS)).toContainText("The 3 photos and files");
+    await expect(question(page).getByText(ASKS)).toContainText(ANSWERS);
+    await question(page).getByRole("button", { name: "Unlink and delete 3 files" }).click();
+    await expect.poll(() => number.unlinked).toEqual([SALES.id]);
   });
 
   test("a closed dialog ends a press that waits, and it unlinks nothing", async ({ page }) => {

@@ -519,6 +519,10 @@ export interface WaGroup {
   kept_channel_id?: string | null;
   /** How many photos and files an Unlink deletes. Absent with none. */
   live_files?: number;
+  /** Mira answers in this linked group, and an Unlink ends it. Absent while her answers are off. */
+  answers_on?: boolean;
+  /** The number left this linked group. Its link is still open, so an admin can unlink it. */
+  left?: boolean;
 }
 
 /** What the admin picked for one group. */
@@ -557,12 +561,14 @@ export async function cancelWhatsApp(): Promise<WaStatus> {
   )) as WaStatus;
 }
 
-/** The groups of the number, and `files_on`: the flag of the files, as the server says it now. */
-export async function readWhatsAppGroups(signal?: AbortSignal): Promise<{ groups: WaGroup[]; filesOn: boolean }> {
+/** The groups of the number, and the flags of the files and of Mira's answers, as the server says them now. */
+export async function readWhatsAppGroups(
+  signal?: AbortSignal,
+): Promise<{ groups: WaGroup[]; filesOn: boolean; answersOpen: boolean }> {
   const body = (await send(() =>
     fetch("/api/team-chats/whatsapp/groups", { cache: "no-store", signal }),
-  )) as { groups?: WaGroup[]; files_on?: boolean };
-  return { groups: body.groups ?? [], filesOn: body.files_on === true };
+  )) as { groups?: WaGroup[]; files_on?: boolean; answers_open?: boolean };
+  return { groups: body.groups ?? [], filesOn: body.files_on === true, answersOpen: body.answers_open === true };
 }
 
 export async function linkWhatsAppGroup(link: WaLink): Promise<{ chat: TeamChat; joined: boolean }> {
