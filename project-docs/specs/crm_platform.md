@@ -10218,8 +10218,9 @@ each drop in the UI. An agent never drops the records of a live org.
      for each action that reads one row for its write, and the erase of the
      bin does it too (task 7554). Without it, the two can stop each
      other (40P01). Fence: `test_crm_reset_locks_r8.py`. **One limit:** an
-     organization with no `crm_settings` row has no such lock. Then the start
-     over can still answer 409 `crm_changed`, and nothing goes.
+     organization with no `crm_settings` row has no such lock. Then Postgres can stop one of the two. The start over
+     answers 409 `crm_changed` and nothing goes, or the other action fails and
+     its write rolls back.
 
 7. **Words.** The hub and the dialog say what each action does in one
    sentence. "Disconnect" says that the records stay, and that they stop

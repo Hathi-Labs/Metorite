@@ -16,7 +16,9 @@ Mutation: the share lock of one action goes -> its case is red.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
+from datetime import date
 from typing import Any
 
 import pytest
@@ -35,8 +37,10 @@ from gateway.routes.crm import (
     recycle,
     settings,
     tags,
+    targets,
 )
 from sqlalchemy import text
+from starlette.requests import Request
 
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_merge_r8 import _compare, _merge, ms  # noqa: F401
@@ -165,11 +169,31 @@ async def _erase(p: Any, stop: Any) -> Act:
     return lambda: recycle.erase_record(str(entry), user=_admin(p.org_a))
 
 
+async def _target(p: Any, stop: Any) -> Act:
+    """A new amount for the target of a pipeline. The start over takes the pipeline away,
+    and the cascade of that delete wants the target."""
+    line = _make(p, p.org_a, "crm_pipelines", name="The deals", kind="deal", position=9)
+    _make(p, p.org_a, "crm_targets", period_kind="month", period_start=date(2026, 12, 1),
+          pipeline_id=line, amount=5, currency="INR", created_by="a@x.test",
+          updated_by="a@x.test")
+    body = json.dumps({"period": "month", "start": "2026-12-01", "pipeline_id": line,
+                       "amount": 9, "currency": "INR"}).encode()
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    stop(targets, "_find")
+    return lambda: targets.set_target(
+        Request({"type": "http", "method": "PUT", "path": "/", "headers": []}, receive),
+        user=_admin(p.org_a))
+
+
 ACTIONS = {"delete a tag": _delete_tag, "restore a record": _restore,
            "merge two records": _merge_two, "undo a merge": _undo_merge, "write an import": _write_batch,
            "end an import that stands still": _end_stuck, "delete a record": _delete_record,
            "edit a record that did not change": _edit_record, "delete a status": _delete_status,
-           "feed a pipeline": _feed, "erase a merged record": _erase}
+           "feed a pipeline": _feed, "erase a merged record": _erase,
+           "change a target": _target}
 
 
 async def _beside_a_start_over(
