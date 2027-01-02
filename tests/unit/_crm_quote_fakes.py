@@ -39,6 +39,7 @@ def draft_of(body: dict[str, Any], price: str | None = "1250.50",
     return {"deal": {"id": DEAL_ID, "name": DEAL["name"], "company": "Asha Traders"},
             "currency": body["currency"], "quote_date": body["quote_date"], "valid_until": None,
             "bill_to": dict(NO_PARTY), "ship_to": dict(NO_PARTY),
+            "terms": {"payment_terms": "", "delivery_terms": "", "warranty": ""},
             "state": "priced" if price else "needs_price", "subtotal": amount, "lines": lines,
             "seen": SEEN}
 

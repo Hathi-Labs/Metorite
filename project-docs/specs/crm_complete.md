@@ -1510,7 +1510,7 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 |---|---|---|---|---|
 | 10j-1 | 7561 | An optional line in the store, the sums, the PDF, the CSV and the words of the chat | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-templates-5506591a`, dark |
 | 10j-2 | 7562 | Optional lines on the quote screen | STANDARD, UI | ◐ built 2027-01-02 on branch `quote-optional-screen-cf2f6214`, dark |
-| 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ☐ after 10j-1 |
+| 10j-3 | 7563 | The payment, delivery and warranty words of one quote | HIGH, migration, R8 | ◐ built 2027-01-02 on branch `quote-terms-339ae3a3`, dark |
 | 10j-4 | 7564 | The templates: the store, the routes, and a quote from a template | HIGH, migration, R8 | ☐ after 10j-3 |
 | 10j-5 | 7565 | Templates on the screen | STANDARD, UI | ☐ after 10j-4 |
 
@@ -1523,13 +1523,18 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - A person chooses a line on a draft: a save with `optional: false` takes it in. The choice of a customer on a public page is 10h.
 - ⚠️ **Before the flip.** A gateway of before 10j-1 writes the lines again with no mark, and the line then counts. So `CRM_QUOTES_ORGS` stays off until 10j-1 serves on production.
 
+**The own words of a quote (10j-3).**
+- `crm_quotes.terms` holds the payment terms, the delivery terms and the warranty. An empty one prints the words of the company.
+- Only an admin changes them. A save with no `terms` key, or with the same words, passes for each member.
+- The next version keeps them. A copy goes to another customer, so it starts with the words of the company.
+- The bank details stay in the company details. No quote holds them.
+
 **Safe defaults of the later slices.**
-- Only an admin changes the words of a quote, and an empty one prints the words of the company.
 - A template keeps a discount of 10% or less, and it has no price, tax rate or address.
 - There is no editor for a template. An admin saves a quote over it.
 - The start over keeps the templates.
 
-**Fences:** `test_crm_quote_optional_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
+**Fences:** `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

@@ -51,7 +51,8 @@ def _note(text: str, kind: str = "note") -> dict[str, Any]:
 def _quote(*lines: Any, **more: Any) -> dict[str, Any]:
     return {"number": None, "version": 2, "currency": "INR", "quote_date": "2027-03-10",
             "valid_until": "2027-04-09", "subtotal": "103592531.25", "bill_to": BLANK,
-            "ship_to": BLANK, "lines": list(lines) or [_item()], **more}
+            "ship_to": BLANK, "lines": list(lines) or [_item()],
+            "terms": dict.fromkeys(("payment_terms", "delivery_terms", "warranty"), ""), **more}
 
 
 def _details(**company: str) -> dict[str, Any]:
@@ -617,6 +618,20 @@ def test_a_section_of_optional_lines_only_goes_with_them() -> None:
 def test_a_quote_has_at_most_100_lines_with_the_optional_ones() -> None:
     with pytest.raises(PdfRenderError, match="at most 100"):
         _pdf(_quote(*[_item() for _ in range(60)], *[_item(optional=True) for _ in range(41)]))
+
+
+def test_an_own_word_of_a_quote_comes_before_the_one_of_the_company() -> None:
+    """CRX 10j-3. Each word alone, and the bank stays the one of the company."""
+    def blocks(**own: str) -> dict[str, str]:
+        terms = {"payment_terms": "", "delivery_terms": "", "warranty": "", **own}
+        layout = quote_document.quote_layout(_quote(terms=terms), _details(), None)
+        return {x["title"]: x["text"] for x in layout["blocks"]}
+
+    usual = blocks()
+    assert usual["Warranty"] == "One year."
+    for key, title in (("payment_terms", "Payment terms"), ("delivery_terms", "Delivery terms"),
+                       ("warranty", "Warranty")):
+        assert blocks(**{key: "Own."}) == {**usual, title: "Own."}
 
 
 def test_a_quote_with_no_optional_line_has_no_such_key() -> None:

@@ -152,12 +152,14 @@ def _seller(details: Mapping[str, Any]) -> dict[str, str]:
         ("Phone ", company["phone"]), ("Email ", company["email"]), ("", company["website"]))}
 
 
-def _blocks(details: Mapping[str, Any]) -> list[dict[str, str]]:
-    pay, usual = details["payment"], details["defaults"]
+def _blocks(quote: Mapping[str, Any], details: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The words under the sums. The own words of the quote come before those of the company
+    (10j-3). The bank is of the company only."""
+    pay, usual, own = details["payment"], details["defaults"], quote["terms"]
     said = (
-        ("Payment terms", pay["payment_terms"]),
-        ("Delivery terms", usual["delivery_terms"]),
-        ("Warranty", usual["warranty"]),
+        ("Payment terms", own["payment_terms"] or pay["payment_terms"]),
+        ("Delivery terms", own["delivery_terms"] or usual["delivery_terms"]),
+        ("Warranty", own["warranty"] or usual["warranty"]),
         ("Bank details", _lines(
             ("Bank: ", pay["bank_name"]), ("Account number: ", pay["account_number"]),
             ("IFSC: ", pay["ifsc"]), ("UPI ID: ", pay["upi"]))),
@@ -248,7 +250,7 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                   "amount": f"Amount ({currency})"}),
         "lines": lines,
         "totals": _totals(quote),
-        "blocks": _blocks(details),
+        "blocks": _blocks(quote, details),
         **({"options": {"title": OPTIONS_TITLE, "note": OPTIONS_NOTE, "lines": options}}
            if options else {}),
     }
