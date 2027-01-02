@@ -108,12 +108,14 @@ class LinkApi:
 
     async def revoke(self, credential: str) -> None:
         """RFC 7009: an unknown credential also gets 200. A revoked one is
-        gone already. Any other refusal (a pause of the org) raises
-        ``Refused``, so the caller says that the revoke did not happen."""
+        gone already. Every other answer raises, a pause of the org, an outage
+        and a limit too, so the caller says that the revoke did not happen."""
         try:
-            await self._post(p.LINK_REVOKE, None, credential=credential)
+            answer = await self._post(p.LINK_REVOKE, None, credential=credential)
         except p.Revoked:
             return
+        if answer.status_code != 200:
+            raise p.LinkError(f"The disconnect answered HTTP {answer.status_code}.")
 
 
 def _error_code(answer: httpx.Response) -> str | None:

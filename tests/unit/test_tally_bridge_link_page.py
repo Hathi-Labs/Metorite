@@ -152,6 +152,17 @@ def test_unlink_revokes_stops_the_poll_and_clears_the_state():
     assert link.revokes == 1 and store.state is None
 
 
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_unlink_on_the_page_says_so_when_the_server_did_not_take_it(status):
+    """Task 7573: the page deletes its copy, and it names the next step."""
+    link = FakeLink()
+    link.revoke_status = status
+    store = MemoryLinkStore(LinkState(CREDENTIAL, "conn-1", "Acme Traders", confirmed=True))
+    state, note = asyncio.run(_controller(link, store).unlink())
+    assert state["mode"] == NOT_LINKED and store.state is None
+    assert note is not None and "did not take the revoke" in note
+
+
 def test_a_revoke_by_the_admin_shows_disconnected():
     link = FakeLink()
     link.revoked = True
