@@ -28,6 +28,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from gateway.routes.crm import quotes
 from sqlalchemy.exc import IntegrityError
 
 from tests.unit.test_crm_product_r8 import _admin, _member
@@ -116,12 +117,24 @@ async def test_r8_only_an_admin_changes_the_words(pq, app_engine) -> None:
                          "terms_need_admin")
         assert said["field"].startswith("terms.")
     # A forgotten key wipes nothing, and no bank detail comes in.
-    await _no(pq, admin, "PUT", path, {**_save(made), "terms": {"warranty": "A"}}, 422)
+    for key in NONE:
+        part = {k: v for k, v in OWN.items() if k != key}
+        await _no(pq, admin, "PUT", path, {**_save(made), "terms": part}, 422)
     await _no(pq, admin, "PUT", path, {**_save(made), "terms": {**OWN, "bank_name": "A"}}, 422)
     made = await _ok(pq, admin, "PUT", path, {**_save(made), "terms": NONE})
     assert made["terms"] == NONE
     held = _run(pq, "SELECT terms FROM crm_quotes WHERE id = CAST(:q AS uuid)", q=made["id"])
     assert [row[0] for row in held] == [None]
+
+
+async def test_r8_words_of_an_older_rule_pass_while_they_do_not_change(pq, app_engine) -> None:
+    """A rule that changes later stops no save. Mutation: the held words are checked again."""
+    made, old = await _one(pq, pq.org_a), {**OWN, "warranty": "A" * 1500}
+    _run(pq, "UPDATE crm_quotes SET terms = CAST(:t AS jsonb) WHERE id = CAST(:q AS uuid)",
+         t=json.dumps(old), q=made["id"])
+    path = f"/crm/quotes/{made['id']}"
+    got = await _ok(pq, _member(pq.org_a), "GET", path)
+    assert (await _ok(pq, _member(pq.org_a), "PUT", path, {**_save(got), "terms": old}))["terms"] == old
 
 
 async def test_r8_the_next_version_keeps_the_words_and_a_copy_does_not(nx, app_engine) -> None:
@@ -141,9 +154,12 @@ async def test_r8_the_next_version_keeps_the_words_and_a_copy_does_not(nx, app_e
 
 
 async def test_r8_the_list_has_no_words_and_the_copy_of_the_data_has_them(pq, app_engine) -> None:
-    made = await _one(pq, pq.org_a)
+    """Mutations: the list reads them; two columns change places."""
+    words = {"payment_terms": "P", "delivery_terms": "D", "warranty": "W"}
+    made = await _one(pq, pq.org_a, words)
+    assert "q.terms" not in quotes._LIST_SQL
     listed = await _ok(pq, _member(pq.org_a), "GET", f"/crm/deals/{made['deal_id']}/quotes")
     assert "terms" not in listed["quotes"][0]
     row = next(q for q in (await _files(pq, _admin(pq.org_a)))["quotes.csv"] if q["id"] == made["id"])
     assert [*row][-3:] == [*NONE], "a new column comes last"
-    assert (row["payment_terms"], row["warranty"]) == (OWN["payment_terms"], "")
+    assert {key: row[key] for key in NONE} == words
