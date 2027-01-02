@@ -573,9 +573,9 @@ class TestTheCountWithNoOrganization:
             await _drop(raw, client, door)
             await raw.aclose()
 
-    @pytest.mark.parametrize("name", ["mcp", "machine"])
+    @pytest.mark.parametrize("name", ["mcp", "machine", "link"])
     async def test_a_live_token_leaves_no_count_at_the_edge(self, monkeypatch, name) -> None:
-        """WS-MCP EA-7b and EA-7c: a live token leaves each window of a real Redis, a
+        """WS-MCP EA-7b to EA-7d: a live token leaves each window of a real Redis, a
         refused one stays, and the count has an end."""
         import asyncio
 
@@ -594,11 +594,12 @@ class TestTheCountWithNoOrganization:
         monkeypatch.setattr(door_count, "GIVE_BACK_TIMEOUT_S", 60.0)
         monkeypatch.setattr(door_count, "_live", {})
         monkeypatch.setattr(door_count, "_give_backs", set())
-        # The machine door has a minute and no hour (EA-7c).
-        own = (door_limiter.Window("minute", 60, 3),) if name == "machine" else None
+        # The doors of EA-7c and EA-7d have a minute and no hour.
+        own = None if name == "mcp" else (door_limiter.Window("minute", 60, 3),)
         monkeypatch.setattr(door_count, f"_{name}", door_count._Door(
-            name, asyncio.Semaphore(4), source=own))
-        size = 2 if name == "machine" else 3  # its windows, and the one of all sources
+            name, asyncio.Semaphore(4), source=own,
+            live={} if name == "link" else None))
+        size = 3 if name == "mcp" else 2  # its windows, and the one of all sources
         enter = getattr(door_count, f"enter_{name}")
         monkeypatch.setattr(oauth_limit, "_last_line", {})
         hold_door_clock(monkeypatch)

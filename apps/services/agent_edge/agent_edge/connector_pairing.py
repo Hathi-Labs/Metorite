@@ -17,16 +17,18 @@ outage of the database, and never a 429.
 
 **The checks, in order.** The flag (404 while ``LINK_CONNECTOR_ORGS`` is
 empty), for a poll the request count of EA-7b (400 ``slow_down``, while
-``AGENT_DOOR_LIMIT_ENABLED`` is on), no query string (400), the type ``application/json`` (400), a body of
-at most :data:`MAX_BODY_BYTES` bytes, read with a cap (413), and a JSON
-object (400). Every answer carries ``Cache-Control: no-store``.
+``AGENT_DOOR_LIMIT_ENABLED`` is on), no query string (400), the type
+``application/json`` (400), a body of at most :data:`MAX_BODY_BYTES` bytes, read
+with a cap (413), and a JSON object (400). With the same setting on, a good
+start then takes the request count of EA-7d (429 ``rate_limited``), right before its first act in the
+database. Every answer carries ``Cache-Control: no-store``.
 
 **The source address** is ``request.client.host`` only. No module of the edge
 reads ``X-Real-IP``, because a client could set it.
 
 **The rules live in ``acb_auth.connector_pairing``.** This module reads the
 request and maps each answer. It holds no SQL and no code rule. The request
-count of a poll lives in ``agent_edge.door_count``.
+counts live in ``agent_edge.door_count``.
 No log line holds a code or a credential.
 """
 from __future__ import annotations
@@ -123,6 +125,9 @@ async def start(request: Request) -> JSONResponse:
     fields = pairing.check_start(body)
     if fields is None:
         return _answer({"error": "invalid_request"}, 400)
+    wait = await door_count.start_wait(request)
+    if wait:
+        return _answer({"error": "rate_limited"}, 429, wait)
     client = request.client.host if request.client else None
     try:
         started = await pairing.start(fields, client)
@@ -169,6 +174,7 @@ async def poll(request: Request) -> JSONResponse:
         _log.error("connector_pair.poll_failed", error=type(exc).__name__)
         return _answer({"error": pairing.PENDING}, 400)
     if isinstance(answer, pairing.Paired):
+        door_count.remember_link(answer.credential)
         return _answer({
             "credential": answer.credential,
             "connector_id": answer.connector_id,

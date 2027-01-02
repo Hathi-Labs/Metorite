@@ -26,6 +26,13 @@ bearer gets 401 ``invalid_token``. An org off ``LINK_CONNECTOR_ORGS`` gets
 403, and an outage gets 503 (edge rule 12). While the flag names no org,
 each route answers 404, as the pairing routes do.
 
+**The request count (EA-7d).** While ``AGENT_DOOR_LIMIT_ENABLED`` is on,
+:func:`_first` counts a request by its source address before its first lookup
+(``agent_edge.door_count``). A live credential takes no room. Past the limit, a
+poll and a reply get 429 ``rate_limited``, which keeps the credential, and a
+revoke gets 403 ``too_many_requests``, because an installed program reads
+a 429 there as a success.
+
 **The tenant comes from the credential row (R5).** The org and the
 connection of every act are the ones of the row that the lookup found. No
 route reads an org, a member or a connection from the request.
@@ -68,6 +75,8 @@ from acb_common import get_logger
 from acb_common.db_busy import is_db_outage
 from fastapi import Request
 from fastapi.responses import Response
+
+from agent_edge import door_count
 
 _log = get_logger("agent_edge.connector_link")
 
@@ -221,9 +230,28 @@ async def _credential(raw: str) -> pairing.LinkCredential:
                      outage=is_db_outage(exc))
         raise _Refused(503, "temporarily_unavailable") from None
     if cred is None:
+        door_count.forget_link(raw)
         raise _Refused(401, "revoked")
     if not pairing.link_connector_allowed(cred.organization_id):
         raise _Refused(403, "not_allowed")
+    return cred
+
+
+async def _first(request: Request, raw: str) -> pairing.LinkCredential:
+    """The first lookup of a request, with the request count before it (EA-7d).
+    Each later lookup of a held poll uses :func:`_credential`."""
+    entry = await door_count.enter_link(request, raw)
+    if entry.wait:
+        raise _Refused(429, "rate_limited", entry.wait)
+    try:
+        cred = await _credential(raw)
+    except _Refused as refused:
+        if refused.status == 403:
+            entry.passed()  # a live credential of an organization off the flag
+        else:
+            entry.failed(status=refused.status, outage=refused.status == 503)
+        raise
+    entry.passed()
     return cred
 
 
@@ -235,7 +263,7 @@ def _refusal(refused: _Refused) -> Response:
         return _outage()
     if refused.status == 401 and refused.error == "revoked":
         return _answer(dict(REVOKED), 401)
-    return _answer({"error": refused.error}, refused.status)
+    return _answer({"error": refused.error}, refused.status, refused.retry_after)
 
 
 def _start(request: Request, cap: int | None) -> tuple[str, int | None]:
@@ -318,7 +346,7 @@ async def poll(request: Request) -> Response:
     try:
         raw, declared = _start(request, link.POLL_BODY_BYTES)
         body = _parse(await _read_capped(request, link.POLL_BODY_BYTES, declared))
-        cred = await _credential(raw)
+        cred = await _first(request, raw)
         fields = link.check_poll(body)
         if fields is None:
             raise _Refused(400, "invalid_request")
@@ -344,7 +372,7 @@ async def reply(request: Request) -> Response:
         return _not_found()
     try:
         raw, declared = _start(request, link.REPLY_ENVELOPE_BYTES)
-        cred = await _credential(raw)
+        cred = await _first(request, raw)
         large = declared is None or declared > link.LARGE_REPLY_BYTES
         with _large_slot(cred.connection_id) if large else contextlib.nullcontext():
             body = _parse(await _read_capped(request, link.REPLY_ENVELOPE_BYTES, declared))
@@ -390,14 +418,21 @@ async def revoke(request: Request) -> Response:
         return _not_found()
     try:
         raw, _ = _start(request, None)
+        entry = await door_count.enter_link(request, raw)
+        if entry.wait:
+            # ⚠️ Not a 429: see "The request count" in the module docstring.
+            raise _Refused(403, "too_many_requests", entry.wait)
         try:
             ended = await pairing.revoke_link(raw, reason=pairing.REVOKE_PROGRAM)
         except Exception as exc:
             _log.warning("connector_link.revoke_failed", error=type(exc).__name__,
                          outage=is_db_outage(exc))
+            entry.failed(status=503, outage=True)
             raise _Refused(503, "temporarily_unavailable") from None
         if ended is not None:
+            entry.passed()
             await _drop_health(ended)
+        door_count.forget_link(raw)
         return _answer({})
     except _Refused as refused:
         return _refusal(refused)

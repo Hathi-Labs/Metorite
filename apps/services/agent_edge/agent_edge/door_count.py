@@ -1,7 +1,9 @@
-"""The request counts of ``/mcp``, of the pairing poll and of the machine routes.
+"""The request counts of ``/mcp``, of the machines and of the connectors.
 
-Spec ``project-docs/specs/external_agent_access.md`` §15, rows EA-7b and EA-7c
+Spec ``project-docs/specs/external_agent_access.md`` §15, rows EA-7b to EA-7d
 (WS-MCP). The machine routes are the three that ``foreman_door._caller`` serves.
+The link routes are the three of ``connector_link``, and the pairing routes are
+the start and the poll of ``connector_pairing``.
 The count is ``acb_common.door_limiter``, the one shared limiter. The setting and
 the numbers are in ``acb_auth.agent_oauth``. The memo, the log rule and the source
 rule are the ones of ``agent_edge.oauth_limit``, so this module adds no second
@@ -16,11 +18,14 @@ function here calls Redis or keeps a value.
    the machine routes, calls :func:`enter_machine` in the same place. One
    request takes one count, also when it makes a second lookup.
    ``connector_pairing.poll`` calls :func:`poll_refused` as its first act after
-   the flag.
-2. **Three counts.** ``/mcp`` and ``/mcp/readonly`` share one count, the machine
-   routes share one, and the poll has its own. So a full count of ``/mcp`` does
-   not stop a machine. The machine routes use the slots of ``/mcp``, because the
-   shared pool has room for no more. None shares a count, a memo or a slot with
+   the flag. ``connector_link`` calls :func:`enter_link` before the first lookup
+   of a request, so a held poll counts once. ``connector_pairing.start`` calls
+   :func:`start_wait` right before its first act in the database.
+2. **Five counts.** ``/mcp`` and ``/mcp/readonly`` share one count, the machine
+   routes share one, the link routes share one, and the start and the poll of a
+   pairing have one each. So a full count of ``/mcp`` does not stop a machine.
+   The machine routes use the slots of ``/mcp``, and the link routes and the
+   start use the slots of the poll. Add no slot: the edge shares one Redis pool. None shares a count, a memo or a slot with
    the OAuth routes.
 3. **A live token takes no room.** An agent sends many calls in normal work, and
    hosted agents of many customers share a few addresses. So
@@ -38,6 +43,9 @@ function here calls Redis or keeps a value.
    (:meth:`Entry.revoked`): its next :data:`PLACE_USES` requests take no count,
    for :data:`PLACE_FOR_S` at most. A Foreman acts on two such answers in a row.
    A request on a place gives no new place, so a dead token meets the count again.
+   The link credentials are of another store, so they have a memo of their own.
+   The pairing poll notes one when it hands it out. A revoke and each lookup that
+   finds none take it out (:func:`forget_link`).
 5. **An outage.** :meth:`Entry.failed` gives the hour back and keeps the minute.
    A client tries again some seconds after a 503, and an outage must not fill
    the hour of an honest address.
@@ -52,13 +60,17 @@ function here calls Redis or keeps a value.
    ``rate_limited`` with ``Retry-After``. It never answers 400, 401, 403, 404 or
    503 for a count, because a Foreman reads each of them as another fact. The
    poll answers 400 ``slow_down``, because the program on the customer's machine
-   stops at any status but 200 and 400.
+   stops at any status but 200 and 400. A link poll, a reply and a start answer
+   429 ``rate_limited``, and never the 401 that deletes a credential. ⚠️ A link
+   revoke answers **403** ``too_many_requests``: an installed program reads only
+   a 401 or a 403 as "the revoke did not happen".
 9. **A fault of the counter lets the request pass**, in :data:`COUNT_TIMEOUT_S`
    seconds at most.
 10. **No address, token, code or hash goes into a log line.**
 
 Fences: ``tests/unit/test_agent_door_count.py``,
-``tests/unit/test_agent_door_count_machines.py`` and the real Redis case of
+``tests/unit/test_agent_door_count_machines.py``,
+``tests/unit/test_agent_door_count_links.py`` and the real Redis case of
 ``tests/unit/test_public_door_r8.py``.
 """
 from __future__ import annotations
@@ -93,6 +105,19 @@ MACHINE_WINDOWS: tuple[Window, ...] = (
 MACHINE_SITE_WINDOWS: tuple[Window, ...] = (
     Window("minute", 60, agent_oauth.DOOR_LIMIT_MACHINE_SITE_PER_MINUTE),
 )
+LINK_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_LINK_PER_MINUTE),
+)
+LINK_SITE_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_LINK_SITE_PER_MINUTE),
+)
+START_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_START_PER_MINUTE),
+    Window("hour", 3_600, agent_oauth.DOOR_LIMIT_START_PER_HOUR),
+)
+START_SITE_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_START_SITE_PER_MINUTE),
+)
 #: The count for the operator (rule 7).
 ALL_WINDOWS: tuple[Window, ...] = (
     Window("minute", 60, agent_oauth.DOOR_ALARM_ALL_PER_MINUTE),
@@ -105,8 +130,9 @@ GIVE_BACK_TIMEOUT_S = 1.0
 
 @dataclass
 class _Door:
-    """One count: its action, its slots and its own memo of refusals. A machine
-    door also has numbers of its own, and the places of rule 4."""
+    """One count: its action, its slots and its own memo of refusals. A door can
+    also have numbers of its own, the places of rule 4, and a memo of live
+    credentials of its own. With ``live`` None, it uses :data:`_live`."""
 
     action: str
     slots: asyncio.Semaphore
@@ -115,6 +141,7 @@ class _Door:
     site: tuple[Window, ...] | None = None
     #: The hash of a token, to the end of its place and the uses that are left.
     places: dict[str, tuple[float, int]] = field(default_factory=dict)
+    live: dict[str, float] | None = None
 
 
 #: The Redis calls that run at the same time. With the slots of
@@ -126,6 +153,11 @@ _poll = _Door("pair-poll", asyncio.Semaphore(POLL_AT_ONCE))
 #: The machine routes (EA-7c): their own count, and the slots of ``/mcp``.
 _machine = _Door("machine", _mcp.slots, source=MACHINE_WINDOWS,
                  site=MACHINE_SITE_WINDOWS)
+#: The connectors (EA-7d): their own counts, and the slots of the pairing poll.
+_link = _Door("link", _poll.slots, source=LINK_WINDOWS, site=LINK_SITE_WINDOWS,
+              live={})
+_start = _Door("pair-start", _poll.slots, source=START_WINDOWS,
+               site=START_SITE_WINDOWS)
 
 #: The memo of live tokens (rule 4): the hash of a token, to the monotonic time
 #: when its entry ends. The oldest goes out first.
@@ -216,12 +248,18 @@ async def _enter(door: _Door, request: Request) -> _Taken:
     return _Taken(0, (*counts, Count(f"{door.action}-all", "all", ALL_WINDOWS)), at)
 
 
-def _note_live(token_hash: str) -> None:
+def _memo(door: _Door) -> dict[str, float]:
+    """The memo of live credentials that *door* uses (rule 4)."""
+    return _live if door.live is None else door.live
+
+
+def _note_live(token_hash: str, door: _Door | None = None) -> None:
     """Put a token in the memo, or move it to the end of the order."""
-    _live.pop(token_hash, None)
-    while len(_live) >= LIVE_MAX:
-        del _live[next(iter(_live))]
-    _live[token_hash] = time.monotonic() + LIVE_FOR_S
+    memo = _live if door is None else _memo(door)
+    memo.pop(token_hash, None)
+    while len(memo) >= LIVE_MAX:
+        del memo[next(iter(memo))]
+    memo[token_hash] = time.monotonic() + LIVE_FOR_S
 
 
 def _take_place(door: _Door, token_hash: str) -> bool:
@@ -240,12 +278,25 @@ def remember_issued(token: str) -> None:
         _note_live(agent_tokens.hash_token(token))
 
 
-def _is_live(token_hash: str) -> bool:
-    until = _live.get(token_hash)
+def remember_link(credential: str) -> None:
+    """Note a link credential that a pairing poll hands out now (rule 4)."""
+    if agent_oauth.door_limit_enabled():
+        _note_live(agent_tokens.hash_token(credential), _link)
+
+
+def forget_link(credential: str) -> None:
+    """Take a link credential that is not live out of the memo (rule 4)."""
+    if agent_oauth.door_limit_enabled():
+        _memo(_link).pop(agent_tokens.hash_token(credential), None)
+
+
+def _is_live(token_hash: str, door: _Door | None = None) -> bool:
+    memo = _live if door is None else _memo(door)
+    until = memo.get(token_hash)
     if until is None:
         return False
     if until <= time.monotonic():
-        del _live[token_hash]
+        del memo[token_hash]
         return False
     return True
 
@@ -270,7 +321,7 @@ class Entry:
         """The token is live (rules 3 and 4)."""
         if self.token_hash is None:
             return
-        _note_live(self.token_hash)
+        _note_live(self.token_hash, self.door)
         if self.counts:
             _start_give_back(self.door, self.counts, self.at)
 
@@ -280,7 +331,7 @@ class Entry:
         if self.token_hash is None:
             return
         if status == 401 and not outage:
-            _live.pop(self.token_hash, None)
+            _memo(self.door).pop(self.token_hash, None)
         if outage and self.counts:
             hours = tuple(
                 Count(c.action, c.addr, tuple(w for w in c.windows if w.seconds > 60))
@@ -293,7 +344,7 @@ class Entry:
         and its next requests get a place. A request on a place gives none."""
         if self.token_hash is None:
             return
-        _live.pop(self.token_hash, None)
+        _memo(self.door).pop(self.token_hash, None)
         if self.placed:
             return
         places = self.door.places
@@ -307,7 +358,7 @@ async def _enter_with(door: _Door, request: Request, token: str) -> Entry:
     if not agent_oauth.door_limit_enabled():
         return Entry()
     token_hash = agent_tokens.hash_token(token)
-    if _is_live(token_hash):
+    if _is_live(token_hash, door):
         return Entry(token_hash=token_hash, door=door)
     if _take_place(door, token_hash):
         return Entry(token_hash=token_hash, door=door, placed=True)
@@ -325,6 +376,19 @@ async def enter_machine(request: Request, token: str) -> Entry:
     return await _enter_with(_machine, request, token)
 
 
+async def enter_link(request: Request, credential: str) -> Entry:
+    """Count one request of a link route (EA-7d, rules 1, 2 and 8)."""
+    return await _enter_with(_link, request, credential)
+
+
+async def start_wait(request: Request) -> int:
+    """Count one pairing start: the seconds to wait, or 0. A start has no
+    credential, so each one stays in the count (EA-7d)."""
+    if not agent_oauth.door_limit_enabled():
+        return 0
+    return (await _enter(_start, request)).wait
+
+
 async def poll_refused(request: Request) -> bool:
     """Count one poll of a pairing. True when it must wait (rule 8)."""
     if not agent_oauth.door_limit_enabled():
@@ -332,5 +396,6 @@ async def poll_refused(request: Request) -> bool:
     return (await _enter(_poll, request)).wait > 0
 
 
-__all__ = ["DOOR_ID", "Entry", "enter_machine", "enter_mcp", "poll_refused",
-           "remember_issued"]
+__all__ = ["DOOR_ID", "Entry", "enter_link", "enter_machine", "enter_mcp",
+           "forget_link", "poll_refused", "remember_issued", "remember_link",
+           "start_wait"]
