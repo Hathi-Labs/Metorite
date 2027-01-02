@@ -21,10 +21,11 @@ const item = (id: string, more: Partial<ItemLine> = {}): ItemLine => ({
   qty: "1", price: "100.00", price_day: "2027-03-10", old_price: false, discount_bp: 0, amount: "100.00", needs_price: false, ...more,
 });
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
+  id: "q1", deal_id: "d1", number: null, version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
   subtotal: "200.00", item_count: 2, updated_by: "asha@example.com", updated_at: "T1", bill_to: NONE, ship_to: NONE,
   lines: [item("a"), item("b")], ...more,
 });
+const OFF: NonNullable<Quote["tax"]> = { off: true, reason: "off", place_state: null, rows: [], amount: null, total: null };
 const PRODUCT = { id: "p-new", sku: "NEW-1", name: "Scanner", unit: "NOS" } as CatalogProduct;
 
 type Reply = Response | Error;
@@ -277,10 +278,10 @@ describe("a save", () => {
 
 describe("a save that somebody else overtook", () => {
   const theirs = () => quote({ updated_at: "T9", updated_by: "ravi@example.com", lines: [item("b", { qty: "4" })], subtotal: "400.00" });
-  async function overtaken() {
+  async function overtaken(more: Partial<Quote> = {}) {
     const store = await opened();
     store.setLine(keys(store)[0], { qty: "7" });
-    script.push(refusal(409, "quote_changed", "x"), json(200, theirs()));
+    script.push(refusal(409, "quote_changed", "x"), json(200, { ...theirs(), ...more }));
     await failed(store.save());
     sent = [];
     return store;
@@ -291,6 +292,13 @@ describe("a save that somebody else overtook", () => {
     expect(store.get().conflict).toMatchObject({ gone: 1, mine: false, current: { updated_by: "ravi@example.com" } });
     expect(store.get().draft!.lines[0].qty).toBe("7");
     expect(isDirty(store.get())).toBe(true);
+  });
+
+  it("keeps the choice of the GST that the form never showed", async () => {
+    const store = await overtaken({ tax: OFF });
+    script.push(json(200, quote({ updated_at: "T10", tax: OFF })));
+    await store.keepMine();
+    expect(sent[0].body!.tax_off).toBe(true);
   });
 
   it("saves the form over their version, with a gone line as a new one", async () => {
@@ -453,6 +461,15 @@ describe("a late answer of a form that is closed", () => {
     await answer();
     expect(store.get()).toBe(before);
     expect(store.get().openId).toBe("q3");
+  });
+
+  it("keeps the choice of the GST that came with the answer, beside words typed meanwhile", async () => {
+    const { store, answer } = await slowSave(json(200, quote({ updated_at: "T2", tax: OFF })));
+    store.setLine(keys(store)[1], { qty: "5" });
+    await answer();
+    script.push(json(200, quote({ updated_at: "T3", tax: OFF })));
+    await store.save();
+    expect(sent.at(-1)!.body).toMatchObject({ updated_at: "T2", tax_off: true });
   });
 
   it.each(ANSWERS)("%s changes nothing of the same quote, open again", async (_, reply) => {

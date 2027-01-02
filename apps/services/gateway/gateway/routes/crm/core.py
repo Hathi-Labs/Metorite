@@ -3083,7 +3083,8 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 #: table. The catalog product is a Studio record of the system package
 #: ``crm``. In Mirror mode Zoho owns the products: the sync mirrors its
 #: ``Products`` module into ``crm_module_records``. So a new product is made in
-#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
+#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``. The PATCH of its
+#: tax fields (CRX 10f-3) passes ``creating=True`` too, so it gets the same 409.
 CATALOG_PRODUCT = "studio:crm.product"
 #: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
 #: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
@@ -3262,7 +3263,8 @@ async def assert_writable(
     * a write to a row with ``ext_source`` set: 409 ``mirrored_record``;
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
     * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
-      ``mirror_mode_create``. Only a create of it is guarded;
+      ``mirror_mode_create``. A change of it or of its price passes ``creating=True``
+      too, so it gets the same answer;
     * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
       CRX-1a): 409 ``mirror_mode_module``;
     * a write to a quote (:data:`CRM_QUOTES`, CRX 10g-1): 409 ``mirror_mode_quote``;
@@ -4274,6 +4276,9 @@ RESET_KEEPS: tuple[str, ...] = (
     "crm_form_pictures",
     # CRM-FORMS WF-3c (task 6092): the old versions of those forms.
     "crm_form_versions",
+    # OI-6b-3 (task 7495): the numbers of the quotes. ⚠️ The highest one is the counter, and
+    # a customer holds the old pages. So no number of a quote ever comes twice.
+    "crm_quote_numbers",
 )
 
 

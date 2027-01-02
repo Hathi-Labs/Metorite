@@ -125,6 +125,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_add_price", "crm_change_price",
   // CRX 10g-4 (task 7297): a draft quote of a deal.
   "crm_make_quote",
+  // CRX 10g-7 (task 7538): the GST rate and the code of a product.
+  "crm_set_product_tax",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */

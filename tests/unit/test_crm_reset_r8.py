@@ -127,7 +127,9 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         # The submissions go first in the clean-up, because each names its form.
         "crm_form_submissions", "crm_forms",
         # CRM-FORMS WF-4 LP-3: the pictures of the pages of those forms.
-        "crm_form_pictures")
+        "crm_form_pictures",
+        # OI-6b-3: the numbers of the quotes, so no number ever comes twice.
+        "crm_quote_numbers")
 ALL = EMPTIED + KEPT
 
 
@@ -353,6 +355,10 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "gen_random_uuid(), gen_random_uuid(), 1, 'INR', DATE '2026-12-30', 'a@x.test', "
             "'a@x.test') RETURNING id) INSERT INTO crm_quote_lines (organization_id, quote_id, "
             "position, kind, text) SELECT CAST(:o AS uuid), id, 0, 'note', 'Hello' FROM q"), o)
+        # OI-6b-3: the number of a quote. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
+            "(CAST(:o AS uuid), gen_random_uuid(), 1, '0001')"), o)
         # CRX 10b: an owner rule of the default lead list. The start over takes it.
         c.execute(text(
             "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) "

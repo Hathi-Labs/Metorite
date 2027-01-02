@@ -62,8 +62,9 @@ const DOC: DetailsDoc = {
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
-  format: { hsn_sac: "show", unit: "show", discount: "show" },
+  format: { layout: "standard", hsn_sac: "show", unit: "show", discount: "show" },
   tax: { mode: "none", seller_gstin: "" },
+  numbers: { prefix: "", start: "1" },
 };
 const T1 = "2026-12-01T10:00:00+00:00";
 const T2 = "2026-12-02T10:00:00+00:00";
@@ -204,6 +205,32 @@ it("one GSTIN needs no pick", async () => {
   await act(async () => named("GST on quotes").press());
   await submit();
   expect(sent.at(-1)!.body.tax).toEqual({ mode: "gst", seller_gstin: "29AAPFU0939F1ZR" });
+});
+
+it("picks a layout of a quote and saves it, and the columns stay", async () => {
+  const compact = { ...DOC, format: { ...DOC.format, layout: "compact" } };
+  await open({ status: 200, body: reply(DOC) }, { status: 200, body: reply(compact, T2) });
+  const control = () => miniDocument.getElementById("details-format-layout")!;
+  expect(control().textContent).toContain("Standard");
+  await act(async () => control().press());
+  await act(async () => { miniDocument.querySelectorAll('[role="option"]').find((o) => o.textContent.startsWith("Compact"))!.press(); });
+  await submit();
+  expect(sent.at(-1)!.body.format).toEqual(compact.format);
+  expect(control().textContent).toContain("Compact");
+});
+
+/** Mutations: the group stays out of the save; the message of a bad prefix goes nowhere. */
+it("saves the number series, and shows why a prefix is refused", async () => {
+  const bad = { detail: { code: "details_invalid", message: "x", errors: [{ field: "numbers.prefix", label: "Start of the number", message: "Do not end with a digit." }] } };
+  const numbers = { prefix: "KM-", start: "142" };
+  await open({ status: 200, body: reply(DOC) }, { status: 422, body: bad }, { status: 200, body: reply({ ...DOC, numbers }, T2) });
+  await type("details-numbers-prefix", "KM1");
+  await submit();
+  expect(text()).toContain("Do not end with a digit.");
+  await type("details-numbers-prefix", "KM-");
+  await type("details-numbers-start", "142");
+  await submit();
+  expect(sent.at(-1)!.body.numbers).toEqual(numbers);
 });
 
 it("turns a column of a quote off and saves it", async () => {

@@ -6,13 +6,17 @@ page itself is the format ``quote`` of ``gateway/pdf_render.py``.
 **It works out no money.** Each price and each sum is a text of ``quotes.quote_out``, so
 of ``quote_money.py``. :func:`_grouped` only puts the commas in that text.
 
-**The tax.** The page says :data:`TAX_LINE` and shows no tax sum (10g-6). With GST on
-(OI-6b-4), it prints the address and the GSTIN that sell, and the place of supply.
-⚠️ Never read the ``gst_rate`` of a product here.
+**The tax.** With a sum in ``quote["tax"]`` (10g-6c), the page prints each tax and the total,
+each one a text of ``quotes.quote_out``. Else it says :data:`TAX_LINE` and no reason, because a
+customer reads it. With GST on (OI-6b-4), it prints the address and the GSTIN that sell, and
+the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
 
 **The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
 prints while one line has a discount, because the amounts would not add up without it.
+
+**The layout.** ``details["format"]["layout"]`` is one of three (OI-6b-2). It changes sizes
+and room only, so each one prints the same words.
 
 **The seller.** *details* is ``document_details.printable_details``. The text has the
 bank account of the company, so no log line and no JSON answer holds it.
@@ -31,6 +35,7 @@ from acb_skills.hidden_text import strip_hidden
 from gateway import pdf_render
 from gateway.document_details import CHARGE_GST, HIDE
 from gateway.places_data import STATE_NAME
+from gateway.routes.crm import quote_tax
 
 TAX_LINE = "Tax as applicable"
 #: The most characters of the buyer or the deal in the name of the file.
@@ -97,25 +102,33 @@ def _selling(details: Mapping[str, Any]) -> tuple[str, str]:
 
 
 def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
-    """The state of the place of supply, or "" when the two addresses do not settle it.
-
-    Goods that go to the buyer are supplied where they arrive (IGST Act, section
-    10(1)(a)). Goods that go to another person for the buyer are supplied at the place of
-    the buyer (section 10(1)(b)). Two GSTINs show two persons. ⚠️ Two names alone can be
-    two offices of one buyer, so then the page names no place."""
+    """The name of the state of supply (``quote_tax.place_of_supply``), or "" when the
+    quote does not settle it. Beside a tax sum it is the place of that sum."""
+    if (tax := _tax(quote)) is not None:
+        return STATE_NAME[tax["place_state"]]
     if details["tax"]["mode"] != CHARGE_GST:
         return ""
-    bill, ship = quote["bill_to"], quote["ship_to"]
-    if not any(ship.values()):
-        return STATE_NAME.get(bill["state_code"], "")
-    to = STATE_NAME.get(ship["state_code"], "")
-    if not to or not any(bill.values()) or ship["state_code"] == bill["state_code"]:
-        return to
-    if ship["gstin"] and bill["gstin"] and ship["gstin"] != bill["gstin"]:
-        return STATE_NAME.get(bill["state_code"], "")
-    names = {" ".join(x["name"].split()).casefold() for x in (bill, ship)} - {""}
-    same = len(names) < 2 and (ship["gstin"] in ("", bill["gstin"]))
-    return to if same else ""
+    codes = [x["hsn_sac"] for x in quote["lines"] if x["kind"] == "item"]
+    place = quote_tax.place_of_supply(quote["bill_to"], quote["ship_to"], codes)
+    return STATE_NAME.get(place or "", "")
+
+
+def _tax(quote: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The tax of a quote that has a sum."""
+    tax = quote.get("tax")
+    return tax if tax and tax["reason"] is None else None
+
+
+def _totals(quote: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The rows under the table. ``strong`` marks the one that the customer pays."""
+    currency, tax = quote["currency"], _tax(quote)
+    first = {"label": f"Subtotal ({currency})", "value": _grouped(quote["subtotal"])}
+    if tax is None:
+        return [{**first, "strong": "yes"}, {"label": TAX_LINE, "value": "", "strong": ""}]
+    return [{**first, "strong": ""},
+            *({"label": f"{x['name']} {x['rate']}% on {_grouped(x['value'])}",
+               "value": _grouped(x["amount"]), "strong": ""} for x in tax["rows"]),
+            {"label": f"Total ({currency})", "value": _grouped(tax["total"]), "strong": "yes"}]
 
 
 def _seller(details: Mapping[str, Any]) -> dict[str, str]:
@@ -158,25 +171,27 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         return {key: text for key, text in row.items() if key not in off}
 
     lines: list[dict[str, str]] = []
-    number = 0
+    count = 0
     for x in quote["lines"]:
         if x["kind"] != "item":
             lines.append({"kind": x["kind"], "text": x["text"]})
             continue
-        number += 1
+        count += 1
         lines.append(shown({
-            "kind": "item", "no": str(number), "name": x["name"] or "",
+            "kind": "item", "no": str(count), "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
             "unit": x["unit"] or "", "price": _grouped(x["price"]),
             "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])}))
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
-    facts = (("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
+    number = f" {quote['number']}" if quote["number"] else ""
+    facts = (("Quote number", quote["number"] or ""), ("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
              ("Version", str(quote["version"])),
              ("Place of supply", _supply(quote, details)))
     return {
+        "look": details["format"]["layout"],
         "title": "Quotation",
-        "running": f"Quotation, version {quote['version']}",
+        "running": f"Quotation{number}, version {quote['version']}",
         "logo": logo,
         "seller": _seller(details),
         "facts": [{"label": k, "value": v} for k, v in facts if v],
@@ -185,18 +200,17 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                   "unit": "Unit", "price": f"Price ({currency})", "discount": "Discount",
                   "amount": f"Amount ({currency})"}),
         "lines": lines,
-        "totals": [{"label": f"Subtotal ({currency})",
-                    "value": _grouped(quote["subtotal"])},
-                   {"label": TAX_LINE, "value": ""}],
+        "totals": _totals(quote),
         "blocks": _blocks(details),
     }
 
 
 def file_name(quote: Mapping[str, Any], deal_name: str | None) -> str:
-    """``Quote Asha Traders version 2 DRAFT.pdf``: the buyer, or the deal with no buyer."""
+    """``Quote KM-0142 Asha Traders version 2 DRAFT.pdf``: the number, and the buyer or the
+    deal with no buyer. A "/" of the number is a "-", because no file name holds one."""
     who = strip_hidden(str(quote["bill_to"]["name"] or deal_name or ""))
     who = _NAME_BAD.sub(" ", who).strip()[:_NAME_CHARS].strip()
-    said = " ".join(x for x in ("Quote", who, f"version {quote['version']} DRAFT") if x)
+    said = " ".join(x for x in ("Quote", (quote["number"] or "").replace("/", "-"), who, f"version {quote['version']} DRAFT") if x)
     return pdf_render.pdf_filename(f"{said}.pdf")
 
 

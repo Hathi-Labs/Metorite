@@ -229,7 +229,7 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # CRX 10f-1 (task 6199) adds the four of the products and their prices.
     # CRM-SET SET-1a (task 6263) adds crm_apply_setup.
     # CRX 10g-4 (task 7297) adds the two of the quotes of a deal.
-    assert len(tools) == len(_M._TOOLS) == 92 + len(_T.CRM_TOOLS)
+    assert len(tools) == len(_M._TOOLS) == 93 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -309,6 +309,8 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price",
         # CRX 10g-4 (task 7297): the quotes of a deal.
         "crm_deal_quotes", "crm_make_quote",
+        # CRX 10g-7 (task 7538): the GST rate and the code of a product.
+        "crm_set_product_tax",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -610,6 +612,7 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_deal_quotes": lambda: _M.crm_deal_quotes(_QUOTE_DEAL),
     "crm_make_quote": lambda: _M.crm_make_quote(
         _QUOTE_DEAL, [{"product": "PRN-1", "quantity": "3"}]),
+    "crm_set_product_tax": lambda: _M.crm_set_product_tax("PRN-1", "5"),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -1382,6 +1385,8 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     writers |= {"crm_add_price", "crm_change_price"}
     # CRX 10g-4 (task 7297): the make of a draft quote.
     writers |= {"crm_make_quote"}
+    # CRX 10g-7 (task 7538): the GST rate and the code of a product.
+    writers |= {"crm_set_product_tax"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)

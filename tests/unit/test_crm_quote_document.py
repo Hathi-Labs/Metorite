@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -20,7 +21,7 @@ from typing import Any
 
 import pymupdf
 import pytest
-from gateway import pdf_render
+from gateway import document_details, pdf_render
 from gateway.document_details import HIDE, empty_doc
 from gateway.pdf_render import PdfRenderError, document_to_pdf, quote_source, record_source
 from gateway.places_data import STATE_NAME
@@ -44,7 +45,7 @@ def _note(text: str, kind: str = "note") -> dict[str, Any]:
 
 
 def _quote(*lines: Any, **more: Any) -> dict[str, Any]:
-    return {"version": 2, "currency": "INR", "quote_date": "2027-03-10",
+    return {"number": None, "version": 2, "currency": "INR", "quote_date": "2027-03-10",
             "valid_until": "2027-04-09", "subtotal": "103592531.25", "bill_to": BLANK,
             "ship_to": BLANK, "lines": list(lines) or [_item()], **more}
 
@@ -139,7 +140,68 @@ def test_a_discount_keeps_its_digits() -> None:
 def test_the_layout_never_reads_the_tax_rate_of_a_product() -> None:
     layout = quote_document.quote_layout(_quote(_item(gst_rate="18", gst_bp=1800)), _details(), None)
     assert "18" not in json.dumps(layout)
-    assert layout["totals"][-1] == {"label": "Tax as applicable", "value": ""}
+    assert layout["totals"][-1] == {"label": "Tax as applicable", "value": "", "strong": ""}
+
+
+#: The ten rates that a product can have, as ``quotes.quote_out`` gives the tax of a quote.
+_RATES = ("0", "0.1", "0.25", "1.5", "3", "5", "12", "18", "28", "40")
+
+
+def _taxed(*names: str, rates: tuple[str, ...] = ("18",), **more: Any) -> dict[str, Any]:
+    rows = [{"name": name, "rate": rate, "value": "103592531.25", "amount": "18646655.63"}
+            for rate in rates for name in names]
+    return {"off": False, "reason": None, "seller_state": "MH", "place_state": "KA", "rows": rows,
+            "amount": "18646655.63", "total": "122239186.88", **more}
+
+
+def test_the_page_prints_the_tax_and_the_total_of_the_quote() -> None:
+    """Mutations: the line "Tax as applicable" stays; the subtotal stays the bold one."""
+    quote = _quote(tax=_taxed("IGST"))
+    layout = quote_document.quote_layout(quote, _details(), None)
+    assert layout["totals"] == [
+        {"label": "Subtotal (INR)", "value": "10,35,92,531.25", "strong": ""},
+        {"label": "IGST 18% on 10,35,92,531.25", "value": "1,86,46,655.63", "strong": ""},
+        {"label": "Total (INR)", "value": "12,22,39,186.88", "strong": "yes"}]
+    doc = _pdf(quote)
+    spans = [s for b in doc[0].get_text("dict")["blocks"] for line in b.get("lines", ())
+             for s in line["spans"]]
+    total = next(s for s in spans if s["text"] == "12,22,39,186.88")
+    other = next(s for s in spans if s["text"] == "1,86,46,655.63")
+    assert total["size"] > other["size"] and "Bold" in total["font"] and "Bold" not in other["font"]
+    assert "Tax as applicable" not in doc[0].get_text()
+    _is_clean(doc)
+
+
+@pytest.mark.parametrize("reason", ["off", "no_place", "needs_price"])
+def test_a_quote_with_no_sum_prints_no_reason(reason: str) -> None:
+    """A customer reads the page, and the reason is for the member."""
+    tax = _taxed(rates=(), reason=reason, amount=None, total=None, place_state=None)
+    with_key = quote_document.quote_layout(_quote(tax=tax), _details(), None)
+    assert with_key == quote_document.quote_layout(_quote(), _details(), None)
+
+
+@pytest.mark.parametrize("lines", [1, 24, 27, 30])
+def test_ten_rates_fit_on_the_page(lines: int) -> None:
+    """Two taxes for each rate. The rows stay together, also near the end of a page."""
+    from acb_common.app_manifests.crm_objects import GST_RATES
+
+    assert GST_RATES == _RATES
+    doc = _pdf(_quote(*[_item(f"Part {n}") for n in range(lines)],
+                      tax=_taxed("CGST", "SGST", rates=_RATES)))
+    _is_clean(doc)
+    pages = [p.get_text() for p in doc]
+    first = next(n for n, text in enumerate(pages) if "Subtotal (INR)" in text)
+    assert "Total (INR)\n" in pages[first] and pages[first].count("CGST ") == 10
+    assert sum(text.count("SGST ") for text in pages) == 10
+
+
+def test_the_page_prints_the_place_of_its_tax_sum() -> None:
+    """Mutation: the place of the addresses beside the sum of another place."""
+    buyer = {**BLANK, "name": "Asha", "state_code": "MH"}
+    details = _with_gst("27AAPFU0939F1ZV")
+    assert "Maharashtra" in _said(_quote(bill_to=buyer), details)
+    layout = quote_document.quote_layout(_quote(bill_to=buyer, tax=_taxed("IGST")), details, None)
+    assert {"label": "Place of supply", "value": "Karnataka"} in layout["facts"]
 
 
 # ── The place of each text ──────────────────────────────────────────────────
@@ -233,7 +295,7 @@ _MH, _KA = "27AAPFU0939F1ZV", "29AAGCB7383J1Z4"
     # One address, or two in one state.
     ({"state_code": "MH"}, {}, "Maharashtra"),
     ({}, {"state_code": "KA"}, "Karnataka"),
-    ({}, {"state_code": "KA", "gstin": _KA}, "Karnataka"),
+    ({}, {"state_code": "KA", "gstin": _KA}, None),
     ({"name": "Asha", "state_code": "KA"}, {"name": "Meena", "state_code": "KA"}, "Karnataka"),
     # The goods go to the buyer in another state.
     ({"state_code": "MH"}, {"state_code": "KA"}, "Karnataka"),
@@ -254,6 +316,19 @@ def test_the_place_of_supply_is_never_a_guess(bill: Any, ship: Any, said: str | 
     quote = _quote(bill_to={**BLANK, **bill}, ship_to={**BLANK, **ship})
     facts = quote_document.quote_layout(quote, _with_gst("27AAPFU0939F1ZV"), None)["facts"]
     assert {f["label"]: f["value"] for f in facts}.get("Place of supply") == said
+
+
+def test_the_page_gives_the_rule_the_codes_of_its_products() -> None:
+    """Work on a building follows the building, so the page names no place. A note has no
+    code and is no doubt. Mutations: pass no code; pass the lines that are notes too."""
+    def place(*lines: Any) -> list[str]:
+        quote = _quote(*lines, bill_to={**BLANK, "state_code": "KA"})
+        facts = quote_document.quote_layout(quote, _with_gst(_MH), None)["facts"]
+        return [f["value"] for f in facts if f["label"] == "Place of supply"]
+
+    assert place(_item(), _note("Install", "section"), _note("Thank you")) == ["Karnataka"]
+    assert place(_item(), _item("Work on site", hsn_sac="995411")) == []
+    assert place(_item(hsn_sac=None)) == []
 
 
 def test_the_state_of_the_premises_prints_once() -> None:
@@ -342,6 +417,139 @@ def test_a_quote_of_too_many_pages_is_a_refusal() -> None:
     with pytest.raises(PdfRenderError) as err:
         _pdf(_quote(*[_note("\n".join("a" * 500)) for _ in range(60)]))
     assert err.value.status == 413
+
+
+# ── The three layouts (OI-6b-2) ─────────────────────────────────────────────
+
+LOOKS = list(pdf_render.QUOTE_LOOKS)
+
+
+def _look(name: str, **company: str) -> dict[str, Any]:
+    details = _details(**company)
+    details["format"]["layout"] = name
+    return details
+
+
+def _plain(doc: pymupdf.Document, skip: str = r"Page \d+ of \d+") -> Counter[str]:
+    """The letters of the lines of a quote, with no break, no head and no foot."""
+    said = re.sub(skip, "", "".join(p.get_text() for p in doc))
+    return Counter(re.sub(r"\s", "", said))
+
+
+def test_the_admin_and_the_page_have_the_same_layouts() -> None:
+    assert tuple(LOOKS) == document_details.LAYOUTS
+    assert document_details.empty_doc()["format"]["layout"] == LOOKS[0]
+
+
+@pytest.mark.parametrize("look", LOOKS)
+@pytest.mark.parametrize("script", ["Printer", *SCRIPTS.values()], ids=["latin", *SCRIPTS])
+@pytest.mark.parametrize("lines", [1, 100])
+def test_each_layout_draws_each_script(look: str, script: str, lines: int) -> None:
+    """Mutation: a size that lets two texts meet, or a page with no mark."""
+    doc = _pdf(_quote(*[_item(f"{script} {n}") for n in range(lines)],
+                      tax=_taxed("CGST", "SGST", rates=_RATES)),
+               _look(look, trade_name=script))
+    _is_clean(doc)
+    for n, page in enumerate(doc, start=1):
+        text = page.get_text()
+        assert text.count("DRAFT") == 2 and f"Page {n} of {doc.page_count}" in text
+        assert ("HSN/SAC" in text) == ("3,470.14" in text), "the head is over each line"
+
+
+def test_each_layout_prints_the_same_words() -> None:
+    """On one page each, so no head or foot comes twice. Mutation: a layout drops a part."""
+    buyer = {"name": "Asha Traders", "address": "12 Mill Road\nCamp", "state_code": "MH",
+             "pin": "411001", "gstin": "29AAGCB7383J1Z4"}
+    quote = _quote(_note("Machines", "section"), *[_item(f"Part {n}") for n in range(4)],
+                   _note("Ships in two boxes."), bill_to=buyer, ship_to=buyer, tax=_taxed("IGST"))
+    docs = [_pdf(quote, _look(look)) for look in LOOKS]
+    assert [d.page_count for d in docs] == [1, 1, 1]
+    assert _plain(docs[0]) == _plain(docs[1]) == _plain(docs[2])
+
+
+def test_the_layouts_differ_in_size() -> None:
+    quote = _quote(*[_item(f"Part {n}") for n in range(100)])
+    standard, compact, spacious = (_pdf(quote, _look(look)).page_count for look in LOOKS)
+    assert compact < standard < spacious
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_a_section_never_stands_alone_in_a_layout(look: str) -> None:
+    """Mutation: the room under a section stays that of Standard."""
+    name = "A long name of a machine " * 5
+    for before in range(8, 42):
+        doc = _pdf(_quote(*[_item() for _ in range(before)], _note("Alone", "section"), _item(name)),
+                   _look(look))
+        page = next(p.get_text() for p in doc if "Alone" in p.get_text())
+        assert "A long name" in page, before
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_a_title_of_the_terms_never_ends_a_page(look: str) -> None:
+    """Task 7537. The bank has four lines, and a page can end at each place of the foot.
+    Mutation: room for the title and two lines only, and then a low text goes on alone."""
+    titles = {"Payment terms", "Delivery terms", "Warranty", "Bank details"}
+    details = _look(look)
+    details["payment"].update(ifsc="SBIN0001234", upi="kite@bank")
+    for lines in range(1, 61):
+        for page in _pdf(_quote(*[_item() for _ in range(lines)]), details):
+            said = [(b[1], b[4].strip().splitlines()[-1]) for b in page.get_text("blocks")
+                    if b[1] < page.rect.height - 58 and b[4].strip() != "DRAFT"]
+            assert max(said)[1] not in titles, (lines, page.number)
+
+
+def test_a_shaped_text_keeps_its_title_in_the_last_room_of_a_page() -> None:
+    """The page ends just under the text. Mutation: no slack, and then MuPDF breaks the text
+    in a box of its own height."""
+    from gateway.pdf_render import QUOTE_LOOKS, _quote_foot, _QuoteCanvas, _Writer
+
+    text = "\n".join([TAMIL] * 3)
+    for step in range(60):
+        w = _Writer()
+        cv = _QuoteCanvas(w, "x", QUOTE_LOOKS["standard"])
+        title = cv.words(cv.MARGIN, cv.inner, "Bank", "#000000", size=9, bold=True)
+        high = cv.whole(cv.words(cv.MARGIN, cv.inner, text, "#000000"))
+        # 4 points over the totals, 10 over the title and 2 under it.
+        cv.y = cv.bottom - 16 - title.lead - high - step / 40
+        _quote_foot(cv, {"totals": [], "blocks": [{"title": "Bank", "text": text}]})
+        cv.flush()
+        page = next(p for p in w.doc if "Bank" in p.get_text())
+        assert page.number == w.doc.page_count - 1, step
+
+
+@pytest.mark.parametrize("name", ["Payment terms", "அச்சு"])
+def test_long_terms_break_over_pages_and_lose_no_word(name: str) -> None:
+    """A text of more than half a page never moves whole. Mutation: it starts a new page."""
+    details = _details()
+    details["payment"]["payment_terms"] = "\n".join(f"{name} {n}." for n in range(70))
+    doc = _pdf(_quote(*[_item() for _ in range(15)]), details)
+    text = "".join(page.get_text() for page in doc)
+    assert all(f" {n}." in text for n in range(70))
+    first = next(page for page in doc if " 0." in page.get_text())
+    assert "3,470.14" in first.get_text(), "the terms start under the totals"
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_two_sections_keep_their_bands_apart(look: str) -> None:
+    """Mutation: the band of Compact starts where the one over it ends."""
+    page = _pdf(_quote(_note("One", "section"), _note("Two", "section"), _item()), _look(look))[0]
+    bands = sorted((d["rect"] for d in page.get_drawings() if d["type"] == "f"), key=lambda r: r.y0)
+    assert len(bands) == 2 and bands[1].y0 - bands[0].y1 >= 0.9
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_numbers_that_fit_in_standard_fit_in_each_layout(look: str) -> None:
+    """Mutation: the smallest size of the numbers grows with the layout."""
+    wide = {"price": "9" * 16 + ".99", "amount": "9" * 19 + ".99", "qty": "9" * 9 + ".999"}
+    _is_clean(_pdf(_quote(_item("Part", **wide)), _look(look)))
+
+
+@pytest.mark.parametrize("look", ["", "tall", None, 1, ["compact"]])
+def test_an_unknown_layout_draws_nothing(look: Any) -> None:
+    source = json.loads(quote_source(quote_document.quote_layout(_quote(), _details(), None)))
+    with pytest.raises(PdfRenderError) as err:
+        document_to_pdf(json.dumps({**source, "look": look}))
+    assert err.value.status == 422
 
 
 # ── The letters ─────────────────────────────────────────────────────────────
@@ -455,3 +663,29 @@ RECORD_WORDS = "c32556913ee92bf2e902936dc1e8aa4d36cff67c656774e95734ffbf659addc2
 def test_the_name_of_the_file(buyer: str, deal: str | None, said: str) -> None:
     quote = _quote(bill_to={**BLANK, "name": buyer})
     assert quote_document.file_name(quote, deal) == said
+
+
+def test_the_number_is_on_each_page_and_in_the_name() -> None:
+    """Mutations: no number in the head of the later pages; a "/" in the name of the file."""
+    with _pdf(_quote(*[_item(f"Printer {n}") for n in range(60)], number="KM-0142")) as doc:
+        assert len(doc) > 1
+        assert "Quote number" in doc[0].get_text() and "KM-0142" in doc[0].get_text()
+        assert all("Quotation KM-0142, version 2" in page.get_text() for page in list(doc)[1:])
+    with _pdf(_quote()) as doc:
+        assert "Quote number" not in doc[0].get_text() and "None" not in doc[0].get_text()
+    assert quote_document.file_name(_quote(number="QTN/26-27/0142"), "Deal") == (
+        "Quote QTN-26-27-0142 Deal version 2 DRAFT.pdf")
+    assert quote_document.file_name(_quote(), "Deal") == "Quote Deal version 2 DRAFT.pdf"
+
+
+@pytest.mark.parametrize("look", LOOKS)
+def test_a_wide_number_stays_on_one_line(look: str) -> None:
+    """A cut number reads as another one. Mutation: the room of a usual number."""
+    for number in ("WWWWWWWWW-1000000", "COMMUNITY/1000000"):
+        doc = _pdf(_quote(number=number), _look(look, trade_name="A long name of a trade " * 8))
+        _is_clean(doc)
+        words = doc[0].get_text("words")
+        at = {w[4]: w[1] for w in words}
+        assert number in at, "the number is one word"
+        assert at[number] == pytest.approx(at["number"], abs=0.1)
+        assert at["Date"] == pytest.approx(min(w[1] for w in words if w[4] == "2027"), abs=0.1)

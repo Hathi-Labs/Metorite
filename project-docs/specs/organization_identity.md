@@ -253,7 +253,7 @@ logo contains that logo and not the fallback caption.
 
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 
-### OI-6b: the format (the columns and the seller are built, dark)
+### OI-6b: the format (all but the picture column is built, dark)
 
 | Group | Fields |
 |---|---|
@@ -266,25 +266,61 @@ logo contains that logo and not the fallback caption.
 | Slice | Task | What it gives | State |
 |---|---|---|---|
 | OI-6b-1 | 7492 | The columns HSN, unit and discount, on or off | ◐ built 2027-01-01 on branch `quote-format-424d7fbf`, dark |
-| OI-6b-2 | 7494 | One of three fixed layouts | 🔴 |
-| OI-6b-3 | 7495 | The number series (migration) | 🔴 |
-| OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6 | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
+| OI-6b-2 | 7494 | One of three fixed layouts | ◐ built 2027-01-01 on branch `quote-layouts-b2af370c`, dark |
+| OI-6b-3 | 7495 | The number series (migration 936) | ◐ built 2027-01-01 on branch `quote-number-e7d667a7`, dark |
+| OI-6b-4 | 7493 | The GSTIN that sells, GST on, and the place of supply. It blocks 10g-6b | ◐ built 2027-01-01 on branch `quote-seller-0a3acd8d`, dark |
 | OI-6b-5 | 7496 | The picture column. A product holds no picture today | 🔴 |
 
-**OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Columns of a quote" has one switch for each.
+**OI-6b-1, as built.** The group `format` holds `hsn_sac`, `unit` and `discount`, each `show` or `hide`. The card "Look of a quote" has one switch for each.
 1. A column that is off has no head and no value in the PDF, and the product name takes its room. With each column on, the page is as before.
 2. The discount column still prints on a quote that has a discounted line. Without it, the amounts do not add up.
-3. The row holds `format` only while one column is off. An older process refuses a group that it does not know, so a rollback then reads each other row. After a rollback, an organization with a column off gets 503 on the form and on each PDF. The repair is to roll forward, or to remove `format` from that row. A rollback of the gateway alone also closes the form in the new web app. No case loses data. Until the repair, a new quote of that organization gets no "valid until" day.
+3. The row holds `format` only while a column is off or the layout is not `standard`. An older process refuses a group that it does not know, so a rollback then reads each other row. After a rollback, an organization with such a row gets 503 on the form and on each PDF. The repair is to roll forward, or to remove `format` from that row. A rollback of the gateway alone also closes the form in the new web app. No case loses data. Until the repair, a new quote of that organization gets no "valid until" day.
 4. A save with no `format` group is 422, so an old tab never turns a column back on.
 5. Limit: a second download of an old quote has the columns of today. Its lines and sums do not change. The quote on the deal screen shows each column.
 
 **Fences of OI-6b-1:** `test_org_document_details.py`, `test_crm_quote_document.py`, `test_crm_quote_pdf_r8.py`, `documentDetails.test.ts` and `companyDetailsTab.live.test.tsx`.
 
+**OI-6b-2, as built.** The field `format.layout` holds one of three names. The card "Look of a quote" has one pick for it, above the switches of the columns.
+
+| Layout | Text | Room between the parts, about | Logo, at most | For |
+|---|---|---|---|---|
+| `standard` | 8.5 points | As before | 200 x 52 points | Each quote, until an admin picks another one |
+| `compact` | 7.5 points | 40% | 150 x 36 points | A long quote. A quote of 100 lines takes three pages and not four |
+| `spacious` | 9.5 points | 180% | 260 x 84 points | A short quote that a customer reads on paper |
+
+1. Each layout prints the same words in the same order. One renderer draws all three, and `QUOTE_LOOKS` of `pdf_render.py` holds the sizes. The standard page is the page of before, to the point.
+2. A layout changes sizes only. The DRAFT mark, the head of the table and the page number are on each page in each layout.
+3. With wide numbers, the table takes a smaller text. The smallest one is the same in each layout, so no layout refuses a quote that Standard prints. Limit: a quote of almost 300 pages can pass the page limit in Spacious.
+4. An unknown layout is 422 at the form, and the renderer refuses it too.
+5. The row holds `layout` only when it is not `standard`. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `layout` is 422.
+6. Limit: a second download of an old quote has the layout of today. Its lines, sums and number do not change.
+7. A title of the terms or of the bank stays on the page of its text (task 7537). A text of more than half a page still breaks.
+
+**Default that the owner can change.** The names and the sizes of the three layouts. The owner sees captures of all three before the flip.
+
+**Fences of OI-6b-2:** the same files as OI-6b-1.
+
+**OI-6b-3, as built.** The group `numbers` holds `prefix` and `start`, both text. The card "Number of a quote" has a field for each.
+1. All quotes of one deal share one number, and each has its version: "KM-0142, version 2". The number has four digits or more.
+2. The number comes at the first download, in a short transaction before the page is laid out. So a failed page and a second try use one number. A refused download takes none. A number with no page can stay as a gap.
+3. `crm_quote_numbers` has one row for each numbered deal, and the highest `seq` is the counter. ⚠️ No code deletes a row. So a start over, a deal that goes for good and a lower first number never give a number again. Only the purge of the organization removes them.
+4. The row holds the number with the prefix of its day. A new prefix changes no old quote.
+5. A prefix has at most 10 letters, digits, "-" and "/", and it never ends with a digit. Else "A1" with "0002" reads as "A" with "10002".
+6. The page prints the number in its facts and in the head of each later page. The file name, the deal screen, the chat list and `quotes.csv` show it too. In the file name, a "/" is a "-".
+7. Takers of one organization wait in turn for one lock. That lock is on no quote, so a save never waits for it and `updated_at` stays.
+8. The stored row holds `numbers` only when it is not the usual one. A rollback has the effect and the repair of OI-6b-1, point 3. A save with no `numbers` is 422.
+9. Limit: a first number that is too high cannot go back after a download used it.
+10. The number never breaks over two lines, because a cut number reads as another one. A wide number gets more room.
+
+**Defaults that the owner can change.** One number for each deal. No prefix, start at 1, four digits, and no new start in April.
+
+**Fences of OI-6b-3:** `test_crm_quote_numbers_r8.py` (R8), `test_org_document_details.py`, `test_crm_quote_document.py`, `recordQuotes.live.test.tsx` and `companyDetailsTab.live.test.tsx`.
+
 **OI-6b-4, as built.** The group `tax` holds `mode` (`none` or `gst`) and `seller_gstin`. The card "Tax" has a switch, and then the pick of the GSTIN that sells.
 1. With GST on, the GSTIN that sells must be the one of the company or of one premises, and that place must have an address. Else the save is 422 at that field. So nobody removes the premises that sells by mistake. A stored row that breaks this rule gives no PDF (503), and the form still opens.
 2. The page prints the address and the GSTIN that sell. Two places of one state share a GSTIN. Then the first place with an address prints: the company, or the premises in the order of the form. The form names that place. The state of a premises prints too.
-3. The page prints the place of supply (IGST Act, section 10(1)). Goods that go to the buyer are supplied at the delivery state. Goods that go to another person for the buyer are supplied at the invoice state, and two different GSTINs show two persons. With one address, it is the state of that address. In each other case the page prints no line: no state, or two names with no two GSTINs in two states, or two states with a GSTIN on the delivery address only. An accountant can check this rule.
-4. No tax sum and no product rate is on the page. The tax line still says "Tax as applicable".
+3. The page prints the place of supply (IGST Act, section 10(1)). Goods that go to the buyer are supplied at the delivery state. Goods that go to another person for the buyer are supplied at the invoice state, and two different GSTINs show two persons. For goods with an invoice address alone, it is the state of that address. In each other case the page prints no line. `quote_tax.place_of_supply` holds the rule since 10g-6b, and `crm_complete.md` §16, "The tax rule", lists those cases. An accountant can check this rule.
+4. This slice puts no tax sum on the page. 10g-6d of `crm_complete.md` §16 puts it there.
 5. With GST off, the page is as before, and the store keeps no seller. Limit: a second download of an old quote has the seller of today. So 10g-6 keeps the state of the seller, the place of supply and the rates on the quote. It never keeps the GSTIN of the seller.
 6. The row holds `tax` only while GST is on. A rollback has the effect and the repair of OI-6b-1, point 3.
 
