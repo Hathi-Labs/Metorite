@@ -251,8 +251,8 @@ export default function TriggerPanel({
                     Send the time in{" "}
                     <code className="bg-secondary px-1 rounded">X-CC-Timestamp</code>{" "}
                     (seconds since 1970), and sign{" "}
-                    <code className="bg-secondary px-1 rounded">time.body</code>. Each
-                    request then works once. A signature of the body alone can be sent again.
+                    <code className="bg-secondary px-1 rounded">{"<time>.<body>"}</code>.
+                    Each request then works once, for 5 minutes. A signature of the body alone can be sent again.
                   </p>
                   <label className="flex items-center gap-1.5 text-[11px] text-foreground">
                     <Checkbox

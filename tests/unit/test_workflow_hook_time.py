@@ -110,6 +110,15 @@ def test_a_captured_request_does_not_pass_in_the_older_format(door, digits: str)
     assert len(door.runs) == 1
 
 
+@pytest.mark.parametrize("sent", ["1700000000000", "000{}"])
+def test_a_wrong_time_does_not_pass_in_the_older_format(door, sent: str) -> None:
+    """Milliseconds, and a number that is too long. Mutation: the check knows 10 digits only."""
+    sent = sent.format(int(time.time()))
+    door.send(401, sent=sent)
+    door.send(401, body=f"{sent}.".encode() + BODY)
+    assert door.runs == []
+
+
 @pytest.mark.parametrize("body", [b"1. first line", b"1700000000", b"12.5", b"2027-01-02.csv"])
 def test_a_body_that_only_looks_like_a_number_still_starts(door, body: bytes) -> None:
     """Mutation: the check refuses each body that starts with a digit."""

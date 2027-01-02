@@ -54,9 +54,10 @@ _RATE: dict[str, deque[float]] = {}
 #: The Redis namespace of the signatures that the hook of a workflow used.
 _HOOK_USED = "workflow-webhook"
 
-#: ``<time>.`` at the start of a body, for each time from the year 2001 on. Zeros
-#: may stand before the time, because the format with a time allows them.
-_TIMED_BODY = re.compile(rb"0{0,2}[1-9][0-9]{9}\.")
+#: ``<time>.`` at the start of a body, for each time from the year 2001 on. A longer
+#: number counts too: a sender may sign milliseconds by mistake, and that request
+#: must not pass in the older format.
+_TIMED_BODY = re.compile(rb"[0-9]{10,}\.")
 
 #: The longest delivery key that the door accepts. A longer key answers 400,
 #: because a cut key could make two deliveries equal.
