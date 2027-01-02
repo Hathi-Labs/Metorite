@@ -1892,7 +1892,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             />
           ) : view.tab === "products" && productsRow ? (
             // CRX 10f-1 (task 6199): its own loads and writes, through `lib/prices.ts`.
-            <ProductsScreen />
+            <ProductsScreen gst={quotesFlag} />
           ) : view.tab === "sales-map" && salesMapRead.on ? (
             // MAP-10 (task 7112): the same read and the same drawing as the Company map.
             <SalesStretch view={view.stretch ?? STRETCH_START} onView={(stretch) => replaceView(viewHref({ ...view, stretch }))} />

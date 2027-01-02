@@ -346,8 +346,12 @@ path: the read-only pass, the card, and a refusal.
   the session (`_maf_mcp._stop_open_calls`). The other tools of the same step go
   on. A call of `kind=api` has no session,
   so a Stop of a streamed chat does not cancel it directly. When nothing else
-  cancels it, it ends by itself and logs its true outcome. Fences:
-  `tests/unit/test_mcp_call_log.py` and `tests/unit/test_maf_mcp_confirm.py`.
+  cancels it, it ends by itself and logs its true outcome.
+  When the run closes its tools, a call that still waits for the first connect of
+  a local connector logs `stopped` too (task 7539). So does a later call of a
+  server. Neither is sent. The call that waited for the connect does not count as
+  a chat call. Fences: `tests/unit/test_mcp_call_log.py`,
+  `tests/unit/test_maf_mcp_confirm.py` and `tests/unit/test_mcp_link_lazy.py`.
 - **The failure** (task 6024). A `kind=api` call that gave no data adds
   `failure`, a kind of `acb_common.outside_failures`, and `status`, a number.
   Such a call never logs `ok` (`api_connections.md` §2.4a).

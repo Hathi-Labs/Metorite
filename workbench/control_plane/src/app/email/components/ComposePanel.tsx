@@ -24,11 +24,14 @@ import { createSignatureTurns, getSignatureForms, kindFrom, NO_FORMS, openingBod
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import { RecipientInput } from "./RecipientInput";
 import { ComposerQuote, AiButton } from "./ComposerAI";
+import { DraftFilesNote } from "./DraftFilesNote";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   draftToUpdate, holdPick, pickProblem, recordSave, saveFailureText, sendFailureText, sendsFilesDirect,
   draftToSend, NOTHING_SENT, sameFrom, type SendPress,
-  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
+  DRAFT_HOLDS_REMOVED_FILE, filesAfterFailure, filesForSave, filesSaved, filesTried, recordOf, withUnsure, type DraftFiles,
+  continuesDraft, draftHoldsFile, type StoredFiles,
+  DRAFT_MAY_HOLD_FILES, SEND_STOPPED_UNSEEN, draftToReplace, replaceNeedsWord, takeStale,
   supersededDraft,
   type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
@@ -79,6 +82,9 @@ interface ComposePanelProps {
    *  it, and makes no second draft (EM-G3c-2 review round 2). The pop-out
    *  opens the composer at once, before the drain (EM-G3c-3 item 6). */
   handOver?: Promise<DraftHandOver>;
+  /** What the page knows of the files of that draft (task 7413). It comes at
+   *  once, so the line shows before the hand-over settles. */
+  storedFiles?: StoredFiles;
   /** The quoted trailing chain — shown collapsed below the box, reattached on
    *  send, and kept OUT of the editable body so AI/edits never touch it. */
   quote?: string;
@@ -110,6 +116,7 @@ export function ComposePanel({
   unsavedEdit,
   aiFilled,
   handOver,
+  storedFiles,
   quote,
   replyToMessageId,
   messageId,
@@ -153,10 +160,10 @@ export function ComposePanel({
     liveFromRef.current = fromId;
   }, [fromId]);
   /** Delete each draft of an old mailbox. Call it only once the new mailbox
-   *  holds the message, or the member could lose it. The list empties in
-   *  place, so a save that holds the same list cannot delete a draft twice. */
-  const dropDrafts = (list: string[]) => {
-    for (const id of list.splice(0)) void deleteEmail(id);
+   *  holds the message, or the member could lose it. A continued draft stays
+   *  until the mail went out (`takeStale`, task 7413). */
+  const dropDrafts = (list: string[], sent = false) => {
+    for (const id of takeStale(list, sent)) void deleteEmail(id);
   };
   const dropStaleDrafts = () => dropDrafts(staleDraftsRef.current);
   // For each recipient, the mailbox that wrote to them last.
@@ -192,6 +199,10 @@ export function ComposePanel({
   const draftHasFileRef = useRef(false);
   // The files that a save before a send put on a draft (task 4965).
   const draftFilesRef = useRef<DraftFiles | null>(null);
+  // The draft that a pop-out handed over, and `hasAttachments` before the
+  // first save of files by this composer, for `DraftFilesNote` (task 7413).
+  const [continued, setContinued] = useState<StoredFiles | null>(null);
+  const [hadFile, setHadFile] = useState<boolean | null>(null);
   // The bytes of the picks that are being read (EM-G3c-3 item 5).
   const readingRef = useRef(0);
   // Uploaded files (base64) + picked AI artifacts (resolved server-side).
@@ -247,19 +258,28 @@ export function ComposePanel({
     void signature.open(accountId, openedKind, from, Boolean(keptBody));
     draftIdRef.current = null;
     draftHasFileRef.current = false;
+    setContinued(storedFiles ?? null);
+    setHadFile(null);
     // A pop-out opens the composer at once, and it hands over the draft of
     // the inline reply when the drain of the reply settles (EM-G3c-3 item 6).
     // The hand-over goes at the head of the chain, so each save, send and
     // discard waits for it, and then updates that draft.
+    const openedStale: string[] = [];
     if (handOver) {
       // The chain applies the hand-over in its order, so each save before it
       // settled first, and no older save writes over the record of this one.
-      autosave.after(handOver, ({ draftId, draftHasFile }) => {
+      autosave.after(handOver, ({ draftId, draftHasFile, files, left }) => {
+        // The Send stops once for each continued draft that the reply left. The
+        // list is the one of this open, because a Send that runs keeps it.
+        openedStale.push(...(left ?? []));
         if (!draftId) return;
         // It counts as the last save of the session that opened, so a save
         // or a discard after that session ended finds it too (EM-G3c-2
         // review round 2). It comes before the guard on purpose.
         lastSaveRef.current = recordSave(lastSaveRef.current, { session: opened, from, id: draftId });
+        // The record of the reply comes along (task 7413). A Send that runs
+        // reads it too, so it also comes before the guard.
+        if (files) draftFilesRef.current = { ...files, session: opened };
         // A compose that opened since then keeps its own draft.
         if (sessionRef.current !== opened) return;
         if (liveFromRef.current !== from) {
@@ -274,7 +294,7 @@ export function ComposePanel({
         setComposeDraftId(draftId);
       });
     }
-    staleDraftsRef.current = [];
+    staleDraftsRef.current = openedStale;
     // A pop-out keeps the From that the inline reply chose (EM-T8c review).
     setFromPick(defaultFromId && defaultFromId !== accountId
       ? { base: accountId, id: defaultFromId } : null);
@@ -442,6 +462,7 @@ export function ComposePanel({
         // A provider draft cannot move between mailboxes: the new mailbox
         // saved its own, so the drafts of the old one go (§11.6 case 7).
         dropStaleDrafts();
+        setContinued((row) => (row?.id !== saved.id ? null : saved.hasAttachments ? { ...row, hasAttachments: true } : row));
         setDraftStatus("saved");
       } catch (err) {
         // The next edit tries again (EM-G3c-2 item 13).
@@ -520,6 +541,7 @@ export function ComposePanel({
     }
     // The next save makes a new draft in the new mailbox, with no file.
     draftHasFileRef.current = false;
+    setContinued(null);
     dirty.current = true;
     setFromPick({ base: accountId, id: next });
   };
@@ -559,13 +581,24 @@ export function ComposePanel({
       setSendError(`Reconnect ${fromAccount ? mailboxLabel(fromAccount) : "this mailbox"} to send from it.`);
       return;
     }
-    setSending(true);
-    setSendError(null);
+    const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
+    // The stop before a replace comes at the press, before each wait, so the
+    // member is still here to read it (task 7413).
+    const pressedAt = Date.now();
     const session = sessionRef.current;
     const stale = staleDraftsRef.current;
     const press: SendPress = {
       session, from: fromId, draftId: draftIdRef.current, stale, picked: liveFromRef.current,
     };
+    const leaving = direct ? null : draftToReplace(
+      draftFilesRef.current, fromId, { id: press.draftId, session }, attachments, artifacts);
+    clearSendFailure();
+    if (replaceNeedsWord([leaving, ...stale], { at: pressedAt, shown: true })) {
+      setSendError(DRAFT_MAY_HOLD_FILES);
+      return;
+    }
+    setSending(true);
+    setSendError(null);
     const isLive = () => sessionRef.current === session;
     const onScreen = () => isLive() && shownRef.current;
     const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
@@ -593,7 +626,6 @@ export function ComposePanel({
         kind: namedKind,
       }).catch(() => {});
     };
-    clearSendFailure();
     pressRef.current = press;
     changedRef.current = false;
     holdDrafts(press, [draftId, ...stale]);
@@ -604,7 +636,6 @@ export function ComposePanel({
     // Task 4965: an IMAP draft holds no file, so a mail with files goes out
     // with `sendWithFiles`, which waits for the server. It saves no draft of
     // its own, so the pending save runs first.
-    const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
     try {
       if (direct) await settleSaves(autosave);
       stored = direct;
@@ -635,15 +666,32 @@ export function ComposePanel({
       // closes the window, so it is for the window of this send only.
       // Task 4965: each file goes on the draft once. A draft that holds a
       // removed file gives way to a new draft, and it goes after the send.
+      // The record of an earlier composer joins this one (task 7413).
+      draftFilesRef.current = withUnsure(
+        draftFilesRef.current, fromId, { id: draftId, session });
       const { freshAtt, freshArt, removed } = filesForSave(
         draftFilesRef.current, { id: draftId, session }, attachments, artifacts);
       if (!direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      const replaced = !direct && removed === "replace" ? draftId : null;
+      // The wait can have changed the drafts, and the member can have left.
+      const shown = onScreen();
+      if (replaceNeedsWord([replaced, ...stale], { at: pressedAt, shown })) {
+        const words = shown ? DRAFT_MAY_HOLD_FILES : SEND_STOPPED_UNSEEN;
+        keepText();
+        if (isLive()) {
+          setSendError(words);
+          setSending(false);
+        }
+        showSendFailure(words, shown);
+        return;
+      }
       if (!direct && removed === "replace" && draftId) {
         stale.push(draftId);
         draftId = null;
         if (isLive()) {
           draftIdRef.current = null;
           draftHasFileRef.current = false;
+          setContinued(null);
         }
       }
       if (direct) {
@@ -671,6 +719,15 @@ export function ComposePanel({
         // A window that the member opened during the send stays open.
         if (isLive()) onClose();
       } else if (draftId || hasAttachments || stale.length > 0 || !isLive()) {
+        // The flag and the line are of the window of now.
+        const holdsFile = draftHoldsFile(draftId, isLive() && draftHasFileRef.current, continued);
+        if (isLive() && hasAttachments) setHadFile((was) => was ?? holdsFile);
+        // The record comes before the save (task 7413).
+        const before = draftFilesRef.current;
+        const tried = filesTried(
+          before, { id: draftId, session }, attachments, artifacts,
+          holdsFile, fromId, continuesDraft(draftId, continued));
+        draftFilesRef.current = tried;
         const saved = await saveDraft({
           accountId: fromId,
           draftId: draftId ?? undefined,
@@ -683,12 +740,16 @@ export function ComposePanel({
           kind: namedKind,
           attachments: freshAtt.length ? freshAtt : undefined,
           artifacts: freshArt.length ? freshArt : undefined,
+        }).catch((err: unknown) => {
+          draftFilesRef.current = filesAfterFailure(
+            draftFilesRef.current, tried, before, fromAccount?.provider, err, fromId);
+          throw err;
         });
-        stored = true;
-        holdDrafts(press, [saved.id, ...stale]);
         draftFilesRef.current = filesSaved(
           draftFilesRef.current, { id: saved.id, session }, attachments, artifacts,
-          draftHasFileRef.current);
+          holdsFile, fromId);
+        stored = true;
+        holdDrafts(press, [saved.id, ...stale]);
         // When the send fails, the next Send and the next autosave update this
         // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
         if (sessionRef.current === session && !sameFrom(press)) {
@@ -702,7 +763,7 @@ export function ComposePanel({
         if (saved.id === draftIdRef.current) draftHasFileRef.current = saved.hasAttachments;
         await sendDraft(fromId, saved.id);
         if (stale.includes(saved.id)) stale.splice(stale.indexOf(saved.id), 1);
-        dropDrafts(stale);
+        dropDrafts(stale, true);
         if (isLive()) onClose();
       } else {
         await onSend({
@@ -725,6 +786,8 @@ export function ComposePanel({
       keepText();
       showSendFailure(sendFailureText(err), onScreen());
       if (isLive()) {
+        // No file of this composer is on the draft, so the line follows the row.
+        if (!recordOf(draftFilesRef.current, { id: draftIdRef.current, session: sessionRef.current })) setHadFile(null);
         setSendError(sendFailureText(err));
         setSending(false);
       }
@@ -895,6 +958,10 @@ export function ComposePanel({
           />
         )}
 
+        <DraftFilesNote
+          draft={continued} provider={fromAccount?.provider} hadFile={hadFile}
+          attachments={attachments} artifacts={artifacts} className="shrink-0 px-4 pb-2"
+        />
         {!sending && <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />}
         {/* Footer. The line wraps inside its own width (M11). When the row has no
             room, the buttons take a second line, so Send stays on a phone screen. */}

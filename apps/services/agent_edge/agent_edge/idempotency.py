@@ -7,6 +7,8 @@ required) and, since MCP-G1, ``create_project`` (the key is optional).
 FORGE-W6: ``attach_task_file`` only peeks at its slot when it gives out a
 link. The upload door claims the slot when the file comes, because a link
 lives longer than a ``pending`` slot.
+STU-CAP-2: ``studio_push`` with ``zip`` does the same, and the door of the zip
+claims the slot (``studio_app_upload``).
 
 **What it does.** The same key from the same connection, sent to the same
 tool, gives the first result and makes one row. The edge keeps one slot for

@@ -52,7 +52,14 @@ from gateway.routes.projects.core import (
     load_row,
     task_visibility_clause,
 )
-from gateway.routes.projects.due_day import day_start, local_date, noon_of
+from gateway.routes.projects.due_day import (
+    LAST_INSTANT,
+    day_of,
+    day_start,
+    inside,
+    local_date,
+    noon_of,
+)
 from gateway.routes.projects.filters import (
     AGENT_RUN_STATE_SQL,
     CLOSED_CATEGORIES,
@@ -383,33 +390,12 @@ SELECT DISTINCT ON (root) root,
 )
 
 
-#: The dates that the state reads. ``due_at`` can hold any instant of the years
-#: 1 to 9999, and a zone or a next day then leaves the calendar of Python, a
-#: 500 for each reader. An instant outside these two counts as the nearer one.
-#: The years are not the 1900 to 2999 of the plan door, because the line must
-#: say the true day of an old row. The driver gives ``-infinity`` and
-#: ``infinity`` as the first and the last instant of Python, with no zone.
-FIRST_INSTANT = datetime(2, 1, 1, 12, tzinfo=UTC)
-LAST_INSTANT = datetime(9998, 12, 31, 12, tzinfo=UTC)
-
-
-def _inside(at: datetime) -> datetime:
-    """*at*, or the nearer of the two instants above."""
-    known = at if at.tzinfo else at.replace(tzinfo=UTC)
-    return min(max(known, FIRST_INSTANT), LAST_INSTANT)
-
-
-def _day_of(zone: Any, at: datetime) -> date:
-    """The day of *at* in *zone*, inside the two instants above."""
-    return local_date(zone, _inside(at))
-
-
 def _day_after(zone: Any, at: datetime | None) -> datetime | None:
     """The instant when the day after *at* starts in *zone*. ``None`` for no
     date, and for the last instant, because no work comes after it."""
-    if at is None or _inside(at) == LAST_INSTANT:
+    if at is None or inside(at) == LAST_INSTANT:
         return None
-    return day_start(zone, noon_of(_day_of(zone, at) + timedelta(days=1), zone))
+    return day_start(zone, noon_of(day_of(zone, at) + timedelta(days=1), zone))
 
 
 def _today(zone: Any) -> date:
@@ -449,7 +435,7 @@ def _state_of(milestone: Any, checks_open: int, tasks: Any) -> dict[str, Any] | 
         return _state("met")
     if milestone.due_at is None:
         return None
-    due = _day_of(milestone.timezone, milestone.due_at)
+    due = day_of(milestone.timezone, milestone.due_at)
     if due < _today(milestone.timezone):
         verb = "is" if still == 1 else "are"
         return _state("late", f"The date was {_said(due)}, and"
@@ -459,7 +445,7 @@ def _state_of(milestone: Any, checks_open: int, tasks: Any) -> dict[str, Any] | 
     if tasks.title is None:
         return _state("at_risk", HIDDEN_AFTER_LINE)
     more = f" {after - 1} more like it." if after > 1 else ""
-    named = _said(_day_of(milestone.timezone, tasks.due_at))
+    named = _said(day_of(milestone.timezone, tasks.due_at))
     return _state("at_risk", f"{tasks.title} is due on {named},"
                   f" after the milestone date.{more}")
 

@@ -195,6 +195,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # CRX 10g-4 (task 7297): the quotes of a deal.
     "crm_deal_quotes": ("does the Acme deal have a quote?",),
     "crm_make_quote": ("make a quote for 3 printers for the Acme deal",),
+    "crm_set_product_tax": ("set the GST rate of PRN-1 to 18%", "the HSN code of the printer is 8485"),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --

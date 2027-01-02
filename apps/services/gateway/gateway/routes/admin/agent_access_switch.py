@@ -82,7 +82,9 @@ _OWN_ROW_SQL = (
 )
 
 #: The PUT sets every spelling of the member's row, so a stale value under
-#: another spelling never outvotes the member's new choice.
+#: another spelling never outvotes the member's new choice. ``shell/prefs.py``
+#: ``_LOCK_SPELLINGS_SQL`` locks the rows in ONE order first, as each other write of
+#: more than one spelling does (task 7541).
 _SET_ALL_SQL = (
     "UPDATE user_settings SET agent_delete_enabled = :on, updated_at = now() "
     "WHERE organization_id = {org} AND lower(user_id) = lower(:uid)"
@@ -158,13 +160,15 @@ async def put_agent_access(
     if getattr(user, "agent", None) is not None:
         raise HTTPException(status_code=403, detail=AGENT_REFUSED)
     uid = _member(user)
+    from gateway.routes.shell.prefs import _LOCK_SPELLINGS_SQL
     from gateway.routes.tasks.settings import _seed_from_work_schedule, upsert_settings_sql
     from sqlalchemy import text
 
     try:
         async with _tenant_session() as db:
-            # Every spelling first, in one statement. Two PUTs of two
-            # spellings then wait on each other, and they cannot deadlock.
+            # Every spelling first. The ordered lock makes two writes of two
+            # spellings wait on each other, so they cannot deadlock.
+            await db.execute(_sql(_LOCK_SPELLINGS_SQL), {"uid": uid})
             await db.execute(_sql(_SET_ALL_SQL), {"uid": uid, "on": body.delete_enabled})
             # The calendar seed, for a member with no settings row yet, as
             # `assistant_profile._upsert` does. An existing row changes the

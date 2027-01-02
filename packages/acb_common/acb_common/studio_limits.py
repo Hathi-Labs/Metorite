@@ -152,7 +152,8 @@ def source_limit_text(part: str, size: int, max_bytes: int, files: int, max_file
         text = (f"The manifest holds {size:,} bytes as JSON text, and the limit is"
                 f" {max_bytes:,} bytes. {MANIFEST_FILES_COUNT}")
     else:
-        text = (f"The app holds {files:,} code files with {size:,} bytes as JSON text. The limit"
+        text = (f"The app holds {files:,} code file{'' if files == 1 else 's'} with {size:,}"
+                f" bytes as JSON text. The limit"
                 f" is {max_files:,} files and {max_bytes:,} bytes. {CODE_FILES_COUNT}")
     if largest:
         named = ", ".join(f"{path} ({count:,})" for path, count in largest)

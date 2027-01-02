@@ -55,6 +55,9 @@ HSN_SAC_RE = re.compile(r"[0-9]{4}(?:[0-9]{2}){0,2}", re.ASCII)
 GST_RATES: tuple[str, ...] = (
     "0", "0.1", "0.25", "1.5", "3", "5", "12", "18", "28", "40",
 )
+#: The words of a refused rate and code. The routes and the chat tool say the same ones.
+GST_RATE_TEXT = "A GST rate is one of " + ", ".join(GST_RATES) + "."
+HSN_SAC_TEXT = "An HSN or SAC code is 4, 6 or 8 digits."
 
 #: The unit quantity codes (UQC) of GST, as the options of a select field.
 #: Verify on gst.gov.in. The list is the UQC table of the GST returns.

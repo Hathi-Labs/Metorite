@@ -1841,13 +1841,26 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_quote_tax_orgs` (CRX rung 10g-6c, task 7509, 2027-01-01) lists the
+    # organization ids whose quotes keep the state that sells and the place of supply
+    # (`crm_complete.md` 10g), in the grammar of `crm_orgs`. An org needs a place on
+    # `crm_quotes_orgs` too, and a tax sum also needs `org_document_details_orgs` with
+    # GST on. Default empty means NO organization (fail closed): the columns stay NULL,
+    # and no answer holds `tax`. A write and a first download read it. The one reader is
+    # `gateway.routes.crm.flags.quote_tax_allowed`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). A wrong tax costs a customer money, so an
+    # accountant checks the rule before the flip, and a flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_quote_tax_r8.py.
+    crm_quote_tax_orgs: str = ""
+
     # `crm_quotes_orgs` (CRX rung 10g-1, task 7089, 2026-12-30) lists the
     # organization ids whose members make a quote on a deal (`crm_complete.md`
     # 10g), in the grammar of `crm_orgs`. An org needs a place on
     # `crm_prices_orgs` and `crm_products_orgs` too. Default empty means NO
     # organization (fail closed): each quote path answers 404, and
     # `GET /crm/mode` leaves out `quotes`. CRX 10g-4 (task 7297): the chat pack
-    # `crm-quotes` needs it too. The one reader is
+    # `crm-quotes` needs it too. CRX 10f-3 (task 7511): it also opens the GST rate and
+    # the HSN code of a product to each CRM member. The one reader is
     # `gateway.routes.crm.flags.quotes_allowed`. A `*_ORGS` key, so a SIGHUP
     # reload applies it (`docs/flag_reload.md`). A name in the list spends
     # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
@@ -3934,6 +3947,18 @@ class FlagRegistry(BaseSettings):
     # 14 J6.
     studio_install_words_orgs: str = ""
 
+    # STU-CAP-2 slice B1 (task 7360): STUDIO_LARGE_PUSH_ORGS lists the org ids
+    # where an outside agent may check and push a whole Studio app as one zip,
+    # through a one-time upload link of the MCP edge. Slice B2: `studio_pull`
+    # gives the app as one zip there too. `*` opens every org. Empty opens none:
+    # the three tools take no zip, and `POST` and `GET /files/studio-app` answer
+    # 404. Reader: `acb_auth.agent_oauth.studio_large_push_allowed`, which also
+    # needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a change to the
+    # gateway, and the edge takes a restart (`scripts/flag_flip.py`). A flip in
+    # production is the gate `enforcement-flip` and OWNER-ONLY. Spec:
+    # ai_studio.md section 6.9.
+    studio_large_push_orgs: str = ""
+
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
     # calls the MCP server of the org once, through the pinned client, and
@@ -4775,6 +4800,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs
+    studio_large_push_orgs
     studio_data_handover_orgs
     studio_data_migrate_orgs
     studio_residency_orgs
