@@ -344,12 +344,55 @@ async def test_a_customer_query_with_a_quote_reaches_bc_quoted_and_encoded(fake)
         await _call(_server(fake.url), "bc_customers", {"company": TRADING, "query": "O'Brien & Co"})
     )
     assert [r["number"] for r in body["rows"]] == ["C00010"]
-    seen = fake.seen[-1]
-    assert "O%27%27Brien%20%26%20Co" in seen.raw_query
-    assert seen.query["$filter"] == (
-        "(contains(displayName,'O''Brien & Co')) or (startswith(number,'O''Brien & Co'))"
-    )
-    assert set(seen.query) == {"$filter", "$select", "$top"}  # a list tool has no cursor
+    by_number, by_name = fake.seen[-2:]
+    assert "O%27%27Brien%20%26%20Co" in by_name.raw_query
+    assert by_number.query["$filter"] == "startswith(number,'O''Brien & Co')"
+    assert by_name.query["$filter"] == "contains(displayName,'O''Brien & Co')"
+    assert set(by_name.query) == {"$filter", "$select", "$top"}  # a list tool has no cursor
+
+
+def _three(fake, entity: str) -> None:
+    """Rows where "AX10" is in a number, in a name, and in both."""
+    held = fake._customers if entity == "customers" else fake.api_rows[entity]
+    held["value"] = [
+        {**held["value"][0], "number": n, "displayName": d}
+        for n, d in [("B1", "SYNTHETIC axle AX10"), ("AX10", "SYNTHETIC AX10"), ("AX101", "SYNTHETIC Rim"),
+                     ("C1", "SYNTHETIC Hub")]
+    ]
+
+
+@pytest.mark.parametrize("tool,entity", [
+    ("bc_customers", "customers"), ("bc_vendors", "vendors"), ("bc_items", "items")])
+async def test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields(fake, tool, entity):
+    """Task 7240. BC refuses an ``or`` over two fields, and the fake does too. So a query
+    is two reads. A row that both find comes one time, and the limit holds for the sum."""
+    assert fake.strict_or
+    _three(fake, entity)
+
+    async def ask(**more) -> dict:
+        return _ok(await _call(_server(fake.url), tool, {"company": TRADING, "query": "AX10", **more}))
+
+    body = await ask()
+    assert [r["number"] for r in body["rows"]] == ["AX10", "AX101", "B1"]
+    assert body["count"] == 3 and body["more"] is False
+    assert [r["number"] for r in (await ask(limit=3))["rows"]] == ["AX10", "AX101", "B1"]
+    for limit in (1, 2):  # with 2, no single read is cut, and the sum is
+        cut = await ask(limit=limit)
+        assert [r["number"] for r in cut["rows"]] == ["AX10", "AX101"][:limit]
+        assert cut["more"] is True and cut["cut_by"] == "limit" and cut["kept"] == limit
+    # No number starts with this word, so only the read of the names is cut.
+    cut = await ask(query="SYNTHETIC", limit=2)
+    assert cut["count"] == 2 and cut["more"] is True and cut["cut_by"] == "limit"
+
+    async def reads(**args) -> list:
+        before = len(fake.seen)
+        _ok(await _call(_server(fake.url), tool, {"company": TRADING, **args}))
+        return [s.query.get("$filter") for s in fake.seen[before:] if s.path.endswith(f"/{entity}")]
+
+    assert await reads() == [None]
+    assert len(await reads(query="A" * 20)) == 2
+    # A number has 20 characters at most, and BC can refuse a longer text there.
+    assert await reads(query="A" * 21) == [f"contains(displayName,'{'A' * 21}')"]
 
 
 async def test_a_list_tool_says_more_past_its_limit(fake):

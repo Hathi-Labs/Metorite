@@ -84,9 +84,9 @@ def day_of(tz_name: Any, at: datetime) -> date:
 
 
 def is_overdue(due: datetime, tz_name: Any, today: date) -> bool:
-    """True when the local date of *due* is before *today*, the member's own
-    date in the same zone. The one rule of this module."""
-    return local_date(tz_name, due) < today
+    """True when the local date of *due*, a stored instant, is before *today*,
+    the member's own date in the same zone. The one rule of this module."""
+    return day_of(tz_name, due) < today
 
 
 def day_start(tz_name: Any, at: datetime) -> datetime:

@@ -274,6 +274,18 @@ async def test_a_server_with_no_api_records_its_status_and_replays(tmp_path, kno
     assert codes["bc_customer_ledger"] == "ok" and codes["bc_customers"] == "refused"
 
 
+async def test_a_recording_keeps_both_reads_of_a_query(fake, tmp_path):
+    """Task 7240: the scrub gives the two filters of a query one form. The recording must
+    keep both answers, so a row that only its name finds is in the replay too."""
+    first, second = fake._customers["value"][:2]
+    first["number"], second["displayName"] = "C00010", "SYNTHETIC Shop C00010"
+    assert _run_sync(fake, tmp_path) == 0
+    results = await assert_each_tool_answers_its_shape(tmp_path, "basic")
+    asked = {c["tool"]: a["count"] for c, _, a in results if "query" in c["args"]}
+    assert set(asked) == {"bc_customers", "bc_vendors", "bc_items"}
+    assert asked["bc_customers"] == 2
+
+
 async def test_a_replay_refuses_a_link_to_another_host(fake, tmp_path, monkeypatch):
     """``PublicODataBaseUrl``: the recorded link stays foreign, so the replay
     shows the same refusal that the customer would see."""
