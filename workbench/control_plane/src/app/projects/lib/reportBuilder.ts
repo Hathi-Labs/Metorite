@@ -1346,3 +1346,55 @@ export function classicPartsLine(
 export function linkPending(params: URLSearchParams): boolean {
   return REPORT_LINK_KEYS.some((k) => params.has(k));
 }
+
+// ── WS-39 EM-13c: a new report starts from a question ──────────────────────
+
+/** What the preview says before the member chose a question or a part. */
+export const QUESTION_PROMPT = "Choose a question to see the report.";
+
+/** The templates that a member can start from, in the order of the server. */
+export function reportQuestions(
+  templates: readonly ReportTemplate[] | null | undefined
+): ReportTemplate[] {
+  return (templates ?? []).filter((t) => t.available && Boolean(t.sections?.length));
+}
+
+/**
+ * True for the state of the button "New report", with no choice in it. A state
+ * from a link, from a template or from Overview holds a choice, so the builder
+ * shows its report at once.
+ */
+export function startsBlank(state: BuilderState): boolean {
+  const blank = newBuilderState();
+  return (
+    state.template === null &&
+    state.subject === null &&
+    state.projectId === null &&
+    !state.nameTouched &&
+    state.weeks === blank.weeks &&
+    state.skipCurrentWeek === blank.skipCurrentWeek &&
+    state.sections.join() === blank.sections.join()
+  );
+}
+
+/**
+ * Answer "What do you want to know?" with *template*. The parts, the period and
+ * the name of the template come in. What the member chose before stays when the
+ * question can use it: a typed name, a project, and a person or a team.
+ */
+export function withQuestion(state: BuilderState, template: ReportTemplate): BuilderState {
+  const next = builderStateFromTemplate(template, state.subjectTouched ? state.subject : null);
+  if (next === null) return state;
+  const keepsProject = template.scope_kinds.includes("project");
+  // A question about one person takes no team.
+  const wrongKind = template.requires_subject === "person" && next.subject?.kind !== "person";
+  const whole = wrongKind ? withSubject(next, null) : next;
+  return {
+    ...whole,
+    name: state.nameTouched ? state.name : whole.name,
+    nameTouched: state.nameTouched,
+    subjectTouched: whole.subject !== null,
+    projectId: keepsProject ? state.projectId : null,
+    includeSubtree: keepsProject ? state.includeSubtree : true,
+  };
+}
