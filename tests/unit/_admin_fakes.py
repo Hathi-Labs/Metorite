@@ -1042,6 +1042,10 @@ class _FakeDB:
         # fake records the statement and the address. What it does to real
         # rows is proven on a real Postgres in
         # `test_assistant_profile_offboarding_r8.py` (R8).
+        # Its ordered row lock (task 7541). The order is proven on a real Postgres in
+        # `test_agent_delete_default_r8.py` (R8).
+        if s.startswith("SELECT user_id FROM user_settings") and s.endswith("FOR UPDATE"):
+            return _Rows([], rowcount=0)
         if s.startswith("UPDATE user_settings SET assistant_profile = NULL"):
             self.profile_clears.append((s, str(p.get("email") or "")))
             return _Rows([], rowcount=0)
