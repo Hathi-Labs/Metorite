@@ -1016,7 +1016,10 @@ go, because they belong to the last question. A second click on the same questio
 changes nothing.
 
 A person or a team can turn a chosen part off (§5). With the fold closed, the
-line that says so stands under the fold.
+line that names the part stands under the fold.
+
+**The keyboard.** The list has one tab stop. The arrow keys move only the focus,
+and Space or Enter chooses. So a row on the way never drops the project.
 
 **A report that comes with a choice** shows its preview at once: one from the
 gallery, from a link, or from "Save as report" in Overview. The last one has no

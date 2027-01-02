@@ -148,6 +148,7 @@ import {
   SUBJECTS_FAILED,
   WHOLE_ORGANIZATION,
   asOfDay,
+  blockedPartsNote,
   builderName,
   builderStateFrom,
   builderStateFromLink,
@@ -2114,8 +2115,8 @@ export function ReportBuilder({
           </div>
         </CollapsibleSection>
         {/* A chosen part never goes off without a word, also in a closed fold. */}
-        {!partsOpen && state.sections.some((key) => sectionBlockedBySubject(state, key)) && (
-          <p className="mt-1 text-xs text-muted-foreground">{sectionNote}</p>
+        {!partsOpen && blockedPartsNote(state) && (
+          <p className="mt-1 text-xs text-muted-foreground">{blockedPartsNote(state)}</p>
         )}
         </>
       ) : (

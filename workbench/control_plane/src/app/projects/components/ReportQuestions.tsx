@@ -23,13 +23,13 @@ export function ReportQuestions({
   onChoose: (template: ReportTemplate) => void;
 }) {
   // One tab stop: the checked row, or the first row before a choice. The arrow
-  // keys move the focus and the choice, as in `ModeQuestion`.
+  // keys move ONLY the focus, and Space or Enter chooses. A choice can drop the
+  // project or the person, so a row on the way must not choose.
   const stop = Math.max(0, questions.findIndex((t) => t.key === value));
   const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const to = radioKeyTarget(e.key, index, questions.length);
     if (to === null) return;
     e.preventDefault();
-    onChoose(questions[to]);
     e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="radio"]')[to]?.focus();
   };
   return (

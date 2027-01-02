@@ -544,6 +544,14 @@ export function subjectSectionNote(
   return state.subject ? NO_SUBJECT_NOTE : null;
 }
 
+/** EM-13c. The chosen parts that the subject turns off, by name, or `null`. */
+export function blockedPartsNote(
+  state: Pick<BuilderState, "sections" | "subject">
+): string | null {
+  const off = orderedSections(state.sections).filter((k) => sectionBlockedBySubject(state, k));
+  return off.length ? `Off for a person or team: ${off.map(sectionName).join(", ")}.` : null;
+}
+
 /** The chip value of a subject: `person:<email>`, `team:<slug>`, or "". */
 export function subjectValue(subject: ReportSubject | null): string {
   if (!subject) return EVERYONE;

@@ -7,13 +7,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ReportTemplate } from "../lib/api";
 import {
-  NO_SUBJECT_NOTE,
   QUESTION_PROMPT,
   builderStateFromTemplate,
   configFor,
   newBuilderState,
   reportQuestions,
   saveAsReportState,
+  sectionName,
   withQuestion,
 } from "../lib/reportBuilder";
 const flag = vi.hoisted(() => ({ on: true }));
@@ -65,6 +65,33 @@ describe("the questions", () => {
     expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
     expect(html.indexOf("status?")).toBeLessThan(html.indexOf(">status<"));
     expect(html).not.toContain("later");
+  });
+
+  it("the arrow keys move only the focus, and a second click changes nothing", () => {
+    const onChoose = vi.fn();
+    // No hook in it, so a call gives the rows with their handlers.
+    const group = ReportQuestions({ questions: reportQuestions(LIST), value: "status", onChoose });
+    const rows = group.props.children as React.ReactElement<
+      React.ButtonHTMLAttributes<HTMLButtonElement>
+    >[];
+    expect(rows.map((r) => r.props.tabIndex)).toEqual([-1, 0, -1, -1]);
+    const focus = rows.map(() => vi.fn());
+    const preventDefault = vi.fn();
+    const press = (i: number, key: string) =>
+      rows[i].props.onKeyDown!({
+        key,
+        preventDefault,
+        currentTarget: { parentElement: { querySelectorAll: () => focus.map((f) => ({ focus: f })) } },
+      } as unknown as React.KeyboardEvent<HTMLButtonElement>);
+    press(1, "ArrowDown");
+    press(0, "ArrowUp");
+    press(1, "Enter");
+    expect(focus.map((f) => f.mock.calls.length)).toEqual([0, 0, 1, 1]);
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    rows[1].props.onClick!({} as never);
+    expect(onChoose).not.toHaveBeenCalled();
+    rows[2].props.onClick!({} as never);
+    expect(onChoose).toHaveBeenCalledWith(ONE);
   });
 });
 
@@ -162,9 +189,11 @@ describe("the builder", () => {
   });
 
   it("says that a part went off when the fold is closed", () => {
-    const initial = { ...withQuestion(newBuilderState(), TEAM), sections: ["pulse", "outlook"] };
-    expect(draw(true, { initial })).not.toContain(NO_SUBJECT_NOTE);
-    expect(draw(true, { initial: { ...initial, subject: team } })).toContain(NO_SUBJECT_NOTE);
+    const initial = { ...withQuestion(newBuilderState(), TEAM), sections: ["pulse", "milestones", "outlook"] };
+    expect(draw(true, { initial })).not.toContain("Off for a person or team:");
+    expect(draw(true, { initial: { ...initial, subject: team } })).toContain(
+      `Off for a person or team: ${sectionName("milestones")}, ${sectionName("outlook")}.`,
+    );
   });
 
   it("is the builder of before with the flag off, or with no template", () => {
