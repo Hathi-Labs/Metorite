@@ -104,6 +104,15 @@ answers 404. The route also needs `AGENT_MAP_ORGS`. Its one reader is
 the gateway, and the edge restarts through `scripts/flag_flip.py`
 (`EDGE_FLAGS`). The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_DOOR_LIMIT_ENABLED` turns it on: the request counts of `/mcp` and of the
+pairing poll on the agent edge (EA-7b, `external_agent_access.md` §15). Past a
+limit of one source address, `/mcp` answers 429 with `Retry-After` and the poll
+answers `slow_down`. A request with a live token does not stay in the count. The
+default is off. Its one reader is `acb_auth.agent_oauth.door_limit_enabled`. It
+is not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Set it in the
+env file of the edge, then restart `acb-agent-edge`. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
 with a process spawn whose `env=` is off the allowlist (task 691,
 `box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the

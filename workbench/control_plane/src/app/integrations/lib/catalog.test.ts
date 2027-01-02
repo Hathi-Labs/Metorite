@@ -329,7 +329,7 @@ describe("a server at the address of the customer (task 7128)", () => {
   });
 
   it("refuses an address that is no https host, and says what to type", () => {
-    for (const typed of ["", "  ", "acme", "http://acme.odoo.com", "ftp://acme.odoo.com", "https://a:b@acme.odoo.com", "my odoo.com", "https://", "https://erp.acme.test:8443"]) {
+    for (const typed of ["", "  ", "acme", "http://acme.odoo.com", "ftp://acme.odoo.com", "https://a:b@acme.odoo.com", "my odoo.com", "https://", "https://erp.acme.test:8443", "19.4", "10.0.0.5", "acme.odoo.com."]) {
       expect(ownServerUrl(odoo, typed), typed).toBeNull();
     }
     expect(ownAddressLine(odoo, "")).toContain("/mcp");
