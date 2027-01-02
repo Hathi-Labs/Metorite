@@ -19,8 +19,6 @@ POST /agent/webhook/{source}
 from __future__ import annotations
 
 import functools
-import hashlib
-import hmac
 import json
 import os
 import re
@@ -46,6 +44,7 @@ from acb_common.child_env import child_env
 from fastapi import (APIRouter, BackgroundTasks, Depends, Header,
                      HTTPException, Request, status)
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from gateway import signed_webhook
 from gateway.connections import github as github_connection
 from gateway.db import TenantUnbound, current_tenant
 from gateway.membership import refuse_no_membership
@@ -7583,15 +7582,8 @@ async def _git_push_with_rebase(
     return success, new_sha if success else None
 
 
-_SIGNATURE_HEADER = "X-CC-Signature"
-#: The time of the sender, in whole seconds since 1970. The signature covers it.
-_TIMESTAMP_HEADER = "X-CC-Timestamp"
-#: How far the time of a webhook may be from ours, in seconds.
-_WEBHOOK_WINDOW_S = 300
-#: The Redis namespace of the signatures that a webhook used.
+#: The Redis namespace of the signatures that an agent webhook used.
 _WEBHOOK_USED = "agent-webhook"
-#: How long the claim of a signature may wait for Redis, in seconds.
-_WEBHOOK_CLAIM_S = 3.0
 
 
 def _webhook_secret(source: str) -> str:
@@ -7613,10 +7605,9 @@ def verify_webhook_signature(
 ) -> str:
     """HMAC-SHA256 over ``<time>.<raw body>``, or raise. Gives back the signature.
 
-    The time is in :data:`_TIMESTAMP_HEADER`, and it may be
-    :data:`_WEBHOOK_WINDOW_S` from ours (task 7476). So a request that somebody
-    captured works for some minutes only, and :func:`_claim_webhook` refuses it
-    in those minutes.
+    ``signed_webhook.py`` bounds the time (task 7476). So a request that
+    somebody captured works for some minutes only, and ``signed_webhook.claim``
+    refuses it in those minutes.
 
     Unlike the bridge/bot-token checks elsewhere in the gateway, this one
     **fails closed when unconfigured**. Those endpoints receive data; this one
@@ -7637,60 +7628,12 @@ def verify_webhook_signature(
             detail=(
                 "Agent webhooks are not configured. Set AGENT_WEBHOOK_SECRET "
                 f"(or AGENT_WEBHOOK_SECRET_{source.upper()}). Send the time in "
-                f"{_TIMESTAMP_HEADER}, and the HMAC-SHA256 of '<time>.<body>' "
-                f"in {_SIGNATURE_HEADER}."
+                f"{signed_webhook.TIMESTAMP_HEADER}, and the HMAC-SHA256 of '<time>.<body>' "
+                f"in {signed_webhook.SIGNATURE_HEADER}."
             ),
         )
 
-    supplied = (presented or "").strip()
-    if supplied.startswith("sha256="):
-        supplied = supplied[len("sha256="):]
-    stamp = (sent_at or "").strip()
-    signed = stamp.encode() + b"." + body
-    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected.encode(), supplied.encode()):
-        raise HTTPException(status_code=401, detail="Invalid webhook signature.")
-    if not re.fullmatch(r"[0-9]{1,12}", stamp) or (
-        abs(time.time() - int(stamp)) > _WEBHOOK_WINDOW_S
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail=f"{_TIMESTAMP_HEADER} must be the time now, in seconds since 1970.",
-        )
-    return expected
-
-
-async def _claim_webhook(organization_id: str, signature: str) -> None:
-    """Use *signature* once, or raise: 409 the second time, 503 with no Redis.
-
-    Redis is down, or it does not answer -> no run starts (fail closed), as for
-    the nonce of an agent write. The key lives longer than the window of the
-    time. ⚠️ One signature starts an event at most once, and a fault after the
-    claim uses it up. The sender then signs the event again with a new time, so
-    an event whose answer got lost can start twice."""
-    import asyncio
-
-    from acb_common import tenant_redis
-
-    try:
-        async with asyncio.timeout(_WEBHOOK_CLAIM_S):
-            with tenant_redis.organization_scope(organization_id):
-                fresh = await tenant_redis.get_tenant_redis().set(
-                    tenant_redis.key(_WEBHOOK_USED, signature), "1",
-                    nx=True, ex=2 * _WEBHOOK_WINDOW_S + 60,
-                )
-    except tenant_redis.OUTAGE_ERRORS as exc:
-        _log.warning("webhook.claim_failed", error=type(exc).__name__)
-        raise HTTPException(
-            status_code=503,
-            detail="Webhooks are not available now. Sign the event again later, with a new time.",
-            headers={"Retry-After": "2"},
-        ) from None
-    if not fresh:
-        raise HTTPException(
-            status_code=409,
-            detail="This webhook was used already. Sign each event again with a new time.",
-        )
+    return signed_webhook.timed_signature(secret, body, presented, sent_at)
 
 
 def _webhook_run_payload(
@@ -7718,8 +7661,8 @@ async def receive_webhook(
     event: WebhookEvent,
     background_tasks: BackgroundTasks,
     request: Request,
-    x_cc_signature: str | None = Header(default=None, alias=_SIGNATURE_HEADER),
-    x_cc_timestamp: str | None = Header(default=None, alias=_TIMESTAMP_HEADER),
+    x_cc_signature: str | None = Header(default=None, alias=signed_webhook.SIGNATURE_HEADER),
+    x_cc_timestamp: str | None = Header(default=None, alias=signed_webhook.TIMESTAMP_HEADER),
 ) -> dict[str, Any]:
     """Receive a signed webhook from an external source and route it to an agent.
 
@@ -7732,7 +7675,7 @@ async def receive_webhook(
     secret produced the request, which is the same trust level as the internal
     service token. There is no member to resolve, so no per-agent check
     applies — which is exactly why the signature has to be mandatory. One
-    signature starts the work of one event, once (:func:`_claim_webhook`).
+    signature starts the work of one event, once (``signed_webhook.claim``).
 
     Routing logic:
     1. Look up (source, event_type) in ``_WEBHOOK_ROUTES`` for static MAF agents.
@@ -7753,10 +7696,15 @@ async def receive_webhook(
     if event.source != source:
         raise HTTPException(
             status_code=400, detail="The source of the event is not the source of the address.")
+    try:  # half of a pair of code units is legal JSON, and no answer and no log can hold it
+        event.event_type.encode()
+    except UnicodeEncodeError:
+        raise HTTPException(
+            status_code=422, detail="The event_type holds a character that is not text.") from None
     org = _agents_file_org()
     # With neither of the two, no agent and no workflow can start.
     if claim_org := org or current_tenant():
-        await _claim_webhook(claim_org, signature)
+        await signed_webhook.claim(claim_org, _WEBHOOK_USED, signature)
 
     agent_name: str | None = _WEBHOOK_ROUTES.get((source, event.event_type))
     agent_runtime = "maf"  # default for static routes — MAF executor (WBS 0.7)
