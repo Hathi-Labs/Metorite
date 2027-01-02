@@ -65,7 +65,7 @@ from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendEmailRequest
 
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_saver, put_sender
+from tests.unit._attachment_provider import put_sender, put_session
 
 SIG = "<p>Jane Doe<br>Acme Works</p>"
 SIG_TEXT = "Jane Doe\nAcme Works"
@@ -742,8 +742,7 @@ async def test_a_draft_save_writes_the_text_part_and_one_signature(monkeypatch) 
     monkeypatch.setattr(drafting, "_tenant_session", session)
     monkeypatch.setattr(drafting, "_assert_account_owner", nothing)
     monkeypatch.setattr(drafting, "_account_forms", signature)
-    monkeypatch.setattr(drafting, "provider_session", provider_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, provider_session)
     monkeypatch.setattr(drafting, "_upsert_local_draft", upsert)
     monkeypatch.setattr(drafting, "_fetch_message_dict", fetch)
     monkeypatch.setattr(drafting, "_is_gmail", lambda _p: False)

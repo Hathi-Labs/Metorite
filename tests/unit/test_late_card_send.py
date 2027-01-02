@@ -38,7 +38,7 @@ from typing import Any
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
-from gateway.routes.email.automation import card_sent, drafting, late_card
+from gateway.routes.email.automation import card_sent, draft_claim, drafting, late_card
 from gateway.routes.email.automation import held_card as hc
 from gateway.routes.email.automation import new_mail_card as nm
 from gateway.routes.email.automation import reply_card as rc
@@ -519,7 +519,7 @@ class _LockDb:
         self.calls.append(q)
         if q == drafting.DRAFT_SEND_LOCK_SQL:
             return types.SimpleNamespace(scalar=lambda: not self.held)
-        if "FROM email_messages" in q:
+        if "FROM email_messages" in q or q == draft_claim.CLAIM_READ_SQL:
             return types.SimpleNamespace(fetchone=lambda: None)
         raise AssertionError(f"unexpected SQL: {q[:80]}")
 
@@ -548,7 +548,7 @@ async def test_a_draft_sends_under_one_lock(monkeypatch, held: bool) -> None:
         assert db.calls == [drafting.DRAFT_SEND_LOCK_SQL]
     else:
         assert exc.value.status_code == 404, "the free lock reads the row"
-        assert db.calls[0] == drafting.DRAFT_SEND_LOCK_SQL
+        assert db.calls[:2] == [drafting.DRAFT_SEND_LOCK_SQL, draft_claim.CLAIM_READ_SQL]
 
 
 # ── 8. Review fixes: a held card, an old mark, the sent record ───────────────

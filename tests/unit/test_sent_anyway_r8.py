@@ -39,7 +39,7 @@ from sqlalchemy.exc import PendingRollbackError
 from tests.unit import test_email_forward_r8 as fw
 from tests.unit import test_email_send_files_precondition_r8 as sf
 from tests.unit import test_wa_reauth_r8 as wa
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_sender, put_session
 from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE, app_engine, promoted  # noqa: F401
 
 box, seeded = sf.box, fw.seeded
@@ -198,7 +198,7 @@ async def test_a_draft_that_went_out_says_sent_and_leaves_drafts(box, monkeypatc
         cleaned.append(args)
 
     monkeypatch.setattr(dr, "_cleanup_thread_drafts", _cleanup)
-    monkeypatch.setattr(dr, "provider_session", _session_of(provider))
+    put_session(monkeypatch, _session_of(provider))
     async with sf._Session(box) as s:
         r = await s.client.post(
             "/email/drafts/send", json={"account_id": box.aid, "draft_id": box.draft})

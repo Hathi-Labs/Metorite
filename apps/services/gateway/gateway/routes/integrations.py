@@ -637,6 +637,12 @@ PLATFORM_KEY_REFUSAL = (
 )
 
 
+def _is_platform_key(key: str) -> bool:
+    """Layer B, for one key: no tenant route may write it. The save refuses it,
+    and the discovery never offers it (task 7128)."""
+    return env_guard.is_platform_env(key) or key.strip().upper() in OPERATOR_ONLY_ENV_KEYS
+
+
 def _refuse_unsafe_env_writes(
     pairs: Iterable[tuple[str, str]], *, actor: str | None = None,
 ) -> None:
@@ -669,10 +675,7 @@ def _refuse_unsafe_env_writes(
                 "shell character."
             ),
         )
-    platform = sorted({
-        k.strip().upper() for k, _ in pairs
-        if env_guard.is_platform_env(k) or k.strip().upper() in OPERATOR_ONLY_ENV_KEYS
-    })
+    platform = sorted({k.strip().upper() for k, _ in pairs if _is_platform_key(k)})
     if platform:
         _log.warning(
             "integrations.env_write_refused", layer="B", refused=platform, actor=actor,
@@ -1515,9 +1518,10 @@ Each item in the array must have EXACTLY these fields:
   ]
 }
 
-- env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, GOOGLE_SHEETS_SA_JSON_PATH
+- env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, SLACK_BOT_TOKEN
 - env_vars: use [] for a public API that needs no key
 - sensitive=true for secrets/tokens; sensitive=false for plain URLs/IDs
+- env_vars: list each value that the service needs, also the address of the customer's own server
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
     )
@@ -1560,7 +1564,13 @@ Each item in the array must have EXACTLY these fields:
         # an operator find this line from what the member reads out.
         raise _discover_failed(exc, query, user.email) from exc
 
-    results = _discovered_definitions(content)
+    left_out: list[str] = []
+    results = _discovered_definitions(content, left_out)
+    if not results and left_out:
+        # Each definition asked only for keys that the save refuses. "Try
+        # again" would send the member in a circle (task 7128).
+        _log.info("integrations.discover_none_can_save", query=query, actor=user.email)
+        raise HTTPException(status_code=422, detail=DISCOVER_NONE_CAN_SAVE)
     if not results:
         _log.warning(
             "integrations.discover_unreadable",
@@ -1589,7 +1599,19 @@ Each item in the array must have EXACTLY these fields:
         "results": results,
         "query": query,
         "web_enhanced": bool(web_context),
+        # The services that need only values that the save refuses.
+        "left_out": left_out,
+        # A saved key does not connect the chat, and the window says so.
+        "chat_use": dict(CUSTOM_ROW_CHAT_USE),
     }
+
+
+#: Task 7128: the service needs only values that no member may save here. An
+#: address is one cause, and a key of the platform is another, so it names none.
+DISCOVER_NONE_CAN_SAVE = (
+    "This form cannot save the values that this service needs. "
+    "If the service has an MCP server, add that server in Integrations."
+)
 
 
 #: The app and the feature of the discovery call on the meter (API-8a S4b).
@@ -1646,7 +1668,9 @@ def _discover_failed(exc: Exception, query: str, actor: str | None) -> HTTPExcep
     )
 
 
-def _discovered_definitions(content: str) -> list[dict[str, Any]]:
+def _discovered_definitions(
+    content: str, left_out: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """The model's answer as a list of API definitions. Empty when unreadable.
 
     The model may wrap the JSON in a markdown fence, and it may answer one
@@ -1654,6 +1678,11 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     is dropped, and so is an item with no ``env_vars`` list. An empty list is
     legal: a public API needs no key. An entry with no key name is dropped. An
     item whose entries are all dropped goes too, so it does not read as public.
+
+    🔒 An entry whose key the save refuses is dropped (task 7128), by the one rule
+    of the save: ``env_guard`` and ``_is_platform_key``. Its label goes to
+    ``not_saved`` of the item, so the window can say that it does not ask for
+    it. *left_out* collects the label of each item with no entry left.
     """
     body = "\n".join(
         ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
@@ -1674,10 +1703,23 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
             and isinstance(item.get("env_vars"), list)
         ):
             continue
-        entries = [v for v in item["env_vars"] if _has_key_name(v)]
+        named = [v for v in item["env_vars"] if _has_key_name(v)]
+        entries = [v for v in named if _can_save_key(v["key"])]
+        blocked = [v for v in named if not _can_save_key(v["key"])]
+        if blocked and not entries and left_out is not None:
+            left_out.append(str(item["label"])[:80])
         if entries or not item["env_vars"]:
-            found.append(_without_unsafe_links({**item, "env_vars": entries}))
+            # A `not_saved` of the model never passes.
+            clean = {k: v for k, v in item.items() if k != "not_saved"}
+            if blocked:
+                clean["not_saved"] = [str(v.get("label") or v["key"])[:80] for v in blocked]
+            found.append(_without_unsafe_links({**clean, "env_vars": entries}))
     return found
+
+
+def _can_save_key(key: str) -> bool:
+    """True when ``create_custom_api`` takes *key*: layers A and B."""
+    return env_guard.control_problem(key) is None and not _is_platform_key(key)
 
 
 # ---------------------------------------------------------------------------

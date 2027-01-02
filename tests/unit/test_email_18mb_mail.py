@@ -531,7 +531,7 @@ async def test_a_signed_draft_that_takes_too_long_is_not_sent(
     assert (caught.value.status_code, caught.value.detail) == (
         504, drafting.SIGN_TOO_SLOW_DETAIL)
     assert provider.sent == []
-    assert not any(s.lstrip().upper().startswith("DELETE") for s in db.statements)
+    assert not any(s.lstrip().startswith("DELETE FROM email_messages") for s in db.statements)
 
 
 @pytest.mark.parametrize("signature", ["Asha", ""], ids=["signed", "unsigned"])
@@ -810,4 +810,4 @@ async def test_a_draft_send_that_is_too_large_answers_413_and_keeps_the_draft(
             BackgroundTasks(), user=_ME)
 
     assert (caught.value.status_code, caught.value.detail) == (413, DETAIL)
-    assert not any(s.lstrip().upper().startswith("DELETE") for s in db.statements)
+    assert not any(s.lstrip().startswith("DELETE FROM email_messages") for s in db.statements)

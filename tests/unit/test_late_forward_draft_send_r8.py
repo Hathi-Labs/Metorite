@@ -43,7 +43,11 @@ from sqlalchemy import text  # noqa: E402
 
 # Fixtures, resolved by name. The imports are load-bearing.
 from tests.unit import _held_card_fakes as F  # noqa: E402
-from tests.unit._attachment_provider import put_provider, put_saver, put_sender  # noqa: E402
+from tests.unit._attachment_provider import (  # noqa: E402
+    put_provider,
+    put_sender,
+    put_session,
+)
 from tests.unit.test_chat_deploy_recovery import (  # noqa: E402, F401
     fake_redis,
     liveness,
@@ -166,8 +170,7 @@ def box(as_app, monkeypatch) -> Any:
                               authed=True)
 
     b.sender = Sender()
-    monkeypatch.setattr(dr, "provider_session", provider_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, provider_session)
     put_sender(monkeypatch, fwd, b.sender)
     put_provider(monkeypatch, Files())
     try:
