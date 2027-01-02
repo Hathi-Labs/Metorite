@@ -39,20 +39,20 @@ function here calls Redis or keeps a value.
    for :data:`PLACE_FOR_S` at most. A Foreman acts on two such answers in a row.
    A request on a place gives no new place, so a dead token meets the count again.
 5. **An outage.** :meth:`Entry.failed` gives the hour back and keeps the minute.
-   The machine routes have no hour: each minute has room again (the numbers of
-   ``acb_auth.agent_oauth`` say why).
    A client tries again some seconds after a 503, and an outage must not fill
    the hour of an honest address.
+   The machine routes have no hour: each minute has room again (the numbers of
+   ``acb_auth.agent_oauth`` say why).
 6. **Only a known count goes back.** When the counter did not answer in time, it
    is unknown if the request counts. Then nothing goes back.
 7. **The count of all sources is for the operator.** Past its number, the edge
    logs one line and refuses nothing.
 8. **The answers.** ``mcp.py`` answers 429 with ``Retry-After``, never a 401,
    because a client drops a good token at a 401. A machine route answers 429
-   ``rate_limited`` with ``Retry-After``. It never answers 400, 401, 403, 404 or 503 for a
-   count, because a Foreman reads each of them as another fact. The poll answers 400
-   ``slow_down``, because the program on the customer's machine stops at any
-   status but 200 and 400.
+   ``rate_limited`` with ``Retry-After``. It never answers 400, 401, 403, 404 or
+   503 for a count, because a Foreman reads each of them as another fact. The
+   poll answers 400 ``slow_down``, because the program on the customer's machine
+   stops at any status but 200 and 400.
 9. **A fault of the counter lets the request pass**, in :data:`COUNT_TIMEOUT_S`
    seconds at most.
 10. **No address, token, code or hash goes into a log line.**

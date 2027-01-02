@@ -20,8 +20,8 @@ door read a text.
 
 **The limits (edge rule 8).** The write cap of the connection is the limit of a
 live token, and the sync shares it. The token check also holds the request count
-(EA-7c). Past either one: 429 ``rate_limited`` with ``Retry-After``. A Foreman
-then keeps the batch and sends it again.
+(EA-7c). Past either one: 429 ``rate_limited`` with ``Retry-After``. The
+client must then keep the batch and send it again (SRV-5b).
 
 ⚠️ **The log.** Ids and error classes only. The body is the text of an agent, so
 no line and no answer holds a part of it.
