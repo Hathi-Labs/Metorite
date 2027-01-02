@@ -535,6 +535,7 @@ CRM = App(
         Route("POST", "/crm/quotes/{quote_id}/copy", "", "X", reason=_QUOTE_NEXT),
         # ── quote_templates.py (CRX 10j-4, dark behind CRM_QUOTES_ORGS) ──
         Route("GET", "/crm/quote-templates", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("GET", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
         Route("POST", "/crm/quote-templates", "", "X", reason=_QUOTE_TEMPLATES),
         Route("PATCH", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
         Route("DELETE", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),

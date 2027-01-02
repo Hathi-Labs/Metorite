@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS crm_quote_templates (
     name             TEXT NOT NULL,
     -- `import_plan.fold` of the name: two names that differ by case are one.
     name_fold        TEXT NOT NULL,
-    -- The days that a quote from it stays valid. NULL takes the days of the company.
+    -- The days that a quote from it stays valid. 0 ends it on its own date. NULL takes the days of the company.
     validity_days    INT NULL,
     -- {payment_terms, delivery_terms, warranty}, as `crm_quotes.terms`.
     terms            JSONB NULL,
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS crm_quote_templates (
     CONSTRAINT crm_quote_templates_one_name UNIQUE (organization_id, name_fold),
     CONSTRAINT crm_quote_templates_name CHECK (char_length(name) BETWEEN 1 AND 80),
     CONSTRAINT crm_quote_templates_fold CHECK (char_length(name_fold) BETWEEN 1 AND 400),
-    CONSTRAINT crm_quote_templates_days CHECK (validity_days BETWEEN 1 AND 365),
+    CONSTRAINT crm_quote_templates_days CHECK (validity_days BETWEEN 0 AND 365),
     CONSTRAINT crm_quote_templates_terms CHECK (
         jsonb_typeof(terms) = 'object' AND octet_length(terms::text) <= 16384),
     CONSTRAINT crm_quote_templates_lines CHECK (

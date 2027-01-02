@@ -1543,7 +1543,10 @@ Each slice is dark behind `CRM_QUOTES_ORGS`. None has a new flag or a part for t
 - A company has 50 templates at most. Two names that differ by case or spaces are one name.
 - There is no editor for a template. An admin saves a quote over it.
 - The start over keeps the templates. Each write is a row of the Change history, with no text of a line and with no Undo.
-- A note of a quote can hold the name of a customer. So the screen of 10j-5 asks the admin to read the notes before the save.
+- A template holds 0 to 365 days. A quote with no last day, or with a later one, gives a template with the usual days of the company. The screen of 10j-5 says so.
+- A line with a key that the code does not know is 409 `template_unreadable`. So a later slice ships the reader of a new key one release before its writer.
+- A note, a section and the own words can hold the name of a customer, and a template carries them to each customer. So the screen of 10j-5 shows them to the admin before the save.
+- The erase of a person does not read the templates. After such a request, an admin looks at each template, and deletes or replaces the one with the name. `GET /crm/quote-templates/{id}` gives an admin the lines and the words.
 
 **Fences:** `test_crm_quote_optional_r8.py`, `test_crm_quote_terms_r8.py`, `test_crm_quote_templates_r8.py`, `test_crm_quote_document.py`, `test_crm_quote_tools.py`.
 

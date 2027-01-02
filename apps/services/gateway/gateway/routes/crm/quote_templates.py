@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/crm_complete.md`` §16, "The slices of 10j".
 
     GET    /crm/quote-templates                  the templates of the company
+    GET    /crm/quote-templates/{template_id}    the words and the lines of one (an admin)
     POST   /crm/quote-templates                  save a quote as a template (an admin)
     PATCH  /crm/quote-templates/{template_id}    rename it, or save a quote over it (an admin)
     DELETE /crm/quote-templates/{template_id}    delete it (an admin)
@@ -19,6 +20,10 @@ the days and the own words of a quote. It has no price, tax rate, HSN code, unit
 address. The server reads the lines from the stored quote, so a body with a line is 422. A
 quote from a template goes through ``quotes._fill``, the one path that reads a price, and it
 gets the prices of that day.
+
+**The days.** A template holds 0 to 365 days from the date of the quote to its last day. A quote
+with no last day, or with a later one, gives a template with no days. A quote from that one has the
+usual days of the company. The answer has ``validity_days`` null, so the screen can say it.
 
 **No link.** A quote does not name its template. So a change or a delete of a template changes
 no quote.
@@ -68,7 +73,7 @@ from gateway.routes.crm.core import (
 from gateway.routes.crm.import_plan import fold
 from gateway.routes.crm.own_modules import _clean, _plain
 from gateway.routes.crm.products import _refused
-from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictStr, ValidationError
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.quote_templates")
@@ -76,6 +81,9 @@ _log = get_logger("gateway.crm.quote_templates")
 #: The area of the Change history.
 AREA = "quote_template"
 NAME_MAX = 80
+#: The letters of a SKU and a name that a template keeps. They only name a product that is gone, and
+#: a product can have 2,000. So 100 lines always fit the CHECK of the table.
+LABEL_MAX = 200
 #: The most templates of one company.
 MAX_TEMPLATES = 50
 
@@ -86,6 +94,8 @@ GONE_TEXT = "This template was deleted. Read the list again."
 CHANGED_TEXT = "Somebody changed this template a moment ago. Read the list again."
 NAME_TEXT = (f"A template has a name of 1 to {NAME_MAX} characters, with at least one letter or "
              "digit.")
+UNREAD_TEXT = ("This template cannot be read now. Try again in a moment. If that does not help, an "
+               "admin saves the template again.")
 EMPTY_TEXT = "This quote has no products. Add one and save, then save it as a template."
 DISCOUNT_TEXT = ("A discount above 10% cannot go into a template, because a member could not "
                  "save a quote from it. Lower it in the quote first.")
@@ -178,6 +188,10 @@ async def _free_name(db: Any, name: str, *, but: str | None = None) -> None:
                        f"You have a template called {quoted(name)} already.", "name")
 
 
+def _label(value: str | None) -> str | None:
+    return None if value is None else value[:LABEL_MAX]
+
+
 async def _content(db: Any, said: FromQuote) -> dict[str, Any]:
     """The content of a template from a stored quote: its lines, its days and its own words.
     A downloaded quote and a replaced one work too, because nothing changes the quote."""
@@ -192,12 +206,12 @@ async def _content(db: Any, said: FromQuote) -> dict[str, Any]:
             raise _refused(422, "template_discount", DISCOUNT_TEXT, f"lines.{n}.discount_bp")
     days = None if row.valid_until is None else (row.valid_until - row.quote_date).days
     return {
-        "days": days if days and days <= MAX_VALIDITY_DAYS else None,
+        "days": days if days is not None and days <= MAX_VALIDITY_DAYS else None,
         "terms": quotes._terms_json(quotes._terms_of(row)),
         # ⚠️ Name each key. A price, a rate or a unit never comes in.
         "lines": json.dumps([
-            {"kind": x.kind, "product_id": x.product_id, "sku": x.sku, "name": x.name,
-             "qty": quote_money.qty_text(x.qty or 0), "discount_bp": x.discount_bp,
+            {"kind": x.kind, "product_id": x.product_id, "sku": _label(x.sku),
+             "name": _label(x.name), "qty": quote_money.qty_text(x.qty or 0), "discount_bp": x.discount_bp,
              "optional": x.optional} if x.kind == "item" else {"kind": x.kind, "text": x.text}
             for x in lines], ensure_ascii=False)}
 
@@ -237,6 +251,20 @@ async def list_templates(user: UserContext = Depends(get_current_user)) -> dict[
         rows = (await db.execute(text(_LIST_SQL), {"org": quotes._org()})).fetchall()
     return {"templates": [_out(r) for r in rows],
             "can_edit": bool(user.has_permission(ADMIN_PERMISSION))}
+
+
+@router.get("/quote-templates/{template_id}", dependencies=_ADMIN)
+async def read_template(template_id: str) -> dict[str, Any]:
+    """One template with its lines and its own words, as it is stored. An admin looks for the name
+    of a customer here. A Mirror CRM reads it too."""
+    found = quotes._uuid(template_id)
+    async with _tenant_session() as db:
+        row = None if found is None else (await db.execute(text(
+            f"SELECT {_FIELDS}, t.terms, t.lines FROM crm_quote_templates t WHERE {_ONE}"),
+            {"org": quotes._org(), "id": found})).first()
+    if row is None:
+        raise _gone()
+    return {**_out(row), "terms": quotes._terms_of(row), "lines": from_jsonb(row.lines) or []}
 
 
 @router.post("/quote-templates", status_code=201, dependencies=_ADMIN)
@@ -346,16 +374,22 @@ class Start:
 
 
 async def start(db: Any, template_id: uuid.UUID) -> Start:
-    """The content of a template as the lines of a new quote, with no price."""
+    """The content of a template as the lines of a new quote, with no price. A key of a newer
+    release is 409 ``template_unreadable``: a line that loses a part must never go out."""
     row = (await db.execute(text(
         f"SELECT t.validity_days, t.terms, t.lines FROM crm_quote_templates t WHERE {_ONE}"),
         {"org": quotes._org(), "id": str(template_id)})).first()
     if row is None:
         raise _gone()
     held = from_jsonb(row.lines) or []
+    try:
+        lines = [quotes.LineIn(**{k: v for k, v in x.items() if k not in ("sku", "name")})
+                 for x in held]
+    except ValidationError as exc:
+        _log.warning("crm.quote_templates.unreadable", template_id=str(template_id))
+        raise _refused(409, "template_unreadable", UNREAD_TEXT) from exc
     return Start(
-        lines=[quotes.LineIn(**{k: v for k, v in x.items() if k not in ("sku", "name")})
-               for x in held],
+        lines=lines,
         labels=[{k: x.get(k) for k in ("product_id", "sku", "name")} for x in held],
         validity_days=row.validity_days, terms=quotes._terms_of(row))
 

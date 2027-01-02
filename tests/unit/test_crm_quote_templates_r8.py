@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
@@ -97,7 +97,7 @@ async def test_r8_the_table_runs_again_and_holds_its_shapes(qt, app_engine) -> N
                               capture_output=True, text=True, check=False)
         assert done.returncode == 0, done.stderr
     for name, days, terms, lines in (
-            ("", 1, None, "[]"), ("A" * 81, 1, None, "[]"), ("A", 0, None, "[]"),
+            ("", 1, None, "[]"), ("A" * 81, 1, None, "[]"), ("A", -1, None, "[]"),
             ("A", 366, None, "[]"), ("A", 1, "[]", "[]"), ("A", 1, None, "{}"),
             ("A", 1, None, json.dumps(["A" * 530_000]))):
         with pytest.raises(IntegrityError):
@@ -114,12 +114,15 @@ async def test_r8_a_template_holds_the_lines_and_no_money(qt, app_engine) -> Non
     made = await _keep(qt, o, quote, "  Usual   printer ")
     assert made == {"id": made["id"], "name": "Usual printer", "item_count": 2,
                     "optional_count": 1, "validity_days": 10, "updated_at": made["updated_at"]}
+    full = await _ok(qt, _admin(o), "GET", f"{T}/{made['id']}")
+    assert {k: full[k] for k in made} == made and full["terms"] == TERMS
+    assert (await _call(qt, _member(o), "GET", f"{T}/{made['id']}")).status_code == 403
     for user, edits in ((_member(o), False), (_admin(o), True)):
         assert await _ok(qt, user, "GET", T) == {"templates": [made], "can_edit": edits}
     (held,), = _run(qt, "SELECT to_jsonb(t) FROM crm_quote_templates t "
                         "WHERE organization_id = CAST(:o AS uuid)", o=o)
     skus = [x.get("sku") for x in quote["lines"]]
-    assert held["terms"] == TERMS
+    assert held["terms"] == TERMS and held["lines"] == full["lines"]
     assert held["lines"] == [
         {"kind": "section", "text": "Machines"},
         {"kind": "item", "product_id": one, "sku": skus[1], "name": "3D printer", "qty": "2.5",
@@ -163,6 +166,46 @@ async def test_r8_a_quote_from_a_template_has_the_prices_of_that_day(
     other = await _keep(qt, o, quote)
     assert (await _from(qt, o, other, valid_until=None))["valid_until"] is None
     assert (await _from(qt, o, other, valid_until="2027-04-02"))["valid_until"] == "2027-04-02"
+
+
+@pytest.mark.parametrize(("until", "days", "ends"), [
+    ("2027-03-10", 0, "2027-04-01"), ("2028-03-09", 365, "2028-03-31"),
+    ("2028-03-10", None, "2027-05-01"), (None, None, "2027-05-01")])
+# The usual end of the company is 30 days here.
+async def test_r8_the_days_of_a_template(
+        qt, app_engine, monkeypatch, until, days, ends) -> None:
+    """Mutations: 0 days read as no days; the days of the company win; no limit of 365 days."""
+    from gateway.routes.crm import quotes
+
+    async def usual(_db: Any, day: date) -> date:
+        return day + timedelta(days=30)
+
+    o = qt.org_a
+    quote = await _quote(qt, o, _make(qt, o, "crm_deals"), _item(await _product(qt, o)),
+                         valid_until=until)
+    made = await _keep(qt, o, quote)
+    _today(monkeypatch, date(2027, 4, 1))
+    monkeypatch.setattr(quotes, "_usual_end", usual)
+    got = await _from(qt, o, made)
+    assert (quote["valid_until"], made["validity_days"], got["valid_until"]) == (until, days, ends)
+
+
+async def test_r8_a_long_name_fits_and_a_new_key_stops_the_quote(qt, app_engine) -> None:
+    """Mutations: the whole name goes in; the new key is a 500, or goes with no word."""
+    from gateway.routes.crm import quote_templates
+
+    o = qt.org_a
+    quote, _ = await _full(qt, o)
+    _run(qt, "UPDATE crm_quote_lines SET name = repeat('\u0915', 2000) WHERE quote_id = "
+             "CAST(:q AS uuid) AND kind = 'item'", q=quote["id"])
+    made = await _keep(qt, o, quote)
+    (held,), = _run(qt, "SELECT lines FROM crm_quote_templates WHERE id = CAST(:i AS uuid)",
+                    i=made["id"])
+    assert {len(x["name"]) for x in held if x["kind"] == "item"} == {quote_templates.LABEL_MAX}
+    _run(qt, "UPDATE crm_quote_templates SET lines = jsonb_set(lines, '{1,variant}', '1') "
+             "WHERE id = CAST(:i AS uuid)", i=made["id"])
+    await _no(qt, _member(o), "POST", f"/crm/deals/{quote['deal_id']}/quotes",
+              _new(template_id=made["id"]), 409, "template_unreadable")
 
 
 async def test_r8_a_price_that_is_not_there_is_no_zero(qt, app_engine) -> None:
@@ -299,6 +342,8 @@ async def test_r8_two_organizations_never_meet(qt, app_engine) -> None:
     await _no(qt, theirs, "PATCH", path, {"updated_at": made["updated_at"], "name": "B"}, 404,
               "template_not_found")
     await _no(qt, theirs, "DELETE", path, None, 404, "template_not_found")
+    await _no(qt, theirs, "GET", path, None, 404, "template_not_found")
+    await _no(qt, theirs, "GET", f"{T}/no-id", None, 404, "template_not_found")
     await _no(qt, theirs, "POST", T, {"name": "B", "quote": _of(quote)}, 404, "quote_not_found")
     await _no(qt, theirs, "POST", f"/crm/deals/{_make(qt, b, 'crm_deals')}/quotes",
               _new(template_id=made["id"]), 404, "template_not_found")
@@ -309,6 +354,8 @@ async def test_r8_two_organizations_never_meet(qt, app_engine) -> None:
 
 
 async def test_r8_the_gates_and_a_mirror_org(qt, app_engine, monkeypatch) -> None:
+    from gateway.routes.crm import change_log
+
     o = qt.org_a
     admin = _admin(o)
     quote, _ = await _full(qt, o)
@@ -318,7 +365,8 @@ async def test_r8_the_gates_and_a_mirror_org(qt, app_engine, monkeypatch) -> Non
     acts = (("POST", T, new), ("PATCH", path, rename), ("DELETE", path, None))
     with monkeypatch.context() as off:
         off.setattr(get_settings(), "crm_quotes_orgs", qt.org_b, raising=False)
-        for act, url, body in (*acts, ("GET", T, None), ("POST", T, {"bad": 1})):
+        assert not change_log.area_on("quote_template", o), "the history hides its rows too"
+        for act, url, body in (*acts, ("GET", T, None), ("GET", path, None), ("POST", T, {"bad": 1})):
             assert (await _call(qt, admin, act, url, body)).status_code == 404
         assert (await _call(qt, _member(o), "POST", T, new)).status_code == 404, "404 before 403"
     _run(qt, "UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)", o=o)
