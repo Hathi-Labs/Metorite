@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,7 +32,7 @@ from skill_projects.milestone_report import plan_lines, plan_tables
 from skill_projects.reads import _report_section
 
 TODAY = date(2026, 12, 17)
-START, END = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 21, tzinfo=UTC)
+FIRST, LAST = date(2026, 12, 1), date(2026, 12, 20)
 ORG = str(uuid.uuid4())
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "report_date_moves.json"
 
@@ -44,7 +44,7 @@ def _c(day: str, old: str | None, new: str | None, by: str = "a@x.test", hour: i
 
 
 def _track(*rows: Any, due: str | None = None) -> dm.Track:
-    return dm.track_of(list(rows), date.fromisoformat(due) if due else None, "UTC", START, END)
+    return dm.track_of(list(rows), date.fromisoformat(due) if due else None, "UTC", FIRST, LAST)
 
 
 def _d(text: str) -> date:
@@ -91,6 +91,30 @@ def test_a_first_date_is_no_move_and_a_gap_keeps_the_old_day() -> None:
     assert [(s.held, s.new) for s in gap.moves] == [(_d("2026-12-20"), _d("2026-12-24"))]
     gone = _track(_c("2026-12-05", "2026-12-20", None))
     assert (gone.start, gone.end, gone.moves) == (_d("2026-12-20"), None, [])
+    assert [dm._change(t) for t in (first, gap, gone, _track())] == [
+        "Got its first date", "Moved 4 days later", "The date was removed", "Did not move"]
+
+
+def test_a_date_that_one_day_took_back_was_never_the_plan() -> None:
+    """A typing error that the same day cleared gives no size to the next move."""
+    typed = _track(
+        _c("2026-12-05", "2027-01-01", "2027-03-09", hour=8),
+        _c("2026-12-05", "2027-03-09", None, hour=9),
+        _c("2026-12-08", None, "2027-01-01"), due="2027-01-01")
+    assert [s.new for s in typed.steps] == [None, _d("2027-01-01")]
+    assert (typed.moves, typed.days) == ([], 0)
+    first = _track(
+        _c("2026-12-05", None, "2026-12-20", hour=8), _c("2026-12-05", "2026-12-20", None, hour=9),
+        _c("2026-12-08", None, "2027-01-20"), due="2027-01-20")
+    assert (len(first.steps), first.moves) == (1, [])
+
+
+def test_the_days_are_the_ones_of_the_project() -> None:
+    """20:00 UTC on the last Sunday is Monday in Kolkata, so it is not in the week."""
+    row = _c("2026-12-20", "2026-12-25", "2026-12-28", hour=20)
+    there = dm.track_of([row], _d("2026-12-28"), "Asia/Kolkata", FIRST, LAST)
+    assert (there.steps, there.end) == ([], _d("2026-12-25"))
+    assert [s.on for s in _track(row, due="2026-12-28").moves] == [LAST]
 
 
 def _f(title: str | None, days: int, moved: bool = True) -> dm.Fact:
@@ -118,9 +142,9 @@ def test_an_unread_date_never_reads_as_no_move() -> None:
 
 
 def test_the_line_under_the_answer() -> None:
-    assert dm.summary_of([_f("A", 1)], 0) == "The project has 1 milestone."
+    assert dm.summary_of([_f("A", 1)], 0) == "The report covers 1 milestone."
     assert dm.summary_of([_f("A", 0, False), _f("B", 0, False)], 0) == (
-        "The project has 2 milestones.")
+        "The report covers 2 milestones.")
     assert dm.summary_of([_f("A", 1), _f(None, 0, False)], 1) == (
         "1 of 2 milestones moved in this period."
         " The count includes 1 milestone that you cannot see.")

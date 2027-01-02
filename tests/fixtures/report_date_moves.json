@@ -8,6 +8,7 @@
       "total": 6, "moved": 4, "hidden": 1,
       "answer": "“Opening” moved 31 days later, and 3 more milestones moved.",
       "summary": "4 of 6 milestones moved in this period. The count includes 1 milestone that you cannot see.",
+      "today": "2026-12-17",
       "from_on": "2026-09-28", "to_on": "2026-12-17", "period": "28 Sep to 17 Dec",
       "milestones": [
         {"id": "b0000000-0000-4000-8000-000000000001", "task_number": 14, "title": "Opening", "project_id": "a0000000-0000-4000-8000-000000000001",

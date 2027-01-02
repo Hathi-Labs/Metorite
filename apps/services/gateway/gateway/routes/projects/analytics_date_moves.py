@@ -25,7 +25,7 @@ the look back and the project status report say one thing of one move.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any, NamedTuple
 
 from gateway.routes.projects import rollup
@@ -105,45 +105,58 @@ class Fact(NamedTuple):
 
 
 def track_of(
-    rows: list[Any], today_due: date | None, zone: Any, start: datetime, end: datetime,
+    rows: list[Any], today_due: date | None, zone: Any, first: date, last: date,
 ) -> Track:
-    """The planned date of one milestone in ``[start, end)``. *rows* is each change
-    of the date, in order, and *today_due* is the date that it has now."""
-    first: date | None = today_due
-    any_change = False
-    now: date | None = None
-    held: date | None = None
-    steps: list[Step] = []
-    at_start: date | None = None
+    """The planned date of one milestone from *first* to *last*, in the days of the
+    project. *rows* is each change of the date, in order, and *today_due* is the
+    date that it has now."""
+    begin: date | None = today_due
+    days: list[Step] = []
+    found = False
     for row in rows:
         for change in (from_jsonb(row.meta) or {}).get("changes") or []:
             if not isinstance(change, dict) or change.get("field") != "due_at":
                 continue
             old, new = _day(change.get("old"), zone), _day(change.get("new"), zone)
-            if not any_change:
-                any_change, first, now, held = True, old, old, old
-                at_start = old
-            if row.created_at >= end:
+            if not found:
+                found, begin = True, old
+            on = day_of(zone, row.created_at)
+            if on > last:
                 continue
-            if row.created_at < start:
-                at_start = new
+            who = frozenset({str(row.created_by or "")})
+            if days and days[-1].on == on:
+                days[-1] = days[-1]._replace(
+                    at=row.created_at, by=days[-1].by | who, new=new)
             else:
-                on = day_of(zone, row.created_at)
-                who = frozenset({str(row.created_by or "")})
-                if steps and steps[-1].on == on:
-                    last = steps.pop()
-                    steps.append(last._replace(at=row.created_at, by=last.by | who, new=new))
-                elif old != new:
-                    steps.append(Step(row.created_at, on, who, old, new, old or held))
-            now = new
-            held = new or held
-    if not any_change:
-        return Track(first, [], first)
-    return Track(at_start, [s for s in steps if s.old != s.new], now)
+                days.append(Step(row.created_at, on, who, old, new, None))
+    # A date that one day set and took back was never the plan. So ``held`` comes
+    # from the whole days, and not from each change.
+    held, start, end = begin, begin, begin
+    steps: list[Step] = []
+    for step in days:
+        if step.old == step.new:
+            continue
+        held = step.old or held
+        if step.on < first:
+            start = step.new
+        else:
+            steps.append(step._replace(held=held))
+        held = step.new or held
+        end = step.new
+    return Track(start, steps, end)
 
 
 def _way(days: int) -> str:
     return f"{_s(abs(days), 'day')} {'later' if days > 0 else 'earlier'}"
+
+
+def _change(track: Track) -> str:
+    """What the date of one milestone did, in a few words."""
+    if track.moves:
+        return f"Moved {_way(track.days)}" if track.days else "Moved and came back"
+    if track.start and not track.end:
+        return "The date was removed"
+    return "Got its first date" if track.end and not track.start else "Did not move"
 
 
 def answer_of(facts: list[Fact], today: date, *, cut: bool = False) -> str:
@@ -177,9 +190,9 @@ def summary_of(facts: list[Fact], hidden: int) -> str:
     """The line under the answer: how many of the milestones moved."""
     moved = sum(1 for f in facts if f.moved)
     if len(facts) == 1:
-        out = "The project has 1 milestone."
+        out = "The report covers 1 milestone."
     elif not moved:
-        out = f"The project has {len(facts)} milestones."
+        out = f"The report covers {len(facts)} milestones."
     else:
         out = f"{moved} of {len(facts)} milestones moved in this period."
     if hidden:
@@ -223,7 +236,7 @@ SELECT m.n,
 
 def _empty(line: str) -> dict[str, Any]:
     return {"total": 0, "moved": 0, "hidden": 0, "answer": line, "summary": "",
-            "from_on": None, "to_on": None, "period": "", "milestones": [], "lines": [],
+            "today": None, "from_on": None, "to_on": None, "period": "", "milestones": [], "lines": [],
             "moves": {"total": 0, "rows": [], "lines": []}}
 
 
@@ -243,8 +256,7 @@ def _rows(
         points.append({"on": last.isoformat(), "due": track.end})
         was = track.moves[0].held if track.days else None
         when = day_words(track.end, today) if track.end else "No date"
-        change = ("Did not move" if not track.moves else
-                  f"Moved {_way(track.days)}" if track.days else "Moved and came back")
+        change = _change(track)
         out.append({
             "id": i, "task_number": row.task_number, "title": row.title,
             "project_id": str(row.project_id),
@@ -304,9 +316,10 @@ async def date_moves_body(
     plan = {str(r.id): r for r in found}
     zone = found[0].timezone
     today = rollup._today(zone)
-    first, last = period[0], max(period[0], min(period[1], today))
-    start = datetime.combine(period[0], datetime.min.time(), tzinfo=UTC)
-    end = datetime.combine(period[1], datetime.min.time(), tzinfo=UTC) + timedelta(days=1)
+    # The days are the ones of the project. The running week ends today, also when
+    # its Monday has come there and not in UTC.
+    first = period[0]
+    last = max(first, min(period[1], today) if skip_current_week else today)
     low, high = _window(skip_current_week)
     timeline: dict[str, list[Any]] = {}
     for row in (await db.execute(
@@ -323,7 +336,7 @@ async def date_moves_body(
         {"ids": list(plan)},
     )).fetchall()}
     tracks = {i: track_of(timeline.get(i, []), day_of(zone, r.due_at) if r.due_at else None,
-                          zone, start, end) for i, r in plan.items()}
+                          zone, first, last) for i, r in plan.items()}
     # A milestone that was made after the period has no place in it.
     plan = {i: r for i, r in plan.items() if made[i] <= last}
     states = await rollup.milestone_states(db, vis, list(plan))
@@ -340,6 +353,7 @@ async def date_moves_body(
         "hidden": hidden,
         "answer": answer_of(facts, today, cut=bool(cut)),
         "summary": summary_of(facts, hidden) if facts else "",
+        "today": today.isoformat(),
         "from_on": first.isoformat(), "to_on": last.isoformat(),
         "period": span_words(first, last, today),
         "milestones": _rows(plan, tracks, states, made, first, last, today),

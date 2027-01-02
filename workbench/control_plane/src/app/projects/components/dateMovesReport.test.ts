@@ -60,7 +60,12 @@ describe("the picture of the moves", () => {
     const many = Array.from({ length: MAX_LINES + 3 }, (_, i) => ({ ...BACK.milestones[0], id: `m${i}` }));
     const got = trendOf({ ...BACK, milestones: many });
     expect([got.lines.length, got.left]).toEqual([MAX_LINES, 3]);
-    expect(trendOf({ ...BACK, milestones: [BACK.milestones[4]] }).lines).toEqual([]);
+    // The picture of the fixture leaves out the one with no date, and says so.
+    expect(trendOf(BACK).left).toBe(1);
+    expect(words(draw(BACK))).toContain("The table shows 1 more.");
+    const none = { ...BACK, milestones: [BACK.milestones[4]] };
+    expect(trendOf(none).lines).toEqual([]);
+    expect(words(draw(none))).toContain("No milestone has a date in this period. The table shows 1 more.");
   });
 
   it("keeps the names apart, in their order and in the box", () => {
@@ -72,7 +77,13 @@ describe("the picture of the moves", () => {
   it("names the days under it, also for one day", () => {
     expect(trendDays("2026-09-28", "2026-12-17")).toEqual(["2026-09-28", "2026-11-07", "2026-12-17"]);
     expect(trendDays("2026-12-14", "2026-12-14")).toEqual(["2026-12-14"]);
-    expect(trendOf({ ...BACK, to_on: BACK.from_on }).lines[0].path).not.toContain("NaN");
+    const day = BACK.from_on!;
+    const one = { ...BACK.milestones[3], points: [{ on: day, due: "2026-10-20" }, { on: day, due: "2026-10-20" }] };
+    expect(trendOf({ ...BACK, to_on: day, milestones: [one] }).lines[0].path).toMatch(/^M0 [\d.]+H100$/);
+    // Made on the last day: a short line, and not a point that nobody sees.
+    const last = BACK.to_on!;
+    const young = { ...one, points: one.points.map((p) => ({ ...p, on: last })) };
+    expect(trendOf({ ...BACK, milestones: [young] }).lines[0].path).toMatch(/^M97 [\d.]+H100$/);
   });
 });
 
@@ -87,12 +98,30 @@ describe("the panel", () => {
     }
   });
 
-  it("gives a narrow pane one lane for each milestone, and hides the picture from a reader", () => {
+  it("gives a narrow pane one lane for each milestone, with the real today", () => {
     const html = draw(BACK);
     expect(html.match(/data-today/g)).toHaveLength(BACK.milestones.length);
     expect(html.match(/data-first/g)).toHaveLength(2);
     expect(html).toContain('title="Before: 15 Jan 2027"');
-    expect(html).toMatch(/aria-hidden="true" data-trend/);
+    // The period can end before today. "Today" then stays where today is.
+    const at = (data: DateMovesReport) => draw(data).match(/data-today[^>]*style="([^"]*)"|style="([^"]*)"[^>]*data-today/)![0];
+    expect(at({ ...BACK, to_on: "2026-12-06" })).toBe(at(BACK));
+  });
+
+  it("names each milestone of the picture as a link, and hides only the drawing", () => {
+    const wide = draw(BACK).split('class="@lg:hidden"')[0];
+    for (const title of ["Opening", "Design", "Permit", "Lease signed"]) {
+      expect(wide).toMatch(new RegExp(`<a [^>]*title="${title}"`));
+    }
+    expect(wide).toContain("Moved and came back");
+    expect(wide).not.toContain('data-trend="true" aria-hidden');
+  });
+
+  it("never draws a date that moved in gray", () => {
+    for (const state of [null, { code: "no_tasks", word: "No tasks yet" }]) {
+      const html = draw({ ...BACK, milestones: [{ ...BACK.milestones[0], state }] });
+      expect(html).toMatch(/<path[^>]*class="text-foreground"[^>]*data-line/);
+    }
   });
 
   it("says one line for a project with no milestone", () => {

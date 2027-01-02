@@ -25,29 +25,36 @@ import { Lane, Lines, Part, useOpen } from "./MilestoneReportPanel";
 import { MilestoneStateChip } from "./MilestoneState";
 import { PlanAxisHead } from "./PlanAxis";
 
-/** A date that held is quiet. A date that moved has the colour of its state now. */
+const QUIET = "text-muted-foreground";
+
+/** A date that held is gray. A date that moved has the colour of its state now, and
+ *  a state with a gray colour gives the colour of the text. */
 function tone(row: DateMovesReport["milestones"][number]): string {
-  return row.moved ? milestoneStateAccent(row.state?.code).text : "text-muted-foreground/50";
+  if (!row.moved) return `${QUIET}/50`;
+  const { text } = milestoneStateAccent(row.state?.code);
+  return text === QUIET ? "text-foreground" : text;
 }
 
-function Trend({ data }: { data: DateMovesReport }) {
+function Trend({ data, onOpen }: { data: DateMovesReport; onOpen: (id: string) => void }) {
   const trend = trendOf(data);
-  if (trend.lines.length === 0) return null;
+  const more = trend.left > 0 ? ` The table shows ${trend.left} more.` : "";
+  if (trend.lines.length === 0)
+    return <p className="text-sm text-muted-foreground">{`No milestone has a date in this period.${more}`}</p>;
   const words = new Map(
     data.moves.rows.map((m) => [`${m.milestone_id}:${m.on}`, `${m.title} ${m.text}, ${m.span}. ${m.detail}`]),
   );
   return (
-    <div aria-hidden data-trend>
+    <div data-trend>
       <p className="mb-2 text-xs text-muted-foreground">The planned date</p>
       <div className="grid grid-cols-[4.5rem_minmax(0,1fr)_0.75rem_9rem]">
-        <div className="relative h-72 text-xs text-muted-foreground tabular-nums">
+        <div aria-hidden className="relative h-72 text-xs text-muted-foreground tabular-nums">
           {trend.months.map((m) => (
             <span key={m.key} className="absolute left-0 -translate-y-1/2 whitespace-nowrap" style={{ top: `${m.y}%` }}>
               {m.label}
             </span>
           ))}
         </div>
-        <div className="relative h-72 border-b border-border">
+        <div aria-hidden className="relative h-72 border-b border-border">
           {trend.months.map((m) => (
             <span key={m.key} className="absolute inset-x-0 h-px bg-border/60" style={{ top: `${m.y}%` }} />
           ))}
@@ -81,7 +88,7 @@ function Trend({ data }: { data: DateMovesReport }) {
             )),
           )}
         </div>
-        <svg viewBox="0 0 10 100" preserveAspectRatio="none" className="h-72 w-full">
+        <svg aria-hidden viewBox="0 0 10 100" preserveAspectRatio="none" className="h-72 w-full">
           {trend.lines.map((l) => (
             <path
               key={l.id}
@@ -94,20 +101,20 @@ function Trend({ data }: { data: DateMovesReport }) {
             />
           ))}
         </svg>
-        <div className="relative h-72 text-xs">
+        <ul className="relative h-72 text-xs">
           {trend.lines.map((l) => (
-            <span
+            <li
               key={l.id}
               className={`absolute inset-x-0 left-1 flex -translate-y-1/2 items-baseline gap-1.5 ${l.row.moved ? "text-foreground" : "text-muted-foreground"}`}
               style={{ top: `${l.name}%` }}
-              title={`${l.row.title}: ${l.row.due_words}`}
             >
-              <span className="min-w-0 truncate font-medium">{l.row.title}</span>
+              <MilestoneName head={l.row} onOpen={onOpen} className="font-medium" />
               <span className="shrink-0 whitespace-nowrap tabular-nums">{l.row.due_words}</span>
-            </span>
+              <span className="sr-only">{l.row.change}</span>
+            </li>
           ))}
-        </div>
-        <div className="col-start-2 flex justify-between pt-1 text-xs text-muted-foreground tabular-nums">
+        </ul>
+        <div aria-hidden className="col-start-2 flex justify-between pt-1 text-xs text-muted-foreground tabular-nums">
           {trendDays(data.from_on ?? "", data.to_on ?? "").map((day) => (
             <span key={day}>{shortDate(day)}</span>
           ))}
@@ -115,7 +122,7 @@ function Trend({ data }: { data: DateMovesReport }) {
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
         A line that steps up is a date that moved later. A gray line is a date that did not move.
-        {trend.left > 0 ? ` The table shows ${trend.left} more.` : ""}
+        {more}
       </p>
     </div>
   );
@@ -123,7 +130,7 @@ function Trend({ data }: { data: DateMovesReport }) {
 
 /** The same dates for a narrow pane: one lane for each milestone. */
 function Lanes({ data, onOpen }: { data: DateMovesReport; onOpen: (id: string) => void }) {
-  const axis = planAxis(data.milestones, data.to_on ?? "");
+  const axis = planAxis(data.milestones, data.today ?? "");
   const moved = data.milestones.some((m) => m.first_on);
   return (
     <>
@@ -170,7 +177,7 @@ export function DateMovesPanel({ data }: { data: DateMovesReport }) {
         {data.milestones.length > 0 ? (
           <>
             <div className="hidden @lg:block">
-              <Trend data={data} />
+              <Trend data={data} onOpen={onOpen} />
             </div>
             <div className="@lg:hidden">
               <Lanes data={data} onOpen={onOpen} />

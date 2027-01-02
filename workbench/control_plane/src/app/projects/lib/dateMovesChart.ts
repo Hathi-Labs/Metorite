@@ -18,6 +18,8 @@ import { planAxis } from "./milestoneLanes";
 export const MAX_LINES = 8;
 /** The least room between two names at the right, in percent of the height. */
 const NAME_GAP = 8;
+/** The last place where a line or a change can start, in percent of the width. */
+const LAST_START = 97;
 /** The most month lines. The plan axis gives six, and one more at its edge. */
 const MAX_MONTH_LINES = 6;
 
@@ -39,7 +41,7 @@ export interface Trend {
   lines: TrendLine[];
   /** The months up the side, `y` in percent from the top. */
   months: { key: string; label: string; y: number }[];
-  /** How many milestones with a date the picture does not draw. */
+  /** How many milestones the picture does not draw: past the limit, or with no date. */
   left: number;
 }
 
@@ -67,11 +69,14 @@ export function spreadNames(ends: readonly number[], gap = NAME_GAP): number[] {
 export function trendOf(data: Pick<DateMovesReport, "milestones" | "from_on" | "to_on">): Trend {
   const dated = data.milestones.filter((m) => m.points.some((p) => p.due));
   const rows = dated.slice(0, MAX_LINES);
-  if (!data.from_on || !data.to_on || rows.length === 0) return { lines: [], months: [], left: 0 };
+  const left = data.milestones.length - rows.length;
+  if (!data.from_on || !data.to_on || rows.length === 0) return { lines: [], months: [], left };
   const from = data.from_on;
   const days = Math.max(span(from, data.to_on), 1);
-  // One report day alone still draws a line of full width.
-  const across = (day: string) => round(Math.min(Math.max(span(from, day) / days, 0), 1) * 100);
+  // The last point is the end of the period, so each line reaches the right edge.
+  // One that starts on that day still draws a short line.
+  const across = (day: string, last: boolean) =>
+    last ? 100 : round(Math.min(Math.max(span(from, day) / days, 0) * 100, LAST_START));
   const axis = planAxis(
     rows.flatMap((r) => r.points.map((p, i) => ({ id: `${r.id}:${i}`, due_on: p.due, first_on: null }))),
     data.to_on,
@@ -86,14 +91,14 @@ export function trendOf(data: Pick<DateMovesReport, "milestones" | "from_on" | "
     let end = 0;
     const marks: TrendLine["marks"] = [];
     row.points.forEach((p, i) => {
-      const x = across(p.on);
+      const last = i === row.points.length - 1;
+      const x = across(p.on, last);
       const y = up(row, i);
       // The date holds until the day of the change, so the line is a step.
       if (held !== null) path += `H${x}`;
       if (y !== null) {
         path += held === null ? `M${x} ${y}` : y === held ? "" : `V${y}`;
         end = y;
-        const last = i === row.points.length - 1;
         if (i > 0 && !last) marks.push({ on: p.on, x, y });
       }
       held = y;
@@ -108,7 +113,7 @@ export function trendOf(data: Pick<DateMovesReport, "milestones" | "from_on" | "
       label: m.label,
       y: round(100 - m.at),
     })),
-    left: dated.length - rows.length,
+    left,
   };
 }
 

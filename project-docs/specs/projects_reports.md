@@ -1050,21 +1050,25 @@ reads the date changes that `pm_activities` holds already.
 **The order.**
 
 1. **The answer**, and one line under it with the counts.
-2. **Each milestone.** The day of the report goes across, and the planned date goes
-   up. So a line that steps up is a date that moved later. A gray line did
-   not move. The name and the date stand at the end of each line. On a narrow pane, each milestone has one lane with its date, and a dashed mark for
-   the date before it moved.
+2. **Each milestone.** The day of the report goes across, and the planned date
+   goes up. So a line that steps up is a date that moved later. A gray line did
+   not move. The name and the date stand at the end of each line, and the name is
+   a link. On a narrow pane, each milestone has one lane with its date, and a
+   dashed mark for the date before it moved.
 3. **Each move**, the newest first: the milestone, how far, the day, the person
    and the two dates. Under it stands the count of tasks that were added and
-   finished in the 7 days before the move.
+   finished in the 7 days before the move. It counts the lowest tasks that are in
+   the milestone now, by the day that each was made.
 
 **Facts, and no cause.** No word of the section says why a date moved. The counts
 stand beside a move with their own days, and the reader decides.
 
-**What a move is.** A move goes from one day to another day. Two changes on one day
-are one move. A first date is not a move. A date that was taken away and set again
-to another day is one move, from the last day that it had. The size of a milestone
-is its net move: the last date against the date before the first move.
+**What a move is.** A move goes from one day to another day. Two changes on one
+day are one move, and a date that the same day took back was never the plan. A
+first date and a removed date are not moves, and the row of the milestone says
+each. A date that was taken away and set again to another day is one move, from
+the last day that it had. The size of a milestone is its net move: the last date
+against the date before the first move.
 
 **The rules of the answer.** `analytics_date_moves.answer_of` writes it. No model
 writes it.
@@ -1075,29 +1079,31 @@ writes it.
 | 2 | The named one came back | "“Permit” moved and came back to 20 Jan." |
 | 3 | Only hidden ones moved | "A milestone that you cannot see moved." |
 | 4 | None moved | "No milestone date moved in this period." |
-| 5 | None to show, and one has too many changes | "The report cannot show the moves of each milestone date." |
+| 5 | None moved, and one has too many changes | "The report cannot show the moves of each milestone date." |
 
-**The reader decides.** A milestone that the reader cannot see is in the counts. It
-gives no name, no date, no day of a move and no id. A hidden task is in the two
+**The reader decides.** A milestone that the reader cannot see is in the counts.
+It gives no name, no date, no day of a move and no id. A hidden task is in the two
 counts of a move. The names of people come as in §6.9.
 
-**The period** is the one of the report. A move before it or after it does not show.
-A milestone that was made after the period is not in the section. The dates are the
-ones of the last day of the period, and the state is the one of today.
+**The period** is the one of the report, in the days of the project. A move before
+it or after it does not show. A milestone that was made after the period is not in
+the section. The dates are the ones of the last day of the period, and the state
+is the one of today.
 
 **The limits.** The picture draws 8 lines: the ones that moved the most, and then
-the ones that did not move. A line says how many more the table shows. The section
-shows 50 moves, and a line counts the rest. It reads 200 milestones, as §6.9 does.
-A milestone whose date changed more than 100 times is out, and a line says so.
+the ones that did not move. One with no date in the period has no line. A line
+says how many more the table shows. The section shows 20 moves, and a line counts
+the rest. It reads 200 milestones, as §6.9 does. A milestone whose date changed
+more than 100 times is out, and a line says so.
 
 **With the flag off**, the section is an unknown word and T12 is "coming soon". A
 saved report that holds only this section opens with the classic parts.
 
 **Fences.** `test_projects_report_date_moves.py` (each rule, the flag, the chat),
 `test_projects_report_date_moves_r8.py` (two readers, two organizations, the
-period, the flag off, and five mutations), `dateMovesReport.test.ts` (the picture)
-and `reportEmailDateMoves.test.ts` (the email and the download). The last three
-read one fixture, and the R8 file holds its form equal to a real reply.
+period, the flag off, and six mutations), `dateMovesReport.test.ts` (the picture)
+and `reportEmailDateMoves.test.ts` (the email and the download). All but the R8
+file read one fixture, and the R8 file holds its form equal to a real reply.
 
 ## 7. Data and privacy rules
 

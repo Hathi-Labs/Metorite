@@ -21,6 +21,7 @@ Run::
 * M3. ``D._AROUND_SQL``: no lower bound of ``created_at`` -> ``test_the_facts_beside_a_move``.
 * M4. ``D.date_moves_body``: no ``made[i] <= last`` -> ``test_the_period_binds``.
 * M5. ``D._AROUND_SQL``: no ``_HAS_CHILD_SQL`` -> ``test_the_facts_beside_a_move``.
+* M6. ``D._AROUND_SQL``: no lower bound of ``completed_at`` -> the same test.
 """
 
 from __future__ import annotations
@@ -38,8 +39,14 @@ from acb_common import get_settings
 from gateway.routes.projects import analytics_date_moves as dm
 
 from tests.unit import test_h3_rls_promotion_rehearsal as h3
-from tests.unit.test_milestone_state_r8 import _make, world  # noqa: F401
-from tests.unit.test_projects_plan_apply_r8 import _add, _exec, _node, _place, _session
+from tests.unit.test_milestone_state_r8 import _make, _status, world  # noqa: F401
+from tests.unit.test_projects_plan_apply_r8 import (
+    _add,
+    _exec,
+    _node,
+    _place,
+    _session,
+)
 from tests.unit.test_projects_report_milestones_r8 import (  # noqa: F401
     _done,
     _iso,
@@ -133,21 +140,45 @@ class TestTheLookBack:
     async def test_the_facts_beside_a_move(self, w):  # noqa: F811
         async with _session(w) as call:
             at = await _place(call, w)
+            dark = await _node(call, w.alice, "Dark part", at.id)
             fit, ids = await _make(call, w, at, "Fit out", _iso(10), {
-                "Old": None, "New": None, "Whole": None})
+                "Old": None, "Older": None, "Left": None, "New": None, "Whole": None})
             part = await _add(call, w.alice, at.id, "Part", parent_task_id=ids["Whole"])
-            for task, days in ((fit, 60), (ids["Old"], 50), (ids["New"], 8),
-                               (ids["Whole"], 8), (part, 8)):
+            unseen = await _add(call, w.alice, dark, "Unseen", parent_task_id=fit)
+            for task, days in ((fit, 60), (ids["Old"], 50), (ids["Older"], 50), (ids["Left"], 50),
+                               (ids["New"], 8), (ids["Whole"], 8), (part, 8), (unseen, 8)):
                 _born(w, task, days)
-            await _done(call, w, at.space, ids["Old"])
-            _exec(w, "UPDATE pm_tasks SET completed_at = now() - interval '7 days'"
-                     " WHERE id = CAST(:t AS uuid)", t=ids["Old"])
+            await _done(call, w, at.space, ids["Old"], ids["Older"])
+            await _patch(call, w.alice, ids["Left"],
+                         status_id=_status(w, at.space, "cancelled"))
+            for task, days in ((ids["Old"], 7), (ids["Older"], 20), (ids["Left"], 7)):
+                _exec(w, "UPDATE pm_tasks SET completed_at = now() - make_interval(days => :d)"
+                         " WHERE id = CAST(:t AS uuid)", t=task, d=days)
             await _move(call, w, w.alice, fit, _iso(15), 30)
-            await _move(call, w, w.alice, fit, _iso(20), 5)
-            last, first = (await _section(call, w.alice, at.id))["moves"]["rows"]
-            # "Whole" has a subtask, so it is not one more task.
-            assert last["around"] == "In the 7 days before: 2 tasks added, 1 finished."
+            await _move(call, w, w.alice, fit, _iso(18), 5)
+            await _move(call, w, w.bob, fit, _iso(20), 5)
+            _only_alice(w, dark)
+            last, first = (await _section(call, w.bob, at.id))["moves"]["rows"]
+            # "Whole" has a subtask, so it is not one more task. BOB cannot see
+            # "Unseen", and it counts. "Older" was finished before that week, and
+            # "Left" was stopped and not finished.
+            assert last["around"] == "In the 7 days before: 3 tasks added, 1 finished."
             assert first["around"] == ""
+            # Two people moved it on one day, so the row names none of them.
+            assert last["text"] == "moved 5 days later"
+            assert " by " in first["detail"] and " by " not in last["detail"]
+
+    async def test_the_moves_have_a_limit(self, w, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(dm, "MAX_NAMED", 2)
+        async with _session(w) as call:
+            at = await _place(call, w)
+            fit, _ = await _make(call, w, at, "Fit out", _iso(10), {"T": None})
+            _born(w, fit, 60)
+            for n, ago in enumerate((30, 20, 10)):
+                await _move(call, w, w.alice, fit, _iso(15 + n), ago)
+            moves = (await _section(call, w.alice, at.id))["moves"]
+            assert (moves["total"], len(moves["rows"]), len(moves["lines"])) == (3, 2, 1)
+            assert [m["on"] for m in moves["rows"]] == [_iso(-10), _iso(-20)]
 
     async def test_the_period_binds(self, w):  # noqa: F811
         """Last week alone: a move before it and one after it are not there, and a

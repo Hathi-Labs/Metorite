@@ -1754,6 +1754,8 @@ export interface MilestoneReport extends MilestoneReportWords {
 export interface DateMovesReport extends DateMovesWords {
   moved: number;
   hidden: number;
+  /** Today in the zone of the project. The period can end before it. */
+  today: string | null;
   /** The first and the last day of the picture. Null with no milestone. */
   from_on: string | null;
   to_on: string | null;

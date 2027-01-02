@@ -511,11 +511,12 @@ class TestTheReportOfBefore:
             ):
                 assert (got.status_code, got.json()["detail"]) == (422, refused)
             shelf = await call(w.alice, "GET", "/reports/templates")
-            # EM-13b. "All projects" waits for the flag. Each other card is as before.
+            # EM-13b, EM-13d. These two wait for the flag. Each other card is as before.
+            waits = ("portfolio_health", "retrospective")
             cards = {t["key"]: t for t in shelf.json()["templates"]}
             assert list(cards) == list(rep.TEMPLATES)
-            assert cards.pop("portfolio_health")["available"] is False
-            assert cards == {k: v for k, v in rep.TEMPLATES.items() if k != "portfolio_health"}
+            assert [cards.pop(k)["available"] for k in waits] == [False, False]
+            assert cards == {k: v for k, v in rep.TEMPLATES.items() if k not in waits}
             # The report that was saved while the flag was on still opens, and
             # it reads as the status report of before. Its name can change.
             kept = await call(w.alice, "GET", f"/reports/{rid}/render")
