@@ -196,8 +196,14 @@ describe("the builder", () => {
     );
   });
 
-  it("is the builder of before with the flag off, or with no template", () => {
+  it("is the builder of before for an edit, with the flag off, or with no template", () => {
+    const saved = {
+      id: "r1", project_id: null, scope: "portfolio", name: "Mine", schedule: null,
+      config: { weeks: 1, skip_current_week: true, include_subtree: true, sections: ["finished"] },
+      created_by: "a@example.test", created_at: "2026-12-01T00:00:00Z",
+    } as unknown as Props["editing"];
     for (const html of [
+      draw(true, { editing: saved }),
       draw(false, { startBlank: true }),
       draw(true, { startBlank: true, templates: undefined }),
     ]) {
