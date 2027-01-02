@@ -431,9 +431,9 @@ async def drop_deleted(db: Any, channel_id: Any, source: str, key: str) -> int:
 
 async def lock_channel(db: Any, channel_id: str) -> None:
     """Lock the group *channel_id*, when it holds a file. ``wa_link.unlink_group``
-    and a Disconnect call it before they delete a file. An ingest and a removal of
-    the group lock the group before a file or a link, so none of them waits for an
-    unlink that waits for them.
+    calls it before it deletes a file. A Disconnect (:func:`drop_all`) takes no lock
+    of a group. An ingest and a removal of the group lock the group before a file or
+    a link, so none of them waits for an unlink that waits for them.
 
     The unlink of an admin holds the lock already, for each linked group: its route
     takes ``store.lock_channel`` first, because it also ends the settings of Mira's
