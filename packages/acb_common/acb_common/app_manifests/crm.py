@@ -218,6 +218,13 @@ _QUOTE_NEXT = (
     "ends the changes of no version."
 )
 
+#: CRX 10j-4 (task 7564): the quote templates.
+_QUOTE_TEMPLATES = (
+    "CRX 10j-4: an admin saves a quote that is on the screen as a template, and a member picks "
+    "one on the deal, where each line and each price shows (crm_complete.md 10j). The chat makes "
+    "a draft from the products that the member names (crm_make_quote)."
+)
+
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
 _OWN_MODULES = (
@@ -526,6 +533,11 @@ CRM = App(
         Route("POST", "/crm/quotes/{quote_id}/pdf", "", "X", reason=_QUOTE_PDF),
         Route("POST", "/crm/quotes/{quote_id}/next", "", "X", reason=_QUOTE_NEXT),
         Route("POST", "/crm/quotes/{quote_id}/copy", "", "X", reason=_QUOTE_NEXT),
+        # ── quote_templates.py (CRX 10j-4, dark behind CRM_QUOTES_ORGS) ──
+        Route("GET", "/crm/quote-templates", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("POST", "/crm/quote-templates", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("PATCH", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
+        Route("DELETE", "/crm/quote-templates/{template_id}", "", "X", reason=_QUOTE_TEMPLATES),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

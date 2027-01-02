@@ -720,7 +720,9 @@ _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  # CRX 10g-1 (task 7089): a quote and one line of it.
                  "crm_quotes", "crm_quote_lines",
                  # OI-6b-3 (task 7495): the number of a quote.
-                 "crm_quote_numbers")
+                 "crm_quote_numbers",
+                 # CRX 10j-4 (task 7564): a quote template.
+                 "crm_quote_templates")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -767,6 +769,10 @@ def _seed_value_group(conn, org: str) -> None:
     conn.execute(text(
         "INSERT INTO crm_quote_numbers (organization_id, deal_id, seq, number) VALUES "
         "(CAST(:o AS uuid), gen_random_uuid(), 1, '0001')"), {"o": org})
+    conn.execute(text(
+        "INSERT INTO crm_quote_templates (organization_id, name, name_fold, lines, "
+        "created_by, updated_by) VALUES (CAST(:o AS uuid), 'Usual', 'usual', '[]'::jsonb, "
+        "'a@x.test', 'a@x.test')"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -899,7 +905,7 @@ class TestTheExclusionCannotGoStale:
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
             # CRX 10g-1 (task 7089): the quotes of the deals.
-            "crm_quote_lines", "crm_quotes", "crm_quote_numbers",
+            "crm_quote_lines", "crm_quotes", "crm_quote_numbers", "crm_quote_templates",
             # CRX 6e (task 6132): the tags of the records.
             "crm_record_tags", "crm_tags",
             "crm_settings", "crm_source_profiles", "crm_status_changes",

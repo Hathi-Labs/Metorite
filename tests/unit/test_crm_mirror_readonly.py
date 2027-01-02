@@ -196,6 +196,10 @@ _EXEMPT = {
     # (409 `mirror_mode_quote`). `forget` has no guard: it erases the quotes of a
     # deal that goes for good, in each mode. `test_crm_quotes_r8.py` proves both.
     "quotes.py",
+    # CRX 10j-4 (task 7564): the quote templates. They write `crm_quote_templates` and no
+    # record table. Each write route calls the same guard first, and
+    # `test_crm_quote_templates_r8.py` proves it.
+    "quote_templates.py",
 }
 
 
