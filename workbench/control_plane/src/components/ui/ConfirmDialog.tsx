@@ -69,6 +69,8 @@ export interface ConfirmDialogProps {
   children?: React.ReactNode;
   /** A Lucide name for the heading and the confirm button. */
   icon?: string;
+  /** `md` for a question with a list, such as what a permanent delete takes. */
+  size?: ModalProps["size"];
   busy?: boolean;
   /** The dialog still reads a fact that the answer needs. Only the confirm button waits. */
   confirmDisabled?: boolean;
@@ -94,6 +96,7 @@ export default function ConfirmDialog({
   emphasis = "confirm",
   children,
   icon = "Trash2",
+  size = "sm",
   busy = false,
   confirmDisabled = false,
   onConfirm,
@@ -118,7 +121,7 @@ export default function ConfirmDialog({
       onClose={onCancel}
       title={words.title}
       icon={words.icon}
-      size="sm"
+      size={size}
       // A confirmation paints above every overlay, including My Tasks'
       // hand-rolled `z-[80]` focus view it is often raised from (`LAYERS`).
       layer="alert"

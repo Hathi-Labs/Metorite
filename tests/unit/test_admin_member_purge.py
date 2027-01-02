@@ -2375,7 +2375,7 @@ def test_the_typed_confirmation_is_a_rule_and_not_a_paragraph() -> None:
         "the confirm flag is not the rule's answer about THIS member"
     )
     # The button is disabled by it, and the input feeds it.
-    assert "disabled={busy || !confirmed}" in dialog
+    assert "confirmDisabled={!confirmed}" in dialog
     assert "onChange={(e) => setTyped(e.target.value)}" in dialog
     # No second copy of the comparison anywhere on the page.
     assert "member.email.toLowerCase()" not in page, (

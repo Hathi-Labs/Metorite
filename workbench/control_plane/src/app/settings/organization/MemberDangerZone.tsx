@@ -375,9 +375,8 @@ function RemoveDialog({
 }: {
   member: Member;
   onClose: () => void;
-  onConfirm: () => Promise<void>;
+  onConfirm: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
   /**
    * D63's last requirement (H-49 slice 2): **the dialog must state the split
    * in numbers BEFORE the click** — *"14 tasks — 3 handed over, 11 sealed,
@@ -417,64 +416,47 @@ function RemoveDialog({
   const handoverLine = copy.showSeal ? describeHandover(seal ?? null) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Icon name="UserMinus" size={15} className="text-destructive" />
-          {copy.title}
-        </h2>
-        <p className="mt-2 text-xs text-muted-foreground">
-          <span className="font-mono text-foreground">{member.email}</span>{" "}
-          {copy.effect}
-        </p>
-        <p className="mt-2 text-xs text-muted-foreground">
-          <CopyLine parts={copy.after} />
-        </p>
+    <ConfirmDialog
+      open
+      title={copy.title}
+      body={`${member.email} ${copy.effect}`}
+      icon="UserMinus"
+      size="md"
+      confirmLabel={copy.confirm}
+      // Enter twice on the act must not remove.
+      defaultFocus="cancel"
+      onCancel={onClose}
+      onConfirm={onConfirm}
+    >
+      <p className="text-xs text-muted-foreground">
+        <CopyLine parts={copy.after} />
+      </p>
 
-        {/*
-          D63, stated where the decision is taken. `soft`+`text` rather than a
-          destructive tone on purpose: sealing is not damage, it is the
-          workspace closing, and the sentence's own job is to say that nothing
-          is deleted.
-        */}
-        {copy.showSeal && seal === undefined && (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Checking what their personal workspace holds…
+      {/*
+        D63, stated where the decision is taken. `soft`+`text` rather than a
+        destructive tone on purpose: sealing is not damage, it is the
+        workspace closing, and the sentence's own job is to say that nothing
+        is deleted.
+      */}
+      {copy.showSeal && seal === undefined && (
+        <p className="text-xs text-muted-foreground">
+          Checking what their personal workspace holds…
+        </p>
+      )}
+      {sealLine && (
+        <div className="rounded-lg border border-border bg-muted/40 p-3">
+          <p className="flex items-start gap-1.5 text-xs text-foreground">
+            <Icon name="Lock" size={13} className="mt-0.5 shrink-0" />
+            <span>{sealLine}</span>
           </p>
-        )}
-        {sealLine && (
-          <div className="mt-3 rounded-lg border border-border bg-muted/40 p-3">
-            <p className="flex items-start gap-1.5 text-xs text-foreground">
-              <Icon name="Lock" size={13} className="mt-0.5 shrink-0" />
-              <span>{sealLine}</span>
+          {handoverLine && (
+            <p className="mt-1 pl-[18px] text-[11px] text-muted-foreground">
+              {handoverLine}
             </p>
-            {handoverLine && (
-              <p className="mt-1 pl-[18px] text-[11px] text-muted-foreground">
-                {handoverLine}
-              </p>
-            )}
-          </div>
-        )}
-
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            loading={busy}
-            onClick={() => {
-              setBusy(true);
-              void onConfirm();
-            }}
-            disabled={busy}
-          >
-            {copy.confirm}
-          </Button>
+          )}
         </div>
-      </div>
-    </div>
+      )}
+    </ConfirmDialog>
   );
 }
 
@@ -503,9 +485,8 @@ function PurgeDialog({
 }: {
   member: Member;
   onClose: () => void;
-  onConfirm: () => Promise<void>;
+  onConfirm: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState("");
   // The rule lives in `confirmPurge.ts` and is unit-tested there. Inline, it
   // was fenced only by a grep for the surrounding copy, and `= true` passed.
@@ -513,94 +494,76 @@ function PurgeDialog({
   const alternative = purgeAlternative(member);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Icon name="Trash2" size={15} className="text-destructive" />
-          Delete {member.display_name || member.email} permanently?
-        </h2>
-        <p className="mt-2 text-xs text-muted-foreground">
-          This cannot be undone.{" "}
-          <span className="font-mono text-foreground">{member.email}</span> stops
-          existing as a member; there is no row left to re-activate.
-        </p>
+    <ConfirmDialog
+      open
+      title="Delete permanently?"
+      // The name stands whole here. The title of a dialog is one line and is cut.
+      subject={member.display_name || member.email}
+      body={`This cannot be undone. ${member.email} stops existing as a member. No row is left to activate again.`}
+      size="md"
+      confirmLabel="Delete permanently"
+      // Focus on the input scrolls a phone to the end, past "This cannot be undone".
+      defaultFocus="cancel"
+      confirmDisabled={!confirmed}
+      onCancel={onClose}
+      onConfirm={onConfirm}
+    >
+      <p className="mt-3 text-[11px] font-medium text-destructive">Deleted</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+        <li>Their member record, role grants and permission overrides</li>
+        <li>Team and room memberships, and app access grants</li>
+        <li>Access to Knowledge spaces that names them, also as owner or reviewer</li>
+        <li>
+          Connected accounts and their stored credentials — mailbox, WhatsApp
+          number, task workspace. Everything mirrored from them goes with the
+          account: the whole mailbox, the whole WhatsApp history, and every
+          task and project that came from the task workspace.
+        </li>
+        <li>Their private chat sessions, and any sign-in request on record</li>
+        <li>
+          The phone that they linked to WhatsApp, their WhatsApp messages with
+          the assistant, and the alerts that it sent them
+        </li>
+        <li>
+          Their personal settings, their record of module use, and what the
+          assistant remembered about them
+        </li>
+      </ul>
 
-        <p className="mt-3 text-[11px] font-medium text-destructive">Deleted</p>
-        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
-          <li>Their member record, role grants and permission overrides</li>
-          <li>Team and room memberships, and app access grants</li>
-          <li>Access to Knowledge spaces that names them, also as owner or reviewer</li>
-          <li>
-            Connected accounts and their stored credentials — mailbox, WhatsApp
-            number, task workspace. Everything mirrored from them goes with the
-            account: the whole mailbox, the whole WhatsApp history, and every
-            task and project that came from the task workspace.
-          </li>
-          <li>Their private chat sessions, and any sign-in request on record</li>
-          <li>
-            The phone that they linked to WhatsApp, their WhatsApp messages with
-            the assistant, and the alerts that it sent them
-          </li>
-          <li>
-            Their personal settings, their record of module use, and what the
-            assistant remembered about them
-          </li>
-        </ul>
+      <p className="mt-3 text-[11px] font-medium text-success">Kept</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+        <li>
+          The audit trail — every entry naming them stays, deliberately. An
+          audit log that disappears with the person is not an audit log.
+        </li>
+        <li>Apps, workflows and meetings they authored</li>
+        <li>
+          Tasks and projects they created <em>here</em> — the ones synced
+          from a connected task workspace are listed above, because they go
+          with it
+        </li>
+        <li>
+          Shared rooms they started, so other participants keep the transcript
+        </li>
+      </ul>
 
-        <p className="mt-3 text-[11px] font-medium text-success">Kept</p>
-        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
-          <li>
-            The audit trail — every entry naming them stays, deliberately. An
-            audit log that disappears with the person is not an audit log.
-          </li>
-          <li>Apps, workflows and meetings they authored</li>
-          <li>
-            Tasks and projects they created <em>here</em> — the ones synced
-            from a connected task workspace are listed above, because they go
-            with it
-          </li>
-          <li>
-            Shared rooms they started, so other participants keep the transcript
-          </li>
-        </ul>
+      {/* The line names a control the row really has: Remove, Revoke
+          invite, or none for a removed person (`rosterView.purgeAlternative`). */}
+      <p className="mt-3 text-xs text-muted-foreground">
+        <CopyLine parts={alternative} />
+      </p>
 
-        {/* The line names a control the row really has: Remove, Revoke
-            invite, or none for a removed person (`rosterView.purgeAlternative`). */}
-        <p className="mt-3 text-xs text-muted-foreground">
-          <CopyLine parts={alternative} />
-        </p>
-
-        <label className="mt-4 mb-1 block text-[11px] font-medium text-muted-foreground">
-          Type <span className="font-mono text-foreground">{member.email}</span>{" "}
-          to confirm
-        </label>
-        <Input
-          type="text"
-          autoFocus
-          aria-label={`Type ${member.email} to confirm`}
-          value={typed}
-          onChange={(e) => setTyped(e.target.value)}
-          className="w-full"
-        />
-
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            loading={busy}
-            onClick={() => {
-              setBusy(true);
-              void onConfirm();
-            }}
-            disabled={busy || !confirmed}
-          >
-            Delete permanently
-          </Button>
-        </div>
-      </div>
-    </div>
+      <label className="mt-4 mb-1 block text-[11px] font-medium text-muted-foreground">
+        Type <span className="font-mono text-foreground">{member.email}</span>{" "}
+        to confirm
+      </label>
+      <Input
+        type="text"
+        aria-label={`Type ${member.email} to confirm`}
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+        className="w-full"
+      />
+    </ConfirmDialog>
   );
 }
