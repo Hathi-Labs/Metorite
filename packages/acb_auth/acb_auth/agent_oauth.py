@@ -674,13 +674,18 @@ DOOR_LIMIT_SOURCE_PER_MINUTE = 3_000
 DOOR_LIMIT_SOURCE_PER_HOUR = 30_000
 #: The requests of one IPv6 /48, the network of one site, in one minute.
 DOOR_LIMIT_SITE_PER_MINUTE = 4 * DOOR_LIMIT_SOURCE_PER_MINUTE
+#: EA-7c: the three routes of a machine. ⚠️ Only a minute, and no hour: each
+#: minute has room again, because an order to stop must not wait for an hour. A
+#: machine with a live token takes no room, and one source has 600 others.
+DOOR_LIMIT_MACHINE_PER_MINUTE = 600
+DOOR_LIMIT_MACHINE_SITE_PER_MINUTE = 4 * DOOR_LIMIT_MACHINE_PER_MINUTE
 #: The count of all sources is for the operator: past this number in one
 #: minute, the edge logs one line.
 DOOR_ALARM_ALL_PER_MINUTE = 9_000
 
 
 def door_limit_enabled() -> bool:
-    """True when ``agent_door_limit_enabled`` is on (EA-7b, spec §15).
+    """True when ``agent_door_limit_enabled`` is on (EA-7b and EA-7c, spec §15).
 
     The ONE reader of the setting. ``agent_edge.door_count`` calls it, and
     nothing else does.
