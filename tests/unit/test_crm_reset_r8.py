@@ -1130,7 +1130,10 @@ async def test_the_reset_beside_a_clean_up_of_the_bin_never_deadlocks(
     tags and the quote of that deal.
 
     With the bin after the tags in ``RESET_TABLES``, the start over already holds the tags
-    and the quote while it waits on the bin. So each holds what the other wants (40P01)."""
+    and the quote while it waits on the bin. So each holds what the other wants (40P01).
+
+    Task 7554: an erase holds the settings row first, so the start over waits there, before
+    it holds a table. The cleanup holds no settings row, and it proves the table order."""
     from acb_common.db import bind_tenant, release_tenant
     from gateway.routes.crm import recycle, settings
 
@@ -1159,6 +1162,8 @@ async def test_the_reset_beside_a_clean_up_of_the_bin_never_deadlocks(
     monkeypatch.setattr(recycle, "_forget_rest", late)
 
     waited = False
+    waits_on = ("DELETE FROM crm_deleted_records%" if path == "cleanup"
+                else "%FROM crm_settings%FOR UPDATE%")
     async with tenant_engine_scope(_app_dsn(x0)):  # one engine for both
         token = bind_tenant(x0.org_a)
         try:
@@ -1173,14 +1178,14 @@ async def test_the_reset_beside_a_clean_up_of_the_bin_never_deadlocks(
                 await asyncio.sleep(0.05)
                 waited = bool(_q(x0, "SELECT 1 FROM pg_stat_activity WHERE datname = "
                                      "current_database() AND wait_event_type = 'Lock' AND "
-                                     "query LIKE 'DELETE FROM crm_deleted_records%'"))
+                                     f"query LIKE '{waits_on}'"))
                 if waited or reset.done():
                     break
             go_on.set()
             cleaned, removed = await asyncio.gather(cleaning, reset, return_exceptions=True)
         finally:
             release_tenant(token)
-    assert waited, "the start over did not wait on the bin"
+    assert waited, f"the start over did not wait on {waits_on}"
     assert not isinstance(cleaned, BaseException), f"the clean-up deadlocked: {cleaned!r}"
     assert not isinstance(removed, BaseException), f"the start over deadlocked: {removed!r}"
     assert removed["deals"] == DEALS
