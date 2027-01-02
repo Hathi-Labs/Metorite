@@ -4425,10 +4425,16 @@ production is an owner act (work_plan §6).
 
 **Intent:** a member who has an id of another organization gets the same answer as for an id that exists nowhere.
 
-It is in the same test file and the same sweep. The table `IDS` gives each organization a project, a task, an app, a
-run, an agent, a person, a member and a mailbox. It also gives a lead, a contact, a company, a deal, an activity, a
-form and a quote of the CRM. The CRM flags are on in the test, but for the mirror and the cutover. A GET route whose only input is one of these ids gets three requests
-in each direction: the own id, an id of the other organization, and an id that exists nowhere.
+It is in the same test file and the same sweep. The table `IDS` gives each organization these rows:
+
+- a project, a task, an app, a run, an agent, a person, a member and a mailbox,
+- a lead, a contact, a company, a deal, an activity, a form and a quote of the CRM,
+- a package, a data backup and a skill of Studio.
+
+The CRM flags are on in the test, but for the mirror and the cutover. The Studio flags are on too. The sweep calls
+each GET route whose only input is one of these ids. A later parameter of the path, such as a version, takes its
+value from the table `LATER`. In each direction, a route gets three requests: the own id, an id of the other
+organization, and an id that exists nowhere.
 
 **Done when:**
 
@@ -4445,12 +4451,19 @@ in each direction: the own id, an id of the other organization, and an id that e
 6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
 7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route reads LEAK when its read of that table names
    no organization. With RLS on again it reads ISOLATED.
+8. Four Studio routes have two walls: RLS, and the organization in their SQL. With one wall they read ISOLATED, and
+   with none they read LEAK.
 
 **Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
 `scripts/dev_db.sh`. A skip is not a pass.
 
-**What it does not prove:** a route that is behind a flag that is off, a chat session or a thread, a route that
-streams or calls the outside, and a member who is not the owner.
+**What it does not prove:**
+
+- a route behind a flag that is off, a chat session or a thread,
+- a route that streams or calls the outside,
+- the records and the files of a data backup,
+- a request with the id of an own row and a later id of a foreign row,
+- a member who is not the owner.
 
 ### MT-2 … MT-5 — scoped, not yet dispatchable
 
