@@ -493,12 +493,14 @@ def events(monkeypatch) -> list[tuple[str, dict[str, Any]]]:
 
 
 async def _person(world, email: str, method: str, path: str,
-                  body: dict[str, Any] | None = None) -> httpx.Response:
+                  body: dict[str, Any] | None = None,
+                  extra: dict[str, str] | None = None) -> httpx.Response:
     """One request to the gateway app as the person *email*."""
     from gateway.main import app as gateway_app
 
     raw = json.dumps(body).encode() if body is not None else b""
-    headers = {"Authorization": f"Bearer {tw.INTERNAL}", "X-User-Email": email}
+    headers = {"Authorization": f"Bearer {tw.INTERNAL}", "X-User-Email": email,
+               **(extra or {})}
     if body is not None:
         headers["Content-Type"] = "application/json"
 

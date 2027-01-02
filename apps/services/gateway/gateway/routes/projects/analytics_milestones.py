@@ -44,7 +44,7 @@ from gateway.routes.projects.core import (
     task_visibility_clause,
     triage_exclusion_clause,
 )
-from gateway.routes.projects.due_day import date_only
+from gateway.routes.projects.due_day import date_only, day_of
 from gateway.routes.projects.flags import plan_view_allowed
 from gateway.routes.projects.milestone_rows import attach_milestone
 from gateway.routes.projects.plan_apply import _types, report_milestones
@@ -250,7 +250,7 @@ def _day(value: Any, zone: Any) -> date | None:
     if plain is not None or not value:
         return plain
     try:
-        return rollup._day_of(zone, datetime.fromisoformat(str(value)))
+        return day_of(zone, datetime.fromisoformat(str(value)))
     except ValueError:
         return None
 
@@ -276,7 +276,7 @@ def moves_of(rows: list[Any], zone: Any) -> tuple[date | None, list[Move], list[
             held = new or old
             if old is None or new is None or old == new:
                 continue
-            move = Move(rollup._day_of(zone, row.created_at), str(row.created_by or ""), old, new)
+            move = Move(day_of(zone, row.created_at), str(row.created_by or ""), old, new)
             every.append(move)
             if row.in_period:
                 recent.append(move)
@@ -387,14 +387,14 @@ async def _holds_up(db: Any, vis: Any, facts: _Facts) -> dict[str, Any]:
     rows = []
     for r in seen:
         mine = plan[str(r.root)]
-        due = rollup._day_of(zone, r.due_at) if r.due_at else None
+        due = day_of(zone, r.due_at) if r.due_at else None
         if due is None:
             note, tone = "No date", "none"
         elif due < today:
             note, tone = f"{_s((today - due).days, 'day')} late", "late"
         else:
             note, tone = f"Due {day_words(due, today)}, after the milestone", "after"
-            if mine.due_at is None or due <= rollup._day_of(zone, mine.due_at):
+            if mine.due_at is None or due <= day_of(zone, mine.due_at):
                 note, tone = f"Due {day_words(due, today)}", "none"
         rows.append({
             "id": str(r.id), "task_number": r.task_number, "title": r.title,
@@ -571,7 +571,7 @@ async def _changed(
         base = {"milestone_id": i, "title": row.title}
         if closed:
             met.append({**base, "kind": "met", "text": "was met", "span": None,
-                        "detail": _met_words(rollup._day_of(facts.zone, at), facts.days[i],
+                        "detail": _met_words(day_of(facts.zone, at), facts.days[i],
                                              facts.today) if at else ""})
         if facts.net(i):
             words, detail, span = move_words(recent, names, facts.today)
@@ -617,7 +617,7 @@ async def milestones_body(
         del timeline[i]
     facts = _Facts(
         plan=plan, states=states, today=today, zone=zone,
-        days={i: rollup._day_of(zone, r.due_at) if r.due_at else None for i, r in plan.items()},
+        days={i: day_of(zone, r.due_at) if r.due_at else None for i, r in plan.items()},
         moves={i: moves_of(timeline.get(i, []), zone) for i in plan},
         cut=bool(many),
     )

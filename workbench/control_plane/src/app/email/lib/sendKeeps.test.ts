@@ -7,6 +7,9 @@ import { DraftCard } from "../components/ConversationView";
 import { EmailDetail } from "../components/EmailDetail";
 import { mapEmail } from "./api";
 import { mailServer, mount, stubBrowser, type Mounted, type StoredDraft } from "./composerRunner.test.helper";
+import {
+  DRAFT_MAY_HOLD_FILES, filesSaved, noteContinued, SEND_STOPPED_UNSEEN, STOP_READ_MS, type DraftHandOver,
+} from "./draftAutosave";
 import { useEmailStore } from "./emailStore";
 import type { Email, EmailAccount } from "./types";
 
@@ -324,6 +327,12 @@ describe("the inline reply", () => {
     expect(shown(m)).toContain("Nothing was sent.");
     // The reply stays open with its text, so the next press sends it.
     expect(m.one(isText).value).toBe("Words for Anna");
+    // The reply continued a draft, so the next Send stops once (task 7413).
+    press(m.one(isSend));
+    await tick(STOP_READ_MS);
+    expect(went()).toEqual([]);
+    onlyHere(m, DRAFT_MAY_HOLD_FILES);
+    expect(server.deleted).not.toContain("d-anna");
     press(m.one(isSend));
     await tick(1300);
     expect(went()).toEqual([{ ...toAnna(), account: "box-2" }]);
@@ -892,6 +901,47 @@ describe("the full composer", () => {
     expect(went()).toEqual([toAnna(["anna.pdf"])]);
     expect(m.one(isText).value).toBe("Words for Bert");
     expect([...server.drafts.values()].map((d) => [d.id, d.files])).toEqual([["d-bert", ["bert.pdf"]]]);
+  });
+
+  /** Send a pop-out before its hand-over comes, and open another mail. */
+  const sendBeforeHandOver = async (handOver: DraftHandOver) => {
+    let give: (value: DraftHandOver) => void = () => {};
+    const coming = new Promise<DraftHandOver>((done) => { give = done; });
+    const m = show(Page, {});
+    useEmailStore.getState().openCompose({
+      to: "anna@example.test", subject: "New", replyToBody: "Words for Anna", unsavedEdit: true, handOver: coming,
+    });
+    await tick();
+    pick(m, "anna.pdf");
+    await tick();
+    press(m.one(isNewSend));
+    await tick();
+    close(m);
+    await tick();
+    await compose("bert", "Words for Bert");
+    give(handOver);
+    await tick(20_000);
+    expect(m.one(isText).value).toBe("Words for Bert");
+  };
+
+  it("uses the record of its hand-over, also after another mail opens (task 7413)", async () => {
+    server.drafts.set("d-pop", stored("d-pop", "t-1", "anna", "Kept words", ["anna.pdf"]));
+    const ref = { path: "anna.pdf", name: "anna.pdf" };
+    await sendBeforeHandOver({
+      draftId: "d-pop", draftHasFile: true,
+      files: filesSaved(null, { id: "d-pop", session: 7 }, [], [ref], false, "box-1")!,
+    });
+    expect(went()).toEqual([toAnna(["anna.pdf"])]);
+  });
+
+  it("stops once for a continued draft of the reply, also after another mail opens (task 7413)", async () => {
+    server.drafts.set("d-left", stored("d-left", "t-1", "anna", "Kept words", ["old.pdf"]));
+    noteContinued("d-left");
+    await sendBeforeHandOver({ left: ["d-left"] });
+    expect(went()).toEqual([]);
+    expect(useEmailStore.getState().error).toBe(SEND_STOPPED_UNSEEN);
+    expect(server.deleted).not.toContain("d-left");
+    expect(texts()).toContain("Words for Anna");
   });
 
   it("keeps the draft of the open mail, on an IMAP send with files", async () => {
