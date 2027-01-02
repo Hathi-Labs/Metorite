@@ -4431,7 +4431,7 @@ It is in the same test file and the same sweep. The table `IDS` gives each organ
 - a lead, a contact, a company, a deal, an activity, a form and a quote of the CRM,
 - a package, a data backup and a skill of Studio.
 
-The CRM flags are on in the test, but for the mirror and the cutover. The Studio flags are on too. The sweep calls
+The CRM flags are on in the test, but for the mirror and the cutover. Each `STUDIO_*_ORGS` flag is on too. The sweep calls
 each GET route whose only input is one of these ids. A later parameter of the path, such as a version, takes its
 value from the table `LATER`. In each direction, a route gets three requests: the own id, an id of the other
 organization, and an id that exists nowhere.
@@ -4451,8 +4451,8 @@ organization, and an id that exists nowhere.
 6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
 7. With RLS off on `agent_run`, `email_accounts` or `crm_contacts`, a route reads LEAK when its read of that table names
    no organization. With RLS on again it reads ISOLATED.
-8. Four Studio routes have two walls: RLS, and the organization in their SQL. With one wall they read ISOLATED, and
-   with none they read LEAK.
+8. Four Studio routes have two walls: RLS, and the organization in their SQL. With one wall they read ISOLATED. With
+   none, the answer is a 200 that holds the trap row of the other organization.
 
 **Verify with** `uv run pytest tests/unit/test_cross_org_route_smoke_r8.py -v -rs -s` on the scratch database of
 `scripts/dev_db.sh`. A skip is not a pass.
@@ -4461,7 +4461,10 @@ organization, and an id that exists nowhere.
 
 - a route behind a flag that is off, a chat session or a thread,
 - a route that streams or calls the outside,
+- `/studio/tool-gaps`, whose flag is off,
+- a Studio app that a member opens through an install,
 - the records and the files of a data backup,
+- a route that the report shows as ERROR, REFUSED or NO EVIDENCE,
 - a request with the id of an own row and a later id of a foreign row,
 - a member who is not the owner.
 

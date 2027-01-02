@@ -14,10 +14,10 @@ routes from the live route table, so a new route enters by itself.
 * Each organization gets a marker in each table of ``_seed``, ``_seed_crm`` and
   ``_seed_studio``, and a colleague of the member that signs in. The rows of
   ``email_accounts``, ``user_settings``, ``pm_task_assignees``, ``crm_deals`` and of each
-  Studio table exist twice. The second row names the member of the OTHER organization,
+  Studio table of ``_seed_studio`` exist twice. The second row names the member of the OTHER organization,
   so only the tenant wall can hide it.
-* The CRM flags are on for the test, but for the mirror and the cutover. The Studio
-  flags are on too.
+* The CRM flags are on for the test, but for the mirror and the cutover. Each
+  ``studio_*_orgs`` flag is on too. ``/studio/tool-gaps`` has another flag, so it is off.
 * A Python socket and a psycopg connection reach the scratch database only. The
   files of the agents go to a temporary folder.
 
@@ -956,10 +956,9 @@ def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
     assert (open_wall, look()) == (LEAK, ISOLATED)
 
 
-#: How a statement of the Studio stores names the bound organization.
-_SQL_WALL = re.compile(
-    r"(\w+\.)?organization_id = CAST\(NULLIF\(current_setting\('app\.tenant_id', true\), ''\) "
-    r"AS uuid\)")
+#: The two ways in which a statement of the Studio stores names the bound organization.
+_BOUND = r"NULLIF\(current_setting\('app\.tenant_id', true\), ''\)"
+_SQL_WALL = re.compile(rf"(\w+\.)?organization_id = (CAST\({_BOUND} AS uuid\)|{_BOUND}::uuid)")
 
 
 def _no_sql_wall(_conn, _cursor, statement, parameters, _context, _many):
@@ -972,7 +971,8 @@ def _no_sql_wall(_conn, _cursor, statement, parameters, _context, _many):
     "/studio/packages/{package_id}/backups/{backup_id}", "/studio/skills/{skill_id}"])
 def test_a_studio_route_has_two_walls(gateway, world, path):
     """The red proof for Studio. RLS hides the trap rows, and the SQL names the
-    organization too. Each wall holds alone. With none, the trap rows show."""
+    organization too. Each wall holds alone. With none, the trap row itself shows. A
+    LEAK alone is no proof of that, because another error text reads LEAK too."""
     def look() -> str:
         if "{" in path:
             asks = _asks_by_id(world, path)
@@ -997,6 +997,14 @@ def test_a_studio_route_has_two_walls(gateway, world, path):
         event.listen(Engine, "before_cursor_execute", _no_sql_wall, retval=True)
         try:
             no_wall = look()
+            for me, other in ((world.a, world.b), (world.b, world.a)):
+                _, param, kind = next((i for i in IDS if path.startswith(i[0])), ("", "", ""))
+                trap = other.bait()
+                address = path.replace("{" + param + "}", trap[kind]) if kind else path
+                address = address.replace("{backup_id}", trap["backup"])
+                (open_row,) = _ask(gateway, world, [(me, address)])
+                row = trap["backup"] if "{backup_id}" in path else other.studio
+                assert (open_row.status, row in open_row.raw) == (200, True), open_row
             flip("ENABLE")
             rls_only = look()
         finally:
