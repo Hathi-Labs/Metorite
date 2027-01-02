@@ -11,6 +11,10 @@ each one a text of ``quotes.quote_out``. Else it says :data:`TAX_LINE` and no re
 customer reads it. With GST on (OI-6b-4), it prints the address and the GSTIN that sell, and
 the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
 
+**The optional lines** (10j-1). They go in ``options``, a second table after the totals, with
+:data:`OPTIONS_TITLE` and :data:`OPTIONS_NOTE` over it. Their numbers go on from the first
+table, so a customer can name one. With none, the source has no such key.
+
 **The columns.** ``details["format"]`` turns HSN/SAC, the unit and the discount off
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
 prints while one line has a discount, because the amounts would not add up without it.
@@ -42,6 +46,8 @@ from gateway.places_data import STATE_NAME
 from gateway.routes.crm import quote_tax
 
 TAX_LINE = "Tax as applicable"
+OPTIONS_TITLE = "Optional items"
+OPTIONS_NOTE = "These items are not in the sum above. Their amounts are before tax."
 #: The most characters of the buyer or the deal in the name of the file.
 _NAME_CHARS = 60
 #: What Windows refuses in a file name. ``pdf_filename`` removes the rest.
@@ -112,7 +118,7 @@ def _supply(quote: Mapping[str, Any], details: Mapping[str, Any]) -> str:
         return STATE_NAME[tax["place_state"]]
     if details["tax"]["mode"] != CHARGE_GST:
         return ""
-    codes = [x["hsn_sac"] for x in quote["lines"] if x["kind"] == "item"]
+    codes = [x["hsn_sac"] for x in quote["lines"] if x["kind"] == "item" and not x["optional"]]
     place = quote_tax.place_of_supply(quote["bill_to"], quote["ship_to"], codes)
     return STATE_NAME.get(place or "", "")
 
@@ -182,13 +188,15 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         return {key: text for key, text in row.items() if key not in off}
 
     lines: list[dict[str, str]] = []
+    options: list[dict[str, str]] = []
     count = 0
-    for x in quote["lines"]:
+    # The lines that count come first, so each table has its numbers in a row.
+    for x in sorted(quote["lines"], key=lambda x: bool(x.get("optional"))):
         if x["kind"] != "item":
             lines.append({"kind": x["kind"], "text": x["text"]})
             continue
         count += 1
-        lines.append(shown({
+        (options if x["optional"] else lines).append(shown({
             "kind": "item", "no": str(count),
             "picture": x["product_id"] if x["product_id"] in pictures else "", "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
@@ -215,6 +223,8 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         "lines": lines,
         "totals": _totals(quote),
         "blocks": _blocks(details),
+        **({"options": {"title": OPTIONS_TITLE, "note": OPTIONS_NOTE, "lines": options}}
+           if options else {}),
     }
 
 
@@ -227,4 +237,4 @@ def file_name(quote: Mapping[str, Any], deal_name: str | None) -> str:
     return pdf_render.pdf_filename(f"{said}.pdf")
 
 
-__all__ = ["TAX_LINE", "file_name", "quote_layout"]
+__all__ = ["OPTIONS_NOTE", "OPTIONS_TITLE", "TAX_LINE", "file_name", "quote_layout"]

@@ -888,6 +888,13 @@ class _FakeDB:
             self.purge_rows.extend(str(r["user_id"]) for r in mine)
             return _Rows([], rowcount=len(mine))
 
+        # Task 7546: and the access by address in Knowledge and on artifacts. Real
+        # rows: `test_member_leaves_knowledge_r8.py` (R8).
+        if s.startswith(("UPDATE kb_pages SET reviewers", "SELECT id FROM kb_spaces",
+                         "UPDATE kb_spaces SET owner_email = NULL",
+                         "DELETE FROM kb_space_grants", "DELETE FROM artifact_shares")):
+            return _Rows([], rowcount=0)
+
         # WS-64 PJM-6: a removal and a purge end the project roles of the
         # member. What the statement does to real rows is proven on a real
         # Postgres in `test_project_roles_end_r8.py` (R8).
@@ -1038,6 +1045,8 @@ class _FakeDB:
             self.send_later.append(s)
             return _Rows([], rowcount=0)
 
+        if s.startswith("SELECT 1 FROM app_user WHERE id") and s.endswith("FOR UPDATE"):
+            return _Rows([])  # the lock of a purge on the member (task 7531)
         # Task 7484: the name of the admin on an invite. Real rows:
         # `test_whatsapp_team_r8.py` (R8).
         if s.startswith("UPDATE app_user SET whatsapp_invited_by = NULL"):

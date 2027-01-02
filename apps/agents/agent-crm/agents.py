@@ -14167,6 +14167,17 @@ def _quote_taxes(currency: Any, tax: dict[str, Any]) -> str:
 
 
 def _quote_state(row: dict[str, Any]) -> str:
+    """The sums of a quote, or why it has none, and how many lines are not in them."""
+    count = row.get("optional_count") or 0
+    if not count:
+        return _quote_sums(row)
+    if row.get("state") == "empty":
+        return "each product is optional, so no subtotal"
+    extra = "1 optional line is" if count == 1 else f"{count} optional lines are"
+    return f"{_quote_sums(row)}. {extra} not in this sum"
+
+
+def _quote_sums(row: dict[str, Any]) -> str:
     """The subtotal, the tax and the total of a quote, or why it has none."""
     if row.get("subtotal") is not None:
         cur, tax = row.get("currency"), _quote_tax(row)

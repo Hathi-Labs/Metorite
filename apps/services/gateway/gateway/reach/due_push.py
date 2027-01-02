@@ -131,17 +131,21 @@ _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 #: Each active member of the bound org with the row of ``tasks.settings._load``
 #: (any case: the lower spelling, then the newest). ``NULLIF`` is the rule of
 #: ``_load``, which reads a stored 0 as the default hour. A member with no row
-#: reads their day from the People seed, because ``_load`` does.
+#: reads their day from the People seed, because ``_load`` does. The preferences are
+#: one read for the org and a join. A subquery for each member read the whole table
+#: each time, so a company of 5,000 took seconds (task 7319).
 _MEMBERS_SQL = (
+    # The row of ``prefs._READ_SQL``: a later row of another spelling can hold null.
+    "WITH p AS MATERIALIZED (SELECT DISTINCT ON (lower(user_id)) lower(user_id) AS who, "
+    f"reach_prefs FROM user_settings WHERE organization_id = {_BOUND_ORG} "
+    "AND reach_prefs IS NOT NULL ORDER BY lower(user_id), (user_id = lower(user_id)) DESC, "
+    "updated_at DESC NULLS LAST) "
     "SELECT DISTINCT ON (lower(u.email)) lower(u.email) AS member, s.timezone, "
     "NULLIF(s.day_start_hour, 0) AS day_start_hour, s.user_id IS NOT NULL AS has_row, "
-    # The row of ``prefs._READ_SQL``: a later row of another spelling can hold null.
-    "(SELECT p.reach_prefs FROM user_settings p "
-    "WHERE p.organization_id = u.organization_id AND lower(p.user_id) = lower(u.email) "
-    "AND p.reach_prefs IS NOT NULL ORDER BY (p.user_id = lower(u.email)) DESC, "
-    "p.updated_at DESC NULLS LAST LIMIT 1) AS reach_prefs "
+    "p.reach_prefs "
     "FROM app_user u LEFT JOIN user_settings s "
     "ON s.organization_id = u.organization_id AND lower(s.user_id) = lower(u.email) "
+    "LEFT JOIN p ON p.who = lower(u.email) "
     f"WHERE u.organization_id = {_BOUND_ORG} AND u.status = 'active' "
     "ORDER BY lower(u.email), (s.user_id = lower(u.email)) DESC NULLS LAST, "
     "s.updated_at DESC NULLS LAST"

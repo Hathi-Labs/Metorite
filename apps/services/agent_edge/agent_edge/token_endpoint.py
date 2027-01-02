@@ -56,7 +56,7 @@ from acb_common import get_logger, get_settings
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from agent_edge import oauth_limit, oauth_turn
+from agent_edge import door_count, oauth_limit, oauth_turn
 
 _log = get_logger("agent_edge.token")
 
@@ -332,6 +332,7 @@ async def _check_refresh_scope(raw: str, requested: str) -> None:
 
 
 def _token_response(issued: IssuedTokens) -> JSONResponse:
+    door_count.remember_issued(issued.access_token)  # EA-7b. Off, it does nothing.
     body: dict[str, Any] = {
         "access_token": issued.access_token,
         "token_type": "Bearer",

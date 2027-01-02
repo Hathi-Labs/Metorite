@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from gateway.reach import loop, settings
 from sqlalchemy import text
 
+from tests.unit._reach_members import add_members
 from tests.unit.test_reach_consent_r8 import (  # noqa: F401
     _DB_GATE,
     A,
@@ -127,10 +128,13 @@ async def test_the_pass_reads_the_settings_of_this_org(world: Any) -> None:  # n
     world.cards = [_card(1)]
     async with _db(p):
         for org in (p.org_a, p.org_b):
+            add_members(p, {A: org})  # the address moves to the other company
             await _begin(world, org, A)
         await settings.change(p.org_a, A, {"channels": {"approvals": "app"}})
+        add_members(p, {A: p.org_a})
         await loop.member_pass(p.org_a, A)
         assert world.sent == [] and _count(p, "reach_outbox", "state = 'sent'") == 0
+        add_members(p, {A: p.org_b})
         await loop.member_pass(p.org_b, A)
     assert [s[0] for s in world.sent] == [phone_b]
 

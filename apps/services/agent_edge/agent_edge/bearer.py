@@ -67,14 +67,17 @@ class BearerRefused(Exception):
     """The request carries no usable token (401), or the store is down (503).
 
     ``sent`` is true when the request carried a token, so the 401 challenge
-    adds ``error="invalid_token"``.
+    adds ``error="invalid_token"``. ``outage`` is true when the lookup gave no
+    answer on the token. Only the request count reads it (EA-7b).
     """
 
-    def __init__(self, status: int, *, sent: bool, reason: str) -> None:
+    def __init__(self, status: int, *, sent: bool, reason: str,
+                 outage: bool = False) -> None:
         super().__init__(reason)
         self.status = status
         self.sent = sent
         self.reason = reason
+        self.outage = outage
 
 
 def token_of(header_value: str | None) -> str | None:
@@ -135,25 +138,34 @@ async def _touch_box(found: TokenLookup, client_addr: str | None) -> None:
                      connection_id=found.connection_id)
 
 
+def checked_token(header_value: str | None) -> str:
+    """The token that the lookup gets, or raise :class:`BearerRefused`.
+
+    The ONE rule for "a lookup follows". :func:`authenticate` uses it, and
+    ``mcp._caller_of`` uses it before the request count (EA-7b)."""
+    raw = token_of(header_value)
+    if raw is None:
+        raise BearerRefused(401, sent=False, reason="no_token")
+    if len(raw) > MAX_TOKEN_CHARS:
+        raise BearerRefused(401, sent=True, reason="token_too_long")
+    return raw
+
+
 async def authenticate(header_value: str | None, client_addr: str | None = None) -> Caller:
     """§7.1 steps 1 to 4 and step 5, or raise :class:`BearerRefused`.
 
     *client_addr* is the client address of the request. Only a box token
     reads it (EA-19b).
     """
-    raw = token_of(header_value)
-    if raw is None:
-        raise BearerRefused(401, sent=False, reason="no_token")
-    if len(raw) > MAX_TOKEN_CHARS:
-        raise BearerRefused(401, sent=True, reason="token_too_long")
+    raw = checked_token(header_value)
     try:
         found = await agent_tokens.lookup_token(raw, kind=agent_tokens.ACCESS)
     except Exception as exc:
         if is_db_outage(exc):
             _log.warning("agent_edge.token_lookup_outage", error=type(exc).__name__)
-            raise BearerRefused(503, sent=True, reason="outage") from None
+            raise BearerRefused(503, sent=True, reason="outage", outage=True) from None
         _log.warning("agent_edge.token_lookup_failed", error=type(exc).__name__)
-        raise BearerRefused(401, sent=True, reason="lookup_failed") from None
+        raise BearerRefused(401, sent=True, reason="lookup_failed", outage=True) from None
     if found is None:
         raise BearerRefused(401, sent=True, reason="not_live")
     # EA-10p: an organization off ``agent_access_orgs`` has no live token.
@@ -181,6 +193,7 @@ __all__ = [
     "BearerRefused",
     "Caller",
     "authenticate",
+    "checked_token",
     "covers",
     "effective_scopes",
     "read_only",

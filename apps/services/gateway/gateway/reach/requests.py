@@ -38,7 +38,7 @@ from typing import Any
 from acb_common.db import tenant_session
 from sqlalchemy import text
 
-from gateway.reach.outbox import _BOUND_ORG
+from gateway.reach.outbox import _BOUND_ORG, STILL_HERE
 
 #: The callers that may ask. A new caller adds its name here (§11.1).
 SOURCES = frozenset({"email.rule", "chat", "workflow"})
@@ -72,8 +72,8 @@ _HREF = re.compile(r"^/(?![/\\])[^\s\\\x00-\x1f\x7f]*$")
 _INSERT_SQL = (
     "INSERT INTO reach_requests (organization_id, member_email, source, title, "
     "body, href, entity_type, entity_id, urgency, requested_by, dedupe_key) "
-    f"VALUES ({_BOUND_ORG}, :m, :src, :title, :body, :href, :et, :eid, :urg, "
-    ":by, :key) "
+    f"SELECT {_BOUND_ORG}, CAST(:m AS text), :src, :title, :body, :href, :et, :eid, :urg, "
+    f":by, :key {STILL_HERE} "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -210,7 +210,7 @@ async def tell_me(org: str, member: str, *, source: str, title: str,
                   entity: dict[str, Any] | None = None, urgency: str = "normal",
                   requested_by: str, key: str | None = None) -> str | None:
     """Record one request for *member* in *org*. Answers its id, or None when
-    *key* already holds a request. Sends nothing.
+    *key* already holds a request or a purge took the member. Sends nothing.
 
     Raises :class:`RequestInvalid` for a bad argument, and
     :class:`RequestRefused` over :data:`BACKLOG_LIMIT` or
